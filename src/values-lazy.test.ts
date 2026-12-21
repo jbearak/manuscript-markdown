@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { lazyValueTable, valueTable } from './dta-parser';
-import { flattenDta, flattenTable, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -288,5 +288,228 @@ describe('values given twice alike, many times', () => {
     expect(set.warnings.filter(warning => warning.includes('is already given by')).length).toBe(20);
     // A one-column table's row gives its value by its key too: 60 in all
     expect(set.warnings).toContain('40 more values in y.csv are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
+  });
+});
+
+// The lazy reader of JSON (see lazyJson) against jsonTree and flattenTree,
+// which it must agree with in every key, value, parent, name, line, row,
+// list, warning and conflict, in their order, and in which fields are one
+// object, on texts it reads and those it leaves to them.
+
+/** JSON text of random shapes: arrays of records keyed by terms or not,
+ *  objects of objects, one-record arrays, lists of two, boxed numbers, and
+ *  names and terms that could give one key twice */
+function jsonText(next: () => number): string {
+  const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+  // Mostly names apart, as a file R writes has; else names that meet
+  const wild = next() < 0.35;
+  const NAMES = wild
+    ? ['a', 'a.b', 'b', 'b.c', 'std', 'std.error', 'error', '0', '0.a', '1', 'term', 'conf', 'conf.low', 'x y', 'x_y', '', '.lead', 'lead.', 'a..b', '\\u0061', 'é', '\\u00e9', 'term.x', 'estimate']
+    : ['estimate', 'std.error', 'statistic', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', '(Intercept)', 'age 18-24', 'é', 'x\\"q', 'tab\t', 'tab\\t', '\\u00e9t\\u00e9'];
+  const NUMBERS = ['0', '-0', '1', '1.50', '-2.25', '0.000123', '1e-5', '-2.5E+10', '3e2', '12345678901234567890', '0.1234567890123456789', '-1.23456789012345e-05'];
+  const STRINGS = ['a', '', ' ', 'x y', 'é', '日本', '\\u00e9', '\\ud83d\\ude00', '😀', 'line\\n', 'q\\"', '\\/', '\\\\', 'raw\u0001\t', 'NA', '1.5', 'true'];
+  const pretty = next() < 0.5;
+  const nl = (depth: number) => pretty ? '\n' + '  '.repeat(depth) : '';
+  const leaf = (): string => {
+    const r = next();
+    if (r < 0.55) return pick(NUMBERS);
+    if (r < 0.8) return '"' + pick(STRINGS) + '"';
+    if (r < 0.9) return pick(['true', 'false']);
+    return 'null';
+  };
+  const object = (members: [string, string][], depth: number) => members.length
+    ? '{' + members.map(([name, value]) => nl(depth + 1) + '"' + name + '":' + (pretty ? ' ' : '') + value).join(',') + nl(depth) + '}'
+    : '{}';
+  const array = (items: string[], depth: number) => '[' + items.map(item => nl(depth + 1) + item).join(',') + (items.length ? nl(depth) : '') + ']';
+  // Names of an object's members, apart unless wild
+  const names = (n: number): string[] => {
+    const out: string[] = [];
+    while (out.length < n) {
+      // A large object's apart, so its names' starts are what meet
+      const name = pick(NAMES) + (wild && n <= 16 || next() < 0.7 ? '' : String(out.length));
+      if (wild && n <= 16 ? next() < 0.15 || !out.includes(name) : !out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+  const TERMS = wild ? ['x', 'x.y', 'y', '0', '0.5', '1.a', ' ', '', 'a', 'estimate', 'é', 'x y', 'x_y'] : [];
+  // A data frame's records, as jsonlite writes broom::tidy(), some with a
+  // field missing, as it writes NA
+  const records = (depth: number, one = false): string => {
+    const n = one ? 1 : 2 + Math.floor(next() * 5);
+    const fields = names(1 + Math.floor(next() * 4));
+    const termField = pick(['term', 'term', 'variable', 'parm', '_row', 'rowname', 'id']);
+    const items: string[] = [];
+    for (let r = 0; r < n; r++) {
+      const members: [string, string][] = [];
+      const term = wild && next() < 0.5 ? pick(TERMS) : 'x' + r + (next() < 0.1 ? '.v' : '');
+      const termValue = next() < 0.05 ? pick(['1', 'true', 'null']) : '"' + term + '"';
+      if (next() < 0.95) members.push([termField, termValue]);
+      for (const field of fields) if (next() < 0.9) members.push([field, value(depth + 2, true)]);
+      if (next() < 0.3) members.reverse();
+      items.push(object(members, depth + 1));
+    }
+    return array(items, depth);
+  };
+  // A value: mostly a leaf where `flat`, as a record's field
+  function value(depth: number, flat = false): string {
+    const r = next();
+    if (depth > 4 || flat && r < 0.8) return r < 0.1 ? '[' + leaf() + ']' : r < 0.15 ? array([leaf(), leaf()], depth) : leaf();
+    if (r < 0.15) return leaf();
+    if (r < 0.25) return '[' + leaf() + ']';
+    if (r < 0.32) return array([leaf(), leaf()], depth);
+    if (r < 0.37) return array(Array.from({ length: Math.floor(next() * 4) }, () => value(depth + 1, true)), depth);
+    if (r < 0.55) return records(depth);
+    if (r < 0.65) return records(depth, true);
+    if (r < 0.7) return '[' + value(depth + 1) + ']';
+    // Past 16 members, which an object's names are looked up by
+    const members = names(next() < 0.05 ? 17 + Math.floor(next() * 8) : Math.floor(next() * 5));
+    return object(members.map(name => [name, value(depth + 1)]), depth);
+  }
+  const r = next();
+  let text = r < 0.35 ? records(0, next() < 0.15)
+    // An object of objects, keyed by term, as a named list of a model's rows
+    : r < 0.6 ? object(Array.from({ length: next() < 0.15 ? 17 + Math.floor(next() * 20) : 1 + Math.floor(next() * 6) }, (_, i) => [wild ? pick(NAMES) : 'x' + i, value(1)]), 0)
+    : r < 0.7 ? object(names(next() < 0.2 ? 17 + Math.floor(next() * 8) : 1 + Math.floor(next() * 6)).map(name => [name, leaf()]), 0)
+    : r < 0.75 ? leaf()
+    : value(0);
+  if (next() < 0.1) text = '\uFEFF' + text;
+  if (next() < 0.1) text = text.replace(/\n/g, '\r\n');
+  if (next() < 0.1) text += '\n';
+  // Texts that aren't valid JSON, or that read past what jsonTree reads
+  const broken = next();
+  if (broken < 0.03) text = text.slice(0, Math.floor(next() * text.length));
+  else if (broken < 0.05) text = text.replace(/"a"/, '"a\nb"');
+  else if (broken < 0.06) text = text.replace(/\}$/, ',}');
+  else if (broken < 0.07) text = text.replace(/\b1\.50\b/, '1' + '2'.repeat(400));
+  else if (broken < 0.08) text = '['.repeat(257) + text + ']'.repeat(257);
+  else if (broken < 0.09) text = text.replace(/"a"/, '"a\\x"');
+  return text;
+}
+
+/** A JSON file's values as the snapshot of a table's, and their parents,
+ *  names, lists, rows' fields, and which of them are one object */
+function jsonSnapshot(flat: FlatValues | { error: string }, probes: string[]) {
+  if ('error' in flat) return flat;
+  const field = (f: { value: { kind: string; text?: string }; line: number; parent?: string; name?: string; list?: { value: { kind: string; text?: string } }[] } | undefined) =>
+    f && [shown(f.value), f.line, f.parent ?? '', f.name ?? '', (f.list ?? []).map(item => shown(item.value))];
+  return {
+    ...snapshot(flat),
+    listOrder: [...flat.lists.keys()],
+    listFields: [...flat.lists.entries()].map(([key, list]) => [key, field(list)]),
+    rowFields: [...flat.rows.entries()].map(([key, row]) => [key, [...row.fields].map(([name, f]) => [name, field(f),
+      // One object with the value of its key, as flattenTree's leaf is
+      flat.values.get(key + '.' + name) === f, flat.values.get(key + '.' + name)?.value === f.value])]),
+    same: [...flat.values.keys()].every(key => flat.values.get(key) === flat.values.get(key)),
+    // Keys it has and doesn't, each asked of each map
+    probes: probes.map(key => [key, field(flat.values.get(key)), flat.values.has(key), flat.rows.get(key)?.line ?? -1, flat.rows.has(key), field(flat.lists.get(key)), flat.lists.has(key)]),
+  };
+}
+
+/** Keys near those a file has: their starts, ends and neighbours */
+function probesOf(flat: FlatValues | { error: string }, next: () => number): string[] {
+  if ('error' in flat) return [];
+  const keys = [...flat.values.keys(), ...flat.rows.keys(), ...flat.lists.keys()];
+  const probes = new Set(['', '.', '0', '1', 'x0', 'x', 'a', 'term', '0.term', 'x0.term', 'x.y']);
+  for (let i = 0; i < 30 && keys.length; i++) {
+    const key = keys[Math.floor(next() * keys.length)];
+    const dot = key.lastIndexOf('.');
+    for (const probe of [key, key + '.', '.' + key, key + '.x', key + '.0', key.slice(0, -1), key + 'z', dot > 0 ? key.slice(0, dot) : key, dot > 0 ? key.slice(dot + 1) : key, key.replace(/\d/, '9')]) probes.add(probe);
+  }
+  return [...probes];
+}
+
+describe('the lazy reader of JSON', () => {
+  test('agrees with the eager one on 3000 random texts, read lazily and not', () => {
+    const next = random(20261222);
+    let lazy = 0;
+    let lazyRecords = 0;
+    for (let i = 0; i < 3000; i++) {
+      const text = jsonText(next);
+      readTablesEagerly(true);
+      const eager = flattenJson(text);
+      readTablesEagerly(false);
+      const read = flattenJson(text);
+      if ('lazy' in read && read.lazy) {
+        lazy++;
+        if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
+      }
+      const probes = probesOf(eager, next);
+      expect({ text, ...jsonSnapshot(read, probes) }).toEqual({ text, ...jsonSnapshot(eager, probes) });
+    }
+    // Enough of them read lazily, records keyed by term among them, to
+    // test the lazy reader at all
+    expect(lazy).toBeGreaterThan(1300);
+    expect(lazyRecords).toBeGreaterThan(300);
+  });
+
+  test('reads a data frame, an object of objects and a flat object lazily', () => {
+    for (const text of [
+      '[{"term":"age","estimate":1.5,"conf.low":1},{"term":"(Intercept)","estimate":[2]},{"term":"sex","std.error":0.1}]',
+      '{"m1":{"age":[1.2],"n":[3]},"m2":[{"term":"a","estimate":1.5},{"term":"b"}]}',
+      '{"a":1,"b.c":"x","d":null,"e":true}',
+    ]) {
+      const read = flattenJson(text);
+      expect('lazy' in read && read.lazy).toBeTruthy();
+    }
+    // Names that give one key, which flattenTree warns of
+    expect('lazy' in (flattenJson('{"conf.low":1,"conf":{"low":2}}') as FlatValues)).toBe(false);
+  });
+
+  test('reads names that give one key eagerly, in an object of more than 16 members too', () => {
+    const many = (extra: string) => '{' + Array.from({ length: 20 }, (_, i) => '"x' + i + '":{"estimate":' + i + '}').join(',') + extra + '}';
+    for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"0.estimate","x":1},{"term":"b","x":2}]']) {
+      readTablesEagerly(true);
+      const eager = flattenJson(text);
+      readTablesEagerly(false);
+      const read = flattenJson(text);
+      expect('lazy' in read).toBe(false);
+      const probes = probesOf(eager, random(1));
+      expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
+    }
+    // And one whose names only look alike
+    expect('lazy' in flattenJson(many(',"x3_estimate":4,"x30":{"x":1}'))).toBe(true);
+  });
+
+  test('gives a record\'s value by its term its own parent, and the value by its place to both rows', () => {
+    const read = flattenJson('[{"term":"age","estimate":1.5},{"term":"sex","estimate":2}]') as FlatValues;
+    expect(read.lazy).toBeDefined();
+    const byPlace = read.values.get('0.estimate')!;
+    const byTerm = read.values.get('age.estimate')!;
+    expect(byPlace.parent).toBe('0');
+    expect(byTerm.parent).toBe('age');
+    expect(byTerm).not.toBe(byPlace);
+    expect(byTerm.value).toBe(byPlace.value);
+    expect(read.rows.get('0')!.fields.get('estimate')).toBe(byPlace);
+    expect(read.rows.get('age')!.fields.get('estimate')).toBe(byPlace);
+  });
+});
+
+/** A document's values from JSON, CSV and both, with each file's options */
+describe('a document\'s values from lazy JSON', () => {
+  test('agree with the eager reader\'s, across JSON and CSV files that give the same keys and rows', () => {
+    const next = random(7);
+    let lazy = 0;
+    for (let i = 0; i < 300; i++) {
+      const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+      const files: Record<string, string> = {
+        '/p/a.json': jsonText(next),
+        '/p/b.json': next() < 0.5 ? jsonText(next) : JSON.stringify([{ term: 'x0', estimate: 1, 'conf.low': 0, 'conf.high': 2 }, { term: 'age', estimate: next() < 0.5 ? 2 : 3 }]),
+        '/p/c.csv': table(next),
+      };
+      readTablesEagerly(false);
+      if ('lazy' in flattenJson(files['/p/a.json'])) lazy++;
+      const option = () => pick(['', '', ' prefix=m', ' prefix=a', ' est=estimate', ' est=estimate lo=conf.low hi=conf.high', ' est=nothing', ' lo=conf.low']);
+      const listed = ['a.json' + option(), 'b.json' + option(), 'c.csv' + option()];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = ['x0', 'x0.estimate', 'x1.estimate', '0.estimate', 'age', 'age.estimate', 'k0', 'k0.c0', 'm.x0.estimate', 'a.x0', 'a', 'a.b', 'estimate', 'B2', 'x0.conf.low', '0', 'term'];
+      readTablesEagerly(true);
+      const eager = setSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const read = setSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
+      expect({ files, markdown, ...read }).toEqual({ files, markdown, ...eager });
+    }
+    expect(lazy).toBeGreaterThan(120);
   });
 });

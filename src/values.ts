@@ -1171,6 +1171,9 @@ export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
  * once, without JSON.parse, which would lose a number's text.
  */
 export function flattenJson(text: string): FlatValues | { error: string } {
+  // Found as asked for, where no key is given twice (see lazyJson)
+  const lazy = lazyTables ? lazyJson(text) : undefined;
+  if (lazy) return lazy;
   const tree = jsonTree(text);
   return 'error' in tree ? tree : flattenTree(tree, true);
 }
@@ -1267,6 +1270,626 @@ function jsonTree(text: string): ValueTree | { error: string } {
   } catch (error) {
     return { error: (error as Error).message };
   }
+}
+
+/** A JSON node's kind, as scanJson records it: an object, an array, or a
+ *  leaf, each kind of leaf after J_ARRAY */
+const J_OBJECT = 0, J_ARRAY = 1, J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6;
+
+/** What scanJson throws where lazyJson doesn't read a text, which
+ *  jsonTree and flattenTree then read, with jsonTree's error where it has one */
+const NOT_LAZY = new Error('read eagerly');
+
+/** A JSON string's escapes but \u, as jsonTree reads them */
+const JSON_ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+
+/**
+ * A JSON text's nodes as scanJson finds them, without an object each: a
+ * node's kind, where it starts in `text`, its line, from 0, and, of an
+ * object's member, its name, an index into `raw` and `key`. An object's or
+ * array's children are in `children`, from its `first`, their count first.
+ */
+interface JsonTape {
+  text: string;
+  size: number;
+  kind: Uint8Array;
+  start: Int32Array;
+  line: Int32Array;
+  name: Int32Array;
+  first: Int32Array;
+  children: Int32Array;
+  /** Each name as it reads, and as a key's part (see keyName) */
+  raw: string[];
+  key: string[];
+  /** Each array whose records are also keyed by their terms (see
+   *  recordKeyField), each term with its record's place, in order */
+  terms: Map<number, Map<string, number>>;
+}
+
+/** Whether `head` is a key's part `rest` starts with, itself or before a dot */
+function startsName(rest: string, head: string): boolean {
+  return rest === head || rest.length > head.length && rest.charCodeAt(head.length) === 46 && rest.startsWith(head);
+}
+
+/** Whether two parts of one key's place could give one key: the same
+ *  part, or one the other's start before a dot, as `conf` and `conf.low` */
+function partsMeet(a: string, b: string): boolean {
+  return a.length <= b.length ? startsName(b, a) : startsName(a, b);
+}
+
+/** Whether `head` is an array's place, as `3`, of an array of `count` */
+function isPlace(head: string, count: number): boolean {
+  return /^(?:0|[1-9]\d*)$/.test(head) && Number(head) < count;
+}
+
+/** A JSON string's text, from its opening quote at `open`, which
+ *  scanJson found valid */
+function jsonString(text: string, open: number): string {
+  let out = '';
+  let at = open + 1;
+  let run = at;
+  for (;;) {
+    const c = text.charCodeAt(at);
+    if (c === 34) break;
+    if (c !== 92) { at++; continue; }
+    out += text.slice(run, at);
+    const e = text[at + 1];
+    if (e === 'u') {
+      out += String.fromCharCode(parseInt(text.slice(at + 2, at + 6), 16));
+      at += 6;
+    } else {
+      out += JSON_ESCAPES[e];
+      at += 2;
+    }
+    run = at;
+  }
+  return out + text.slice(run, at);
+}
+
+const isDigit = (c: number) => c >= 48 && c <= 57;
+const isHex = (c: number) => c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102;
+
+/** Where a JSON number that starts at `at` ends, as jsonTree's pattern
+ *  reads one, or -1 where none starts there */
+function jsonNumberEnd(text: string, at: number): number {
+  let p = at;
+  if (text.charCodeAt(p) === 45) p++;
+  const c = text.charCodeAt(p);
+  if (c === 48) p++;
+  else if (c >= 49 && c <= 57) {
+    p++;
+    while (isDigit(text.charCodeAt(p))) p++;
+  } else {
+    return -1;
+  }
+  if (text.charCodeAt(p) === 46 && isDigit(text.charCodeAt(p + 1))) {
+    p += 2;
+    while (isDigit(text.charCodeAt(p))) p++;
+  }
+  const e = text.charCodeAt(p);
+  if (e === 101 || e === 69) {
+    let q = p + 1;
+    const sign = text.charCodeAt(q);
+    if (sign === 43 || sign === 45) q++;
+    if (isDigit(text.charCodeAt(q))) {
+      while (isDigit(text.charCodeAt(q))) q++;
+      p = q;
+    }
+  }
+  return p;
+}
+
+/**
+ * The nodes of a JSON text, as jsonTree reads them, which lazyJson finds
+ * keys in; or NOT_LAZY thrown where jsonTree would stop with an error, or
+ * where two of its keys could be one (see checkObject), which flattenTree
+ * reads, with its warnings, or a number is longer than jsonTree reads.
+ * Allocates no object for a leaf: a name is checked against the name in
+ * its place in the object before, as a data frame's records repeat them.
+ */
+function scanJson(text: string): JsonTape {
+  const length = text.length;
+  let at = 0;
+  let line = 0;
+  let size = 0;
+  let room = 1024;
+  let kind = new Uint8Array(room);
+  let start = new Int32Array(room);
+  let lines = new Int32Array(room);
+  let name = new Int32Array(room);
+  let first = new Int32Array(room);
+  let children = new Int32Array(1024);
+  let childrenSize = 0;
+  // The children of the objects and arrays open, the innermost last
+  let stack = new Int32Array(256);
+  let top = 0;
+  const raw: string[] = [];
+  const key: string[] = [];
+  // Each name as written, which a later one is compared with
+  const written: string[] = [];
+  const byRaw = new Map<string, number>();
+  // The name last at each depth and place, which the next object's is
+  // most likely to be
+  const hints: number[][] = [];
+  const terms = new Map<number, Map<string, number>>();
+  // The names of the object checked last, which a record's are the same as
+  let lastNames: number[] = [];
+  const grown = <T extends Uint8Array | Int32Array>(array: T, to: number): T => {
+    const bigger = new (array.constructor as new (n: number) => T)(to);
+    bigger.set(array);
+    return bigger;
+  };
+  const node = (k: number, from: number): number => {
+    if (size === room) {
+      room *= 2;
+      kind = grown(kind, room);
+      start = grown(start, room);
+      lines = grown(lines, room);
+      name = grown(name, room);
+      first = grown(first, room);
+    }
+    kind[size] = k;
+    start[size] = from;
+    lines[size] = line;
+    name[size] = -1;
+    return size++;
+  };
+  const push = (id: number) => {
+    if (top === stack.length) stack = grown(stack, top * 2);
+    stack[top++] = id;
+  };
+  // An object's or array's children, from the stack, into `children`
+  const close = (id: number, base: number) => {
+    const count = top - base;
+    if (childrenSize + count + 1 > children.length) children = grown(children, Math.max(children.length * 2, childrenSize + count + 1));
+    first[id] = childrenSize;
+    children[childrenSize++] = count;
+    children.set(stack.subarray(base, top), childrenSize);
+    childrenSize += count;
+    top = base;
+  };
+  const space = () => {
+    while (at < length) {
+      const c = text.charCodeAt(at);
+      if (c === 10) line++;
+      else if (c !== 32 && c !== 9 && c !== 13 && c !== 0xfeff) break;
+      at++;
+    }
+  };
+  // Past a string, from its opening quote, whether it has an escape
+  const string = (): boolean => {
+    at++;
+    let escaped = false;
+    for (;;) {
+      if (at >= length) throw NOT_LAZY;
+      const c = text.charCodeAt(at);
+      if (c === 34) break;
+      if (c === 10) throw NOT_LAZY;
+      if (c !== 92) { at++; continue; }
+      escaped = true;
+      const e = text.charCodeAt(at + 1);
+      if (e === 117) {
+        for (let k = 2; k < 6; k++) if (!isHex(text.charCodeAt(at + k))) throw NOT_LAZY;
+        at += 6;
+      } else if (e === 34 || e === 92 || e === 47 || e === 98 || e === 102 || e === 110 || e === 114 || e === 116) {
+        at += 2;
+      } else {
+        throw NOT_LAZY;
+      }
+    }
+    at++;
+    return escaped;
+  };
+  const memberName = (depth: number, place: number): number => {
+    if (text.charCodeAt(at) !== 34) throw NOT_LAZY;
+    const open = at;
+    const escaped = string();
+    const from = open + 1, to = at - 1;
+    const hint = hints[depth]?.[place];
+    if (hint !== undefined && written[hint].length === to - from && text.startsWith(written[hint], from)) return hint;
+    const asWritten = text.slice(from, to);
+    const reads = escaped ? jsonString(text, open) : asWritten;
+    let id = byRaw.get(reads);
+    if (id === undefined) {
+      id = raw.length;
+      raw.push(reads);
+      key.push(keyName(reads));
+      written.push(asWritten);
+      byRaw.set(reads, id);
+    }
+    (hints[depth] ??= [])[place] = id;
+    return id;
+  };
+  const count = (id: number) => children[first[id]];
+  const child = (id: number, k: number) => children[first[id] + 1 + k];
+  // No two of an object's names give one key, which flattenTree would
+  // warn of, or keep the first of: none the same, as `a` and `a`, or one
+  // the other's start before a dot, as `conf` and `conf.low`
+  const checkObject = (id: number) => {
+    const n = count(id);
+    if (n < 2) return;
+    const base = first[id] + 1;
+    if (n === lastNames.length) {
+      let same = true;
+      for (let k = 0; k < n && same; k++) same = name[children[base + k]] === lastNames[k];
+      if (same) return;
+    }
+    const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
+    if (n <= 16) {
+      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (partsMeet(key[names[a]], key[names[b]])) throw NOT_LAZY;
+    } else {
+      const seen = new Set(names.map(id => key[id]));
+      if (seen.size < n) throw NOT_LAZY;
+      for (const part of seen) {
+        for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) if (seen.has(part.slice(0, dot))) throw NOT_LAZY;
+      }
+    }
+    lastNames = names;
+  };
+  // An array's records' terms, as recordKeyField finds them: the first
+  // field of RECORD_KEY_FIELDS each record has as text, each a name, and
+  // none the same
+  const recordTerms = (id: number): Map<string, number> | undefined => {
+    const n = count(id);
+    for (let k = 0; k < n; k++) if (kind[child(id, k)] !== J_OBJECT) return undefined;
+    for (const field of RECORD_KEY_FIELDS) {
+      const fieldId = byRaw.get(field);
+      if (fieldId === undefined) continue;
+      const found = new Map<string, number>();
+      for (let k = 0; k < n; k++) {
+        const record = child(id, k);
+        let entry = -1;
+        for (let m = 0; m < count(record) && entry < 0; m++) if (name[child(record, m)] === fieldId) entry = child(record, m);
+        // true and false are text, as jsonTree reads them
+        const leaf = entry < 0 ? -1 : kind[entry];
+        const value = leaf === J_STRING ? jsonString(text, start[entry]) : leaf === J_TRUE ? 'true' : leaf === J_FALSE ? 'false' : undefined;
+        if (value === undefined || value.trim() === '') break;
+        const term = keyName(value);
+        if (/^\d+$/.test(term) || found.has(term)) break;
+        found.set(term, k);
+      }
+      if (found.size === n) return found;
+    }
+    return undefined;
+  };
+  // An array's records keyed by their terms too, where flattenTree keys
+  // them so: none of their keys may be another's (see checkObject)
+  const checkArray = (id: number) => {
+    const n = count(id);
+    if (n === 0) return;
+    const found = recordTerms(id);
+    if (!found) return;
+    if (n === 1) {
+      const term = found.keys().next().value!;
+      const record = child(id, 0);
+      // No alias where a field of the record has its term's name
+      for (let m = 0; m < count(record); m++) if (key[name[child(record, m)]] === term) return;
+      // Its `0` and term beside its own fields' names
+      if (partsMeet('0', term)) throw NOT_LAZY;
+      for (let m = 0; m < count(record); m++) {
+        const part = key[name[child(record, m)]];
+        if (partsMeet(part, '0') || partsMeet(part, term)) throw NOT_LAZY;
+      }
+    } else {
+      // Its terms beside each other and its places
+      for (const term of found.keys()) {
+        for (let dot = term.indexOf('.'); dot >= 0; dot = term.indexOf('.', dot + 1)) {
+          const head = term.slice(0, dot);
+          if (found.has(head) || isPlace(head, n)) throw NOT_LAZY;
+        }
+      }
+    }
+    terms.set(id, found);
+  };
+  const value = (depth: number): number => {
+    if (depth > MAX_VALUE_DEPTH) throw NOT_LAZY;
+    space();
+    const c = text.charCodeAt(at);
+    if (c === 123 || c === 91) {
+      const object = c === 123;
+      const id = node(object ? J_OBJECT : J_ARRAY, at);
+      const end = object ? 125 : 93;
+      at++;
+      const base = top;
+      space();
+      if (text.charCodeAt(at) !== end) {
+        for (;;) {
+          let member = -1;
+          if (object) {
+            space();
+            member = memberName(depth, top - base);
+            space();
+            if (text.charCodeAt(at) !== 58) throw NOT_LAZY;
+            at++;
+          }
+          const item = value(depth + 1);
+          if (object) name[item] = member;
+          push(item);
+          space();
+          const next = text.charCodeAt(at);
+          if (next === 44) { at++; continue; }
+          if (next === end) break;
+          throw NOT_LAZY;
+        }
+      }
+      at++;
+      close(id, base);
+      if (object) checkObject(id);
+      else checkArray(id);
+      return id;
+    }
+    if (c === 34) {
+      const id = node(J_STRING, at);
+      string();
+      return id;
+    }
+    if (c === 45 || isDigit(c)) {
+      const end = jsonNumberEnd(text, at);
+      // jsonTree reads 400 characters of a number, and stops at the rest
+      if (end < 0 || end - at > 400) throw NOT_LAZY;
+      const id = node(J_NUMBER, at);
+      at = end;
+      return id;
+    }
+    for (const [word, k] of [['true', J_TRUE], ['false', J_FALSE], ['null', J_NULL]] as const) {
+      if (text.startsWith(word, at)) {
+        const id = node(k, at);
+        at += word.length;
+        return id;
+      }
+    }
+    throw NOT_LAZY;
+  };
+  value(0);
+  space();
+  if (at < length) throw NOT_LAZY;
+  return {
+    text, size, kind: kind.slice(0, size), start: start.slice(0, size), line: lines.slice(0, size), name: name.slice(0, size), first: first.slice(0, size),
+    children: children.slice(0, childrenSize), raw, key, terms,
+  };
+}
+
+/**
+ * A JSON file's values, as flattenTree(jsonTree(text), true) gives them,
+ * found only as they're asked for, from its nodes (see scanJson), which
+ * hold it in a few bytes a value; or undefined where two of its keys could
+ * be one, or it isn't valid, which flattenTree reads. Where no key is
+ * given twice, flattenTree's values are each leaf by its path, its rows
+ * each object's fields and its lists each array of two, by their paths,
+ * and a data frame's records by their terms too, in the order it visits
+ * them, with no warning.
+ *
+ * Read eagerly: a text that isn't valid JSON, or nests deeper than
+ * MAX_VALUE_DEPTH, for jsonTree's error; a name two of an object's
+ * members' give, or one that starts another before a dot, as `conf` and
+ * `conf.low`; a record's term that starts with another's or with a
+ * place's, as `x` and `x.y`, or `0.5`, or, of a one-record array, with a
+ * field's; and a number longer than jsonTree reads.
+ */
+function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined {
+  let tape: JsonTape;
+  try {
+    tape = scanJson(text);
+  } catch (error) {
+    if (error === NOT_LAZY) return undefined;
+    throw error;
+  }
+  const { kind, start, line, name, first, children, key: part, terms } = tape;
+  const count = (id: number) => children[first[id]];
+  const child = (id: number, k: number) => children[first[id] + 1 + k];
+  const join = (key: string, next: string) => key ? key + '.' + next : next;
+  const isLeaf = (id: number) => kind[id] > J_ARRAY;
+  // Past a one-item array, as jsonlite writes a number without auto_unbox
+  const unwrapped = (id: number) => {
+    while (kind[id] === J_ARRAY && count(id) === 1) id = child(id, 0);
+    return id;
+  };
+  const isList = (id: number) => kind[id] === J_ARRAY && count(id) === 2 && isLeaf(child(id, 0)) && isLeaf(child(id, 1));
+  // Whether an object has a field: a member that's a value or a list of two
+  const hasField = (id: number) => {
+    for (let k = 0; k < count(id); k++) {
+      const member = unwrapped(child(id, k));
+      if (isLeaf(member) || isList(member)) return true;
+    }
+    return false;
+  };
+  const valueOf = (id: number): Value => {
+    const k = kind[id];
+    if (k === J_STRING) return { kind: 'string', text: jsonString(text, start[id]) };
+    if (k === J_NUMBER) return { kind: 'number', text: text.slice(start[id], jsonNumberEnd(text, start[id])) };
+    if (k === J_NULL) return { kind: 'missing' };
+    return { kind: 'string', text: k === J_TRUE ? 'true' : 'false' };
+  };
+  // Each leaf's field, with the parent and name of its own place, which
+  // the rows that hold it share, as flattenTree's leaf is one object
+  const fields = new Map<number, FlatField>();
+  const fieldAt = (id: number, parent?: string, member?: string): FlatField => {
+    let field = fields.get(id);
+    if (!field) {
+      field = { value: valueOf(id), line: line[id] };
+      if (parent) {
+        field.parent = parent;
+        field.name = member;
+      }
+      fields.set(id, field);
+    }
+    return field;
+  };
+  // An object's member's field, as flattenTree's fieldOf finds it
+  const memberField = (id: number, parent: string | undefined, member: string): Field | undefined => {
+    const inner = unwrapped(id);
+    if (isLeaf(inner)) return fieldAt(inner, parent, member);
+    if (!isList(inner)) return undefined;
+    return { line: line[child(inner, 0)], value: { kind: 'missing' }, list: [fieldAt(child(inner, 0)), fieldAt(child(inner, 1))] };
+  };
+  // A large object's members by name, made the first time one is looked for
+  const byName = new Map<number, Map<string, number>>();
+  // The name of `names`, an object's members' or an array's terms, that
+  // `rest` starts with, of which there's one at most (see scanJson)
+  const headIn = (names: Map<string, number>, rest: string): string | undefined => {
+    if (names.has(rest)) return rest;
+    for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
+      const head = rest.slice(0, dot);
+      if (names.has(head)) return head;
+    }
+    return undefined;
+  };
+  const memberOf = (id: number, rest: string): number => {
+    const n = count(id);
+    if (n <= 16) {
+      for (let k = 0; k < n; k++) if (startsName(rest, part[name[child(id, k)]])) return child(id, k);
+      return -1;
+    }
+    let names = byName.get(id);
+    if (!names) {
+      names = new Map();
+      for (let k = 0; k < n; k++) names.set(part[name[child(id, k)]], child(id, k));
+      byName.set(id, names);
+    }
+    const head = headIn(names, rest);
+    return head === undefined ? -1 : names.get(head)!;
+  };
+  /**
+   * The node at `full`, as flattenTree visits it: with the key's parent and
+   * the member's name there, and those of its own place, which a record's
+   * term doesn't give, whether a record's term gave it (`named`).
+   */
+  const locate = (full: string) => {
+    if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
+    let id = 0, rest = full, key = '', own = '', named = false;
+    let parent: string | undefined, ownParent: string | undefined, member: string | undefined;
+    const enter = (next: number, by: string, ownBy: string | undefined) => {
+      id = next;
+      key = join(key, by);
+      if (ownBy !== undefined) own = join(own, ownBy);
+      rest = rest.length === by.length ? '' : rest.slice(by.length + 1);
+    };
+    for (;;) {
+      const k = kind[id];
+      if (k === J_ARRAY && count(id) === 1) {
+        const record = child(id, 0);
+        const alias = !named && rest ? terms.get(id) : undefined;
+        const term = alias?.keys().next().value;
+        const by = term === undefined ? undefined : startsName(rest, '0') ? '0' : startsName(rest, term) ? term : undefined;
+        if (by !== undefined) {
+          // A one-record array's record by its place and term, whose own
+          // place is the array's
+          parent = ownParent = member = undefined;
+          named = true;
+          enter(record, by, undefined);
+        } else {
+          id = record;
+        }
+        continue;
+      }
+      if (!rest) return { id, key, parent, ownParent, member, own, named };
+      if (k === J_OBJECT) {
+        const next = memberOf(id, rest);
+        if (next < 0) return undefined;
+        member = part[name[next]];
+        parent = key || undefined;
+        ownParent = own || undefined;
+        enter(next, member, member);
+        continue;
+      }
+      if (k !== J_ARRAY) return undefined;
+      parent = ownParent = member = undefined;
+      const dot = rest.indexOf('.');
+      const head = dot < 0 ? rest : rest.slice(0, dot);
+      if (isPlace(head, count(id))) {
+        enter(child(id, Number(head)), head, head);
+        continue;
+      }
+      // A data frame's record by its term
+      const alias = named ? undefined : terms.get(id);
+      const term = alias && headIn(alias, rest);
+      if (term === undefined) return undefined;
+      const place = alias!.get(term)!;
+      named = true;
+      enter(child(id, place), term, String(place));
+    }
+  };
+  // A record's leaf by its term, a copy whose parent is the term's, as
+  // flattenTree copies it
+  const copies = new Map<string, FlatField>();
+  const values = new LazyMap<FlatField>(key => {
+    const place = locate(key);
+    if (!place || !isLeaf(place.id)) return undefined;
+    const own = fieldAt(place.id, place.ownParent, place.member);
+    if (!place.named || !place.parent) return own;
+    let copy = copies.get(key);
+    if (!copy) copies.set(key, copy = { ...own, parent: place.parent, name: place.member });
+    return copy;
+  }, () => walk(0, '', false, 'values'));
+  const rowCache = new Map<string, ValueRow>();
+  const rows = new LazyMap<ValueRow>(key => {
+    let row = rowCache.get(key);
+    if (row) return row;
+    const place = locate(key);
+    if (!place || kind[place.id] !== J_OBJECT) return undefined;
+    const index = new Map<string, Field>();
+    for (let k = 0; k < count(place.id); k++) {
+      const member = child(place.id, k);
+      const field = memberField(member, place.own || undefined, part[name[member]]);
+      if (field) index.set(part[name[member]], field);
+    }
+    if (!index.size) return undefined;
+    rowCache.set(key, row = { fields: index, line: line[place.id] });
+    return row;
+  }, () => walk(0, '', false, 'rows'));
+  const listCache = new Map<string, FlatField>();
+  const lists = new LazyMap<FlatField>(key => {
+    let list = listCache.get(key);
+    if (list) return list;
+    const place = locate(key);
+    if (!place || !isList(place.id)) return undefined;
+    const items = [fieldAt(child(place.id, 0)), fieldAt(child(place.id, 1))];
+    listCache.set(key, list = { line: items[0].line, value: { kind: 'missing' }, list: items, parent: place.parent, name: place.member });
+    return list;
+  }, () => walk(0, '', false, 'lists'));
+  /** The keys of values, rows or lists, in the order flattenTree gives them */
+  function* walk(id: number, key: string, named: boolean, of: 'values' | 'rows' | 'lists'): Generator<string> {
+    if (isLeaf(id)) {
+      if (of === 'values' && key) yield key;
+      return;
+    }
+    const n = count(id);
+    if (kind[id] === J_OBJECT) {
+      for (let k = 0; k < n; k++) yield* walk(child(id, k), join(key, part[name[child(id, k)]]), named, of);
+      if (of === 'rows' && key && hasField(id)) yield key;
+      return;
+    }
+    const alias = named ? undefined : terms.get(id);
+    if (n === 1) {
+      yield* walk(child(id, 0), key, named, of);
+      if (alias) for (const by of ['0', alias.keys().next().value!]) yield* walk(child(id, 0), join(key, by), true, of);
+      return;
+    }
+    if (of === 'lists' && key && isList(id)) yield key;
+    for (let k = 0; k < n; k++) yield* walk(child(id, k), join(key, String(k)), named, of);
+    if (alias) for (const [term, k] of alias) yield* walk(child(id, k), join(key, term), true, of);
+  }
+  // Its rows' fields' names, for a values file line's defaults: every
+  // object's but the top level's, unless a one-record array's term keys it
+  let columns: Set<string> | undefined;
+  const lazy: LazyTable = {
+    get columns() {
+      if (columns) return columns;
+      columns = new Set();
+      let top = 0, wrapper = -1;
+      while (kind[top] === J_ARRAY && count(top) === 1) top = child(wrapper = top, 0);
+      const skip = kind[top] === J_OBJECT && !(wrapper >= 0 && terms.has(wrapper)) ? top : -1;
+      for (let id = 0; id < tape.size; id++) {
+        if (kind[id] !== J_OBJECT || id === skip) continue;
+        for (let k = 0; k < count(id); k++) {
+          const member = unwrapped(child(id, k));
+          if (isLeaf(member) || isList(member)) columns.add(part[name[child(id, k)]]);
+        }
+      }
+      return columns;
+    },
+  };
+  return { values, lists, rows, warnings: [], lazy };
 }
 
 /** A shortcode's options as valueSpanAt reads them */
@@ -2060,17 +2683,19 @@ class LayeredMap<V> extends LazyMap<V> {
   }
 }
 
-/** Whether plain tables are read lazily, as they are but in a test that
- *  checks the lazy reader against the eager one (see readTablesEagerly) */
+/** Whether plain tables and JSON files are read lazily, as they are but
+ *  in a test that checks the lazy readers against the eager ones (see
+ *  readTablesEagerly) */
 let lazyTables = true;
 
-/** For a test: read every table eagerly, as tableEntries does, or not */
+/** For a test: read every table and JSON file eagerly, as tableEntries
+ *  and flattenTree do, or not */
 export function readTablesEagerly(eager: boolean): void {
   lazyTables = !eager;
 }
 
-/** A CSV or TSV table read lazily (see lazyTable): its columns' keys, for
- *  a values file line's defaults */
+/** A table or JSON file read lazily (see lazyTable and lazyJson): its
+ *  rows' fields' names, for a values file line's defaults */
 export interface LazyTable { columns: Set<string> }
 
 /**
