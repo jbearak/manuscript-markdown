@@ -6,7 +6,7 @@
 // and with the CLI's --check.
 // -----------------------------------------------------------
 
-import JSZip from 'jszip';
+import { loadZipWithinBudget } from './zip-budget';
 import { valueSpanAt } from './inline-syntax';
 import { readValues, resolveValue, usesVar, valueFieldPayload, type ValueFieldPayload, type ValueSet } from './values';
 import type { EmbedResolver } from './embed-preprocess';
@@ -27,7 +27,9 @@ function xmlText(xml: string): string {
  *  the text export showed, its instruction's runs joined, as Word may split
  *  it. Deleted ones too, which still hold what was shown. */
 export async function valueFieldsOfDocx(docx: Uint8Array): Promise<ValueFieldPayload[]> {
-  const zip = await JSZip.loadAsync(docx);
+  // Within the budget import reads a .docx in, as a small file can hold a
+  // very large part
+  const zip = await loadZipWithinBudget(docx);
   const fields: ValueFieldPayload[] = [];
   for (const name of Object.keys(zip.files).filter(file => STORY.test(file)).sort()) {
     const xml = await zip.file(name)!.async('string');

@@ -281,6 +281,10 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) return lastRead.set;
   const set = readValuesUncached(markdown, documentPath, resolver, files, reads);
   lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() } : undefined;
+  if (documentPath !== undefined) {
+    if (set.dependencies.length) readDependencies.set(documentPath, set.dependencies);
+    else readDependencies.delete(documentPath);
+  }
   return set;
 }
 
@@ -291,7 +295,8 @@ export const SCRIPT_GLOB = '**/*.{R,r,Rmd,rmd,qmd,do,ado,py,jl,sas,sps,m,ipynb,s
 /** Whether the last set read has `path` as a from= file, so a change to it
  *  may make its values out of date */
 export function readsDependency(path: string): boolean {
-  return !!lastRead?.set.dependencies.includes(path);
+  for (const dependencies of readDependencies.values()) if (dependencies.includes(path)) return true;
+  return false;
 }
 
 /** Whether git committed both the values file `file`, its time `written`,
@@ -302,6 +307,10 @@ function committedFirst(resolver: EmbedResolver, file: string, written: number, 
   const scriptCommit = fileCommit === undefined ? undefined : resolver.committedTime?.(script, changed);
   return fileCommit !== undefined && scriptCommit !== undefined && scriptCommit <= fileCommit;
 }
+
+/** Each document's from= files, as its last read found them, so a change
+ *  to one refreshes its preview though another read since */
+const readDependencies = new Map<string, string[]>();
 
 /** Whether frontmatter has a `values:` key, even one listing nothing */
 function listsValues(markdown: string): boolean {

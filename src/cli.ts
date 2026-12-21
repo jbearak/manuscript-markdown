@@ -226,6 +226,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.strict = true;
     } else if (arg === '--check') {
       options.checkPath = requireValue('--check');
+      // Not an empty name, as an unset shell variable gives, which would export
+      if (!options.checkPath) throw new Error('--check requires a .docx file');
     } else if (arg === '--force') {
       options.force = true;
     } else if (arg === '--replace-target') {
@@ -470,7 +472,9 @@ async function runResolvedMarkdown(options: CliOptions) {
   const outPath = options.outputPath ?? path.join(path.dirname(options.inputPath), path.basename(options.inputPath, path.extname(options.inputPath)) + '.resolved.md');
   // The input's real path, as a link to it or through it would write it
   const real = (file: string) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
-  if (real(outPath) === real(options.inputPath) || path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
+  // Or a hard link to it, another name of the same file
+  const same = (() => { try { const a = fs.statSync(outPath); const b = fs.statSync(options.inputPath); return a.dev === b.dev && a.ino === b.ino; } catch { return false; } })();
+  if (same || real(outPath) === real(options.inputPath) || path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
   assertNoMdToDocxConflict(outPath, options.force);
   const { readValues } = await import('./values');
   const { resolvedMarkdown } = await import('./value-resolve');
@@ -765,9 +769,9 @@ export async function main() {
 
   if (direction === 'docx-to-md') {
     if (options.replaceTarget) throw new Error('--replace-target is only available for Markdown export');
-    if (options.checkPath) throw new Error('--check takes the Markdown file, then the .docx: manuscript-markdown paper.md --check paper.docx');
+    if (options.checkPath !== undefined) throw new Error('--check takes the Markdown file, then the .docx: manuscript-markdown paper.md --check paper.docx');
     await runDocxToMd(options);
-  } else if (options.checkPath) {
+  } else if (options.checkPath !== undefined) {
     await runCheckValues(options);
   } else if (options.to === 'md') {
     await runResolvedMarkdown(options);

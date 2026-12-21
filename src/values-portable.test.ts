@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { readValues, shownValue } from './values';
+import { readValues, readsDependency, shownValue } from './values';
 import { convertMdToDocx } from './md-to-docx';
 import { resolvedMarkdown } from './value-resolve';
 import { staleValues, staleValuesWarning, valueFieldsOfDocx } from './value-staleness';
@@ -148,6 +148,11 @@ describe('the CLI', () => {
       await run(paper, '--to', 'md');
       expect(fs.readFileSync(path.join(dir, 'paper.resolved.md'), 'utf8')).toBe('---\nvalues: r.json\n---\n\nN = 1300.\n');
       await expect(run(paper, '--to', 'md', '--output', paper, '--force')).rejects.toThrow('--to md would overwrite the input');
+      // Nor a hard link to it, nor an empty --check, which would export
+      fs.linkSync(paper, path.join(dir, 'alias.md'));
+      await expect(run(paper, '--to', 'md', '--output', path.join(dir, 'alias.md'), '--force')).rejects.toThrow('--to md would overwrite the input');
+      expect(fs.readFileSync(paper, 'utf8')).toContain('{{< var n >}}');
+      await expect(run(paper, '--check', '')).rejects.toThrow('--check requires a .docx file');
     } finally {
       process.argv = argv;
       console.log = log;
@@ -198,5 +203,22 @@ describe('a value filled in in a grid table', () => {
     expect(resolvedMarkdown(joined, twelve).markdown).toBe(joined.replace('{{< var n >}}.5     ', '12.5' + ' '.repeat(16)));
     const listy = '+---------------------+\n| a                   |\n+=====================+\n| {{< var n >}}. x    |\n+---------------------+\n';
     expect(resolvedMarkdown(listy, twelve).markdown).toBe(listy.replace('{{< var n >}}. x    ', '12\\. x' + ' '.repeat(14)));
+  });
+});
+
+describe('review fixes', () => {
+  test('a value of ! before a link stays text', () => {
+    const set = readValues('---\nvalues: b.json\n---\n', DOC, resolver({ '/paper/b.json': '{"bang": "!"}' }));
+    expect(resolvedMarkdown('---\nvalues: b.json\n---\n\n{{< var bang >}}[label](figure.png)\n', set).markdown).toContain('\\![label](figure.png)');
+  });
+
+  test('a script change refreshes a preview though another read values since', () => {
+    const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/a.R': 'x\n', '/other/n.csv': 'term,estimate\nage,2\n', '/other/b.R': 'y\n' };
+    readValues('---\nvalues: m.csv from=a.R\n---\n', '/paper/one.md', resolver(files));
+    readValues('---\nvalues: n.csv from=b.R\n---\n', '/other/two.md', resolver(files));
+    expect(readsDependency('/paper/a.R')).toBe(true);
+    expect(readsDependency('/other/b.R')).toBe(true);
+    readValues('---\nvalues: m.csv\n---\n', '/paper/one.md', resolver(files));
+    expect(readsDependency('/paper/a.R')).toBe(false);
   });
 });

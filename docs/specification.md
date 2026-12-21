@@ -71,7 +71,7 @@ The frontmatter may also include citation-related fields (`csl`, `locale`, `zote
 | `value-digits` | Digits after the decimal mark in numbers that `{{< var >}}` and `{{< cell >}}` show, an Excel cell's in place of the digits Excel shows: `source` or an integer from 0 to 99. A shortcode's own `digits=` wins. |
 | `value-decimal-mark` | Decimal mark for those numbers: `source`, `point`, `comma`, or `midpoint`. |
 | `value-digit-grouping` | Digit grouping for those numbers: `source`, `none`, `comma`, `period`, `space`, or `thin-space`. |
-| `value-leading-zero` | `false` to drop the zero before the decimal mark (`.05`) in those numbers. Default `true`. A shortcode's `leading-zero=` wins. |
+| `value-leading-zero` | `false` to drop the zero before the decimal mark (`.05`) in those numbers, `true` to write it. Unset, a number keeps one, except that a zero a cell's text leaves off, as `.05 (.01 to .09)`, stays off. A shortcode's `leading-zero=` wins. |
 | `value-minus-sign` | The sign of negative numbers: `minus` for a true minus sign (−), `hyphen` for a hyphen (-), even where the file has −, or `source` (default) for the file's own. |
 | `value-rounding` | `half-up` (default) or `half-even`, how `digits=` rounds a tie in a JSON, YAML, CSV or TSV number. |
 | `value-strict` | `true` to stop export, writing nothing, while any value has a warning. Default `false`. The CLI's `--strict` does the same. |
