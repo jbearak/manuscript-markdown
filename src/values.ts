@@ -3150,9 +3150,11 @@ const yamlValues = (): typeof import('./yaml-values') => require('./yaml-values'
  *  yaml-values.ts): plain data's found as asked for, where no key is given
  *  twice (see lazyValues), from its nodes (see plainYamlTape) */
 export function flattenYaml(text: string): FlatValues | { error: string } {
-  const tape = lazyTables ? yamlValues().plainYamlTape(text) : undefined;
+  const yaml = yamlValues();
+  const tape = lazyTables ? yaml.plainYamlTape(text) : undefined;
   if (tape) return 'error' in tape ? tape : lazyValues(tape) ?? flattenTree(tapeTree(tape));
-  const read = yamlValues().yamlTree(text);
+  // Text that isn't plain, which the package reads, without a second look
+  const read = lazyTables ? yaml.packageYamlTree(text) : yaml.yamlTree(text);
   if ('error' in read) return read;
   const flat = flattenTree(read.tree);
   return { ...flat, warnings: [...read.warnings, ...flat.warnings] };
