@@ -728,8 +728,12 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const claimed = new WeakSet<ValueTree>();
   // The keys and rows a record's term or place gives, which yield to the
   // file's own (see visit)
-  const namedKeys = new Set<string>();
-  const namedRows = new Set<string>();
+  // file's own (see visit), each by the record's key it came by, and those
+  // records one of whose keys met the file's own, which give none
+  const namedKeys = new Map<string, string>();
+  const namedRows = new Map<string, string>();
+  const clashed = new Set<string>();
+  let aliasOf = '';
   // The first row of each key a file writes as a row, not a layout's
   // repeat, with where it is
   const ordinary = new Map<string, { fields: Map<string, Field>; place: string; cell?: string }>();
@@ -753,8 +757,13 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       if (had && node.alias && !(node.alias === 'model' && had.alias === 'format')) return;
       // A record's key by its term or place yields to a key the file gives
       // itself, before or after it, as `m.x.estimate` beside `m`'s records
-      if (had && named) return;
-      const aliased = had !== undefined && namedKeys.delete(key);
+      if (had && named) {
+        if (!namedKeys.has(key)) clashed.add(aliasOf);
+        return;
+      }
+      const by = had !== undefined ? namedKeys.get(key) : undefined;
+      if (by !== undefined) { clashed.add(by); namedKeys.delete(key); }
+      const aliased = by !== undefined;
       if (had && !had.alias && !aliased) {
         const places = node.cell !== undefined && had.cell !== undefined ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1);
         if (node.repeated === 'layout') {
@@ -780,7 +789,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
           field.name = name;
         }
         values.set(key, field);
-        if (named) namedKeys.add(key);
+        if (named) namedKeys.set(key, aliasOf);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
@@ -817,8 +826,10 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // differs only from the second is found too
       if (earlier) for (const [field, value] of index) if (!earlier.fields.has(field)) earlier.fields.set(field, value);
       // A row by a record's term yields to the file's own row of its key
+      if (named && key && index.size && rows.has(key) && !namedRows.has(key)) clashed.add(aliasOf);
+      if (!named && namedRows.has(key)) clashed.add(namedRows.get(key)!);
       if (key && index.size && (named ? !rows.has(key) : !rows.has(key) || namedRows.has(key) || rows.get(key)?.column && !node.column)) {
-        if (named) namedRows.add(key);
+        if (named) namedRows.set(key, aliasOf);
         else namedRows.delete(key);
         const first = index.values().next().value!;
         rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
@@ -832,8 +843,11 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       const record = node.items[0] as Extract<ValueTree, { kind: 'object' }>;
       const term = field && keyName(((record.entries.find(([entry]) => entry === field)![1] as Field).value as { text: string }).text);
       if (term && !record.entries.some(([entry]) => keyName(entry) === term)) {
-        visit(record, key ? key + '.0' : '0', undefined, undefined, true);
-        visit(record, key ? key + '.' + term : term, undefined, undefined, true);
+        for (const alias of [key ? key + '.0' : '0', key ? key + '.' + term : term]) {
+          aliasOf = alias;
+          visit(record, alias, undefined, undefined, true);
+        }
+        aliasOf = '';
       }
     } else {
       const list = fieldOf(node);
@@ -846,12 +860,21 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         for (const child of node.items) {
           const term = (child as Extract<ValueTree, { kind: 'object' }>).entries.find(([name]) => name === field)![1] as Field;
           const name = keyName((term.value as { text: string }).text);
-          visit(child, key ? key + '.' + name : name, undefined, undefined, true);
+          aliasOf = key ? key + '.' + name : name;
+          visit(child, aliasOf, undefined, undefined, true);
+          aliasOf = '';
         }
       }
     }
   };
   visit(tree, '');
+  // A record one of whose keys by its term or place met the file's own
+  // gives none of them, so no two of its keys disagree
+  if (clashed.size) {
+    for (const [key, by] of namedKeys) if (clashed.has(by)) values.delete(key);
+    for (const [key, by] of namedRows) if (clashed.has(by)) rows.delete(key);
+    for (const key of lists.keys()) if ([...clashed].some(by => key === by || key.startsWith(by + '.'))) lists.delete(key);
+  }
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
 }
 

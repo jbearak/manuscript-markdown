@@ -273,6 +273,16 @@ describe('CodeRabbit on #954', () => {
     expect(shownValue(read('e.json', '{"m":[{"term":"x","estimate":2}],"m.x.estimate":9}'), 'm.x.estimate', {})).toEqual({ text: '9' });
     expect(read('f.json', '[{"term":"x","estimate":2,"0":{"estimate":9}}]').warnings).toEqual([]);
     expect(shownValue(read('f.json', '[{"term":"x","estimate":2,"0":{"estimate":9}}]'), '0.estimate', {})).toEqual({ text: '9' });
+    // None of the record's term keys, its row too, where one met the file's own
+    const flat = read('h.json', '{"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}],"m.x.estimate":9}');
+    expect(flat.warnings).toEqual([]);
+    expect(shownValue(flat, 'm.x.estimate', {})).toEqual({ text: '9' });
+    expect(shownValue(flat, 'm.x', { format: 'est' }).text).toBeUndefined();
+    expect(shownValue(flat, 'm.y', { format: 'est' })).toEqual({ text: '2' });
+    const row = read('i.json', '{"m":[{"term":"x","estimate":1,"se":3},{"term":"y","estimate":2}],"m.x":{"estimate":9}}');
+    expect(shownValue(row, 'm.x', { format: 'est' })).toEqual({ text: '9' });
+    expect(row.values.has('m.x.se')).toBe(false);
+    expect(shownValue(row, 'm.0.se', {})).toEqual({ text: '3' });
     expect(shownValue(read('g.json', '{"x":{"estimate":7},"m":[{"term":"x","estimate":2},{"term":"y","estimate":3}]}'), 'x.estimate', {})).toEqual({ text: '7' });
   });
 
