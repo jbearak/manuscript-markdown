@@ -31,7 +31,7 @@ export async function valueFieldsOfDocx(docx: Uint8Array): Promise<ValueFieldPay
   const fields: ValueFieldPayload[] = [];
   for (const name of Object.keys(zip.files).filter(file => STORY.test(file)).sort()) {
     const xml = await zip.file(name)!.async('string');
-    for (const field of xml.matchAll(/<w:fldChar\b[^>]*w:fldCharType="begin"[^>]*\/>([\s\S]*?)<w:fldChar\b[^>]*w:fldCharType="separate"/g)) {
+    for (const field of xml.matchAll(/<w:fldChar\b[^>]*w:fldCharType=["']begin["'][^>]*>([\s\S]*?)<w:fldChar\b[^>]*w:fldCharType=["']separate["']/g)) {
       const instruction = [...field[1].matchAll(/<w:(?:instrText|delInstrText)\b[^>]*>([^<]*)<\/w:(?:instrText|delInstrText)>/g)].map(m => xmlText(m[1])).join('');
       const payload = valueFieldPayload(instruction);
       if (payload) fields.push(payload);

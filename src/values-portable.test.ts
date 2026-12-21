@@ -26,6 +26,12 @@ describe('a Word file\'s values against the files now', () => {
     const fields = await valueFieldsOfDocx(docx);
     expect(fields.map(field => field.src)).toEqual(['{{< var age.estimate >}}', '{{< var age format=est-ci >}}', '{{< var age.estimate >}}', '{{< var n.estimate >}}', '{{< var gone >}}']);
     expect(staleValues(fields, readValues(markdown, DOC, resolver(before)))).toEqual([]);
+    // A begin marker with a closing tag, as another writer may save it
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.split('<w:fldChar w:fldCharType="begin"/>').join("<w:fldChar w:fldCharType='begin'></w:fldChar>"));
+    expect(await valueFieldsOfDocx(await zip.generateAsync({ type: 'uint8array' }))).toHaveLength(fields.length);
     const after = readValues(markdown, DOC, resolver({ '/paper/m.csv': 'term,estimate,conf.low,conf.high\nage,0.30,0.2,0.4\n' }));
     const stale = staleValues(fields, after);
     expect(stale).toEqual([
