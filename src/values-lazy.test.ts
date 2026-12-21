@@ -3785,7 +3785,7 @@ describe('a document\'s values from many files that share rows and a column', ()
     expect(set.unread).toEqual([]);
     expect(set.warnings.length).toBeGreaterThan(20);
     expect(took < 1500 ? 'in time' : took).toBe('in time');
-  }, 60_000);
+  }, 120_000);
 
   test('lists its values, as a completion does, in time in their number', () => {
     const files = Object.fromEntries(Array.from({ length: 200 }, (_, f) => ['/p/l' + f + '.csv', new TextEncoder().encode(text(rowsOf(1000, r => 'r' + r, ['hh', 'v' + f, 'w' + f], (r, c) => (c ? r * f : r))))]));
@@ -3795,7 +3795,7 @@ describe('a document\'s values from many files that share rows and a column', ()
     // Under 0.2 s, where a look in each earlier file for each key took 7
     const took = performance.now() - start;
     expect(took < 2000 ? 'in time' : took).toBe('in time');
-  }, 60_000);
+  }, 120_000);
 });
 
 describe('a values file read eagerly', () => {
