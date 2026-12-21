@@ -4769,7 +4769,9 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
     const top = firstPart(longer.prefix.slice(shorter.prefix.length));
     const tops = needs.get(i) ?? new Map<string, number[]>();
     needs.set(i, tops);
-    tops.set(top, [...tops.get(top) ?? [], j]);
+    const at = tops.get(top);
+    if (at) at.push(j);
+    else tops.set(top, [j]);
   }));
   // Each key two give, value's and row's, with its sources
   const values = new Map<string, Set<number>>();
@@ -4780,22 +4782,28 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
   };
   for (const [i, tops] of needs) {
     const { flat, prefix } = sources[i];
-    // By the first part of their rest, so a key is looked for only in the
-    // sources its own meets, not each of a thousand sheets named as rows
-    const met = new Map<string, { rest: string; j: number }[]>();
+    // By their rest, which a key's start up to one of its dots is, so a key
+    // is looked for only in the sources it meets, not in each of a thousand
+    // sheets named as rows
+    const met = new Map<string, number[]>();
     for (const top of flat.lazy.tops()) {
-      const found = tops.get(top);
-      if (found) met.set(top, found.map(j => ({ rest: sources[j].prefix.slice(prefix.length), j })));
+      for (const j of tops.get(top) ?? []) {
+        const rest = sources[j].prefix.slice(prefix.length);
+        const at = met.get(rest);
+        if (at) at.push(j);
+        else met.set(rest, [j]);
+      }
       tops.delete(top);
       if (!tops.size) break;
     }
     if (!met.size) continue;
     for (const [own, map, row] of [[flat.values, values, false], [flat.rows, rows, true]] as const) {
       for (const key of own.keys()) {
-        for (const { rest, j } of met.get(firstPart(key)) ?? []) {
-          if (!key.startsWith(rest)) continue;
-          const other = sources[j].flat;
-          if (row ? other.rows.has(key.slice(rest.length)) : other.values.has(key.slice(rest.length))) add(map, prefix + key, i, j);
+        for (let dot = key.indexOf('.'); dot >= 0; dot = key.indexOf('.', dot + 1)) {
+          for (const j of met.get(key.slice(0, dot + 1)) ?? []) {
+            const other = sources[j].flat;
+            if (row ? other.rows.has(key.slice(dot + 1)) : other.values.has(key.slice(dot + 1))) add(map, prefix + key, i, j);
+          }
         }
       }
     }
