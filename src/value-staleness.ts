@@ -8,7 +8,7 @@
 
 import JSZip from 'jszip';
 import { valueSpanAt } from './inline-syntax';
-import { readValues, resolveValue, valueFieldPayload, type ValueFieldPayload, type ValueSet } from './values';
+import { readValues, resolveValue, usesVar, valueFieldPayload, type ValueFieldPayload, type ValueSet } from './values';
 import type { EmbedResolver } from './embed-preprocess';
 
 /** The parts of a .docx that hold text with fields */
@@ -74,7 +74,8 @@ export async function staleWarningFor(docx: Uint8Array, markdown: string, mdPath
 export async function checkDocxValues(docx: Uint8Array, markdown: string, mdPath: string, resolver: EmbedResolver, name: string): Promise<{ warning?: string; checked: number }> {
   const fields = await valueFieldsOfDocx(docx);
   if (!fields.length) return { checked: 0 };
-  const set = readValues(markdown, mdPath, resolver);
+  // The .docx's own var fields too, as from a section the Markdown includes
+  const set = readValues(markdown, mdPath, resolver, usesVar(markdown) || fields.some(field => usesVar(field.src)));
   if (set.unread.length) {
     return { checked: fields.length, warning: 'The values in ' + name + ' weren\'t checked against the values files, as ' + set.unread.join(', ') + ' can\'t be read from ' + mdPath + '.' };
   }

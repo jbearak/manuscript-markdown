@@ -231,13 +231,15 @@ let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedReso
  *  different values show the shortcode (see ValueSet.conflicts). A set
  *  read is never changed, so the last is given again where its frontmatter
  *  and files are the same. */
-export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
+/** `uses`: whether a var shortcode is used, where `markdown` isn't all the
+ *  text that may hold one, as a paper's sections or a .docx's fields */
+export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, uses = usesVar(markdown)): ValueSet {
   const range = frontmatterRange(markdown);
   const frontmatter = range ? markdown.slice(0, range.closingStart) : '';
   let files = valueFilesOf(markdown);
   // Quarto's _variables.yml, looked for only where a var shortcode may use
   // it, as most documents have none
-  if (!files.length && documentPath && resolver && !listsValues(markdown) && usesVar(markdown)) files = quartoVariables(documentPath, resolver);
+  if (!files.length && documentPath && resolver && !listsValues(markdown) && uses) files = quartoVariables(documentPath, resolver);
   let bytes: (Uint8Array | null)[] | undefined;
   // The times its files' from= files changed, which a stale warning reads
   let times: (number | undefined)[] = [];
