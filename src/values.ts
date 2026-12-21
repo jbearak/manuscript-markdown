@@ -258,7 +258,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array | null): boolean {
   return true;
 }
 
-let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
+let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; paths: string[]; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
  *  `resolver` relative to `documentPath`. Of two files, or two places in
@@ -306,7 +306,11 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       bytes = undefined;
     }
   }
+  // The files read, by their paths, as Quarto's _variables.yml in place of
+  // a _variables.yaml of the same bytes, whose warnings name it
+  const paths = files.map(file => file.path);
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
+    && lastRead.paths.length === paths.length && lastRead.paths.every((path, i) => path === paths[i])
     && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => (b === null ? bytes![i] === null : sameBytes(b, bytes![i])))
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
     // A stale file may since be committed, which changes no time, so
@@ -320,7 +324,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   // frontmatter export reads between a document's two reads, leaves the
   // last one kept; but not the document's own, whose values it no longer
   // lists, so a large set isn't kept for nothing
-  if (bytes?.length) lastRead = { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() };
+  if (bytes?.length) lastRead = { frontmatter, documentPath, resolver, paths, bytes, times, set, at: Date.now() };
   else if (documentPath !== undefined && lastRead?.documentPath === documentPath) lastRead = undefined;
   noteDependencies(documentPath, set);
   return set;
@@ -3304,7 +3308,13 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // made without the objects a row kept has (see LazyTable.peekRow)
   const peekRow = (key: string): ValueRow | undefined => {
     const r = rowIndex.get(key);
-    if (r === undefined) return flatRows.get(key);
+    if (r === undefined) {
+      // A column's row only as one, as a comparison of rows skips it,
+      // not its every keyed row's field
+      const c = transposed ? colIndex.get(key) : undefined;
+      if (c !== undefined && columnRows.includes(c)) return { fields: new Map(), line: grid.line(0), column: true };
+      return flatRows.get(key);
+    }
     const kept = rowCache.get(r);
     if (kept) return kept;
     const fields = new Map<string, Field>();

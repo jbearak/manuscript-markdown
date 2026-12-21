@@ -1151,3 +1151,35 @@ describe('whether a lazy file gives a key', () => {
     expect(looked).toBeGreaterThan(5000);
   });
 });
+
+describe('a document\'s values read again from another file of the same bytes', () => {
+  test('are read again, as Quarto\'s _variables.yml in place of _variables.yaml', () => {
+    const files: Record<string, string> = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yaml': 'n: 12\n' };
+    const resolver = {
+      resolveRelative: (_: string, relative: string) => '/p/' + relative,
+      readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null),
+    };
+    const markdown = 'N {{< var n >}}.\n';
+    expect(readValues(markdown, '/p/q.md', resolver).files).toEqual(['/p/_variables.yaml']);
+    files['/p/_variables.yml'] = files['/p/_variables.yaml'];
+    delete files['/p/_variables.yaml'];
+    expect(readValues(markdown, '/p/q.md', resolver).files).toEqual(['/p/_variables.yml']);
+  });
+});
+
+describe('a transposed table\'s column row compared with another file\'s row', () => {
+  test('is compared as a column\'s row only, as the eager reader skips it, making none of its fields', () => {
+    const files: Record<string, string> = {
+      '/p/t.csv': 'id,c0\nb,1\nr1,2\n',
+      // A row of the key c0, the first file's column row's
+      '/p/u.csv': 'id,v\nc0,9\n',
+    };
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+    const read = (eager: boolean) => {
+      readTablesEagerly(eager);
+      const set = readValues('---\nvalues: [t.csv, u.csv]\n---\n', '/p/col' + eager + '.md', resolver);
+      return { warnings: set.warnings, conflicts: [...set.conflicts], rows: [...set.rows.keys()], c0: set.rows.get('c0')?.column };
+    };
+    expect(read(false)).toEqual(read(true));
+  });
+});
