@@ -1171,8 +1171,9 @@ describe('a transposed table\'s column row compared with another file\'s row', (
   test('is compared as a column\'s row only, as the eager reader skips it, making none of its fields', () => {
     const files: Record<string, string> = {
       '/p/t.csv': 'id,c0\nb,1\nr1,2\n',
-      // A row of the key c0, the first file's column row's
-      '/p/u.csv': 'id,v\nc0,9\n',
+      // A row of the key c0, the first file's column row's, with a field b,
+      // a name of the first file's fields, so the two rows are compared
+      '/p/u.csv': 'id,b\nc0,9\n',
     };
     const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
     const read = (eager: boolean) => {
