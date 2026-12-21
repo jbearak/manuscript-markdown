@@ -4685,6 +4685,148 @@ function cutTable(table: LazyTableParts, full: number, partial: number): LazyTab
   return { ...table, flat: { ...own, values, rows, warnings: [], lazy }, warn: () => {} };
 }
 
+/** Whether a table would warn of nothing of its own, of no key or heading
+ *  given twice */
+function quietTable(table: LazyTableParts): boolean {
+  const counts = { repeats: 0, differing: 0 };
+  const conflicts = new Map<string, string>();
+  table.warn('', counts, [], conflicts);
+  return !counts.repeats && !counts.differing && !conflicts.size;
+}
+
+/** A workbook's keys that two or more of its sources give (see
+ *  lazyWorkbook): whether a source's key is one an earlier source gives,
+ *  so it's listed once, and the eager reader's warnings of each, told at
+ *  each source's place among them */
+interface SharedKeys {
+  later(source: number, key: string, row: boolean): boolean;
+  /** Whether an earlier source gives a row of a source's */
+  shadows(source: number): boolean;
+  warn(source: number, counts: RepeatCounts, warnings: string[], conflicts: Map<string, string>): void;
+}
+
+/**
+ * The keys two or more of a workbook's sources give, each source a table's
+ * keys after its prefix, in the eager reader's order, as sheets `Trial` and
+ * `Trial.2` both may give `Trial.2.x`, of the first's row `2` and the
+ * second's `x`, or the first sheet without its name and a sheet `Notes`
+ * both may give `Notes.source.n`. A key's first source gives it, as
+ * flattenTree keeps the first, and each later one is warned of where the
+ * eager reader reaches it, as flattenTree warns: a value the same as the
+ * first's as given twice, one that differs as showing its shortcode, and a
+ * row with a field that differs as showing its shortcode. Found without
+ * listing a table's keys where no first part of its keys is the rest of a
+ * longer prefix's start, as row `2` is of `Trial.2.`. Undefined, so the
+ * workbook is read eagerly, where a table that gives such a key warns of
+ * its own, has a format alias or is read by column too, its key's row,
+ * which flattenTree reads by other rules.
+ */
+function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: string; quiet: () => boolean }[]): SharedKeys | undefined {
+  const none: SharedKeys = { later: () => false, shadows: () => false, warn: () => {} };
+  // Of each source, the first parts of its keys that would meet a longer
+  // prefix's rest, as `2` of `Trial.` beside `Trial.2.`, each with those
+  // sources
+  const needs = new Map<number, Map<string, number[]>>();
+  sources.forEach((longer, j) => sources.forEach((shorter, i) => {
+    if (longer.prefix.length <= shorter.prefix.length || !longer.prefix.startsWith(shorter.prefix)) return;
+    const top = firstPart(longer.prefix.slice(shorter.prefix.length));
+    const tops = needs.get(i) ?? new Map<string, number[]>();
+    needs.set(i, tops);
+    tops.set(top, [...tops.get(top) ?? [], j]);
+  }));
+  // Each key two give, value's and row's, with its sources
+  const values = new Map<string, Set<number>>();
+  const rows = new Map<string, Set<number>>();
+  const add = (map: Map<string, Set<number>>, key: string, i: number, j: number) => {
+    const found = map.get(key) ?? new Set<number>();
+    map.set(key, found.add(i).add(j));
+  };
+  for (const [i, tops] of needs) {
+    const { flat, prefix } = sources[i];
+    const met: { rest: string; j: number }[] = [];
+    for (const top of flat.lazy.tops()) {
+      for (const j of tops.get(top) ?? []) met.push({ rest: sources[j].prefix.slice(prefix.length), j });
+      tops.delete(top);
+      if (!tops.size) break;
+    }
+    if (!met.length) continue;
+    for (const [own, map, row] of [[flat.values, values, false], [flat.rows, rows, true]] as const) {
+      for (const key of own.keys()) {
+        for (const { rest, j } of met) {
+          if (!key.startsWith(rest)) continue;
+          const other = sources[j].flat;
+          if (row ? other.rows.has(key.slice(rest.length)) : other.values.has(key.slice(rest.length))) add(map, prefix + key, i, j);
+        }
+      }
+    }
+  }
+  if (!values.size && !rows.size) return none;
+  // Each source's warnings of a key an earlier one gives, in the order the
+  // eager reader reaches them: its cell's row, a row's values before the
+  // row, by column, a row's key alone before its columns'
+  const involved = new Set<number>();
+  for (const map of [values, rows]) for (const found of map.values()) for (const i of found) involved.add(i);
+  for (const i of involved) if (sources[i].flat.lazy.alias || !sources[i].quiet()) return undefined;
+  interface Told { row: number; col: number; isRow: boolean; key: string; first: number; source: number }
+  const told: Told[] = [];
+  const placeOf = (cell: string | undefined) => {
+    const at = cell && /([A-Z]+)(\d+)$/.exec(cell);
+    if (!at) return { row: -1, col: -1 };
+    let col = 0;
+    for (const letter of at[1]) col = col * 26 + letter.charCodeAt(0) - 64;
+    return { row: Number(at[2]), col };
+  };
+  const fieldOf = (i: number, key: string) => sources[i].flat.values.get(key.slice(sources[i].prefix.length))!;
+  const rowOf = (i: number, key: string) => sources[i].flat.rows.get(key.slice(sources[i].prefix.length))!;
+  for (const [map, isRow] of [[values, false], [rows, true]] as const) {
+    for (const [key, found] of map) {
+      const [first, ...later] = [...found].sort((a, b) => a - b);
+      for (const source of [first, ...later]) if (isRow && rowOf(source, key).column) return undefined;
+      for (const source of later) {
+        const { row, col } = placeOf(isRow ? rowOf(source, key).cell : fieldOf(source, key).cell);
+        told.push({ row, col, isRow, key, first, source });
+      }
+    }
+  }
+  told.sort((a, b) => a.source - b.source || a.row - b.row || Number(a.isRow) - Number(b.isRow) || a.col - b.col || a.key.length - b.key.length);
+  // Each row's fields given so far, by its key, as flattenTree keeps them
+  const given = new Map<string, Map<string, Field>>();
+  let next = 0;
+  const shadowed = new Set(told.filter(one => one.isRow).map(one => one.source));
+  return {
+    shadows: source => shadowed.has(source),
+    later: (source, key, row) => {
+      const found = (row ? rows : values).get(key);
+      if (!found) return false;
+      for (const other of found) if (other < source) return true;
+      return false;
+    },
+    warn(source, counts, warnings, conflicts) {
+      for (; next < told.length && told[next].source <= source; next++) {
+        const { key, first, isRow } = told[next];
+        const at = (a: { cell?: string; line: number }, b: { cell?: string; line: number }) => (a.cell !== undefined && b.cell !== undefined ? a.cell + ' and ' + b.cell : 'lines ' + (a.line + 1) + ' and ' + (b.line + 1));
+        if (isRow) {
+          let fields = given.get(key);
+          if (!fields) given.set(key, fields = new Map(rowOf(first, key).fields));
+          const index = rowOf(told[next].source, key).fields;
+          const differs = conflicts.has(key) ? undefined : disagreement(fields, index);
+          if (differs !== undefined) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + at(fields.get(differs)!, index.get(differs)!) + ', with different values, so it shows its shortcode.');
+          for (const [name, field] of index) if (!fields.has(name)) fields.set(name, field);
+          continue;
+        }
+        const had = fieldOf(first, key), node = fieldOf(told[next].source, key);
+        if (sameValue(had.value, node.value)) {
+          if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + at(had, node) + '; the first is used.');
+        } else if (!conflicts.has(key)) {
+          const message = 'Value `' + key + '` is given twice, at ' + at(had, node) + ', as ' + shownText(had.value) + ' and ' + shownText(node.value) + ', so it shows its shortcode.';
+          conflicts.set(key, message);
+          if (++counts.differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
+        }
+      }
+    },
+  };
+}
+
 /** A table's values past those a workbook gives, none, but its cells and
  *  headers (see cutTable) */
 function noValues(flat: FlatValues & { lazy: LazyTable }): FlatValues & { lazy: LazyTable } {
@@ -4708,7 +4850,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
    *  table, where its header row has a cell, with the grid row of each of
    *  the sheet's rows that hold a cell (see sheetGrid), and its cells'
    *  fields of no table, by place */
-  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field>; past?: boolean }
+  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field>; quiet?: boolean; empty?: boolean }
   const parts: Part[] = [];
   const sheetNames = new Map<string, string>();
   // The values the sheets may still give, and whether they give more, as
@@ -4750,59 +4892,64 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     const cost = table.columns && table.keyedRows() * table.columns;
     if (over) {
       part.table = { ...table, flat: noValues(table.flat) };
-      part.past = true;
+      part.empty = part.quiet = true;
     } else if (cost > left) {
       over = true;
       const cut = cutTable(table, Math.floor(left / table.columns), left % table.columns);
       if (!cut) return { eager: 'workbook-over-budget' };
       part.table = cut;
-      part.past = true;
+      part.quiet = true;
     } else left -= cost;
   }
-  // The sheets of tables by their names' first parts, none two's the same,
-  // so a key with a sheet's name is that sheet's
-  const tables = parts.filter(part => part.table);
-  const byTop = new Map<string, Part>();
-  for (const part of tables) {
-    if (byTop.has(firstPart(part.key))) return { eager: 'workbook-keys-meet' };
-    byTop.set(firstPart(part.key), part);
-  }
-  // Whether a key of the first sheet, without its name, starts as a
-  // sheet's name does, as a row `Notes` beside a sheet `Notes`; where one
-  // does, none is a key, value's or row's, the sheet gives too, so a key
-  // is the sheet's or the first's, as the eager reader keeps the first of
-  // two
+  // The sheets that give keys, and the first, whose keys are given without
+  // its name too
+  const tables = parts.filter(part => part.table && !part.empty);
   const bare = tables.find(part => part.first);
-  let meets = false;
-  if (bare) for (const top of bare.table!.flat.lazy.tops()) if (byTop.has(top)) { meets = true; break; }
-  if (meets) {
-    const own = bare!.table!.flat;
-    for (const map of [own.values, own.rows]) {
-      for (const key of map.keys()) {
-        const part = byTop.get(firstPart(key));
-        const rest = key.slice(part ? part.key.length + 1 : 0);
-        if (part && key.startsWith(part.key + '.') && (part.table!.flat.values.has(rest) || part.table!.flat.rows.has(rest))) return { eager: 'workbook-keys-meet' };
-      }
-    }
+  /** Where a key may come from: a sheet's table, its keys after `prefix`,
+   *  its name and a dot, or the first's without; in the eager reader's
+   *  order, as flattenTree keeps the first of two that give a key */
+  interface Source { part: Part; prefix: string; order: number }
+  const sources: Source[] = [];
+  for (const part of tables) {
+    sources.push({ part, prefix: part.key + '.', order: sources.length });
+    if (part === bare) sources.push({ part, prefix: '', order: sources.length });
   }
-  // A key's sheet, which gives it by `gives`, where the first's could too,
-  // and the key within its table
-  const route = (key: string, gives: (flat: FlatValues, key: string) => boolean): [Part, string] | undefined => {
-    const part = byTop.get(firstPart(key));
-    if (part && key.startsWith(part.key + '.')) {
-      const rest = key.slice(part.key.length + 1);
-      if (!meets || gives(part.table!.flat, rest)) return [part, rest];
+  const bySheet = new Map(sources.filter(source => source.prefix).map(source => [source.prefix.slice(0, -1), source]));
+  const bareSource = sources.find(source => !source.prefix);
+  // The sources of a key, in order: the first sheet's, without its name,
+  // and each sheet's whose name and a dot start it, as sheets `A` and
+  // `A.b` both may give `A.b.c`
+  const sourcesOf = (key: string): Source[] => {
+    const found = bareSource ? [bareSource] : [];
+    for (let dot = key.indexOf('.'); dot > 0; dot = key.indexOf('.', dot + 1)) {
+      const source = bySheet.get(key.slice(0, dot));
+      if (source) found.push(source);
     }
-    if (part && !meets) return undefined;
-    return bare ? [bare, key] : undefined;
+    return found.length > 1 ? found.sort((a, b) => a.order - b.order) : found;
+  };
+  // Where two sources give one key, read lazily only where the eager
+  // reader's warnings of it can be told from each source's cells (see
+  // sharedKeys)
+  const found = sharedKeys(sources.map(({ part, prefix }) => ({ flat: part.table!.flat, prefix, quiet: () => !!part.quiet || quietTable(part.table!) })));
+  if (found === undefined) return { eager: 'workbook-keys-meet' };
+  const shared: SharedKeys = found;
+  // A key's source, the first that gives it by `gives` where there are two
+  // or more, and the key within its table
+  const route = (key: string, gives: (flat: FlatValues, key: string) => boolean): [Part, string] | undefined => {
+    const found = sourcesOf(key);
+    for (const source of found) {
+      const rest = key.slice(source.prefix.length);
+      if (found.length === 1 || gives(source.part.table!.flat, rest)) return [source.part, rest];
+    }
+    return undefined;
   };
   const givesValue = (flat: FlatValues, key: string) => flat.values.has(key);
   const givesRow = (flat: FlatValues, key: string) => flat.rows.has(key);
   // Each table's keys, each sheet's with its name, the first's without too
-  function* listed(of: (table: FlatValues & { lazy: LazyTable }) => Iterable<string>): Generator<string> {
-    for (const part of tables) {
-      for (const key of of(part.table!.flat)) yield part.key + '.' + key;
-      if (part === bare) yield* of(part.table!.flat);
+  // each key two give once, its first's
+  function* listed(of: (table: FlatValues & { lazy: LazyTable }) => Iterable<string>, rows = false): Generator<string> {
+    for (const [i, { part, prefix }] of sources.entries()) {
+      for (const key of of(part.table!.flat)) if (!shared.later(i, prefix + key, rows)) yield prefix + key;
     }
   }
   // A value of a sheet's key with its name, its parent's with it too, made once
@@ -4821,7 +4968,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   const rows = new LazyMap<ValueRow>(key => {
     const at = route(key, givesRow);
     return at && at[0].table!.flat.rows.get(at[1]);
-  }, () => listed(flat => flat.rows.keys()), key => {
+  }, () => listed(flat => flat.rows.keys(), true), key => {
     const at = route(key, givesRow);
     return !!at && at[0].table!.flat.rows.has(at[1]);
   });
@@ -4902,12 +5049,15 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     const part = byLower.get(lower.slice(0, dot));
     return part && part.key + '.' + lower.slice(dot + 1).toUpperCase();
   });
+  // Each table's column names, a sheet's past the values read too, as the
+  // eager reader finds them before it reads values
   const headers: HeaderName[] = [];
-  for (const part of tables) {
-    const own = part.table!.flat.headers ?? [];
+  for (const part of parts) {
+    if (!part.table) continue;
+    const own = part.table.flat.headers ?? [];
     const prefix = part.key + '.';
     pushAll(headers, own.map(header => ({ ...header, sheet: prefix, ...(header.row ? { row: prefix + header.row } : {}) })));
-    if (part === bare) pushAll(headers, own);
+    if (part.first) pushAll(headers, own);
   }
   if (headerRow !== undefined && headerRow !== NO_HEADER && !book.sheets.some(sheet => parser.sheetRowAt(sheet, headerRow) >= 0)) {
     warnings.push(noSheetRow(headerRow));
@@ -4916,12 +5066,12 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   // without, as flattenTree reads them, counted together
   const counts = { repeats: 0, differing: 0 };
   const conflicts = new Map<string, string>();
-  for (const part of tables) {
-    // A cut table warns of nothing (see cutTable), nor a later one, of no values
-    if (part.past) continue;
-    part.table!.warn(part.key + '.', counts, warnings, conflicts);
-    if (part === bare) part.table!.warn('', counts, warnings, conflicts);
-  }
+  sources.forEach((source, i) => {
+    // A cut table warns of nothing (see cutTable), and one that gives a key
+    // another gives, as its source, warns of that alone
+    if (!source.part.quiet) source.part.table!.warn(source.prefix, counts, warnings, conflicts);
+    shared.warn(i, counts, warnings, conflicts);
+  });
   if (counts.repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(counts.repeats));
   if (counts.differing > MAX_REPEAT_WARNINGS) warnings.push(moreDiffering(counts.differing));
   if (book.truncated) warnings.push(workbookTruncated());
@@ -4929,7 +5079,10 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   let columns: Set<string> | undefined;
   return { values, lists: new Map(), rows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: {
     get columns() {
-      return columns ??= new Set(tables.flatMap(part => [...part.table!.flat.lazy.columns]));
+      // A source's rows' fields, but those of a row an earlier source gives
+      return columns ??= new Set(sources.flatMap(({ part, prefix }, i) => (shared.shadows(i)
+        ? [...part.table!.flat.rows].flatMap(([key, row]) => (shared.later(i, prefix + key, true) ? [] : [...row.fields.keys()]))
+        : [...part.table!.flat.lazy.columns])));
     },
     peekRow(key) {
       const at = route(key, givesRow);

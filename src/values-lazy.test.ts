@@ -2546,7 +2546,7 @@ function expectSameWorkbook(eager: FlatValues, lazy: FlatValues, names: string[]
 describe('the lazy reader of a workbook', () => {
   test('agrees with the eager one on 2500 random workbooks, of several sheets, keys right of column A, rows given twice and titles', () => {
     const next = random(20270201);
-    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0, meets: 0, collide: 0, collideSheets: 0 };
+    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0, meets: 0, collide: 0, collideSheets: 0, alike: 0, across: 0 };
     for (let i = 0; i < 2500; i++) {
       const { bytes, names } = randomWorkbook(next);
       for (const headerRow of [undefined, 0, 1, 2, -2]) {
@@ -2569,6 +2569,14 @@ describe('the lazy reader of a workbook', () => {
         const collisions = sheetCollisions(lazy);
         if (collisions) counts.collide++;
         if (collisions > 1) counts.collideSheets++;
+        // Two sheets' names that start alike, as `Model` and `Model.1`
+        if (new Set(names.map(name => keyName(name).split('.')[0])).size < names.length) counts.alike++;
+        // A key two sheets give, or the first without its name and a
+        // sheet, warned of by their cells
+        if ([...lazy.warnings, ...(lazy.conflicts ?? new Map()).values()].some(warning => {
+          const at = /given twice, at (\S+)!\S+ and (\S+)!/.exec(warning);
+          return at && at[1] !== at[2];
+        })) counts.across++;
       }
     }
     // Enough of each kind read lazily to test it at all
@@ -2582,6 +2590,51 @@ describe('the lazy reader of a workbook', () => {
     // under its name and without
     expect(counts.collide).toBeGreaterThan(500);
     expect(counts.collideSheets).toBeGreaterThan(400);
+    expect(counts.alike).toBeGreaterThan(600);
+  }, 240_000);
+});
+
+describe('the lazy reader of a workbook two of whose sheets give one key', () => {
+  test('agrees with the eager one on 3000 random workbooks of sheets named alike and the first\'s rows named as sheets', () => {
+    const next = random(20270204);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { lazy: 0, across: 0, differ: 0, rows: 0, three: 0, eager: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const names: string[] = [];
+      for (let n = 2 + Math.floor(next() * 3); n > 0; n--) {
+        const name = pick(['S', 'S.2', 'S.2.a', 'M', 'Results']);
+        if (!names.includes(name)) names.push(name);
+      }
+      const json: Record<string, (string | number | null)[][]> = {};
+      for (const name of names) {
+        const columns = ['x', 'n', 'value', 'c1'].filter(() => next() < 0.5);
+        const keys = ['x', 'k1', '2', 'a', 'S.x', 'S.k1', 'S.2.x', 'S.2.a.x', '2.x', '2.a', 'M.k1', 'M.x'].filter(() => next() < 0.4);
+        // At times a key given twice or a statistic's, `se`, whose table is
+        // read by column too
+        if (next() < 0.1) keys.push(pick(['se', ...keys]));
+        json[name] = [['term', ...columns], ...keys.map(key => [key, ...columns.map(() => pick([1, 2, 2, null]))])];
+      }
+      const bytes = workbookOf(JSON.stringify(json));
+      const { eager, lazy } = bothWorkbooks(bytes, undefined);
+      expectSameWorkbook(eager, lazy, names, undefined);
+      if (!lazy.lazy) {
+        counts.eager++;
+        continue;
+      }
+      counts.lazy++;
+      const told = [...lazy.warnings, ...(lazy.conflicts ?? new Map()).values()].map(warning => /^(Value|Row) `([^`]*)` is given twice, at (\S+)!\S+ and (\S+)!/.exec(warning)).filter(at => at && at[3] !== at[4]);
+      if (told.length) counts.across++;
+      if (told.some(at => at![0].startsWith('Value') && (lazy.conflicts ?? new Map()).has(at![2]))) counts.differ++;
+      if (told.some(at => at![1] === 'Row')) counts.rows++;
+      // A key three sources give, as the first sheet's `S.2.x`, sheet S's
+      // `2.x` and sheet S.2's `x`
+      if (new Set(told.map(at => at![1] + at![2])).size < told.length) counts.three++;
+    }
+    expect(counts.lazy).toBeGreaterThan(2500);
+    expect(counts.across).toBeGreaterThan(500);
+    expect(counts.differ).toBeGreaterThan(350);
+    expect(counts.rows).toBeGreaterThan(300);
+    expect(counts.three).toBeGreaterThan(300);
   }, 240_000);
 });
 
@@ -2932,7 +2985,10 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['yaml-empty', '# nothing\n', flattenYaml],
   ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
   ['yaml-other', 'a: b: c\n', flattenYaml],
-  ['workbook-keys-meet', '{"Results":[["term","n"],["Model.x",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
+  // A first sheet's row `Model.x`, given twice, which it warns of itself,
+  // and sheet `Model`'s row `x`, as the eager reader warns of each where it
+  // reaches it
+  ['workbook-keys-meet', '{"Results":[["term","n"],["Model.x",1],["Model.x",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
   // Its values cut partway through a table one of whose keys is given
   // twice, which the eager reader warns of only up to where it stops
   ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + (r % 999) + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
