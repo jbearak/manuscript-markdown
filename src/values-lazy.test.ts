@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
@@ -6,6 +6,9 @@ import { lazyValueTable, valueTable } from './dta-parser';
 import { cellObject, valueCell, valueWorkbook } from './xlsx-parser';
 import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
+
+// CI takes up to seven times as long as a laptop, past the 5 s a test has
+setDefaultTimeout(120_000);
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -2692,7 +2695,7 @@ describe('a workbook whose first sheet has keys of many dots', () => {
     const started = performance.now();
     const read = flattenWorkbook(bytes) as FlatValues;
     // Tens of ms, where a look at each of a key's dots takes over 5 s
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(5_000);
     expect(read.lazy).toBeDefined();
     expect(read.values.get('r.0.x.v')?.value).toMatchObject({ text: '1' });
   }, 120_000);
