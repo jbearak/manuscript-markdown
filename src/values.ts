@@ -1668,7 +1668,7 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undef
   // A large object's members by name, made the first time one is looked for
   const byName = new Map<number, Map<string, number>>();
   // The name of `names`, an object's members' or an array's terms, that
-  // `rest` starts with, of which there's one at most (see scanJson)
+  // `rest` starts with, of which there's one at most (see tapeKeys)
   const headIn = (names: Map<string, number>, rest: string): string | undefined => {
     if (names.has(rest)) return rest;
     for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
