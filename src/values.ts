@@ -1742,7 +1742,7 @@ function tapeKeys(tape: ValueTape): TapeKeys {
             if (head !== undefined) isHead.add(head);
           }
         }
-        heads.push(...[...isHead].sort((a, b) => a - b));
+        pushAll(heads, [...isHead].sort((a, b) => a - b));
       }
       lastNames = names;
       lastHeads = heads;
