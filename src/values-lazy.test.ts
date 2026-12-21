@@ -2189,10 +2189,10 @@ describe('a document\'s values from tables read by column too, with dotted keys 
  * each with a file that is, and why it's left so: a layout tableEntries
  * reads, which a research file of a million cells doesn't have, keys that
  * give one key twice, which the eager reader warns of, text that isn't
- * JSON or YAML, which gives an error, YAML the package reads, rare in data
- * files, as R's and Python's writers give none, and workbooks, which
- * SheetJS reads in full first (see values-memory-bench.ts for each one's
- * memory beside R's).
+ * JSON or YAML, which gives an error, YAML the package reads, as anchors,
+ * tags, tabs and flow mappings, which R's yaml::write_yaml doesn't write,
+ * and workbooks (see values-memory-bench.ts for each one's memory beside
+ * R's).
  */
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],

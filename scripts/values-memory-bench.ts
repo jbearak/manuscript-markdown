@@ -13,7 +13,7 @@
 //
 // Writes its files under a temporary folder and prints a table.
 
-import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { writeDta } from '@jbearak/dta-parser';
@@ -98,7 +98,7 @@ if (knitr) runs.push(['R, empty', ['Rscript', '-e', 'cat(1)']]);
 
 // Each kind at its limit: 1,000,000 cells of a table, the header within
 // it, and 16 MB of JSON or YAML
-const cases: { label: string; file: string; listing?: string; key: string; reader?: [string, string, string]; readerLabel?: string; docx?: boolean }[] = [];
+const cases: { label: string; file: string; listing?: string; key: string; reader?: [string, string, string]; readerLabel?: string; docx?: boolean; shortcode?: 'cell' }[] = [];
 for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M cells', 99_999, false], ['CSV, 1M cells of 15-character numbers', 99_999, true]] as const) {
   const file = csv(label.replace(/\W+/g, '-') + '.csv', table(rows, 'own', real));
   cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
@@ -225,13 +225,13 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   }
   // A 1M-cell table whose header-row= is past its last row, or its last
   const wide = csv('wide.csv', table(99_999, 'own', true));
-  cases.push({ label: 'table-header-past-end: CSV, 1M cells, header-row=200000', file: wide, listing: wide + ' header-row=200000', key: 'J100000', reader: readCsv });
-  cases.push({ label: 'table-no-rows: CSV, 1M cells, header-row= its last row', file: wide, listing: wide + ' header-row=100000', key: 'J100000', reader: readCsv });
+  cases.push({ label: 'table-header-past-end: CSV, 1M cells, header-row=200000', file: wide, listing: wide + ' header-row=200000', key: 'J100000', reader: readCsv, shortcode: 'cell' });
+  cases.push({ label: 'table-no-rows: CSV, 1M cells, header-row= its last row', file: wide, listing: wide + ' header-row=100000', key: 'J100000', reader: readCsv, shortcode: 'cell' });
   // One column of 1M ids, as a list of participants
   {
     const lines = ['id'];
     for (let r = 0; r < 999_998; r++) lines.push('p' + r);
-    cases.push({ label: 'table-one-cell-header: CSV, 1M rows of one column', file: csvOf('one-column.csv', lines), key: 'A999999', reader: readCsv });
+    cases.push({ label: 'table-one-cell-header: CSV, 1M rows of one column', file: csvOf('one-column.csv', lines), key: 'A999999', reader: readCsv, shortcode: 'cell' });
   }
   // Stata's equation:variable headings over 100k terms' rows
   {
@@ -246,7 +246,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
       lines.push(['estimates', 'x' + t, 'estimate', ...Array.from({ length: 5 }, draw.real)].join(','));
       lines.push(['estimates', 'x' + t, 'std.error', ...Array.from({ length: 5 }, () => '(' + Math.abs(draw.real()) + ')')].join(','));
     }
-    cases.push({ label: 'table-modelsummary: CSV, 1M cells, five models', file: csvOf('modelsummary.csv', lines), key: 'x62498.(5)', reader: readCsv });
+    cases.push({ label: 'table-modelsummary: CSV, 1M cells, five models', file: csvOf('modelsummary.csv', lines), key: 'x62498._5_', reader: readCsv });
   }
   // esttab's results of 200k terms with a 95% CI over two columns, one
   // term t, as a time trend, which names a statistic
@@ -267,7 +267,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     const columns = 60_000;
     const lines = [',' + Array.from({ length: columns }, (_, c) => 'eq' + (c % 2)).join(','), ',' + Array.from({ length: columns }, (_, c) => 'v' + c).join(',')];
     for (const stat of ['b', 'se', 'z', 'pvalue', 'll', 'ul', 'df', 'crit', 'eform']) lines.push(stat + ',' + Array.from({ length: columns }, draw.real).join(','));
-    cases.push({ label: 'table-two-level-header: CSV, a Stata matrix of 540k cells, putexcel\'s two header rows', file: csvOf('putexcel.csv', lines), key: 'b.v59999', reader: readCsv });
+    cases.push({ label: 'table-two-level-header: CSV, a Stata matrix of 540k cells, putexcel\'s two header rows', file: csvOf('putexcel.csv', lines), key: 'b.eq0', reader: readCsv });
   }
   // esttab's results of 200k factor terms, as Stata's 1.foreign, with a
   // 95% CI over two columns
@@ -280,7 +280,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   {
     const lines = ['term,estimate,std.error,statistic,p.value,conf.low,conf.high'];
     for (let r = 0; r < 142_856; r++) lines.push([(r % 5) + '.v' + r, ...Array.from({ length: 6 }, draw.real)].join(','));
-    cases.push({ label: 'table-dotted-columns: CSV, 1M cells, factor terms as 1.foreign, broom\'s headings', file: csvOf('dotted-columns.csv', lines), key: '0.v142855.std_error', reader: readCsv });
+    cases.push({ label: 'table-dotted-columns: CSV, 1M cells, factor terms as 1.foreign, broom\'s headings', file: csvOf('dotted-columns.csv', lines), key: '0.v142855.std.error', reader: readCsv });
   }
   // A narrow table of 500k rows, of which some keys are another's and its
   // one column's name, as `r1` and `r1.value`
@@ -298,7 +298,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   // names a name given twice, written by jsonlite
   {
     const rows = tidy(80_000).map(record => ({ term: record.term, x: record.estimate, 'x.1': record['std.error'], statistic: record.statistic, 'p.value': record['p.value'], 'conf.low': record['conf.low'], 'conf.high': record['conf.high'] }));
-    cases.push({ label: 'names-meet: JSON, 80k records with fields x and x.1', file: write('names-meet.json', JSON.stringify(rows)), key: 'x79999.p_value', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$x, 1)'] });
+    cases.push({ label: 'names-meet: JSON, 80k records with fields x and x.1', file: write('names-meet.json', JSON.stringify(rows)), key: 'x79999.p.value', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$x, 1)'] });
   }
   // broom::tidy() of 80k factor terms, as Stata's 1.foreign, or terms one
   // of which starts with another, as age and age.sq
@@ -342,8 +342,8 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   }
 }
 
-for (const { label, file, listing, key, reader, readerLabel, docx } of cases) {
-  const one = doc(file + (listing ? '.listed' : '') + '.md', listing ?? file, 'Result {{< var ' + key + ' >}}.');
+for (const { label, file, listing, key, reader, readerLabel, docx, shortcode } of cases) {
+  const one = doc(file + (listing ? '.listed' : '') + (shortcode ? '.' + shortcode : '') + '.md', listing ?? file, 'Result {{< ' + (shortcode ?? 'var') + ' ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
   if (docx) runs.push([label + ', Word export', ['bun', cli, one, '--to', 'docx', '--force']]);
   if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + (readerLabel ?? reader[0]), r(reader[0], file, reader[2])]);
@@ -375,5 +375,9 @@ console.log('| Run | Peak RSS | Seconds |\n| --- | --- | --- |');
 for (const [label, command] of runs) {
   if (only && !label.includes(only)) continue;
   const { mb, seconds, ok } = measure(command);
-  console.log('| ' + label + ' | ' + (ok ? mb.toFixed(0) + ' MB' : 'failed') + ' | ' + seconds.toFixed(2) + ' |');
+  // Of an export to Markdown, whether it shows its value, as a key it
+  // misses takes another path, the missing key's hint
+  const md = command[0] === 'bun' && command.at(-2) === 'md' ? join(dir, command[2].replace(/\.md$/, '.resolved.md')) : undefined;
+  const missed = md && existsSync(md) && readFileSync(md, 'utf8').includes('{{<') ? ' (shows its shortcode)' : '';
+  console.log('| ' + label + missed + ' | ' + (ok ? mb.toFixed(0) + ' MB' : 'failed') + ' | ' + seconds.toFixed(2) + ' |');
 }

@@ -2978,8 +2978,9 @@ export function readTablesEagerly(eager: boolean): void {
  *   record's fields' names.
  * - `yaml-…`: a YAML text outside the subset plainYamlTape reads (see
  *   YamlNotPlain), which the `yaml` package reads.
- * - `xlsx`: a workbook, which SheetJS reads in full before any cell is
- *   asked for.
+ * - `xlsx`: a workbook, which SheetJS reads in full, in about 1.3 times
+ *   what R's readxl takes, and valueSheets and tableEntries then read in
+ *   full, which is most of its memory.
  */
 export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
   | `yaml-${YamlNotPlain}` | 'xlsx';
