@@ -3020,7 +3020,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
   // A plain table, found only as asked for
   const lazy = lazyTables ? lazyTable(csvGrid(parsed, lines, forced), headerRow) : undefined;
   if (lazy) {
-    if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, its header among them, were read.');
+    if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, counting any header row, were read.');
     return lazy;
   }
   const rows = new Map<number, TableRow>();
@@ -3039,7 +3039,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
   const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow, 0, c => String(c), budget) });
   flat.headers = budget.headers;
-  if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, its header among them, were read.');
+  if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, counting any header row, were read.');
   if (budget.over) flat.warnings.push('The table gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
   if (headerRow !== undefined && headerRow !== NO_HEADER && !rows.has(headerRow)) flat.warnings.push('The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.');
   return { ...flat, cells };
