@@ -342,8 +342,9 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   }
 }
 
-for (const { label, file, listing, key, reader, readerLabel, docx, shortcode } of cases) {
-  const one = doc(file + (listing ? '.listed' : '') + (shortcode ? '.' + shortcode : '') + '.md', listing ?? file, 'Result {{< ' + (shortcode ?? 'var') + ' ' + key + ' >}}.');
+for (const [index, { label, file, listing, key, reader, readerLabel, docx, shortcode }] of cases.entries()) {
+  // Its own document, as two cases may read one file listed alike
+  const one = doc(index + '-' + file + (listing ? '.listed' : '') + (shortcode ? '.' + shortcode : '') + '.md', listing ?? file, 'Result {{< ' + (shortcode ?? 'var') + ' ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
   if (docx) runs.push([label + ', Word export', ['bun', cli, one, '--to', 'docx', '--force']]);
   if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + (readerLabel ?? reader[0]), r(reader[0], file, reader[2])]);

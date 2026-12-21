@@ -3721,7 +3721,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       variables.push({ c, variable, ...(split < 0 ? {} : { equation: name.slice(0, split) }) });
     }
     for (const { c, variable, equation } of variables) {
-      for (const key of [counts.get(keyName(variable)) === 1 ? keyName(variable) : undefined, equation === undefined ? undefined : keyName(equation) + '.' + keyName(variable)]) {
+      for (const key of [counts.get(keyName(variable)) === 1 ? keyName(variable) : undefined, equation ? keyName(equation) + '.' + keyName(variable) : undefined]) {
         if (key !== undefined && !columnRows.has(key) && rowIndex.get(key) === undefined) columnRows.set(key, c);
       }
     }

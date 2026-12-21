@@ -2028,7 +2028,7 @@ function statisticTable(next: () => number): string {
   const colon = next() < 0.35;
   const names: string[] = [];
   for (let s = 1 + Math.floor(next() * 4); s > 0; s--) {
-    const segment = next() < 0.3 ? [...pick(SPANS)] : [pick(colon ? ['eq1:x', 'eq1:y', 'eq2:x', 'eq2:x y', 'eq2:x_y', 'eq1:b', ''] : MODEL)];
+    const segment = next() < 0.3 ? [...pick(SPANS)] : [pick(colon ? ['eq1:x', 'eq1:y', 'eq2:x', 'eq2:x y', 'eq2:x_y', 'eq1:b', ':z', ':b', ''] : MODEL)];
     names.push(...segment);
     // A heading given again, now and then
     if (next() < 0.3) names.push(...segment);
