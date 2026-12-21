@@ -407,8 +407,8 @@ describe('values given twice alike, many times', () => {
     const read = flattenTable(text, ',');
     expect(read.lazy).toBeDefined();
     expect(snapshot(read)).toEqual(snapshot(eager));
-    expect(read.warnings.filter(warning => warning.endsWith('the first is used.')).length).toBe(21);
-    expect(read.warnings.at(-1)).toBe('19 more values are given twice, each the same both times; the first is used.');
+    expect(read.warnings.filter(warning => warning.endsWith('the first is used.')).length).toBe(20);
+    expect(read.warnings.at(-1)).toBe('19 more values are given twice; the first of each is used.');
     const table = 'id,a\n' + Array.from({ length: 30 }, (_, r) => 'r' + r + ',1').join('\n') + '\n';
     const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file === '/p/x.csv' || file === '/p/y.csv' ? new TextEncoder().encode(table) : null) };
     const set = readValues('---\nvalues: [x.csv, y.csv]\n---\n', '/p/twice.md', resolver);
@@ -1594,7 +1594,7 @@ describe('a table whose headings are given twice', () => {
         counts.lazy++;
         if (!repeats) continue;
         counts.repeating++;
-        if (read.warnings.some(warning => warning.endsWith('more values are given twice, each the same both times; the first is used.'))) counts.capped++;
+        if (read.warnings.some(warning => warning.endsWith('more values are given twice; the first of each is used.'))) counts.capped++;
         if (read.conflicts?.size) counts.conflicts++;
         // A later column's warning, its two cells on one line, among a
         // later row's, on two

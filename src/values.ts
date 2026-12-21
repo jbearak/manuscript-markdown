@@ -1284,7 +1284,7 @@ const MAX_REPEAT_WARNINGS = 20;
 /** The warning that counts a file's values given twice alike past those
  *  warned of each */
 function moreRepeats(repeats: number): string {
-  return (repeats - MAX_REPEAT_WARNINGS) + ' more values are given twice, each the same both times; the first is used.';
+  return (repeats - MAX_REPEAT_WARNINGS) + ' more values are given twice; the first of each is used.';
 }
 
 /** The warning that counts a file's values given twice differently past
