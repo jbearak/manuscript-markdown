@@ -357,7 +357,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     // {level}: the interval's confidence level, never a row's field of the
     // name, as a study's `level` column, which conf.level gives instead
     if (name === 'level') {
-      const level = confidenceLevel(options.level, row, bounds?.level);
+      const level = confidenceLevel(options.level, row, row?.level ?? (file ? set.levels?.get(file) : undefined), bounds?.level);
       if (typeof level === 'string') { fail(level); continue; }
       if (level.warning && !warnings.includes(key + ': ' + level.warning)) warnings.push(key + ': ' + level.warning);
       displays.set('level', () => ({ text: String(level.level) }));
@@ -470,17 +470,19 @@ function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own
 const LEVEL_FIELDS = ['conf.level', 'conf_level', 'ci.level', 'ci_level', 'cilevel'];
 
 /** The confidence level {level} shows: the shortcode's level=, else the
- *  row's conf.level field, else its file's level=, else the level the
- *  interval itself says, as Stata's min90, else 95, as a journal's CI
- *  most often is; with a warning where one given differs from the
- *  interval's own, or why it can't be read */
-function confidenceLevel(option: string | undefined, row: LoadedRow | undefined, known: number | undefined): { level: number; warning?: string } | string {
+ *  row's conf.level field, else its file's level= (`fileLevel`), else the
+ *  level the interval itself says, as Stata's min90, else 95, as a
+ *  journal's CI most often is; with a warning where one given differs
+ *  from the interval's own, or why it can't be read */
+function confidenceLevel(option: string | undefined, row: LoadedRow | undefined, fileLevel: string | undefined, known: number | undefined): { level: number; warning?: string } | string {
   const field = LEVEL_FIELDS.map(name => row?.fields.get(name)?.value).find(value => value?.kind === 'number');
+  // A workbook's cell as its number, not its shown text, as 90% for 0.9
+  const fieldText = field?.kind === 'number' ? (field.excel ? String(field.excel.raw) : field.text) : undefined;
   const asPercent = (number: number) => Number((number < 1 ? number * 100 : number).toPrecision(12));
   // A conf.level field records the interval's own level, which level= is
   // checked against, as an interval's min90 is
-  if (field?.kind === 'number' && Number(field.text) > 0 && Number(field.text) < 100 && Number(field.text) !== 1) known ??= asPercent(Number(field.text));
-  const given = option ?? (field?.kind === 'number' ? field.text : undefined) ?? row?.level;
+  if (fieldText !== undefined && Number(fieldText) > 0 && Number(fieldText) < 100 && Number(fieldText) !== 1) known ??= asPercent(Number(fieldText));
+  const given = option ?? fieldText ?? fileLevel;
   if (given === undefined) return { level: known ?? 95 };
   const number = Number(given);
   // Not 1, which as a share is 100% and as a percent 1%, neither a level

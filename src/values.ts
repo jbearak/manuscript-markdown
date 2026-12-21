@@ -115,6 +115,9 @@ export interface ValueSet {
   /** Each column name, as a key, of a table whose first row was taken to
    *  name its columns, with the file's path as written */
   headerNames?: Map<string, HeaderName>;
+  /** Each file's level= as written, by its resolved path, for {level} of
+   *  its cells, which have no row to carry it */
+  levels?: Map<string, string>;
 }
 
 /** A file frontmatter lists, with its options: `prefix=`, and
@@ -401,6 +404,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
+    if (file.level !== undefined) (set.levels ??= new Map()).set(absolute, file.level);
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
@@ -557,7 +561,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // whichever file gives the key, as one of its two values differs from
     // an earlier file's too
     for (const header of read.headers ?? []) {
-      const key = fullKey(header.name);
+      const key = fullKey((header.sheet ?? '') + header.name);
       if (!set.headerNames?.has(key)) (set.headerNames ??= new Map()).set(key, { ...header, file: file.path, ...(header.row ? { row: fullKey(header.row) } : {}) });
     }
     for (const [key, message] of read.conflicts ?? []) {
@@ -715,7 +719,9 @@ interface FlatField extends Field { parent?: string; name?: string }
 /** A column's name a table's first row gave (see missingHint): whether
  *  that row looks like data, a number beside its key, as a key,value
  *  file's first line, and a row's key, for an example */
-interface HeaderName { name: string; data: boolean; row?: string; file?: string; keys?: true }
+/** A column's name, as a key may be meant as (see missingHint): under
+ *  `sheet`, a workbook's sheet's key with its ., where one is */
+interface HeaderName { name: string; data: boolean; row?: string; file?: string; keys?: true; sheet?: string }
 
 export interface FlatValues {
   values: Map<string, FlatField>;
@@ -1933,7 +1939,14 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
       if (index === 0) keep(address, field);
     }
     if (rows.size === 0) return;
+    const before = budget.headers.length;
     const table = tableEntries(rows, headerRow, undefined, columnLetters, budget, sheet.name);
+    // Its column names under the sheet's name, as its keys are, and
+    // without it for the first sheet only, whose keys are given so too
+    const columns = budget.headers.splice(before);
+    const prefix = keyName(sheet.name) + '.';
+    pushAll(budget.headers, columns.map(header => ({ ...header, sheet: prefix, ...(header.row ? { row: prefix + header.row } : {}) })));
+    if (index === 0) pushAll(budget.headers, columns);
     entries.push([sheet.name, { kind: 'object', entries: table, container: true }]);
     // The first sheet's keys without its name, before the other sheets',
     // so the first of two that give a key is the workbook's first

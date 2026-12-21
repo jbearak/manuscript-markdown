@@ -26,6 +26,12 @@ describe('an unfinished shortcode', () => {
     expect(valueNearMissAt(src + '\nNext.', 0)).toEqual({ end: src.length, message: 'It isn\'t read as a value: it isn\'t closed with `>}}`.', fix });
   });
 
+  test('ends before the text after it, which stays text to read', () => {
+    const src = '{{< var n See **note**.';
+    expect(valueNearMissAt(src, 0)).toEqual({ end: '{{< var n'.length, message: 'It isn\'t read as a value: it isn\'t closed with `>}}`.', fix: '{{< var n >}}' });
+    expect(valueNearMissAt('{{< var n digits=2 > and **more**', 0)?.end).toBe('{{< var n digits=2 >'.length);
+  });
+
   test('is not other text with {{< in it, nor a tracked change inside one', () => {
     expect(valueNearMissAt('{{< note this', 0)).toBeUndefined();
     expect(valueNearMissAt('{{< var', 0)).toBeUndefined();
@@ -68,6 +74,11 @@ describe('the confidence level of a journal format', () => {
     // dplyr::mutate(conf.level = 0.9) before write_json
     const field = read('f.json', '[{"term":"wt","estimate":-5.34,"conf.low":-6.29,"conf.high":-4.4,"conf.level":0.9},{"term":"x","estimate":1,"conf.low":0,"conf.high":2,"conf.level":0.9}]');
     expect(shownValue(field, 'wt', { format: 'apa-ci' })).toEqual({ text: '-5.34, 90% CI [-6.29, -4.40]' });
+  });
+
+  test('of a cell is its file\'s level=, a cell having no row to carry it', () => {
+    const set = readValues('---\nvalues: t.csv level=90\n---\n', DOC, resolver({ '/paper/t.csv': 'term,est\nwt,"-5.34 [-6.29, -4.40]"\n' }));
+    expect(shownValue(set, 'B2', { format: 'apa-ci' }, 'cell')).toEqual({ text: '-5.34, 90% CI [-6.29, -4.40]' });
   });
 
   test('warns where one said differs from the interval\'s own, and refuses one that isn\'t a level', () => {

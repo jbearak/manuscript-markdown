@@ -363,16 +363,46 @@ export interface ValueNearMiss { end: number; message: string; fix?: string }
  * `{{<` takes linear time.
  */
 /** A var or cell shortcode from `start` that its line, or a brace, ends
- *  before any >}}, as `{{< var n >}` or `{{< var n`, which reads as text:
- *  `stop`, where it ended, and the closing it has, a > and up to one } */
+ *  before any >}}, as `{{< var n >}` or `{{< var n`, which reads as text.
+ *  Its span is the name, the key, any name=value options and the closing
+ *  it has, a > and up to two }, so text after it, as `See **note**.`,
+ *  stays text to read */
 function unfinishedAt(src: string, start: number, stop: number, limit: number): ValueNearMiss | undefined {
   // Not where a { starts other syntax inside it, as a tracked change
   if (src[stop] === '{') return undefined;
-  let end = stop;
-  while (src[end] === '}' && end < stop + 2 && end < limit) end++;
-  const body = src.slice(start + 3, stop).replace(/[ \t]*>?[ \t]*$/, '');
-  const words = body.trim().split(/[ \t]+/);
-  if (words[0] !== 'var' && words[0] !== 'cell' || words.length < 2) return undefined;
+  let at = start + 3;
+  const blanks = () => { while (at < stop && (src[at] === ' ' || src[at] === '\t')) at++; };
+  const word = (fits: (text: string) => boolean): string | undefined => {
+    const from = at;
+    let to = from;
+    while (to < stop && src[to] !== ' ' && src[to] !== '\t' && src[to] !== '>') to++;
+    const text = src.slice(from, to);
+    if (!text || !fits(text)) return undefined;
+    at = to;
+    return text;
+  };
+  blanks();
+  const name = word(text => text === 'var' || text === 'cell');
+  if (!name) return undefined;
+  blanks();
+  const key = word(() => true);
+  if (!key) return undefined;
+  const words = [name, key];
+  let end = at;
+  for (;;) {
+    blanks();
+    const option = word(text => /^[A-Za-z0-9_.-]+=/.test(text));
+    if (!option) break;
+    words.push(option);
+    end = at;
+  }
+  if (src[at] === '>') end = ++at;
+  blanks();
+  // A closing } ends the scan, as `{{< cell B2 }}`
+  if (at === stop) {
+    end = stop;
+    while (src[end] === '}' && end < stop + 2 && end < limit) end++;
+  }
   const fix = '{{< ' + words.join(' ') + ' >}}';
   const fixed = valueSpanAt(fix, 0);
   return { end, message: 'It isn\'t read as a value: it isn\'t closed with `>}}`.', ...(fixed && fixed.end === fix.length ? { fix } : {}) };
