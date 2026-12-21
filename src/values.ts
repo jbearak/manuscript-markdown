@@ -3639,12 +3639,13 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // The row whose cell past the header gives a key's format alias there,
   // by the key's first row, or -1
   const beyondRow = (first: number) => (repeated ? beyondByKey().rows.get(first) ?? -1 : filledBeyond(first) ? first : -1);
-  // Whether a key is a format alias's: its row's key and the alias's name,
+  // Whether a key is a format alias's: a row's key and the alias's name,
   // after its last dot, as an alias's name has none, which no other cell's
-  // key is (see above)
+  // key is (see above), but a key with a dot whose row isn't one, as row
+  // `a._C`'s own or column `b._C`'s
   const isAlias = (key: string) => {
     const dot = key.lastIndexOf('.');
-    return dot >= 0 && aliasCol.has(key.slice(dot + 1));
+    return dot >= 0 && aliasCol.has(key.slice(dot + 1)) && rowIndex.get(key.slice(0, dot)) !== undefined;
   };
   // The cell a format alias's key names, as r * width + c, or -1
   const aliasOfKey = (key: string): number => {

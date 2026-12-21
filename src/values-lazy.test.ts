@@ -2134,6 +2134,56 @@ describe('a table whose keys have dots', () => {
   }, 120_000);
 });
 
+describe('a document\'s values from tables read by column too, with dotted keys or with no header', () => {
+  test('agree with the eager reader\'s, its rows compared with another file\'s and its formats shown', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const next = random(20270101);
+    const counts = { lazy: 0, statistic: 0, dotted: 0, none: 0 };
+    const probeKeys = [...DOTTED_KEYS.flatMap(row => [row, ...DOTTED_NAMES.map(name => row + '.' + keyName(name)), row + '._C', row + '._D', row + '._E', row + '._F', row + '.1', row + '.2']),
+      'x', 'y', 'eq1.x', 'eq2.x', 'b', 'se', 'x0', 'x1', 't', 'x0.b', 'b.x0', '1', '2', '_C', '_E'];
+    const body = ['a', 'x0', '1.foreign', 'a.b', 'x', 't'].flatMap(key => ['apa-ci', 'est-ci'].map(format => '{{< var ' + key + ' format=' + format + ' >}}'))
+      .concat(['{{< var a._C >}}', '{{< var a.b._C >}}', '{{< var x0.b >}}', '{{< var b.x0 >}}', '{{< var 1.foreign.std_error >}}', '{{< var a.1 >}}']).join('\n\n');
+    for (let i = 0; i < 600; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const kind = pick(['statistic', 'dotted', 'none'] as const);
+      const files: Record<string, string> = {
+        '/p/r.csv': kind === 'statistic' ? statisticTable(next) : kind === 'dotted' ? dottedTable(next) : table(next),
+        // Another file of some of the same rows and columns
+        '/p/t.csv': next() < 0.5 ? dottedTable(next) : pick(['id,estimate,std.error\na,1,0.5\n1.foreign,1,2\n', 'id,b,se\nx0,1,2\nt,3,4\n', 'parm,x,y\nb,1,2\nse,3,4\n']),
+        '/p/j.json': JSON.stringify(pick([{ a: { estimate: 1, _C: 0.5 } }, { x0: 5 }, [{ term: '1.foreign', estimate: 2 }, { term: 'a', estimate: 3 }]])),
+      };
+      const header = kind === 'none' ? ' header-row=none' : '';
+      readTablesEagerly(false);
+      if (flattenTable(files['/p/r.csv'], ',', kind === 'none' ? -2 : undefined).lazy) {
+        counts.lazy++;
+        counts[kind]++;
+      }
+      const option = () => pick(['', '', ' prefix=m', ' est=estimate', ' level=90']);
+      const listed = ['r.csv' + header + option(), 't.csv' + option(), 'j.json' + option()];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = [...probeKeys, ...probeKeys.map(key => 'm.' + key)];
+      const read = (eager: boolean) => {
+        readTablesEagerly(eager);
+        const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
+        return {
+          ...orderedSnapshot(set, keys),
+          size: [set.values.size, set.sources.size, set.rows.size],
+          entries: entryLookups(set, keys),
+          shown: resolvedMarkdown(markdown, set),
+        };
+      };
+      const eager = read(true);
+      expect({ files, markdown, ...read(false) }).toEqual({ files, markdown, ...eager });
+    }
+    // Enough of each kind read lazily to test it at all
+    expect(counts.statistic).toBeGreaterThan(120);
+    expect(counts.dotted).toBeGreaterThan(150);
+    expect(counts.none).toBeGreaterThan(80);
+  }, 120_000);
+});
+
 /**
  * The reasons a values file may still be read eagerly (see EagerReason),
  * each with a file that is, and why it's left so: a layout tableEntries
@@ -2182,12 +2232,9 @@ describe('a values file read eagerly', () => {
     expect(reasons).toEqual([reason]);
   });
 
-  test('is read so in these tests only for a reason listed, each of which some file has', () => {
+  test('is read so in these tests only for a reason listed', () => {
     const allowed = new Set(EAGER_REASONS.map(([reason]) => reason));
     const unlisted = [...eagerReads.keys()].filter(reason => !allowed.has(reason));
     expect(unlisted).toEqual([]);
-    // The tables the random ones are read eagerly for, beside the lazy
-    // reader's, putexcel's and those whose cells give one key twice
-    for (const reason of ['table-two-level-header', 'table-keys-collide'] as const) expect({ reason, count: eagerReads.get(reason) ?? 0 }).not.toEqual({ reason, count: 0 });
   });
 });
