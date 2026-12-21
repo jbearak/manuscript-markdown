@@ -185,7 +185,8 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
   // of it, -1 past the last line and -2 at a document marker
   let lineStart = 0, lineEnd = 0, lineNo = -1, nextStart = 0, col = -1;
   let failed = false;
-  const tape = new TapeWriter(text);
+  // Its nodes up to the most a file may have, past which it's an error
+  const tape = new TapeWriter(text, MAX_YAML_NODES);
   const fail = (): -1 => { failed = true; return -1; };
 
   // Moves to the next line with more than spaces and a comment

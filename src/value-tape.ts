@@ -54,10 +54,13 @@ export class TapeWriter {
    *  most likely to be, as a data frame's records repeat them */
   private hints: number[][] = [];
 
-  constructor(readonly text: string) {}
+  /** `most`: the nodes it keeps, past which it counts them only, as a
+   *  reader that gives an error past that many has no more use for them */
+  constructor(readonly text: string, private readonly most = Infinity) {}
 
   /** A node of `kind` that starts at `from`, on `line` */
   node(kind: number, from: number, line: number): number {
+    if (this.size >= this.most) return this.size++;
     if (this.size === this.kind.length) {
       const room = this.size * 2;
       this.kind = grown(this.kind, room);
@@ -83,12 +86,14 @@ export class TapeWriter {
 
   /** A child of the object or array open, the first after `top` was taken */
   push(id: number): void {
+    if (this.size > this.most) { this.top++; return; }
     if (this.top === this.stack.length) this.stack = grown(this.stack, this.top * 2);
     this.stack[this.top++] = id;
   }
 
   /** An object's or array's children, those pushed since `top` was `base` */
   close(id: number, base: number): void {
+    if (this.size > this.most) { this.top = base; return; }
     const count = this.top - base;
     const size = this.childrenSize;
     if (size + count + 1 > this.children.length) this.children = grown(this.children, Math.max(this.children.length * 2, size + count + 1));

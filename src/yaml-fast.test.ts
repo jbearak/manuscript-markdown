@@ -238,3 +238,18 @@ describe('plainYamlTree', () => {
     expect(packageYamlTree(past)).toStrictEqual(plainYamlTree(past));
   }, 60_000);
 });
+
+describe('a tape past the most nodes it keeps', () => {
+  test('counts the rest without keeping them, as a file past the node limit is an error', async () => {
+    const { TapeWriter } = await import('./value-tape');
+    const tape = new TapeWriter('', 2000);
+    const array = tape.node(2, 0, 0);
+    const base = tape.top;
+    for (let i = 0; i < 5000; i++) tape.push(tape.leaf(1, 0, 0, i));
+    tape.close(array, base);
+    expect(tape.size).toBe(5001);
+    // Grown to hold 2,000, from 1,024, and no more
+    expect(tape.kind.length).toBe(2048);
+    expect(tape.top).toBe(base);
+  });
+});
