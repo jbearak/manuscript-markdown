@@ -397,6 +397,7 @@ documents.onDidClose((event) => {
 	valueSets.delete(event.document.uri + '#looks');
 	clearTimeout(staleRecheck.get(event.document.uri));
 	staleRecheck.delete(event.document.uri);
+	staleWait.delete(event.document.uri);
 	const fsPath = uriToFsPath(event.document.uri);
 	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
@@ -468,6 +469,7 @@ connection.onShutdown(() => {
 	validationTimers.clear();
 	for (const timer of staleRecheck.values()) clearTimeout(timer);
 	staleRecheck.clear();
+	staleWait.clear();
 });
 
 // A parsed bibliography has its own entry map, shared across lookups
@@ -1331,6 +1333,9 @@ function validateBibKeys(doc: TextDocument): void {
 /** The documents showing a stale value, each with its next check (see
  *  valuesFor), cancelled when it closes or the server stops */
 const staleRecheck = new Map<string, ReturnType<typeof setTimeout>>();
+/** Each such document's next wait, from 30 s, doubled to 5 min while the
+ *  warning stays, as a large file is read again each time */
+const staleWait = new Map<string, number>();
 const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[]; at: number }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
@@ -1385,13 +1390,17 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
 	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
 	// A commit makes no file event, so while a stale warning shows, it's
-	// checked again every 30 s, one check pending at a time, which ends
-	// when the warning does, the document closes or the server stops
-	if (set.stale.size && !staleRecheck.has(doc.uri)) {
+	// checked again, one check pending at a time, less often the longer it
+	// stays, which ends when the warning does, the document closes or the
+	// server stops
+	if (!set.stale.size) staleWait.delete(doc.uri);
+	else if (!staleRecheck.has(doc.uri)) {
+		const wait = staleWait.get(doc.uri) ?? 30_000;
+		staleWait.set(doc.uri, Math.min(wait * 2, 300_000));
 		const timer = setTimeout(() => {
 			staleRecheck.delete(doc.uri);
 			if (documents.get(doc.uri)) scheduleValidation(doc.uri);
-		}, 30_000);
+		}, wait);
 		timer.unref?.();
 		staleRecheck.set(doc.uri, timer);
 	}
