@@ -1,0 +1,221 @@
+// plainYamlTree, the YAML reader that reads plain data line by line, held
+// to the tree the `yaml` package's reader gives (packageYamlTree) on random
+// YAML, within what plainYamlTree reads and just past it: each text either
+// gives the same tree and warnings, or plainYamlTree leaves it to the package.
+import { describe, expect, test } from 'bun:test';
+import { MAX_VALUE_DEPTH, MAX_YAML_NODES, packageYamlTree, plainYamlTree, yamlTree } from './yaml-values';
+
+/** A seeded generator, so a failure names the text that gives it */
+function random(seed: number, rough: boolean) {
+  let s = seed >>> 0;
+  const next = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (n: number) => Math.floor(next() * n);
+  // Rough text has what plainYamlTree leaves to the package now and then
+  return { chance: (p: number) => next() < p, int, pick: <T>(list: readonly T[]): T => list[int(list.length)], rough };
+}
+type Random = ReturnType<typeof random>;
+
+const NUMBERS = ['1', '0', '-0', '-0.5', '1e5', '1E+2', '1.5e-3', '.5', '1.', '0x1F', '0o17', '+1', '1_000', '007', '12345678901234567890', '-10.25', '.inf', '-.Inf', '.nan', 'NaN'];
+const MISSING = ['null', 'Null', 'NULL', '~', 'nULL', 'none'];
+const WORDS = ['yes', 'no', 'true', 'False', 'on', 'x', 'a b', 'x1', '(Intercept)', 'age:sex', 'std.error', 'é', '中文', '😀 ok', 'x,y', 'a=b', 'say "hi"', 'it\'s', 'back\\slash', '50%', 'a|b', 'x>y', 'a-b'];
+// Text YAML reads as something other than a plain scalar, or as more than one
+const ODD = ['a: b', 'a:', 'a #b', '#a', '- x', '-', '?', '? x', ':', ': x', '?x', ':x', '-x', '[a]', '{a: 1}', '[]', '&a x', '*a', '!t x', '!!str 1', '|', '>', '%x', '@x', '`x', '---', '...', '--- x', 'a, b', 'a]', 'x #', '<<'];
+const KEYS = ['a', 'b', 'c', 'a', 'term', 'estimate', 'std.error', 'p.value', 'conf.low', '1', '0.5', '~', 'null', 'yes', 'a b', 'x:y', 'k#1', 'é', '中', '-k', '.k', '(Intercept)', 'a.b.c', ''];
+
+function scalarText(r: Random): string {
+  if (r.rough && r.chance(0.04)) return r.pick(ODD);
+  if (r.chance(0.35)) return r.pick(NUMBERS);
+  if (r.chance(0.15)) return r.chance(0.3) ? '' : r.pick(MISSING);
+  return r.pick(WORDS);
+}
+
+/** A scalar as YAML writes it: plain, in single quotes or in double quotes */
+function scalar(r: Random, text: string): string {
+  const style = r.int(10);
+  if (style < 6) return text;
+  if (style < 8 || (!r.rough && /["\\]/.test(text))) return '\'' + text.replace(/'/g, '\'\'') + '\'';
+  // An escape now and then, which plainYamlTree leaves to the package
+  const escaped = text.replace(/["\\]/g, c => '\\' + c);
+  return '"' + (r.rough && r.chance(0.05) ? escaped + '\\t' : escaped) + '"';
+}
+
+function key(r: Random): string {
+  const name = r.rough && r.chance(0.05) ? r.pick(ODD) : r.pick(KEYS);
+  const style = r.int(10);
+  if (style < 7 && name !== '') return name;
+  if (style < 9 || (!r.rough && /["\\]/.test(name))) return '\'' + name.replace(/'/g, '\'\'') + '\'';
+  return '"' + name.replace(/["\\]/g, c => '\\' + c) + '"';
+}
+
+const comment = (r: Random) => r.pick(['# c', '#', '# a: b', '#- x', '# \'q', '#: :']);
+const spaces = (n: number) => ' '.repeat(n);
+
+/** A random block of YAML at `indent`, as lines, which the first line's
+ *  start goes on the end of: a mapping, a sequence or a scalar */
+function block(r: Random, indent: number, depth: number, lines: string[], start: string, kind: 'map' | 'seq' | 'scalar' | 'any' = 'any'): void {
+  const pickKind = kind !== 'any' ? kind : depth > 4 ? 'scalar' : r.pick(['map', 'map', 'seq', 'scalar'] as const);
+  const step = () => r.pick([1, 2, 2, 2, 3, 4]);
+  const trailing = () => (r.chance(0.08) ? ' # c' : '') + (r.chance(0.05) ? '  ' : '');
+  const filler = () => {
+    if (r.chance(0.06)) lines.push('');
+    if (r.chance(0.06)) lines.push(spaces(r.int(indent + 3)) + comment(r));
+  };
+  if (pickKind === 'scalar') {
+    lines.push(start + scalarOrOdd(r) + trailing());
+    return;
+  }
+  const count = 1 + r.int(4);
+  let first = true;
+  for (let i = 0; i < count; i++) {
+    const lead = first ? start : spaces(indent);
+    first = false;
+    if (pickKind === 'map') {
+      const k = key(r) + ':';
+      const inner = depth >= 4 ? 'scalar' : r.pick(r.rough ? ['scalar', 'scalar', 'map', 'seq', 'empty', 'flow', 'block'] as const : ['scalar', 'scalar', 'map', 'seq', 'empty'] as const);
+      if (inner === 'scalar') lines.push(lead + k + ' ' + scalarOrOdd(r) + trailing());
+      else if (inner === 'empty') lines.push(lead + k + (r.chance(0.3) ? ' ' + comment(r) : '') + trailing());
+      else if (inner === 'flow') lines.push(lead + k + ' ' + r.pick(['[1, 2]', '{a: 1}', '[]', '{}', '&a 1', '*a', '!!str 1', '&b', '"x\\ny"']));
+      else if (inner === 'block') {
+        lines.push(lead + k + ' ' + r.pick(['|', '>', '|-', '>+']));
+        lines.push(spaces(indent + 2) + 'text');
+      } else {
+        lines.push(lead + k + (r.chance(0.1) ? ' ' + comment(r) : ''));
+        filler();
+        // A sequence under a key at the key's own column, as R writes one
+        const under = inner === 'seq' && r.chance(0.5) ? indent : indent + step();
+        block(r, under, depth + 1, lines, spaces(under), inner);
+      }
+    } else {
+      const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'map', 'seq', 'empty'] as const);
+      const gap = r.chance(0.85) ? 1 : 1 + r.int(3);
+      if (inner === 'scalar') lines.push(lead + '-' + spaces(gap) + scalarOrOdd(r) + trailing());
+      else if (inner === 'empty') lines.push(lead + '-' + (r.chance(0.5) ? ' ' : '') + (r.chance(0.3) ? ' ' + comment(r) : ''));
+      else if (r.chance(0.7)) {
+        // Compact: the item's first line on the dash's
+        block(r, indent + 1 + gap, depth + 1, lines, lead + '-' + spaces(gap), inner);
+      } else {
+        lines.push(lead + '-' + (r.chance(0.3) ? ' ' + comment(r) : ''));
+        filler();
+        const under = indent + step();
+        block(r, under, depth + 1, lines, spaces(under), inner);
+      }
+    }
+    filler();
+  }
+}
+
+const scalarOrOdd = (r: Random) => scalar(r, scalarText(r));
+
+/** A change to a line: an indicator put in, an indent moved, a line joined
+ *  to the next, a tab, a line repeated or a marker */
+function mutate(r: Random, lines: string[]): void {
+  const at = r.int(lines.length);
+  const line = lines[at];
+  switch (r.int(8)) {
+    case 0: {
+      const p = r.int(line.length + 1);
+      lines[at] = line.slice(0, p) + r.pick([':', ' :', ': ', '#', ' #', '-', '- ', '\'', '"', '[', '{', '&', '*', '!', '|', '>', '?', ',', '%', '@']) + line.slice(p);
+      break;
+    }
+    case 1: lines[at] = (r.chance(0.5) ? ' ' : '') + (r.chance(0.5) ? line.replace(/^ /, '') : ' ' + line); break;
+    case 2: if (at + 1 < lines.length) lines.splice(at, 2, line + (r.chance(0.5) ? ' ' : '') + lines[at + 1].trimStart()); break;
+    case 3: lines[at] = line.replace(/ /, '\t'); break;
+    case 4: lines.splice(at, 0, line); break;
+    case 5: lines.splice(at, 0, r.pick(['---', '...', '--- x', '%YAML 1.2', '- x', 'x', ''])); break;
+    case 6: lines[at] = spaces(1 + r.int(6)) + line.trimStart(); break;
+    default: lines[at] = line + r.pick(['\u00a0', '\ufeff', '\u2028', '\r', '\x85', ' \\', 'é']);
+  }
+}
+
+function document(r: Random): string {
+  const lines: string[] = [];
+  if (r.chance(0.15)) lines.push(!r.rough || r.chance(0.8) ? '---' : r.pick(['--- # c', '%YAML 1.2\n---', '---\n---']));
+  if (r.chance(0.1)) lines.push(comment(r));
+  const indent = r.chance(0.1) ? 1 + r.int(2) : 0;
+  // A scalar or empty file, which plainYamlTree leaves to the package, only rough
+  block(r, indent, 0, lines, spaces(indent), r.pick(r.rough ? ['map', 'map', 'seq', 'any'] as const : ['map', 'seq'] as const));
+  if (r.rough && r.chance(0.04)) lines.push(r.pick(['...', '---', '---\na: 1']));
+  if (r.rough && r.chance(0.6)) {
+    const changes = 1 + r.int(2);
+    for (let i = 0; i < changes; i++) mutate(r, lines);
+  }
+  const eol = r.chance(0.15) ? '\r\n' : '\n';
+  return lines.join(eol) + (r.chance(0.8) ? eol : '');
+}
+
+describe('plainYamlTree', () => {
+  test('gives the package\'s tree and warnings, or leaves the text to it', () => {
+    // Texts read without the package, of each kind, and rough ones the
+    // package gives an error for
+    const fast = { clean: 0, rough: 0 };
+    let errors = 0;
+    const runs = 20_000;
+    for (let seed = 1; seed <= 2 * runs; seed++) {
+      const rough = seed % 2 === 0;
+      const text = document(random(seed, rough));
+      const own = plainYamlTree(text);
+      if (own === undefined) continue;
+      fast[rough ? 'rough' : 'clean']++;
+      const theirs = packageYamlTree(text);
+      if ('error' in theirs) errors++;
+      // A failure names its seed and text
+      expect({ seed, text, read: own }).toStrictEqual({ seed, text, read: theirs });
+    }
+    console.log('plainYamlTree read ' + fast.clean + ' of ' + runs + ' plain texts and ' + fast.rough + ' of ' + runs + ' rough ones; the package read the rest');
+    // Nearly every plain text is read without the package, and rough ones
+    // both ways, and never one the package gives an error for
+    expect(fast.clean).toBeGreaterThan(runs * 0.99);
+    expect(fast.rough).toBeGreaterThan(runs * 0.1);
+    expect(fast.rough).toBeLessThan(runs * 0.9);
+    expect(errors).toBe(0);
+  }, 120_000);
+
+  test('gives the package\'s tree for the edges of what it reads', () => {
+    const edges = [
+      'a: b # c: d', 'a:  x  ', 'a: x:', 'a: x: y', 'a: -1', 'a: - 1', 'a: -', '- - - 1', '- -- x', '-- x', '- -1', '- ? x', '? a',
+      'a: \'', 'a: \'\'\'\'', 'a: \'x\'  # c', 'a: \'x\'y', 'a: "x"y', 'a: "x" #c', '\'a\' : 1', '\'a\':1', '- \'a\': 1', '- \'a\' # c', '- \'a\':1',
+      'key with spaces : v', 'a#: 1', 'a :b: 1', 'a: x !y', 'a: x &y', 'a: x *y', 'a: x | y', 'a: !x', 'a: \'1\'', 'a: "1"',
+      '- a: 1\n  - b', 'a:\n  - 1\n - 2', 'a:\n\n  b: 1', 'a:\n# c\n  b: 1', 'a:\n  # c\nb: 1', '-\n# c\n- 1', '- \n  # c\n  a: 1',
+      'a: 1\n\n\n', 'a: x\n...\n', '---\n---', '--- \na: 1', '---\na: 1', ' ---\na: 1', 'a: 1\n  # c\nb: 2', 'a:\n  b: 1\n # c\n  c: 2',
+      'a: 1 \r\nb: 2\r\n', 'a: "x"\r\n', '😀: 1\n中: 2', '- a: 1\n  b: 2\n -c: 3', 'a:\n- 1\n-\n- b: 1\n  c:\n  - 2\nd: 3',
+      'a' + 'x'.repeat(1000) + ': 1', 'a' + 'x'.repeat(1030) + ': 1', '\'' + 'x'.repeat(1030) + '\': 1', '- x\n- y\na: 1', 'a: 1\n- x',
+      'a:\n  b: 1\n c: 2', 'a: x\n  y', '- x\n  y', '- a: 1\n   b: 2', '-  a: 1\n   b: 2', 'a:\n    - 1\n    - 2\nb: 1',
+    ];
+    let fast = 0;
+    for (const text of edges) {
+      const own = plainYamlTree(text);
+      if (own === undefined) continue;
+      fast++;
+      expect({ text, read: own }).toStrictEqual({ text, read: packageYamlTree(text) });
+    }
+    expect(fast).toBeGreaterThan(edges.length / 3);
+  });
+
+  test('reads R\'s yaml::write_yaml of a data frame by row as the package does', () => {
+    const rows = Array.from({ length: 2000 }, (_, i) => '- term: ' + (i % 50 === 0 ? '\'(Intercept): ' + i + '\'' : 'x' + i) + '\n  estimate: ' + (i % 7 ? -i / 3 : '.na.real') + '\n  std.error: ' + (i % 11 ? (i / 7).toFixed(6) : '~') + '\n  p.value: ' + (i * 1e-7).toExponential(3) + '\n  model:\n    name: m' + i + '\n    terms:\n    - a\n    - b\n');
+    const text = rows.join('');
+    expect(plainYamlTree(text)).toStrictEqual(packageYamlTree(text));
+    expect(plainYamlTree(text)).toBeDefined();
+  });
+
+  test('leaves files past the depth limit to the package, which gives the error', () => {
+    const deep = (n: number) => Array.from({ length: n }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n';
+    expect(plainYamlTree(deep(MAX_VALUE_DEPTH))).toStrictEqual(packageYamlTree(deep(MAX_VALUE_DEPTH)));
+    expect(plainYamlTree(deep(MAX_VALUE_DEPTH + 1))).toBeUndefined();
+    expect(yamlTree(deep(MAX_VALUE_DEPTH + 1))).toEqual({ error: 'Nested more than ' + MAX_VALUE_DEPTH + ' deep' });
+  });
+
+  test('gives the package\'s error past the node limit', () => {
+    const just = '- 1\n'.repeat(MAX_YAML_NODES - 1);
+    expect(plainYamlTree(just)).toBeDefined();
+    expect('error' in plainYamlTree(just)!).toBe(false);
+    const past = just + '- 1\n';
+    expect(plainYamlTree(past)).toStrictEqual({ error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' });
+    expect(packageYamlTree(past)).toStrictEqual(plainYamlTree(past));
+  }, 60_000);
+});
