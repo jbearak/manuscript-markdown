@@ -68,7 +68,7 @@ describe('flattenYaml', () => {
 
   test('stops at aliases that stand for too many values, and at deep nesting', () => {
     const bomb = 'a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n' + Array.from({ length: 8 }, (_, i) => String.fromCharCode(98 + i) + ': &' + String.fromCharCode(98 + i) + ' [' + Array(10).fill('*' + String.fromCharCode(97 + i)).join(', ') + ']').join('\n') + '\n';
-    expect(flattenYaml(bomb)).toEqual({ error: 'More than 1000000 values, counting each use of an alias' });
+    expect(flattenYaml(bomb)).toEqual({ error: 'More than 1000000 values, or lists and mappings, counting each use of an alias' });
     expect(flattenYaml('x: ' + '['.repeat(300) + '1' + ']'.repeat(300) + '\n')).toEqual({ error: 'Nested more than 256 deep' });
   });
 
