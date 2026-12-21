@@ -1959,3 +1959,18 @@ describe('a document\'s values from tables whose header isn\'t their first row',
     expect(lazy).toBeGreaterThan(300);
   }, 120_000);
 });
+
+describe('a ragged table of many columns and few cells', () => {
+  test.each([[''], ['Table 1\n']])('stops at the most cells a table gives, as the eager reader does (title %j)', (title: string) => {
+    // 1,001 rows of a key alone under 1,000 columns' names: the cells counted
+    // are the rows by the widest row, so both stop at 999 rows
+    const text = title + 'id,' + Array.from({ length: 1000 }, (_, c) => 'c' + c).join(',') + '\n' + Array.from({ length: 1001 }, (_, r) => 'r' + r).join('\n') + '\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.warnings).toEqual(eager.warnings);
+    expect(read.warnings.some(warning => warning.includes('cells, so its first 999 rows'))).toBe(true);
+    expect(read.values.size).toBe(eager.values.size);
+  }, 120_000);
+});
