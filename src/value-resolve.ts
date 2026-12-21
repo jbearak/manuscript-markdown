@@ -11,7 +11,8 @@ import { resolveValue, type ValueSet } from './values';
 /** Markdown's inline syntax characters, escaped in a value's text so it
  *  reads as the text it is */
 function escapedText(text: string): string {
-  return text.replace(/[\\`*_[\]<>|~$&]/g, c => '\\' + c);
+  // `!` too, which before a link makes it an image
+  return text.replace(/[\\`*_[\]<>|~$&!]/g, c => '\\' + c);
 }
 
 /** `text`, escaped for inline syntax, with a block's marker at its start

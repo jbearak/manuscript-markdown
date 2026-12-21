@@ -256,7 +256,7 @@ export const FRONTMATTER_SCHEMA: readonly FieldDef[] = [
 	{ key: 'value-digit-grouping', kind: 'enum', enumValues: TABLE_DIGIT_GROUPING_VALUES,
 		description: 'Digit grouping for numbers that `{{< var >}}` and `{{< cell >}}` show.\n\n**Accepted values:** `source`, `none`, `comma`, `period`, `space`, `thin-space`.' },
 	{ key: 'value-leading-zero', kind: 'boolean', enumValues: BOOLEAN_VALUES,
-		description: 'Whether numbers that `{{< var >}}` and `{{< cell >}}` show keep a zero before the decimal mark. `false` writes `.05`, as APA does for values that can\'t exceed 1. A shortcode\'s `leading-zero=` takes precedence.\n\n**Accepted values:** `true` (default), `false`.' },
+		description: 'Whether numbers that `{{< var >}}` and `{{< cell >}}` show keep a zero before the decimal mark. `false` writes `.05`, as APA does for values that can\'t exceed 1. Unset, a number keeps its zero, except that a zero a cell\'s text leaves off, as `.05 (.01 to .09)`, stays off; `true` writes it there too. A shortcode\'s `leading-zero=` takes precedence.\n\n**Accepted values:** `true`, `false`.' },
 	{ key: 'value-minus-sign', kind: 'enum', enumValues: MINUS_SIGN_VALUES,
 		description: 'The sign of negative numbers that `{{< var >}}` and `{{< cell >}}` show: `minus` writes a true minus sign (−), as journals typeset it.\n\n**Accepted values:** `source` (default), `hyphen`, `minus`.' },
 	{ key: 'value-rounding', kind: 'enum', enumValues: ROUNDING_VALUES,

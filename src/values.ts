@@ -263,6 +263,10 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])) return lastRead.set;
   const set = readValuesUncached(markdown, documentPath, resolver, files);
   lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set } : undefined;
+  if (documentPath !== undefined) {
+    if (set.dependencies.length) readDependencies.set(documentPath, set.dependencies);
+    else readDependencies.delete(documentPath);
+  }
   return set;
 }
 
@@ -273,8 +277,13 @@ export const SCRIPT_GLOB = '**/*.{R,r,Rmd,rmd,qmd,do,ado,py,jl,sas,sps,m,ipynb,s
 /** Whether the last set read has `path` as a from= file, so a change to it
  *  may make its values out of date */
 export function readsDependency(path: string): boolean {
-  return !!lastRead?.set.dependencies.includes(path);
+  for (const dependencies of readDependencies.values()) if (dependencies.includes(path)) return true;
+  return false;
 }
+
+/** Each document's from= files, as its last read found them, so a change
+ *  to one refreshes its preview though another read since */
+const readDependencies = new Map<string, string[]>();
 
 /** Whether frontmatter has a `values:` key, even one listing nothing */
 function listsValues(markdown: string): boolean {
