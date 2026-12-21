@@ -211,4 +211,18 @@ describe('a values file read once', () => {
     expect(set.warnings).toEqual(['Values file gone.csv couldn\'t be read.']);
     expect(reads.sort()).toEqual(['/paper/a.csv', '/paper/b.json', '/paper/gone.csv']);
   });
+
+  test('and once where one is too large to read', () => {
+    const reads: string[] = [];
+    const base = resolver({ '/paper/a.csv': 'term,estimate\nage,1\n' });
+    const counting = { ...base, readFile: (file: string) => {
+      reads.push(file);
+      if (file === '/paper/big.csv') throw new Error('too large');
+      return base.readFile(file);
+    } };
+    const set = readValues('---\nvalues: [a.csv, big.csv]\n---\n', '/paper/once-big.md', counting);
+    expect(shownValue(set, 'age', {})).toEqual({ text: '1' });
+    expect(set.warnings[0]).toContain('big.csv is larger than');
+    expect(reads.sort()).toEqual(['/paper/a.csv', '/paper/big.csv']);
+  });
 });
