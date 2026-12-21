@@ -896,7 +896,7 @@ describe('a column named for an interval', () => {
     // Or past the header
     ['term,estimate,95% CI\nage,1,0.5,1.5\n', true],
     // Of a table read by column too, as a Stata matrix's statistics are
-    ['parm,b,95% CI,\nb,1,0.5,1.5\nse,0.1,0.2,0.3\n', false],
+    ['parm,b,95% CI,\nb,1,0.5,1.5\nse,0.1,0.2,0.3\n', true],
     // With a key with a dot, which a format alias's may be
     ['term,95% CI\na,1,2\na._C,3\n', false],
   ])('%j is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
@@ -1585,14 +1585,12 @@ describe('a table whose headings are given twice', () => {
         const probes = [...REPEAT_KEYS, ...eager.values.keys(), ...eager.rows.keys()];
         expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
         expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
-        if (!read.lazy) {
-          // Of a table whose rows' keys are a statistic's, read by column too
-          if (repeats && [...eager.rows.values()].some(row => row.column)) counts.transposed++;
-          continue;
-        }
+        if (!read.lazy) continue;
         expect({ text, columns: [...read.lazy.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
         counts.lazy++;
         if (!repeats) continue;
+        // Of a table whose rows' keys are a statistic's, read by column too
+        if ([...read.rows.values()].some(row => row.column)) counts.transposed++;
         counts.repeating++;
         if (read.warnings.some(warning => warning.endsWith('more values are given twice; the first of each is used.'))) counts.capped++;
         if (read.conflicts?.size) counts.conflicts++;
@@ -1613,7 +1611,7 @@ describe('a table whose headings are given twice', () => {
     expect(counts.interleaved).toBeGreaterThan(1000);
     expect(counts.aliasOfRepeat).toBeGreaterThan(2400);
     expect(counts.spanned).toBeGreaterThan(3000);
-    expect(counts.transposed).toBeGreaterThan(500);
+    expect(counts.transposed).toBeGreaterThan(350);
   }, 120_000);
 
   test('of two models side by side, gives each key the first model\'s, warning of the second\'s, as the eager reader does', () => {
@@ -1649,15 +1647,16 @@ describe('a table whose headings are given twice', () => {
 
   test.each([
     // A Stata matrix's statistics, its columns' headings given twice
-    ['parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n'],
-    // putexcel's equation over its variable, in two header rows
-    ['parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n'],
-  ])('%j, read by column too, is read eagerly, as rare', (text: string) => {
+    ['parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n', true],
+    // putexcel's equation over its variable, in two header rows, which
+    // tableEntries reads as a layout
+    ['parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', false],
+  ])('%j, read by column too, is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
     readTablesEagerly(true);
     const eager = flattenTable(text, ',');
     readTablesEagerly(false);
     const read = flattenTable(text, ',');
-    expect(read.lazy).toBeUndefined();
+    expect(!!read.lazy).toBe(lazy);
     expect(snapshot(read)).toEqual(snapshot(eager));
   });
 });
@@ -1764,10 +1763,8 @@ describe('a table whose header isn\'t its first row', () => {
         expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
         expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
         if (headerRow !== undefined && headerRow >= rows.length) counts.outOfRange++;
-        if (!read.lazy) {
-          if ([...eager.rows.values()].some(row => row.column)) counts.transposed++;
-          continue;
-        }
+        if (!read.lazy) continue;
+        if ([...read.rows.values()].some(row => row.column)) counts.transposed++;
         expect({ text, headerRow, columns: [...read.lazy.columns].sort() }).toEqual({ text, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
         if (headerRow === undefined) {
           // Past a title, a row of one cell
@@ -1972,5 +1969,69 @@ describe('a ragged table of many columns and few cells', () => {
     expect(read.warnings).toEqual(eager.warnings);
     expect(read.warnings.some(warning => warning.includes('cells, so its first 999 rows'))).toBe(true);
     expect(read.values.size).toBe(eager.values.size);
+  }, 120_000);
+});
+
+/** A table read by column too, as a Stata matrix's statistics' rows are,
+ *  or a results table with a term named as one, as t: its headings given
+ *  twice, spanning two columns, or each an equation and a variable, as
+ *  `eq:x`, and now and then a second header row, as putexcel's */
+function statisticTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const colon = next() < 0.35;
+  const names: string[] = [];
+  for (let s = 1 + Math.floor(next() * 4); s > 0; s--) {
+    const segment = next() < 0.3 ? [...pick(SPANS)] : [pick(colon ? ['eq1:x', 'eq1:y', 'eq2:x', 'eq2:x y', 'eq2:x_y', 'eq1:b', ''] : MODEL)];
+    names.push(...segment);
+    // A heading given again, now and then
+    if (next() < 0.3) names.push(...segment);
+  }
+  if (next() < 0.2) names.push(pick(['95% CI', 'conf', 'ci']));
+  const lines = [[pick(['parm', 'term', '', 'id']), ...names].join(',')];
+  // A second header row: no key, and each column named, or most
+  if (next() < 0.3) lines.push(['', ...names.map(() => (next() < 0.9 ? pick(['x', 'y', 'z', 'b']) : ''))].join(','));
+  const stata = next() < 0.5;
+  const rows = 1 + Math.floor(next() * 8);
+  for (let r = 0; r < rows; r++) {
+    const key = stata ? pick(['b', 'se', 'z', 'pvalue', 'll', 'ul', 'b', '']) : pick(['x0', 'x1', 't', 'trend', 'Mean', 'a.b', 'a', '', 'b', 'eq1', 'x', 'eq1.x']);
+    const width = Math.max(0, names.length + pick([-1, 0, 0, 0, 1]));
+    lines.push([key, ...Array.from({ length: width }, () => pick(SPAN_VALUES))].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+describe('a table read by column too', () => {
+  test('is read lazily as the eager reader reads it, its headings repeated, spanning or eq:var, on 3000 random tables', () => {
+    const next = random(20261230);
+    const counts = { lazy: 0, columnRows: 0, repeated: 0, spanned: 0, colon: 0, twoLevels: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const text = statisticTable(next);
+      for (const headerRow of [undefined, 0]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), 'x', 'y', 'eq1.x', 'eq2.x', 'eq2.x_y', '_C', '_D', '_E', '_F', 'b', '95__CI'];
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
+        if (!read.lazy) {
+          if ([...eager.rows.values()].some(row => row.column) && text.split('\n')[1]?.startsWith(',')) counts.twoLevels++;
+          continue;
+        }
+        expect({ text, headerRow, columns: [...read.lazy.columns].sort() }).toEqual({ text, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+        counts.lazy++;
+        if (![...read.rows.values()].some(row => row.column)) continue;
+        counts.columnRows++;
+        if (headingsRepeat(text)) counts.repeated++;
+        if (hasSpan(read)) counts.spanned++;
+        if ([...read.rows.keys()].some(key => /^eq\d\./.test(key) && read.rows.get(key)!.column)) counts.colon++;
+      }
+    }
+    // Enough of each kind read lazily, and putexcel's eagerly, to test them
+    expect(counts.columnRows).toBeGreaterThan(2500);
+    expect(counts.repeated).toBeGreaterThan(800);
+    expect(counts.spanned).toBeGreaterThan(800);
+    expect(counts.colon).toBeGreaterThan(400);
+    expect(counts.twoLevels).toBeGreaterThan(20);
   }, 120_000);
 });

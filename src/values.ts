@@ -2926,15 +2926,11 @@ export function readTablesEagerly(eager: boolean): void {
  * - `table-header-past-end`: header-row= names a row past the table's last.
  * - `table-no-rows`: no row is below the header.
  * - `table-one-cell-header`: the header has no cell past the keys' column.
- * - `table-colon-headings`: each heading is an equation and a variable, as
- *   `eq:var`.
  * - `table-modelsummary`: the header is modelsummary's part, term and
  *   statistic, whose rows tableEntries reads as a layout.
- * - `table-statistic-span`: a table read by column too, as a key names a
- *   statistic, whose interval heading spans two columns.
- * - `table-statistic-repeated-headings`: a table read by column too whose
- *   headings repeat, as a Stata matrix's equations over its variables in
- *   two header rows, as putexcel writes them.
+ * - `table-two-level-header`: a Stata matrix's equations over its
+ *   variables in two header rows, as putexcel writes them, which
+ *   tableEntries reads as a layout.
  * - `table-dotted-alias`: a key has a dot, and a span gives a format alias.
  * - `table-dotted-columns`: a key and a heading have a dot.
  * - `table-keys-collide`: two of its cells give one key, as a one-column
@@ -2953,8 +2949,8 @@ export function readTablesEagerly(eager: boolean): void {
  * - `xlsx`: a workbook, which SheetJS reads in full before any cell is
  *   asked for.
  */
-export type EagerReason = 'table-no-header' | 'table-header-past-end' | 'table-no-rows' | 'table-one-cell-header' | 'table-colon-headings'
-  | 'table-modelsummary' | 'table-statistic-span' | 'table-statistic-repeated-headings' | 'table-dotted-alias' | 'table-dotted-columns'
+export type EagerReason = 'table-no-header' | 'table-header-past-end' | 'table-no-rows' | 'table-one-cell-header'
+  | 'table-modelsummary' | 'table-two-level-header' | 'table-dotted-alias' | 'table-dotted-columns'
   | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
   | `yaml-${YamlNotPlain}` | 'xlsx';
 
@@ -3016,11 +3012,12 @@ function firstPart(key: string): string {
  * after it has a key in its first column, at least one row after it. The
  * rows above it give no keys, but their cells are cells, and a cell's
  * run of cells below it, as tableEntries' are, starts in any row. A heading given twice, as two models' side by side,
- * is read as tableEntries reads it, but not in a table read by column
- * too. An interval's heading spanning its bounds' two columns is read as
- * tableEntries reads it, but not in a table read by column too, nor where
- * a key has a dot and the span gives a format alias, whose key one of the
- * table's own may be.
+ * an interval's heading spanning its bounds' two columns, and headings
+ * each an equation and a variable, as `eq:var`, are read as tableEntries
+ * reads them, in a table read by column too as well, as one of its keys
+ * names a statistic, but for a Stata matrix's two header rows (see
+ * EagerReason), nor where a key has a dot and the span gives a format
+ * alias, whose key one of the table's own may be.
  */
 /**
  * A table lazyTable reads, one of its rows its header: a CSV's cells, each
@@ -3390,8 +3387,10 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     else repeatedCols.push(i + 1);
     firstCol.push(first);
   });
+  // Whether each heading is an equation and a variable, as `eq:var`, which
+  // name a column row of a table read by column too twice (see columnRows)
   const filled = header.slice(1).map(cell => cell.trim()).filter(Boolean);
-  if (filled.length && filled.every(name => name.includes(':'))) return { eager: 'table-colon-headings' };
+  const colon = filled.length > 0 && filled.every(name => name.includes(':'));
   if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
   if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
   // Each row's key and each key's first row (see RowKeys)
@@ -3428,14 +3427,16 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       spanned = true;
     }
   }
-  // Not one read by column too, whose column rows a nameless bound's
-  // column names otherwise (see tableEntries)
-  if (transposed && (spanned || last > headerLast)) return { eager: 'table-statistic-span' };
-  // Nor one read by column too whose headings repeat, as a Stata matrix's
-  // equation over its variable in two header rows, which tableEntries
-  // reads as a layout, or whose column rows are its columns' of a key
-  // of their own only; which is rare, so the eager reader reads it
-  if (transposed && repeatedCols.length) return { eager: 'table-statistic-repeated-headings' };
+  // Not a Stata matrix's equations over its variables in two header rows,
+  // as putexcel writes them, which tableEntries reads as a layout: a
+  // heading given twice as written, the row below the header with no key
+  // and every column named, and every keyed row's key a Stata statistic's
+  if (transposed && repeatedCols.length && new Set(filled).size < filled.length && !grid.text(top + 1, 0)?.trim()
+    && header.every((_, c) => c === 0 || !!grid.text(top + 1, c)?.trim())) {
+    let stata = order.length > 0;
+    for (const r of order) if (!(stata = STATA_STATISTIC.test(grid.text(r, 0)!.trim()))) break;
+    if (stata) return { eager: 'table-two-level-header' };
+  }
   // The format alias of each bound's nameless column, as `_E`, by column,
   // but where it's a column's name: in each keyed row, beside its value
   // by the column's number, or, past the header, `beyond`, its only value,
@@ -3625,17 +3626,41 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // column too, as tableEntries reads a Stata matrix: each column, but
   // one a row's key names, a row of its own, its fields each keyed row's
   // cell in it, the first of a key given twice marked as given twice
-  const columnRows = transposed ? colKeys.flatMap((key, i) => (rowIndex.get(key) !== undefined ? [] : [i + 1])) : [];
+  // Each column row's key and column, in order: by each column past the
+  // keys', the bound's past the header too (see last), its variable, where no other column's is the same, and its
+  // equation and variable, where its heading has both; the first of a key
+  // given twice, but none a row's key gives
+  const columnRows = new Map<string, number>();
+  if (transposed) {
+    const variables: { c: number; variable: string; equation?: string }[] = [];
+    const counts = new Map<string, number>();
+    for (let c = 1; c <= last; c++) {
+      const raw = header[c]?.trim() ?? '';
+      const name = raw || (span[c] ? '_' + columnLetters(c) : grid.blankName(c));
+      const split = colon && raw ? name.indexOf(':') : -1;
+      const variable = split < 0 ? name : name.slice(split + 1);
+      counts.set(keyName(variable), (counts.get(keyName(variable)) ?? 0) + 1);
+      variables.push({ c, variable, ...(split < 0 ? {} : { equation: name.slice(0, split) }) });
+    }
+    for (const { c, variable, equation } of variables) {
+      for (const key of [counts.get(keyName(variable)) === 1 ? keyName(variable) : undefined, equation === undefined ? undefined : keyName(equation) + '.' + keyName(variable)]) {
+        if (key !== undefined && !columnRows.has(key) && rowIndex.get(key) === undefined) columnRows.set(key, c);
+      }
+    }
+  }
   const columnCache = new Map<number, ValueRow>();
   const columnRow = (c: number): ValueRow => {
     let row = columnCache.get(c);
     if (row) return row;
     const fields = new Map<string, Field>();
+    // Its cells as the values' fields, but a column past the header's, which
+    // gives no value, only in a row with something there
+    const past = c > headerLast;
     for (let r = top + 1; r < grid.length; r++) {
-      if (!keys.keyed(r)) continue;
+      if (!keys.keyed(r) || past && !grid.text(r, c)?.trim()) continue;
       const key = keys.key(r);
       const had = fields.get(key);
-      fields.set(key, had ? { ...had, duplicate: true } : leaf(r, c));
+      fields.set(key, had ? { ...had, duplicate: true } : past ? rowField(r, c) : leaf(r, c));
     }
     const first = fields.values().next().value!;
     columnCache.set(c, row = { fields, line: grid.line(top), ...(first.cell !== undefined ? { cell: first.cell } : {}), column: true });
@@ -3659,8 +3684,8 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const flatRows = new LazyMap<ValueRow>(key => {
     const r = rowIndex.get(key);
     if (r === undefined) {
-      const c = transposed ? colIndex.get(key) : undefined;
-      return c !== undefined && columnRows.includes(c) ? columnRow(c) : undefined;
+      const c = columnRows.get(key);
+      return c === undefined ? undefined : columnRow(c);
     }
     let row = rowCache.get(r);
     if (!row) {
@@ -3673,8 +3698,8 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     return row;
   }, function* () {
     for (const r of order) yield keys.key(r);
-    for (const c of columnRows) yield colKeys[c - 1];
-  }, key => rowIndex.get(key) !== undefined || transposed && columnRows.includes(colIndex.get(key) ?? 0));
+    yield* columnRows.keys();
+  }, key => rowIndex.get(key) !== undefined || columnRows.has(key));
   // A value's, as peekRow's, none of a format alias's, which only entry()
   // finds (see readValues)
   const peekValue = (key: string): Value | undefined => {
@@ -3689,8 +3714,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (r === undefined) {
       // A column's row only as one, as a comparison of rows skips it,
       // not its every keyed row's field
-      const c = transposed ? colIndex.get(key) : undefined;
-      if (c !== undefined && columnRows.includes(c)) return { fields: new Map(), line: grid.line(top), column: true };
+      if (columnRows.has(key)) return { fields: new Map(), line: grid.line(top), column: true };
       return flatRows.get(key);
     }
     const kept = rowCache.get(r);
@@ -3809,12 +3833,20 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (!order.length) return new Set<string>();
     const names = new Set([...colKeys, ...aliasName.filter((name, c): name is string => !!name && c !== beyond)]);
     if (beyond >= 0 && order.some(r => filledBeyond(r))) names.add(aliasName[beyond]!);
-    if (columnRows.length) for (const r of order) names.add(keys.key(r));
+    // A column row's fields, each keyed row's, but the column past the
+    // header's, only those with something there
+    for (const c of new Set(columnRows.values())) {
+      if (c <= headerLast) {
+        for (const r of order) names.add(keys.key(r));
+        break;
+      }
+      for (const key of columnRow(c).fields.keys()) names.add(key);
+    }
     return names;
   };
   return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= fieldNamesOf(); }, peekRow, peekValue, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), ...(aliasCol.size ? { alias: isAlias, valueKeys: () => valueKeys(false) } : {}), *tops() {
     for (const r of order) yield firstPart(keys.key(r));
-    for (const c of columnRows) yield firstPart(colKeys[c - 1]);
+    for (const key of columnRows.keys()) yield firstPart(key);
   } } };
 }
 
