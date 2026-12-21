@@ -4,7 +4,9 @@ import type { ValueIssue } from './values';
 
 /** A placeholder's own number format, after its colon, as `{p.value:p}` or
  *  `{est:2}` (see specOf) */
-export interface PlaceholderFormat { digits?: number | 'source'; style: NumberStyle }
+/** `weak`: digits a shortcode's digits= or sig= overrides, as a built-in
+ *  journal format's {est:2} */
+export interface PlaceholderFormat { digits?: number | 'source'; style: NumberStyle; weak?: true }
 
 export interface Template {
   text: string;
@@ -48,7 +50,16 @@ const builtin = new Map(Object.entries({
   nejm: '{est:2} (95% CI, {lo:2} to {hi:2}); P={p:p2}',
   'nejm-ci': '{est:2} (95% CI, {lo:2} to {hi:2})',
   p: 'p = {p:p}',
-}).map(([name, text]) => [name, parse(text) as Template]));
+}).map(([name, text]) => {
+  // A journal format's two digits for the estimate and bounds are its
+  // default, which the shortcode's digits= or sig= overrides, as papaja's
+  // digits does; the p-value keeps its style
+  const template = parse(text) as Template;
+  for (const token of template.tokens) {
+    if ('name' in token && token.format && ['est', 'lo', 'hi'].includes(token.name)) token.format.weak = true;
+  }
+  return [name, template];
+}));
 
 export function templatesOf(lines: string[], firstLine: number, issues: ValueIssue[]): Map<string, Template> {
   const templates = new Map(builtin);

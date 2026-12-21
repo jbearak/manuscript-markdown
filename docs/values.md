@@ -208,7 +208,7 @@ value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
 
 With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`. Quarto ignores `format=` and `digits=`.
 
-A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
+A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings, except in the built-in journal formats below, whose two digits for the estimate and bounds are a default that `digits=` or `sig=` changes. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
 
 `{p}` is the row's p-value, wherever a row has no field named `p`: the field `p=` names, or else the one field named as a p-value, as broom's `p.value`, Stata's `pvalue` or `p`, regsave's `pval`, or `summary()`'s `Pr(>|t|)`. On a key that is itself a p-value, as `age.p.value`, it's that value.
 

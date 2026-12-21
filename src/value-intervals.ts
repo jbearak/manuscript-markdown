@@ -378,7 +378,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const value = from.field.value;
     displays.set(name, own => {
-      const base = withOwn(located ? format : set.format, own);
+      const base = withOwn(located ? format : set.format, own, options.digits !== undefined || options.sig !== undefined);
       return located ? displayPart(located.part, base, grouping, show) : show(value, base);
     });
     const { line, cell: address } = from.field;
@@ -449,9 +449,10 @@ function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own
 }
 
 /** A format with a placeholder's own over it (see PlaceholderFormat) */
-function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined): ValueFormat {
+function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined, shortcodeDigits = false): ValueFormat {
   if (!own) return format;
   const out: ValueFormat = { ...format, ...own.style };
+  if (own.weak && shortcodeDigits) return out;
   if (own.digits === 'source') delete out.digits;
   else if (own.digits !== undefined) out.digits = own.digits;
   return out;
