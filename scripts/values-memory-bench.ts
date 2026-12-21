@@ -212,6 +212,54 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   if (knitr) runs.push(['CSV, two tables of 1M cells, shared ids, columns apart, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c("' + files.join('", "') + '"), read.csv); cat(knitr::knit(text = "Result `r tail(x[[2]]$d9, 1)`", quiet = TRUE))']]);
   runs.push(['CSV, two identical tables of 1M cells', ['bun', cli, doc('twice.md', '[' + files[0] + ', ' + csv('baseline-copy.csv', first) + ']', 'Result {{< var r99998.c8 >}}.'), '--to', 'md', '--force']]);
 }
+
+// Waves of one study in JSON, YAML and CSV, 100,000 ids' three columns, a
+// seventh of one column's values changed in each later wave, by row as R
+// writes a named list, by record, as jsonlite writes a data frame, with its
+// row names or without, and by column
+{
+  const n = 100_000;
+  const wave = (w: number) => Array.from({ length: n }, (_, i) => ({ id: 'p' + (i + 1), a: w && i % 7 === w - 1 ? 1000 * w : i % 97, b: i % 89, c: i % 83 }));
+  type Wave = ReturnType<typeof wave>;
+  const rowsOf = (data: Wave, line: (row: Wave[number]) => string) => data.map(line);
+  const layouts: Record<string, [string, (data: Wave) => string]> = {
+    'JSON named lists': ['json', data => '{' + rowsOf(data, ({ id, a, b, c }) => `"${id}":{"a":${a},"b":${b},"c":${c}}`).join(',') + '}'],
+    'JSON records': ['json', data => JSON.stringify(data)],
+    'JSON records with row names': ['json', data => '[' + rowsOf(data, ({ id, a, b, c }) => `{"a":${a},"b":${b},"c":${c},"_row":"${id}"}`).join(',') + ']'],
+    'JSON columns': ['json', data => JSON.stringify(Object.fromEntries((['id', 'a', 'b', 'c'] as const).map(name => [name, data.map(row => row[name])])))],
+    'YAML named lists': ['yaml', data => rowsOf(data, ({ id, a, b, c }) => `${id}:\n  a: ${a}\n  b: ${b}\n  c: ${c}\n`).join('')],
+    'YAML records': ['yaml', data => rowsOf(data, ({ id, a, b, c }) => `- id: ${id}\n  a: ${a}\n  b: ${b}\n  c: ${c}\n`).join('')],
+    'YAML columns': ['yaml', data => (['id', 'a', 'b', 'c'] as const).map(name => name + ':\n' + data.map(row => '- ' + row[name] + '\n').join('')).join('')],
+    CSV: ['csv', data => 'id,a,b,c\n' + rowsOf(data, ({ id, a, b, c }) => `${id},${a},${b},${c}\n`).join('')],
+  };
+  const reader = (file: string) => (file.endsWith('.csv') ? 'read.csv' : file.endsWith('.yaml') ? 'yaml::read_yaml' : 'jsonlite::fromJSON') + '("' + file + '")';
+  const waves = [0, 1, 2].map(wave);
+  const sets: [string, string[], string, string?][] = [
+    ...['JSON named lists', 'YAML named lists', 'JSON records with row names'].map((layout): [string, string[], string] => [layout, [layout, layout], 'p5.b']),
+    ...['JSON records', 'YAML records'].map((layout): [string, string[], string] => [layout, [layout, layout], '5.b']),
+    ...['JSON columns', 'YAML columns'].map((layout): [string, string[], string] => [layout, [layout, layout], 'b.5']),
+    ['three JSON named lists', ['JSON named lists', 'JSON named lists', 'JSON named lists'], 'p5.b'],
+    ['JSON and YAML named lists', ['JSON named lists', 'YAML named lists'], 'p5.b'],
+    ['a CSV and a JSON named list', ['CSV', 'JSON named lists'], 'p5.b'],
+    ['a JSON named list and a CSV', ['JSON named lists', 'CSV'], 'p5.b'],
+    ['JSON named lists of one prefix=', ['JSON named lists', 'JSON named lists'], 'm.p5.b', ' prefix=m'],
+    ['one JSON named list', ['JSON named lists'], 'p5.b'],
+    ['one YAML named list', ['YAML named lists'], 'p5.b'],
+  ];
+  const written = new Map<string, string>();
+  sets.forEach(([label, which, key, prefix = ''], s) => {
+    const files = which.map((layout, w) => {
+      const name = 'study-' + layout.replace(/\W+/g, '-') + w + '.' + layouts[layout][0];
+      if (!written.has(name)) written.set(name, write(name, layouts[layout][1](waves[w])));
+      return name;
+    });
+    const title = 'waves of 100,000 ids, ' + label;
+    runs.push([title, ['bun', cli, doc('study' + s + '.md', '[' + files.map(file => file + prefix).join(', ') + ']', 'Result {{< var ' + key + ' >}}.'), '--to', 'md', '--force']]);
+    // Not of YAML by row, which R's yaml::read_yaml takes a minute or more
+    // to read, a named list four times as long for twice the names
+    if (knitr && !which.some(layout => /^YAML (?:named|records)/.test(layout))) runs.push([title + ', knitr', ['Rscript', '-e', 'x <- list(' + files.map(reader).join(', ') + '); cat(knitr::knit(text = "Result `r length(x)`", quiet = TRUE))']]);
+  });
+}
 // A panel, as write.csv and haven::write_dta write a data frame of each
 // id's two waves: an id, the wave and 50 numbers of three decimals a row,
 // 9,000 ids, whose second wave's values differ from their first's, so

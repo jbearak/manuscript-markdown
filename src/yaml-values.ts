@@ -17,7 +17,7 @@
 // and anything else, or anything quoted or in a block, is text, so `no`
 // stays `no`, as YAML 1.1 would read as false.
 import { isAlias, isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, visit as visitYaml, type Alias, type Node } from 'yaml';
-import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
+import { READ_MISSING, READ_OTHER, READ_PLAIN_YAML, READ_QUOTED, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import type { Value, ValueTree } from './values';
 
 // As values.ts's of their names, held here so this bundle holds none of
@@ -368,6 +368,9 @@ export type YamlNotPlain = 'tab-or-control' | 'flow-collection' | 'block-scalar'
  *  quotes with an escape, a block scalar, literal or folded, and a plain
  *  scalar over lines, and one in single or double quotes over lines */
 const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5, Y_ESCAPED = 6, Y_LITERAL = 7, Y_FOLDED = 8, Y_PLAIN_LINES = 9, Y_SINGLE_LINES = 10, Y_DOUBLE_LINES = 11;
+
+/** How each kind's text is read, by the kind (see READ_OTHER) */
+const YAML_READS = Array.from({ length: Y_DOUBLE_LINES + 1 }, (_, kind) => (kind === Y_PLAIN ? READ_PLAIN_YAML : kind === Y_DOUBLE ? READ_QUOTED : kind === Y_MISSING ? READ_MISSING : READ_OTHER));
 
 /**
  * The nodes of a YAML text of plain data, as packageYamlTree reads its
@@ -879,7 +882,14 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     return undefined;
   }
   if (tape.size - tape.containers > MAX_YAML_NODES || tape.containers > MAX_YAML_NODES) return { error: TOO_MANY_NODES };
-  return tape.finish((written, id) => plainLeaf(written, id, indents.get(id)));
+  return tape.finish(leafReader(indents), YAML_READS);
+}
+
+/** A leaf's value, of a tape plainYamlTape wrote, with each block scalar's
+ *  indentation its header gives: made here, as one made there would keep
+ *  the writer, whose room is about the tape's own size */
+function leafReader(indents: Map<number, number>): (tape: ValueTape, id: number) => Value {
+  return (tape, id) => plainLeaf(tape, id, indents.get(id));
 }
 
 /** A leaf's value, of a tape plainYamlTape wrote */

@@ -9,6 +9,14 @@ import type { Value, ValueTree } from './values';
  *  TAPE_ARRAY, which only its reader's `value` reads */
 export const TAPE_OBJECT = 0, TAPE_ARRAY = 1;
 
+/** How a leaf's value is read of its text from its `start` to its `first`,
+ *  where that tells two leaves' values the same without either made: not
+ *  told, as one with an escape; missing; the text a number, or a string; a
+ *  YAML plain scalar or a CSV cell, which is any of the three by its text;
+ *  or a string in quotes. The first four in this order (see sameLeaf in
+ *  value-meet.ts) */
+export const READ_OTHER = 0, READ_MISSING = 1, READ_NUMBER = 2, READ_STRING = 3, READ_PLAIN_YAML = 4, READ_PLAIN_CSV = 5, READ_QUOTED = 6;
+
 /**
  * A file's nodes: a node's kind, where it starts in `text`, its line, from
  * 0, and, of an object's member, its name, an index into `raw`, or -1. An
@@ -27,6 +35,8 @@ export interface ValueTape {
   children: Int32Array;
   /** Each name as it reads, once */
   raw: string[];
+  /** By a leaf's kind, how its text is read (see READ_OTHER) */
+  reads: Uint8Array;
   /** A leaf's value */
   value(id: number): Value;
 }
@@ -130,13 +140,14 @@ export class TapeWriter {
   }
 
   /** The tape written, each leaf's value as `value` reads it from the
-   *  tape, which holds none of the writer's room to grow */
-  finish(value: (tape: ValueTape, id: number) => Value): ValueTape {
+   *  tape, which holds none of the writer's room to grow, and how each kind
+   *  of leaf's text is read */
+  finish(value: (tape: ValueTape, id: number) => Value, reads: readonly number[]): ValueTape {
     const size = this.size;
     const tape: ValueTape = {
       text: this.text, size, kind: this.kind.slice(0, size), start: this.start.slice(0, size), line: this.line.slice(0, size),
       name: this.name.slice(0, size), first: this.first.slice(0, size), children: this.children.slice(0, this.childrenSize),
-      raw: this.raw, value: id => value(tape, id),
+      raw: this.raw, reads: Uint8Array.from(reads), value: id => value(tape, id),
     };
     return tape;
   }
