@@ -422,7 +422,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // A lazily read table's values, sources and rows, after each file's own
   // given eagerly, as views on it, in the files' order (see LazyMap)
   const layers = { values: [] as Layer<Value>[], sources: [] as Layer<ValueSource>[], rows: [] as Layer<LoadedRow>[] };
-  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: layered(layers.values), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
+  // Its values' view, which a comparison looks in without keeping what it finds
+  const setValues = layered(layers.values);
+  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
@@ -645,30 +647,34 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     for (const key of read.lazy && !earlierFiles ? [] : read.values.keys()) {
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
-      const entry = read.values.get(key)!;
-      if (entry.alias === 'format') continue;
-      if (entry.alias === 'model') {
+      // A lazy file's value, and the earlier file's, made for the
+      // comparison and not kept, as two copies of a large table give many
+      const peeked = read.lazy?.peekValue?.(key);
+      const entry = peeked ? undefined : read.values.get(key)!;
+      if (entry?.alias === 'format') continue;
+      if (entry?.alias === 'model') {
         if (!models.has(full)) models.set(full, { field: entry, file: absolute });
         continue;
       }
+      const value = peeked ?? entry!.value;
       if (set.values.has(full)) {
-        const had = set.values.get(full)!;
+        const had = setValues.peek(full)!;
         const own = read.conflicts?.get(key);
         // This file's own two values, one the same as the earlier file's
         if (own && !set.conflicts.has(full)) {
           const message = own.replace('`' + key + '`', '`' + full + '`').replace(', so it', ' in ' + file.path + ', and the earlier ' + set.sources.get(full)!.file + ' gives ' + shownText(had) + ', so it');
           set.conflicts.set(full, message);
           if (++differ <= MAX_REPEAT_WARNINGS) set.warnings.push(message);
-        } else if (sameValue(had, entry.value)) {
+        } else if (sameValue(had, value)) {
           if (++given <= MAX_REPEAT_WARNINGS) set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         } else if (!set.conflicts.has(full)) {
-          const message = 'Value `' + full + '` is ' + shownText(had) + ' in ' + set.sources.get(full)!.file + ' but ' + shownText(entry.value) + ' in ' + file.path + ', so it shows its shortcode. Give one file a prefix=.';
+          const message = 'Value `' + full + '` is ' + shownText(had) + ' in ' + set.sources.get(full)!.file + ' but ' + shownText(value) + ' in ' + file.path + ', so it shows its shortcode. Give one file a prefix=.';
           set.conflicts.set(full, message);
           if (++differ <= MAX_REPEAT_WARNINGS) set.warnings.push(message);
         }
         continue;
       }
-      addValue(full, entry, absolute);
+      addValue(full, entry!, absolute);
     }
     if (differ > MAX_REPEAT_WARNINGS) set.warnings.push((differ - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' differ from an earlier file\'s, so each shows its shortcode. Give one file a prefix= to keep both.');
     if (given > MAX_REPEAT_WARNINGS) set.warnings.push((given - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
@@ -677,7 +683,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       const own = (full: string) => full.startsWith(prefix) ? lazyValues.get(full.slice(prefix.length)) : undefined;
       function* list() { for (const key of lazyValues.keys()) yield prefix + key; }
       const has = (full: string) => full.startsWith(prefix) && lazyValues.has(full.slice(prefix.length));
-      layers.values.push({ find: full => own(full)?.value, list, has });
+      const peekValue = read.lazy.peekValue;
+      layers.values.push({ find: full => own(full)?.value, list, has, ...(peekValue ? { peek: (full: string) => full.startsWith(prefix) ? peekValue(full.slice(prefix.length)) : undefined } : {}) });
       layers.sources.push({ find: full => { const field = own(full); return field && { file: absolute, line: field.line, ...(field.cell ? { cell: field.cell } : {}) }; }, list, has });
     }
     // Its keys and rows given twice with different values, which conflict
@@ -1153,7 +1160,7 @@ function cellIndex(files: CellFile[]): ValueSet['cells'] {
 
 /** A lazily read table's entries in a set's view (see layered), and
  *  whether it gives a key, where that's told without making its entry */
-interface Layer<V> { find(key: string): V | undefined; list(): Iterable<string>; has?(key: string): boolean }
+interface Layer<V> { find(key: string): V | undefined; list(): Iterable<string>; has?(key: string): boolean; peek?(key: string): V | undefined }
 
 /** Whether a layer gives a key */
 function layerHas<V>(layer: Layer<V>, key: string): boolean {
@@ -1240,7 +1247,7 @@ function rowConflict(earlier: RowFile[], file: RowFile, full: string): string | 
 
 /** A set's map, the files' entries given eagerly, set on it, then each
  *  layer's, in order, the first that gives a key (see LazyMap) */
-function layered<V>(layers: Layer<V>[]): LazyMap<V> {
+function layered<V>(layers: Layer<V>[]): LayeredMap<V> {
   return new LayeredMap(layers);
 }
 
@@ -2825,6 +2832,20 @@ class LayeredMap<V> extends LazyMap<V> {
     for (const map of this.sets) deleted = map.delete(key) || deleted;
     return deleted;
   }
+  /** A key's entry as get() gives it, but a lazy layer's made for one
+   *  look and not kept, where the layer can make it so */
+  peek(key: string): V | undefined {
+    for (const map of this.sets) {
+      const value = map.get(key);
+      if (value !== undefined) return value;
+    }
+    for (const layer of this.layers) {
+      if ('map' in layer) continue;
+      const value = layer.peek ? layer.peek(key) : layer.find(key);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  }
 }
 
 /** Whether plain tables, JSON files and plain YAML files are read lazily,
@@ -2845,6 +2866,8 @@ export interface LazyTable {
   /** A row's fields, made for one comparison and not kept, of which only
    *  their values are read, where the reader can make them so */
   peekRow?(key: string): ValueRow | undefined;
+  /** A value's key's value, made for one comparison and not kept */
+  peekValue?(key: string): Value | undefined;
   /** A table's columns' names, where none of its rows' keys has a dot,
    *  and whether it has one column, so each of its values' keys is a
    *  row's key, the key's first dot and a column's name, or, of one
@@ -3100,6 +3123,12 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     for (const r of order) yield rowKeys[r];
     for (const c of columnRows) yield colKeys[c - 1];
   }, key => rowIndex.has(key) || transposed && columnRows.includes(colIndex.get(key) ?? 0));
+  // A value's, as peekRow's
+  const peekValue = (key: string): Value | undefined => {
+    const r = rowIndex.get(key);
+    const at = r !== undefined && single ? r * width + 1 : cellOfKey(key);
+    return at < 0 ? undefined : values.get(at) ?? grid.value(Math.floor(at / width), at % width);
+  };
   // A keyed row's fields' values, for a comparison with another file's,
   // made without the objects a row kept has (see LazyTable.peekRow)
   const peekRow = (key: string): ValueRow | undefined => {
@@ -3182,7 +3211,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }
   // Its columns' keys, which a row gives, none where no row has a key, as
   // the eager reader's rows give none
-  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= new Set(order.length ? [...colKeys, ...(columnRows.length ? order.map(r => rowKeys[r]) : [])] : []); }, peekRow, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), tops: () => new Set([...order.map(r => firstPart(rowKeys[r])), ...columnRows.map(c => firstPart(colKeys[c - 1]))]) } };
+  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= new Set(order.length ? [...colKeys, ...(columnRows.length ? order.map(r => rowKeys[r]) : [])] : []); }, peekRow, peekValue, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), tops: () => new Set([...order.map(r => firstPart(rowKeys[r])), ...columnRows.map(c => firstPart(colKeys[c - 1]))]) } };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {

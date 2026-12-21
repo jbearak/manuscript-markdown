@@ -973,6 +973,9 @@ describe('a document\'s values from files that give the same rows', () => {
     // A table's prefix and keys, which another's row and column, its name
     // with a dot, give too
     { files: { 'a.csv': 'id,c0,c1\nk0,1,3\n', 'b.csv': 'id,k0.c0\nk1,2\n' }, order: '[a.csv prefix=k1, b.csv]', key: 'k1.k0.c0', conflict: true },
+    // A table's values given again, alike, after one of a prefix as long
+    // as the start of their keys, whose keys it doesn't give
+    { files: { 'a.csv': 'id,c0,c1\nk0,1,2\n', 'b.csv': 'id,c0,c1\nm_k0,5,6\n', 'c.csv': 'id,c0,c1\nm_k0,5,6\n' }, order: '[a.csv prefix=m, b.csv, c.csv]', key: 'm_k0.c0', conflict: false },
     // A third file's row that differs only from the second's field
     { files: { 'a.csv': 'id,c0\nk1,1\n', 'b.csv': 'id,d1\nk1,2\n', 'c.csv': 'id,d1,e1\nk1,3,4\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1', conflict: true },
   ])('in $order agree with the eager reader\'s', ({ files, order, key, conflict }) => {
