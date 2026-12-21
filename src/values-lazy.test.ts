@@ -777,3 +777,33 @@ describe('a column named for an interval', () => {
     expect(snapshot(read)).toEqual(snapshot(eager));
   });
 });
+
+describe('values given twice differently, many times', () => {
+  test('are warned of each 20 times, then counted, lazily and not, within a file and across two', () => {
+    const text = 'id,score\n' + Array.from({ length: 30 }, (_, r) => 'r' + r + ',1\n' + 'r' + r + ',2').join('\n') + '\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+    expect(read.warnings.at(-1)).toBe('40 more values are given twice, differently, so each shows its shortcode.');
+    // Each still shows its shortcode
+    expect(read.conflicts?.size).toBeGreaterThanOrEqual(60);
+    const one = 'id,a\n' + Array.from({ length: 30 }, (_, r) => 'r' + r + ',1').join('\n') + '\n';
+    const two = one.replaceAll(',1', ',2');
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file === '/p/x.csv' ? new TextEncoder().encode(one) : file === '/p/y.csv' ? new TextEncoder().encode(two) : null) };
+    const set = readValues('---\nvalues: [x.csv, y.csv]\n---\n', '/p/differ.md', resolver);
+    expect(set.warnings).toContain('10 more values in y.csv differ from an earlier file\'s, so each shows its shortcode. Give one file a prefix= to keep both.');
+    expect(set.conflicts.size).toBeGreaterThanOrEqual(30);
+  });
+
+  test('a missing key\'s nearest is looked for among the set\'s first 50,000 keys', () => {
+    const rows = 'id,v\napple,1\n' + Array.from({ length: 60_000 }, (_, r) => 'row' + r + ',1').join('\n') + '\nzebra,1\n';
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file === '/p/big.csv' ? new TextEncoder().encode(rows) : null) };
+    const set = readValues('---\nvalues: big.csv\n---\n', '/p/near.md', resolver);
+    expect(resolveValue(set, 'applx.v', {}).warnings[0]).toContain('Did you mean `apple.v`?');
+    // Past the first 50,000, none is looked for
+    expect(resolveValue(set, 'zebrx.v', {}).warnings[0]).not.toContain('Did you mean');
+  });
+});

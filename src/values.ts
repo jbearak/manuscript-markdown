@@ -426,6 +426,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   const seenFields = new Map<string, Map<string, Field>>();
   // And the file of each field that a later file added, the first's the row's
   const seenFiles = new Map<string, Map<string, string>>();
+  // The first part of every key the files read so far give (see LazyTable)
+  const tops = new Set<string>();
   const addValue = (key: string, field: Field, file: string) => {
     set.values.set(key, field.value);
     set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
@@ -535,7 +537,12 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // also gives, or that its values shadow, are looked at here
     const prefix = file.prefix ? file.prefix + '.' : '';
     const hidden = new Set<string>();
-    for (const key of read.lazy && !loaded.length ? [] : read.rows.keys()) {
+    // A lazy file's keys' first parts, its prefix's where it has one, from
+    // which its keys are known to be none an earlier file gives, so they
+    // aren't each looked for, as five tables of their own prefixes' aren't
+    const ownTops = read.lazy ? (file.prefix ? [firstPart(file.prefix)] : read.lazy.tops()) : undefined;
+    const meets = !ownTops || !loaded.length ? !!loaded.length : [...ownTops].some(top => tops.has(top));
+    for (const key of read.lazy && !meets ? [] : read.rows.keys()) {
       const full = fullKey(key);
       const earlier = set.rows.get(full);
       if (read.lazy && !earlier) {
@@ -592,10 +599,15 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     const { values, lists, rows } = read;
     loaded.push({ read: { values, lists, rows }, prefix, file: absolute });
     // A lazy table's keys an earlier file also gives, the rest a view
-    const earlierFiles = loaded.length > 1;
+    const earlierFiles = meets;
+    // Its keys' first parts, which a later file's are looked for in
+    if (ownTops) for (const top of ownTops) tops.add(top);
+    else for (const map of [read.values, read.lists, read.rows]) for (const key of map.keys()) tops.add(firstPart(prefix + key));
     // Its values an earlier file gives alike, of which the first
     // MAX_REPEAT_WARNINGS are warned of each
     let given = 0;
+    // And those it gives differently, each of which shows its shortcode
+    let differ = 0;
     for (const key of read.lazy && !earlierFiles ? [] : read.values.keys()) {
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
@@ -612,18 +624,19 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         if (own && !set.conflicts.has(full)) {
           const message = own.replace('`' + key + '`', '`' + full + '`').replace(', so it', ' in ' + file.path + ', and the earlier ' + set.sources.get(full)!.file + ' gives ' + shownText(had) + ', so it');
           set.conflicts.set(full, message);
-          set.warnings.push(message);
+          if (++differ <= MAX_REPEAT_WARNINGS) set.warnings.push(message);
         } else if (sameValue(had, entry.value)) {
           if (++given <= MAX_REPEAT_WARNINGS) set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         } else if (!set.conflicts.has(full)) {
           const message = 'Value `' + full + '` is ' + shownText(had) + ' in ' + set.sources.get(full)!.file + ' but ' + shownText(entry.value) + ' in ' + file.path + ', so it shows its shortcode. Give one file a prefix=.';
           set.conflicts.set(full, message);
-          set.warnings.push(message);
+          if (++differ <= MAX_REPEAT_WARNINGS) set.warnings.push(message);
         }
         continue;
       }
       addValue(full, entry, absolute);
     }
+    if (differ > MAX_REPEAT_WARNINGS) set.warnings.push((differ - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' differ from an earlier file\'s, so each shows its shortcode. Give one file a prefix= to keep both.');
     if (given > MAX_REPEAT_WARNINGS) set.warnings.push((given - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
     if (read.lazy) {
       const lazyValues = read.values;
@@ -825,6 +838,8 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   // The values given twice alike, of which the first MAX_REPEAT_WARNINGS
   // are warned of each
   let repeats = 0;
+  // And those given twice differently, each of which shows its shortcode
+  let differing = 0;
   const values = new Map<string, FlatField>();
   const rows = new Map<string, ValueRow>();
   const lists = new Map<string, FlatField>();
@@ -897,7 +912,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
           // Neither is surely the one meant, so neither shows
           const message = 'Value `' + key + '` is given twice, at ' + places + ', as ' + shownText(had.value) + ' and ' + shownText(node.value) + ', so it shows its shortcode.';
           conflicts.set(key, message);
-          warnings.push(message);
+          if (++differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
         }
       } else {
         // JSON leaves have one path. Tables reuse leaves for shorthand
@@ -1007,6 +1022,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   };
   visit(tree, '');
   if (repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(repeats));
+  if (differing > MAX_REPEAT_WARNINGS) warnings.push(moreDiffering(differing));
   // A record one of whose keys by its term or place met the file's own
   // gives none of them, so no two of its keys disagree
   if (clashed.size) {
@@ -1062,6 +1078,11 @@ function cellKeyOf(file: CellFile, lower: string): string | undefined {
 /** Whether `a` and `b` have a cell of one whole key lowercased, by the
  *  keys of the one that lists them without making their fields */
 function cellsMeet(a: CellFile, b: CellFile): boolean {
+  // None where neither prefix starts the other, as prefix=m1's and
+  // prefix=m2's, each of whose keys starts with its own, so no cell is
+  // looked for, as a large table's are many
+  const x = a.prefix.toLowerCase(), y = b.prefix.toLowerCase();
+  if (!x.startsWith(y) && !y.startsWith(x)) return false;
   const [listed, other] = a.cells instanceof LazyMap ? [b, a] : [a, b];
   for (const key of listed.cells.keys()) if (cellKeyOf(other, (listed.prefix + key).toLowerCase()) !== undefined) return true;
   return false;
@@ -1113,6 +1134,12 @@ const MAX_REPEAT_WARNINGS = 20;
  *  warned of each */
 function moreRepeats(repeats: number): string {
   return (repeats - MAX_REPEAT_WARNINGS) + ' more values are given twice, each the same both times; the first is used.';
+}
+
+/** The warning that counts a file's values given twice differently past
+ *  those warned of each */
+function moreDiffering(differing: number): string {
+  return (differing - MAX_REPEAT_WARNINGS) + ' more values are given twice, differently, so each shows its shortcode.';
 }
 
 /** The first field two rows give with different values, or none where
@@ -1831,6 +1858,29 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undef
       }
       return columns;
     },
+    // As walk keys them: an object's members, a one-record array's record's
+    // keys with its place and term, a longer one's places and terms
+    tops() {
+      const out = new Set<string>();
+      const from = (id: number): void => {
+        if (isLeaf(id)) return;
+        const n = count(id);
+        if (kind[id] === TAPE_OBJECT) {
+          for (let k = 0; k < n; k++) out.add(firstPart(part[name[child(id, k)]]));
+          return;
+        }
+        const alias = terms.get(id);
+        if (n === 1) {
+          from(child(id, 0));
+          if (alias) { out.add('0'); out.add(firstPart(alias.keys().next().value!)); }
+          return;
+        }
+        for (let k = 0; k < n; k++) out.add(String(k));
+        if (alias) for (const term of alias.keys()) out.add(firstPart(term));
+      };
+      from(0);
+      return out;
+    },
   };
   return { values, lists, rows, warnings: [], lazy };
 }
@@ -1949,22 +1999,38 @@ function missingHint(set: ValueSet, key: string): string {
   if (header?.data) return ' `' + key + '` names a column of ' + header.file + ', whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.';
   if (header?.keys) return ' `' + key + '` names the column of ' + header.file + ' whose cells are its rows\' keys' + (header.row ? ', as `' + header.row + '`' : '') + '.';
   if (header) return ' `' + key + '` names a column of ' + header.file + '; a row\'s value in it is its key and the column\'s' + (header.row ? ', as `' + header.row + '.' + header.name + '`' : '') + '.';
-  // The nearest of up to 200,000 keys, within edits that grow with the
-  // key's length, so a short key, as `zz`, is matched to nothing
+  // The nearest of the set's first MAX_NEAR_KEYS keys, within edits that
+  // grow with the key's length, so a short key, as `zz`, is matched to
+  // nothing
   let near: string | undefined;
   const most = Math.min(2, Math.floor((key.length - 1) / 3));
   if (most === 0) return '';
   // The nearest, the first in order of the equally near, whatever order
   // the files list their keys in
   let best = most;
-  let seen = 0;
-  for (const other of set.values.keys()) {
-    if (++seen > 200_000) break;
+  for (const other of nearKeys(set)) {
     if (Math.abs(other.length - key.length) > best) continue;
     const distance = boundedDistance(other, key, best);
     if (distance < best || distance === best && (near === undefined || other < near)) { best = distance; near = other; }
   }
   return near ? ' Did you mean `' + near + '`?' : '';
+}
+
+/** The most keys a missing key's nearest is looked for among, its set's
+ *  first, kept with the set, so a document's every missing key, of a
+ *  large table's, looks through the same few, not each through the
+ *  table's every key */
+const MAX_NEAR_KEYS = 50_000;
+const nearKeysOf = new WeakMap<ValueSet, string[]>();
+
+function nearKeys(set: ValueSet): string[] {
+  let keys = nearKeysOf.get(set);
+  if (!keys) {
+    keys = [];
+    for (const key of set.values.keys()) if (keys.push(key) >= MAX_NEAR_KEYS) break;
+    nearKeysOf.set(set, keys);
+  }
+  return keys;
 }
 
 /** The edit distance of `a` and `b` where it's at most `bound`, else
@@ -2639,7 +2705,19 @@ export function readTablesEagerly(eager: boolean): void {
 
 /** A table, JSON file or YAML file read lazily (see lazyTable and
  *  lazyValues): its rows' fields' names, for a values file line's defaults */
-export interface LazyTable { columns: Set<string> }
+export interface LazyTable {
+  columns: Set<string>;
+  /** The first part, to its first dot, of each of its keys, from which a
+   *  later file's keys are found to be none of its, as a prefix= gives,
+   *  without the keys themselves */
+  tops(): Iterable<string>;
+}
+
+/** A key's part to its first dot */
+function firstPart(key: string): string {
+  const dot = key.indexOf('.');
+  return dot < 0 ? key : key.slice(0, dot);
+}
 
 /**
  * A plain table's values, read as tableEntries reads them, but found only
@@ -2864,11 +2942,12 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       else if (!conflicts.has(key)) {
         const message = 'Value `' + key + '` is given twice, at ' + places(first, r, c) + ', as ' + shownText(valueAt(first, c)) + ' and ' + shownText(grid.value(r, c)) + ', so it shows its shortcode.';
         conflicts.set(key, message);
-        warnings.push(message);
+        if (++differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
       }
     };
     const fullKeys = new Map<string, string[]>();
     let repeats = 0;
+    let differing = 0;
     for (let r = 1; r < grid.length; r++) {
       const key = rowKeys[r];
       if (!key) continue;
@@ -2883,6 +2962,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       if (differs >= 0) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(first, r, differs + 1) + ', with different values, so it shows its shortcode.');
     }
     if (repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(repeats));
+    if (differing > MAX_REPEAT_WARNINGS) warnings.push(moreDiffering(differing));
   }
   // Every cell by its address, the header's and the key column's too
   const cells = new LazyMap<Field>(address => {
@@ -2909,7 +2989,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }
   // Its columns' keys, which a row gives, none where no row has a key, as
   // the eager reader's rows give none
-  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { columns: new Set(order.length ? colKeys : []) } };
+  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { columns: new Set(order.length ? colKeys : []), tops: () => new Set(order.map(r => firstPart(rowKeys[r]))) } };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {

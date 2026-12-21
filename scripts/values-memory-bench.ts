@@ -117,6 +117,14 @@ const records = tidy(80_000);
 cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
 cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.slice(0, 60_000)), key: 'x59999.estimate', reader: ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'], docx: true });
 
+// Five tables of 220k cells each, a model's each, under its own prefix=
+{
+  const files = [1, 2, 3, 4, 5].map(i => csv('model' + i + '.csv', table(19_999, 'own', true)));
+  const listed = '\n' + files.map((file, i) => '  - ' + file + ' prefix=m' + (i + 1)).join('\n');
+  runs.push(['CSV, five tables of 220k cells, each its own prefix=', ['bun', cli, doc('five.md', listed, 'Result {{< var m5.r19998.c8 >}}.'), '--to', 'md', '--force']]);
+  if (knitr) runs.push(['CSV, five tables of 220k cells, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c(' + files.map(file => '"' + file + '"').join(', ') + '), read.csv); cat(knitr::knit(text = "Result `r tail(x[[5]]$c8, 1)`", quiet = TRUE))']]);
+}
+
 for (const { label, file, key, reader, docx } of cases) {
   const one = doc(file + '.md', file, 'Result {{< var ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
