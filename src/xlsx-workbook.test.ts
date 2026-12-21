@@ -85,14 +85,16 @@ interface Book {
   strings?: string;
   styles?: string;
   workbook?: string;
+  /** The workbook part's XML past its sheets */
+  after?: string;
 }
 
 /** A workbook's parts, of the XML given */
-function parts({ sheets, strings = '', styles = '', workbook = '' }: Book): Part[] {
+function parts({ sheets, strings = '', styles = '', workbook = '', after = '' }: Book): Part[] {
   const target = (i: number) => sheets[i].target ?? 'worksheets/sheet' + (i + 1) + '.xml';
   return [
     { name: '[Content_Types].xml', data: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="' + TYPE + 'sheet.main+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="' + TYPE + 'sharedStrings+xml"/><Override PartName="/xl/styles.xml" ContentType="' + TYPE + 'styles+xml"/></Types>' },
-    { name: 'xl/workbook.xml', data: '<workbook xmlns="' + MAIN + '" xmlns:r="' + RELATED + '">' + workbook + '<sheets>' + sheets.map((sheet, i) => '<sheet name="' + (sheet.name ?? 'S' + (i + 1)) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>' },
+    { name: 'xl/workbook.xml', data: '<workbook xmlns="' + MAIN + '" xmlns:r="' + RELATED + '">' + workbook + '<sheets>' + sheets.map((sheet, i) => '<sheet name="' + (sheet.name ?? 'S' + (i + 1)) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets>' + after + '</workbook>' },
     { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((sheet, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + RELATED + '/' + (sheet.type ?? 'worksheet') + '" Target="' + target(i) + '"/>').join('') + '</Relationships>' },
     { name: 'xl/sharedStrings.xml', data: '<sst xmlns="' + MAIN + '">' + strings + '</sst>' },
     { name: 'xl/styles.xml', data: '<styleSheet xmlns="' + MAIN + '">' + styles + '</styleSheet>' },
@@ -248,6 +250,8 @@ function randomBook(next: () => number, seen: Map<string, number>): Uint8Array {
   return bookOf({
     strings: strings.join(''), styles,
     workbook: chance(0.2, 'dates from 1904') ? '<workbookPr date1904="' + from(['1', 'true']) + '"/>' : '<workbookPr/>',
+    // As Excel 2013 and later write of a workbook, after its own workbookPr
+    after: chance(0.3, 'a workbookPr in an extension') ? '<extLst><ext uri="{140A7094-0E35-4892-8432-C4D2E57EDEB5}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:workbookPr chartTrackingRefBase="1"/></ext></extLst>' : '',
     sheets: Array.from({ length: 1 + Math.floor(next() * 3) }, (_, i) => ({ name: from(['Results', 'A &amp; B', 'é']) + i, xml: sheet() })),
   });
 }
@@ -549,6 +553,24 @@ describe('a workbook of more cells than are read', () => {
     const over = bookOf({ sheets: [{ rows: '<row r="2">' + rows(1_000_000).slice(5) + '<row r="1"><c r="B1"><v>5</v></c></row><row r="99999"><c><v>1</v></c></row>' }] });
     expect(read(over)).toEqual({ truncated: true, sheets: [1_000_000], last: [10000] });
   }, 60_000);
+});
+
+test('a sheet out of order, read again past a million cells, counts once to the most a workbook may inflate to', () => {
+  // Over half of it, of rows from the last to the first
+  const cell = '<c><v>1</v></c>' + ' '.repeat(40);
+  const rows = Array.from({ length: 1001 }, (_, i) => '<row r="' + (1001 - i) + '">' + cell.repeat(1000) + '</row>').join('');
+  expect(rows.length * 2).toBeGreaterThan(MAX_VALUE_XLSX_INFLATED);
+  const book = valueWorkbook(bookOf({ sheets: [{ rows }] }));
+  expect([book.truncated, book.sheets[0].cols.length, book.sheets[0].rowNumbers[0]]).toEqual([true, 1_000_000, 0]);
+}, 60_000);
+
+test('dates count from 1904 where the workbook says so and an extension of it after has a workbookPr too', () => {
+  const book = (after: string) => shown(ours(bookOf({
+    styles: '<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>', workbook: '<workbookPr date1904="1" defaultThemeVersion="124226"/>', after,
+    sheets: [{ rows: '<row r="1"><c r="A1" s="1"><v>40000</v></c></row>' }],
+  })));
+  expect(book('<extLst><ext uri="{140A7094-0E35-4892-8432-C4D2E57EDEB5}" xmlns:x15="x"><x15:workbookPr chartTrackingRefBase="1"/></ext></extLst>')).toEqual(book(''));
+  expect(book('')).toEqual({ A1: '7/7/13' });
 });
 
 test('parseNumber gives what parseFloat does, of 200,000 random decimals', () => {

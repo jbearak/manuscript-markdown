@@ -21,13 +21,16 @@ export interface Relationship { type: string; target: string }
  * inflated only when it's asked for, and not kept. What an archive says of
  * itself may be false: a part's bytes are counted as they're inflated, each
  * time it's read, up to `most` in all, so neither a size it declares nor
- * two names of one part get past that.
+ * two names of one part get past that. Only the last part read, read
+ * `again`, is counted once, as its first bytes are let go.
  */
 export class XlsxPackage {
   private readonly view: DataView;
   private readonly bytes: Buffer;
   /** Each part's header's place in the directory, by its name (see partKey) */
   private readonly headers = new Map<string, number>();
+  /** The bytes counted of the last part read */
+  private lastRead = 0;
 
   constructor(data: Uint8Array, private left: number) {
     const bytes = this.bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
@@ -50,9 +53,14 @@ export class XlsxPackage {
   }
 
   /** A part's XML, in UTF-8, undefined of a part there's none of */
-  read(name: string): Buffer | undefined {
+  read(name: string, again = false): Buffer | undefined {
     const header = this.headers.get(partKey(name));
-    return header === undefined ? undefined : asUtf8(this.inflate(header));
+    if (header === undefined) return undefined;
+    if (again) this.left += this.lastRead;
+    const { left } = this;
+    const part = this.inflate(header);
+    this.lastRead = left - this.left;
+    return asUtf8(part);
   }
 
   /** The relationships of a part, by their ids, their targets as part names */

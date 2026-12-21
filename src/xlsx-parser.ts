@@ -689,8 +689,8 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   const store = new SheetStore(formats, book.strings);
   return readSheets(store, book.sheets.map(sheet => ({
     name: sheet.name,
-    read(most) {
-      const cells = sheet.cells();
+    read(most, again) {
+      const cells = sheet.cells(again);
       store.start(cells.most, most);
       while (cells.next()) store.add(cells.row, cells.col, cells.type, cells.value, cells.text, cells.style < 0 ? 0 : styles[cells.style]);
     },
@@ -713,13 +713,13 @@ function formatPlaces(date1904: boolean): { formats: CellFormat[]; placeOf: (cod
 
 /** Sheets read in order, to MAX_VALUE_WORKBOOK_CELLS cells in all, each by
  *  its `read` to `store`, which keeps as many cells as it's given */
-function readSheets(store: SheetStore, sheets: { name: string; read: (most: number) => void }[]): ValueWorkbook {
+function readSheets(store: SheetStore, sheets: { name: string; read: (most: number, again: boolean) => void }[]): ValueWorkbook {
   const read: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
   for (const { name, read: readSheet } of sheets) {
-    readSheet(left);
+    readSheet(left, false);
     // One with more, not in order, may have one of its first past those kept
-    if (store.full && !store.inOrder) readSheet(Infinity);
+    if (store.full && !store.inOrder) readSheet(Infinity, true);
     const sheet = store.sheet(name, left);
     read.push(sheet);
     if (store.full) return { sheets: read, truncated: true };

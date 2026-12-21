@@ -14,8 +14,8 @@ export const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 export interface XlsxSheet {
   name: string;
   /** Its cells, its part inflated as this is called, and not kept once
-   *  they're read */
-  cells: () => SheetCells;
+   *  they're read; `again`, right after, to read them from the first */
+  cells: (again?: boolean) => SheetCells;
 }
 
 export interface XlsxWorkbook {
@@ -51,8 +51,11 @@ export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | und
   let date1904 = false;
   while (cursor.next()) {
     if (cursor.closing) continue;
-    if (cursor.is('workbookPr')) date1904 = isTrue(cursor.attribute('date1904'));
-    else if (cursor.is('sheet')) {
+    if (cursor.is('workbookPr')) {
+      // Not where it has none, as Excel's own x15:workbookPr, after it
+      const from1904 = cursor.attribute('date1904');
+      if (from1904 !== undefined) date1904 = isTrue(from1904);
+    } else if (cursor.is('sheet')) {
       let name = '', id = '';
       while (cursor.nextAttribute()) {
         if (cursor.attributeIs('name')) name = xstring(cursor.value());
@@ -71,7 +74,7 @@ export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | und
     // By its place where it names no part, as SheetJS reads it
     const target = relationship?.target ?? 'xl/worksheets/sheet' + (i + 1) + '.xml';
     const isSheet = !relationship?.type || /\/worksheet$/.test(relationship.type);
-    return { name, cells: () => new SheetCells((isSheet && pack.read(target)) || NO_BYTES, strings.length, formats.length, date1904) };
+    return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, strings.length, formats.length, date1904) };
   });
   return { sheets, strings, formats, date1904 };
 }
