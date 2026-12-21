@@ -213,7 +213,7 @@ describe('header-row', () => {
   test('warns where it isn\'t a row number or the file isn\'t a table', () => {
     const set = readValues('---\nvalues: [m.csv header-row=x, v.json header-row=2]\n---\n', DOC, resolver({ '/paper/m.csv': 'a,b\nc,1\n', '/paper/v.json': '{"n": 1}' }));
     expect(set.warnings).toEqual([
-      'Values file m.csv: header-row=x isn\'t a row number, so its first row past any title names its columns.',
+      'Values file m.csv: header-row=x isn\'t a row number or none, so its first row past any title names its columns.',
       'Values file v.json isn\'t a table, so header-row= doesn\'t apply.',
     ]);
     expect(shownValue(set, 'c.b', {}).text).toBe('1');
