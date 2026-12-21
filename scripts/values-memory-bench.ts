@@ -1,7 +1,9 @@
-// Peak memory and time of reading a large CSV values file, for one lookup
-// and for many, against an empty document, and, where R is installed,
-// against knitr reading the same file with read.csv, each measured the
-// same way: the peak resident size of its process, from Bun.spawnSync.
+// Peak memory and time of reading large values files, of each kind a
+// document may list, against an empty document, and, where R is
+// installed, against knitr reading the same file with R's own reader:
+// read.csv, haven::read_dta, jsonlite::fromJSON or yaml::read_yaml. Each
+// is measured the same way: the peak resident size of its process, from
+// Bun.spawnSync.
 //
 //   bun scripts/values-memory-bench.ts
 //
@@ -10,25 +12,65 @@
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
+import { writeDta } from '@jbearak/dta-parser';
 
 const cli = resolve(import.meta.dir, '../src/cli.ts');
 const dir = mkdtempSync(join(tmpdir(), 'values-bench-'));
 
-/** A CSV of `rows` rows of an id and nine columns of numbers */
-function csv(name: string, rows: number): string {
-  const lines = ['id,' + Array.from({ length: 9 }, (_, c) => 'c' + c).join(',')];
+/** Numbers from a seeded generator, so each run writes the same files */
+function numbers() {
   let seed = 1;
-  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % 100;
-  for (let r = 0; r < rows; r++) lines.push('r' + r + ',' + Array.from({ length: 9 }, next).join(','));
-  const path = join(dir, name);
-  writeFileSync(path, lines.join('\n') + '\n');
-  return path;
+  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff);
+  return {
+    // Two digits, as a count or a percent
+    small: () => next() % 100,
+    // Twelve digits, about 15 characters, as a 1M-cell table of them fits
+    // within the 16 MB a values file may have
+    real: () => Number(((next() / 2147483648) * 20 - 10).toPrecision(12)),
+  };
 }
 
-function markdown(name: string, body: string): string {
-  const path = join(dir, name);
-  writeFileSync(path, body);
-  return path;
+function write(name: string, text: string | Uint8Array): string {
+  writeFileSync(join(dir, name), text);
+  return name;
+}
+
+/** A table of `rows` rows of a key and nine columns of numbers: keys of
+ *  their own, as a results file's terms, or microdata's two groups */
+function table(rows: number, keys: 'own' | 'groups', real: boolean): { names: string[]; keys: string[]; columns: number[][] } {
+  const draw = numbers();
+  const value = real ? draw.real : draw.small;
+  return {
+    names: ['id', ...Array.from({ length: 9 }, (_, c) => 'c' + c)],
+    keys: Array.from({ length: rows }, (_, r) => (keys === 'own' ? 'r' + r : r % 3 ? 'f' : 'm')),
+    columns: Array.from({ length: 9 }, () => Array.from({ length: rows }, value)),
+  };
+}
+
+function csv(name: string, data: ReturnType<typeof table>): string {
+  const lines = [data.names.join(',')];
+  for (let r = 0; r < data.keys.length; r++) lines.push(data.keys[r] + ',' + data.columns.map(column => column[r]).join(','));
+  return write(name, lines.join('\n') + '\n');
+}
+
+function dta(name: string, data: ReturnType<typeof table>): string {
+  return write(name, writeDta({
+    variables: [{ name: 'id', values: data.keys }, ...data.columns.map((values, c) => ({ name: 'c' + c, values, format: '%10.0g' }))],
+    timestamp: '01 Jan 2026 00:00',
+  }));
+}
+
+/** broom::tidy() output of `rows` terms, as jsonlite::write_json writes it */
+function tidy(rows: number): Record<string, string | number>[] {
+  const draw = numbers();
+  return Array.from({ length: rows }, (_, r) => ({
+    term: 'x' + r, estimate: draw.real(), 'std.error': Math.abs(draw.real()), statistic: draw.real(),
+    'p.value': Math.abs(draw.real()) / 10, 'conf.low': draw.real(), 'conf.high': draw.real(),
+  }));
+}
+
+function yaml(name: string, records: Record<string, string | number>[]): string {
+  return write(name, records.map(record => Object.entries(record).map(([key, value], i) => (i ? '  ' : '- ') + key + ': ' + value).join('\n')).join('\n') + '\n');
 }
 
 /** The peak resident size, in MB, and the seconds a command took */
@@ -40,25 +82,39 @@ function measure(command: string[]): { mb: number; seconds: number; ok: boolean 
   return { mb: usage ? usage.maxRSS / divisor : NaN, seconds: (performance.now() - started) / 1000, ok: run.exitCode === 0 };
 }
 
-const rows: [string, string[]][] = [];
-const empty = markdown('empty.md', '---\ntitle: x\n---\n\nA.\n');
-rows.push(['empty document', ['bun', cli, empty, '--to', 'md', '--force']]);
-const hasR = Bun.spawnSync(['Rscript', '-e', 'cat(requireNamespace("knitr", quietly = TRUE))'], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString().includes('TRUE');
-if (hasR) rows.push(['R, empty', ['Rscript', '-e', 'cat(1)']]);
-// Rows of ten cells, with the header within the 1,000,000-cell limit
-for (const [label, count] of [['100k cells', 10_000], ['1M cells', 99_999]] as const) {
-  const file = csv(label.replace(/\W/g, '') + '.csv', count);
-  const name = file.split(/[\\/]/).pop()!;
-  const last = count - 1;
-  const one = markdown(name + '.one.md', '---\nvalues: ' + name + '\n---\n\nResult {{< var r' + last + '.c8 >}}.\n');
-  const many = markdown(name + '.many.md', '---\nvalues: ' + name + '\n---\n\n' + Array.from({ length: 200 }, (_, i) => '{{< var r' + Math.floor(i * last / 199) + '.c' + (i % 9) + ' >}}').join(' ') + '\n');
-  rows.push([label + ', one lookup', ['bun', cli, one, '--to', 'md', '--force']]);
-  rows.push([label + ', 200 lookups', ['bun', cli, many, '--to', 'md', '--force']]);
-  if (hasR) rows.push([label + ', knitr read.csv', ['Rscript', '-e', 'cat(knitr::knit(text = "Result `r read.csv(\'' + name + '\')$c8[' + count + ']`", quiet = TRUE))']]);
+const hasR = (pkg: string) => Bun.spawnSync(['Rscript', '-e', 'cat(requireNamespace("' + pkg + '", quietly = TRUE))'], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString().includes('TRUE');
+const knitr = hasR('knitr');
+/** knitr reading `file` with `reader` and showing one value of it */
+const r = (reader: string, file: string, value: string) => ['Rscript', '-e', 'x <- ' + reader + '("' + file + '"); cat(knitr::knit(text = "Result `r ' + value + '`", quiet = TRUE))'];
+
+const runs: [string, string[]][] = [];
+const doc = (name: string, values: string, body: string) => write(name, '---\nvalues: ' + values + '\n---\n\n' + body + '\n');
+runs.push(['empty document', ['bun', cli, doc('empty.md', '[]', 'A.'), '--to', 'md', '--force']]);
+if (knitr) runs.push(['R, empty', ['Rscript', '-e', 'cat(1)']]);
+
+// Each kind at its limit: 1,000,000 cells of a table, the header within
+// it, and 16 MB of JSON or YAML
+const cases: { label: string; file: string; key: string; reader?: [string, string, string]; docx?: boolean }[] = [];
+for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M cells', 99_999, false], ['CSV, 1M cells of 15-character numbers', 99_999, true]] as const) {
+  const file = csv(label.replace(/\W+/g, '-') + '.csv', table(rows, 'own', real));
+  cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
+}
+cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.csv', table(99_999, 'groups', true)), key: 'f.c8', reader: ['read.csv', 'utils', 'x$c8[1]'] });
+cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
+cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
+const records = tidy(80_000);
+cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
+cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.slice(0, 60_000)), key: 'x59999.estimate', reader: ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'] });
+
+for (const { label, file, key, reader, docx } of cases) {
+  const one = doc(file + '.md', file, 'Result {{< var ' + key + ' >}}.');
+  runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
+  if (docx) runs.push([label + ', Word export', ['bun', cli, one, '--to', 'docx', '--force']]);
+  if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + reader[0], r(reader[0], file, reader[2])]);
 }
 
 console.log('| Run | Peak RSS | Seconds |\n| --- | --- | --- |');
-for (const [label, command] of rows) {
+for (const [label, command] of runs) {
   const { mb, seconds, ok } = measure(command);
   console.log('| ' + label + ' | ' + (ok ? mb.toFixed(0) + ' MB' : 'failed') + ' | ' + seconds.toFixed(2) + ' |');
 }
