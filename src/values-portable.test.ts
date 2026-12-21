@@ -115,6 +115,18 @@ describe('a Word file\'s values where its values files can\'t be read', () => {
   });
 });
 
+describe('Quarto\'s _variables.yml for a var only in a section', () => {
+  const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n', '/p/intro.md': 'We had {{< var n >}} people.\n' };
+  const paper = '# Paper\n\n<!-- include: intro.md -->\n';
+
+  test('is found by export, and by a check of what it wrote', async () => {
+    const { checkDocxValues } = await import('./value-staleness');
+    const { docx, warnings } = await convertMdToDocx(paper, { documentPath: '/p/c.md', embedResolver: resolver(files) });
+    expect(warnings.filter(warning => warning.includes('Value `n`'))).toEqual([]);
+    expect(await checkDocxValues(docx, paper, '/p/c.md', resolver(files), 'c.docx')).toEqual({ checked: 1 });
+  });
+});
+
 describe('the CLI', () => {
   test('--check fails where a .docx\'s values are out of date, and --to md fills them in', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-values-'));
