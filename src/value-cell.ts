@@ -75,7 +75,9 @@ export function displayPart(part: Part, format: ValueFormat, inherited: string |
     const styled = show(signed, { ...format, grouping });
     if (styled.text === undefined) return styled;
     const sign = signOf(format, part.sign ?? '-');
-    return { ...styled, text: styled.text.replace(/^([<>] )?[-\u2212]/, (_, op: string | undefined) => (op ?? '') + sign) + part.suffix };
+    // A written + kept, after any < or >, as the unstyled number keeps it
+    const text = part.sign === '+' ? styled.text.replace(/^([<>] )?/, (op: string) => op + '+') : styled.text.replace(/^([<>] )?[-\u2212]/, (_, op: string | undefined) => (op ?? '') + sign);
+    return { ...styled, text: text + part.suffix };
   }
   const shown = show(part.value, { ...format, grouping });
   if (part.suffix === undefined || !shown.text) return shown;
