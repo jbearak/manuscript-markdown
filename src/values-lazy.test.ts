@@ -1186,6 +1186,15 @@ describe('a document\'s values from files that give the same rows', () => {
     { files: { 'a.csv': 'id,c0,c1\nk0,1,2\n', 'b.csv': 'id,c0,c1\nm_k0,5,6\n', 'c.csv': 'id,c0,c1\nm_k0,5,6\n' }, order: '[a.csv prefix=m, b.csv, c.csv]', key: 'm_k0.c0', conflict: false },
     // A third file's row that differs only from the second's field
     { files: { 'a.csv': 'id,c0\nk1,1\n', 'b.csv': 'id,d1\nk1,2\n', 'c.csv': 'id,d1,e1\nk1,3,4\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1', conflict: true },
+    // An interval's bound past the header, which the first file's row lacks
+    // and the second's gives
+    { files: { 'a.csv': 'id,95% CI\nk1,1\nk2,1,2\n', 'b.csv': 'id,95% CI\nk1,1,5\nk2,1,2\n', 'c.csv': 'id,95% CI\nk1,1,6\nk2,1,2\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1', conflict: true },
+    // A row's key with a dot, of which two files' rows differ, that later
+    // ones give as a row's column's value, each another
+    { files: { 'a.csv': 'id,hh\nk1.1,5\n', 'b.csv': 'id,hh\nk1.1,6\n', 'c.csv': 'id,1\nk1,7\n', 'd.csv': 'id,1\nk1,8\n' }, order: '[a.csv, b.csv, c.csv, d.csv]', key: 'k1.1', conflict: true },
+    // A one-column table's row's key with a dot, alone a value, that another
+    // gives as a row's column's
+    { files: { 'a.csv': 'id,v\nk1.w,5\n', 'b.csv': 'id,w\nk1,6\n', 'c.csv': 'id,v\nk1.w,7\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1.w', conflict: true },
   ])('in $order agree with the eager reader\'s', ({ files, order, key, conflict }) => {
     const bytes = (file: string) => {
       const name = file.slice(3) as keyof typeof files;

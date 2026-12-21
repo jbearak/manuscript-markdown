@@ -21,7 +21,7 @@ import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { READ_MISSING, READ_NUMBER, READ_OTHER, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import { samePlainText, TableFiles, type TableSource } from './table-meet';
-import { HashFilter, isAsciiSpace, isPlace, keyHash, Meeting, NodeMarks, PlaceBits, ROW_OF_MANY, ROW_SAME, sameValue, TableTree, TapeTree } from './value-meet';
+import { HashFilter, isPlace, keyHash, Meeting, NodeMarks, PlaceBits, ROW_OF_MANY, ROW_SAME, sameValue, TableTree, TapeTree } from './value-meet';
 import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
@@ -462,9 +462,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // keys, with the files that give each, made as a file is met by its keys
   const fieldsGiven = new FieldsGiven(rowFiles), endingsGiven = new EndingsGiven(rowFiles);
   // While each file so far is of tables, as waves or modules of one study
-  // are, or workbooks of them, no key of which is told
-  // by a row and a column in two ways, those tables, by whose rows and
-  // columns a later one is compared
+  // are, or workbooks of them, no key of which is told by a row and a column
+  // in two ways, those tables, by whose rows and columns a later one is
+  // compared
   let tables = lazyTables ? new TableFiles() : undefined;
   // Whether a file read so far gives a key of a first part (see
   // LazyTable), each file asked, as a lazy table tells it of its rows'
@@ -5102,7 +5102,8 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
   const numberOf = (i: number) => {
     if (types[i] !== 110 || !Number.isFinite(values[i])) return undefined;
     const { code } = formats[styles[i]];
-    return (plain[styles[i]] ??= code === undefined || PLAIN_NUMBER_FORMAT.test(code)) ? values[i] : undefined;
+    plain[styles[i]] ??= code === undefined || PLAIN_NUMBER_FORMAT.test(code);
+    return plain[styles[i]] ? values[i] : undefined;
   };
   const letters = (c: number) => columnLetters(c + key);
   const grid: TableGrid = {

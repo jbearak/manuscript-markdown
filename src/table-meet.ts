@@ -64,10 +64,10 @@ interface Table { file: string; view: TableView; rows?: Int32Array }
 
 /**
  * A column's name, or a one-column table's row's key alone, that tables
- * give: those that do, in order, and the first that gives each row it, a
- * number for a table's row (see TablesMet.placeOf), by the row's number, of
- * the first `merged` of them; no such number of the first table's rows
- * where it gives the name, as it's the first that gives them. `known`: 1
+ * give: those that do, in order, and in `giver`, by each row's number (see
+ * TablesMet), the place, plus one, of the first cell that gives it, its
+ * table's start and its row there, of the first `merged` of them; none of
+ * the first table's rows where that gives the name, as it's their first. `known`: 1
  * for each row whose value the set has a conflict of. `some`: whether a
  * table's rows may lack it, so the first's givers are numbered too.
  */
@@ -111,21 +111,29 @@ function rowTailHash(view: TableView, r: number): number {
  */
 export class TableFiles {
   private readonly groups = new Map<string, { met: TablesMet; files: number[] }>();
-  length = 0;
+  private length = 0;
+
+  /** The prefixes that each start of one, to one of its dots, starts */
+  private readonly longer = new Map<string, string[]>();
 
   /** Whether a file's tables are so beside those of the files before it */
   takes(sources: readonly TableSource[]): boolean {
+    for (const { prefix } of sources) {
+      if (this.groups.has(prefix)) continue;
+      this.groups.set(prefix, { met: new TablesMet(), files: [] });
+      for (const start of startsOf(prefix)) {
+        const longer = this.longer.get(start);
+        if (longer) longer.push(prefix);
+        else this.longer.set(start, [prefix]);
+      }
+    }
     for (const { prefix, view } of sources) {
-      let group = this.groups.get(prefix);
-      if (!group) this.groups.set(prefix, group = { met: new TablesMet(), files: [] });
-      if (!group.met.takes(view)) return false;
+      if (!this.groups.get(prefix)!.met.takes(view)) return false;
       // Nor a key of a prefix that this one starts, or that starts this
       // one, as `k1.c0` of none beside prefix=k1's `c0`: a row's, or a
       // column's read as one, whose first part is the rest's
-      for (const [other, { met }] of this.groups) {
-        if (other !== prefix && (other.startsWith(prefix) ? view.hasTop(topOf(other, prefix)) : prefix.startsWith(other) && met.hasTop(topOf(prefix, other)))) return false;
-      }
-      for (const { prefix: other } of sources) if (other !== prefix && other.startsWith(prefix) && view.hasTop(topOf(other, prefix))) return false;
+      if (this.longer.get(prefix)?.some(other => view.hasTop(topOf(other, prefix)))) return false;
+      for (const start of startsOf(prefix)) if (this.groups.get(start)?.met.hasTop(topOf(prefix, start))) return false;
     }
     return true;
   }
@@ -141,6 +149,11 @@ export class TableFiles {
     });
     this.length++;
   }
+}
+
+/** A prefix's starts, '' and each to one of its dots but the last */
+function* startsOf(prefix: string): Generator<string> {
+  for (let end = 0; end < prefix.length; end = prefix.indexOf('.', end) + 1) yield prefix.slice(0, end);
 }
 
 /** The first part of a longer prefix past a shorter one that starts it */
@@ -159,13 +172,15 @@ export interface TablesMetFound {
 }
 
 /**
- * The tables a document lists of one prefix, each met with those before it (see meet), then added to them, where no key of
- * two could be a row and a column of each in two ways (see takes). Each key that any gives has a number: its row in the first
- * table, where that gives it, else one past those, in the order they're
- * found; looked for first as the row after the last one's, as modules of a
- * survey list the same people in one order. So of each column that an
- * earlier table has too, the first to give a row's cell is one look, and a
- * column of its own takes none, however many tables there are.
+ * The tables a document lists of one prefix, each met with those before it
+ * (see meet), then added to them, where no key of two could be a row and a
+ * column of each in two ways (see takes). Each key that any gives has a
+ * number: its row in the first table, where that gives it, else one past
+ * those, in the order they're found; looked for first as the row after the
+ * last one's, as modules of a survey list the same people in one order. So
+ * of each column that an earlier table has too, the first to give a row's
+ * cell is one look, and a column of its own takes none, however many tables
+ * there are.
  */
 export class TablesMet {
   private readonly tables: Table[] = [];
@@ -210,10 +225,9 @@ export class TablesMet {
    * column's, or a row's alone, in one way: as `a.b.c` is row `a`'s column
    * `b.c` or row `a.b`'s `c`, not where a row's key has a dot and a column's
    * name is the rest of another's past a dot, or the last part of a row's
-   * key a name's, as the row could be a value, or a one-column table has
-   * such a row, whose key alone is a value's; nor where a format alias's
-   * name is a column's, whose field is a value too. The table's names and
-   * rows are then these ones' too.
+   * key a name's, as the row, or a one-column table's row's key alone, could
+   * be a value; nor where a format alias's name is a column's, whose field
+   * is a value too. The table's names and rows are then these ones' too.
    */
   takes(view: TableView): boolean {
     for (const { name, alias } of view.fields) {
@@ -235,7 +249,6 @@ export class TablesMet {
       if (this.rowTails?.has(tail) && this.tables.some(({ view: theirs }) => theirs.dotted && theirs.order.some(r => rowTailHash(theirs, r) === tail))) return false;
     }
     if (view.dotted) {
-      if (view.single) return false;
       this.dotted = true;
       this.rowTails ??= new HashFilter();
       for (const r of view.order) {
