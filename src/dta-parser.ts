@@ -16,7 +16,10 @@ import type { Value } from './values';
 
 const DEFAULT_MAX_DTA_FILE_SIZE = 10_485_760; // 10 MB
 
+/** Text as HTML, the same text where it has nothing to escape, as a
+ *  number's, without the copies a replace makes */
 function escapeHtml(text: string): string {
+  if (!/[&<>"]/.test(text)) return text;
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -332,17 +335,37 @@ export function valueTable(data: Uint8Array, limit: number): { names: string[]; 
  * reads them, numbers and strings, so a large data set's cells need no
  * objects each until a shortcode asks for one (see values.ts's lazyTable)
  */
-export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; text(r: number, c: number): string; same(a: number, b: number, c: number): boolean | undefined; truncated: boolean } {
+export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; text(r: number, c: number): string; whole(r: number, c: number): number | undefined; same(a: number, b: number, c: number): boolean | undefined; truncated: boolean } {
   const { variables, valueLabelTables, truncated, length, at } = columnTable(data, limit);
+  // Each variable's digits an integer its format shows as String writes it
+  // may have (see wholeDigits), 0 for a labelled one's
+  const digits = variables.map((v, c) => (valueLabelTables[c] ? 0 : wholeDigits(v.format)));
   return {
     names: variables.map(v => v.name),
     length,
+    // A cell's number where its text is the number as String writes it,
+    // an integer its format shows in full, told without making the text,
+    // as a key column of ids is read; else undefined. Below 1e15, whose
+    // digits values.ts's wholeHash reads exactly, as past 2^53 it can't
+    whole(r, c) {
+      if (!digits[c]) return undefined;
+      const cell = at(r, c);
+      return typeof cell === 'number' && Number.isInteger(cell) && Math.abs(cell) < 1e15 && showsWhole(cell, digits[c]) ? cell : undefined;
+    },
     cell: (r, c) => valueCell(at(r, c), variables[c], valueLabelTables[c]),
-    // A cell's text as Stata shows it, a string's without formatting it,
-    // which valueCell gives the same, as a key column's every cell is read
+    // A cell's text as Stata shows it, as valueCell gives it, as a key
+    // column's every cell is read: a string's trimmed, and a number's
+    // that no label names formatted as formatCell formats it, neither
+    // with the objects valueCell makes
     text(r, c) {
       const cell = at(r, c);
-      return typeof cell === 'string' ? cell.trim() : valueCell(cell, variables[c], valueLabelTables[c]).display;
+      if (typeof cell === 'string') return cell.trim();
+      const variable = variables[c];
+      const labels = valueLabelTables[c];
+      if (typeof cell === 'number' && !isMissing(cell) && labels?.get(cell) === undefined) {
+        return escapeHtml(formatClock(cell, variable.format) ?? formatValue(cell, variable.format)).trim();
+      }
+      return valueCell(cell, variable, labels).display;
     },
     // Whether two observations' cells of a variable give the same value,
     // from what the file holds, without formatting either, where that
@@ -393,6 +416,41 @@ function columnTable(data: Uint8Array, limit: number): Pick<DtaTable, 'variables
       return code ? missingValue(code) : column.values[r];
     },
   };
+}
+
+/**
+ * The significant digits an integer, below 1e15, may have where a number
+ * format shows it as String writes it, as the library formats it (see its
+ * general and fixed): a %W.Dg format's D, or, where D is 0, its width
+ * less 2, from 7 to 15, as %10.0g's 8; a %W.0f format's any; 0 for any
+ * other, as one with commas, a %t date's or a %e's, which values.ts reads
+ * by its text.
+ */
+function wholeDigits(format: string): number {
+  const match = /^%-?([1-9]\d*)\.(\d+)([fg])$/.exec(format);
+  if (!match) return 0;
+  const [, width, digits, type] = match;
+  if (type === 'f') return digits === '0' ? Infinity : 0;
+  const given = Number(digits);
+  return given > 101 ? 0 : given || Math.min(15, Math.max(7, Number(width) - 2));
+}
+
+/**
+ * Whether a %g format of `digits` significant digits shows an integer,
+ * below 1e15, as String writes it, as the library's general does: where
+ * its digits but its trailing zeros fit them, and it's no longer than
+ * the same number shown with an exponent, as 1e+06 is shorter than
+ * 1000000
+ */
+function showsWhole(value: number, digits: number): boolean {
+  if (digits === Infinity || value === 0) return true;
+  let rest = Math.abs(value), zeros = 0, significant = 0;
+  while (rest % 10 === 0) {
+    rest /= 10;
+    zeros++;
+  }
+  for (; rest > 0; significant++) rest = (rest - rest % 10) / 10;
+  return significant <= digits && significant + zeros <= (significant > 1 ? significant + 1 : 1) + 4;
 }
 
 /** A data set's cell as a values file gives it (see ValueTableCell) */

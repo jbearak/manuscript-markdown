@@ -1321,6 +1321,9 @@ function shownText(value: Value): string {
  *  `age 18-24` `age_18-24`, its dots at either end as _ too, and an empty
  *  name as _ */
 export function keyName(name: string): string {
+  // The same name where it's a key's already, without the copies a
+  // replace makes, as a table's every row's key is read
+  if (name && !/[^A-Za-z0-9_.-]/.test(name) && name.charCodeAt(0) !== 46 && name.charCodeAt(name.length - 1) !== 46) return name;
   const safe = name.replace(/[^A-Za-z0-9_.-]/g, '_');
   let start = 0, end = safe.length;
   while (start < end && safe[start] === '.') start++;
@@ -2925,6 +2928,10 @@ interface TableGrid {
   /** A cell's text, as a key or a column's name is read from, or
    *  undefined where the row has no such cell */
   text(r: number, c: number): string | undefined;
+  /** A cell's number where its text is the number as String writes it,
+   *  told without making the text, as a .dta file's integer ids are, else
+   *  undefined */
+  whole?(r: number, c: number): number | undefined;
   value(r: number, c: number): Value;
   line(r: number): number;
   /** Whether two rows' cells of a column give the same value, where the
@@ -2997,28 +3004,170 @@ function isStatistic(text: string): boolean {
   return STATA_STATISTIC.test(text) || isEstimateName(text);
 }
 
-/** A table's row keys, each a string, by a Map, as a .dta file's */
-function mapRowKeys(grid: TableGrid): RowKeys {
-  const rowKeys: string[] = new Array<string>(grid.length).fill('');
-  const index = new Map<string, number>();
-  const order: number[] = [];
-  let repeated = false, dotted = false, transposed = false;
-  for (let r = 1; r < grid.length; r++) {
-    const text = grid.text(r, 0)?.trim() ?? '';
-    if (!text) continue;
-    if (isStatistic(text)) transposed = true;
-    const key = keyName(text);
-    rowKeys[r] = key;
-    if (key.includes('.')) dotted = true;
-    if (index.has(key)) { repeated = true; continue; }
-    index.set(key, r);
-    order.push(r);
+/** Whether a row's key, as written, could be a statistic's name, told
+ *  without making a string: not where it has a digit no estimate's name
+ *  has (see ESTIMATE_DIGITS), but where it ends in trend */
+function mayBeStatistic(text: string): boolean {
+  for (let k = 0; k < text.length; k++) {
+    const c = text.charCodeAt(k);
+    if (c >= 48 && c <= 57 && !ESTIMATE_DIGITS.has(text[k])) return endsInTrend(text, 0, text.length);
   }
-  return { keyed: r => rowKeys[r] !== '', key: r => rowKeys[r], get: key => index.get(key), first: r => index.get(rowKeys[r])!, order: Int32Array.from(order), repeated, dotted, transposed };
+  return true;
+}
+
+/** Whether the text from start to end ends in trend, but for characters
+ *  other than letters and digits, as isEstimateName reads it */
+function endsInTrend(text: string, start: number, end: number): boolean {
+  let k = end, matched = 0;
+  while (k > start && matched < 5) {
+    const code = text.charCodeAt(--k);
+    // A letter of either case as its lower one; a digit as it is, as a
+    // control character is no digit
+    const c = code | 32;
+    if (c >= 97 && c <= 122 || code >= 48 && code <= 57) {
+      if (c !== 'trend'.charCodeAt(4 - matched)) return false;
+      matched++;
+    }
+  }
+  return matched === 5;
+}
+
+/** A key's hash, FNV-1a of its characters */
+function keyHash(key: string): number {
+  let h = 0x811c9dc5;
+  for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
+  return h;
+}
+
+/** An integer's digits, last first, as wholeHash reads them */
+const digitsOfWhole = new Uint8Array(16);
+
+/** An integer's hash, below 1e15, as keyHash hashes its text as String
+ *  writes it, without making the text */
+function wholeHash(value: number): number {
+  let h = 0x811c9dc5;
+  if (value < 0) h = Math.imul(h ^ 45, 0x01000193);
+  let rest = Math.abs(value), n = 0;
+  do {
+    const digit = rest % 10;
+    digitsOfWhole[n++] = digit;
+    rest = (rest - digit) / 10;
+  } while (rest > 0);
+  while (n > 0) h = Math.imul(h ^ (48 + digitsOfWhole[--n]), 0x01000193);
+  return h;
 }
 
 /**
- * A table's row keys, as mapRowKeys reads them, from its text: a key that
+ * A table's row keys (see RowKeys), from cells whose texts are made as
+ * they're asked for, as a .dta file's: each key's first row and hash in a
+ * table of slots, and a row's key made again from its cell where it's
+ * asked for, or a key looked for has its hash, so no row keeps a string.
+ * A cell whose text is an integer as String writes it (see
+ * TableGrid.whole) is read without making its text.
+ */
+function hashedRowKeys(grid: TableGrid): RowKeys {
+  const n = grid.length;
+  const keyed = new Uint8Array(n);
+  // Each key's first row, plus one, and its hash, the next free slot taken,
+  // in twice as many slots as keys, as microdata's few keys need few
+  let mask = 15;
+  let slots = new Int32Array(mask + 1);
+  let hashes = new Int32Array(mask + 1);
+  const order = new Int32Array(n);
+  let count = 0;
+  let repeated = false, dotted = false, transposed = false;
+  const keyOf = (r: number) => (keyed[r] ? keyName(grid.text(r, 0)!.trim()) : '');
+  // The key looked for: its text, or, where that's undefined, the integer
+  // whose text it is
+  let soughtKey: string | undefined;
+  let soughtWhole = 0;
+  const isSought = (r: number) => {
+    if (soughtKey !== undefined) return keyOf(r) === soughtKey;
+    const whole = grid.whole?.(r, 0);
+    return whole !== undefined ? whole === soughtWhole : keyOf(r) === String(soughtWhole);
+  };
+  // The first row of the key sought, or -1, where `add`, the row's slot
+  // taken where it's the first
+  const find = (hash: number, add = -1) => {
+    for (let slot = hash & mask; ; slot = (slot + 1) & mask) {
+      const at = slots[slot];
+      if (!at) {
+        if (add >= 0) {
+          slots[slot] = add + 1;
+          hashes[slot] = hash;
+        }
+        return -1;
+      }
+      if (hashes[slot] === hash && isSought(at - 1)) return at - 1;
+    }
+  };
+  // The first row of a key
+  const findKey = (key: string) => {
+    soughtKey = key;
+    return find(keyHash(key));
+  };
+  // Twice the slots, each key in its place by its hash
+  const grow = () => {
+    const was = slots, wasHashes = hashes;
+    mask = mask * 2 + 1;
+    slots = new Int32Array(mask + 1);
+    hashes = new Int32Array(mask + 1);
+    for (let k = 0; k < was.length; k++) {
+      if (!was[k]) continue;
+      let slot = wasHashes[k] & mask;
+      while (slots[slot]) slot = (slot + 1) & mask;
+      slots[slot] = was[k];
+      hashes[slot] = wasHashes[k];
+    }
+  };
+  for (let r = 1; r < n; r++) {
+    const whole = grid.whole?.(r, 0);
+    let hash: number;
+    // An integer's text, its digits, has no dot, and is no statistic's
+    // name, each of which has a letter
+    if (whole !== undefined) {
+      soughtKey = undefined;
+      soughtWhole = whole;
+      hash = wholeHash(whole);
+    } else {
+      const text = grid.text(r, 0)?.trim() ?? '';
+      if (!text) continue;
+      if (mayBeStatistic(text) && isStatistic(text)) transposed = true;
+      const key = keyName(text);
+      if (key.includes('.')) dotted = true;
+      soughtKey = key;
+      hash = keyHash(key);
+    }
+    keyed[r] = 1;
+    if (find(hash, r) >= 0) repeated = true;
+    else {
+      order[count++] = r;
+      if (2 * count > mask) grow();
+    }
+  }
+  return {
+    keyed: r => keyed[r] === 1,
+    key: keyOf,
+    get(key) {
+      const r = findKey(key);
+      return r < 0 ? undefined : r;
+    },
+    first(r) {
+      const whole = keyed[r] ? grid.whole?.(r, 0) : undefined;
+      if (whole === undefined) return findKey(keyOf(r));
+      soughtKey = undefined;
+      soughtWhole = whole;
+      return find(wholeHash(whole));
+    },
+    order: order.slice(0, count),
+    repeated,
+    dotted,
+    transposed,
+  };
+}
+
+/**
+ * A table's row keys, as hashedRowKeys reads them, from its text: a key that
  * is its cell's text, of letters, digits, _, - and dots inside it, as a
  * participant's id, by its place there, which makes no string, and found
  * by a table of rows by their keys' hashes; another kept as a string. A
@@ -3071,19 +3220,6 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>): 
       if (isKey(at - 1, key, start, end)) return at - 1;
     }
   };
-  // Whether the text from start to end ends in trend, but for characters
-  // other than letters and digits, as isEstimateName reads it
-  const endsInTrend = (start: number, end: number) => {
-    let k = end, matched = 0;
-    while (k > start && matched < 5) {
-      const c = text.charCodeAt(--k) | 32;
-      if (c >= 97 && c <= 122 || c >= 48 && c <= 57) {
-        if (c !== 'trend'.charCodeAt(4 - matched)) return false;
-        matched++;
-      }
-    }
-    return matched === 5;
-  };
   for (let r = 1; r < n; r++) {
     if (!grid.has(r, 0)) continue;
     const start = cells.start(r, 0), end = cells.end(r, 0);
@@ -3100,7 +3236,7 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>): 
     let key: string | undefined;
     if (plain) {
       if (dot) dotted = true;
-      if ((!digit || endsInTrend(start, end)) && isStatistic(text.slice(start, end))) transposed = true;
+      if ((!digit || endsInTrend(text, start, end)) && isStatistic(text.slice(start, end))) transposed = true;
     } else {
       const trimmed = grid.text(r, 0)!.trim();
       if (!trimmed) continue;
@@ -3143,7 +3279,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return undefined;
   if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return undefined;
   // Each row's key and each key's first row (see RowKeys)
-  const keys = grid.source ? textRowKeys(grid, grid.source) : mapRowKeys(grid);
+  const keys = grid.source ? textRowKeys(grid, grid.source) : hashedRowKeys(grid);
   const { order, repeated, dotted, transposed } = keys;
   // Not where an interval's heading spans two columns, its bounds', as
   // tableEntries finds one: a heading that names an interval, as `95% CI`,
@@ -3646,6 +3782,7 @@ function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>)
     value: (r, c) => (c >= width ? { kind: 'missing' } : r === 0 ? { kind: 'string', text: read.names[c] } : cell(r, c).value),
     line: () => -1,
     extra: (r, c) => (r === 0 || c >= width ? {} : { cell: columnLetters(c) + r, ...(cell(r, c).date ? { date: true } : {}) }),
+    whole: (r, c) => (r === 0 || c >= width ? undefined : read.whole(r - 1, c)),
     same: (a, b, c) => (a === 0 || b === 0 || c >= width ? undefined : read.same(a - 1, b - 1, c)),
     firstCellRow: 1,
   };

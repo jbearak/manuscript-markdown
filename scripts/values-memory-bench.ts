@@ -155,6 +155,13 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   const file = write('narrow.csv', lines.join('\n') + '\n');
   cases.push({ label: 'CSV, 500k rows of two columns', file, key: 'r499998.value', reader: ['read.csv', 'utils', 'tail(x$value, 1)'] });
 }
+// The same as a data set: an id, a number or its text, and a score
+{
+  const ids = Array.from({ length: 499_999 }, (_, i) => i);
+  const scores = ids.map(i => i / 7);
+  cases.push({ label: '.dta, 500k rows of two columns, numeric ids', file: write('narrow.dta', writeDta({ variables: [{ name: 'id', values: ids }, { name: 'value', values: scores }], timestamp: '01 Jan 2026 00:00' })), key: '499998.value', reader: ['haven::read_dta', 'haven', 'tail(x$value, 1)'], docx: true });
+  cases.push({ label: '.dta, 500k rows of two columns, string ids', file: write('narrow-strings.dta', writeDta({ variables: [{ name: 'id', values: ids.map(String) }, { name: 'value', values: scores }], timestamp: '01 Jan 2026 00:00' })), key: '499998.value', reader: ['haven::read_dta', 'haven', 'tail(x$value, 1)'], docx: true });
+}
 
 for (const { label, file, key, reader, docx } of cases) {
   const one = doc(file + '.md', file, 'Result {{< var ' + key + ' >}}.');

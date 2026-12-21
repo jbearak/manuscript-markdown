@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { parseCsv, scanCsv } from './csv-parser';
-import { flattenDta, flattenJson, flattenTable, flattenYaml, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenYaml, keyName, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -215,6 +215,124 @@ describe('the lazy reader of a .dta file', () => {
       expect(byRow.rows.map((row, r) => row.map((_, c) => byColumn.text(r, c)))).toEqual(byRow.rows.map(row => row.map(cell => cell.display)));
     }
     expect(lazy).toBeGreaterThan(150);
+  });
+
+  /** A random data set whose first variable is a key as ids are: numbers,
+   *  whole, negative, decimal and large, in Stata's formats, labelled or
+   *  missing, some of them shown alike, as 2 and 2.4 in %9.0f; or strings
+   *  with spaces, cases, dots, repeats and blanks; narrow, one value
+   *  column, or wide */
+  function keyedDataSet(next: () => number): Uint8Array {
+    const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+    const rows = 1 + Math.floor(next() * 24);
+    const name = pick(['id', 'term', 'pid']);
+    let key: Parameters<typeof writeDta>[0]['variables'][number];
+    if (next() < 0.6) {
+      const format = pick(['%9.2f', '%10.0g', '%td', '%8.0g', '%9.0g', '%12.0g', '%-9.0g', '%12.3g', '%9.0f', '%9.0fc', '%010.0g', '%9.3e', '%tcHH:MM_DAYNAME', '%tc!<HH!>']);
+      const pool = [0, -0, 1, 2, 22, -2, 7, 10, 2.4, 2.000000001, 1.999999999, 1.5, -0.25, 10000, 100000, 1000000, -1000000, 1200000, 12000000,
+        12345678, 123456789, 99999999, 1e14, -1e14, 1e15, 1e15 - 1, 2 ** 53, 2 ** 60, -(2 ** 60), 1e20, 1e21, -100000, null, MISSING['.'], MISSING['.a']];
+      key = { name, values: Array.from({ length: rows }, () => pick(pool)) as never, format, ...(next() < 0.25 ? { valueLabels: 'ids' } : {}) };
+    } else {
+      const pool = ['a', 'A', 'a b', ' a', 'a ', 'a.b', '.a', 'a.', '.', '(x)', 'eta2', 'x9_trend', '9trend\u0010', 'se', 'SE', 'b', 'Mean', '', '  ', 'x1', '1', '22', 'r10', 'r1', 'caf\u00e9'];
+      key = { name, values: Array.from({ length: rows }, () => pick(pool)) };
+    }
+    const variables = [key];
+    const columns = next() < 0.5 ? 1 : 2 + Math.floor(next() * 7);
+    for (let c = 0; c < columns; c++) {
+      const values = Array.from({ length: rows }, () => pick([0, 1, -2.25, 0.497, 1e-5, 1250, 7, null, MISSING['.']])) as never;
+      variables.push(c % 3 === 2 ? { name: 's' + c, values: Array.from({ length: rows }, () => pick(['a', ' b ', '', '1.5'])) } : { name: c ? 'c' + c : 'value', values, format: pick(['%9.2f', '%10.0g', '%9.3e']) });
+    }
+    return writeDta({
+      variables,
+      valueLabels: { ids: new Map<number | typeof MISSING['.a'], string>([[1, 'one'], [2, 'two'], [22, '2'], [1000000, 'a.b'], [MISSING['.a'], 'refused']]) },
+      timestamp: '01 Jan 2026 00:00',
+    });
+  }
+
+  test('shows a cell\'s text as HTML, a %tc mask\'s marks escaped, both ways a cell is read', () => {
+    // Each mark alone too, as text with nothing to escape is kept as it is
+    const marks = ['!<!&!"!>', '!<', '!&', '!"', '!>', ''];
+    const bytes = writeDta({ variables: marks.map((mask, c) => ({ name: 'v' + c, values: [0, 1], format: '%tc' + mask + 'HH' })), timestamp: '01 Jan 2026 00:00' });
+    const byColumn = lazyValueTable(bytes, 1_000_000);
+    const shownAs = ['&lt;&amp;&quot;&gt;00', '&lt;00', '&amp;00', '&quot;00', '&gt;00', '00'];
+    expect(valueTable(bytes, 1_000_000).rows[0].map(cell => cell.display)).toEqual(shownAs);
+    expect(marks.map((_, c) => byColumn.text(0, c))).toEqual(shownAs);
+    expect(byColumn.whole(0, 0)).toBeUndefined();
+  });
+
+  test('tells apart keys whose hashes are the same, an integer\'s and a text\'s, as eager does', () => {
+    // 40189 and 797186, -449389 and -1006644, and r66999 and r916676 hash
+    // alike (see keyHash); 797186.0000001 shows as 797186 in %10.0g, but
+    // isn't an integer, so is read by its text
+    const numbers = writeDta({ variables: [{ name: 'id', values: [40189, 797186.0000001, 797186, -449389, -1006644, 40189], format: '%10.0g' }, { name: 'value', values: [1, 2, 3, 4, 5, 1] }], timestamp: '01 Jan 2026 00:00' });
+    const strings = writeDta({ variables: [{ name: 'id', values: ['r66999', 'r916676', 'r66999'] }, { name: 'value', values: [1, 2, 3] }], timestamp: '01 Jan 2026 00:00' });
+    for (const [bytes, keys] of [[numbers, ['40189', '797186', '-449389', '-1006644']], [strings, ['r66999', 'r916676']]] as const) {
+      readTablesEagerly(true);
+      const eager = flattenDta(bytes) as FlatValues;
+      readTablesEagerly(false);
+      const read = flattenDta(bytes) as FlatValues;
+      expect(read.lazy).toBeDefined();
+      expect(snapshot(read)).toEqual(snapshot(eager));
+      expect([...read.rows.keys()]).toEqual(keys);
+      expect(keys.map(key => shown(read.values.get(key + '.value')?.value))).toEqual(keys.map(key => shown(eager.values.get(key + '.value')?.value)));
+    }
+  });
+
+  /** Keys a document may look for, given or not, as an id written another way */
+  const SOUGHT = ['02', '2.0', '1e+06', '1000000', '-0', '0', '2', '22', '1', '7', '10', '1.5', '2.4', '-2', '-1e+06', '10000', '100000', '1e+05', '1200000', '1.2e+06',
+    '12345678', '1.235e+07', '123456789', '1.23e+08', '1.000e+14', '1e+14', '100000000000000', '1e+15', '999999999999999', String(2 ** 60), String(-(2 ** 60)), '1e+21', 'one', 'two', 'refused', 'a.b',
+    'a', 'A', 'a_b', '_a', 'a_', '_', '_x_', 'x9_trend', 'se', 'SE', 'b', 'Mean', 'eta2', 'x1', 'r1', 'r10', 'caf_', '9trend_'];
+
+  test('agrees with the eager one on 600 random key columns, numbers and strings, narrow and wide, and the keys looked for', () => {
+    const next = random(20261222);
+    let lazy = 0, whole = 0;
+    for (let i = 0; i < 600; i++) {
+      const bytes = keyedDataSet(next);
+      readTablesEagerly(true);
+      const eager = flattenDta(bytes);
+      readTablesEagerly(false);
+      const read = flattenDta(bytes);
+      if ('error' in eager || 'error' in read) { expect(read).toEqual(eager); continue; }
+      if (read.lazy) lazy++;
+      expect({ i, ...snapshot(read) }).toEqual({ i, ...snapshot(eager) });
+      // Each key looked for, alone, as a value's and a row's, given or not
+      const lookups = (flat: FlatValues) => SOUGHT.flatMap(key => [key, key + '.value', key + '.c1'].map(full => [
+        full, flat.values.has(full), shown(flat.values.get(full)?.value), flat.rows.has(full),
+        [...flat.rows.get(full)?.fields ?? []].map(([field, value]) => field + '=' + shown(value.value)).join(' '),
+      ]));
+      expect({ i, lookups: lookups(read) }).toEqual({ i, lookups: lookups(eager) });
+      // A number read as an integer's text, without making it, is that text
+      const byRow = valueTable(bytes, 1_000_000);
+      const byColumn = lazyValueTable(bytes, 1_000_000);
+      expect({ i, text: byRow.rows.map((row, r) => row.map((_, c) => byColumn.text(r, c))) }).toEqual({ i, text: byRow.rows.map(row => row.map(cell => cell.display)) });
+      for (let r = 0; r < byColumn.length; r++) {
+        const number = byColumn.whole(r, 0);
+        if (number === undefined) continue;
+        whole++;
+        expect([i, r, String(number), String(number)]).toEqual([i, r, byColumn.text(r, 0), byRow.rows[r][0].display]);
+      }
+    }
+    expect(lazy).toBeGreaterThan(300);
+    expect(whole).toBeGreaterThan(500);
+  });
+});
+
+describe('a key\'s name', () => {
+  /** keyName as it was, by replacing, which a name already a key's skips */
+  const replaced = (name: string) => {
+    const safe = name.replace(/[^A-Za-z0-9_.-]/g, '_');
+    let start = 0, end = safe.length;
+    while (start < end && safe[start] === '.') start++;
+    while (end > start && safe[end - 1] === '.') end--;
+    return '_'.repeat(start) + safe.slice(start, end) + '_'.repeat(safe.length - end) || '_';
+  };
+
+  test('is a name\'s characters a key can\'t have as _, whether or not it has any', () => {
+    const next = random(11);
+    const names = ['', 'a', 'a.b', '.a', 'a.', '.', '..', 'a..b', '-1', '1e+06', 'a b', '(Intercept)', 'caf\u00e9', '_', 'x9_trend'];
+    const chars = 'aZ09_.-+ \u00e9';
+    for (let i = 0; i < 2000; i++) names.push(Array.from({ length: Math.floor(next() * 6) }, () => chars[Math.floor(next() * chars.length)]).join(''));
+    expect(names.map(keyName)).toEqual(names.map(replaced));
   });
 });
 
