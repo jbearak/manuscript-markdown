@@ -546,6 +546,9 @@ export interface MdToDocxOptions {
 export interface MdToDocxResult {
   docx: Uint8Array;
   warnings: string[];
+  /** Those of `warnings` about values, which the CLI gives with where each
+   *  is (see locatedValueWarnings) */
+  valueWarnings?: string[];
 }
 
 export interface FootnoteEntry {
@@ -6328,7 +6331,7 @@ export async function convertMdToDocx(
   // DEFLATE compression prevents Word from marking the file as modified on open.
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
   const docx = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  return { docx, warnings: [...new Set(state.warnings)] };
+  return { docx, warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])] };
 }
 
 /** The error export throws under value-strict (see strictValues) */

@@ -11,13 +11,13 @@ The shortcode is Quarto's `{{< var >}}`, and a Quarto project's `_variables.yml`
 | Option | Example | What it does |
 | --- | --- | --- |
 | `digits=` | `{{< var age.estimate digits=2 >}}` | Digits after the decimal mark, or `source` for the file's (see [How numbers look](#how-numbers-look)) |
-| `style=` | `{{< var age.p.value style=p >}}` | `p` for a p-value, `percent` for a proportion as a percent |
+| `style=` | `{{< var age.p.value style=p >}}` | `p` or `p2` for a p-value, `percent` for a proportion as a percent, `sci` for 2.6 × 10⁻²⁰ |
 | `sig=` | `{{< var n sig=2 >}}` | Significant digits |
 | `leading-zero=` | `{{< var r leading-zero=no >}}` | `no` writes `.05` |
 | `format=` | `{{< var age format=est-ci >}}` | An estimate, its interval or both, or your own template (see [Estimates and intervals](#estimates-and-intervals)) |
-| `est=`, `lo=`, `hi=`, `ci=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
+| `est=`, `lo=`, `hi=`, `ci=`, `p=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
 
-An option it doesn't know, as `digts=`, is warned of (see [Typos](#typos)).
+An option it doesn't know, as `digts=`, is warned of, and an option given twice keeps the shortcode from being read, with a warning (see [Typos](#typos)).
 
 ## Try it
 
@@ -115,7 +115,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 
 | File | What gives a key | Example |
 | --- | --- | --- |
-| JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1` |
+| JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. A list of records, as `jsonlite::write_json(broom::tidy(model))` writes, also gives each record by its `term` (or `variable`, `parm`, `var`, `parameter` or `_row`), as a table's row, where each record's term is its own and none is a number; else, as for a grouped model's repeated terms, only by its place. A list of one record gives its fields as they are, and also by its place and its term, unless the term is one of its fields' names. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1`; `[{"term": "wt", "estimate": -5.3}, …]` gives `wt.estimate` and `0.estimate` |
 | CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
 | Excel (`.xlsx`) | As in a CSV file, for each sheet, after the sheet's name and a dot. The first sheet's keys also work without its name. | A `Model` sheet gives `Model.age.estimate`, and `age.estimate` too if it's the first sheet |
 | Stata (`.dta`) | As in a CSV file whose first row holds the variables' names: the first variable's value, a dot and the variable's name. | `parmest` output gives `mpg.estimate` and `mpg.min95` |
@@ -208,16 +208,21 @@ value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
 
 With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`. Quarto ignores `format=` and `digits=`.
 
-A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` for a p-value, `percent`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
+A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
 
-These give the APA and NEJM styles for `broom::tidy()` output, with `p.value`.
+`{p}` is the row's p-value, wherever a row has no field named `p`: the field `p=` names, or else the one field named as a p-value, as broom's `p.value`, Stata's `pvalue` or `p`, regsave's `pval`, or `summary()`'s `Pr(>|t|)`. On a key that is itself a p-value, as `age.p.value`, it's that value.
 
-```yaml
-value-format-apa: "{est:2}, 95% CI [{lo:2}, {hi:2}], p = {p.value:p,leading-zero=no}"
-value-format-nejm: "{est:2} (95% CI, {lo:2} to {hi:2}); P={p.value:p}"
-```
+Five journal formats are built in.
 
-`{{< var age format=apa >}}` shows “0.21, 95% CI [0.11, 0.31], p < .001”, and `format=nejm` “0.21 (95% CI, 0.11 to 0.31); P<0.001”. Stata's `parmest` calls the p-value `p`, so write `{p:p}` there.
+| Format | Template | `{{< var age format=… >}}` |
+| --- | --- | --- |
+| `apa` | `{est:2}, 95% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}` | 0.21, 95% CI [0.11, 0.31], p < .001 |
+| `apa-ci` | `{est:2}, 95% CI [{lo:2}, {hi:2}]` | 0.21, 95% CI [0.11, 0.31] |
+| `nejm` | `{est:2} (95% CI, {lo:2} to {hi:2}); P={p:p2}` | 0.21 (95% CI, 0.11 to 0.31); P<0.001 |
+| `nejm-ci` | `{est:2} (95% CI, {lo:2} to {hi:2})` | 0.21 (95% CI, 0.11 to 0.31) |
+| `p` | `p = {p:p}` | p < 0.001 |
+
+Each says 95% CI; where the interval's level is known to be another, as Stata's `min90` and `max90`, the format warns. Redefine one in the frontmatter to change it, as any other. For a p-value standing alone, write `{{< var age format=p >}}`, which writes its `p =` or `p <` itself.
 
 ### Choosing the columns
 
@@ -276,12 +281,16 @@ value-digit-grouping: thin-space
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
 | `style=p` in a shortcode | | A p-value, to 3 digits or `digits=`: `0.035`, `< 0.001` below the smallest those show, and `> 0.999` where it rounds to 1, never `0.000`. A number outside 0 to 1 shows the shortcode. |
+| `style=p2` in a shortcode | | A p-value as NEJM and gtsummary write one: two decimals, three below 0.01, and `< 0.001` below that: `0.51`, `0.03`, `0.004`. |
 | `style=percent` in a shortcode | | A proportion times 100, with `%`, rounded after it's scaled: `0.4123` with `digits=1` is `41.2%`. |
+| `style=sci` in a shortcode | | Scientific notation, as `2.6 × 10⁻²⁰`, its first part to `sig=` significant digits or `digits=` decimals, or as written. |
 | `sig=` in a shortcode | 1 to 15 | Significant digits, in place of `digits=`: `0.012345` with 3 is `0.0123`. |
 | `leading-zero=` in a shortcode | `yes`, `no` | `no` writes `.05`, as APA does for values that can't exceed 1. |
 | `value-leading-zero` | `true`, `false` | The same for every number in the document. |
 | `value-minus-sign` | `source`, `hyphen`, `minus` | `minus` writes negative numbers with a true minus sign (−), as journals typeset them. |
-| `value-rounding` | `half-up`, `half-even` | How `digits=` rounds a tie in a JSON, YAML, CSV or TSV number. `half-up`, the default, rounds `1.005` to `1.01` and `0.125` to `0.13`; `half-even` rounds `0.125` to `0.12`, as R's `round()` does. The number is rounded as the file writes it, not as the computer stores it, so `1.005` always has a tie. Excel and Stata numbers round as Excel does. |
+| `value-rounding` | `half-up`, `half-even` | How `digits=` rounds a tie in a JSON, YAML, CSV or TSV number. `half-up`, the default, rounds `1.005` to `1.01` and `0.125` to `0.13`; `half-even` rounds a tie to an even digit, `0.125` to `0.12`. The number is rounded as the file writes it, not as the computer stores it, so `1.005` and `0.15` always have a tie. R's `round()` rounds the stored binary number, so it can differ: it gives `0.1` for `0.15` and `2.67` for `2.675`, where `half-even` gives `0.2` and `2.68`. Excel and Stata numbers round as Excel does. |
+
+Where `digits=` rounds a number that isn't zero to zero, as `2.6e-20` to `0.00`, it shows, with a warning; use `style=sci`, or `style=p` for a p-value. `sig=` and `digits=` can't be given together, nor `sig=` with a p-value style.
 
 Without `format=`, these settings change only numbers. `digits=` or a style on a text value is ignored, with a warning. A number the file writes in scientific notation, as R writes a tiny p-value (`2.6e-20`), shows as written, with a warning; add `digits=`, or `style=p` for a p-value, to write it as a decimal.
 
@@ -303,16 +312,22 @@ A `.dta` file's numbers show as Stata shows them, in each variable's display for
 
 When the analysis writes its file again, the preview and the editor show the new numbers as soon as the file is saved. Three things tell you when a number may be out of date.
 
-- **`from=`.** Name the script that writes a file after its path, and the editor warns, at `values:` and at each value from that file, whenever the script has changed since the file was written. Export warns too, and `value-strict` stops it. Separate more than one with commas, as `values: results/model.csv from=analysis.R,clean.R`.
+- **`from=`.** Name the script that writes a file after its path, and the editor warns, at `values:` and at each value from that file, whenever the script was changed after the file was written. It compares the files' times; where git has committed both unchanged, as in a fresh clone, whose times are the checkout's, it compares their commits instead. Export warns too, and `value-strict` stops it. Separate more than one with commas, as `values: results/model.csv from=analysis.R,clean.R`. Name the data the analysis reads too, as `from=analysis.R,data/survey.csv`, and a changed data file warns as a changed script does. The editor sees a change to a file of a script's or a data file's kind (`.R`, `.do`, `.py`, `.csv`, `.dta`, `.rds`, `.parquet` and others) as soon as it's saved, and any other file the next time the document is read.
 
 - **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed. If the values files can't be read from where the Markdown is written, import says so instead.
 - **`--check`.** `manuscript-markdown paper.md --check paper.docx` lists those values without importing, and fails if any differs, as a check before you send a draft.
+
+`from=` sees only the files it names. A [targets](https://docs.ropensci.org/targets/) pipeline knows every input, so check it before a strict export:
+
+```sh
+Rscript -e 'stopifnot(length(targets::tar_outdated()) == 0)' && manuscript-markdown paper.md --strict
+```
 
 ## Quarto and other tools
 
 A Quarto project's `_variables.yml` is read without listing it, as Quarto reads it: where frontmatter has no `values:` key, the `_variables.yml` beside the project's `_quarto.yml`, in the document's folder or a folder above it, gives the keys. Outside a Quarto project none is read, as in Quarto. To use it with other files, list it under `values:` too.
 
-Quarto reads only `{{< var key >}}`, from `_variables.yml`, and as the file writes the value. It ignores the options here: `digits=1` shows the unrounded number, a `format=` on a row shows nothing, and `{{< cell >}}` stays as written, with a warning. To give Quarto, pandoc or any other tool the same numbers this extension shows, export the Markdown with the values filled in:
+Quarto reads only `{{< var key >}}`, from `_variables.yml`, and shows a number as YAML reads it, so `1.50` shows as `1.5`, where this extension keeps `1.50`. It ignores the options here: `digits=1` shows the unrounded number, a `format=` on a row shows nothing, and `{{< cell >}}` stays as written, with a warning. To give Quarto, pandoc or any other tool the same numbers this extension shows, export the Markdown with the values filled in:
 
 ```sh
 manuscript-markdown paper.md --to md

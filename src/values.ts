@@ -51,7 +51,7 @@ export interface ValueSource { file: string; line: number; cell?: string }
  *  groups of three digits, where they're set and not `source` */
 export interface ValueFormat extends NumberStyle { digits?: number; decimalMark?: string; grouping?: string }
 
-export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string }
+export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string; p?: string }
 export interface Field {
   line: number;
   cell?: string;
@@ -215,15 +215,20 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     if (option?.[1] === 'prefix') file.prefix = option[2];
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
     else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
-    else if (option && /^(est|lo|hi|ci)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
+    else if (option && /^(est|lo|hi|ci|p)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
 }
 
+/** A values file's bytes as readValues read them, null where it couldn't
+ *  be read, or TOO_LARGE where the read refused it */
+const TOO_LARGE = Symbol('too large');
+type ValueFileRead = Uint8Array | null | typeof TOO_LARGE;
+
 /** The last set read, by its frontmatter, document and files' bytes, which
  *  a cached file's read gives again unchanged, so the preview and the
  *  editor, reading on each keystroke, rebuild no large file's index */
-let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet } | undefined;
+let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
  *  `resolver` relative to `documentPath`. Of two files, or two places in
@@ -242,27 +247,43 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   // it, as most documents have none
   if (!files.length && documentPath && resolver && !listsValues(markdown) && uses) files = quartoVariables(documentPath, resolver);
   let bytes: (Uint8Array | null)[] | undefined;
+  // Each file's bytes, or that it was too large, which the reader uses
+  // rather than read any file again
+  let reads: ValueFileRead[] | undefined;
   // The times its files' from= files changed, which a stale warning reads
   let times: (number | undefined)[] = [];
   if (documentPath && resolver) {
+    reads = files.map(file => {
+      const absolute = resolver.resolveRelative(documentPath, file.path);
+      if (isForeignNetworkPath(absolute, documentPath)) return null;
+      try {
+        return resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+      } catch {
+        return TOO_LARGE;
+      }
+    });
+    // Kept only where every file was read, or not there
+    if (!reads.includes(TOO_LARGE)) bytes = reads as (Uint8Array | null)[];
     try {
-      bytes = files.map(file => {
-        const absolute = resolver.resolveRelative(documentPath, file.path);
-        return isForeignNetworkPath(absolute, documentPath) ? null : resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
-      });
-      times = files.flatMap(file => file.from ?? []).map(from => {
-        const dependency = resolver.resolveRelative(documentPath, from);
-        return isForeignNetworkPath(dependency, documentPath) ? undefined : resolver.modifiedTime?.(dependency);
-      });
+      // And the time of each file with a from=, which the stale check
+      // compares with them, as a file written again with the same bytes
+      const time = (relative: string) => {
+        const absolute = resolver.resolveRelative(documentPath, relative);
+        return isForeignNetworkPath(absolute, documentPath) ? undefined : resolver.modifiedTime?.(absolute);
+      };
+      times = files.flatMap(file => file.from ? [file.path, ...file.from] : []).map(time);
     } catch {
       bytes = undefined;
     }
   }
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
     && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && b === bytes![i])
-    && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])) return lastRead.set;
-  const set = readValuesUncached(markdown, documentPath, resolver, files);
-  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set } : undefined;
+    && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
+    // A stale file may since be committed, which changes no time, so
+    // it's read again after as long as git's answers are kept
+    && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) return lastRead.set;
+  const set = readValuesUncached(markdown, documentPath, resolver, files, reads);
+  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() } : undefined;
   if (documentPath !== undefined) {
     if (set.dependencies.length) readDependencies.set(documentPath, set.dependencies);
     else readDependencies.delete(documentPath);
@@ -272,13 +293,27 @@ export function readValues(markdown: string, documentPath: string | undefined, r
 
 /** The file extensions of analysis scripts a from= names, which the
  *  editor and preview watch (see readsDependency) */
-export const SCRIPT_GLOB = '**/*.{R,r,Rmd,rmd,qmd,do,ado,py,jl,sas,sps,m,ipynb,sql}';
+export const FROM_EXTENSIONS = ['R', 'r', 'Rmd', 'rmd', 'qmd', 'do', 'ado', 'py', 'jl', 'sas', 'sps', 'm', 'ipynb', 'sql', 'sh', 'smk', 'mk',
+  // and the data an analysis reads, which a from= may name too
+  'csv', 'tsv', 'txt', 'dat', 'dta', 'rds', 'RData', 'rda', 'parquet', 'feather', 'arrow', 'sav', 'xlsx', 'xls', 'json', 'yaml', 'yml'];
+export const SCRIPT_GLOB = '**/*.{' + FROM_EXTENSIONS.join(',') + '}';
+/** A path of a kind SCRIPT_GLOB watches */
+export const FROM_FILE = new RegExp('\\.(?:' + FROM_EXTENSIONS.join('|') + ')$', 'i');
 
-/** Whether the last set read has `path` as a from= file, so a change to it
- *  may make its values out of date */
+/** Whether any document's last read has `path` as a from= file, so a
+ *  change to it may make its values out of date */
 export function readsDependency(path: string): boolean {
   for (const dependencies of readDependencies.values()) if (dependencies.includes(path)) return true;
   return false;
+}
+
+/** Where git committed both the values file `file`, its time `written`,
+ *  and its script `script`, its time `changed`, unchanged since, whether
+ *  the script's commit is the later; else undefined, and their times decide */
+function committedLater(resolver: EmbedResolver, file: string, written: number, script: string, changed: number): boolean | undefined {
+  const fileCommit = resolver.committedTime?.(file, written);
+  const scriptCommit = fileCommit === undefined ? undefined : resolver.committedTime?.(script, changed);
+  return fileCommit !== undefined && scriptCommit !== undefined ? scriptCommit > fileCommit : undefined;
 }
 
 /** Each document's from= files, as its last read found them, so a change
@@ -322,10 +357,13 @@ function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFi
   return [];
 }
 
-function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[]): ValueSet {
+function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[], prefetched?: ValueFileRead[]): ValueSet {
   // Retain the reader's index. Only a format needs a field's parent,
   // so avoid copying every field into another map when loading large files.
   const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
+  // Each file's cells by address, in order, from which set.cells is built
+  // the first time it's read, as a large table's are seldom all used
+  const cellFiles: { cells: Map<string, Field>; prefix: string; file: string }[] = [];
   function entry(full: string): IndexedField | undefined {
     for (const { read, prefix, file } of loaded) {
       if (!full.startsWith(prefix)) continue;
@@ -338,6 +376,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
   }
   const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: new Map(), files: [], warnings: [], format: {} };
+  let cells: ValueSet['cells'] | undefined;
+  Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
   const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
   set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
@@ -353,7 +393,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     set.values.set(key, field.value);
     set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
   };
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
     // Not a file of a format none reads, which isn't read at all
@@ -379,7 +419,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
     let bytes: Uint8Array | null;
     try {
-      bytes = resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+      // The bytes readValues read already
+      const got = prefetched ? prefetched[index] : resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+      if (got === TOO_LARGE) throw new Error('too large');
+      bytes = got;
     } catch {
       set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' is larger than ' + MAX_VALUES_FILE_BYTES / 1_048_576 + ' MB, so it wasn\'t read.');
@@ -404,7 +447,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
     for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
     const fullKey = (key: string) => file.prefix ? file.prefix + '.' + key : key;
-    const defaults: Mapping = { est: file.est, lo: file.lo, hi: file.hi, ci: file.ci };
+    const defaults: Mapping = { est: file.est, lo: file.lo, hi: file.hi, ci: file.ci, p: file.p };
     const issue = (message: string) => {
       set.issues.push({ line: file.line, message });
       set.warnings.push(message);
@@ -423,7 +466,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         set.dependencies.push(dependency);
         const changed = resolver.modifiedTime(dependency);
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
-        else if (written !== undefined && changed > written && !set.stale.has(absolute)) {
+        // Both committed unchanged, as a fresh clone's, whose file times are
+        // the checkout's: their commits' order decides
+        // Commits only clear what the times say: a rerun that writes the same
+        // bytes commits nothing, so a commit order alone could warn forever
+        else if (written !== undefined && changed > written && !set.stale.has(absolute) && committedLater(resolver, absolute, written, dependency, changed) !== false) {
           const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
           set.stale.set(absolute, message);
           issue(message);
@@ -505,20 +552,18 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       const full = fullKey(key);
       if (!set.conflicts.has(full)) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
     }
-    // Its cells by address, of which a file without a prefix gives the
-    // same as another's, as two CSV files' B2, which is warned of once
-    let clash: string | undefined;
-    for (const [address, entry] of read.cells ?? []) {
-      const key = file.prefix ? file.prefix + '.' + address : address;
-      const lower = key.toLowerCase();
-      const had = set.cells.get(lower);
-      if (had) {
-        clash ??= had.source.file;
-        continue;
-      }
-      set.cells.set(lower, { key, field: entry, prefix: file.prefix ? file.prefix + '.' : '', value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
+    // Its cells by address, indexed only where a shortcode or completion
+    // asks (see cellIndex), of which a file with the prefix of another's
+    // gives the same, as two CSV files' B2, which is warned of once
+    if (read.cells?.size) {
+      const prefix = file.prefix ? file.prefix + '.' : '';
+      // By whole key, lowercased as cellIndex keys them, so a sheet-qualified
+      // `Results.B2` meets prefix=Results's `B2`
+      const mine = new Set([...read.cells.keys()].map(address => (prefix + address).toLowerCase()));
+      const earlier = cellFiles.find(other => [...other.cells.keys()].some(address => mine.has((other.prefix + address).toLowerCase())));
+      if (earlier) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + earlier.file + ', which are used; give one of them a prefix=.');
+      cellFiles.push({ cells: read.cells, prefix, file: absolute });
     }
-    if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
   }
   // A modelsummary term may fill a free key only after every ordinary
   // value has had its turn, including values in later files.
@@ -679,6 +724,26 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const rows = new Map<string, ValueRow>();
   const lists = new Map<string, FlatField>();
   const conflicts = new Map<string, string>();
+  // The leaves visited, each of which is its own field the first time
+  const claimed = new WeakSet<ValueTree>();
+  // The keys, lists and rows a record's term or place gives, which yield to
+  // the file's own (see visit), each by the record's key it came by, and
+  // those records one of whose keys met the file's own, which give none
+  const namedKeys = new Map<string, string>();
+  const namedRows = new Map<string, string>();
+  const namedLists = new Map<string, string>();
+  const clashed = new Set<string>();
+  let aliasOf = '';
+  // A value, list or row about to be made at `key`: where a record's and the
+  // file's own meet there, of any kind, in either order, the record's clash
+  const meet = (key: string, named: boolean) => {
+    if (named) {
+      if (values.has(key) && !namedKeys.has(key) || lists.has(key) && !namedLists.has(key) || rows.has(key) && !namedRows.has(key)) clashed.add(aliasOf);
+    } else {
+      const by = namedKeys.get(key) ?? namedLists.get(key) ?? namedRows.get(key);
+      if (by !== undefined) clashed.add(by);
+    }
+  };
   // The first row of each key a file writes as a row, not a layout's
   // repeat, with where it is
   const ordinary = new Map<string, { fields: Map<string, Field>; place: string; cell?: string }>();
@@ -691,14 +756,33 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
     return { line: list[0].line, value: { kind: 'missing' }, list };
   }
   const warnings: string[] = [];
-  const visit = (node: ValueTree, key: string, parent?: string, name?: string): void => {
+  // `named`: under a record visited by its term, nested records are not
+  // named again, or each level of records would double the work
+  const visit = (node: ValueTree, key: string, parent?: string, name?: string, named = false): void => {
     if (node.kind === 'leaf') {
       if (!key) return;
       const had = values.get(key);
       // A modelsummary term's own key wins over a statistic alias that
       // only formats read, as term `age.std.error` over `age`'s std.error
       if (had && node.alias && !(node.alias === 'model' && had.alias === 'format')) return;
-      if (had && !had.alias) {
+      meet(key, named);
+      // A record's key by its term or place yields to a key the file gives
+      // itself, before or after it, as `m.x.estimate` beside `m`'s records
+      if (had && named) {
+        if (!namedKeys.has(key)) clashed.add(aliasOf);
+        return;
+      }
+      // Nor the file's own list of the key
+      if (named && lists.has(key) && !namedLists.has(key)) {
+        clashed.add(aliasOf);
+        return;
+      }
+      // The file's own value of a key a record's list gave
+      if (!named && namedLists.has(key)) clashed.add(namedLists.get(key)!);
+      const by = had !== undefined ? namedKeys.get(key) : undefined;
+      if (by !== undefined) { clashed.add(by); namedKeys.delete(key); }
+      const aliased = by !== undefined;
+      if (had && !had.alias && !aliased) {
         const places = node.cell !== undefined && had.cell !== undefined ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1);
         if (node.repeated === 'layout') {
           // A layout's repeat, which nobody reads
@@ -712,13 +796,18 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         }
       } else {
         // JSON leaves have one path. Tables reuse leaves for shorthand
-        // and sheet-qualified keys, which can have different parents.
-        const field: FlatField = parent && !uniqueLeaves ? { ...node } : node;
+        // and sheet-qualified keys, which can have different parents: a
+        // leaf is its own field the first time, and copied after
+        // A record's leaf visited again by its term, as JSON's are, is copied
+        // too, so its place keeps its own parent
+        const field: FlatField = parent && (!uniqueLeaves || named) && claimed.has(node) ? { ...node } : node;
+        claimed.add(node);
         if (parent) {
           field.parent = parent;
           field.name = name;
         }
         values.set(key, field);
+        if (named) namedKeys.set(key, aliasOf);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
@@ -736,10 +825,10 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
             else index.set(safe, field);
           }
         }
-        if (!node.column) visit(child, full, owner, safe);
+        if (!node.column) visit(child, full, owner, safe, named);
       }
       // Two ordinary rows of one key whose fields differ: neither shows
-      const plain = key && index.size && !node.column && !node.repeated;
+      const plain = key && index.size && !node.column && !node.repeated && !named;
       const earlier = plain ? ordinary.get(key) : undefined;
       if (plain && !earlier) ordinary.set(key, { fields: new Map(index), place: String((node.line ?? -1) + 1), cell: node.cell });
       // Its fields' own keys are warned of, so it's warned of where it's used
@@ -754,20 +843,111 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // Every earlier row's fields, kept together, so a third row that
       // differs only from the second is found too
       if (earlier) for (const [field, value] of index) if (!earlier.fields.has(field)) earlier.fields.set(field, value);
-      if (key && index.size && (!rows.has(key) || rows.get(key)?.column && !node.column)) {
+      // A row by a record's term yields to the file's own row of its key
+      if (key && index.size) meet(key, named);
+      if (key && index.size && (named ? !rows.has(key) : !rows.has(key) || namedRows.has(key) || rows.get(key)?.column && !node.column)) {
+        if (named) namedRows.set(key, aliasOf);
+        else namedRows.delete(key);
         const first = index.values().next().value!;
         rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
       }
     } else if (node.items.length === 1) {
-      visit(node.items[0], key, parent, name);
+      visit(node.items[0], key, parent, name, named);
+      // A one-row data frame, as broom::tidy() of a one-term model, also by
+      // its place and its term, as a longer one is, but not where the term
+      // is one of its own fields' names, whose keys it would take
+      const field = named ? undefined : recordKeyField(node.items);
+      const record = node.items[0] as Extract<ValueTree, { kind: 'object' }>;
+      const term = field && keyName(((record.entries.find(([entry]) => entry === field)![1] as Field).value as { text: string }).text);
+      if (term && !record.entries.some(([entry]) => keyName(entry) === term)) {
+        for (const alias of [key ? key + '.0' : '0', key ? key + '.' + term : term]) {
+          aliasOf = alias;
+          visit(record, alias, undefined, undefined, true);
+        }
+        aliasOf = '';
+      }
     } else {
       const list = fieldOf(node);
-      if (key && list && !values.has(key) && !lists.has(key)) lists.set(key, { ...list, parent, name });
-      node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index)));
+      if (key && list) meet(key, named);
+      // Not where a value has the key, unless a record's term gave it, which
+      // the file's own list beats
+      const scalarBy = !named && key ? namedKeys.get(key) : undefined;
+      if (key && list && (!values.has(key) || scalarBy !== undefined)) {
+        // A list by a record's term yields to the file's own, as a key does
+        const by = namedLists.get(key);
+        if (!lists.has(key)) {
+          lists.set(key, { ...list, parent, name });
+          if (named) namedLists.set(key, aliasOf);
+        } else if (named && by === undefined) clashed.add(aliasOf);
+        else if (!named && by !== undefined) {
+          clashed.add(by);
+          namedLists.delete(key);
+          lists.set(key, { ...list, parent, name });
+        }
+      }
+      node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index), undefined, undefined, named));
+      // A data frame's records, as jsonlite writes broom::tidy(), each also by
+      // its term, as a table's row is, so `wt.estimate` and `wt` with a format
+      const field = named ? undefined : recordKeyField(node.items);
+      if (field) {
+        for (const child of node.items) {
+          const term = (child as Extract<ValueTree, { kind: 'object' }>).entries.find(([name]) => name === field)![1] as Field;
+          const name = keyName((term.value as { text: string }).text);
+          aliasOf = key ? key + '.' + name : name;
+          visit(child, aliasOf, undefined, undefined, true);
+          aliasOf = '';
+        }
+      }
     }
   };
   visit(tree, '');
+  // A record one of whose keys by its term or place met the file's own
+  // gives none of them, so no two of its keys disagree
+  if (clashed.size) {
+    for (const [key, by] of namedKeys) if (clashed.has(by)) values.delete(key);
+    for (const [key, by] of namedRows) if (clashed.has(by)) rows.delete(key);
+    for (const [key, by] of namedLists) if (clashed.has(by)) lists.delete(key);
+  }
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
+}
+
+/** The fields that name a data frame's records, as broom's `term`, Stata's
+ *  `parm` and `var`, or jsonlite's `_row` for row names */
+const RECORD_KEY_FIELDS = ['term', 'variable', 'parm', 'var', 'parameter', 'Parameter', 'Variable', 'rowname', '_row'];
+
+/** The field that names each of `items`, records of a data frame: the
+ *  first of RECORD_KEY_FIELDS each has as text, if each's is a name */
+function recordKeyField(items: ValueTree[]): string | undefined {
+  if (!items.length || !items.every(item => item.kind === 'object')) return undefined;
+  const records = items as Extract<ValueTree, { kind: 'object' }>[];
+  // Only where each record's term is its own key, and none reads as a
+  // position, as a grouped model's repeated terms or a term `0` would
+  return RECORD_KEY_FIELDS.find(field => {
+    const keys = new Set<string>();
+    return records.every(record => {
+      const entry = record.entries.find(([name]) => name === field)?.[1];
+      if (entry?.kind !== 'leaf' || entry.value.kind !== 'string' || entry.value.text.trim() === '') return false;
+      const key = keyName(entry.value.text);
+      if (/^\d+$/.test(key) || keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    });
+  });
+}
+
+/** The cells of `files`, in order, by their keys lowercased, as Excel reads
+ *  addresses without regard to case, the first file's where two give one
+ *  (see ValueSet.cells) */
+function cellIndex(files: { cells: Map<string, Field>; prefix: string; file: string }[]): ValueSet['cells'] {
+  const index: ValueSet['cells'] = new Map();
+  for (const { cells, prefix, file } of files) {
+    for (const [address, field] of cells) {
+      const key = prefix + address;
+      const lower = key.toLowerCase();
+      if (!index.has(lower)) index.set(lower, { key, field, prefix, value: field.value, source: { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) } });
+    }
+  }
+  return index;
 }
 
 /** The first field two rows give with different values, or none where
@@ -980,7 +1160,7 @@ export function rowExample(set: ValueSet, key: string) {
 }
 
 /** The options a value's shortcode reads */
-export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', ...STYLE_OPTIONS];
+export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', 'p', ...STYLE_OPTIONS];
 
 const validDigits = (digits: string) => digits === 'source' || /^\d{1,2}$/.test(digits);
 const invalidDigits = (key: string, digits: string) => '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows its shortcode.';
@@ -1104,6 +1284,13 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
     : value.excel ? excelNumberText(value.text, value.excel, format)
     : { text: formattedNumber(value.text, format) };
   if (shown.text === undefined) return shown;
+  // A number not zero that its digits round to zero, as 2.6e-20 to 0.00,
+  // which shows, with a warning: it reads as none
+  const source = value.excel ? String(value.excel.raw) : value.text;
+  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2'
+    && !/[1-9]/.test(shown.text) && /[1-9]/.test(source.replace(/[eE].*$/, ''))) {
+    return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + (format.digits === 1 ? ' digit' : ' digits') + '. Add style=sci, or style=p for a p-value, to show it.' };
+  }
   // A number written with an exponent, as R writes a tiny p-value, which no
   // manuscript shows, unless its format is scientific
   if (!shown.warning && /\d[eE][+-]?\d/.test(shown.text) && value.excel?.kind !== 'scientific') {
@@ -1124,7 +1311,8 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   const halfEven = format.rounding === 'half-even' && !value.excel;
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
-  if (format.style === 'p') {
+  if (format.style === 'sci') return { text: scientific(source, format, marks, halfEven) };
+  if (format.style === 'p' || format.style === 'p2') {
     // Compared as the decimal written, not as a binary number, so
     // 1.00000000000000001 is past 1 and 0.00099999999999999999 below 0.001
     const plain = plainDecimal(source);
@@ -1132,9 +1320,14 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
     if (plain === undefined || plain.startsWith('-') || integer !== '0' && !(integer === '1' && /^0*$/.test(fraction))) {
       return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
     }
-    const digits = Math.max(1, format.digits ?? 3);
-    const smallest = '0.' + '0'.repeat(digits - 1) + '1';
-    if (integer === '0' && /^0*$/.test(fraction.slice(0, digits))) return { text: '< ' + formattedNumber(smallest, marks) };
+    // p2: three digits below 0.01, where 0.001 is the smallest it shows,
+    // and two at or above it, a 0.00995 that rounds to 0.010 written 0.01
+    const nejm = format.style === 'p2';
+    const below = integer === '0' && /^0$|^00/.test(fraction.padEnd(2, '0'));
+    const three = nejm && below && roundedNumber(plain, 3, halfEven) !== '0.010';
+    const digits = nejm ? (three ? 3 : 2) : Math.max(1, format.digits ?? 3);
+    const smallest = nejm ? '0.001' : '0.' + '0'.repeat(digits - 1) + '1';
+    if (integer === '0' && /^0*$/.test(fraction.slice(0, smallest.length - 2))) return { text: '< ' + formattedNumber(smallest, marks) };
     const rounded = roundedNumber(plain, digits, halfEven);
     if (!rounded.startsWith('0')) return { text: '> ' + formattedNumber('0.' + '9'.repeat(digits), marks) };
     return { text: formattedNumber(rounded, marks) };
@@ -1145,6 +1338,34 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   if (format.sig !== undefined) plain = significant(plain, format.sig, halfEven);
   else if (format.digits !== undefined) plain = roundedNumber(plain, format.digits, halfEven);
   return { text: formattedNumber(plain, marks) + (percent ? '%' : '') };
+}
+
+/** Superscript digits and minus, for an exponent */
+const SUPERSCRIPT: Record<string, string> = { '-': '\u207b', 0: '\u2070', 1: '\u00b9', 2: '\u00b2', 3: '\u00b3', 4: '\u2074', 5: '\u2075', 6: '\u2076', 7: '\u2077', 8: '\u2078', 9: '\u2079' };
+
+/** A number, its text `source`, in scientific notation, as 2.6 × 10⁻²⁰:
+ *  its mantissa to `sig` significant digits or `digits` decimals, or as
+ *  written, from 1 to under 10, and 0 as 0 */
+function scientific(source: string, format: ValueFormat, marks: ValueFormat, halfEven: boolean): string {
+  const plain = plainDecimal(source);
+  if (plain === undefined) return source;
+  if (!/[1-9]/.test(plain)) return '0';
+  let exponent = -decimalsForSig(plain, 1);
+  const round = (mantissa: string) => format.sig !== undefined ? significant(mantissa, format.sig, halfEven)
+    : format.digits !== undefined ? roundedNumber(mantissa, format.digits, halfEven) : mantissa;
+  // From the text as written, whose own exponent keeps the shift within
+  // plainDecimal's, as 0.1e-400's
+  const shifted = (by: number) => plainDecimal(source, by);
+  const first = shifted(-exponent);
+  if (first === undefined) return source;
+  let mantissa = round(first);
+  // Rounded up to 10, as 9.96 to 9.96 × 10⁰ to 1 decimal: 1.0 × 10¹
+  if (/^-?10(?:\.|$)/.test(mantissa)) {
+    exponent++;
+    // The shifted mantissa by one place more, always within range
+    mantissa = round(plainDecimal(first, -1)!);
+  }
+  return formattedNumber(mantissa, marks) + ' \u00d7 10' + String(exponent).split('').map(c => SUPERSCRIPT[c]).join('');
 }
 
 /** `plain`, a plain decimal, to `sig` significant digits: 0.012345 to 3 is

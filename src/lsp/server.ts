@@ -45,7 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
-import { readValues, resolveValue, usesVar, type ValueSet } from '../values';
+import { FROM_FILE, readValues, resolveValue, usesVar, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -392,7 +392,12 @@ documents.onDidChangeContent((event) => {
 
 documents.onDidClose((event) => {
 	openDocumentVersion++;
+	// Both its sets, by whether each looked for _variables.yml (see valuesFor)
 	valueSets.delete(event.document.uri);
+	valueSets.delete(event.document.uri + '#looks');
+	clearTimeout(staleRecheck.get(event.document.uri));
+	staleRecheck.delete(event.document.uri);
+	staleWait.delete(event.document.uri);
 	const fsPath = uriToFsPath(event.document.uri);
 	if (fsPath) invalidateCanonicalCache(fsPath);
 	if (isBibUri(event.document.uri)) {
@@ -462,6 +467,9 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 connection.onShutdown(() => {
 	for (const timer of validationTimers.values()) clearTimeout(timer);
 	validationTimers.clear();
+	for (const timer of staleRecheck.values()) clearTimeout(timer);
+	staleRecheck.clear();
+	staleWait.clear();
 });
 
 // A parsed bibliography has its own entry map, shared across lookups
@@ -1322,7 +1330,13 @@ function validateBibKeys(doc: TextDocument): void {
 // as one outside the workspace, which its time of change shows. Each read
 // is of the files as they are on disk now, through a reader of its own,
 // as a shared one keeps a file's bytes for a time without checking.
-const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[] }>();
+/** The documents showing a stale value, each with its next check (see
+ *  valuesFor), cancelled when it closes or the server stops */
+const staleRecheck = new Map<string, ReturnType<typeof setTimeout>>();
+/** Each such document's next wait, from 30 s, doubled to 5 min while the
+ *  warning stays, as a large file is read again each time */
+const staleWait = new Map<string, number>();
+const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[]; at: number }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
@@ -1334,37 +1348,73 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 	});
 }
 const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta)$/i;
-// The analysis scripts a values file's from= may name (see SCRIPT_GLOB)
-const SCRIPT_URI = /\.(?:R|Rmd|qmd|do|ado|py|jl|sas|sps|m|ipynb|sql)$/i;
+// The analysis scripts and data a values file's from= may name (see SCRIPT_GLOB)
+const SCRIPT_URI = FROM_FILE;
+
+/** A commit makes no file event, so while `uri` shows a stale warning
+ *  from `set`, it's checked again, one check pending at a time, less often
+ *  the longer it stays, from a read cached or not; this ends when the
+ *  warning does, the document closes or the server stops */
+function recheckStale(uri: string, set: ValueSet): void {
+	if (!set.stale.size) {
+		clearTimeout(staleRecheck.get(uri));
+		staleRecheck.delete(uri);
+		staleWait.delete(uri);
+		return;
+	}
+	if (staleRecheck.has(uri)) return;
+	const wait = staleWait.get(uri) ?? 30_000;
+	staleWait.set(uri, Math.min(wait * 2, 300_000));
+	const timer = setTimeout(() => {
+		staleRecheck.delete(uri);
+		if (documents.get(uri)) scheduleValidation(uri);
+	}, wait);
+	timer.unref?.();
+	staleRecheck.set(uri, timer);
+}
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */
 function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const text = doc.getText();
 	let owner: TextDocument | undefined = listsValueFiles(text) ? doc : undefined;
+	// A section's parent listing none, whose _variables.yml export reads
+	let including: TextDocument | undefined;
 	if (!owner) {
 		const file = uriToFsPath(doc.uri);
 		for (const [parent, paper] of papers) {
-			if (file && paper.files.has(file) && listsValueFiles(parent.getText())) { owner = parent; break; }
+			if (!file || !paper.files.has(file)) continue;
+			if (listsValueFiles(parent.getText())) { owner = parent; break; }
+			including ??= parent;
 		}
 	}
-	// None listing files: the document itself, for a Quarto project's
-	// _variables.yml, which it lists if it finds one (see quartoVariables)
+	// None listing files: the paper, or the document itself, for a Quarto
+	// project's _variables.yml, which it lists if it finds one (see
+	// quartoVariables), as a var in this section or the paper may use
 	const discovering = !owner;
-	owner ??= doc;
+	owner ??= including ?? doc;
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
-	const cached = valueSets.get(owner.uri);
 	// A first var shortcode starts the look for _variables.yml
-	const looks = discovering && usesVar(ownerText);
-	if (cached && cached.frontmatter === frontmatter && cached.looks === looks) {
+	const looks = discovering && (usesVar(ownerText) || owner !== doc && usesVar(text));
+	// Kept apart by whether it looks, as a paper and its section may
+	// differ, so neither displaces the other's
+	const cacheKey = owner.uri + (looks ? '#looks' : '');
+	const cached = valueSets.get(cacheKey);
+	// Not a set with a stale file, which a commit, changing no time, may
+	// have made current, after as long as git's answers are kept
+	if (cached && cached.frontmatter === frontmatter && cached.looks === looks && (!cached.set.stale.size || Date.now() - cached.at < 10_000)) {
 		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
-		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
+		if (changed.every((time, k) => time === cached.changed[k])) {
+			recheckStale(doc.uri, cached.set);
+			return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
+		}
 	}
-	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined);
-	valueSets.set(owner.uri, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath) });
+	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
+	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
+	recheckStale(doc.uri, set);
 	return { set, listed: !discovering || set.files.length > 0 };
 }
 

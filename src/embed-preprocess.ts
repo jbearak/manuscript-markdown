@@ -91,6 +91,9 @@ export interface EmbedResolver {
   /** When the file was last changed, in milliseconds, or undefined where
    *  it can't be found, for a values file's from= (see values.ts) */
   modifiedTime?(absolutePath: string): number | undefined;
+  /** When git last committed the file, in milliseconds, where it's tracked
+   *  and unchanged since, its time `modified` (see git-times.ts) */
+  committedTime?(absolutePath: string, modified: number): number | undefined;
 }
 
 export interface EmbedOptions {

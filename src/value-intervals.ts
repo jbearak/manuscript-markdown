@@ -358,7 +358,22 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (role && errors[role]) { fail(errors[role]!); continue; }
     const located = role && parts[role];
     const field = row?.fields.get(name);
-    const from = located ? located.from : field && { name, field };
+    let from = located ? located.from : field && { name, field };
+    // {p}, where no field is named p: the row's p-value, by p= or its name
+    if (name === 'p' && !located && !(field && !(options.p ?? row?.defaults.p))) {
+      // A key that's no part of an estimate's row, as `a.n`, takes its
+      // parent row's p-value where p= names one, or else where the row has
+      // one and the key isn't a p-value itself
+      const parent = !row && entry?.parent && entry.name ? set.rows.get(entry.parent) : undefined;
+      const lends = parent && (options.p ?? parent.defaults.p ? true : !readsAsP(entry!.name!) && [...parent.fields.keys()].some(isPName));
+      const pRow = row ?? (lends && parent.file === entry!.file && parent.fields.get(entry!.name!)?.value === entry!.field.value ? parent : undefined);
+      const mapped = options.p ?? pRow?.defaults.p;
+      // The parent row's own field p, as the row itself would choose
+      const exact = !mapped && pRow !== row ? pRow?.fields.get('p') : undefined;
+      const found = exact ? { name: 'p', field: exact } : pValueField(pRow, mapped, sibling ? { name: entry!.name!, field: ownField! } : !pRow && ownField ? { name: key, field: ownField } : undefined);
+      if (typeof found === 'string') { fail(found); continue; }
+      from = found;
+    }
     if (!from || !located && from.field.value.kind === 'missing') { fail('Missing field {' + name + '}.'); continue; }
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const value = from.field.value;
@@ -407,6 +422,30 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     chunks.push(chunk);
   }
   result.text = chunks.join('');
+}
+
+/** A p-value field's name, as broom's `p.value`, Stata's `pvalue` or `p`,
+ *  regsave's `pval`, R's summary() `Pr(>|t|)` or Stata's `P>|z|` give it,
+ *  lowercased without other characters */
+const P_NAMES = new Set(['p', 'pvalue', 'pvalues', 'pval', 'pt', 'pz', 'prt', 'prz', 'prf', 'prchi', 'prchisq']);
+const isPName = (name: string) => P_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
+/** A name that is a p-value's, or one with a p-value's prefix or suffix, as
+ *  `p_trend`, `p_interaction` or `het_p`: a key so named shows itself */
+const readsAsP = (name: string) => isPName(name) || /^(p|pval|pvalue)[_.-]|[_.-](p|pval|pvalue)$/i.test(name);
+
+/** The field {p} shows: `mapped`, p= of the shortcode or the file, where
+ *  given; `own`, a key itself a p-value, as `age.p.value` or `m.p_trend`, or a key with no
+ *  row, as a JSON scalar; else the row's one field named as a p-value; or
+ *  why none */
+function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own: { name: string; field: Field } | undefined): { name: string; field: Field } | string {
+  if (mapped) {
+    const field = row?.fields.get(mapped);
+    return field ? { name: mapped, field } : 'No field for p=' + mapped + '.';
+  }
+  if (own && (!row || readsAsP(own.name))) return own;
+  const found = [...row?.fields ?? []].filter(([name]) => isPName(name));
+  if (found.length === 1) return { name: found[0][0], field: found[0][1] };
+  return found.length ? 'Several fields could be the p-value: ' + found.map(([name]) => name).join(', ') + '. Choose one with p=.' : 'No p-value field for {p}. Choose one with p=.';
 }
 
 /** A format with a placeholder's own over it (see PlaceholderFormat) */

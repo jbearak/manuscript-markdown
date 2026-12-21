@@ -25,12 +25,60 @@ function escapedLineStart(text: string): string {
 /** Whether the line from `begin` to `end` is a grid table's row: it starts
  *  with |, and its block, the lines around it without a blank one, has a
  *  border of + and - or = */
-function inGridTable(markdown: string, begin: number, end: number): boolean {
+function inGridTable(markdown: string, begin: number, end: number, blocks: Blocks): boolean {
   if (!/^[ \t]*\|/.test(markdown.slice(begin, end))) return false;
-  const blockStart = markdown.lastIndexOf('\n\n', begin);
-  const next = markdown.indexOf('\n\n', end);
-  const block = markdown.slice(blockStart < 0 ? 0 : blockStart, next < 0 ? markdown.length : next);
-  return /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/m.test(block);
+  // Its block's bounds by the blank lines found once, and its kind once
+  let low = 0;
+  let high = blocks.blanks.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (blocks.blanks[middle] < begin) low = middle + 1;
+    else high = middle;
+  }
+  const blockStart = low > 0 ? blocks.blanks[low - 1] : 0;
+  const known = blocks.grid.get(blockStart);
+  if (known !== undefined) return known;
+  const next = low < blocks.blanks.length ? blocks.blanks[low] : markdown.length;
+  const grid = /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/m.test(markdown.slice(blockStart, next));
+  blocks.grid.set(blockStart, grid);
+  return grid;
+}
+
+/** The places of a text's blank lines, and whether each block, by its
+ *  start, is a grid table's, found as a value in it asks */
+interface Blocks { blanks: number[]; grid: Map<number, boolean> }
+
+/** A value's warning with where it is: `file:line:col: message`, the
+ *  shortcode's start, its file's issue's line, or the `values:` key's */
+export interface LocatedWarning { message: string; located: string }
+
+/** The warnings of `markdown`'s values in `set`, each where it is, in its
+ *  file `file`, as a compiler gives them, for the CLI and CI */
+export function locatedValueWarnings(markdown: string, set: ValueSet, file: string): LocatedWarning[] {
+  const out: LocatedWarning[] = [];
+  const seen = new Set<string>();
+  const add = (offset: number, message: string) => {
+    const before = markdown.slice(0, offset);
+    const line = before.split('\n').length;
+    const located = file + ':' + line + ':' + (offset - (before.lastIndexOf('\n') + 1) + 1) + ': ' + message;
+    if (seen.has(located)) return;
+    seen.add(located);
+    out.push({ message, located });
+  };
+  const lineStart = (line: number) => {
+    let at = 0;
+    for (let k = 0; k < line && at >= 0; k++) at = markdown.indexOf('\n', at) + 1 || -1;
+    return Math.max(0, at);
+  };
+  const issued = new Set(set.issues.map(issue => issue.message));
+  for (const issue of set.issues) add(lineStart(issue.line), issue.message);
+  const key = /^values:/m.exec(markdown);
+  for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
+  for (const usage of scanValues(markdown)) {
+    if (usage.problem) { add(usage.start, markdown.slice(usage.start, usage.end) + ': ' + usage.problem); continue; }
+    for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning);
+  }
+  return out;
 }
 
 /** `markdown` with each value's shortcode as its text from `set`, and
@@ -39,6 +87,7 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
   const warnings: string[] = [];
   const warn = (message: string) => { if (!warnings.includes(message)) warnings.push(message); };
   const parts: string[] = [];
+  const blocks: Blocks = { blanks: [...markdown.matchAll(/\n(?=\n)/g)].map(match => match.index), grid: new Map() };
   let at = 0;
   for (const usage of scanValues(markdown)) {
     if (usage.start < at) continue;
@@ -58,12 +107,18 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
     // a number with the text's . after it, as `{{< var n >}}. The` would
     const lineBegin = markdown.lastIndexOf('\n', usage.start - 1) + 1;
     const lineEnd = markdown.indexOf('\n', usage.end) < 0 ? markdown.length : markdown.indexOf('\n', usage.end);
-    const grid = inGridTable(markdown, lineBegin, lineEnd);
+    const grid = inGridTable(markdown, lineBegin, lineEnd, blocks);
     const before = markdown.slice(lineBegin, usage.start);
     // A grid table's cell is read as blocks, so its start is a line's too
     const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(before) || grid && /\|[ \t]*$/.test(before);
     let shown = lineStart ? escapedLineStart(escapedText(text)) : escapedText(text);
-    if (lineStart && /^\d{1,9}$/.test(shown) && /^[.)](?:[ \t]|\n|$)/.test(markdown.slice(usage.end))) shown += '\\';
+    // Its line as written out so far, values before it on it included, as
+    // `{{< var n >}}{{< var n >}}. Results`, whose 1212. would be a list's
+    if (/^\d{1,9}$/.test(shown) && /^[.)](?:[ \t]|\n|$)/.test(markdown.slice(usage.end))) {
+      const out = parts.join('');
+      const lead = lineStart ? undefined : /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*(\d+)$/.exec(out.slice(out.lastIndexOf('\n') + 1));
+      if (lineStart || lead && (lead[1] + shown).length <= 9) shown += '\\';
+    }
     // In a grid table's row, the cell keeps its width, so its | stays under
     // the border's +: padded, or taking the spaces after it
     if (grid) {

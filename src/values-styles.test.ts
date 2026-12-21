@@ -58,7 +58,7 @@ describe('style=percent and sig=', () => {
   });
 
   test('an option it can\'t read shows the shortcode', () => {
-    expect(shownValue(read(), 'age.estimate', { style: 'pct' })).toEqual({ warning: '`style=pct` isn\'t p or percent, so `age.estimate` shows its shortcode.' });
+    expect(shownValue(read(), 'age.estimate', { style: 'pct' })).toEqual({ warning: '`style=pct` isn\'t p, p2, percent or sci, so `age.estimate` shows its shortcode.' });
     expect(shownValue(read(), 'age.estimate', { sig: '0' }).text).toBeUndefined();
     expect(shownValue(read(), 'age.estimate', { 'leading-zero': 'maybe' }).text).toBeUndefined();
   });
@@ -73,7 +73,7 @@ describe('a number in scientific notation', () => {
     expect(shownValue(read(), 'age.p.value', {}).warning).toBe('`2.56545851198374e-20` is in scientific notation. Add digits=, or style=p for a p-value, to write it as a decimal.');
     const set = read('value-format-raw: "{est} ({p.value})"\n');
     expect(shownValue(set, 'age', { format: 'raw' }).warning).toContain('`2.56545851198374e-20` is in scientific notation.');
-    expect(shownValue(read(), 'age.p.value', { digits: '3' })).toEqual({ text: '0.000' });
+    expect(shownValue(read(), 'age.p.value', { digits: '3' })).toEqual({ text: '0.000', warning: '`2.56545851198374e-20` rounds to 0.000 with 3 digits. Add style=sci, or style=p for a p-value, to show it.' });
   });
 });
 

@@ -324,7 +324,7 @@ describe('Word, preview and the editor', () => {
       return valueCompletions(set, ctx.prefix, ctx.shortcode, ctx).items;
     };
     expect(complete('{{< var ag')).toContainEqual({ key: 'age', shown: 'format=est-ci → 2 (1 to 3)', where: 'r.csv:2' });
-    expect(complete('{{< var age format=').map(i => i.key)).toEqual(['est', 'lo', 'hi', 'ci', 'est-ci', 'or']);
+    expect(complete('{{< var age format=').map(i => i.key)).toEqual(['est', 'lo', 'hi', 'ci', 'est-ci', 'apa', 'apa-ci', 'nejm', 'nejm-ci', 'p', 'or']);
     expect(complete('{{< var age.estimate format=ci lo=conf.').map(i => i.key)).toEqual(['conf.low', 'conf.high']);
     const hover = valueHoverMarkdown(set, scanValues(text)[0]);
     expect(hover).toContain('95% CI');
