@@ -10,8 +10,9 @@ import { parseNumber } from './xlsx-xml';
 // against SheetJS, which read them before it, and still reads embeds
 
 /** A part of an archive, deflated unless `stored`, with what its headers
- *  say of it where that isn't so */
-interface Part { name: string; data: Uint8Array | string; stored?: boolean; size?: number; compressed?: number; flags?: number; zip64?: boolean; descriptor?: boolean; at?: number }
+ *  say of it where that isn't so, and its deflated data where that isn't
+ *  its data's */
+interface Part { name: string; data: Uint8Array | string; deflated?: Buffer; stored?: boolean; size?: number; compressed?: number; flags?: number; zip64?: boolean; descriptor?: boolean; at?: number }
 
 function zip(parts: Part[], comment = ''): Uint8Array {
   const out: Buffer[] = [], directory: Buffer[] = [];
@@ -19,7 +20,7 @@ function zip(parts: Part[], comment = ''): Uint8Array {
   const push = (bytes: Buffer) => { out.push(bytes); length += bytes.length; };
   for (const part of parts) {
     const data = Buffer.from(part.data as string);
-    const body = part.stored ? data : zlib.deflateRawSync(data);
+    const body = part.stored ? data : part.deflated ?? zlib.deflateRawSync(data);
     const size = part.size ?? data.length, compressed = part.compressed ?? body.length;
     const name = Buffer.from(part.name);
     const at = part.at ?? length;
@@ -277,6 +278,14 @@ describe('a workbook\'s cells, against SheetJS\'s', () => {
   }, 60_000);
 });
 
+test('a cell\'s value is SheetJS\'s where it has more than one, or cells are past the sheet\'s data', () => {
+  const string = '<is><t>in</t></is>';
+  const rows = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1">' + string + '<v>3</v></c><c r="C1" t="inlineStr"><v>4</v>' + string + '</c><c r="D1" t="inlineStr">' + string + '<v>4</v></c><c r="E1" t="n"><v>5</v><v>6</v></c><c r="F1" t="s"><v>0</v>' + string + '</c><c r="G1" t="inlineStr"><v>4</v></c></row>';
+  const bytes = bookOf({ strings: '<si><t>a</t><r><t>b</t></r></si>', sheets: [{ xml: '<worksheet><sheetData>' + rows + '</sheetData><extLst><c r="H1"><v>7</v></c></extLst></worksheet>' }] });
+  expect(shown(ours(bytes))).toEqual({ A1: 'a', B1: '3', C1: 'in', D1: 'in', E1: '5', F1: 'a' });
+  expect(ours(bytes)).toEqual(theirs(bytes));
+});
+
 describe('a workbook\'s cells, other than SheetJS\'s', () => {
   // Valid XML SheetJS misreads: what we show of the first sheet, and it.
   // Where it changes to agree, its reading here fails, so this list is what
@@ -318,9 +327,12 @@ describe('a workbook\'s cells, other than SheetJS\'s', () => {
 });
 
 describe('a workbook\'s parts', () => {
-  const rows = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>0.5</v></c></row>';
+  // C1 is a string SheetJS reads otherwise (see above), as an archive we
+  // can't read it does
+  const rows = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>0.5</v></c><c r="C1" t="str"><v>&amp;lt;</v></c></row>';
   const book: Book = { strings: '<si><t>é</t></si>', styles: '<cellXfs><xf numFmtId="0"/><xf numFmtId="9"/></cellXfs>', sheets: [{ rows }] };
-  const want = { A1: 'é', B1: '50%' };
+  const want = { A1: 'é', B1: '50%', C1: '&lt;' };
+  const other = { ...want, C1: '<' };
   const change = (how: (part: Part) => Part) => zip(parts(book).map(how));
 
   test('are read however the archive has them, as SheetJS reads them', () => {
@@ -344,7 +356,7 @@ describe('a workbook\'s parts', () => {
       change(part => ({ ...part, data: String(part.data).replace('Id="rId1"', 'Id="other"') })),
       zip(parts(book), 'a comment'),
     ].entries()) {
-      expect([i, shown(ours(bytes)), shown(theirs(bytes))]).toEqual([i, want, want]);
+      expect([i, shown(ours(bytes)), shown(theirs(bytes))]).toEqual([i, want, other]);
     }
   });
 
@@ -358,7 +370,7 @@ describe('a workbook\'s parts', () => {
       change(part => (part.name === '[Content_Types].xml' ? { ...part, data: String(part.data).replace(/<Override PartName="\/xl\/s[^>]*>/g, '') } : part.name.endsWith('workbook.xml.rels') ? { ...part, data: String(part.data).replace('</Rel', '<Relationship Id="s" Type="' + RELATED + '/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="t" Type="' + RELATED + '/styles" Target="styles.xml"/></Rel') } : part)),
       // A workbook elsewhere, by the archive's relationships
       zip([...parts(book).filter(part => part.name !== '[Content_Types].xml').map(part => ({ ...part, name: part.name.replace('xl/', 'other/') })),
-        { name: '_rels/.rels', data: '<Relationships><Relationship Id="a" Type="' + RELATED + '/officeDocument" Target="/other/workbook.xml"/><Relationship Id="x" Type="' + RELATED + '/hyperlink" Target="http://example.com" TargetMode="External"/></Relationships>' }]
+        { name: '_rels/.rels', data: '<Relationships><Relationship Id="a" Type="' + RELATED + '/officeDocument" Target="/other/workbook.xml"/></Relationships>' }]
         .map(part => (part.name === 'other/_rels/workbook.xml.rels' ? { ...part, data: String(part.data).replace('</Rel', '<Relationship Id="s" Type="' + RELATED + '/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="t" Type="' + RELATED + '/styles" Target="styles.xml"/></Rel') } : part))),
       // A target up a folder and back, and a name with a space, written %20
       change(part => ({ ...part, data: String(part.data).replace('Target="', 'Target="./../xl/') })),
@@ -367,11 +379,11 @@ describe('a workbook\'s parts', () => {
       zip([...parts(book), { name: 'xl/media/a.png', data: 'x', flags: 1 }]),
     ]) {
       expect(shown(ours(bytes))).toEqual(want);
-      let other: Record<string, string> = {};
+      let read: Record<string, string> = {};
       try {
-        other = shown(theirs(bytes));
+        read = shown(theirs(bytes));
       } catch { /* none at all */ }
-      expect(other).not.toEqual(want);
+      expect(read).not.toEqual(other);
     }
   });
 
@@ -446,6 +458,19 @@ describe('a workbook made to be read slowly', () => {
     }
   }, 30_000);
 
+  test('is inflated no further than the most', () => {
+    // 1 MiB of blanks, deflated to end at a whole byte, over and over
+    const once = zlib.deflateRawSync(Buffer.alloc(1048576, 32), { finishFlush: zlib.constants.Z_FULL_FLUSH });
+    const refusal = (mib: number) => {
+      const bytes = zip(parts({ sheets: [{ rows: '' }] }).map(part => (part.name.includes('sheet1') ? { ...part, deflated: Buffer.concat([...Array.from({ length: mib }, () => once), Buffer.from([3, 0])]) } : part)));
+      const start = performance.now();
+      expect(() => valueWorkbook(bytes)).toThrow(/too large/);
+      return performance.now() - start;
+    };
+    const past = Math.min(refusal(100), refusal(100));
+    expect(Math.min(refusal(1500), refusal(1500))).toBeLessThan(past * 4 + 50);
+  }, 30_000);
+
   test('counts one part named by many sheets, or by many names, each time it\'s read', () => {
     const part = '<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>' + ' '.repeat(4_000_000);
     const many = Array.from({ length: 30 }, () => ({ target: 'worksheets/sheet1.xml' }));
@@ -476,6 +501,15 @@ describe('a workbook made to be read slowly', () => {
     for (const strings of ['<si>'.repeat(n), '<si><t>'.repeat(n), '<si><rPh>'.repeat(n), '<si><r><t>a'.repeat(n)]) quickly(() => valueWorkbook(sheetOf('', { strings })));
     for (const styles of ['<cellXfs>'.repeat(n), '<cellXfs>' + '<xf numFmtId="14"/>'.repeat(n) + '</cellXfs>', '<numFmts>' + Array.from({ length: 70_000 }, (_, i) => '<numFmt numFmtId="' + (i + 164) + '" formatCode="0.0&quot;' + i + '&quot;"/>').join('') + '</numFmts>']) quickly(() => valueWorkbook(sheetOf('', { styles })));
   }, 60_000);
+
+  test('lists a million sheets that aren\'t there, each without arrays of its own', () => {
+    const listed = Array.from({ length: 1_000_000 }, (_, i) => '<sheet name="' + i + '" r:id="none"/>').join('');
+    const bytes = zip(parts({ sheets: [{ rows: '' }] }).map(part => (part.name === 'xl/workbook.xml' ? { ...part, data: '<workbook><sheets>' + listed + '</sheets></workbook>' } : part)));
+    quickly(() => {
+      const { sheets } = valueWorkbook(bytes);
+      expect([sheets.length, sheets[5].cols === sheets[999_999].cols]).toEqual([1_000_000, true]);
+    });
+  });
 
   test('sorts a sheet whose rows are all out of order', () => {
     const n = 200_000;

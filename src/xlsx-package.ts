@@ -64,14 +64,13 @@ export class XlsxPackage {
     const cursor = new XmlCursor(xml);
     while (cursor.next()) {
       if (cursor.closing || !cursor.is('Relationship')) continue;
-      let id = '', type = '', target = '', external = false;
+      let id = '', type = '', target = '';
       while (cursor.nextAttribute()) {
         if (cursor.attributeIs('Id')) id = cursor.value();
         else if (cursor.attributeIs('Type')) type = cursor.value();
         else if (cursor.attributeIs('Target')) target = cursor.value();
-        else if (cursor.attributeIs('TargetMode')) external = cursor.value() === 'External';
       }
-      if (!external) found.set(id, { type, target: this.targetOf(folder, target) });
+      found.set(id, { type, target: this.targetOf(folder, target) });
     }
     return found;
   }
@@ -161,10 +160,9 @@ function resolvePath(folder: string, target: string): string {
   return steps.join('/');
 }
 
-/** A part's XML in UTF-8, without a byte order mark, from UTF-16 where its
- *  mark, or its first <, says so */
+/** A part's XML in UTF-8, from UTF-16 where its byte order mark, or its
+ *  first <, says so */
 function asUtf8(bytes: Buffer): Buffer {
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.subarray(3);
   const marked = bytes[0] === 0xff && bytes[1] === 0xfe || bytes[0] === 0xfe && bytes[1] === 0xff;
   const bigEndian = bytes[0] === 0xfe || bytes[0] === 0 && bytes[1] === 0x3c;
   if (!marked && !bigEndian && !(bytes[0] === 0x3c && bytes[1] === 0)) return bytes;

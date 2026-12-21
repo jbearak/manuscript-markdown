@@ -32,17 +32,15 @@ export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
  *  ten times what one embed writes (MAX_EMBED_CELLS). */
 export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
 
-/** Most bytes a values file's workbook may inflate to, past an embed's
- *  MAX_XLSX_INFLATED, as its cells are kept in arrays once SheetJS reads
- *  them and its tables read lazily (see valueWorkbook), where an embed's
- *  range is made a table: two sheets of 200,000 rows of an id and a
- *  number, as openxlsx writes them, inflate to 45 MiB and take 683 MB to
- *  read, where readxl takes 508 MB; 48 MiB of 1.66 million cells as
- *  SheetJS writes them, each with its address, 672 MB, where readxl takes
- *  901; and 48 MiB of the shortest cells, `<c><v>1</v></c>`, 3.1 million,
- *  1503 MB, where readxl takes 1270 (at 32 MiB, 706 and 861), as SheetJS
- *  reads every cell before any is dropped past MAX_VALUE_WORKBOOK_CELLS */
-export const MAX_VALUE_XLSX_INFLATED = 48 * 1024 * 1024;
+/** Most bytes the parts of a values file's workbook that are read may
+ *  inflate to, past an embed's MAX_XLSX_INFLATED, as one is inflated at a
+ *  time and its cells kept in arrays (see valueWorkbook). It holds
+ *  MAX_VALUE_WORKBOOK_CELLS cells, with their strings, at about 45 bytes
+ *  each as openxlsx writes them, or 60 of 17 digits. The most a workbook of
+ *  96 MiB takes to read is about 530 MB, of a million strings in their
+ *  cells, where readxl takes 859: its shortest cells take 512, where readxl
+ *  takes 2477, and as many shared strings 490, where it takes 2837 */
+export const MAX_VALUE_XLSX_INFLATED = 96 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is
  *  one, as SheetJS's own test for one reads it) is within `most` bytes,
@@ -579,7 +577,12 @@ class SheetStore {
   /** Whether there was one past the most to keep */
   full = false;
 
-  constructor(private readonly formats: CellFormat[], private readonly strings: string[]) {}
+  private readonly none: Omit<ValueSheetIndex, 'name'>;
+
+  constructor(private readonly formats: CellFormat[], private readonly strings: string[]) {
+    const { types, values, styles, cols } = this;
+    this.none = { rowNumbers: new Int32Array(0), cellStart: new Int32Array(1), cols, cells: { types, values, styles, strings, formats } };
+  }
 
   /** For a sheet of `size` cells, at most, of which `most` are kept */
   start(size: number, most: number): void {
@@ -591,7 +594,7 @@ class SheetStore {
       this.values = new Float64Array(size);
       this.styles = new Uint16Array(size);
     }
-    this.shown = new Map();
+    if (this.shown.size) this.shown = new Map();
     this.n = 0;
     this.most = most;
     this.last = -1;
@@ -632,6 +635,8 @@ class SheetStore {
       this.n = most;
     }
     const { n, rows } = this;
+    // One of none, of which a workbook can list a million, takes no arrays
+    if (n === 0) return { ...this.none, name };
     let held = 0;
     for (let i = 0; i < n; i++) if (i === 0 || rows[i] !== rows[i - 1]) held++;
     const rowNumbers = new Int32Array(held), cellStart = new Int32Array(held + 1);

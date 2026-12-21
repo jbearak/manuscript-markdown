@@ -29,6 +29,7 @@ export interface XlsxWorkbook {
   date1904: boolean;
 }
 
+const NO_BYTES = Buffer.alloc(0);
 const WORKBOOK_TYPE = /(?:sheet|template|addin)(?:\.macroEnabled)?\.main\+xml$/i;
 const STRINGS_TYPE = /sharedStrings\+xml$/i;
 const STYLES_TYPE = /spreadsheetml\.styles\+xml$/i;
@@ -70,7 +71,7 @@ export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | und
     // By its place where it names no part, as SheetJS reads it
     const target = relationship?.target ?? 'xl/worksheets/sheet' + (i + 1) + '.xml';
     const isSheet = !relationship?.type || /\/worksheet$/.test(relationship.type);
-    return { name, cells: () => new SheetCells((isSheet && pack.read(target)) || Buffer.alloc(0), strings.length, formats.length, date1904) };
+    return { name, cells: () => new SheetCells((isSheet && pack.read(target)) || NO_BYTES, strings.length, formats.length, date1904) };
   });
   return { sheets, strings, formats, date1904 };
 }
@@ -182,9 +183,9 @@ export const CELL = { number: 0x6e, string: 0x73, boolean: 0x62, error: 0x65 } a
 /**
  * A sheet's cells that hold a value, moved through in the sheet's order,
  * which is by row, then column, but for a sheet out of order, or with a
- * cell given twice. A formula without the value it last gave holds none, and a
- * boolean without one is false, as SheetJS reads them. A cell of a string the
- * workbook hasn't, or at no place a sheet has, isn't given.
+ * cell given twice. A formula without the value it last gave holds none,
+ * and a boolean without one is false, as SheetJS reads them. A cell of a
+ * string the workbook hasn't, or at no place a sheet has, isn't given.
  */
 export class SheetCells {
   /** The cell's row and column, from 0 */
@@ -205,6 +206,10 @@ export class SheetCells {
   private inData = false;
   /** Whether the cursor is at a tag that's yet to be read */
   private pending = false;
+  /** The last row and cell's place, which one with no reference is after */
+  private rowAt = -1;
+  private colAt = -1;
+  /** Where the reference last read is */
   private refRow = -1;
   private refCol = -1;
 
@@ -239,8 +244,6 @@ export class SheetCells {
     }
     return false;
   }
-  private rowAt = -1;
-  private colAt = -1;
 
   /** Reads the cell whose tag the cursor is at, to its end tag; whether it
    *  holds a value */
