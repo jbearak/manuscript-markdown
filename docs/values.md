@@ -180,9 +180,20 @@ value-format-ci: "{lo}–{hi}"
 value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
 ```
 
-`{est}`, `{lo}` and `{hi}` stand for the selected parts. Other placeholders name fields in the same row. The text is plain text. Write `{{` and `}}` for literal braces. A colon inside a placeholder is reserved.
+`{est}`, `{lo}` and `{hi}` stand for the selected parts. Other placeholders name fields in the same row. The text is plain text. Write `{{` and `}}` for literal braces.
 
 With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`. Quarto ignores `format=` and `digits=`.
+
+A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` for a p-value, `percent`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
+
+These give the APA and NEJM styles for `broom::tidy()` output, with `p.value`.
+
+```yaml
+value-format-apa: "{est:2}, 95% CI [{lo:2}, {hi:2}], p = {p.value:p,leading-zero=no}"
+value-format-nejm: "{est:2} (95% CI, {lo:2} to {hi:2}); P={p.value:p}"
+```
+
+`{{< var age format=apa >}}` shows “0.21, 95% CI [0.11, 0.31], p < .001”, and `format=nejm` “0.21 (95% CI, 0.11 to 0.31); P<0.001”. Stata's `parmest` calls the p-value `p`, so write `{p:p}` there.
 
 ### Choosing the columns
 
@@ -240,8 +251,15 @@ value-digit-grouping: thin-space
 | `value-digits` | `source` or 0 to 99 | The same for every number in the document. Whole numbers get decimals too, so `1250` shows as `1250.00` with 2. |
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
+| `style=p` in a shortcode | | A p-value, to 3 digits or `digits=`: `0.035`, `< 0.001` below the smallest those show, and `> 0.999` where it rounds to 1, never `0.000`. A number outside 0 to 1 shows the shortcode. |
+| `style=percent` in a shortcode | | A proportion times 100, with `%`, rounded after it's scaled: `0.4123` with `digits=1` is `41.2%`. |
+| `sig=` in a shortcode | 1 to 15 | Significant digits, in place of `digits=`: `0.012345` with 3 is `0.0123`. |
+| `leading-zero=` in a shortcode | `yes`, `no` | `no` writes `.05`, as APA does for values that can't exceed 1. |
+| `value-leading-zero` | `true`, `false` | The same for every number in the document. |
+| `value-minus-sign` | `source`, `hyphen`, `minus` | `minus` writes negative numbers with a true minus sign (−), as journals typeset them. |
+| `value-rounding` | `half-up`, `half-even` | How `digits=` rounds a tie in a JSON, YAML, CSV or TSV number. `half-up`, the default, rounds `1.005` to `1.01` and `0.125` to `0.13`; `half-even` rounds `0.125` to `0.12`, as R's `round()` does. The number is rounded as the file writes it, not as the computer stores it, so `1.005` always has a tie. Excel and Stata numbers round as Excel does. |
 
-Without `format=`, these settings change only numbers. `digits=` on a text value is ignored, with a warning.
+Without `format=`, these settings change only numbers. `digits=` or a style on a text value is ignored, with a warning. A number the file writes in scientific notation, as R writes a tiny p-value (`2.6e-20`), shows as written, with a warning; add `digits=`, or `style=p` for a p-value, to write it as a decimal.
 
 ## Excel workbooks
 

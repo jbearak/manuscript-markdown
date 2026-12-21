@@ -97,7 +97,7 @@ describe('a value\'s options', () => {
   test('an option it doesn\'t know is warned of, with the one meant', () => {
     expect(shownValue(set(), 'age.estimate', { digts: '1' })).toEqual({ text: '41.237', warning: '`digts=` isn\'t an option; did you mean `digits=`?' });
     expect(shownValue(set(), 'n', { cii: '95' }).warning).toBe('`cii=` isn\'t an option; did you mean `ci=`?');
-    expect(shownValue(set(), 'n', { colour: 'red' }).warning).toBe('`colour=` isn\'t an option; the options are `digits=`, `format=`, `est=`, `lo=`, `hi=`, `ci=`.');
+    expect(shownValue(set(), 'n', { colour: 'red' }).warning).toBe('`colour=` isn\'t an option; the options are `digits=`, `format=`, `est=`, `lo=`, `hi=`, `ci=`, `style=`, `sig=`, `leading-zero=`.');
   });
 
   test('a digits= it can\'t read shows the shortcode, not an unrounded number', () => {
@@ -167,6 +167,11 @@ describe('value-strict', () => {
   test('stops at a value within a caption\'s tracked change', async () => {
     const table = '| a |\n| --- |\n| 1 |\n\n: Rates {~~old~>{{< VAR n >}}~~} {#tbl-rates}\n';
     await expect(exported(front + table, true)).rejects.toThrow('lower case');
+  });
+
+  test('stops at an unknown option of a value within a caption\'s tracked change', async () => {
+    const table = '| a |\n| --- |\n| 1 |\n\n: Rates {++{{< var n digts=2 >}}++} {#tbl-rates}\n';
+    await expect(exported(front + table, true)).rejects.toThrow('digts=');
   });
 
   test('is a frontmatter setting of true or false', () => {

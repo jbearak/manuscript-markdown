@@ -213,7 +213,7 @@ export function findValueProblems(text: string, set: ValueSet, usages: readonly 
 function frontmatterKeyRange(text: string): { start: number; end: number } | undefined {
 	const range = frontmatterRange(text);
 	if (!range) return undefined;
-	const match = /^(values|value-digits|value-decimal-mark|value-digit-grouping|value-strict):/m.exec(text.slice(range.yamlStart, range.closingStart));
+	const match = /^(values|value-digits|value-decimal-mark|value-digit-grouping|value-strict|value-leading-zero|value-minus-sign|value-rounding):/m.exec(text.slice(range.yamlStart, range.closingStart));
 	return match ? { start: range.yamlStart + match.index, end: range.yamlStart + match.index + match[1].length } : undefined;
 }
 

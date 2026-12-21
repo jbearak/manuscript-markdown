@@ -1,6 +1,7 @@
 // Only text goes through this grammar. In particular, a workbook number
 // shown in parentheses is a number already, and a date is never a part.
 import type { Value, ValueFormat } from './values';
+import { signOf } from './value-styles';
 
 export interface Part {
   number: number;
@@ -64,12 +65,26 @@ export function displayPart(part: Part, format: ValueFormat, inherited: string |
   show: (value: Value, format: ValueFormat) => { text?: string; warning?: string }) {
   let grouping = format.grouping ?? part.grouping ?? inherited;
   if (grouping === ',' && format.decimalMark === ',') grouping = '.';
+  // A style shows the signed number, as a p-value must be one, and keeps
+  // only stars after it: a percent already one takes no style
+  if ((format.style || format.sig !== undefined) && part.suffix !== undefined && part.value.kind === 'number') {
+    if (format.style && part.percent) return { warning: '`' + part.value.text + part.suffix + '` is already a percent, so style=' + format.style + ' doesn\'t apply.' };
+    // Its sign as written, which a tiny number's underflow to -0 loses
+    const negative = part.sign !== undefined && part.sign !== '+';
+    const signed: Value = { kind: 'number', text: (negative ? '-' : '') + part.value.text };
+    const styled = show(signed, { ...format, grouping });
+    if (styled.text === undefined) return styled;
+    const sign = signOf(format, part.sign ?? '-');
+    // A written + kept, after any < or >, as the unstyled number keeps it
+    const text = part.sign === '+' ? styled.text.replace(/^([<>] )?/, (op: string) => op + '+') : styled.text.replace(/^([<>] )?[-\u2212]/, (_, op: string | undefined) => (op ?? '') + sign);
+    return { ...styled, text: text + part.suffix };
+  }
   const shown = show(part.value, { ...format, grouping });
   if (part.suffix === undefined || !shown.text) return shown;
   let text = part.exponentMinus ? shown.text.replace('-', '−') : shown.text;
-  let sign = part.sign ?? '';
+  let sign = signOf(format, part.sign ?? '');
   if (format.digits !== undefined && !/[1-9]/.test(text) && sign !== '+') sign = '';
-  if (part.noZero && text.startsWith('0' + (format.decimalMark ?? '.'))) text = text.slice(1);
+  if (part.noZero && format.leadingZero !== true && text.startsWith('0' + (format.decimalMark ?? '.'))) text = text.slice(1);
   return { text: sign + text + part.suffix };
 }
 

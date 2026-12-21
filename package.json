@@ -306,6 +306,18 @@
         "title": "Value Digit Grouping"
       },
       {
+        "command": "manuscript-markdown.setFrontmatter.value-leading-zero",
+        "title": "Value Leading Zero"
+      },
+      {
+        "command": "manuscript-markdown.setFrontmatter.value-minus-sign",
+        "title": "Value Minus Sign"
+      },
+      {
+        "command": "manuscript-markdown.setFrontmatter.value-rounding",
+        "title": "Value Rounding"
+      },
+      {
         "command": "manuscript-markdown.setFrontmatter.value-strict",
         "title": "Stop Export on Value Warnings"
       },
@@ -1156,9 +1168,24 @@
           "group": "3_values@4"
         },
         {
-          "command": "manuscript-markdown.setFrontmatter.value-strict",
+          "command": "manuscript-markdown.setFrontmatter.value-leading-zero",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_values@5"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-minus-sign",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@6"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-rounding",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@7"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-strict",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@8"
         }
       ],
       "markdown.frontmatter.typography": [

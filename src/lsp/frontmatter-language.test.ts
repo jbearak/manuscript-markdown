@@ -26,7 +26,7 @@ test('a partial key after a carriage return only replaces its own line', () => {
 // ---------------------------------------------------------------------------
 
 // The keys values.ts reads, not parseFrontmatter (see readValues)
-const VALUE_KEYS = ['values', 'value-digits', 'value-decimal-mark', 'value-digit-grouping', 'value-strict'];
+const VALUE_KEYS = ['values', 'value-digits', 'value-decimal-mark', 'value-digit-grouping', 'value-strict', 'value-leading-zero', 'value-minus-sign', 'value-rounding'];
 
 describe('schema completeness', () => {
 	// All canonical keys from parseFrontmatter's switch in frontmatter.ts

@@ -1,9 +1,14 @@
 import { yamlScalar } from './yaml-scalar';
+import { specOf, type NumberStyle } from './value-styles';
 import type { ValueIssue } from './values';
+
+/** A placeholder's own number format, after its colon, as `{p.value:p}` or
+ *  `{est:2}` (see specOf) */
+export interface PlaceholderFormat { digits?: number | 'source'; style: NumberStyle }
 
 export interface Template {
   text: string;
-  tokens: Array<{ literal: string } | { name: string }>;
+  tokens: Array<{ literal: string } | { name: string; format?: PlaceholderFormat }>;
 }
 
 function parse(text: string): Template | string {
@@ -18,12 +23,15 @@ function parse(text: string): Template | string {
       if (c === '}') return 'Unmatched } in the template.';
       const close = text.indexOf('}', i + 1);
       if (close < 0) return 'Unmatched { in the template.';
-      const name = text.slice(i + 1, close);
-      if (name.includes(':')) return 'A colon in a placeholder is reserved.';
+      const inside = text.slice(i + 1, close);
+      const colon = inside.indexOf(':');
+      const name = colon < 0 ? inside : inside.slice(0, colon);
       if (!/^[\w.-]+$/.test(name)) return 'Expected a field name inside the braces.';
+      const format = colon < 0 ? undefined : specOf(inside.slice(colon + 1));
+      if (typeof format === 'string') return '{' + inside + '}: ' + format;
       if (literal) tokens.push({ literal });
       literal = '';
-      tokens.push({ name });
+      tokens.push(format ? { name, format } : { name });
       i = close;
     }
   }
