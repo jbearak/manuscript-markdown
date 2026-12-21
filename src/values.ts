@@ -265,10 +265,13 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     // Kept only where every file was read, or not there
     if (!reads.includes(TOO_LARGE)) bytes = reads as (Uint8Array | null)[];
     try {
-      times = files.flatMap(file => file.from ?? []).map(from => {
-        const dependency = resolver.resolveRelative(documentPath, from);
-        return isForeignNetworkPath(dependency, documentPath) ? undefined : resolver.modifiedTime?.(dependency);
-      });
+      // And the time of each file with a from=, which the stale check
+      // compares with them, as a file written again with the same bytes
+      const time = (relative: string) => {
+        const absolute = resolver.resolveRelative(documentPath, relative);
+        return isForeignNetworkPath(absolute, documentPath) ? undefined : resolver.modifiedTime?.(absolute);
+      };
+      times = files.flatMap(file => file.from ? [file.path, ...file.from] : []).map(time);
     } catch {
       bytes = undefined;
     }
@@ -292,8 +295,8 @@ export function readValues(markdown: string, documentPath: string | undefined, r
  *  editor and preview watch (see readsDependency) */
 export const SCRIPT_GLOB = '**/*.{R,r,Rmd,rmd,qmd,do,ado,py,jl,sas,sps,m,ipynb,sql}';
 
-/** Whether the last set read has `path` as a from= file, so a change to it
- *  may make its values out of date */
+/** Whether any document's last read has `path` as a from= file, so a
+ *  change to it may make its values out of date */
 export function readsDependency(path: string): boolean {
   for (const dependencies of readDependencies.values()) if (dependencies.includes(path)) return true;
   return false;

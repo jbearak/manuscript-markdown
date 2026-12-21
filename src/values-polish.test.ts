@@ -226,3 +226,17 @@ describe('a values file read once', () => {
     expect(reads.sort()).toEqual(['/paper/a.csv', '/paper/big.csv']);
   });
 });
+
+describe('the memo and a values file\'s own time', () => {
+  test('a values file older than its script again, with the same bytes, warns', () => {
+    const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/a.R': 'x\n' };
+    const times: Record<string, number> = { '/paper/m.csv': 3000, '/paper/a.R': 2000 };
+    const base = resolver(files, times);
+    const bytes = new Map<string, Uint8Array | null>();
+    const same = { ...base, readFile: (file: string) => { if (!bytes.has(file)) bytes.set(file, base.readFile(file)); return bytes.get(file)!; } };
+    const markdown = '---\nvalues: m.csv from=a.R\n---\n';
+    expect(readValues(markdown, '/paper/memo-time.md', same).warnings).toEqual([]);
+    times['/paper/m.csv'] = 1000;
+    expect(readValues(markdown, '/paper/memo-time.md', same).warnings).toHaveLength(1);
+  });
+});
