@@ -779,15 +779,16 @@ function yamlText(next: () => number): string {
   if (next() < 0.1) lines.unshift('# values');
   if (next() < 0.05) lines.splice(Math.floor(next() * lines.length), 0, '');
   let text = lines.join(next() < 0.1 ? '\r\n' : '\n') + (next() < 0.8 ? '\n' : '');
-  // Texts plainYamlTape leaves to the package: a flow list, an anchor and
-  // alias, a block scalar, an escape; or that aren't valid YAML
+  // A flow list, a block scalar or an escape, which plainYamlTape reads,
+  // in a value of its own; or texts it leaves to the package: an anchor
+  // and alias, or that aren't valid YAML
   const rough = next();
-  if (rough < 0.02) text = text.replace(/: (\S+)$/m, ': [$1, 2]');
-  else if (rough < 0.04) text = text.replace(/: (\S+)$/m, ': &k $1').replace(/: (\S+)\n(?![\s\S]*&k)/, ': *k\n');
-  else if (rough < 0.05) text = text.replace(/: (\S+)$/m, ': |\n  $1');
-  else if (rough < 0.06) text = text.replace(/"dq"/, '"d\\tq"');
-  else if (rough < 0.07) text = text.replace(/\n {2}(\S)/, '\n   $1');
-  else if (rough < 0.08) text = text.replace(/\n/, '\n\t');
+  if (rough < 0.05) text = text.replace(/: (\S+)$/m, ': [$1, 2]');
+  else if (rough < 0.07) text = text.replace(/: (\S+)$/m, ': &k $1').replace(/: (\S+)\n(?![\s\S]*&k)/, ': *k\n');
+  else if (rough < 0.12) text = text.replace(/^( *)(- )?([^\s:-][^:\n]*): (\S+)$/m, (_, indent: string, dash: string | undefined, key: string, value: string) => indent + (dash ?? '') + key + ': ' + (next() < 0.5 ? '|' : '>-') + '\n' + indent + (dash ? '    ' : '  ') + value + '\n\n' + indent + (dash ? '    ' : '  ') + 'more');
+  else if (rough < 0.16) text = text.replace(/"dq"/, '"d\\tq\\u00e9"');
+  else if (rough < 0.17) text = text.replace(/\n {2}(\S)/, '\n   $1');
+  else if (rough < 0.18) text = text.replace(/\n/, '\n\t');
   return text;
 }
 
@@ -814,6 +815,7 @@ describe('the lazy reader of YAML', () => {
     const next = random(20261223);
     let lazy = 0;
     let lazyRecords = 0;
+    let flows = 0, blocks = 0, escapes = 0;
     for (let i = 0; i < 3000; i++) {
       const text = yamlText(next);
       readTablesEagerly(true);
@@ -823,14 +825,20 @@ describe('the lazy reader of YAML', () => {
       if ('lazy' in read && read.lazy) {
         lazy++;
         if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
+        if (/: \[/.test(text)) flows++;
+        if (/: (?:\||>-)\n/.test(text)) blocks++;
+        if (text.includes('\\u00e9')) escapes++;
       }
       const probes = probesOf(eager, next);
       expect({ text, ...jsonSnapshot(read, probes), same: sameObjects(read) }).toEqual({ text, ...jsonSnapshot(eager, probes), same: sameObjects(eager) });
     }
-    // Enough of them read lazily, records keyed by term among them, to
-    // test the lazy reader at all
+    // Enough of them read lazily, records keyed by term among them, and
+    // flow lists, block scalars and escapes, to test the lazy reader at all
     expect(lazy).toBeGreaterThan(1800);
     expect(lazyRecords).toBeGreaterThan(800);
+    expect(flows).toBeGreaterThan(90);
+    expect(blocks).toBeGreaterThan(80);
+    expect(escapes).toBeGreaterThan(40);
   }, 120_000);
 
   test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet eagerly', () => {
