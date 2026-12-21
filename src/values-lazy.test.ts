@@ -78,20 +78,23 @@ function snapshot(flat: FlatValues) {
 describe('the lazy reader of a plain table', () => {
   test('agrees with the eager one on 600 random tables, plain and not', () => {
     const next = random(20261221);
-    let lazy = 0;
+    let lazy = 0, none = 0;
     for (let i = 0; i < 600; i++) {
       const text = table(next);
-      for (const headerRow of [undefined, 0]) {
+      // header-row= the first row, none (-2, NO_HEADER) or not given
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
         const read = flattenTable(text, ',', headerRow);
         if (read.lazy) lazy++;
+        if (read.lazy && headerRow === -2) none++;
         expect({ text, headerRow, ...snapshot(read) }).toEqual({ text, headerRow, ...snapshot(eager) });
       }
     }
     // Enough of them plain to test the lazy reader at all
     expect(lazy).toBeGreaterThan(300);
+    expect(none).toBeGreaterThan(300);
   }, 120_000);
 
   test('gives each value one object, as the eager reader does, which formats compare', () => {
@@ -1203,7 +1206,7 @@ describe('a lazy table\'s keys found by their places in its text', () => {
     const counts = { lazy: 0, transposed: 0, repeated: 0, dotted: 0 };
     for (let i = 0; i < 3000; i++) {
       const text = keyedTable(next);
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
@@ -1432,7 +1435,7 @@ describe('a table whose interval heading spans its bounds\' two columns', () => 
           : { name, values: Array.from({ length: rows }, () => pick([0.06, 0.14, -2.25, null, MISSING['.']])) as never, format: pick(['%9.2f', '%10.0g']) });
       }
       const bytes = writeDta({ variables, timestamp: '01 Jan 2026 00:00' });
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenDta(bytes, headerRow);
         readTablesEagerly(false);
@@ -1577,7 +1580,7 @@ describe('a table whose headings are given twice', () => {
     for (let i = 0; i < 3000; i++) {
       const text = repeatedTable(next);
       const repeats = headingsRepeat(text);
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
@@ -2006,7 +2009,7 @@ describe('a table read by column too', () => {
     const counts = { lazy: 0, columnRows: 0, repeated: 0, spanned: 0, colon: 0, twoLevels: 0 };
     for (let i = 0; i < 3000; i++) {
       const text = statisticTable(next);
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
@@ -2063,7 +2066,7 @@ describe('a table whose keys have dots', () => {
     const counts = { alias: 0, dottedColumns: 0, collide: 0 };
     for (let i = 0; i < 4000; i++) {
       const text = dottedTable(next);
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);

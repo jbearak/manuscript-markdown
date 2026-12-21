@@ -2922,7 +2922,6 @@ export function readTablesEagerly(eager: boolean): void {
  * value made as tableEntries or flattenTree makes it, at about 1.5 KB a
  * cell, where R's own reader takes about a tenth of that:
  *
- * - `table-no-header`: header-row=none, so no row names its columns.
  * - `table-header-past-end`: header-row= names a row past the table's last.
  * - `table-no-rows`: no row is below the header.
  * - `table-one-cell-header`: the header has no cell past the keys' column.
@@ -2948,7 +2947,7 @@ export function readTablesEagerly(eager: boolean): void {
  * - `xlsx`: a workbook, which SheetJS reads in full before any cell is
  *   asked for.
  */
-export type EagerReason = 'table-no-header' | 'table-header-past-end' | 'table-no-rows' | 'table-one-cell-header'
+export type EagerReason = 'table-header-past-end' | 'table-no-rows' | 'table-one-cell-header'
   | 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
   | `yaml-${YamlNotPlain}` | 'xlsx';
 
@@ -3005,7 +3004,7 @@ function firstPart(key: string): string {
  * its text, a few bytes a cell (see csvGrid and LazyMap); or undefined where the table isn't plain, so
  * tableEntries reads it. Plain: a row names its columns, the grid's row
  * `headerRow`, or, where that's undefined, a CSV's first past any title
- * (see foundHeader), in a way no layout tableEntries knows, as a Stata
+ * (see foundHeader), or none, of header-row=none, in a way no layout tableEntries knows, as a Stata
  * matrix's two header rows or modelsummary's, makes special, and each row
  * after it has a key in its first column, at least one row after it. The
  * rows above it give no keys, but their cells are cells, and a cell's
@@ -3362,13 +3361,16 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
 }
 
 function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
-  // The header's row, which header-row=none, NO_HEADER, isn't, and the
-  // rows above it, as a report's title
-  const top = headerRow ?? foundHeader(grid);
-  if (top < 0) return { eager: 'table-no-header' };
+  // The header's row, and the rows above it, as a report's title; or, of
+  // header-row=none, NO_HEADER, a row above the first, of which every
+  // column, as wide as the widest row, is nameless, as tableEntries adds
+  // one, on no line
+  const none = headerRow === NO_HEADER;
+  const top = none ? -1 : headerRow ?? foundHeader(grid);
   if (grid.length <= top) return { eager: 'table-header-past-end' };
   if (grid.length < top + 2) return { eager: 'table-no-rows' };
-  const header = Array.from({ length: grid.width(top) }, (_, c) => grid.text(top, c) ?? '');
+  const header = none ? Array.from({ length: grid.stride }, () => '') : Array.from({ length: grid.width(top) }, (_, c) => grid.text(top, c) ?? '');
+  const headerLine = none ? -1 : grid.line(top);
   const names = header.slice(1).map((cell, i) => cell.trim() || grid.blankName(i + 1));
   const colKeys = names.map(keyName);
   if (!colKeys.length) return { eager: 'table-one-cell-header' };
@@ -3672,7 +3674,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       fields.set(key, had ? { ...had, duplicate: true } : past ? rowField(r, c) : leaf(r, c));
     }
     const first = fields.values().next().value!;
-    columnCache.set(c, row = { fields, line: grid.line(top), ...(first.cell !== undefined ? { cell: first.cell } : {}), column: true });
+    columnCache.set(c, row = { fields, line: headerLine, ...(first.cell !== undefined ? { cell: first.cell } : {}), column: true });
     return row;
   };
   // A key's first row's, r, fields, `field` making each from its column
@@ -3723,7 +3725,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (r === undefined) {
       // A column's row only as one, as a comparison of rows skips it,
       // not its every keyed row's field
-      if (columnRows.has(key)) return { fields: new Map(), line: grid.line(top), column: true };
+      if (columnRows.has(key)) return { fields: new Map(), line: headerLine, column: true };
       return flatRows.get(key);
     }
     const kept = rowCache.get(r);
