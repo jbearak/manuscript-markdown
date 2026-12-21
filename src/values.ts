@@ -726,15 +726,24 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const conflicts = new Map<string, string>();
   // The leaves visited, each of which is its own field the first time
   const claimed = new WeakSet<ValueTree>();
-  // The keys and rows a record's term or place gives, which yield to the
-  // file's own (see visit)
-  // file's own (see visit), each by the record's key it came by, and those
-  // records one of whose keys met the file's own, which give none
+  // The keys, lists and rows a record's term or place gives, which yield to
+  // the file's own (see visit), each by the record's key it came by, and
+  // those records one of whose keys met the file's own, which give none
   const namedKeys = new Map<string, string>();
   const namedRows = new Map<string, string>();
   const namedLists = new Map<string, string>();
   const clashed = new Set<string>();
   let aliasOf = '';
+  // A value, list or row about to be made at `key`: where a record's and the
+  // file's own meet there, of any kind, in either order, the record's clash
+  const meet = (key: string, named: boolean) => {
+    if (named) {
+      if (values.has(key) && !namedKeys.has(key) || lists.has(key) && !namedLists.has(key) || rows.has(key) && !namedRows.has(key)) clashed.add(aliasOf);
+    } else {
+      const by = namedKeys.get(key) ?? namedLists.get(key) ?? namedRows.get(key);
+      if (by !== undefined) clashed.add(by);
+    }
+  };
   // The first row of each key a file writes as a row, not a layout's
   // repeat, with where it is
   const ordinary = new Map<string, { fields: Map<string, Field>; place: string; cell?: string }>();
@@ -756,6 +765,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // A modelsummary term's own key wins over a statistic alias that
       // only formats read, as term `age.std.error` over `age`'s std.error
       if (had && node.alias && !(node.alias === 'model' && had.alias === 'format')) return;
+      meet(key, named);
       // A record's key by its term or place yields to a key the file gives
       // itself, before or after it, as `m.x.estimate` beside `m`'s records
       if (had && named) {
@@ -834,8 +844,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // differs only from the second is found too
       if (earlier) for (const [field, value] of index) if (!earlier.fields.has(field)) earlier.fields.set(field, value);
       // A row by a record's term yields to the file's own row of its key
-      if (named && key && index.size && rows.has(key) && !namedRows.has(key)) clashed.add(aliasOf);
-      if (!named && key && index.size && namedRows.has(key)) clashed.add(namedRows.get(key)!);
+      if (key && index.size) meet(key, named);
       if (key && index.size && (named ? !rows.has(key) : !rows.has(key) || namedRows.has(key) || rows.get(key)?.column && !node.column)) {
         if (named) namedRows.set(key, aliasOf);
         else namedRows.delete(key);
@@ -859,12 +868,10 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       }
     } else {
       const list = fieldOf(node);
+      if (key && list) meet(key, named);
       // Not where a value has the key, unless a record's term gave it, which
-      // the file's own list beats too
+      // the file's own list beats
       const scalarBy = !named && key ? namedKeys.get(key) : undefined;
-      if (scalarBy !== undefined) clashed.add(scalarBy);
-      // A record's list where the file gives a value of its key clashes too
-      if (named && key && fieldOf(node) && values.has(key) && !namedKeys.has(key)) clashed.add(aliasOf);
       if (key && list && (!values.has(key) || scalarBy !== undefined)) {
         // A list by a record's term yields to the file's own, as a key does
         const by = namedLists.get(key);

@@ -330,3 +330,24 @@ describe('a .docx field with no separator', () => {
     expect(fields.map(field => field.src)).toEqual(['{{< var n >}}']);
   });
 });
+
+describe('a record\'s keys by its term against the file\'s own, every kind and order', () => {
+  const kinds = { leaf: ['1', '5'], list: ['[0,1]', '[3,4]'], row: ['{"a":1}', '{"b":2}'] } as const;
+  for (const alias of Object.keys(kinds) as (keyof typeof kinds)[]) {
+    for (const own of Object.keys(kinds) as (keyof typeof kinds)[]) {
+      for (const first of ['record', 'file']) {
+        test(alias + ' against ' + own + ', ' + first + ' first', () => {
+          const records = '"m":[{"term":"x","estimate":1,"k":' + kinds[alias][0] + '},{"term":"y","estimate":2,"k":' + kinds[alias][0] + '}]';
+          const file = '"m.x.k":' + kinds[own][1];
+          const set = read('g.json', '{' + (first === 'record' ? records + ',' + file : file + ',' + records) + '}');
+          expect(set.values.has('m.x.estimate')).toBe(false);
+          expect(shownValue(set, 'm.y.estimate', {})).toEqual({ text: '2' });
+          expect(shownValue(set, 'm.0.estimate', {})).toEqual({ text: '1' });
+          if (own === 'leaf') expect(shownValue(set, 'm.x.k', {})).toEqual({ text: '5' });
+          if (own === 'list') expect(shownValue(set, 'm.x.k', { format: 'ci' })).toEqual({ text: '3 to 4' });
+          if (own === 'row') expect(set.rows.get('m.x.k')?.fields.has('b')).toBe(true);
+        });
+      }
+    }
+  }
+});
