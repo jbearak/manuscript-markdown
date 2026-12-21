@@ -11,11 +11,12 @@ The shortcode is Quarto's `{{< var >}}`, and a Quarto project's `_variables.yml`
 | Option | Example | What it does |
 | --- | --- | --- |
 | `digits=` | `{{< var age.estimate digits=2 >}}` | Digits after the decimal mark, or `source` for the file's (see [How numbers look](#how-numbers-look)) |
-| `style=` | `{{< var age.p.value style=p >}}` | `p` or `p2` for a p-value, `percent` for a proportion as a percent, `sci` for 2.6 × 10⁻²⁰ |
+| `style=` | `{{< var age.p.value style=p >}}` | `p`, `p2` or `gtsummary` for a p-value, `percent` for a proportion as a percent, `sci` for 2.6 × 10⁻²⁰ |
 | `sig=` | `{{< var n sig=2 >}}` | Significant digits |
 | `leading-zero=` | `{{< var r leading-zero=no >}}` | `no` writes `.05` |
 | `format=` | `{{< var age format=est-ci >}}` | An estimate, its interval or both, or your own template (see [Estimates and intervals](#estimates-and-intervals)) |
 | `est=`, `lo=`, `hi=`, `ci=`, `p=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
+| `level=` | `{{< var age format=apa level=90 >}}` | The confidence level `{level}` shows, as 90 or 0.9 |
 
 An option it doesn't know, as `digts=`, is warned of, and an option given twice keeps the shortcode from being read, with a warning (see [Typos](#typos)).
 
@@ -57,9 +58,6 @@ readr::write_csv(broom::tidy(model), "model.csv")
 # Excel: each sheet is a table, as in a CSV file
 writexl::write_xlsx(list(Model = broom::tidy(model)), "results.xlsx")
 
-# A model or list saved with saveRDS: write what the text needs from it
-jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
-jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
 
 # Stata: Stata's names can't have dots, so std.error becomes std_error
 tidy <- broom::tidy(model, conf.int = TRUE)
@@ -67,14 +65,39 @@ names(tidy) <- gsub(".", "_", names(tidy), fixed = TRUE)
 haven::write_dta(tidy, "model.dta")
 ```
 
-In Stata, save a data set with one row per term, as `parmest` or `regsave` does:
+### From an `.rds` file
+
+A model or list saved with `saveRDS` isn't read itself. Write what the text needs from it as JSON:
+
+```r
+jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
+jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
+```
+
+### In Stata
+
+Save a data set with one row per term, as `parmest` or `regsave` does:
 
 ```stata
 regress price mpg weight
 parmest, saving(model.dta, replace)
 ```
 
-In Python:
+For single results, as `e(N)`, `e(r2_a)` or `r(mean)`, write a line per key, and add `header-row=none`, as `values: results.csv header-row=none`, as the file has no row of names:
+
+```stata
+regress price mpg weight
+local n = e(N)
+local r2 = e(r2_a)
+summarize price
+file open h using results.csv, write replace
+file write h "n,`n'" _n "r2_adj,`r2'" _n "mean_price," %9.0g (r(mean)) _n
+file close h
+```
+
+`{{< var n >}}` then shows 74 and `{{< var mean_price digits=0 >}}` 6165. Without `header-row=none`, the first line names the columns, and a shortcode for its key says so.
+
+### In Python
 
 ```python
 import json
@@ -128,7 +151,7 @@ A table's first row names its columns. A title above the table is passed over: a
 values: results/model.csv header-row=2
 ```
 
-`header-row=1` reads the first row as the names even where it looks like a title. In a workbook, each sheet's title is passed over on its own, and `header-row=` applies to every sheet.
+`header-row=1` reads the first row as the names even where it looks like a title. `header-row=none` reads every row as values, for a `key,value` file with no row of names: each row's first cell is its key and its second its value, and the columns are numbered from 1 in a CSV file, as `n.1`, and lettered in a workbook, as `n.B`. In a workbook, each sheet's title is passed over on its own, and `header-row=` applies to every sheet.
 
 A Stata data set's variables' names name its columns, and nothing is passed over as a title. `header-row=` counts observations, so `header-row=1` names the columns from the first observation's values, as `import excel` without `firstrow` leaves a sheet's names.
 
@@ -208,7 +231,7 @@ value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
 
 With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`. Quarto ignores `format=` and `digits=`.
 
-A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
+A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings, except in the built-in journal formats below, whose two digits for the estimate and bounds are a default that `digits=` or `sig=` changes. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
 
 `{p}` is the row's p-value, wherever a row has no field named `p`: the field `p=` names, or else the one field named as a p-value, as broom's `p.value`, Stata's `pvalue` or `p`, regsave's `pval`, or `summary()`'s `Pr(>|t|)`. On a key that is itself a p-value, as `age.p.value`, it's that value.
 
@@ -216,13 +239,13 @@ Five journal formats are built in.
 
 | Format | Template | `{{< var age format=… >}}` |
 | --- | --- | --- |
-| `apa` | `{est:2}, 95% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}` | 0.21, 95% CI [0.11, 0.31], p < .001 |
-| `apa-ci` | `{est:2}, 95% CI [{lo:2}, {hi:2}]` | 0.21, 95% CI [0.11, 0.31] |
-| `nejm` | `{est:2} (95% CI, {lo:2} to {hi:2}); P={p:p2}` | 0.21 (95% CI, 0.11 to 0.31); P<0.001 |
-| `nejm-ci` | `{est:2} (95% CI, {lo:2} to {hi:2})` | 0.21 (95% CI, 0.11 to 0.31) |
+| `apa` | `{est:2}, {level}% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}` | 0.21, 95% CI [0.11, 0.31], p < .001 |
+| `apa-ci` | `{est:2}, {level}% CI [{lo:2}, {hi:2}]` | 0.21, 95% CI [0.11, 0.31] |
+| `nejm` | `{est:2} ({level}% CI, {lo:2} to {hi:2}); P={p:p2}` | 0.21 (95% CI, 0.11 to 0.31); P<0.001 |
+| `nejm-ci` | `{est:2} ({level}% CI, {lo:2} to {hi:2})` | 0.21 (95% CI, 0.11 to 0.31) |
 | `p` | `p = {p:p}` | p < 0.001 |
 
-Each says 95% CI; where the interval's level is known to be another, as Stata's `min90` and `max90`, the format warns. Redefine one in the frontmatter to change it, as any other. For a p-value standing alone, write `{{< var age format=p >}}`, which writes its `p =` or `p <` itself.
+`{level}` is the interval's confidence level: the shortcode's `level=`, else the row's `conf.level` field, else `level=` on the file's line in `values:`, else the level the interval itself says, as Stata's `min90` and `max90`, else 95. `broom::tidy(model, conf.int = TRUE, conf.level = 0.9)` writes no level in its columns, so say it, as `values: model.json level=90`, or add the column before writing, as `dplyr::mutate(conf.level = 0.9)`. Where a level said differs from one the interval says, the format warns. Redefine one in the frontmatter to change it, as any other. For a p-value standing alone, write `{{< var age format=p >}}`, which writes its `p =` or `p <` itself.
 
 ### Choosing the columns
 
@@ -281,7 +304,8 @@ value-digit-grouping: thin-space
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
 | `style=p` in a shortcode | | A p-value, to 3 digits or `digits=`: `0.035`, `< 0.001` below the smallest those show, and `> 0.999` where it rounds to 1, never `0.000`. A number outside 0 to 1 shows the shortcode. |
-| `style=p2` in a shortcode | | A p-value as NEJM and gtsummary write one: two decimals, three below 0.01, and `< 0.001` below that: `0.51`, `0.03`, `0.004`. |
+| `style=p2` in a shortcode | | A p-value as NEJM writes one: two decimals, three below 0.01, and `< 0.001` below that: `0.51`, `0.03`, `0.004`. |
+| `style=gtsummary` in a shortcode | | A p-value as `gtsummary::style_pvalue(digits = 2)` writes one, with a space after `<` and `>` as the other styles have, so prose matches a gtsummary table: three decimals until it rounds to 0.10, two from there, `< 0.001` and `> 0.99`: `0.51`, `0.034`, `0.004`. |
 | `style=percent` in a shortcode | | A proportion times 100, with `%`, rounded after it's scaled: `0.4123` with `digits=1` is `41.2%`. |
 | `style=sci` in a shortcode | | Scientific notation, as `2.6 × 10⁻²⁰`, its first part to `sig=` significant digits or `digits=` decimals, or as written. |
 | `sig=` in a shortcode | 1 to 15 | Significant digits, in place of `digits=`: `0.012345` with 3 is `0.0123`. |

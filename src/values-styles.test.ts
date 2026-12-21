@@ -58,7 +58,7 @@ describe('style=percent and sig=', () => {
   });
 
   test('an option it can\'t read shows the shortcode', () => {
-    expect(shownValue(read(), 'age.estimate', { style: 'pct' })).toEqual({ warning: '`style=pct` isn\'t p, p2, percent or sci, so `age.estimate` shows its shortcode.' });
+    expect(shownValue(read(), 'age.estimate', { style: 'pct' })).toEqual({ warning: '`style=pct` isn\'t p, p2, gtsummary, percent or sci, so `age.estimate` shows its shortcode.' });
     expect(shownValue(read(), 'age.estimate', { sig: '0' }).text).toBeUndefined();
     expect(shownValue(read(), 'age.estimate', { 'leading-zero': 'maybe' }).text).toBeUndefined();
   });

@@ -354,6 +354,15 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   }
   for (const name of placeholders) {
     const role = name === 'est' || name === 'lo' || name === 'hi' ? name : undefined;
+    // {level}: the interval's confidence level, never a row's field of the
+    // name, as a study's `level` column, which conf.level gives instead
+    if (name === 'level') {
+      const level = confidenceLevel(options.level, row, row?.level ?? (cell ? set.levels?.get(levelKey(cell.prefix, cell.source.file)) : undefined), bounds?.level);
+      if (typeof level === 'string') { fail(level); continue; }
+      if (level.warning && !warnings.includes(key + ': ' + level.warning)) warnings.push(key + ': ' + level.warning);
+      displays.set('level', () => ({ text: String(level.level) }));
+      continue;
+    }
     if (!role && cell) { fail('A cell has no field {' + name + '}.'); continue; }
     if (role && errors[role]) { fail(errors[role]!); continue; }
     const located = role && parts[role];
@@ -378,7 +387,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const value = from.field.value;
     displays.set(name, own => {
-      const base = withOwn(located ? format : set.format, own);
+      const base = withOwn(located ? format : set.format, own, options.digits !== undefined || options.sig !== undefined);
       return located ? displayPart(located.part, base, grouping, show) : show(value, base);
     });
     const { line, cell: address } = from.field;
@@ -397,13 +406,18 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   if (failed) return;
   // Bound each expansion before joining, including in preview and hover.
   let left = 16 * 1_048_576;
+  const roundsToZero: string[] = [];
   const chunks: string[] = [];
   for (const token of template.tokens) {
     let chunk: string;
     if ('literal' in token) chunk = token.literal;
     else {
       const shown = displays.get(token.name)!(token.format);
-      if (shown.warning && !warnings.includes(shown.warning)) warnings.push(shown.warning);
+      // A part that rounds to zero is told of once for the format, as
+      // style= doesn't apply in one
+      const zero = shown.warning && /^`([^`]*)` rounds to (\S+) with (\d+) digits?\./.exec(shown.warning);
+      if (zero) roundsToZero.push(zero[1]);
+      else if (shown.warning && !warnings.includes(shown.warning)) warnings.push(shown.warning);
       if (shown.text === undefined && shown.warning) return fail('{' + token.name + '} can\'t be shown so.');
       chunk = shown.text ?? '';
       // p = {p:p} with a p-value below what it shows reads p < 0.001, where
@@ -420,6 +434,10 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     left -= chunk.length;
     if (left < 0) return fail('The formatted value exceeds 16 MB of text.');
     chunks.push(chunk);
+  }
+  if (roundsToZero.length) {
+    const which = '`' + roundsToZero[0] + '`' + (roundsToZero.length > 1 ? ' and ' + (roundsToZero.length - 1) + ' more' : '');
+    warnings.push(key + ': ' + which + (roundsToZero.length > 1 ? ' round' : ' rounds') + ' to zero in this format. Add digits= or sig= to the shortcode for more digits.');
   }
   result.text = chunks.join('');
 }
@@ -448,10 +466,43 @@ function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own
   return found.length ? 'Several fields could be the p-value: ' + found.map(([name]) => name).join(', ') + '. Choose one with p=.' : 'No p-value field for {p}. Choose one with p=.';
 }
 
+/** Where ValueSet.levels keeps a file's level=: its cells' prefix, with
+ *  its ., and its resolved path, as one file listed twice under two
+ *  prefixes may say two levels */
+export function levelKey(prefix: string, file: string): string {
+  return prefix + '\n' + file;
+}
+
+/** The fields that give a row's confidence level, as 0.9 or 90 */
+const LEVEL_FIELDS = ['conf.level', 'conf_level', 'ci.level', 'ci_level', 'cilevel'];
+
+/** The confidence level {level} shows: the shortcode's level=, else the
+ *  row's conf.level field, else its file's level= (`fileLevel`), else the
+ *  level the interval itself says, as Stata's min90, else 95, as a
+ *  journal's CI most often is; with a warning where one given differs
+ *  from the interval's own, or why it can't be read */
+function confidenceLevel(option: string | undefined, row: LoadedRow | undefined, fileLevel: string | undefined, known: number | undefined): { level: number; warning?: string } | string {
+  const field = LEVEL_FIELDS.map(name => row?.fields.get(name)?.value).find(value => value?.kind === 'number');
+  // A workbook's cell as its number, not its shown text, as 90% for 0.9
+  const fieldText = field?.kind === 'number' ? (field.excel ? String(field.excel.raw) : field.text) : undefined;
+  const asPercent = (number: number) => Number((number < 1 ? number * 100 : number).toPrecision(12));
+  // A conf.level field records the interval's own level, which level= is
+  // checked against, as an interval's min90 is
+  if (fieldText !== undefined && Number(fieldText) > 0 && Number(fieldText) < 100 && Number(fieldText) !== 1) known ??= asPercent(Number(fieldText));
+  const given = option ?? fieldText ?? fileLevel;
+  if (given === undefined) return { level: known ?? 95 };
+  const number = Number(given);
+  // Not 1, which as a share is 100% and as a percent 1%, neither a level
+  if (!(number > 0 && number < 100) || number === 1) return 'level=' + given + ' isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.';
+  const level = asPercent(number);
+  return { level, ...(known !== undefined && known !== level ? { warning: 'The level is ' + level + '% but the interval is ' + known + '%.' } : {}) };
+}
+
 /** A format with a placeholder's own over it (see PlaceholderFormat) */
-function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined): ValueFormat {
+function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined, shortcodeDigits = false): ValueFormat {
   if (!own) return format;
   const out: ValueFormat = { ...format, ...own.style };
+  if (own.weak && shortcodeDigits) return out;
   if (own.digits === 'source') delete out.digits;
   else if (own.digits !== undefined) out.digits = own.digits;
   return out;

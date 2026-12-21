@@ -11,7 +11,7 @@ export interface NumberStyle {
   /** `p`: a p-value, `< 0.001` below the smallest it can show; `p2`: a
    *  p-value to two decimals, three below 0.01, as NEJM and gtsummary write
    *  one; `percent`: times 100, with %; `sci`: as 2.6 × 10⁻²⁰ */
-  style?: 'p' | 'p2' | 'percent' | 'sci';
+  style?: 'p' | 'p2' | 'gtsummary' | 'percent' | 'sci';
   /** Significant digits, in place of digits after the mark */
   sig?: number;
   /** false to drop a leading zero, as APA writes `.05` */
@@ -30,14 +30,14 @@ export const STYLE_OPTIONS = ['style', 'sig', 'leading-zero'];
 export function styleOfOptions(options: Record<string, string>): { style: NumberStyle; error?: string } {
   const style: NumberStyle = {};
   if (options.style !== undefined) {
-    if (options.style === 'p' || options.style === 'p2' || options.style === 'percent' || options.style === 'sci') style.style = options.style;
-    else return { style, error: '`style=' + options.style + '` isn\'t p, p2, percent or sci' };
+    if (options.style === 'p' || options.style === 'p2' || options.style === 'gtsummary' || options.style === 'percent' || options.style === 'sci') style.style = options.style;
+    else return { style, error: '`style=' + options.style + '` isn\'t p, p2, gtsummary, percent or sci' };
   }
   if (options.sig !== undefined) {
     if (/^(?:[1-9]|1[0-5])$/.test(options.sig)) style.sig = Number(options.sig);
     else return { style, error: '`sig=' + options.sig + '` isn\'t a number from 1 to 15' };
   }
-  if ((style.style === 'p' || style.style === 'p2') && style.sig !== undefined) return { style, error: '`sig=` doesn\'t apply with `style=' + style.style + '`, which sets its own digits' };
+  if ((style.style === 'p' || style.style === 'p2' || style.style === 'gtsummary') && style.sig !== undefined) return { style, error: '`sig=` doesn\'t apply with `style=' + style.style + '`, which sets its own digits' };
   if (style.sig !== undefined && options.digits !== undefined) return { style, error: 'Give `digits=` or `sig=`, not both' };
   const zero = options['leading-zero'];
   if (zero !== undefined) {
@@ -56,7 +56,7 @@ export function specOf(spec: string): { digits?: number | 'source'; style: Numbe
   for (const token of spec.split(',').map(part => part.trim())) {
     if (/^\d{1,2}$/.test(token)) digits = Number(token);
     else if (token === 'source') digits = 'source';
-    else if (token === 'p' || token === 'p2' || token === 'percent' || token === 'sci') options.style = token;
+    else if (token === 'p' || token === 'p2' || token === 'gtsummary' || token === 'percent' || token === 'sci') options.style = token;
     else if (/^(?:sig|leading-zero|style|digits)=[^=]*$/.test(token)) {
       const [name, value] = token.split('=');
       if (name === 'digits') {
@@ -75,7 +75,8 @@ export function specOf(spec: string): { digits?: number | 'source'; style: Numbe
  * `41.23`, `2.5e-3` and 0 `0.0025`. Undefined if it isn't such a number.
  */
 export function plainDecimal(text: string, shift = 0): string | undefined {
-  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  // A number below 1 as Stata writes it, `.497`, with no digit before its mark
+  const match = /^(-?)(\d+|(?=\.\d))(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) return undefined;
   const [, sign, integerPart, fractionPart = '', exponentPart = '0'] = match;
   const exponent = Number(exponentPart) + shift;

@@ -57,9 +57,9 @@ describe('the journal formats built in', () => {
     expect(shownValue(read('n.csv', 'term,estimate,conf.low,conf.high\nage,1,0,2\n'), 'age', { format: 'apa' }).warning).toBe('age: No p-value field for {p}. Choose one with p=.');
   });
 
-  test('a Stata layout\'s p, and its 90% interval warned of', () => {
+  test('a Stata layout\'s p, and its 90% interval labeled so', () => {
     const parm = read('p.csv', 'parm,estimate,p,min90,max90\nmpg,-49.5,0.567,-200,100\n');
-    expect(shownValue(parm, 'mpg', { format: 'nejm' })).toEqual({ text: '-49.50 (95% CI, -200.00 to 100.00); P=0.57', warning: 'mpg: The template says 95% CI but the interval is 90%.' });
+    expect(shownValue(parm, 'mpg', { format: 'nejm' })).toEqual({ text: '-49.50 (90% CI, -200.00 to 100.00); P=0.57' });
   });
 });
 

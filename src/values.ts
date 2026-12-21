@@ -13,7 +13,7 @@
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { templatesOf, type Template } from './value-templates';
-import { formattedValue, rowFor, type ResolvedValue } from './value-intervals';
+import { formattedValue, levelKey, rowFor, type ResolvedValue } from './value-intervals';
 import { fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv } from './csv-parser';
@@ -75,7 +75,8 @@ export interface ValueRow {
   fields: Map<string, Field>;
   column?: boolean;
 }
-export interface LoadedRow extends ValueRow { file: string; defaults: Mapping }
+/** `level`: its file's level=, the confidence level its interval has */
+export interface LoadedRow extends ValueRow { file: string; defaults: Mapping; level?: string }
 interface IndexedField { field: Field; file: string; parent?: string; name?: string }
 export interface ValueIssue { line: number; message: string; fix?: string }
 
@@ -111,11 +112,18 @@ export interface ValueSet {
   /** The files listed, resolved, in order */
   files: string[];
   warnings: string[];
+  /** Each column name, as a key, of a table whose first row was taken to
+   *  name its columns, with the file's path as written */
+  headerNames?: Map<string, HeaderName>;
+  /** Each file's level= as written, by its cells' prefix and resolved
+   *  path (see levelKey), for {level} of its cells, which have no row to
+   *  carry it */
+  levels?: Map<string, string | undefined>;
 }
 
 /** A file frontmatter lists, with its options: `prefix=`, and
  *  `header-row=`, a table's row of column names, as written */
-export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[] }
+export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[]; level?: string }
 
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
@@ -215,6 +223,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     if (option?.[1] === 'prefix') file.prefix = option[2];
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
     else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
+    else if (option?.[1] === 'level') file.level = option[2];
     else if (option && /^(est|lo|hi|ci|p)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
@@ -396,6 +405,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
+    // The first listing's, as a cell given twice is the first's
+    const levelAt = levelKey(file.prefix ? file.prefix + '.' : '', absolute);
+    // A listing with none kept too, so a later one's doesn't stand for it
+    if (!set.levels?.has(levelAt)) (set.levels ??= new Map()).set(levelAt, file.level);
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
@@ -408,7 +421,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (file.headerRow !== undefined) {
       if (!reader.table) set.warnings.push('Values file ' + file.path + ' isn\'t a table, so header-row= doesn\'t apply.');
       else if (/^[1-9]\d{0,6}$/.test(file.headerRow)) headerRow = Number(file.headerRow) - 1;
-      else set.warnings.push('Values file ' + file.path + ': header-row=' + file.headerRow + ' isn\'t a row number, so its first row past any title names its columns.');
+      // A table with no row of names, as a Stata loop's `file write` of
+      // key,value lines or write.csv(col.names = FALSE) writes
+      else if (file.headerRow === 'none' || file.headerRow === '0') headerRow = NO_HEADER;
+      else set.warnings.push('Values file ' + file.path + ': header-row=' + file.headerRow + ' isn\'t a row number or none, so its first row past any title names its columns.');
     }
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
@@ -515,7 +531,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       if (earlier || set.shadowedRows.has(full)) continue;
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
-      else set.rows.set(full, { ...row, file: absolute, defaults });
+      else set.rows.set(full, { ...row, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
     }
     const { values, lists, rows } = read;
     loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
@@ -548,6 +564,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Its keys and rows given twice with different values, which conflict
     // whichever file gives the key, as one of its two values differs from
     // an earlier file's too
+    for (const header of read.headers ?? []) {
+      const key = fullKey((header.sheet ?? '') + header.name);
+      if (!set.headerNames?.has(key)) (set.headerNames ??= new Map()).set(key, { ...header, file: file.path, ...(header.row ? { row: fullKey(header.row) } : {}) });
+    }
     for (const [key, message] of read.conflicts ?? []) {
       const full = fullKey(key);
       if (!set.conflicts.has(full)) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
@@ -635,7 +655,7 @@ function readValueFormat(markdown: string, set: ValueSet): void {
 export function formattedNumber(text: string, format: ValueFormat): string {
   let out = format.digits === undefined ? text : roundedNumber(text, format.digits, format.rounding === 'half-even');
   if (/[eE]/.test(out) || (format.decimalMark === undefined && format.grouping === undefined)) return out;
-  const [, sign, integer, fraction] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(out) ?? [];
+  const [, sign, integer, fraction] = /^(-?)(\d+|(?=\.\d))(?:\.(\d+))?$/.exec(out) ?? [];
   if (integer === undefined) return out;
   let grouped = integer;
   if (format.grouping) {
@@ -700,6 +720,13 @@ interface FlatField extends Field { parent?: string; name?: string }
  *  gives twice, of which the first is kept, and a table's cells by
  *  address (see ValueSet.cells), each with its line, or a workbook's its
  *  cell, as `Results!B2` */
+/** A column's name a table's first row gave (see missingHint): whether
+ *  that row looks like data, a number beside its key, as a key,value
+ *  file's first line, and a row's key, for an example */
+/** A column's name, as a key may be meant as (see missingHint): under
+ *  `sheet`, a workbook's sheet's key with its ., where one is */
+interface HeaderName { name: string; data: boolean; row?: string; file?: string; keys?: true; sheet?: string }
+
 export interface FlatValues {
   values: Map<string, FlatField>;
   lists: Map<string, FlatField>;
@@ -708,6 +735,9 @@ export interface FlatValues {
   cells?: Map<string, Field>;
   /** Keys given twice with different values (see ValueSet.conflicts) */
   conflicts?: Map<string, string>;
+  /** A table's column names, as keys, where its first row was taken to
+   *  name them, which a missing key's warning tells of */
+  headers?: HeaderName[];
 }
 
 /**
@@ -1106,7 +1136,7 @@ function jsonTree(text: string): ValueTree | { error: string } {
 }
 
 /** A shortcode's options as valueSpanAt reads them */
-export interface ValueOptions extends Mapping { digits?: string; format?: string }
+export interface ValueOptions extends Mapping { digits?: string; format?: string; level?: string }
 
 /** What a value shows, for the shortcode `shortcode` of key `key` and
  *  options `options`: its text, or undefined where `set` has no value for
@@ -1139,7 +1169,7 @@ function resolveWithoutHints(set: ValueSet | undefined, key: string, options: Re
     if (later) result.warnings.push(later + ' also has a row named `' + key + '`. Give one file a prefix= to use that row.');
   } else if (!valueOf(set, key, shortcode)) {
     result.missing = true;
-    result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.');
+    result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.' + (shortcode === 'var' && set ? missingHint(set, key) : ''));
   } else {
     const shown = shownValueText(set, key, options, shortcode);
     result.text = shown.text;
@@ -1160,7 +1190,7 @@ export function rowExample(set: ValueSet, key: string) {
 }
 
 /** The options a value's shortcode reads */
-export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', 'p', ...STYLE_OPTIONS];
+export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', 'p', 'level', ...STYLE_OPTIONS];
 
 const validDigits = (digits: string) => digits === 'source' || /^\d{1,2}$/.test(digits);
 const invalidDigits = (key: string, digits: string) => '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows its shortcode.';
@@ -1209,6 +1239,54 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
 }
 
 /** The edits, of one character each, from `a` to `b` */
+/** Why a key no file gives may be missing: it names a table's column, as
+ *  a key,value file's first row, taken to name the columns, would; or a
+ *  key within two edits of it, as `wt.estimat` of `wt.estimate` */
+function missingHint(set: ValueSet, key: string): string {
+  const header = set.headerNames?.get(key);
+  // Its first row read as names that look like data, as a key,value file's
+  // first line; else a column of a table, whose values a row's key gives
+  if (header?.data) return ' `' + key + '` names a column of ' + header.file + ', whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.';
+  if (header?.keys) return ' `' + key + '` names the column of ' + header.file + ' whose cells are its rows\' keys' + (header.row ? ', as `' + header.row + '`' : '') + '.';
+  if (header) return ' `' + key + '` names a column of ' + header.file + '; a row\'s value in it is its key and the column\'s' + (header.row ? ', as `' + header.row + '.' + header.name + '`' : '') + '.';
+  // The nearest of up to 200,000 keys, within edits that grow with the
+  // key's length, so a short key, as `zz`, is matched to nothing
+  let near: string | undefined;
+  let best = Math.min(2, Math.floor((key.length - 1) / 3)) + 1;
+  if (best === 1) return '';
+  let seen = 0;
+  for (const other of set.values.keys()) {
+    if (++seen > 200_000) break;
+    if (Math.abs(other.length - key.length) >= best) continue;
+    const distance = boundedDistance(other, key, best - 1);
+    if (distance < best) { best = distance; near = other; }
+  }
+  return near ? ' Did you mean `' + near + '`?' : '';
+}
+
+/** The edit distance of `a` and `b` where it's at most `bound`, else
+ *  bound + 1, from the cells within `bound` of the diagonal, stopping
+ *  as soon as a row's best passes it */
+function boundedDistance(a: string, b: string, bound: number): number {
+  if (Math.abs(a.length - b.length) > bound) return bound + 1;
+  const over = bound + 1;
+  let previous = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) previous[j] = j <= bound ? j : over;
+  for (let i = 1; i <= a.length; i++) {
+    const current = new Array<number>(b.length + 1).fill(over);
+    current[0] = i <= bound ? i : over;
+    let best = current[0];
+    for (let j = Math.max(1, i - bound); j <= Math.min(b.length, i + bound); j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(over, previous[j - 1] + cost, previous[j] + 1, current[j - 1] + 1);
+      if (current[j] < best) best = current[j];
+    }
+    if (best > bound) return over;
+    previous = current;
+  }
+  return Math.min(previous[b.length], over);
+}
+
 function editDistance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -1287,7 +1365,7 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
   // A number not zero that its digits round to zero, as 2.6e-20 to 0.00,
   // which shows, with a warning: it reads as none
   const source = value.excel ? String(value.excel.raw) : value.text;
-  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2'
+  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2' && format.style !== 'gtsummary'
     && !/[1-9]/.test(shown.text) && /[1-9]/.test(source.replace(/[eE].*$/, ''))) {
     return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + (format.digits === 1 ? ' digit' : ' digits') + '. Add style=sci, or style=p for a p-value, to show it.' };
   }
@@ -1312,13 +1390,24 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
   if (format.style === 'sci') return { text: scientific(source, format, marks, halfEven) };
-  if (format.style === 'p' || format.style === 'p2') {
+  if (format.style === 'p' || format.style === 'p2' || format.style === 'gtsummary') {
     // Compared as the decimal written, not as a binary number, so
     // 1.00000000000000001 is past 1 and 0.00099999999999999999 below 0.001
     const plain = plainDecimal(source);
     const [integer, fraction = ''] = (plain ?? '').split('.');
     if (plain === undefined || plain.startsWith('-') || integer !== '0' && !(integer === '1' && /^0*$/.test(fraction))) {
       return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
+    }
+    // gtsummary: as gtsummary::style_pvalue(digits = 2), rounding half up as
+    // its round5 does: < 0.001; three digits until it rounds to 0.10 at two;
+    // two to 0.99; > 0.99 past it
+    if (format.style === 'gtsummary') {
+      const digitsOf = (text: string) => text.split('.')[1] ?? '';
+      const below = (bound: string) => integer === '0' && fraction.padEnd(digitsOf(bound).length, '0').slice(0, digitsOf(bound).length) < digitsOf(bound);
+      if (below('0.001')) return { text: '< ' + formattedNumber('0.001', marks) };
+      if (integer !== '0' || fraction.padEnd(3, '0') > '99' && !/^990*$/.test(fraction)) return { text: '> ' + formattedNumber('0.99', marks) };
+      const two = roundedNumber(plain, 2, false);
+      return { text: formattedNumber(roundedNumber(plain, two >= '0.10' ? 2 : 3, false), marks) };
     }
     // p2: three digits below 0.01, where 0.001 is the smallest it shows,
     // and two at or above it, a 0.00995 that rounds to 0.010 written 0.01
@@ -1417,7 +1506,8 @@ function excelNumberText(shown: string, excel: ExcelNumber, format: ValueFormat)
  * as a table cell's number does. The text if it isn't a JSON number.
  */
 export function roundedNumber(text: string, digits: number, halfEven = false): string {
-  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  // `.497`, as Stata writes a number below 1, too
+  const match = /^(-?)(\d+|(?=\.\d))(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) return text;
   const [, sign, integerPart, fractionPart = '', exponentPart = '0'] = match;
   const exponent = Number(exponentPart);
@@ -1448,10 +1538,11 @@ export function roundedNumber(text: string, digits: number, halfEven = false): s
 }
 
 /** A cell's or a plain scalar's value: a number where its text is one as
- *  JSON writes it, missing where it's empty, and otherwise its text */
+ *  JSON writes it, or as Stata writes one below 1, as `.497` or `-.25`,
+ *  missing where it's empty, and otherwise its text */
 function plainValue(text: string): Value {
   if (!text) return { kind: 'missing' };
-  return JSON_NUMBER_RE.test(text) ? { kind: 'number', text } : { kind: 'string', text };
+  return JSON_NUMBER_RE.test(text) || /^-?\.\d+(?:[eE][+-]?\d+)?$/.test(text) ? { kind: 'number', text } : { kind: 'string', text };
 }
 
 /** A table's cell: the text it shows, which names a column or a row, and
@@ -1461,6 +1552,10 @@ interface TableCell { text: string; field: Field }
 /** A table's row: the line it starts on, from 0, or -1 in a workbook, and
  *  its cells by column, from 0 */
 interface TableRow { line: number; cells: Map<number, TableCell> }
+
+/** header-row=none: a table whose every row is a row of values, its
+ *  columns named as a column with no name is (see tableEntries) */
+const NO_HEADER = -2;
 
 /** The most values one table gives by row and column, past which the rest
  *  aren't read, with a warning */
@@ -1488,7 +1583,13 @@ export function columnLetters(column: number): string {
  * rest aren't read, with `over` set.
  */
 function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined, keyColumn: number | undefined, blankName: (column: number) => string,
-  budget: { left: number; over: boolean }, sheet?: string): [string, ValueTree][] {
+  budget: { left: number; over: boolean; headers?: HeaderName[] }, sheet?: string): [string, ValueTree][] {
+  if (headerRow === NO_HEADER) {
+    // A row of names above the first, each column's as a nameless one's
+    const names = new Map<number, TableCell>();
+    for (const row of rows.values()) for (const c of row.cells.keys()) if (!names.has(c)) names.set(c, { text: '', field: { value: { kind: 'missing' }, line: -1 } });
+    rows = new Map(rows).set(NO_HEADER, { line: -1, cells: names });
+  }
   const numbers = [...rows.keys()].sort((a, b) => a - b);
   const header = headerRow ?? detectedHeader(rows, numbers);
   const names = rows.get(header)?.cells;
@@ -1510,6 +1611,19 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   // A repeated equation distinguishes this from esttab's model numbers.
   const headers = columns.map(c => text(header, c)).filter(Boolean);
   const stats = numbers.filter(r => r > header && text(r, keyColumn));
+  // The names a row found to be the header gives, which a key meant as a
+  // row's may be, as a key,value file with no header row's first
+  if (headerRow === undefined && budget.headers) {
+    // A key,value file's first line, one column of values beside the keys
+    // with a number in it, not a wide table's years
+    const data = columns.length === 1 && plainValue(text(header, columns[0])).kind === 'number';
+    const row = stats.length ? keyName(text(stats[0], keyColumn)) : undefined;
+    for (const c of names.keys()) {
+      const name = text(header, c);
+      // The column of the rows' keys, whose cells are keys, not values
+      if (name) budget.headers.push({ name: keyName(name), data, ...(row ? { row } : {}), ...(c === keyColumn ? { keys: true as const } : {}) });
+    }
+  }
   const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
   const twoLevels = new Set(headers).size < headers.length && !text(header + 1, keyColumn)
     && columns.every(c => text(header + 1, c)) && stats.length > 0 && stats.every(r => stata.test(text(r, keyColumn)));
@@ -1747,11 +1861,12 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     });
     rows.set(r, row);
   }
-  const budget = { left: MAX_TABLE_VALUES, over: false };
+  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow, 0, c => String(c), budget) });
+  flat.headers = budget.headers;
   if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows were read.');
   if (budget.over) flat.warnings.push('The table gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
-  if (headerRow !== undefined && !rows.has(headerRow)) flat.warnings.push('The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.');
+  if (headerRow !== undefined && headerRow !== NO_HEADER && !rows.has(headerRow)) flat.warnings.push('The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.');
   return { ...flat, cells };
 }
 
@@ -1789,7 +1904,7 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
   } catch (error) {
     return { error: (error as Error).message };
   }
-  const budget = { left: MAX_TABLE_VALUES, over: false };
+  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
   const entries: [string, ValueTree][] = [];
   const warnings: string[] = [];
   const cells = new Map<string, { value: Value; line: number; cell: string }>();
@@ -1828,20 +1943,27 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
       if (index === 0) keep(address, field);
     }
     if (rows.size === 0) return;
+    const before = budget.headers.length;
     const table = tableEntries(rows, headerRow, undefined, columnLetters, budget, sheet.name);
+    // Its column names under the sheet's name, as its keys are, and
+    // without it for the first sheet only, whose keys are given so too
+    const columns = budget.headers.splice(before);
+    const prefix = keyName(sheet.name) + '.';
+    pushAll(budget.headers, columns.map(header => ({ ...header, sheet: prefix, ...(header.row ? { row: prefix + header.row } : {}) })));
+    if (index === 0) pushAll(budget.headers, columns);
     entries.push([sheet.name, { kind: 'object', entries: table, container: true }]);
     // The first sheet's keys without its name, before the other sheets',
     // so the first of two that give a key is the workbook's first
     if (index === 0) pushAll(entries, table);
   });
   const flat = flattenTree({ kind: 'object', entries });
-  if (headerRow !== undefined && !read.sheets.some(sheet => sheet.cells.some(cell => cell.r === headerRow))) {
+  if (headerRow !== undefined && headerRow !== NO_HEADER && !read.sheets.some(sheet => sheet.cells.some(cell => cell.r === headerRow))) {
     warnings.push('No sheet has anything in row ' + (headerRow + 1) + ', so header-row= gives no keys.');
   }
   flat.warnings = [...warnings, ...flat.warnings];
   if (read.truncated) flat.warnings.push('The workbook has more than ' + xlsxParser().MAX_VALUE_WORKBOOK_CELLS + ' cells, so the rest weren\'t read.');
   if (budget.over) flat.warnings.push('The workbook gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
-  const result: FlatValues = { ...flat, cells };
+  const result: FlatValues = { ...flat, cells, headers: budget.headers };
   let byHeader = workbookCache.get(bytes);
   if (!byHeader) workbookCache.set(bytes, byHeader = new Map());
   byHeader.set(headerRow, result);
@@ -1866,6 +1988,8 @@ const dtaCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues>>();
  * observation, so `B1` is the second variable's first value.
  */
 export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
+  // Its variables name its columns, so none is its own names
+  if (headerRow === NO_HEADER) headerRow = undefined;
   const cached = dtaCache.get(bytes)?.get(headerRow);
   if (cached) return cached;
   let read: ReturnType<typeof import('./dta-parser').valueTable>;

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
-import { flattenTable, flattenWorkbook, readValues, shownValue, type ValueSet } from './values';
+import { flattenTable, flattenWorkbook, readValues, resolveValue, shownValue, type ValueSet } from './values';
 import { valueSpanAt } from './inline-syntax';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
@@ -213,7 +213,7 @@ describe('header-row', () => {
   test('warns where it isn\'t a row number or the file isn\'t a table', () => {
     const set = readValues('---\nvalues: [m.csv header-row=x, v.json header-row=2]\n---\n', DOC, resolver({ '/paper/m.csv': 'a,b\nc,1\n', '/paper/v.json': '{"n": 1}' }));
     expect(set.warnings).toEqual([
-      'Values file m.csv: header-row=x isn\'t a row number, so its first row past any title names its columns.',
+      'Values file m.csv: header-row=x isn\'t a row number or none, so its first row past any title names its columns.',
       'Values file v.json isn\'t a table, so header-row= doesn\'t apply.',
     ]);
     expect(shownValue(set, 'c.b', {}).text).toBe('1');
@@ -442,5 +442,33 @@ describe('excelText', () => {
   ])('writes %p in %s with %p as %s', (raw, format, options, shown) => {
     const front = format === '#.0000' ? 'value-decimal-mark: comma\nvalue-digit-grouping: period\n' : '';
     expect(one(raw, format, front, options as Record<string, string>).text).toBe(shown);
+  });
+});
+
+describe('a workbook\'s conf.level cell', () => {
+  test('gives its number, not its shown percent, as the level', () => {
+    const book = workbook([['Results', [
+      ['term', 'estimate', 'conf.low', 'conf.high', 'conf.level'],
+      ['wt', -5.34, -6.29, -4.4, [0.9, '0%']],
+      ['x', 1, 0, 2, [0.9, '0%']],
+    ]]]);
+    const set = readValues('---\nvalues: m.xlsx\n---\n', DOC, resolver({ '/paper/m.xlsx': book }));
+    expect(shownValue(set, 'wt', { format: 'apa-ci' })).toEqual({ text: '-5.34, 90% CI [-6.29, -4.40]' });
+    expect(shownValue(set, 'wt', { format: 'apa-ci', level: '95' }).warning).toBe('wt: The level is 95% but the interval is 90%.');
+  });
+});
+
+describe('a workbook\'s column name given as a key', () => {
+  test('is hinted under its sheet\'s name, and without it for the first sheet only', () => {
+    const book = workbook([
+      ['Results', [['term', 'estimate'], ['age', 41.2], ['income', 3.1]]],
+      ['Table 2', [['group', 'n'], ['women', 1250], ['men', 1190]]],
+    ]);
+    const set = readValues('---\nvalues: m.xlsx\n---\n', DOC, resolver({ '/paper/m.xlsx': book }));
+    const hint = (key: string) => resolveValue(set, key, {}).warnings[0];
+    expect(hint('Results.estimate')).toContain('a row\'s value in it is its key and the column\'s, as `Results.age.estimate`.');
+    expect(hint('estimate')).toContain('as `age.estimate`.');
+    expect(hint('Table_2.n')).toContain('as `Table_2.women.n`.');
+    expect(hint('n')).not.toContain('names a column');
   });
 });

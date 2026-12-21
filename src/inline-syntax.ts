@@ -362,6 +362,52 @@ export interface ValueNearMiss { end: number; message: string; fix?: string }
  * where valueSpanAt reads none. Each { or } ends the scan, so text of many
  * `{{<` takes linear time.
  */
+/** A var or cell shortcode from `start` that its line, or a brace, ends
+ *  before any >}}, as `{{< var n >}` or `{{< var n`, which reads as text.
+ *  Its span is the name, the key, any name=value options and the closing
+ *  it has, a > and up to two }, so text after it, as `See **note**.`,
+ *  stays text to read */
+function unfinishedAt(src: string, start: number, stop: number, limit: number): ValueNearMiss | undefined {
+  // Not where a { starts other syntax inside it, as a tracked change
+  if (src[stop] === '{') return undefined;
+  let at = start + 3;
+  const blanks = () => { while (at < stop && (src[at] === ' ' || src[at] === '\t')) at++; };
+  const word = (fits: (text: string) => boolean): string | undefined => {
+    const from = at;
+    let to = from;
+    while (to < stop && src[to] !== ' ' && src[to] !== '\t' && src[to] !== '>') to++;
+    const text = src.slice(from, to);
+    if (!text || !fits(text)) return undefined;
+    at = to;
+    return text;
+  };
+  blanks();
+  const name = word(text => text === 'var' || text === 'cell');
+  if (!name) return undefined;
+  blanks();
+  const key = word(() => true);
+  if (!key) return undefined;
+  const words = [name, key];
+  let end = at;
+  for (;;) {
+    blanks();
+    const option = word(text => /^[A-Za-z0-9_.-]+=/.test(text));
+    if (!option) break;
+    words.push(option);
+    end = at;
+  }
+  if (src[at] === '>') end = ++at;
+  blanks();
+  // A closing } ends the scan, as `{{< cell B2 }}`
+  if (at === stop) {
+    end = stop;
+    while (src[end] === '}' && end < stop + 2 && end < limit) end++;
+  }
+  const fix = '{{< ' + words.join(' ') + ' >}}';
+  const fixed = valueSpanAt(fix, 0);
+  return { end, message: 'It isn\'t read as a value: it isn\'t closed with `>}}`.', ...(fixed && fixed.end === fix.length ? { fix } : {}) };
+}
+
 export function valueNearMissAt(src: string, start: number, max = src.length): ValueNearMiss | undefined {
   if (!src.startsWith('{{<', start)) return undefined;
   // The line's first >}}, within a shortcode's reach, before any { or }
@@ -369,12 +415,13 @@ export function valueNearMissAt(src: string, start: number, max = src.length): V
   // read; so a run of {{< scans each once
   const limit = Math.min(max, start + 1000);
   let close = -1;
-  for (let i = start + 3; i + 3 <= limit; i++) {
+  let stop = limit;
+  for (let i = start + 3; i < limit; i++) {
     const c = src[i];
-    if (c === '\n' || c === '\r' || c === '{' || c === '}') break;
-    if (src.startsWith('>}}', i)) { close = i; break; }
+    if (c === '\n' || c === '\r' || c === '{' || c === '}') { stop = i; break; }
+    if (i + 3 <= limit && src.startsWith('>}}', i)) { close = i; break; }
   }
-  if (close < 0) return undefined;
+  if (close < 0) return unfinishedAt(src, start, stop, limit);
   // Words, a quoted one with its spaces, as `"age 18-24"`
   const words = src.slice(start + 3, close).match(/[^ \t"']*(?:"[^"]*"|'[^']*')[^ \t]*|[^ \t]+/g) ?? [''];
   const name = words[0].toLowerCase();

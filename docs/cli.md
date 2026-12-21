@@ -112,7 +112,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--always-use-comment-ids` | DOCX→MD | Give even non-overlapping comments IDs | `false` |
 | `--tracked-change-attribution` | DOCX→MD | Keep each tracked change's author and time as [attribution](criticmarkup.md#change-attribution) after it | `false` |
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
-| `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools) filled in, for other tools | — |
+| `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools) filled in, for other tools. It's written even with value warnings: a value with a warning is still filled in where it has text, and only one that can't be read stays as its shortcode; add `--strict` to write nothing then | — |
 | `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, and fail if any does | — |
 | `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:` | `false` |
 | `--help` | both | Show help message | — |
