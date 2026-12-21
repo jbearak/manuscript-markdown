@@ -39,9 +39,10 @@ describe('a Word file\'s values against the files now', () => {
 });
 
 describe('the Markdown with its values filled in', () => {
-  const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": 1250, "s": "a*b", "p": 0.0004}' }));
+  const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": 1250, "s": "a*b", "p": 0.0004, "e": "A &copy; B"}' }));
 
   test('each value as its text, escaped, but not in code, and a shortcode that shows none kept', () => {
+    expect(resolvedMarkdown('R {{< var e >}}', set).markdown).toBe('R A \\&copy; B');
     const markdown = 'N {{< var n >}}, s {{< var s >}}, p {{< var p style=p >}}, `{{< var n >}}`, {{< var gone >}}, {{< VAR n >}}.\n\n```\n{{< var n >}}\n```\n';
     const { markdown: out, warnings } = resolvedMarkdown(markdown, set);
     expect(out).toBe('N 1250, s a\\*b, p \\< 0.001, `{{< var n >}}`, {{< var gone >}}, {{< VAR n >}}.\n\n```\n{{< var n >}}\n```\n');
@@ -169,5 +170,8 @@ describe('a value filled in in a grid table', () => {
     const wide = resolvedMarkdown(table.replace('var u', 'var w'), set);
     expect(wide.markdown).toBe(table.replace('var u', 'var w'));
     expect(wide.warnings).toEqual(['{{< var w >}} is wider than its grid table cell has room for, so it\'s kept as written. Widen the column.']);
+    const twelve = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": 12}' }));
+    const joined = '+---------------------+\n| a                   |\n+=====================+\n| {{< var n >}}.5     |\n+---------------------+\n';
+    expect(resolvedMarkdown(joined, twelve).markdown).toBe(joined.replace('{{< var n >}}.5     ', '12.5' + ' '.repeat(16)));
   });
 });

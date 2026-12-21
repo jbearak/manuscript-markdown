@@ -11,7 +11,7 @@ import { resolveValue, type ValueSet } from './values';
 /** Markdown's inline syntax characters, escaped in a value's text so it
  *  reads as the text it is */
 function escapedText(text: string): string {
-  return text.replace(/[\\`*_[\]<>|~$]/g, c => '\\' + c);
+  return text.replace(/[\\`*_[\]<>|~$&]/g, c => '\\' + c);
 }
 
 /** `text`, escaped for inline syntax, with a block's marker at its start
@@ -63,12 +63,21 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
     // In a grid table's row, the cell keeps its width, so its | stays under
     // the border's +: padded, or taking the spaces after it
     if (inGridTable(markdown, lineBegin, lineEnd)) {
-      const room = /^ */.exec(markdown.slice(usage.end, lineEnd))![0].length;
+      const after = markdown.slice(usage.end, lineEnd);
+      const room = /^ */.exec(after)![0].length;
       const extra = shown.length - src.length;
-      if (extra <= 0) shown += ' '.repeat(-extra);
-      else if (extra < room) at += extra;
+      // The rest of its cell, to the next |, where text follows the value,
+      // as `.5` after it, which the padding goes after
+      const cellEnd = after.indexOf('|');
+      const rest = cellEnd < 0 ? after : after.slice(0, cellEnd);
+      const alone = !/\{\{</.test(rest);
+      if (extra <= 0 && (room > 0 || after.startsWith('|'))) shown += ' '.repeat(-extra);
+      else if (extra <= 0 && cellEnd > 0 && alone) {
+        shown += rest.replace(/ *$/, spaces => spaces + ' '.repeat(-extra));
+        at += cellEnd;
+      } else if (extra > 0 && extra < room) at += extra;
       else {
-        warn(src + ' is wider than its grid table cell has room for, so it\'s kept as written. Widen the column.');
+        warn(src + (extra > 0 ? ' is wider than its grid table cell has room for' : ' can\'t be refitted in its grid table cell') + ', so it\'s kept as written. Widen the column.');
         shown = src;
       }
     }
