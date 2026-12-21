@@ -96,7 +96,7 @@ if (knitr) runs.push(['R, empty', ['Rscript', '-e', 'cat(1)']]);
 
 // Each kind at its limit: 1,000,000 cells of a table, the header within
 // it, and 16 MB of JSON or YAML
-const cases: { label: string; file: string; listing?: string; key: string; reader?: [string, string, string]; docx?: boolean }[] = [];
+const cases: { label: string; file: string; listing?: string; key: string; reader?: [string, string, string]; readerLabel?: string; docx?: boolean }[] = [];
 for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M cells', 99_999, false], ['CSV, 1M cells of 15-character numbers', 99_999, true]] as const) {
   const file = csv(label.replace(/\W+/g, '-') + '.csv', table(rows, 'own', real));
   cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
@@ -155,7 +155,7 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
   for (let r = 0; r < 99_998; r++) lines.push(['g' + r, ...Array.from({ length: 8 }, draw.real), 10 + draw.small()].join(','));
   const file = write('genes.csv', lines.join('\n') + '\n');
   const reader: [string, string, string] = ['(function(f) read.csv(f, skip = 1))', 'utils', 'tail(x$padj, 1)'];
-  cases.push({ label: 'CSV results, 1M cells, a title above the headings, header-row=2', file, listing: file + ' header-row=2', key: 'g99997.padj', reader });
+  cases.push({ label: 'CSV results, 1M cells, a title above the headings, header-row=2', file, listing: file + ' header-row=2', key: 'g99997.padj', reader, readerLabel: 'read.csv(skip=1)' });
   cases.push({ label: 'CSV results, 1M cells, a title above the headings, its header found', file, key: 'g99997.padj' });
 }
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
@@ -201,11 +201,11 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   cases.push({ label: '.dta, 500k rows of two columns, string ids', file: write('narrow-strings.dta', writeDta({ variables: [{ name: 'id', values: ids.map(String) }, { name: 'value', values: scores }], timestamp: '01 Jan 2026 00:00' })), key: '499998.value', reader: ['haven::read_dta', 'haven', 'tail(x$value, 1)'], docx: true });
 }
 
-for (const { label, file, listing, key, reader, docx } of cases) {
+for (const { label, file, listing, key, reader, readerLabel, docx } of cases) {
   const one = doc(file + (listing ? '.listed' : '') + '.md', listing ?? file, 'Result {{< var ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
   if (docx) runs.push([label + ', Word export', ['bun', cli, one, '--to', 'docx', '--force']]);
-  if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + reader[0], r(reader[0], file, reader[2])]);
+  if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + (readerLabel ?? reader[0]), r(reader[0], file, reader[2])]);
 }
 
 // Only the runs whose label has this text, where one is given

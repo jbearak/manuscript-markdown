@@ -2989,7 +2989,7 @@ interface TableGrid {
   same?(a: number, b: number, c: number): boolean | undefined;
   /** A field's more, as a .dta cell's address and whether it's a date */
   extra?(r: number, c: number): { cell?: string; date?: boolean };
-  /** The row whose cells are A1, B1 and on: a CSV's header, a .dta
+  /** The row whose cells are A1, B1 and on: a CSV's first, a .dta
    *  file's first observation */
   firstCellRow: number;
   /** Where its cells' texts are in one text, a CSV's, by which its rows'

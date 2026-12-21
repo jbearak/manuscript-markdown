@@ -1720,8 +1720,9 @@ describe('a document\'s values from tables whose headings are given twice', () =
 // rows above the header give no keys, but their cells are cells, each
 // with the run of cells below it.
 
-/** A title's cells, some a key's or a heading's text, or blank */
-const TITLE_CELLS = ['Table 2: Results', 'Model 1', 'x0', 'b', 'k1', 'term', 'f', '95% CI', 'Notes', '"a,b"', ' ', ''];
+/** A title's cells, some a key's or a heading's text, over two lines, or
+ *  blank */
+const TITLE_CELLS = ['Table 2: Results', 'Model 1', 'x0', 'b', 'k1', 'term', 'f', '95% CI', 'Notes', '"a,b"', '"two\nlines"', ' ', ''];
 
 /** A table's text with zero to three rows above it, each of one to three
  *  cells, mostly one, as a title, of which up to two have something in
@@ -1746,7 +1747,7 @@ const TITLE_KEYS = [...new Set([...REPEAT_KEYS, 'k0', 'k1', 'k2', 'k1.c0', 'k1.c
 describe('a table whose header isn\'t its first row', () => {
   test('is read lazily as the eager reader reads it, header-row= given or the header found, on 4000 random tables', () => {
     const next = random(20261229);
-    const counts = { explicit: 0, found: 0, outOfRange: 0, onTitle: 0, titleRuns: 0, spanned: 0, repeating: 0, transposed: 0, conflicts: 0 };
+    const counts = { explicit: 0, found: 0, outOfRange: 0, onTitle: 0, titleRuns: 0, twoLines: 0, spanned: 0, repeating: 0, transposed: 0, conflicts: 0 };
     const kinds = [table, spannedTable, repeatedTable, keyedTable];
     for (let i = 0; i < 4000; i++) {
       const { text, titles } = titled(next, kinds[i % kinds.length](next));
@@ -1775,6 +1776,8 @@ describe('a table whose header isn\'t its first row', () => {
         }
         if (headerRow > 0) counts.explicit++;
         if (headerRow > 0 && headerRow < titles) counts.onTitle++;
+        // A row above the header over two lines, so a row's line isn't its number
+        if (rows.slice(0, headerRow).some(row => row.some(cell => cell.includes('\n')))) counts.twoLines++;
         // A cell above the header continued by one below it
         for (const [address, field] of read.cells!) if (field.below && Number(/\d+/.exec(address)![0]) <= headerRow) { counts.titleRuns++; break; }
         if (hasSpan(read)) counts.spanned++;
@@ -1788,6 +1791,7 @@ describe('a table whose header isn\'t its first row', () => {
     expect(counts.outOfRange).toBeGreaterThan(650);
     expect(counts.onTitle).toBeGreaterThan(75);
     expect(counts.titleRuns).toBeGreaterThan(1800);
+    expect(counts.twoLines).toBeGreaterThan(650);
     expect(counts.spanned).toBeGreaterThan(1100);
     expect(counts.repeating).toBeGreaterThan(2000);
     expect(counts.conflicts).toBeGreaterThan(1200);
