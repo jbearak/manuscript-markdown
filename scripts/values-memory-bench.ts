@@ -333,12 +333,28 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   {
     const XLSX = require('@e965/xlsx') as typeof import('@e965/xlsx');
     const data = table(72_000, 'own', true);
-    const aoa: (string | number)[][] = [data.names];
+    const aoa: (string | number | null)[][] = [data.names];
     for (let r = 0; r < data.keys.length; r++) aoa.push([data.keys[r], ...data.columns.map(column => column[r])]);
-    const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(aoa), 'Results');
-    const bytes = XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true }) as Uint8Array;
-    cases.push({ label: 'xlsx: Excel, 720k cells, its XML just under 32 MB', file: write('book.xlsx', bytes), key: 'r71999.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 1)'] });
+    const workbook = (name: string, sheets: [string, (string | number | null)[][]][]) => {
+      const book = XLSX.utils.book_new();
+      for (const [sheet, rows] of sheets) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), sheet);
+      return write(name, XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true }) as Uint8Array);
+    };
+    const readxl: [string, string, string] = ['readxl::read_excel', 'readxl', 'tail(x$c8, 1)'];
+    cases.push({ label: 'xlsx: Excel, 720k cells, its XML just under 32 MB', file: workbook('book.xlsx', [['Results', aoa]]), key: 'r71999.c8', reader: readxl });
+    // The same cells over three sheets, each's table from column B under a
+    // title in B1, read lazily too
+    const third = Math.ceil(data.keys.length / 3);
+    const titled = (from: number) => [[null, 'Table ' + (from / third + 1)], [], [null, ...data.names], ...aoa.slice(1 + from, 1 + from + third).map(row => [null, ...row])];
+    cases.push({ label: 'xlsx: Excel, 720k cells over three sheets, keys in column B under a title', file: workbook('sheets.xlsx', [['M1', titled(0)], ['M2', titled(third)], ['M3', titled(2 * third)]]), listing: 'sheets.xlsx', key: 'M3.r71999.c8', reader: ['(function(f) readxl::read_excel(f, sheet = 3, skip = 2))', 'readxl', 'tail(x$c8, 1)'], readerLabel: 'readxl::read_excel(sheet=3, skip=2)' });
+    // A title in A1 over a table from B3
+    cases.push({ label: 'workbook-cells-left-of-keys: Excel, 720k cells, a title in A1 over a table from column B', file: workbook('left.xlsx', [['Results', [['Table 1'], [], ...aoa.map(row => [null, ...row])]]]), key: 'r71999.c8', reader: ['(function(f) readxl::read_excel(f, skip = 2))', 'readxl', 'tail(x$c8, 1)'], readerLabel: 'readxl::read_excel(skip=2)' });
+    // A first sheet's row named as the second sheet is
+    cases.push({ label: 'workbook-keys-meet: Excel, 720k cells, a row Notes beside a sheet Notes', file: workbook('meet.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'note'], ['source', 'survey']]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
+    // 1,000 rows under 1,001 headings, a million values of few cells
+    const wide: (string | number | null)[][] = [['term', ...Array.from({ length: 1001 }, (_, c) => 'c' + c)]];
+    for (let r = 0; r < 1000; r++) wide.push(['r' + r, draw.real()]);
+    cases.push({ label: 'workbook-over-budget: Excel, 1,000 rows under 1,001 headings', file: workbook('wide.xlsx', [['Results', wide]]), key: 'r999.c0', reader: ['readxl::read_excel', 'readxl', 'tail(x$c0, 1)'] });
   }
 }
 

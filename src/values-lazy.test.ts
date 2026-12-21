@@ -2299,9 +2299,16 @@ function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
   const key = pick([0, 0, 0, 1, 2]);
   let r = 0;
   // A title, in the table's first column or left of it, and a blank row
+  // A title, in the table's first column or left of it, a note below it,
+  // and blank rows between
   if (next() < 0.3) {
-    set(r++, Math.max(0, key - pick([0, 0, 1])), { t: 's', v: 'Table ' + r });
+    const at = Math.max(0, key - pick([0, 0, 1]));
+    set(r++, at, { t: 's', v: 'Table ' + r });
     if (next() < 0.5) r++;
+    if (next() < 0.4) {
+      set(r++, at, { t: 's', v: 'Note' });
+      if (next() < 0.5) r++;
+    }
   }
   const columns = 1 + Math.floor(next() * 4);
   const names = Array.from({ length: columns }, () => pick(['estimate', 'se', 'n', 'c1', 'c2', 'value', 'p.value', '95% CI', '', 'x', '2019', 'a.b']));
@@ -2312,7 +2319,7 @@ function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
   const micro = next() < 0.3;
   for (let i = 0; i < rows; i++) {
     if (next() < 0.1) r++;
-    const id = micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'a.b', 'a', 'Model', '', 'k' + i, 'k' + i, 'k' + i]);
+    const id = micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'a.b', 'a', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
     if (id) set(r, key, next() < 0.15 ? { t: 'n', v: i + 1 } : { t: 's', v: id });
     const width = columns + pick([-1, 0, 0, 0, 1]);
     for (let c = 0; c < width; c++) set(r, key + 1 + c, workbookCell(next));
@@ -2356,7 +2363,7 @@ function bothWorkbooks(bytes: Uint8Array, headerRow: number | undefined) {
 describe('the lazy reader of a workbook', () => {
   test('agrees with the eager one on 2500 random workbooks, of several sheets, keys right of column A, rows given twice and titles', () => {
     const next = random(20270201);
-    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0 };
+    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0, meets: 0 };
     for (let i = 0; i < 2500; i++) {
       const { bytes, names } = randomWorkbook(next);
       for (const headerRow of [undefined, 0, 1, 2, -2]) {
@@ -2379,6 +2386,10 @@ describe('the lazy reader of a workbook', () => {
         if (lazy.warnings.some(warning => warning.includes('given twice'))) counts.repeated++;
         if (new Set([...lazy.values.keys()].map(key => key.split('.')[0]).filter(top => names.some(name => keyName(name) === top))).size > 1) counts.sheets++;
         if (headerRow !== undefined && headerRow >= 0) counts.header++;
+        // A first sheet's row, without its name, that starts as a sheet's
+        // name does
+        const first = (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(names[0]) ? names[0] : "'" + names[0].replace(/'/g, "''") + "'") + '!';
+        if ([...lazy.rows].some(([key, row]) => row.cell?.startsWith(first) && !key.startsWith(keyName(names[0]) + '.') && names.some(name => key.split('.')[0] === keyName(name)))) counts.meets++;
       }
     }
     // Enough of each kind read lazily to test it at all
@@ -2387,6 +2398,7 @@ describe('the lazy reader of a workbook', () => {
     expect(counts.repeated).toBeGreaterThan(500);
     expect(counts.sheets).toBeGreaterThan(1000);
     expect(counts.header).toBeGreaterThan(2000);
+    expect(counts.meets).toBeGreaterThan(500);
   }, 240_000);
 });
 
@@ -2473,8 +2485,7 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['yaml-empty', '# nothing\n', flattenYaml],
   ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
   ['yaml-other', 'a: b: c\n', flattenYaml],
-  ['workbook-cells-left-of-keys', '{"Results":[["Table 1"],[],[null,"term","estimate"],[null,"age",1]]}', text => flattenWorkbook(workbookOf(text))],
-  ['workbook-keys-meet', '{"Results":[["term","n"],["Model",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
+  ['workbook-keys-meet', '{"Results":[["term","n"],["Model.x",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
   ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + r + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
 ];
 
