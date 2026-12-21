@@ -1234,10 +1234,33 @@ function missingHint(set: ValueSet, key: string): string {
   for (const other of set.values.keys()) {
     if (++seen > 200_000) break;
     if (Math.abs(other.length - key.length) >= best) continue;
-    const distance = editDistance(other, key);
+    const distance = boundedDistance(other, key, best - 1);
     if (distance < best) { best = distance; near = other; }
   }
   return near ? ' Did you mean `' + near + '`?' : '';
+}
+
+/** The edit distance of `a` and `b` where it's at most `bound`, else
+ *  bound + 1, from the cells within `bound` of the diagonal, stopping
+ *  as soon as a row's best passes it */
+function boundedDistance(a: string, b: string, bound: number): number {
+  if (Math.abs(a.length - b.length) > bound) return bound + 1;
+  const over = bound + 1;
+  let previous = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) previous[j] = j <= bound ? j : over;
+  for (let i = 1; i <= a.length; i++) {
+    const current = new Array<number>(b.length + 1).fill(over);
+    current[0] = i <= bound ? i : over;
+    let best = current[0];
+    for (let j = Math.max(1, i - bound); j <= Math.min(b.length, i + bound); j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(over, previous[j - 1] + cost, previous[j] + 1, current[j - 1] + 1);
+      if (current[j] < best) best = current[j];
+    }
+    if (best > bound) return over;
+    previous = current;
+  }
+  return Math.min(previous[b.length], over);
 }
 
 function editDistance(a: string, b: string): number {

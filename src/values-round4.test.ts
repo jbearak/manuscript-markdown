@@ -150,3 +150,43 @@ describe('--check', () => {
     }
   });
 });
+
+describe('review fixes', () => {
+  test('{level} is the confidence level though a row has a level field', () => {
+    const set = read('l.json', '[{"term":"a","estimate":2,"conf.low":1,"conf.high":3,"level":"control"},{"term":"b","estimate":4,"conf.low":3,"conf.high":5,"level":"treated"}]');
+    expect(shownValue(set, 'a', { format: 'apa-ci' })).toEqual({ text: '2.00, 95% CI [1.00, 3.00]' });
+    expect(shownValue(set, 'a', { format: 'apa-ci', level: '90' })).toEqual({ text: '2.00, 90% CI [1.00, 3.00]' });
+  });
+
+  test('a missing key\'s suggestion among 200,000 keys is quick', () => {
+    const json = '{' + Array.from({ length: 200_000 }, (_, k) => '"key' + String(k).padStart(6, '0') + '":' + k).join(',') + '}';
+    const set = read('big.json', json);
+    const started = performance.now();
+    const warning = resolveValue(set, 'kez000123x', {}).warnings[0];
+    expect(performance.now() - started).toBeLessThan(400);
+    expect(warning).toContain('isn\'t in any file');
+  }, 30_000);
+
+  test('--check places a value at the shortcode read, not one in code', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-code-'));
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1250}');
+    fs.writeFileSync(paper, '---\nvalues: r.json\n---\n\nWrite `{{< var n >}}`.\n\nN = {{< var n >}}.\n');
+    const { argv } = process;
+    const { log, error } = console;
+    const errors: string[] = [];
+    try {
+      console.log = () => {};
+      console.error = (line: unknown) => { errors.push(String(line)); };
+      const run = (...args: string[]) => { process.argv = ['node', 'cli.js', ...args]; return main(); };
+      await run(paper);
+      fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1300}');
+      await expect(run(paper, '--check', path.join(dir, 'paper.docx'))).rejects.toThrow('1 value in paper.docx differs');
+      expect(errors).toEqual([paper + ':7:5: {{< var n >}} shows 1250 in paper.docx, and the files give 1300 now']);
+    } finally {
+      process.argv = argv;
+      console.log = log;
+      console.error = error;
+    }
+  });
+});

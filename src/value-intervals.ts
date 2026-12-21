@@ -354,8 +354,9 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   }
   for (const name of placeholders) {
     const role = name === 'est' || name === 'lo' || name === 'hi' ? name : undefined;
-    // {level}, where no field is named level: the interval's confidence level
-    if (name === 'level' && !row?.fields.has('level')) {
+    // {level}: the interval's confidence level, never a row's field of the
+    // name, as a study's `level` column, which conf.level gives instead
+    if (name === 'level') {
       const level = confidenceLevel(options.level, row, bounds?.level);
       if (typeof level === 'string') { fail(level); continue; }
       if (level.warning && !warnings.includes(key + ': ' + level.warning)) warnings.push(key + ': ' + level.warning);

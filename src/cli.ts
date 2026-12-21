@@ -462,10 +462,15 @@ async function runCheckValues(options: CliOptions) {
   const { warning, checked, stale } = await staleWarning(docx, markdown, options.inputPath, path.basename(docxPath));
   // Each value that differs on its own line, where its shortcode is, as
   // other warnings are, or the .docx's name where a section gives it
-  const from = new Map<string, number>();
+  // By the shortcodes the text reads, not one in code or an example
+  const { scanValues } = await import('./lsp/crossref-language');
+  const starts = new Map<string, number>();
+  for (const usage of scanValues(markdown)) {
+    const src = markdown.slice(usage.start, usage.end);
+    if (!starts.has(src)) starts.set(src, usage.start);
+  }
   for (const { src, shown, now } of stale ?? []) {
-    const at = markdown.indexOf(src, from.get(src) ?? 0);
-    if (at >= 0) from.set(src, at + src.length);
+    const at = starts.get(src) ?? -1;
     const before = markdown.slice(0, Math.max(at, 0));
     const place = at < 0 ? path.basename(docxPath) : options.inputPath + ':' + before.split('\n').length + ':' + (at - before.lastIndexOf('\n'));
     console.error(place + ': ' + src + ' shows ' + shown + ' in ' + path.basename(docxPath) + (now === undefined ? ', and no file gives it now' : ', and the files give ' + now + ' now'));
