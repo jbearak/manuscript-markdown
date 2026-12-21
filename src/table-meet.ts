@@ -4,7 +4,7 @@
 // household's id, compared each person's row with every earlier module's
 // whole row, each number of it formatted, though only the id could differ
 // (see TablesMet). values.ts warns of what's found, and marks its conflicts.
-import { HashFilter, isAsciiSpace, keyHash, sameValue } from './value-meet';
+import { HashFilter, isAsciiSpace, rangeHash, sameValue } from './value-meet';
 import type { TableGrid, TableView } from './values';
 
 type TextCells = NonNullable<TableGrid['source']>;
@@ -86,7 +86,7 @@ export interface TableSource { prefix: string; view: TableView }
 
 /** The hash of a name's last part, past its last dot (see keyHash) */
 function tailHash(name: string): number {
-  return keyHash(name.slice(name.lastIndexOf('.') + 1));
+  return rangeHash(name, name.lastIndexOf('.') + 1, name.length);
 }
 
 /** The hash of the last part of a table's row's key, one with a dot, told
@@ -99,7 +99,7 @@ function rowTailHash(view: TableView, r: number): number {
   }
   const { source } = cells;
   const start = cells.start(r, 0), end = cells.end(r, 0);
-  for (let k = end - 1; k >= start; k--) if (source.charCodeAt(k) === 46) return keyHash(source, k + 1, end);
+  for (let k = end - 1; k >= start; k--) if (source.charCodeAt(k) === 46) return rangeHash(source, k + 1, end);
   return 0;
 }
 

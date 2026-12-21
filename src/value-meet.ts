@@ -23,11 +23,20 @@ export function sameValue(a: Value, b: Value): boolean {
 /** The hash of no characters, FNV-1a's */
 const NO_HASH = 0x811c9dc5;
 
-/** A key's hash, or that of its characters `from` to `to`, FNV-1a's, so a longer key's goes on from
+/** A key's hash, FNV-1a of its characters, so a longer key's goes on from
  *  its start's */
-export function keyHash(key: string, from = 0, to = key.length): number {
+export function keyHash(key: string): number {
   let h = NO_HASH;
-  for (let k = from; k < to; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
+  for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
+  return h;
+}
+
+/** The hash of a text's characters `from` to `to`, as keyHash's, apart, as
+ *  bounds given keyHash, which hashes a file's every name, take it a third
+ *  longer */
+export function rangeHash(text: string, from: number, to: number): number {
+  let h = NO_HASH;
+  for (let k = from; k < to; k++) h = Math.imul(h ^ text.charCodeAt(k), 0x01000193);
   return h;
 }
 
@@ -500,8 +509,8 @@ export class Meeting {
    *  NodeMarks), or a table's row and column */
   id = 0;
   variant = 0;
-  /** The slot of the first's place of it (see KeyTree.slot) */
-  slot = NONE;
+  /** The first's place of it */
+  private at = NONE;
   private readonly count: number;
   /** The names of the key read, and of each its index in `mine`'s names,
    *  or -1, its place among its fellows, and whether it's a value's last */
@@ -554,6 +563,9 @@ export class Meeting {
     if (!files) this.giving.set(name, files = this.among(name));
     return files;
   }
+
+  /** The slot of the first's place of the key met (see KeyTree.slot) */
+  get slot(): number { return this.earlier[this.first].tree.slot(this.at); }
 
   /** The key met, its prefix with it */
   get key(): string {
@@ -698,22 +710,33 @@ export class Meeting {
 
   private value(leaf: number, id: number, variant: number, met: () => void): void {
     this.made = undefined;
-    // A key that ends in a list's place, in any
-    const name = this.path[this.path.length - 1];
-    for (const i of name === undefined ? this.every : this.givingOf(name)) {
-      const at = this.met(i);
-      if (at === NONE) continue;
-      const { tree } = this.earlier[i];
-      const theirs = tree.leaf(at);
-      if (theirs === NONE) continue;
-      this.first = i;
-      this.slot = tree.slot(at);
-      this.id = id;
-      this.variant = variant;
-      this.same = sameLeaf(tree, theirs, this.mine, leaf);
-      met();
-      return;
+    // The files a name is known to be of, or, till one of its keys isn't the
+    // first file's, that file alone, as waves' names all are its
+    const name = this.among && this.path.length ? this.path[this.path.length - 1] : undefined;
+    let files = name === undefined ? undefined : this.giving.get(name);
+    if (name !== undefined && !files) {
+      if (this.valueOf(0, leaf, id, variant, met)) return;
+      files = this.givingOf(name);
     }
+    if (files) {
+      for (let k = 0; k < files.length; k++) if (this.valueOf(files[k], leaf, id, variant, met)) return;
+    } else for (let i = 0; i < this.count; i++) if (this.valueOf(i, leaf, id, variant, met)) return;
+  }
+
+  /** Whether an earlier file gives the value met */
+  private valueOf(i: number, leaf: number, id: number, variant: number, met: () => void): boolean {
+    const at = this.met(i);
+    if (at === NONE) return false;
+    const { tree } = this.earlier[i];
+    const theirs = tree.leaf(at);
+    if (theirs === NONE) return false;
+    this.first = i;
+    this.at = at;
+    this.id = id;
+    this.variant = variant;
+    this.same = sameLeaf(tree, theirs, this.mine, leaf);
+    met();
+    return true;
   }
 
   private row(place: number, id: number, variant: number, met: () => void): void {
@@ -726,8 +749,7 @@ export class Meeting {
       const { tree } = this.earlier[i];
       if (tree.isRow(at)) {
         this.first = i;
-        this.slot = tree.slot(at);
-        this.firstPlace = at;
+        this.at = this.firstPlace = at;
       } else given ||= tree.leaf(at) !== NONE || tree.isList(at);
     }
     if (!given && this.first === NONE) return;
