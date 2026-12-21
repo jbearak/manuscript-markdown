@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import * as XLSX from '@e965/xlsx';
 import { valueNearMissAt, valueSpanAt } from './inline-syntax';
 import { readValues, shownValue } from './values';
 import { locatedValueWarnings } from './value-resolve';
@@ -117,5 +118,69 @@ describe('from= in a git checkout', () => {
     expect(readValues(markdown, DOC, resolver(files, times, { '/paper/m.csv': 4000, '/paper/a.R': 5000 })).warnings).toHaveLength(1);
     // A script with changes since its commit has none, so its time decides
     expect(readValues(markdown, DOC, resolver(files, times, { '/paper/m.csv': 5000 })).warnings).toHaveLength(1);
+  });
+});
+
+describe('review fixes', () => {
+  test('format=p on a key that is no part of an estimate takes its row\'s p-value', () => {
+    const set = read('m.json', '[{"term":"a","n":0.2,"p.value":0.03},{"term":"b","n":0.4,"p.value":0.5}]');
+    expect(shownValue(set, 'a.n', { format: 'p' })).toEqual({ text: 'p = 0.030' });
+  });
+
+  test('records within records are named once per level, not doubled', () => {
+    let tree: unknown = { term: 'leaf', estimate: 1 };
+    for (let depth = 0; depth < 24; depth++) tree = [{ term: 'x' + depth, kids: [tree, { term: 'y', estimate: 2 }] }, { term: 'z' + depth, estimate: 3 }];
+    const started = performance.now();
+    const set = read('deep.json', JSON.stringify(tree));
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(shownValue(set, 'z23.estimate', {})).toEqual({ text: '3' });
+  });
+
+  test('records whose terms repeat or read as places are only positional', () => {
+    const grouped = read('g.json', JSON.stringify([
+      { term: '(Intercept)', y: 'a', estimate: 1 }, { term: 'x', y: 'a', estimate: 2 },
+      { term: '(Intercept)', y: 'b', estimate: 3 }, { term: 'x', y: 'b', estimate: 4 },
+    ]));
+    expect(grouped.warnings).toEqual([]);
+    expect(shownValue(grouped, '3.estimate', {})).toEqual({ text: '4' });
+    const placed = read('n.json', '[{"term":"1","estimate":10},{"term":"0","estimate":20}]');
+    expect(placed.warnings).toEqual([]);
+    expect(shownValue(placed, '0.estimate', {})).toEqual({ text: '10' });
+    expect(read('s.json', '[{"term":"a b","estimate":1},{"term":"a_b","estimate":2}]').warnings).toEqual([]);
+  });
+
+  test('p= on the file line chooses over a field named p', () => {
+    const set = readValues('---\nvalues:\n  - t.csv p=pval\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,p,pval\nage,1,0.5,0.04\n' }));
+    expect(shownValue(set, 'age', { format: 'p' })).toEqual({ text: 'p = 0.040' });
+  });
+
+  test('a sheet\'s cells clash with a prefixed file\'s of the same key', () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['q']]), 'Other');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['a', 'b'], [3, 4]]), 'Results');
+    const files: Record<string, Uint8Array> = {
+      '/paper/w.xlsx': new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })),
+      '/paper/t.csv': new TextEncoder().encode('a,b\n5,6\n'),
+    };
+    const set = readValues('---\nvalues: [w.xlsx, t.csv prefix=Results]\n---\n', DOC, {
+      resolveRelative: (_: string, relative: string) => '/paper/' + relative,
+      readFile: (file: string) => files[file] ?? null,
+    });
+    expect(set.warnings.some(warning => warning.startsWith('Cells of t.csv have the addresses of cells of'))).toBe(true);
+  });
+
+  test('a stale file is read again, as a commit since changes no time', () => {
+    const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/a.R': 'x\n' };
+    const times = { '/paper/m.csv': 1000, '/paper/a.R': 2000 };
+    const commits: Record<string, number> = {};
+    const markdown = '---\nvalues: m.csv from=a.R\n---\n';
+    // The same bytes each read, as the editor's file cache gives them
+    const base = resolver(files, times, commits);
+    const bytes = new Map<string, Uint8Array | null>();
+    const same = { ...base, readFile: (file: string) => { if (!bytes.has(file)) bytes.set(file, base.readFile(file)); return bytes.get(file)!; } };
+    expect(readValues(markdown, DOC, same).warnings).toHaveLength(1);
+    commits['/paper/m.csv'] = 5000;
+    commits['/paper/a.R'] = 4000;
+    expect(readValues(markdown, DOC, same).warnings).toEqual([]);
   });
 });

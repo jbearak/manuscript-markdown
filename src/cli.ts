@@ -701,7 +701,10 @@ async function runMdToDocx(options: CliOptions) {
   });
 
   // A value's warning with where it is, in place of export's own
-  const valueWarnings = new Set(result.valueWarnings);
+  // Those the located ones don't give, as the size of what values write, stay
+  const messages = located.warnings.map(warning => warning.message);
+  const covered = (warning: string) => messages.some(message => message === warning || message.endsWith(': ' + warning) || warning.endsWith(message));
+  const valueWarnings = new Set((result.valueWarnings ?? []).filter(covered));
   const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');

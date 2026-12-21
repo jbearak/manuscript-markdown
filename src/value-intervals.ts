@@ -360,8 +360,12 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     const field = row?.fields.get(name);
     let from = located ? located.from : field && { name, field };
     // {p}, where no field is named p: the row's p-value, by p= or its name
-    if (name === 'p' && !located && !(field && !options.p)) {
-      const found = pValueField(row, options.p ?? row?.defaults.p, sibling ? { name: entry!.name!, field: ownField! } : !row && ownField ? { name: key, field: ownField } : undefined);
+    if (name === 'p' && !located && !(field && !(options.p ?? row?.defaults.p))) {
+      // A key that's no part of an estimate's row, as `a.n`, still takes
+      // its parent row's p-value, unless it's a p-value itself
+      const parent = !row && entry?.parent && entry.name && !isPName(entry.name) ? set.rows.get(entry.parent) : undefined;
+      const pRow = row ?? (parent?.file === entry?.file && parent?.fields.get(entry!.name!)?.value === entry?.field.value ? parent : undefined);
+      const found = pValueField(pRow, options.p ?? pRow?.defaults.p, sibling ? { name: entry!.name!, field: ownField! } : !pRow && ownField ? { name: key, field: ownField } : undefined);
       if (typeof found === 'string') { fail(found); continue; }
       from = found;
     }

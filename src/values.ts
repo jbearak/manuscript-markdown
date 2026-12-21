@@ -255,7 +255,9 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   }
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
     && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && b === bytes![i])
-    && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])) return lastRead.set;
+    && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
+    // A stale file may since be committed, which changes no time
+    && !lastRead.set.stale.size) return lastRead.set;
   const set = readValuesUncached(markdown, documentPath, resolver, files);
   lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set } : undefined;
   return set;
@@ -485,7 +487,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // gives the same, as two CSV files' B2, which is warned of once
     if (read.cells?.size) {
       const prefix = file.prefix ? file.prefix + '.' : '';
-      const earlier = cellFiles.find(other => other.prefix.toLowerCase() === prefix.toLowerCase() && [...read.cells!.keys()].some(address => other.cells.has(address)));
+      // By whole key, lowercased as cellIndex keys them, so a sheet-qualified
+      // `Results.B2` meets prefix=Results's `B2`
+      const mine = new Set([...read.cells.keys()].map(address => (prefix + address).toLowerCase()));
+      const earlier = cellFiles.find(other => [...other.cells.keys()].some(address => mine.has((other.prefix + address).toLowerCase())));
       if (earlier) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + earlier.file + ', which are used; give one of them a prefix=.');
       cellFiles.push({ cells: read.cells, prefix, file: absolute });
     }
@@ -663,7 +668,9 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
     return { line: list[0].line, value: { kind: 'missing' }, list };
   }
   const warnings: string[] = [];
-  const visit = (node: ValueTree, key: string, parent?: string, name?: string): void => {
+  // `named`: under a record visited by its term, nested records are not
+  // named again, or each level of records would double the work
+  const visit = (node: ValueTree, key: string, parent?: string, name?: string, named = false): void => {
     if (node.kind === 'leaf') {
       if (!key) return;
       const had = values.get(key);
@@ -710,7 +717,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
             else index.set(safe, field);
           }
         }
-        if (!node.column) visit(child, full, owner, safe);
+        if (!node.column) visit(child, full, owner, safe, named);
       }
       // Two ordinary rows of one key whose fields differ: neither shows
       const plain = key && index.size && !node.column && !node.repeated;
@@ -725,19 +732,19 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
       }
     } else if (node.items.length === 1) {
-      visit(node.items[0], key, parent, name);
+      visit(node.items[0], key, parent, name, named);
     } else {
       const list = fieldOf(node);
       if (key && list && !values.has(key) && !lists.has(key)) lists.set(key, { ...list, parent, name });
-      node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index)));
+      node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index), undefined, undefined, named));
       // A data frame's records, as jsonlite writes broom::tidy(), each also by
       // its term, as a table's row is, so `wt.estimate` and `wt` with a format
-      const field = recordKeyField(node.items);
+      const field = named ? undefined : recordKeyField(node.items);
       if (field) {
         for (const child of node.items) {
           const term = (child as Extract<ValueTree, { kind: 'object' }>).entries.find(([name]) => name === field)![1] as Field;
           const name = keyName((term.value as { text: string }).text);
-          visit(child, key ? key + '.' + name : name);
+          visit(child, key ? key + '.' + name : name, undefined, undefined, true);
         }
       }
     }
@@ -755,10 +762,19 @@ const RECORD_KEY_FIELDS = ['term', 'variable', 'parm', 'var', 'parameter', 'Para
 function recordKeyField(items: ValueTree[]): string | undefined {
   if (items.length < 2 || !items.every(item => item.kind === 'object')) return undefined;
   const records = items as Extract<ValueTree, { kind: 'object' }>[];
-  return RECORD_KEY_FIELDS.find(field => records.every(record => {
-    const entry = record.entries.find(([name]) => name === field)?.[1];
-    return entry?.kind === 'leaf' && entry.value.kind === 'string' && entry.value.text.trim() !== '';
-  }));
+  // Only where each record's term is its own key, and none reads as a
+  // position, as a grouped model's repeated terms or a term `0` would
+  return RECORD_KEY_FIELDS.find(field => {
+    const keys = new Set<string>();
+    return records.every(record => {
+      const entry = record.entries.find(([name]) => name === field)?.[1];
+      if (entry?.kind !== 'leaf' || entry.value.kind !== 'string' || entry.value.text.trim() === '') return false;
+      const key = keyName(entry.value.text);
+      if (/^\d+$/.test(key) || keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    });
+  });
 }
 
 /** The cells of `files`, in order, by their keys lowercased, as Excel reads
@@ -1092,7 +1108,7 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
   const source = value.excel ? String(value.excel.raw) : value.text;
   if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2'
     && !/[1-9]/.test(shown.text) && /[1-9]/.test(source.replace(/[eE].*$/, ''))) {
-    return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + ' digits. Add style=sci, or style=p for a p-value, to show it.' };
+    return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + (format.digits === 1 ? ' digit' : ' digits') + '. Add style=sci, or style=p for a p-value, to show it.' };
   }
   // A number written with an exponent, as R writes a tiny p-value, which no
   // manuscript shows, unless its format is scientific
