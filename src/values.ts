@@ -4817,7 +4817,7 @@ function sheetHeader(sheet: ValueSheetIndex): number {
  * of the sheet, of which a cell at A1048576 would make a million. A grid
  * row's cells' places are its row's in the sheet, and `gridRow` gives the
  * grid row of each row that holds a cell, by its place among them (see
- * sheetRowAt). Each cell's text and value made from SheetJS's cell as
+ * sheetRowAt). Each cell's text and value made from the cell the reader keeps as
  * they're asked for (see valueCell).
  */
 function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; gridRow: Int32Array } {
@@ -5162,7 +5162,7 @@ function noValues(flat: FlatValues & { lazy: LazyTable }): FlatValues & { lazy: 
 
 /**
  * A workbook's values (see flattenWorkbook), each sheet's table read
- * lazily (see lazyTable), its cells kept as SheetJS read them (see
+ * lazily (see lazyTable), its cells kept as the .xlsx reader read them (see
  * valueWorkbook), a few bytes a cell beside them; or why it's read
  * eagerly (see EagerReason): a sheet's table that isn't plain, a key of
  * the first sheet without its name that a sheet gives too, or two sheets'
