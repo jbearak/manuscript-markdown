@@ -99,7 +99,6 @@ file close h
 
 ### In Python
 
-
 ```python
 import json
 json.dump({"age": {"estimate": 41.237}, "n": 1250}, open("results.json", "w"))
