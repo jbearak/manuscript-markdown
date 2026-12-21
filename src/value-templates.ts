@@ -45,10 +45,10 @@ function parse(text: string): Template | string {
 // known (see formattedValue), as `min90` and `max90`
 const builtin = new Map(Object.entries({
   est: '{est}', lo: '{lo}', hi: '{hi}', ci: '{lo} to {hi}', 'est-ci': '{est} ({lo} to {hi})',
-  apa: '{est:2}, 95% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}',
-  'apa-ci': '{est:2}, 95% CI [{lo:2}, {hi:2}]',
-  nejm: '{est:2} (95% CI, {lo:2} to {hi:2}); P={p:p2}',
-  'nejm-ci': '{est:2} (95% CI, {lo:2} to {hi:2})',
+  apa: '{est:2}, {level}% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}',
+  'apa-ci': '{est:2}, {level}% CI [{lo:2}, {hi:2}]',
+  nejm: '{est:2} ({level}% CI, {lo:2} to {hi:2}); P={p:p2}',
+  'nejm-ci': '{est:2} ({level}% CI, {lo:2} to {hi:2})',
   p: 'p = {p:p}',
 }).map(([name, text]) => {
   // A journal format's two digits for the estimate and bounds are its

@@ -52,3 +52,23 @@ describe('digits= on a journal format', () => {
     expect(shownValue(set, 'hp', { format: 'mine', digits: '4' })).toEqual({ text: '-0.03 [-0.05, -0.01]' });
   });
 });
+
+describe('the confidence level of a journal format', () => {
+  // broom::tidy(m, conf.int = TRUE, conf.level = 0.9), whose columns don't say 90%
+  const TIDY = '[{"term":"wt","estimate":-5.34,"conf.low":-6.29,"conf.high":-4.4,"p.value":1.3e-10},{"term":"x","estimate":1,"conf.low":0,"conf.high":2,"p.value":0.5}]';
+  test('is 95 unless said, by level= on the shortcode or the file, or a conf.level field', () => {
+    expect(shownValue(read('m.json', TIDY), 'wt', { format: 'apa-ci' })).toEqual({ text: '-5.34, 95% CI [-6.29, -4.40]' });
+    expect(shownValue(read('m.json', TIDY), 'wt', { format: 'apa-ci', level: '90' })).toEqual({ text: '-5.34, 90% CI [-6.29, -4.40]' });
+    const file = readValues('---\nvalues: m.json level=0.9\n---\n', DOC, resolver({ '/paper/m.json': TIDY }));
+    expect(shownValue(file, 'wt', { format: 'nejm-ci' })).toEqual({ text: '-5.34 (90% CI, -6.29 to -4.40)' });
+    // dplyr::mutate(conf.level = 0.9) before write_json
+    const field = read('f.json', '[{"term":"wt","estimate":-5.34,"conf.low":-6.29,"conf.high":-4.4,"conf.level":0.9},{"term":"x","estimate":1,"conf.low":0,"conf.high":2,"conf.level":0.9}]');
+    expect(shownValue(field, 'wt', { format: 'apa-ci' })).toEqual({ text: '-5.34, 90% CI [-6.29, -4.40]' });
+  });
+
+  test('warns where one said differs from the interval\'s own, and refuses one that isn\'t a level', () => {
+    const parm = read('p.csv', 'parm,estimate,min90,max90\nmpg,-49.5,-200,100\n');
+    expect(shownValue(parm, 'mpg', { format: 'apa-ci', level: '95' })).toEqual({ text: '-49.50, 95% CI [-200.00, 100.00]', warning: 'mpg: The level is 95% but the interval is 90%.' });
+    expect(shownValue(read('m.json', TIDY), 'wt', { format: 'apa-ci', level: '150' }).warning).toBe('wt: level=150 isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.');
+  });
+});

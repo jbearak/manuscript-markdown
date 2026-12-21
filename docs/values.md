@@ -16,6 +16,7 @@ The shortcode is Quarto's `{{< var >}}`, and a Quarto project's `_variables.yml`
 | `leading-zero=` | `{{< var r leading-zero=no >}}` | `no` writes `.05` |
 | `format=` | `{{< var age format=est-ci >}}` | An estimate, its interval or both, or your own template (see [Estimates and intervals](#estimates-and-intervals)) |
 | `est=`, `lo=`, `hi=`, `ci=`, `p=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
+| `level=` | `{{< var age format=apa level=90 >}}` | The confidence level `{level}` shows, as 90 or 0.9 |
 
 An option it doesn't know, as `digts=`, is warned of, and an option given twice keeps the shortcode from being read, with a warning (see [Typos](#typos)).
 
@@ -216,13 +217,13 @@ Five journal formats are built in.
 
 | Format | Template | `{{< var age format=… >}}` |
 | --- | --- | --- |
-| `apa` | `{est:2}, 95% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}` | 0.21, 95% CI [0.11, 0.31], p < .001 |
-| `apa-ci` | `{est:2}, 95% CI [{lo:2}, {hi:2}]` | 0.21, 95% CI [0.11, 0.31] |
-| `nejm` | `{est:2} (95% CI, {lo:2} to {hi:2}); P={p:p2}` | 0.21 (95% CI, 0.11 to 0.31); P<0.001 |
-| `nejm-ci` | `{est:2} (95% CI, {lo:2} to {hi:2})` | 0.21 (95% CI, 0.11 to 0.31) |
+| `apa` | `{est:2}, {level}% CI [{lo:2}, {hi:2}], p = {p:p,leading-zero=no}` | 0.21, 95% CI [0.11, 0.31], p < .001 |
+| `apa-ci` | `{est:2}, {level}% CI [{lo:2}, {hi:2}]` | 0.21, 95% CI [0.11, 0.31] |
+| `nejm` | `{est:2} ({level}% CI, {lo:2} to {hi:2}); P={p:p2}` | 0.21 (95% CI, 0.11 to 0.31); P<0.001 |
+| `nejm-ci` | `{est:2} ({level}% CI, {lo:2} to {hi:2})` | 0.21 (95% CI, 0.11 to 0.31) |
 | `p` | `p = {p:p}` | p < 0.001 |
 
-Each says 95% CI; where the interval's level is known to be another, as Stata's `min90` and `max90`, the format warns. Redefine one in the frontmatter to change it, as any other. For a p-value standing alone, write `{{< var age format=p >}}`, which writes its `p =` or `p <` itself.
+`{level}` is the interval's confidence level: the shortcode's `level=`, else the row's `conf.level` field, else `level=` on the file's line in `values:`, else the level the interval itself says, as Stata's `min90` and `max90`, else 95. `broom::tidy(model, conf.int = TRUE, conf.level = 0.9)` writes no level in its columns, so say it, as `values: model.json level=90`, or add the column before writing, as `dplyr::mutate(conf.level = 0.9)`. Where a level said differs from one the interval says, the format warns. Redefine one in the frontmatter to change it, as any other. For a p-value standing alone, write `{{< var age format=p >}}`, which writes its `p =` or `p <` itself.
 
 ### Choosing the columns
 

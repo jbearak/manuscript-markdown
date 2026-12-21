@@ -354,6 +354,14 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   }
   for (const name of placeholders) {
     const role = name === 'est' || name === 'lo' || name === 'hi' ? name : undefined;
+    // {level}, where no field is named level: the interval's confidence level
+    if (name === 'level' && !row?.fields.has('level')) {
+      const level = confidenceLevel(options.level, row, bounds?.level);
+      if (typeof level === 'string') { fail(level); continue; }
+      if (level.warning && !warnings.includes(key + ': ' + level.warning)) warnings.push(key + ': ' + level.warning);
+      displays.set('level', () => ({ text: String(level.level) }));
+      continue;
+    }
     if (!role && cell) { fail('A cell has no field {' + name + '}.'); continue; }
     if (role && errors[role]) { fail(errors[role]!); continue; }
     const located = role && parts[role];
@@ -446,6 +454,24 @@ function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own
   const found = [...row?.fields ?? []].filter(([name]) => isPName(name));
   if (found.length === 1) return { name: found[0][0], field: found[0][1] };
   return found.length ? 'Several fields could be the p-value: ' + found.map(([name]) => name).join(', ') + '. Choose one with p=.' : 'No p-value field for {p}. Choose one with p=.';
+}
+
+/** The fields that give a row's confidence level, as 0.9 or 90 */
+const LEVEL_FIELDS = ['conf.level', 'conf_level', 'ci.level', 'ci_level', 'cilevel'];
+
+/** The confidence level {level} shows: the shortcode's level=, else the
+ *  row's conf.level field, else its file's level=, else the level the
+ *  interval itself says, as Stata's min90, else 95, as a journal's CI
+ *  most often is; with a warning where one given differs from the
+ *  interval's own, or why it can't be read */
+function confidenceLevel(option: string | undefined, row: LoadedRow | undefined, known: number | undefined): { level: number; warning?: string } | string {
+  const field = LEVEL_FIELDS.map(name => row?.fields.get(name)?.value).find(value => value?.kind === 'number');
+  const given = option ?? (field?.kind === 'number' ? field.text : undefined) ?? row?.level;
+  if (given === undefined) return { level: known ?? 95 };
+  const number = Number(given);
+  if (!(number > 0 && number < 100)) return 'level=' + given + ' isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.';
+  const level = Number((number < 1 ? number * 100 : number).toPrecision(12));
+  return { level, ...(known !== undefined && known !== level ? { warning: 'The level is ' + level + '% but the interval is ' + known + '%.' } : {}) };
 }
 
 /** A format with a placeholder's own over it (see PlaceholderFormat) */

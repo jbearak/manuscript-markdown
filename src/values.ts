@@ -75,7 +75,8 @@ export interface ValueRow {
   fields: Map<string, Field>;
   column?: boolean;
 }
-export interface LoadedRow extends ValueRow { file: string; defaults: Mapping }
+/** `level`: its file's level=, the confidence level its interval has */
+export interface LoadedRow extends ValueRow { file: string; defaults: Mapping; level?: string }
 interface IndexedField { field: Field; file: string; parent?: string; name?: string }
 export interface ValueIssue { line: number; message: string; fix?: string }
 
@@ -115,7 +116,7 @@ export interface ValueSet {
 
 /** A file frontmatter lists, with its options: `prefix=`, and
  *  `header-row=`, a table's row of column names, as written */
-export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[] }
+export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[]; level?: string }
 
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
@@ -215,6 +216,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     if (option?.[1] === 'prefix') file.prefix = option[2];
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
     else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
+    else if (option?.[1] === 'level') file.level = option[2];
     else if (option && /^(est|lo|hi|ci|p)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
@@ -515,7 +517,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       if (earlier || set.shadowedRows.has(full)) continue;
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
-      else set.rows.set(full, { ...row, file: absolute, defaults });
+      else set.rows.set(full, { ...row, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
     }
     const { values, lists, rows } = read;
     loaded.push({ read: { values, lists, rows }, prefix: file.prefix ? file.prefix + '.' : '', file: absolute });
@@ -1106,7 +1108,7 @@ function jsonTree(text: string): ValueTree | { error: string } {
 }
 
 /** A shortcode's options as valueSpanAt reads them */
-export interface ValueOptions extends Mapping { digits?: string; format?: string }
+export interface ValueOptions extends Mapping { digits?: string; format?: string; level?: string }
 
 /** What a value shows, for the shortcode `shortcode` of key `key` and
  *  options `options`: its text, or undefined where `set` has no value for
@@ -1160,7 +1162,7 @@ export function rowExample(set: ValueSet, key: string) {
 }
 
 /** The options a value's shortcode reads */
-export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', 'p', ...STYLE_OPTIONS];
+export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', 'p', 'level', ...STYLE_OPTIONS];
 
 const validDigits = (digits: string) => digits === 'source' || /^\d{1,2}$/.test(digits);
 const invalidDigits = (key: string, digits: string) => '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows its shortcode.';
