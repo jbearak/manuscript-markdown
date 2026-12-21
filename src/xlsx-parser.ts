@@ -365,15 +365,19 @@ export interface ValueSheet { name: string; cells: ValueSheetCell[] }
  * A sheet's cells that hold something, as valueWorkbook keeps them: the
  * cells SheetJS made, in row then column order, by their places, so a
  * cell's text and value are made only as they're asked for (see
- * valueCell), a few bytes a cell beside SheetJS's own
+ * valueCell), a few bytes a cell beside SheetJS's own. Only its rows that
+ * hold a cell are kept, so a sheet of a cell at A1 and one at A1048576
+ * takes two rows, not 1048576; a row's place among them, from 0, isn't
+ * its row in the sheet, which `rowNumbers` gives (see sheetRowAt).
  */
 export interface ValueSheetIndex {
   name: string;
-  /** Its rows, from 0 to its last with a cell, those between with none too */
-  rows: number;
-  /** Each row's first cell's place in `cols` and `cells`, and, past the
-   *  last row's, their length */
-  rowStart: Int32Array;
+  /** Each of its rows that hold a cell, in order, by its row in the
+   *  sheet, from 0 */
+  rowNumbers: Int32Array;
+  /** Each of those rows' first cell's place in `cols` and `cells`, and,
+   *  past the last's, their length */
+  cellStart: Int32Array;
   /** Each cell's column, from 0 */
   cols: Int32Array;
   cells: XLSX.CellObject[];
@@ -383,10 +387,31 @@ export interface ValueSheetIndex {
  *  something, past MAX_VALUE_WORKBOOK_CELLS none, with `truncated` set */
 export interface ValueWorkbook { sheets: ValueSheetIndex[]; truncated: boolean }
 
-/** A cell's place among its sheet's cells, by its row and column, or -1 */
+/** The place, among a sheet's rows that hold a cell, of its row `r`, from
+ *  0, or -1 where that row holds none */
+export function sheetRowAt(sheet: ValueSheetIndex, r: number): number {
+  let lo = 0, hi = sheet.rowNumbers.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = sheet.rowNumbers[mid];
+    if (at === r) return mid;
+    if (at < r) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
+/** A cell's place among its sheet's cells, by its row and column in the
+ *  sheet, from 0, or -1 */
 export function sheetCellAt(sheet: ValueSheetIndex, r: number, c: number): number {
-  if (r < 0 || r >= sheet.rows) return -1;
-  let lo = sheet.rowStart[r], hi = sheet.rowStart[r + 1] - 1;
+  return rowCellAt(sheet, sheetRowAt(sheet, r), c);
+}
+
+/** A cell's place among its sheet's cells, by its row's place among those
+ *  that hold a cell (see sheetRowAt) and its column, or -1 */
+export function rowCellAt(sheet: ValueSheetIndex, i: number, c: number): number {
+  if (i < 0 || i >= sheet.rowNumbers.length) return -1;
+  let lo = sheet.cellStart[i], hi = sheet.cellStart[i + 1] - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const at = sheet.cols[mid];
@@ -445,10 +470,10 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   let truncated = false;
   for (const name of wb.SheetNames) {
     const data = (wb.Sheets[name] as { '!data'?: (XLSX.CellObject | null | undefined)[][] } | undefined)?.['!data'] ?? [];
-    const rowStart: number[] = [];
+    const rowNumbers: number[] = [];
+    const cellStart: number[] = [];
     const cols: number[] = [];
     const cells: XLSX.CellObject[] = [];
-    let rows = 0;
     read: for (let r = 0; r < data.length; r++) {
       const row = data[r];
       if (!row) continue;
@@ -459,13 +484,16 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
         if (!shownText(cell).trim()) continue;
         if (r > MAX_XLSX_ROW || c > MAX_XLSX_COL) continue;
         left--;
-        while (rows <= r) rowStart[rows++] = cells.length;
+        if (rowNumbers.at(-1) !== r) {
+          rowNumbers.push(r);
+          cellStart.push(cells.length);
+        }
         cols.push(c);
         cells.push(cell);
       }
     }
-    rowStart[rows] = cells.length;
-    sheets.push({ name, rows, rowStart: Int32Array.from(rowStart), cols: Int32Array.from(cols), cells });
+    cellStart.push(cells.length);
+    sheets.push({ name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: Int32Array.from(cols), cells });
     if (truncated) break;
   }
   return { sheets, truncated };
@@ -476,8 +504,9 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
 export function valueSheets(book: ValueWorkbook): { sheets: ValueSheet[]; truncated: boolean } {
   const sheets = book.sheets.map(sheet => {
     const cells: ValueSheetCell[] = [];
-    for (let r = 0; r < sheet.rows; r++) {
-      for (let i = sheet.rowStart[r]; i < sheet.rowStart[r + 1]; i++) cells.push({ r, c: sheet.cols[i], ...valueCell(sheet.cells[i]) });
+    for (let i = 0; i < sheet.rowNumbers.length; i++) {
+      const r = sheet.rowNumbers[i];
+      for (let k = sheet.cellStart[i]; k < sheet.cellStart[i + 1]; k++) cells.push({ r, c: sheet.cols[k], ...valueCell(sheet.cells[k]) });
     }
     return { name: sheet.name, cells };
   });

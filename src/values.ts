@@ -4254,47 +4254,69 @@ const workbookTruncated = () => 'The workbook has more than ' + xlsxParser().MAX
  * The row that names a sheet's columns where header-row= doesn't say, as
  * detectedHeader finds it of the eager reader's rows, each of whose cells
  * has something in it (see valueWorkbook): the first past any title, a
- * row of one cell, left of every cell below it, with a row of two below
+ * row of one cell, left of every cell below it, with a row of two below;
+ * by its place among the sheet's rows that hold a cell (see sheetRowAt),
+ * -1 of a sheet of none
  */
 function sheetHeader(sheet: ValueSheetIndex): number {
+  const { cellStart, cols } = sheet;
+  const n = sheet.rowNumbers.length;
   // Whether a row has two cells, in it or a row below, and the first column
   // of a cell in it or a row below
-  const wideBelow: boolean[] = [];
-  const leftBelow: number[] = [];
-  let first = -1;
-  for (let r = sheet.rows - 1, left = Infinity, wide = false; r >= 0; r--) {
-    const from = sheet.rowStart[r], to = sheet.rowStart[r + 1];
-    if (from === to) continue;
-    first = r;
-    left = Math.min(left, sheet.cols[from]);
+  const wideBelow = new Uint8Array(n);
+  const leftBelow = new Int32Array(n);
+  for (let i = n - 1, left = Infinity, wide = false; i >= 0; i--) {
+    const from = cellStart[i], to = cellStart[i + 1];
+    left = Math.min(left, cols[from]);
     wide ||= to - from > 1;
-    leftBelow[r] = left;
-    wideBelow[r] = wide;
+    leftBelow[i] = left;
+    wideBelow[i] = wide ? 1 : 0;
   }
-  for (let r = Math.max(first, 0); r < sheet.rows; r++) {
-    const from = sheet.rowStart[r], to = sheet.rowStart[r + 1];
-    if (from === to) continue;
-    if (!wideBelow[r]) break;
-    if (to - from === 1 && sheet.cols[from] <= leftBelow[r]) continue;
-    return r;
+  for (let i = 0; i < n; i++) {
+    const from = cellStart[i], to = cellStart[i + 1];
+    if (!wideBelow[i]) break;
+    if (to - from === 1 && cols[from] <= leftBelow[i]) continue;
+    return i;
   }
-  return first;
+  return n ? 0 : -1;
 }
 
 /**
  * A sheet's table as a TableGrid (see lazyTable), its column `key`, that
  * of its rows' keys, the grid's first, so a column's letters, names and
  * cells' places are the sheet's, `key` columns right of the grid's; its
- * rows the sheet's, a row of no cell a gap, which ends a run of cells
- * above it, as the eager reader's do; each cell's text and value made from
- * SheetJS's cell as they're asked for (see valueCell)
+ * rows the sheet's that hold a cell, with one gap, a row of no cell,
+ * between two the sheet has rows between, which ends a run of cells above
+ * it, as the eager reader's gap between rows does, however many rows it
+ * skips; so it takes a row or two a row that holds a cell, not one a row
+ * of the sheet, of which a cell at A1048576 would make a million. A grid
+ * row's cells' places are its row's in the sheet, and `gridRow` gives the
+ * grid row of each row that holds a cell, by its place among them (see
+ * sheetRowAt). Each cell's text and value made from SheetJS's cell as
+ * they're asked for (see valueCell).
  */
-function sheetGrid(sheet: ValueSheetIndex, key: number): TableGrid {
+function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; gridRow: Int32Array } {
   const parser = xlsxParser();
+  const { rowNumbers, cellStart, cols } = sheet;
+  const n = rowNumbers.length;
+  // Each grid row's place among the sheet's rows that hold a cell, -1 of
+  // a gap, and each of those rows' grid row
+  const held = new Int32Array(2 * n);
+  const gridRow = new Int32Array(n);
+  let length = 0;
   let stride = 1;
-  for (let r = 0; r < sheet.rows; r++) {
-    if (sheet.rowStart[r + 1] > sheet.rowStart[r]) stride = Math.max(stride, sheet.cols[sheet.rowStart[r + 1] - 1] - key + 1);
+  for (let i = 0; i < n; i++) {
+    if (i > 0 && rowNumbers[i] > rowNumbers[i - 1] + 1) held[length++] = -1;
+    gridRow[i] = length;
+    held[length++] = i;
+    stride = Math.max(stride, cols[cellStart[i + 1] - 1] - key + 1);
   }
+  // A grid row's row in the sheet, a gap's its first, and header-row=none's
+  // row above the first's, as tableEntries adds one, NO_HEADER
+  const sheetRow = (r: number) => (r < 0 ? NO_HEADER : held[r] >= 0 ? rowNumbers[held[r]] : rowNumbers[held[r - 1]] + 1);
+  // A grid row's place among the sheet's rows that hold a cell, -1 of a
+  // gap or a row past the last
+  const rowOf = (r: number) => (r >= 0 && r < length ? held[r] : -1);
   // The last cell made, as its text, value and date are asked for in turn
   let last = -1;
   let made: ReturnType<typeof parser.valueCell> | undefined;
@@ -4305,14 +4327,17 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): TableGrid {
     }
     return made!;
   };
-  const at = (r: number, c: number) => parser.sheetCellAt(sheet, r, c + key);
+  const at = (r: number, c: number) => parser.rowCellAt(sheet, rowOf(r), c + key);
   const letters = (c: number) => columnLetters(c + key);
-  return {
-    length: sheet.rows,
+  const grid: TableGrid = {
+    length,
     blankName: letters,
     letters,
     stride,
-    width: r => (r < sheet.rows && sheet.rowStart[r + 1] > sheet.rowStart[r] ? Math.max(0, sheet.cols[sheet.rowStart[r + 1] - 1] - key + 1) : 0),
+    width(r) {
+      const i = rowOf(r);
+      return i < 0 ? 0 : Math.max(0, cols[cellStart[i + 1] - 1] - key + 1);
+    },
     has: (r, c) => at(r, c) >= 0,
     text(r, c) {
       const i = at(r, c);
@@ -4325,13 +4350,13 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): TableGrid {
     line: () => -1,
     extra(r, c) {
       const i = at(r, c);
-      return { cell: sheetCell(sheet.name, r, c + key), ...(i >= 0 && cell(i).date ? { date: true } : {}) };
+      return { cell: sheetCell(sheet.name, sheetRow(r), c + key), ...(i >= 0 && cell(i).date ? { date: true } : {}) };
     },
-    gap: r => sheet.rowStart[r + 1] === sheet.rowStart[r],
-    // header-row=none's row above the first, as tableEntries adds one
-    place: (r, c) => sheetCell(sheet.name, r < 0 ? NO_HEADER : r, c + key),
+    gap: r => rowOf(r) < 0,
+    place: (r, c) => sheetCell(sheet.name, sheetRow(r), c + key),
     firstCellRow: 0,
   };
+  return { grid, gridRow };
 }
 
 /**
@@ -4347,9 +4372,10 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   const parser = xlsxParser();
   const warnings: string[] = [];
   /** A sheet read: its name as a key's start, its column of keys, its
-   *  table, where its header row has a cell, and its cells' fields of no
-   *  table, by place */
-  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; plain?: Map<number, Field>; left?: Map<number, Field> }
+   *  table, where its header row has a cell, with the grid row of each of
+   *  the sheet's rows that hold a cell (see sheetGrid), and its cells'
+   *  fields of no table, by place */
+  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field> }
   const parts: Part[] = [];
   const sheetNames = new Map<string, string>();
   let left = MAX_TABLE_VALUES;
@@ -4365,22 +4391,26 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     const part: Part = { sheet, key: keyName(sheet.name), first: index === 0, column: 0 };
     parts.push(part);
     const none = headerRow === NO_HEADER;
-    const top = none ? -1 : headerRow ?? sheetHeader(sheet);
+    // The header's place among the sheet's rows that hold a cell (see
+    // sheetRowAt), -1 where header-row= names a row of none
+    const top = none ? -1 : headerRow === undefined ? sheetHeader(sheet) : parser.sheetRowAt(sheet, headerRow);
     // No keys where header-row= names a row with no cell, as the eager
     // reader gives none, and links no cell to the one below it
-    if (!none && (top >= sheet.rows || sheet.rowStart[top + 1] === sheet.rowStart[top])) {
+    if (!none && top < 0) {
       part.plain = new Map();
       continue;
     }
     // Its keys' column: the first with a cell, in the header or below
     let column = Infinity;
-    for (let r = Math.max(top, 0); r < sheet.rows; r++) if (sheet.rowStart[r + 1] > sheet.rowStart[r]) column = Math.min(column, sheet.cols[sheet.rowStart[r]]);
+    for (let i = Math.max(top, 0); i < sheet.rowNumbers.length; i++) column = Math.min(column, sheet.cols[sheet.cellStart[i]]);
     part.column = column;
-    const table = lazyTableParts(sheetGrid(sheet, column), headerRow, top);
+    const { grid, gridRow } = sheetGrid(sheet, column);
+    const table = lazyTableParts(grid, headerRow, none ? -1 : gridRow[top]);
     if ('eager' in table) return table;
     left -= table.keyedRows() * table.columns;
     if (left < 0) return { eager: 'workbook-over-budget' };
     part.table = table;
+    part.gridRow = gridRow;
   }
   // The sheets of tables by their names' first parts, none two's the same,
   // so a key with a sheet's name is that sheet's
@@ -4448,24 +4478,28 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     const at = route(key, givesRow);
     return !!at && at[0].table!.flat.rows.has(at[1]);
   });
-  // A cell's field, its value's, made once
-  const made = (part: Part, r: number, c: number, i: number, below?: Field): Field => {
+  // A cell's field, its value's, made once, by its row's place among the
+  // sheet's rows that hold a cell (see sheetRowAt), as the rows below
+  // are, and its column
+  const made = (part: Part, row: number, c: number, i: number, below?: Field): Field => {
     const { value, date } = parser.valueCell(part.sheet.cells[i]);
-    return { value, line: -1, cell: sheetCell(part.sheet.name, r, c), ...(date ? { date } : {}), ...(below ? { below } : {}) };
+    return { value, line: -1, cell: sheetCell(part.sheet.name, part.sheet.rowNumbers[row], c), ...(date ? { date } : {}), ...(below ? { below } : {}) };
   };
   // A cell left of a table's keys' column, above its header, as a title,
   // and the cells below it in its column, to a row of no cell or one with
   // a cell in the keys' column, as the eager reader links them, each made
   // once, from the last of its run up
-  const leftOf = (part: Part, r: number, c: number): Field => {
+  const leftOf = (part: Part, row: number, c: number): Field => {
     const { sheet } = part;
     const left = part.left ??= new Map();
     const run: [number, number][] = [];
-    for (let k = r, i = parser.sheetCellAt(sheet, r, c); i >= 0 && !left.has(k * MAX_XLSX_COLUMNS + c);) {
+    for (let k = row, i = parser.rowCellAt(sheet, row, c); i >= 0 && !left.has(k * MAX_XLSX_COLUMNS + c);) {
       run.push([k, i]);
       i = -1;
-      while (++k < sheet.rows && sheet.rowStart[k + 1] > sheet.rowStart[k] && parser.sheetCellAt(sheet, k, part.column) < 0) {
-        i = parser.sheetCellAt(sheet, k, c);
+      // Down the rows right below it, each the row after the last, as a
+      // row of no cell ends the run
+      while (++k < sheet.rowNumbers.length && sheet.rowNumbers[k] === sheet.rowNumbers[k - 1] + 1 && parser.rowCellAt(sheet, k, part.column) < 0) {
+        i = parser.rowCellAt(sheet, k, c);
         if (i >= 0) break;
       }
       if (i < 0) break;
@@ -4479,14 +4513,15 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
       if (i < 0) below = left.get(k * MAX_XLSX_COLUMNS + c);
       else left.set(k * MAX_XLSX_COLUMNS + c, below = made(part, k, c, i, below));
     }
-    return left.get(r * MAX_XLSX_COLUMNS + c)!;
+    return left.get(row * MAX_XLSX_COLUMNS + c)!;
   };
-  // Each cell's field: a table's, of which the cell below it, or one of a
-  // sheet with no table, made once
-  const fieldOf = (part: Part, r: number, c: number, i: number): Field => {
-    if (part.table) return c < part.column ? leftOf(part, r, c) : part.table.cellField(r, c - part.column);
+  // Each cell's field, by its row's place among the sheet's rows that hold
+  // a cell: a table's, of which the cell below it, or one of a sheet with
+  // no table, made once
+  const fieldOf = (part: Part, row: number, c: number, i: number): Field => {
+    if (part.table) return c < part.column ? leftOf(part, row, c) : part.table.cellField(part.gridRow![row], c - part.column);
     let field = part.plain!.get(i);
-    if (!field) part.plain!.set(i, field = made(part, r, c, i));
+    if (!field) part.plain!.set(i, field = made(part, row, c, i));
     return field;
   };
   const byKey = new Map(parts.map(part => [part.key, part]));
@@ -4499,14 +4534,15 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     if (!match) return undefined;
     let c = 0;
     for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
-    const r = Number(match[2]) - 1;
-    const i = parser.sheetCellAt(part!.sheet, r, c - 1);
-    return i < 0 ? undefined : fieldOf(part!, r, c - 1, i);
+    const row = parser.sheetRowAt(part!.sheet, Number(match[2]) - 1);
+    const i = parser.rowCellAt(part!.sheet, row, c - 1);
+    return i < 0 ? undefined : fieldOf(part!, row, c - 1, i);
   }, function* () {
     for (const part of parts) {
       const { sheet } = part;
-      for (let r = 0; r < sheet.rows; r++) {
-        for (let i = sheet.rowStart[r]; i < sheet.rowStart[r + 1]; i++) {
+      for (let row = 0; row < sheet.rowNumbers.length; row++) {
+        const r = sheet.rowNumbers[row];
+        for (let i = sheet.cellStart[row]; i < sheet.cellStart[row + 1]; i++) {
           const address = columnLetters(sheet.cols[i]) + (r + 1);
           yield part.key + '.' + address;
           if (part.first) yield address;
@@ -4526,7 +4562,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     pushAll(headers, own.map(header => ({ ...header, sheet: prefix, ...(header.row ? { row: prefix + header.row } : {}) })));
     if (part === bare) pushAll(headers, own);
   }
-  if (headerRow !== undefined && headerRow !== NO_HEADER && !book.sheets.some(sheet => headerRow < sheet.rows && sheet.rowStart[headerRow + 1] > sheet.rowStart[headerRow])) {
+  if (headerRow !== undefined && headerRow !== NO_HEADER && !book.sheets.some(sheet => parser.sheetRowAt(sheet, headerRow) >= 0)) {
     warnings.push(noSheetRow(headerRow));
   }
   // Its keys given twice, each sheet's with its name, then the first's

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import * as XLSX from '@e965/xlsx';
+import JSZip from 'jszip';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, type EagerReason, type FlatValues, type ValueSet } from './values';
@@ -2430,6 +2431,181 @@ describe('the lazy reader of a workbook', () => {
     expect(counts.collide).toBeGreaterThan(500);
     expect(counts.collideSheets).toBeGreaterThan(400);
   }, 240_000);
+});
+
+/** A sheet's last row, 1048576, from 0 */
+const LAST_SHEET_ROW = 1048575;
+
+/**
+ * A random sparse workbook: each sheet's cells as sheetCells makes them,
+ * its rows moved down by gaps of one row to a hundred thousand, below
+ * empty rows at its top at times, and, at times, a row at the sheet's
+ * last, 1048576; with the header rows to read it by, from its first
+ * sheet's rows (from 0): its first, one in a gap and the first past it,
+ * the last and one past it; and each sheet's cells' addresses, as
+ * `B1048576`. Written with its rows together, then moved in its sheets'
+ * XML, as SheetJS writes each row of a sheet's range, a million of one of
+ * a cell at A1048576.
+ */
+async function sparseWorkbook(next: () => number): Promise<{ bytes: Uint8Array; names: string[]; written: string[][]; headerRows: (number | undefined)[] }> {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const book = XLSX.utils.book_new();
+  const names: string[] = [];
+  const written: string[][] = [];
+  // Each sheet's rows' rows in the sheet, from 0, by the rows written
+  const moves: number[][] = [];
+  const far = next() < 0.25;
+  for (let s = 1 + Math.floor(next() * 3); s > 0; s--) {
+    let name = SHEET_NAMES[Math.floor(next() * SHEET_NAMES.length)];
+    while (names.includes(name)) name += '2';
+    names.push(name);
+    const cells = sheetCells(next);
+    // Each row's row in the sheet, past gaps of empty rows, one row's to a
+    // hundred thousand's, and empty rows above the first at times
+    const moved: number[] = [];
+    let at = next() < 0.3 ? pick([1, 2, 40, 70000]) : 0;
+    for (let r = 0; r < 40; r++) {
+      if (r > 0 && next() < 0.2 && at < 600_000) at += pick([1, 2, 3, 50, 4000, 100000]);
+      moved.push(at + r);
+    }
+    const sheet: XLSX.WorkSheet = {};
+    const addresses: string[] = [];
+    let last = { r: 0, c: 0 }, left = Infinity;
+    for (const [address, cell] of cells) {
+      const { r, c } = XLSX.utils.decode_cell(address);
+      sheet[address] = cell;
+      addresses.push(XLSX.utils.encode_cell({ r: moved[r], c }));
+      last = { r: Math.max(last.r, r), c: Math.max(last.c, c) };
+      left = Math.min(left, c);
+    }
+    // A row at the sheet's last, its key in the column of its first cell
+    if (far && cells.size && next() < 0.8) {
+      const r = last.r + 1;
+      moved[r] = LAST_SHEET_ROW;
+      sheet[XLSX.utils.encode_cell({ r, c: left })] = { t: 's', v: pick(['far', 'k1', 'a.b', 'age']) };
+      addresses.push(XLSX.utils.encode_cell({ r: LAST_SHEET_ROW, c: left }));
+      const cell = workbookCell(next);
+      if (cell) {
+        sheet[XLSX.utils.encode_cell({ r, c: left + 1 })] = cell;
+        addresses.push(XLSX.utils.encode_cell({ r: LAST_SHEET_ROW, c: left + 1 }));
+      }
+      last = { r, c: Math.max(last.c, left + 1) };
+    }
+    if (addresses.length) sheet['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: last });
+    XLSX.utils.book_append_sheet(book, sheet, name);
+    written.push(addresses);
+    moves.push(moved);
+  }
+  const bytes = await movedRows(book, moves);
+  const firstRows = [...new Set(written[0].map(address => XLSX.utils.decode_cell(address).r))].sort((a, b) => a - b);
+  const headerRows = new Set<number | undefined>([undefined, -2]);
+  if (firstRows.length) headerRows.add(firstRows[0]);
+  const gap = firstRows.findIndex((r, i) => i > 0 && r - firstRows[i - 1] > 1);
+  if (gap > 0) headerRows.add(firstRows[gap - 1] + 1).add(firstRows[gap]);
+  if (far) headerRows.add(LAST_SHEET_ROW).add(LAST_SHEET_ROW + 1);
+  return { bytes, names, written, headerRows: [...headerRows] };
+}
+
+/**
+ * A workbook written with each sheet's rows moved, `moves[s][r]` the row,
+ * from 0, of sheet s's row r, in its XML, as SheetJS writes each row of a
+ * sheet's range, a million of one of a cell at A1048576, and this writes
+ * only those with a cell
+ */
+async function movedRows(book: XLSX.WorkBook, moves: number[][]): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+  for (const [s, moved] of moves.entries()) {
+    const path = 'xl/worksheets/sheet' + (s + 1) + '.xml';
+    const xml = await zip.file(path)!.async('string');
+    const row = (r: string) => String(moved[Number(r) - 1] + 1);
+    zip.file(path, xml
+      .replace(/<row r="(\d+)"/g, (_, r: string) => '<row r="' + row(r) + '"')
+      .replace(/<c r="([A-Z]+)(\d+)"/g, (_, c: string, r: string) => '<c r="' + c + row(r) + '"')
+      .replace(/<dimension ref="([A-Z]+\d+):([A-Z]+)(\d+)"/, (_, from: string, c: string, r: string) => '<dimension ref="' + from + ':' + c + row(r) + '"'));
+  }
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+/** A sheet's cell's place, as `Results!B2` or `'Sheet 2'!B2` */
+const sheetPlace = (name: string, address: string) => (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) ? name : "'" + name.replace(/'/g, "''") + "'") + '!' + address;
+
+describe('the lazy reader of a sparse workbook', () => {
+  test('agrees with the eager one, and with the cells written, on 400 random workbooks of rows far apart, header-row= past a gap and at the last row', async () => {
+    const next = random(20261221);
+    const counts = { lazy: 0, far: 0, farLazy: 0, gapHeader: 0, afterGap: 0, farHeader: 0, leading: 0 };
+    for (let i = 0; i < 400; i++) {
+      const { bytes, names, written, headerRows } = await sparseWorkbook(next);
+      for (const headerRow of headerRows) {
+        const { eager, lazy } = bothWorkbooks(bytes, headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), 'far', 'k1', 'a.b', 'age', ...names.map(name => keyName(name) + '.far')];
+        expect({ names, headerRow, ...snapshot(lazy), sizes: [lazy.values.size, lazy.rows.size] }).toEqual({ names, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ names, headerRow, lookups: lookups(lazy, probes) }).toEqual({ names, headerRow, lookups: lookups(eager, probes) });
+        const placesOf = (flat: FlatValues) => [...flat.values].map(([key, field]) => [key, field.cell ?? '']);
+        expect({ names, headerRow, places: placesOf(lazy) }).toEqual({ names, headerRow, places: placesOf(eager) });
+        const rowsOf = (flat: FlatValues) => [...flat.rows].map(([key, row]) => [key, row.cell ?? '', row.line]);
+        expect({ names, headerRow, rows: rowsOf(lazy) }).toEqual({ names, headerRow, rows: rowsOf(eager) });
+        const cellsOf = (flat: FlatValues) => [...flat.cells!].map(([key, field]) => [key, JSON.stringify(field)]);
+        expect({ names, headerRow, cells: cellsOf(lazy) }).toEqual({ names, headerRow, cells: cellsOf(eager) });
+        // Each sheet's cells by the addresses they were written at, but a
+        // sheet's whose name gives an earlier one's keys
+        for (const flat of [lazy, eager]) {
+          const expected: [string, string][] = [];
+          const seen = new Set<string>();
+          names.forEach((name, s) => {
+            if (seen.has(keyName(name).toLowerCase())) return;
+            seen.add(keyName(name).toLowerCase());
+            for (const address of written[s]) {
+              expected.push([keyName(name) + '.' + address, sheetPlace(name, address)]);
+              if (s === 0) expected.push([address, sheetPlace(name, address)]);
+            }
+          });
+          expect({ names, headerRow, cells: [...flat.cells!].map(([key, field]) => [key, field.cell!]).sort() }).toEqual({ names, headerRow, cells: expected.sort() });
+          // A row's place, but a column's, a cell written
+          const places = new Set(names.flatMap((name, s) => written[s].map(address => sheetPlace(name, address))));
+          for (const [key, row] of flat.rows) if (!row.column && row.cell) expect({ key, cell: row.cell, written: places.has(row.cell) }).toEqual({ key, cell: row.cell, written: true });
+        }
+        const farRow = headerRows.includes(LAST_SHEET_ROW);
+        if (farRow) counts.far++;
+        if (!lazy.lazy) continue;
+        counts.lazy++;
+        if (farRow && [...lazy.cells!.keys()].some(key => key.endsWith(String(LAST_SHEET_ROW + 1)))) counts.farLazy++;
+        if (written.some(addresses => addresses.length && !addresses.some(address => /^[A-Z]+1$/.test(address)))) counts.leading++;
+        const has = (r: number) => written[0].some(address => XLSX.utils.decode_cell(address).r === r);
+        if (headerRow === LAST_SHEET_ROW) counts.farHeader++;
+        else if (headerRow !== undefined && headerRow >= 0 && !has(headerRow)) counts.gapHeader++;
+        else if (headerRow !== undefined && headerRow > 0 && !has(headerRow - 1) && lazy.rows.size) counts.afterGap++;
+      }
+    }
+    // Enough of each kind read lazily to test it at all
+    expect(counts.lazy).toBeGreaterThan(1200);
+    expect(counts.farLazy).toBeGreaterThan(300);
+    expect(counts.leading).toBeGreaterThan(500);
+    expect(counts.gapHeader).toBeGreaterThan(200);
+    expect(counts.afterGap).toBeGreaterThan(150);
+    expect(counts.farHeader).toBeGreaterThan(40);
+  }, 240_000);
+});
+
+describe('a workbook of 100 sheets, each of a row at A1 and one at A1048576', () => {
+  test('is read lazily and eagerly, each sheet\'s far row by its own address', async () => {
+    const book = XLSX.utils.book_new();
+    for (let s = 1; s <= 100; s++) {
+      XLSX.utils.book_append_sheet(book, { A1: { t: 's', v: 'key' }, B1: { t: 's', v: 'value' }, A2: { t: 's', v: 'x' }, B2: { t: 'n', v: s }, '!ref': 'A1:B2' }, 'S' + s);
+    }
+    const bytes = await movedRows(book, Array.from({ length: 100 }, () => [0, LAST_SHEET_ROW]));
+    const { eager, lazy } = bothWorkbooks(bytes, undefined);
+    expect(lazy.lazy).toBeDefined();
+    for (const flat of [lazy, eager]) {
+      expect(flat.warnings).toEqual([]);
+      expect(['x', 'S1.x', 'S5.x', 'S100.x'].map(key => [shown(flat.values.get(key)?.value), flat.values.get(key)?.cell])).toEqual([['number:1', 'S1!B1048576'], ['number:1', 'S1!B1048576'], ['number:5', 'S5!B1048576'], ['number:100', 'S100!B1048576']]);
+      expect(flat.rows.get('S5.x')?.cell).toBe('S5!A1048576');
+      expect(['A1048576', 'S5.B1048576', 'S100.A1', 'S5.B2', 'B2'].map(key => flat.cells!.get(key)?.cell)).toEqual(['S1!A1048576', 'S5!B1048576', 'S100!A1', undefined, undefined]);
+      expect([flat.values.size, flat.rows.size, flat.cells!.size]).toEqual([202, 101, 404]);
+    }
+    // header-row= the far row, which has no row below it, gives no keys
+    const far = bothWorkbooks(bytes, LAST_SHEET_ROW);
+    expect([far.lazy.values.size, far.eager.values.size, far.lazy.cells!.get('S5.B1048576')?.cell]).toEqual([0, 0, 'S5!B1048576']);
+  });
 });
 
 describe('a workbook of more cells than are read', () => {
