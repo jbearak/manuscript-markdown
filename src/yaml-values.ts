@@ -161,6 +161,18 @@ export function plainYamlTree(text: string): YamlRead | undefined {
   return tape && ('error' in tape ? tape : { tree: tapeTree(tape), warnings: [] });
 }
 
+/**
+ * Why plainYamlTape leaves a text to the package: a tab or control
+ * character; a flow collection, as `[1, 2]` or `{}`; a block scalar, as
+ * `|`; an anchor, alias or tag; a double-quoted scalar with an escape; a
+ * scalar over more than one line; a `?` or `<<` key, or one longer than
+ * 1000 characters; a second document or `---` with more on its line;
+ * nothing but comments; deeper than MAX_VALUE_DEPTH; or anything else,
+ * as YAML the package reads as an error.
+ */
+export type YamlNotPlain = 'tab-or-control' | 'flow-collection' | 'block-scalar' | 'anchor' | 'alias' | 'tag' | 'escape' | 'multi-line-scalar'
+  | 'complex-key' | 'merge-key' | 'long-key' | 'documents' | 'empty' | 'too-deep' | 'other';
+
 /** A plain YAML leaf's kind, as plainYamlTape records it: a plain scalar,
  *  one in single or double quotes, or none, as `n:` has */
 const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5;
@@ -178,8 +190,11 @@ const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5;
  * closing quote; a mapping's line is its key's, its dash's, or 0 at the
  * top, as packageYamlTree gives a mapping's row.
  */
-export function plainYamlTape(text: string): ValueTape | { error: string } | undefined {
-  if (NOT_PLAIN_RE.test(text)) return undefined;
+export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) => void): ValueTape | { error: string } | undefined {
+  if (NOT_PLAIN_RE.test(text)) {
+    notPlain?.('tab-or-control');
+    return undefined;
+  }
   // The line being read: where it starts and ends, before any \r, its
   // number, where the next starts, and the column of what's left to read
   // of it, -1 past the last line and -2 at a document marker
@@ -187,7 +202,19 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
   let failed = false;
   // Its nodes up to the most a file may have, past which it's an error
   const tape = new TapeWriter(text, MAX_YAML_NODES);
-  const fail = (): -1 => { failed = true; return -1; };
+  // Why it isn't plain, the first reason found
+  let reason: YamlNotPlain | undefined;
+  const fail = (why: YamlNotPlain): -1 => {
+    reason ??= why;
+    failed = true;
+    return -1;
+  };
+  // Why a scalar or key can't start at `p`, by its first character
+  const startReason = (p: number): YamlNotPlain => {
+    const c = text[p];
+    return c === '[' || c === '{' ? 'flow-collection' : c === '|' || c === '>' ? 'block-scalar' : c === '&' ? 'anchor' : c === '*' ? 'alias'
+      : c === '!' ? 'tag' : c === '?' ? 'complex-key' : 'other';
+  };
 
   // Moves to the next line with more than spaces and a comment
   const advance = (): void => {
@@ -250,7 +277,7 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
       const key = quoted(p);
       if (!key || text.charCodeAt(key.end) !== COLON || !(key.end + 1 === lineEnd || text.charCodeAt(key.end + 1) === SPACE)) return -1;
       // YAML's key is at most 1024 characters
-      if (key.end - p > 1000) return fail();
+      if (key.end - p > 1000) return fail('long-key');
       keyFrom = p;
       keyTo = key.end;
       keyText = key.text;
@@ -263,7 +290,8 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
       if (d === COLON && (j + 1 === lineEnd || text.charCodeAt(j + 1) === SPACE)) {
         let end = j;
         while (text.charCodeAt(end - 1) === SPACE) end--;
-        if (j - p > 1000 || end - p === 2 && text.startsWith('<<', p)) return fail();
+        if (j - p > 1000) return fail('long-key');
+        if (end - p === 2 && text.startsWith('<<', p)) return fail('merge-key');
         keyFrom = p;
         keyTo = end;
         keyText = undefined;
@@ -274,24 +302,27 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
   };
   // A scalar that starts at `p` and ends the line, as a leaf, and moves past it
   const scalar = (p: number, depth: number): number => {
-    if (depth > MAX_VALUE_DEPTH) return fail();
+    if (depth > MAX_VALUE_DEPTH) return fail('too-deep');
     const c = text.charCodeAt(p);
     let kind: number, end: number;
     if (c === QUOTE || c === DOUBLE_QUOTE) {
       const read = quoted(p);
-      if (!read) return fail();
+      if (!read) {
+        const close = text.indexOf(text[p], p + 1);
+        return fail(c === DOUBLE_QUOTE && close >= 0 && close < lineEnd ? 'escape' : 'multi-line-scalar');
+      }
       let q = read.end;
       while (q < lineEnd && text.charCodeAt(q) === SPACE) q++;
-      if (q < lineEnd && !(text.charCodeAt(q) === HASH && q > read.end)) return fail();
+      if (q < lineEnd && !(text.charCodeAt(q) === HASH && q > read.end)) return fail('other');
       kind = c === QUOTE ? Y_SINGLE : Y_DOUBLE;
       end = read.end;
     } else {
-      if (!plainStart(p)) return fail();
+      if (!plainStart(p)) return fail(startReason(p));
       end = lineEnd;
       for (let j = p + 1; j < lineEnd; j++) {
         const d = text.charCodeAt(j);
         if (d === HASH && text.charCodeAt(j - 1) === SPACE) { end = j; break; }
-        if (d === COLON && (j + 1 === lineEnd || text.charCodeAt(j + 1) === SPACE)) return fail();
+        if (d === COLON && (j + 1 === lineEnd || text.charCodeAt(j + 1) === SPACE)) return fail('other');
       }
       while (text.charCodeAt(end - 1) === SPACE) end--;
       kind = Y_PLAIN;
@@ -300,7 +331,7 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
     advance();
     return id;
   };
-  const missing = (line: number, depth: number): number => (depth > MAX_VALUE_DEPTH ? fail() : tape.leaf(Y_MISSING, 0, 0, line));
+  const missing = (line: number, depth: number): number => (depth > MAX_VALUE_DEPTH ? fail('too-deep') : tape.leaf(Y_MISSING, 0, 0, line));
 
   // The block that starts at the current line's column: a sequence, or a
   // mapping at `line`
@@ -308,7 +339,7 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
 
   // The sequence whose items' dashes are at the current column
   const sequence = (depth: number): number => {
-    if (depth > MAX_VALUE_DEPTH) return fail();
+    if (depth > MAX_VALUE_DEPTH) return fail('too-deep');
     const at = col;
     const id = tape.node(TAPE_ARRAY, lineStart + at, lineNo);
     const base = tape.top;
@@ -328,20 +359,20 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
       if (item < 0) return -1;
       tape.push(item);
     }
-    if (col > at) return fail();
+    if (col > at) return fail('multi-line-scalar');
     tape.close(id, base);
     return id;
   };
 
   // The mapping whose keys are at the current column
   const mapping = (depth: number, line: number): number => {
-    if (depth > MAX_VALUE_DEPTH) return fail();
+    if (depth > MAX_VALUE_DEPTH) return fail('too-deep');
     const at = col;
     const id = tape.node(TAPE_OBJECT, lineStart + at, line);
     const base = tape.top;
     while (col === at) {
       const after = keyAt(lineStart + at);
-      if (after < 0) return fail();
+      if (after < 0) return fail(startReason(lineStart + at));
       const name = tape.nameOf(depth, tape.top - base, keyFrom, keyTo, keyText);
       const keyLine = lineNo;
       let p = after;
@@ -352,13 +383,13 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
         // A block under the key, or a sequence at its column
         value = col > at ? block(depth + 1, keyLine) : col === at && isItem(lineStart + at) ? sequence(depth + 1) : missing(keyLine, depth + 1);
       } else {
-        value = isItem(p) ? fail() : scalar(p, depth + 1);
+        value = isItem(p) ? fail('other') : scalar(p, depth + 1);
       }
       if (value < 0) return -1;
       tape.name[value] = name;
       tape.push(value);
     }
-    if (col > at) return fail();
+    if (col > at) return fail('multi-line-scalar');
     tape.close(id, base);
     return id;
   };
@@ -366,9 +397,15 @@ export function plainYamlTape(text: string): ValueTape | { error: string } | und
   advance();
   // One `---` first
   if (col === -2 && lineEnd - lineStart === 3 && text.startsWith('---', lineStart)) advance();
-  if (col < 0) return undefined;
+  if (col < 0) {
+    notPlain?.('empty');
+    return undefined;
+  }
   const top = block(0, 0);
-  if (top < 0 || failed || col !== -1) return undefined;
+  if (top < 0 || failed || col !== -1) {
+    notPlain?.(reason ?? (col === -2 ? 'documents' : 'other'));
+    return undefined;
+  }
   if (tape.size > MAX_YAML_NODES) return { error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' };
   return tape.finish(plainLeaf);
 }

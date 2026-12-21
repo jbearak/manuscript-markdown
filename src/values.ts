@@ -20,6 +20,7 @@ import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
 import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
+import type { YamlNotPlain } from './yaml-values';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
@@ -1355,7 +1356,8 @@ export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 export function flattenJson(text: string): FlatValues | { error: string } {
   // Found as asked for, where no key is given twice (see lazyJson)
   const lazy = lazyTables ? lazyJson(text) : undefined;
-  if (lazy) return lazy;
+  if (lazy && !('eager' in lazy)) return lazy;
+  if (lazy) readEagerly(lazy.eager);
   const tree = jsonTree(text);
   return 'error' in tree ? tree : flattenTree(tree, true);
 }
@@ -1459,8 +1461,15 @@ const J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6;
 
 /** What scanJson and tapeKeys throw where lazyValues doesn't read a text,
  *  which jsonTree or the YAML reader, and flattenTree, then read, with
- *  jsonTree's error where it has one */
-const NOT_LAZY = new Error('read eagerly');
+ *  jsonTree's error where it has one: why, as a test is told (see
+ *  EagerReason) */
+class NotLazy {
+  constructor(readonly reason: EagerReason) {}
+}
+const NOT_LAZY = new NotLazy('json-not-scanned');
+const NAMES_MEET = new NotLazy('names-meet');
+const TERMS_MEET = new NotLazy('terms-meet');
+const ONE_RECORD_TERM_MEETS = new NotLazy('one-record-term-meets');
 
 /** A JSON string's escapes but \u, as jsonTree reads them */
 const JSON_ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
@@ -1700,12 +1709,12 @@ function tapeKeys(tape: ValueTape): TapeKeys {
     }
     const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
     if (n <= 16) {
-      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (partsMeet(key[names[a]], key[names[b]])) throw NOT_LAZY;
+      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (partsMeet(key[names[a]], key[names[b]])) throw NAMES_MEET;
     } else {
       const seen = new Set(names.map(id => key[id]));
-      if (seen.size < n) throw NOT_LAZY;
+      if (seen.size < n) throw NAMES_MEET;
       for (const part of seen) {
-        for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) if (seen.has(part.slice(0, dot))) throw NOT_LAZY;
+        for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) if (seen.has(part.slice(0, dot))) throw NAMES_MEET;
       }
     }
     lastNames = names;
@@ -1746,17 +1755,17 @@ function tapeKeys(tape: ValueTape): TapeKeys {
       // No alias where a field of the record has its term's name
       for (let m = 0; m < count(record); m++) if (key[name[child(record, m)]] === term) return;
       // Its `0` and term beside its own fields' names
-      if (partsMeet('0', term)) throw NOT_LAZY;
+      if (partsMeet('0', term)) throw ONE_RECORD_TERM_MEETS;
       for (let m = 0; m < count(record); m++) {
         const part = key[name[child(record, m)]];
-        if (partsMeet(part, '0') || partsMeet(part, term)) throw NOT_LAZY;
+        if (partsMeet(part, '0') || partsMeet(part, term)) throw ONE_RECORD_TERM_MEETS;
       }
     } else {
       // Its terms beside each other and its places
       for (const term of found.keys()) {
         for (let dot = term.indexOf('.'); dot >= 0; dot = term.indexOf('.', dot + 1)) {
           const head = term.slice(0, dot);
-          if (found.has(head) || isPlace(head, n)) throw NOT_LAZY;
+          if (found.has(head) || isPlace(head, n)) throw TERMS_MEET;
         }
       }
     }
@@ -1773,12 +1782,12 @@ function tapeKeys(tape: ValueTape): TapeKeys {
  *  two of its keys could be one, or jsonTree reads it: where it isn't valid
  *  JSON, or nests deeper than MAX_VALUE_DEPTH, for jsonTree's error, or a
  *  number is longer than jsonTree reads */
-function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined {
+function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   let tape: ValueTape;
   try {
     tape = scanJson(text);
   } catch (error) {
-    if (error === NOT_LAZY) return undefined;
+    if (error instanceof NotLazy) return { eager: error.reason };
     throw error;
   }
   return lazyValues(tape);
@@ -1796,12 +1805,12 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
  * leaves as not unique, which only a leaf it visits twice, as a tree that
  * holds a node twice, tells apart, and a tape holds each once.
  */
-function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undefined {
+function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   let keys: TapeKeys;
   try {
     keys = tapeKeys(tape);
   } catch (error) {
-    if (error === NOT_LAZY) return undefined;
+    if (error instanceof NotLazy) return { eager: error.reason };
     throw error;
   }
   const { kind, line, name, first, children } = tape;
@@ -2908,6 +2917,61 @@ export function readTablesEagerly(eager: boolean): void {
   lazyTables = !eager;
 }
 
+/**
+ * Why a values file the lazy readers would read is read eagerly, its every
+ * value made as tableEntries or flattenTree makes it, at about 1.5 KB a
+ * cell, where R's own reader takes about a tenth of that:
+ *
+ * - `table-no-header`: header-row=none, so no row names its columns.
+ * - `table-header-past-end`: header-row= names a row past the table's last.
+ * - `table-no-rows`: no row is below the header.
+ * - `table-one-cell-header`: the header has no cell past the keys' column.
+ * - `table-colon-headings`: each heading is an equation and a variable, as
+ *   `eq:var`.
+ * - `table-modelsummary`: the header is modelsummary's part, term and
+ *   statistic, whose rows tableEntries reads as a layout.
+ * - `table-statistic-span`: a table read by column too, as a key names a
+ *   statistic, whose interval heading spans two columns.
+ * - `table-statistic-repeated-headings`: a table read by column too whose
+ *   headings repeat, as a Stata matrix's equations over its variables in
+ *   two header rows, as putexcel writes them.
+ * - `table-dotted-alias`: a key has a dot, and a span gives a format alias.
+ * - `table-dotted-columns`: a key and a heading have a dot.
+ * - `table-keys-collide`: two of its cells give one key, as a one-column
+ *   table's row `a.b` and row `a`'s column `b` do.
+ * - `json-not-scanned`: the text isn't JSON, nests deeper than
+ *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
+ *   jsonTree gives its error or reads it.
+ * - `names-meet`: two names of one object give one key, or could, as `a b`
+ *   and `a_b`, or `conf` and `conf.low`.
+ * - `terms-meet`: a record's term starts with another's or a place's, as
+ *   `x` and `x.y`, or `1.5`.
+ * - `one-record-term-meets`: a one-record array's term or `0` meets its
+ *   record's fields' names.
+ * - `yaml-…`: a YAML text outside the subset plainYamlTape reads (see
+ *   YamlNotPlain), which the `yaml` package reads.
+ * - `xlsx`: a workbook, which SheetJS reads in full before any cell is
+ *   asked for.
+ */
+export type EagerReason = 'table-no-header' | 'table-header-past-end' | 'table-no-rows' | 'table-one-cell-header' | 'table-colon-headings'
+  | 'table-modelsummary' | 'table-statistic-span' | 'table-statistic-repeated-headings' | 'table-dotted-alias' | 'table-dotted-columns'
+  | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
+  | `yaml-${YamlNotPlain}` | 'xlsx';
+
+/** A test's record of each eager read and its reason, or none */
+let eagerReads: ((reason: EagerReason) => void) | undefined;
+
+/** For a test: be told of each values file read eagerly, and why, where
+ *  the lazy readers are on (see readTablesEagerly), or no longer */
+export function onEagerRead(record: ((reason: EagerReason) => void) | undefined): void {
+  eagerReads = record;
+}
+
+/** A values file read eagerly, for `reason` */
+function readEagerly(reason: EagerReason): void {
+  if (lazyTables) eagerReads?.(reason);
+}
+
 /** A table, JSON file or YAML file read lazily (see lazyTable and
  *  lazyValues): its rows' fields' names, for a values file line's defaults */
 export interface LazyTable {
@@ -3301,15 +3365,17 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
   };
 }
 
-function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | undefined {
+function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   // The header's row, which header-row=none, NO_HEADER, isn't, and the
   // rows above it, as a report's title
   const top = headerRow ?? foundHeader(grid);
-  if (top < 0 || grid.length < top + 2) return undefined;
+  if (top < 0) return { eager: 'table-no-header' };
+  if (grid.length <= top) return { eager: 'table-header-past-end' };
+  if (grid.length < top + 2) return { eager: 'table-no-rows' };
   const header = Array.from({ length: grid.width(top) }, (_, c) => grid.text(top, c) ?? '');
   const names = header.slice(1).map((cell, i) => cell.trim() || grid.blankName(i + 1));
   const colKeys = names.map(keyName);
-  if (!colKeys.length) return undefined;
+  if (!colKeys.length) return { eager: 'table-one-cell-header' };
   // Each column's first column of its key, by column, as a heading given
   // twice, as two models' side by side, gives its key once, the first
   // column's, and a row's field of it once, the first column's marked as
@@ -3325,9 +3391,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     firstCol.push(first);
   });
   const filled = header.slice(1).map(cell => cell.trim()).filter(Boolean);
-  if (filled.length && filled.every(name => name.includes(':'))) return undefined;
-  if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return undefined;
-  if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return undefined;
+  if (filled.length && filled.every(name => name.includes(':'))) return { eager: 'table-colon-headings' };
+  if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
+  if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
   // Each row's key and each key's first row (see RowKeys)
   const keys = grid.source ? textRowKeys(grid, grid.source, top) : hashedRowKeys(grid, top);
   const { order, repeated, dotted, transposed } = keys;
@@ -3364,12 +3430,12 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }
   // Not one read by column too, whose column rows a nameless bound's
   // column names otherwise (see tableEntries)
-  if (transposed && (spanned || last > headerLast)) return undefined;
+  if (transposed && (spanned || last > headerLast)) return { eager: 'table-statistic-span' };
   // Nor one read by column too whose headings repeat, as a Stata matrix's
   // equation over its variable in two header rows, which tableEntries
   // reads as a layout, or whose column rows are its columns' of a key
   // of their own only; which is rare, so the eager reader reads it
-  if (transposed && repeatedCols.length) return undefined;
+  if (transposed && repeatedCols.length) return { eager: 'table-statistic-repeated-headings' };
   // The format alias of each bound's nameless column, as `_E`, by column,
   // but where it's a column's name: in each keyed row, beside its value
   // by the column's number, or, past the header, `beyond`, its only value,
@@ -3391,12 +3457,13 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // give `a.b.c` and so do row `a.b` and column `c`, or a one-column
   // table's row `a.b` and row `a`'s column `b`, which the eager reader
   // warns of, nor where a key has a dot and a format alias may be a key's
-  if (dotted && (aliasCol.size || colKeys.some(key => key.includes('.')))) return undefined;
+  if (dotted && aliasCol.size) return { eager: 'table-dotted-alias' };
+  if (dotted && colKeys.some(key => key.includes('.'))) return { eager: 'table-dotted-columns' };
   if (dotted && single) {
     const suffix = '.' + colKeys[0];
     for (const r of order) {
       const key = keys.key(r);
-      if (key.endsWith(suffix) && rowIndex.get(key.slice(0, -suffix.length)) !== undefined) return undefined;
+      if (key.endsWith(suffix) && rowIndex.get(key.slice(0, -suffix.length)) !== undefined) return { eager: 'table-keys-collide' };
     }
   }
   const values = new Map<number, Value>();
@@ -3767,7 +3834,8 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     // only as asked for; else its cells' strings, as parseCsv gives them
     const cells = scanCsv(content, delimiter, { excelText, truncate: { cells: MAX_TABLE_VALUES } });
     const lazy = lazyTable(csvGrid(cells, forced), headerRow);
-    if (lazy) {
+    if ('eager' in lazy) readEagerly(lazy.eager);
+    else {
       if (cells.truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + cells.length + ' rows, counting any header row, were read.');
       return lazy;
     }
@@ -3831,6 +3899,7 @@ const workbookCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues
 export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
   const cached = workbookCache.get(bytes)?.get(headerRow);
   if (cached) return cached;
+  readEagerly('xlsx');
   let read: ReturnType<typeof import('./xlsx-parser').valueSheets>;
   try {
     read = xlsxParser().valueSheets(bytes);
@@ -3944,7 +4013,8 @@ export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | 
   // naming them, the grid's row past the variables' names, and its first
   // variable each observation's key, found only as asked for
   const lazy = lazyTables ? lazyTable(dtaGrid(read), headerRow === undefined ? 0 : headerRow + 1) : undefined;
-  if (lazy) {
+  if (lazy && 'eager' in lazy) readEagerly(lazy.eager);
+  else if (lazy) {
     if (read.truncated) lazy.warnings.push(truncation);
     return keep(lazy);
   }
@@ -4014,9 +4084,17 @@ const yamlValues = (): typeof import('./yaml-values') => require('./yaml-values'
  *  twice (see lazyValues), from its nodes (see plainYamlTape) */
 export function flattenYaml(text: string): FlatValues | { error: string } {
   const yaml = yamlValues();
-  const tape = lazyTables ? yaml.plainYamlTape(text) : undefined;
-  if (tape) return 'error' in tape ? tape : lazyValues(tape) ?? flattenTree(tapeTree(tape));
+  let notPlain: YamlNotPlain | undefined;
+  const tape = lazyTables ? yaml.plainYamlTape(text, why => { notPlain = why; }) : undefined;
+  if (tape && 'error' in tape) return tape;
+  if (tape) {
+    const lazy = lazyValues(tape);
+    if (!('eager' in lazy)) return lazy;
+    readEagerly(lazy.eager);
+    return flattenTree(tapeTree(tape));
+  }
   // Text that isn't plain, which the package reads, without a second look
+  if (notPlain) readEagerly(`yaml-${notPlain}`);
   const read = lazyTables ? yaml.packageYamlTree(text) : yaml.yamlTree(text);
   if ('error' in read) return read;
   const flat = flattenTree(read.tree);
