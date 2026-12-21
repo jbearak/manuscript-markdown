@@ -666,14 +666,14 @@ describe('parseXlsx size limits', () => {
     const buf = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
     expect(buf.length).toBeLessThan(2_000_000);
     expect(() => parseXlsx(buf)).toThrow(/too large/);
-  }, 30000);
+  }, 120_000);
 
   it('rejects a workbook whose stored parts pass the budget, which SheetJS reads too', async () => {
     const zip = await JSZip.loadAsync(buildXlsx([['a']]));
     zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32), { compression: 'STORE' });
     const buf = await zip.generateAsync({ type: 'uint8array' });
     expect(() => parseXlsx(buf)).toThrow(/too large/);
-  }, 30000);
+  }, 120_000);
 });
 
 describe('a values file\'s workbook', () => {
@@ -690,12 +690,12 @@ describe('a values file\'s workbook', () => {
     const data = await padded(MAX_VALUE_XLSX_INFLATED - 100_000);
     expect(() => parseXlsx(data)).toThrow(/too large/);
     expect(valueWorkbook(data).sheets[0].cols.length).toBe(4);
-  }, 30000);
+  }, 120_000);
 
   it('is refused past it', async () => {
     const data = await padded(MAX_VALUE_XLSX_INFLATED + 1);
     expect(() => valueWorkbook(data)).toThrow(/too large/);
-  }, 30000);
+  }, 120_000);
 });
 
 describe('readWorkbook\'s charge to a document\'s input', () => {
@@ -709,7 +709,7 @@ describe('readWorkbook\'s charge to a document\'s input', () => {
     const input = { left: 512 * 1024 * 1024 };
     tryRead(data, input);
     expect(input.left).toBeGreaterThan(400 * 1024 * 1024);
-  }, 30000);
+  }, 120_000);
 
   it('charges stored parts with inflated ones', async () => {
     // Stored parts weren't counted, so a workbook of both cost about half

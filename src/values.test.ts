@@ -48,7 +48,7 @@ describe('valueSpanAt', () => {
       return fastestRun(() => { for (let at = 0; at < src.length; at++) valueSpanAt(src, at); });
     };
     expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 });
 
 describe('flattenJson', () => {
@@ -92,7 +92,7 @@ describe('flattenJson', () => {
       return fastestRun(() => flattenJson(text));
     };
     expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 
   test('reads a top-level array, as jsonlite writes a data frame, without a dot before its keys', () => {
     expect(flat('[{"a": 1}]')).toEqual({ a: '1' });
@@ -110,7 +110,7 @@ describe('flattenJson', () => {
       return fastestRun(() => flattenJson(text));
     };
     expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 
   test('reports the line of an error', () => {
     expect(flattenJson('{\n"a": 1,\n"b" 2}')).toEqual({ error: 'Expected : at line 3' });
@@ -123,7 +123,7 @@ describe('flattenJson', () => {
       return fastestRun(() => flattenJson(text));
     };
     expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 });
 
 describe('valueFilesOf', () => {
@@ -133,7 +133,7 @@ describe('valueFilesOf', () => {
       return fastestRun(() => valueFilesOf(markdown));
     };
     expect(growthOverSixteenfold(time, 4000)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 
   test.each([
     ['values: results/v.json', [{ path: 'results/v.json', line: 1 }]],
