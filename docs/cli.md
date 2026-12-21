@@ -112,6 +112,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--always-use-comment-ids` | DOCX→MD | Give even non-overlapping comments IDs | `false` |
 | `--tracked-change-attribution` | DOCX→MD | Keep each tracked change's author and time as [attribution](criticmarkup.md#change-attribution) after it | `false` |
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
+| `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does | `false` |
 | `--help` | both | Show help message | — |
 | `--version` | both | Show version number | — |
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |

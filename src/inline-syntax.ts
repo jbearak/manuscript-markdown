@@ -303,8 +303,9 @@ const VALUE_KEY_CHAR_RE = /[A-Za-z0-9_.-]/;
 const VALUE_OPTION_CHAR_RE = /[A-Za-z0-9_.-]/;
 
 /**
- * The value shortcode at `start`, which ends by `max`: `{{<`, spaces or
- * tabs, `var` or `cell`, spaces or tabs, a key, options as `name=value`, then
+ * The value shortcode at `start`, which ends by `max`: `{{<`, optional
+ * spaces or tabs, as Quarto reads `{{<var n>}}`, `var` or `cell`, spaces
+ * or tabs, a key, options as `name=value`, then
  * optional spaces or tabs and `>}}`, all on one line. A key is letters,
  * digits, `_`, `-` and `.`, not starting or ending with `.`, none of which
  * is syntax anywhere a shortcode can be, as a table's cell or a tracked
@@ -319,7 +320,7 @@ export function valueSpanAt(src: string, start: number, max = src.length): Value
   if (!src.startsWith('{{<', start)) return undefined;
   let at = start + 3;
   const blanks = (): number => { const from = at; while (at < max && (src[at] === ' ' || src[at] === '\t')) at++; return at - from; };
-  if (blanks() === 0) return undefined;
+  blanks();
   const shortcode: ValueShortcode | undefined = src.startsWith('var', at) ? 'var' : src.startsWith('cell', at) ? 'cell' : undefined;
   if (!shortcode) return undefined;
   at += shortcode.length;
@@ -342,4 +343,56 @@ export function valueSpanAt(src: string, start: number, max = src.length): Value
     if (at === valueFrom) return undefined;
     options[name] = src.slice(valueFrom, at);
   }
+}
+
+/** Text that is nearly a value's shortcode but isn't one (see
+ *  valueNearMissAt): the offset past its `>}}`, why it isn't read, and the
+ *  shortcode it may have meant, where one would be read */
+export interface ValueNearMiss { end: number; message: string; fix?: string }
+
+/**
+ * Text at `start`, before `max`, that a writer meant as a value's
+ * shortcode but valueSpanAt doesn't read: `{{<`, `var` or `cell` in any
+ * case, and a `>}}` later on the line, as `{{< VAR n >}}`,
+ * `{{< var (Intercept).estimate >}}` (broom's term as written) or
+ * `{{< var n digits="2" >}}`, with no { or } inside. The preview and
+ * export show it as text, with the reason, so a typo is never silent. Only
+ * where valueSpanAt reads none. Each { or } ends the scan, so text of many
+ * `{{<` takes linear time.
+ */
+export function valueNearMissAt(src: string, start: number, max = src.length): ValueNearMiss | undefined {
+  if (!src.startsWith('{{<', start)) return undefined;
+  // The line's first >}}, within a shortcode's reach, before any { or }
+  // that may start other syntax, as a tracked change, which it leaves to
+  // read; so a run of {{< scans each once
+  const limit = Math.min(max, start + 1000);
+  let close = -1;
+  for (let i = start + 3; i + 3 <= limit; i++) {
+    const c = src[i];
+    if (c === '\n' || c === '\r' || c === '{' || c === '}') break;
+    if (src.startsWith('>}}', i)) { close = i; break; }
+  }
+  if (close < 0) return undefined;
+  // Words, a quoted one with its spaces, as `"age 18-24"`
+  const words = src.slice(start + 3, close).match(/[^ \t"']*(?:"[^"]*"|'[^']*')[^ \t]*|[^ \t]+/g) ?? [''];
+  const name = words[0].toLowerCase();
+  if (name !== 'var' && name !== 'cell') return undefined;
+  const end = close + 3;
+  if (words.length < 2) return { end, message: 'It names no key, so it isn\'t read as a value.' };
+  const reasons: string[] = [];
+  if (words[0] !== name) reasons.push('a shortcode\'s name is lower case, as `' + name + '`');
+  // A name's other characters, as values.ts gives them in keys
+  const unquoted = /^(["'])(.*)\1$/.exec(words[1])?.[2];
+  if (unquoted !== undefined) reasons.push('a key isn\'t in quotes');
+  const written = unquoted ?? words[1];
+  const key = written.replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^\.+|\.+$/g, dots => '_'.repeat(dots.length));
+  if (key !== written) reasons.push('a key has only letters, digits, `_`, `.` and `-`, other characters as `_`, as `' + key + '`');
+  const options = words.slice(2).map(option => option.replace(/^([A-Za-z0-9_.-]+)=(["'])(.*)\2$/, (_, optionName: string, _quote: string, value: string) => optionName + '=' + value));
+  if (options.some((option, i) => option !== words[i + 2])) reasons.push('an option\'s value isn\'t in quotes');
+  const fix = '{{< ' + [name, key, ...options].join(' ') + ' >}}';
+  const fixed = valueSpanAt(fix, 0);
+  if (!reasons.length || !fixed || fixed.end !== fix.length) {
+    return { end, message: 'It isn\'t read as a value: a key and each option\'s name and value have only letters, digits, `_`, `.` and `-`, as `{{< var age.estimate digits=2 >}}`.' };
+  }
+  return { end, message: 'It isn\'t read as a value: ' + reasons.join('; ') + '.', fix };
 }

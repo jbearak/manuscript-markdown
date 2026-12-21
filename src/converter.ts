@@ -1303,6 +1303,9 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     if ((c === '+' || c === '-') && next === c && text[i + 2] === '}') escaped.add(i + 1);
     // Word's text that reads as a value's shortcode, which isn't a value's
     // field's (see resolveValueFields), as one a coauthor typed
+    // Not text nearly one (see valueNearMissAt), which export writes as
+    // text, a typo's as an escaped one's, so a typo still warns after a
+    // trip through Word, and an escaped one warns, falsely, once back
     if (c === '{' && next === '{' && text[i + 2] === '<' && valueSpanAt(text, i)) escaped.add(i);
     if (c === '\\') {
       // Not before a line feed, as a line break's, but before raw HTML's

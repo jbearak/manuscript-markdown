@@ -20,6 +20,7 @@ export const FRONTMATTER_MENU_SETTINGS: readonly FrontmatterMenuSetting[] = [
 	{ key: 'value-digits', label: 'Value Decimal Digits', group: 'document' },
 	{ key: 'value-decimal-mark', label: 'Value Decimal Mark', group: 'document' },
 	{ key: 'value-digit-grouping', label: 'Value Digit Grouping', group: 'document' },
+	{ key: 'value-strict', label: 'Stop Export on Value Warnings', group: 'document' },
 
 	{ key: 'font', label: 'Body Font', group: 'typography' },
 	{ key: 'font-size', label: 'Body Font Size', group: 'typography' },

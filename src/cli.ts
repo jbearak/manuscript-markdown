@@ -174,6 +174,8 @@ export interface CliOptions {
   to?: 'docx' | 'pdf';
   /** Print the licenses of the fonts PDF export bundles */
   licenses?: boolean;
+  /** Stop, writing nothing, at any value's warning (see strictValues) */
+  strict?: boolean;
 }
 
 const DEFAULT_CSL_CACHE_DIR = path.join(os.homedir(), '.manuscript-markdown', 'csl-cache');
@@ -216,6 +218,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.version = true;
     } else if (arg === '--licenses') {
       options.licenses = true;
+    } else if (arg === '--strict') {
+      options.strict = true;
     } else if (arg === '--force') {
       options.force = true;
     } else if (arg === '--replace-target') {
@@ -336,6 +340,7 @@ Options:
   --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
   --force                         Overwrite outputs, replacing symlinks with files
+  --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF)
   --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx or pdf (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
@@ -611,6 +616,7 @@ async function runMdToDocx(options: CliOptions) {
     colors: options.colors,
     documentPath: options.inputPath,
     embedResolver,
+    strictValues: options.strict,
   });
 
   const warnings = [...result.warnings];

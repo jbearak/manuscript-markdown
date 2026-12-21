@@ -5,7 +5,12 @@ import { embedLineBreaks, MAX_EMBED_CELLS, type HtmlTableMeta, type HtmlTableRow
  * Handles quoted fields with embedded newlines, escaped quotes (""), and
  * fields containing the delimiter.
  */
-export function parseCsv(content: string, delimiter: string, options?: { excelText?: (row: number, column: number) => void }): string[][] {
+export function parseCsv(content: string, delimiter: string, options?: {
+  excelText?: (row: number, column: number) => void;
+  /** Past this many cells, the rows that fit, with this called, in place
+   *  of refusing the table past an embed's limit */
+  truncate?: { cells: number; truncated: () => void };
+}): string[][] {
   if (!content || content.trim() === '') return [];
 
   const rows: string[][] = [];
@@ -14,15 +19,18 @@ export function parseCsv(content: string, delimiter: string, options?: { excelTe
   // The table's cells, rows times its widest row, as export pads each
   // row to it: refuse past the embed limit as soon as the parse gets there
   let widest = 0;
+  const limit = options?.truncate?.cells ?? MAX_EMBED_CELLS;
+  let over = false;
   const pushField = (field: string) => {
     row.push(field);
     if (row.length > widest) widest = row.length;
-    if ((rows.length + 1) * widest > MAX_EMBED_CELLS) {
-      throw new Error('The table is too large to embed (limit ' + MAX_EMBED_CELLS + ' cells)');
+    if ((rows.length + 1) * widest > limit) {
+      if (!options?.truncate) throw new Error('The table is too large to embed (limit ' + MAX_EMBED_CELLS + ' cells)');
+      over = true;
     }
   };
 
-  while (i < content.length) {
+  while (i < content.length && !over) {
     // esttab forces text with ="…". Only the values reader opts in.
     if (options?.excelText && content.startsWith('="', i)) {
       options.excelText(rows.length, row.length);
@@ -68,6 +76,21 @@ export function parseCsv(content: string, delimiter: string, options?: { excelTe
       rows.push(row);
       row = [];
     }
+  }
+  if (over) {
+    options!.truncate!.truncated();
+    // The rows whole within the limit, at the widest of those kept, not
+    // of the row refused
+    let kept = 0;
+    let width = 0;
+    for (const done of rows) {
+      const next = Math.max(width, done.length);
+      if ((kept + 1) * next > limit) break;
+      width = next;
+      kept++;
+    }
+    rows.length = kept;
+    return rows;
   }
   if (row.length) rows.push(row);
   return rows;

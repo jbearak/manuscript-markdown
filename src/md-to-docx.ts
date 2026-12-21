@@ -538,6 +538,9 @@ export interface MdToDocxOptions {
   embedResolver?: import('./embed-preprocess').EmbedResolver;
   /** Maximum .dta file size in bytes (default 10 MB). */
   maxDtaFileSize?: number;
+  /** Stop, throwing, at any value's warning, as frontmatter
+   *  `value-strict: true` does (the CLI's --strict) */
+  strictValues?: boolean;
 }
 
 export interface MdToDocxResult {
@@ -687,6 +690,7 @@ export interface DocxGenState {
   crossRefs?: CrossRef[]; // the cross-references written so far, each a field whose caption is known once the document is (see withCrossRefs)
   values?: ValueSet; // what the frontmatter's `values:` files give, which each value's field shows (see valueFieldXml)
   valueWarnings?: Set<string>; // the warnings about values given so far, each once
+  valueProblems?: string[]; // those of a value that shows its shortcode or may show the wrong text, which value-strict stops at
   valueTextLeft?: number; // how many more characters values' fields may write (see MAX_VALUE_FIELD_TEXT)
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
   captionedImages: Set<MdRun>; // the images of figures, which take a caption, and of no others (see figureImageOf)
@@ -1348,11 +1352,21 @@ const MAX_VALUE_FIELD_TEXT = 64 * 1_048_576;
  * its instruction w:delInstrText, as a deleted REF field's.
  */
 function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = false): string {
-  const { src, shortcode, key, options } = run.value!;
+  const { src, shortcode, key, options, problem } = run.value!;
+  const warned = state.valueWarnings ??= new Set();
+  const warn = (message: string) => {
+    if (warned.has(message)) return;
+    warned.add(message);
+    state.warnings.push(message);
+    (state.valueProblems ??= []).push(message);
+  };
+  // Nearly a shortcode, which Word gets as text (see valueNearMissAt)
+  if (problem) {
+    warn(src + ': ' + problem);
+    return '<w:r>' + rPr + (deleted ? delText(src) : wt(src)) + '</w:r>';
+  }
   const { text, warnings, missing } = resolveValue(state.values, key, options, shortcode);
   const shown = text ?? src;
-  const warned = state.valueWarnings ??= new Set();
-  const warn = (message: string) => { if (!warned.has(message)) { warned.add(message); state.warnings.push(message); } };
   // Past the document's budget, as a long value used often, its shortcode
   // as text, which a field's instruction and result would each hold, and
   // every value's after it, so a value is a field only before the first
@@ -2655,18 +2669,38 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   if (targets.has(label)) (state.labelsCaptioned ??= new Set()).add(label);
   else targets.set(label, { bookmark: name, text });
   let runs = captionRuns;
+  // A value within a tracked change, written as its Markdown below, whose
+  // problem value-strict stops at as it does a value's outside
+  const nested = (list: MdRun[]): MdRun[] => list.flatMap(run => [...(run.innerRuns ?? []), ...(run.oldRuns ?? []), ...(run.newRuns ?? [])].flatMap(inner => [inner, ...nested([inner])]));
+  for (const run of nested(runs)) {
+    if (!run.value?.problem) continue;
+    const warning = run.value.src + ': ' + run.value.problem;
+    const warned = state.valueWarnings ??= new Set();
+    if (warned.has(warning)) continue;
+    warned.add(warning);
+    state.warnings.push(warning);
+    (state.valueProblems ??= []).push(warning);
+  }
   // A value, as its text, which import reads in no caption, so that Word
   // shows the number, not the shortcode, though it comes back as text
   if (runs.some(run => run.value)) {
+    const warned = state.valueWarnings ??= new Set();
     runs = runs.map(run => {
       if (!run.value) return run;
-      const { text } = resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
-      const rest = { ...run, text: text ?? run.value.src };
+      const { src, problem } = run.value;
+      const { text, warnings } = problem ? { text: undefined, warnings: [src + ': ' + problem] } : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
+      // Its warnings, as a value's outside a caption, which value-strict stops at
+      for (const warning of warnings) {
+        if (warned.has(warning)) continue;
+        warned.add(warning);
+        state.warnings.push(warning);
+        (state.valueProblems ??= []).push(warning);
+      }
+      const rest = { ...run, text: text ?? src };
       delete rest.value;
       return rest;
     });
     const message = 'The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.';
-    const warned = state.valueWarnings ??= new Set();
     if (!warned.has(message)) { warned.add(message); state.warnings.push(message); }
   }
   if (!runs.every(captionKeeps)) {
@@ -6279,8 +6313,22 @@ export async function convertMdToDocx(
   for (const path of Object.keys(zip.files)) {
     if (zip.files[path]?.dir) delete (zip.files as Record<string, unknown>)[path];
   }
+  // Nothing written where a value has a warning under value-strict: the
+  // files' own and each use's, as the editor shows them
+  if (options?.strictValues || values.strict) {
+    const problems = [...new Set([...values.warnings, ...(state.valueProblems ?? [])])];
+    if (problems.length) throw new ValueStrictError(problems);
+  }
   // DEFLATE compression prevents Word from marking the file as modified on open.
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
   const docx = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
   return { docx, warnings: [...new Set(state.warnings)] };
+}
+
+/** The error export throws under value-strict (see strictValues) */
+export class ValueStrictError extends Error {
+  constructor(readonly problems: string[]) {
+    super('Export stopped because value-strict is on and ' + (problems.length === 1 ? 'a value has a warning' : problems.length + ' values have warnings') + ':\n' + problems.map(problem => '- ' + problem).join('\n'));
+    this.name = 'ValueStrictError';
+  }
 }

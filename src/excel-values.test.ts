@@ -352,9 +352,10 @@ describe('review fixes', () => {
     expect(shownValue(set, 'x.v', { digits: 'source' }).text).toBe(shown);
   });
 
-  test('the first sheet\'s keys without its name come before a later sheet\'s', () => {
+  test('the first sheet\'s keys without its name and a later sheet\'s that differ show the shortcode', () => {
     const set = book([['First', [['k', 'estimate'], ['age', 1]]], ['age', [['k', 'v'], ['estimate', 2]]]])('values: w.xlsx');
-    expect(shownValue(set, 'age.estimate', {}).text).toBe('1');
+    expect(shownValue(set, 'age.estimate', {})).toEqual({ warning: 'Value `age.estimate` is given twice, at First!B2 and age!B2, as `1` and `2`, so it shows its shortcode.' });
+    expect(shownValue(set, 'First.age.estimate', {}).text).toBe('1');
   });
 
   test('a title left of the table doesn\'t move the column of row keys', () => {

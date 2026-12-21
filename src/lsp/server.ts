@@ -641,11 +641,13 @@ connection.onCodeAction(params => {
 	const doc = documents.get(uri);
 	if (!doc || !isMarkdownUri(uri, doc.languageId)) return [];
 	const { set, listed } = valuesFor(doc);
-	if (!set.issues.some(issue => issue.fix)) return [];
-	return findValueProblems(doc.getText(), set, [], listed).flatMap(problem => {
+	const text = doc.getText();
+	const nearMisses = scanValues(text).filter(usage => usage.fix);
+	if (!set.issues.some(issue => issue.fix) && !nearMisses.length) return [];
+	return findValueProblems(text, set, nearMisses, listed).flatMap(problem => {
 		if (!problem.fix || problem.end < doc.offsetAt(params.range.start) || problem.start > doc.offsetAt(params.range.end)) return [];
 		const range = Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end));
-		return [{ title: 'Quote the value template', kind: 'quickfix', edit: { changes: { [uri]: [{ range, newText: problem.fix }] } } }];
+		return [{ title: problem.fixTitle ?? 'Quote the value template', kind: 'quickfix', edit: { changes: { [uri]: [{ range, newText: problem.fix }] } } }];
 	});
 });
 
@@ -1381,7 +1383,8 @@ function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
 function validateValues(doc: TextDocument): void {
 	const text = doc.getText();
 	const { set, listed } = valuesFor(doc);
-	const problems = findValueProblems(text, set, listed ? scanValues(text) : [], listed);
+	const usages = scanValues(text);
+	const problems = findValueProblems(text, set, listed ? usages : usages.filter(usage => usage.problem), listed);
 	valueDiagnostics.set(doc.uri, problems.map(problem => ({
 		severity: problem.severity === 'warning' ? DiagnosticSeverity.Warning : DiagnosticSeverity.Information,
 		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),

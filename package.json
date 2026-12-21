@@ -306,6 +306,10 @@
         "title": "Value Digit Grouping"
       },
       {
+        "command": "manuscript-markdown.setFrontmatter.value-strict",
+        "title": "Stop Export on Value Warnings"
+      },
+      {
         "command": "manuscript-markdown.setFrontmatter.font",
         "title": "Body Font"
       },
@@ -1150,6 +1154,11 @@
           "command": "manuscript-markdown.setFrontmatter.value-digit-grouping",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "3_values@4"
+        },
+        {
+          "command": "manuscript-markdown.setFrontmatter.value-strict",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "3_values@5"
         }
       ],
       "markdown.frontmatter.typography": [

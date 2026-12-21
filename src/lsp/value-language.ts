@@ -127,7 +127,8 @@ function fileName(path: string): string {
 /** The usage of `usages` whose shortcode holds `offset`, from its first {
  *  to just past its last }: of two side by side, the one that starts there */
 export function valueUsageAt(usages: readonly ValueUsage[], offset: number): ValueUsage | undefined {
-	return usages.find(usage => offset >= usage.start && offset < usage.end) ?? usages.find(usage => offset === usage.end);
+	const read = usages.filter(usage => !usage.problem);
+	return read.find(usage => offset >= usage.start && offset < usage.end) ?? read.find(usage => offset === usage.end);
 }
 
 /** A hover's Markdown for `usage`: what it shows, or why it shows its
@@ -156,6 +157,8 @@ export interface ValueProblem {
 	/** A key that isn't given, which export writes as its shortcode */
 	severity: 'warning' | 'information';
 	fix?: string;
+	/** The quick fix's title, where it isn't quoting a template */
+	fixTitle?: string;
 }
 
 /**
@@ -170,8 +173,13 @@ export interface ValueProblem {
  */
 export function findValueProblems(text: string, set: ValueSet, usages: readonly ValueUsage[], listed: boolean): ValueProblem[] {
 	const problems: ValueProblem[] = [];
+	// Text nearly a shortcode, whether or not the document lists files
+	for (const usage of usages) {
+		if (usage.problem) problems.push({ start: usage.start, end: usage.end, message: usage.problem, severity: 'warning', ...(usage.fix ? { fix: usage.fix, fixTitle: 'Change to ' + usage.fix } : {}) });
+	}
 	if (listed) {
 		for (const usage of usages) {
+			if (usage.problem) continue;
 			const { warnings } = resolveValue(set, usage.key, usage.options, usage.shortcode);
 			if (warnings.length) problems.push({ start: usage.start, end: usage.end, message: warnings.join(' '), severity: 'warning' });
 		}
@@ -205,7 +213,7 @@ export function findValueProblems(text: string, set: ValueSet, usages: readonly 
 function frontmatterKeyRange(text: string): { start: number; end: number } | undefined {
 	const range = frontmatterRange(text);
 	if (!range) return undefined;
-	const match = /^(values|value-digits|value-decimal-mark|value-digit-grouping):/m.exec(text.slice(range.yamlStart, range.closingStart));
+	const match = /^(values|value-digits|value-decimal-mark|value-digit-grouping|value-strict):/m.exec(text.slice(range.yamlStart, range.closingStart));
 	return match ? { start: range.yamlStart + match.index, end: range.yamlStart + match.index + match[1].length } : undefined;
 }
 
