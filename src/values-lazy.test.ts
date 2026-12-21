@@ -1803,12 +1803,14 @@ describe('a table whose header isn\'t its first row', () => {
     // A title of two cells, Excel's `Table 1,,`, which is the header
     // where header-row= doesn't say
     ['Table 1,,\nterm,b,se\nx1,1,2\n', 1],
-  ])('%j, read lazily as the eager reader reads it', (text: string, headerRow: number) => {
+    // A TSV's title
+    ['Results\ngene\tb\tse\ng1\t1\t2\ng2\t3\t4\n', 1, '\t'],
+  ] as const)('%j, read lazily as the eager reader reads it', (text: string, headerRow: number, delimiter: ',' | '\t' = ',') => {
     for (const row of [undefined, headerRow]) {
       readTablesEagerly(true);
-      const eager = flattenTable(text, ',', row);
+      const eager = flattenTable(text, delimiter, row);
       readTablesEagerly(false);
-      const read = flattenTable(text, ',', row);
+      const read = flattenTable(text, delimiter, row);
       expect(read.lazy).toBeDefined();
       expect(snapshot(read)).toEqual(snapshot(eager));
     }
