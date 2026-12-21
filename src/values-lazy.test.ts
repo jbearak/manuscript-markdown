@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { parseCsv, scanCsv } from './csv-parser';
-import { flattenDta, flattenJson, flattenTable, flattenYaml, keyName, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, type EagerReason, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -10,6 +10,12 @@ import { flattenDta, flattenJson, flattenTable, flattenYaml, keyName, readTables
 // not, as the eager reader is the oracle.
 
 afterEach(() => readTablesEagerly(false));
+
+// Each eager read of the lazy readers' tests by its reason, which the last
+// test holds to EAGER_REASONS, so no new way a file is read in full comes
+// in unnamed
+const eagerReads = new Map<EagerReason, number>();
+beforeAll(() => onEagerRead(reason => eagerReads.set(reason, (eagerReads.get(reason) ?? 0) + 1)));
 
 /** A seeded generator, so a failure can be run again */
 function random(seed: number) {
@@ -2126,4 +2132,62 @@ describe('a table whose keys have dots', () => {
     expect(counts.dottedColumns).toBeGreaterThan(3500);
     expect(counts.collide).toBeGreaterThan(25);
   }, 120_000);
+});
+
+/**
+ * The reasons a values file may still be read eagerly (see EagerReason),
+ * each with a file that is, and why it's left so: a layout tableEntries
+ * reads, which a research file of a million cells doesn't have, keys that
+ * give one key twice, which the eager reader warns of, text that isn't
+ * JSON or YAML, which gives an error, YAML the package reads, rare in data
+ * files, as R's and Python's writers give none, and workbooks, which
+ * SheetJS reads in full first (see values-memory-bench.ts for each one's
+ * memory beside R's).
+ */
+const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
+  ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
+  ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
+  ['table-keys-collide', 'id,value\na,1\na.value,2\n', text => flattenTable(text, ',')],
+  ['json-not-scanned', '{"a": 1', flattenJson],
+  ['names-meet', '{"a b": 1, "a_b": 2}', flattenJson],
+  ['terms-meet', '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', flattenJson],
+  ['one-record-term-meets', '[{"term":"0.x","x":1}]', flattenJson],
+  ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
+  ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
+  ['yaml-block-scalar', 'a: |+\n  x\n\nb: 1\n', flattenYaml],
+  ['yaml-anchor', 'a: &x 1\nb: 2\n', flattenYaml],
+  ['yaml-alias', 'a: 1\nb: *x\n', flattenYaml],
+  ['yaml-tag', 'a: !!str 1\n', flattenYaml],
+  ['yaml-escape', 'a: "x\\qy"\n', flattenYaml],
+  ['yaml-multi-line-scalar', 'a: \'x\n  y\'\n', flattenYaml],
+  ['yaml-complex-key', '? a\n: 1\n', flattenYaml],
+  ['yaml-merge-key', '<<: {a: 1}\n', flattenYaml],
+  ['yaml-long-key', 'a' + 'x'.repeat(1001) + ': 1\n', flattenYaml],
+  ['yaml-documents', 'a: 1\n---\nb: 2\n', flattenYaml],
+  ['yaml-empty', '# nothing\n', flattenYaml],
+  ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
+  ['yaml-other', 'a: b: c\n', flattenYaml],
+  ['xlsx', 'PK', text => flattenWorkbook(new TextEncoder().encode(text))],
+];
+
+describe('a values file read eagerly', () => {
+  test.each(EAGER_REASONS)('for %s, as of %j, is told why', (reason, text, read) => {
+    const reasons: EagerReason[] = [];
+    onEagerRead(why => reasons.push(why));
+    try {
+      read(text);
+    } finally {
+      onEagerRead(why => eagerReads.set(why, (eagerReads.get(why) ?? 0) + 1));
+    }
+    expect(reasons).toEqual([reason]);
+  });
+
+  test('is read so in these tests only for a reason listed, each of which some file has', () => {
+    const allowed = new Set(EAGER_REASONS.map(([reason]) => reason));
+    const unlisted = [...eagerReads.keys()].filter(reason => !allowed.has(reason));
+    expect(unlisted).toEqual([]);
+    // The tables the random ones are read eagerly for, beside the lazy
+    // reader's, putexcel's and those whose cells give one key twice
+    for (const reason of ['table-two-level-header', 'table-keys-collide'] as const) expect({ reason, count: eagerReads.get(reason) ?? 0 }).not.toEqual({ reason, count: 0 });
+  });
 });
