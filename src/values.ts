@@ -220,14 +220,14 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
   return file;
 }
 
-/** The last set read, by its frontmatter, document and files' bytes, which
- *  a cached file's read gives again unchanged, so the preview and the
- *  editor, reading on each keystroke, rebuild no large file's index */
 /** A values file's bytes as readValues read them, null where it couldn't
  *  be read, or TOO_LARGE where the read refused it */
 const TOO_LARGE = Symbol('too large');
 type ValueFileRead = Uint8Array | null | typeof TOO_LARGE;
 
+/** The last set read, by its frontmatter, document and files' bytes, which
+ *  a cached file's read gives again unchanged, so the preview and the
+ *  editor, reading on each keystroke, rebuild no large file's index */
 let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
