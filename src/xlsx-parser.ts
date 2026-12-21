@@ -529,12 +529,13 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
     // SheetJS's cells of each sheet, once copied, for the collector, not
     // kept with the workbook while the next sheet's are copied
     delete wb.Sheets[name];
-    // Its rows that hold anything, found once, an index at a time, as a row
-    // far down makes the rows an array of a million, most none, and as
-    // many cells as they hold, blank ones too
+    // Its rows that hold anything, found once, only those there gone
+    // through, as a row far down leaves the rest of a million holes, and
+    // as many cells as they hold, blank ones too
     const held: number[] = [];
     let most = 0;
-    for (let r = 0; r < data.length; r++) {
+    for (const at in data) {
+      const r = Number(at);
       const row = data[r];
       if (!row) continue;
       held.push(r);
