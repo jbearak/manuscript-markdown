@@ -1266,7 +1266,6 @@ describe('a document\'s values from waves of one study, compared by row and colu
       if ((given || differs) && listed.some(name => name.endsWith('.dta')) && listed.some(name => name.endsWith('.csv'))) counts.mixedByCells++;
       if ((given || differs) && n === 3) counts.threeByCells++;
     }
-    if (process.env.COUNTS) console.log(counts);
     // Enough of each compared by cells, values the same and not, rows that
     // differ, .dta files, CSV and .dta beside each other, three waves, and
     // of those compared by key, past the bounds of the cells' comparison
@@ -2341,7 +2340,6 @@ describe('a table two of whose cells give one key', () => {
         if (headerRow !== -2 && new Set(headings).size < headings.length) counts.repeatedHeading++;
       }
     }
-    if (process.env.COUNTS) console.log(counts);
     // Enough of them read lazily, one-column tables and others, their
     // values the same and not, a key given twice, as a long table's
     // measure, and a heading given twice, as two models side by side;
