@@ -3069,10 +3069,13 @@ function hashedRowKeys(grid: TableGrid): RowKeys {
   const n = grid.length;
   const keyed = new Uint8Array(n);
   // Each key's first row, plus one, and its hash, the next free slot taken,
-  // in twice as many slots as keys, as microdata's few keys need few
-  let mask = 15;
-  let slots = new Int32Array(mask + 1);
-  let hashes = new Int32Array(mask + 1);
+  // in at least twice as many slots as rows, made once, as a table grown
+  // as keys come keeps its smaller ones till they're collected
+  let size = 16;
+  while (size < 2 * n) size *= 2;
+  const mask = size - 1;
+  const slots = new Int32Array(size);
+  const hashes = new Int32Array(size);
   const order = new Int32Array(n);
   let count = 0;
   let repeated = false, dotted = false, transposed = false;
@@ -3106,20 +3109,6 @@ function hashedRowKeys(grid: TableGrid): RowKeys {
     soughtKey = key;
     return find(keyHash(key));
   };
-  // Twice the slots, each key in its place by its hash
-  const grow = () => {
-    const was = slots, wasHashes = hashes;
-    mask = mask * 2 + 1;
-    slots = new Int32Array(mask + 1);
-    hashes = new Int32Array(mask + 1);
-    for (let k = 0; k < was.length; k++) {
-      if (!was[k]) continue;
-      let slot = wasHashes[k] & mask;
-      while (slots[slot]) slot = (slot + 1) & mask;
-      slots[slot] = was[k];
-      hashes[slot] = wasHashes[k];
-    }
-  };
   for (let r = 1; r < n; r++) {
     const whole = grid.whole?.(r, 0);
     let hash: number;
@@ -3140,10 +3129,7 @@ function hashedRowKeys(grid: TableGrid): RowKeys {
     }
     keyed[r] = 1;
     if (find(hash, r) >= 0) repeated = true;
-    else {
-      order[count++] = r;
-      if (2 * count > mask) grow();
-    }
+    else order[count++] = r;
   }
   return {
     keyed: r => keyed[r] === 1,
