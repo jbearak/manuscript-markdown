@@ -118,7 +118,7 @@ export interface ValueSet {
   /** Each file's level= as written, by its cells' prefix and resolved
    *  path (see levelKey), for {level} of its cells, which have no row to
    *  carry it */
-  levels?: Map<string, string>;
+  levels?: Map<string, string | undefined>;
 }
 
 /** A file frontmatter lists, with its options: `prefix=`, and
@@ -407,7 +407,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     set.files.push(absolute);
     // The first listing's, as a cell given twice is the first's
     const levelAt = levelKey(file.prefix ? file.prefix + '.' : '', absolute);
-    if (file.level !== undefined && !set.levels?.has(levelAt)) (set.levels ??= new Map()).set(levelAt, file.level);
+    // A listing with none kept too, so a later one's doesn't stand for it
+    if (!set.levels?.has(levelAt)) (set.levels ??= new Map()).set(levelAt, file.level);
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {

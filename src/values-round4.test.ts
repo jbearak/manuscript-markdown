@@ -83,6 +83,9 @@ describe('the confidence level of a journal format', () => {
     const twice = readValues('---\nvalues:\n  - t.csv prefix=a level=90\n  - t.csv prefix=b level=99\n---\n', DOC, resolver({ '/paper/t.csv': 'term,est\nwt,"-5.34 [-6.29, -4.40]"\n' }));
     expect(shownValue(twice, 'a.B2', { format: 'apa-ci' }, 'cell').text).toBe('-5.34, 90% CI [-6.29, -4.40]');
     expect(shownValue(twice, 'b.B2', { format: 'apa-ci' }, 'cell').text).toBe('-5.34, 99% CI [-6.29, -4.40]');
+    // The first listing's, with no level=, as its cells are the first's
+    const first = readValues('---\nvalues:\n  - t.csv prefix=a\n  - t.csv prefix=a level=99\n---\n', DOC, resolver({ '/paper/t.csv': 'term,est\nwt,"-5.34 [-6.29, -4.40]"\n' }));
+    expect(shownValue(first, 'a.B2', { format: 'apa-ci' }, 'cell').text).toBe('-5.34, 95% CI [-6.29, -4.40]');
   });
 
   test('warns where one said differs from the interval\'s own, and refuses one that isn\'t a level', () => {
