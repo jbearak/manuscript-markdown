@@ -25,10 +25,16 @@ import type { Value, ValueTree } from './values';
 export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 export const MAX_VALUE_DEPTH = 256;
 
-/** The most nodes a file's tree may have, aliases counted each time they're
- *  used, past which reading stops, as aliases to aliases can stand for more
- *  nodes than any file holds */
+/** The most values a file's tree may have, its leaves, as a table's, and
+ *  the most lists and mappings, aliases counted each time they're used,
+ *  past either of which reading stops, as aliases to aliases can stand for
+ *  more nodes than any file holds; so R's yaml::write_yaml of a data frame
+ *  of a million values reads, by column, its two lists, or by row, its
+ *  records' mappings */
 export const MAX_YAML_NODES = 1_000_000;
+
+/** The error past MAX_YAML_NODES */
+const TOO_MANY_NODES = 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias';
 
 type YamlRead = { tree: ValueTree; warnings: string[] } | { error: string };
 
@@ -75,9 +81,10 @@ export function packageYamlTree(text: string): YamlRead {
     if (lo === 0) throw new Error('Alias *' + alias.source + ' has no anchor before it at line ' + (lineOf(at) + 1));
     return list[lo - 1].node;
   };
-  let nodes = 0;
+  // Its leaves and its lists and mappings, an alias's each time it's used
+  let leaves = 0, containers = 0;
   const visit = (node: unknown, depth: number, keyLine = 0): ValueTree => {
-    if (++nodes > MAX_YAML_NODES) throw new Error('More than ' + MAX_YAML_NODES + ' values, counting each use of an alias');
+    if (!isAlias(node) && (isMap(node) || isSeq(node) ? ++containers : ++leaves) > MAX_YAML_NODES) throw new Error(TOO_MANY_NODES);
     if (depth > MAX_VALUE_DEPTH) throw new Error('Nested more than ' + MAX_VALUE_DEPTH + ' deep');
     if (isAlias(node)) return visit(resolve(node), depth + 1, keyLine);
     // A value's line, or its key's where it has none, as `n:`
@@ -305,8 +312,9 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // of it, -1 past the last line and -2 at a document marker
   let lineStart = 0, lineEnd = 0, lineNo = -1, nextStart = 0, col = -1;
   let failed = false;
-  // Its nodes up to the most a file may have, past which it's an error
-  const tape = new TapeWriter(text, MAX_YAML_NODES);
+  // Its nodes up to the most a file may have, its leaves and its lists and
+  // mappings, past which it's an error
+  const tape = new TapeWriter(text, 2 * MAX_YAML_NODES);
   // Why it isn't plain, the first reason found
   let reason: YamlNotPlain | undefined;
   const fail = (why: YamlNotPlain): -1 => {
@@ -707,7 +715,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     notPlain?.(reason ?? (col === -2 ? 'documents' : 'other'));
     return undefined;
   }
-  if (tape.size > MAX_YAML_NODES) return { error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' };
+  if (tape.size - tape.containers > MAX_YAML_NODES || tape.containers > MAX_YAML_NODES) return { error: TOO_MANY_NODES };
   return tape.finish(plainLeaf);
 }
 

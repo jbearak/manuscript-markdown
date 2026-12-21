@@ -881,7 +881,19 @@ describe('the lazy reader of YAML', () => {
   });
 
   test('reads a file of too many values as the eager reader does, with its error', () => {
+    const sameShown = (a: { value: unknown; line: number }, b: { value: unknown; line: number }) => a.line === b.line && JSON.stringify(a.value) === JSON.stringify(b.value);
     const text = Array.from({ length: 1_000_001 }, (_, i) => '- ' + i).join('\n');
+    // But one of as many as a table may have, as R's yaml::write_yaml of a
+    // data frame by column writes them, its two lists not counted
+    const frame = 'id:\n' + Array.from({ length: 500_000 }, (_, i) => '- p' + i).join('\n') + '\nscore:\n' + Array.from({ length: 500_000 }, (_, i) => '- ' + i % 100).join('\n') + '\n';
+    readTablesEagerly(true);
+    const frameEagerly = flattenYaml(frame);
+    readTablesEagerly(false);
+    const frameLazily = flattenYaml(frame);
+    if ('error' in frameLazily || 'error' in frameEagerly) throw new Error('not read');
+    expect([...frameLazily.values.keys()]).toEqual([...frameEagerly.values.keys()]);
+    expect([...frameLazily.values].every(([key, field]) => sameShown(field, frameEagerly.values.get(key)!))).toBe(true);
+    expect(frameLazily.values.get('score.499999')?.value).toEqual({ kind: 'number', text: '99' });
     readTablesEagerly(true);
     const eager = flattenYaml(text);
     readTablesEagerly(false);

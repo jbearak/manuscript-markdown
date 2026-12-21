@@ -288,13 +288,33 @@ describe('plainYamlTree', () => {
     }
   });
 
-  test('gives the package\'s error past the node limit', () => {
-    const just = '- 1\n'.repeat(MAX_YAML_NODES - 1);
+  test('gives the package\'s error past the node limit, of values or of lists and mappings', () => {
+    const error = { error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' };
+    // A list of as many values as the limit, its own list not counted
+    const just = '- 1\n'.repeat(MAX_YAML_NODES);
     expect(plainYamlTree(just)).toBeDefined();
     expect('error' in plainYamlTree(just)!).toBe(false);
+    expect('error' in packageYamlTree(just)).toBe(false);
     const past = just + '- 1\n';
-    expect(plainYamlTree(past)).toStrictEqual({ error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' });
+    expect(plainYamlTree(past)).toStrictEqual(error);
     expect(packageYamlTree(past)).toStrictEqual(plainYamlTree(past));
+    // A data frame by row, as R's yaml::write_yaml(column.major = FALSE)
+    // writes it: a million values and half as many mappings
+    const records = '- id: p1\n  score: 1.0\n'.repeat(MAX_YAML_NODES / 2);
+    expect('error' in plainYamlTree(records)!).toBe(false);
+    expect(plainYamlTree(records + '- id: p2\n')).toStrictEqual(error);
+    // Lists past the limit, of fewer values
+    const lists = '- - - 1\n'.repeat(MAX_YAML_NODES / 2 + 1);
+    expect(plainYamlTree(lists)).toStrictEqual(error);
+    expect(packageYamlTree(lists)).toStrictEqual(error);
+  }, 120_000);
+
+  test('stops at the limit an alias to aliases of empty lists stands for, which hold no values', () => {
+    const lines = ['a0: &a0 []'];
+    for (let level = 1; level <= 8; level++) lines.push('a' + level + ': &a' + level + ' [' + Array.from({ length: 10 }, () => '*a' + (level - 1)).join(', ') + ']');
+    const started = performance.now();
+    expect(packageYamlTree(lines.join('\n') + '\n')).toStrictEqual({ error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' });
+    expect(performance.now() - started).toBeLessThan(20_000);
   }, 60_000);
 });
 

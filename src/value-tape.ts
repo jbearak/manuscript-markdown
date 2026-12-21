@@ -35,6 +35,9 @@ export interface ValueTape {
  *  node's children closed after they are */
 export class TapeWriter {
   size = 0;
+  /** Its objects and arrays, the rest of its nodes leaves, counted past
+   *  `most` too */
+  containers = 0;
   kind = new Uint8Array(1024);
   start = new Int32Array(1024);
   line = new Int32Array(1024);
@@ -60,6 +63,7 @@ export class TapeWriter {
 
   /** A node of `kind` that starts at `from`, on `line` */
   node(kind: number, from: number, line: number): number {
+    if (kind === TAPE_OBJECT || kind === TAPE_ARRAY) this.containers++;
     if (this.size >= this.most) return this.size++;
     if (this.size === this.kind.length) {
       const room = this.size * 2;

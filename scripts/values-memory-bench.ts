@@ -163,6 +163,20 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
 }
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
+// R's yaml::write_yaml of a data frame of an id and a score, a million
+// values, as many as a file may have: by column, its default, and by row,
+// half a million records, whose read R takes minutes over, so it's shown
+// beside only the first; and one row more, past the limit, which isn't read
+{
+  const frame = (rows: number, byColumn: boolean) => {
+    const ids = Array.from({ length: rows }, (_, r) => 'p' + (r + 1));
+    if (byColumn) return 'id:\n' + ids.map(id => '- ' + id).join('\n') + '\nscore:\n' + ids.map((_, r) => '- ' + (r + 1) % 100 + '.0').join('\n') + '\n';
+    return ids.map((id, r) => '- id: ' + id + '\n  score: ' + (r + 1) % 100 + '.0').join('\n') + '\n';
+  };
+  cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values, by column', file: write('frame-columns.yaml', frame(500_000, true)), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[1]'] });
+  cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values, by row', file: write('frame-rows.yaml', frame(500_000, false)), key: '1.score' });
+  cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values and one row more, by column, not read', file: write('frame-past.yaml', frame(500_001, true)), key: 'score.1' });
+}
 const records = tidy(80_000);
 cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
 cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.slice(0, 60_000)), key: 'x59999.estimate', reader: ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'], docx: true });
