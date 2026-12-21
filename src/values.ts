@@ -98,6 +98,12 @@ export interface ValueSet {
   conflicts: Map<string, string>;
   /** Frontmatter `value-strict: true`: export stops at any value's warning */
   strict?: boolean;
+  /** Each values file older than a file its from= names, with the warning
+   *  each of its values gets where it's used */
+  stale: Map<string, string>;
+  /** The files values files' from= name, resolved, which the editor
+   *  watches as it does the values files */
+  dependencies: string[];
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -106,7 +112,7 @@ export interface ValueSet {
 
 /** A file frontmatter lists, with its options: `prefix=`, and
  *  `header-row=`, a table's row of column names, as written */
-export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number }
+export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[] }
 
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
@@ -205,6 +211,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     const option = /^([\w-]+)=(\S+)$/.exec(word);
     if (option?.[1] === 'prefix') file.prefix = option[2];
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
+    else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
     else if (option && /^(est|lo|hi|ci)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
@@ -213,7 +220,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
 /** The last set read, by its frontmatter, document and files' bytes, which
  *  a cached file's read gives again unchanged, so the preview and the
  *  editor, reading on each keystroke, rebuild no large file's index */
-let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; set: ValueSet } | undefined;
+let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
  *  `resolver` relative to `documentPath`. Of two files, or two places in
@@ -224,25 +231,59 @@ let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedReso
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
   const range = frontmatterRange(markdown);
   const frontmatter = range ? markdown.slice(0, range.closingStart) : '';
+  let files = valueFilesOf(markdown);
+  if (!files.length && documentPath && resolver && !listsValues(markdown)) files = quartoVariables(documentPath, resolver);
   let bytes: (Uint8Array | null)[] | undefined;
+  // The times its files' from= files changed, which a stale warning reads
+  let times: (number | undefined)[] = [];
   if (documentPath && resolver) {
     try {
-      bytes = valueFilesOf(markdown).map(file => {
+      bytes = files.map(file => {
         const absolute = resolver.resolveRelative(documentPath, file.path);
         return isForeignNetworkPath(absolute, documentPath) ? null : resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
       });
+      times = files.flatMap(file => file.from ?? []).map(from => resolver.modifiedTime?.(resolver.resolveRelative(documentPath, from)));
     } catch {
       bytes = undefined;
     }
   }
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
-    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && b === bytes![i])) return lastRead.set;
-  const set = readValuesUncached(markdown, documentPath, resolver);
-  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, set } : undefined;
+    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && b === bytes![i])
+    && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])) return lastRead.set;
+  const set = readValuesUncached(markdown, documentPath, resolver, files);
+  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set } : undefined;
   return set;
 }
 
-function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined): ValueSet {
+/** Whether frontmatter has a `values:` key, even one listing nothing */
+function listsValues(markdown: string): boolean {
+  const range = frontmatterRange(markdown);
+  return !!range && /^values:/m.test(markdown.slice(range.yamlStart, range.closingStart));
+}
+
+/**
+ * Quarto's `_variables.yml`, where frontmatter has no `values:`: in the
+ * document's folder or the nearest folder above it, up to the Quarto
+ * project's, which has `_quarto.yml`, as Quarto reads it for
+ * `{{< var >}}`. None past eight folders up.
+ */
+function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFile[] {
+  for (let up = 0; up <= 8; up++) {
+    const folder = '../'.repeat(up);
+    const path = folder + '_variables.yml';
+    const absolute = resolver.resolveRelative(documentPath, path);
+    if (isForeignNetworkPath(absolute, documentPath)) return [];
+    try {
+      if (resolver.readFile(absolute, MAX_VALUES_FILE_BYTES)) return [{ path, line: -1 }];
+      if (resolver.readFile(resolver.resolveRelative(documentPath, folder + '_quarto.yml'), 1_048_576)) return [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[]): ValueSet {
   // Retain the reader's index. Only a format needs a field's parent,
   // so avoid copying every field into another map when loading large files.
   const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
@@ -257,13 +298,12 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       if (read.rows.has(key)) return;
     }
   }
-  const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), sources: new Map(), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], sources: new Map(), files: [], warnings: [], format: {} };
   const range = frontmatterRange(markdown);
   const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
   set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
   for (const issue of set.issues) set.warnings.push(issue.message);
   readValueFormat(markdown, set);
-  const files = valueFilesOf(markdown);
   if (files.length === 0 || !documentPath || !resolver) return set;
   const models = new Map<string, IndexedField>();
   const addValue = (key: string, field: Field, file: string) => {
@@ -321,6 +361,22 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       set.issues.push({ line: file.line, message });
       set.warnings.push(message);
     };
+    // Older than a file its from= names, as an analysis script edited since
+    // it ran: its values may be out of date
+    if (file.from?.length && resolver.modifiedTime) {
+      const written = resolver.modifiedTime(absolute);
+      for (const from of file.from) {
+        const dependency = resolver.resolveRelative(documentPath, from);
+        set.dependencies.push(dependency);
+        const changed = resolver.modifiedTime(dependency);
+        if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
+        else if (written !== undefined && changed > written && !set.stale.has(absolute)) {
+          const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
+          set.stale.set(absolute, message);
+          issue(message);
+        }
+      }
+    }
     if (!!file.lo !== !!file.hi) {
       issue(file.path + ' needs lo= and hi= together. The incomplete mapping is ignored.');
       delete defaults.lo;
@@ -865,6 +921,9 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
     if (!result.warnings.includes(warning)) result.warnings.unshift(warning);
   }
   for (const warning of unknown) result.warnings.push(warning);
+  // A value from a file older than its analysis, shown, with a warning
+  const stale = result.text !== undefined && result.source ? set?.stale.get(result.source.file) : undefined;
+  if (stale && !result.warnings.includes(stale)) result.warnings.push(stale);
   return result;
 }
 

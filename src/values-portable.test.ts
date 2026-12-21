@@ -1,0 +1,123 @@
+import { describe, expect, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { readValues, shownValue } from './values';
+import { convertMdToDocx } from './md-to-docx';
+import { resolvedMarkdown } from './value-resolve';
+import { staleValues, staleValuesWarning, valueFieldsOfDocx } from './value-staleness';
+import { main } from './cli';
+
+const DOC = '/paper/paper.md';
+/** Files by absolute path, and when each changed */
+function resolver(files: Record<string, string>, times: Record<string, number> = {}) {
+  return {
+    resolveRelative: (base: string, relative: string) => path.posix.normalize(path.posix.join(path.posix.dirname(base), relative)),
+    readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null),
+    modifiedTime: (file: string) => times[file] ?? (file in files ? 1000 : undefined),
+  };
+}
+
+describe('a Word file\'s values against the files now', () => {
+  test('lists those whose text changed, each once, and none where all match', async () => {
+    const markdown = '---\nvalues: m.csv\n---\n\nA {{< var age.estimate >}}, {{< var age format=est-ci >}} and {{< var age.estimate >}}; n {{< var n.estimate >}}, {{< var gone >}}.\n';
+    const before = { '/paper/m.csv': 'term,estimate,conf.low,conf.high\nage,0.21,0.11,0.31\nn,1250,,\n' };
+    const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver(before) });
+    const fields = await valueFieldsOfDocx(docx);
+    expect(fields.map(field => field.src)).toEqual(['{{< var age.estimate >}}', '{{< var age format=est-ci >}}', '{{< var age.estimate >}}', '{{< var n.estimate >}}', '{{< var gone >}}']);
+    expect(staleValues(fields, readValues(markdown, DOC, resolver(before)))).toEqual([]);
+    const after = readValues(markdown, DOC, resolver({ '/paper/m.csv': 'term,estimate,conf.low,conf.high\nage,0.30,0.2,0.4\n' }));
+    const stale = staleValues(fields, after);
+    expect(stale).toEqual([
+      { src: '{{< var age.estimate >}}', shown: '0.21', now: '0.30' },
+      { src: '{{< var age format=est-ci >}}', shown: '0.21 (0.11 to 0.31)', now: '0.30 (0.2 to 0.4)' },
+      { src: '{{< var n.estimate >}}', shown: '1250', now: undefined },
+    ]);
+    expect(staleValuesWarning(stale, 'paper.docx')).toBe('3 values in paper.docx differ from what the values files give now, so it was exported before the analysis changed: '
+      + '{{< var age.estimate >}} shows 0.21, and the files give 0.30 now; {{< var age format=est-ci >}} shows 0.21 (0.11 to 0.31), and the files give 0.30 (0.2 to 0.4) now; {{< var n.estimate >}} shows 1250, and no file gives it now.');
+  });
+});
+
+describe('the Markdown with its values filled in', () => {
+  const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": 1250, "s": "a*b", "p": 0.0004}' }));
+
+  test('each value as its text, escaped, but not in code, and a shortcode that shows none kept', () => {
+    const markdown = 'N {{< var n >}}, s {{< var s >}}, p {{< var p style=p >}}, `{{< var n >}}`, {{< var gone >}}, {{< VAR n >}}.\n\n```\n{{< var n >}}\n```\n';
+    const { markdown: out, warnings } = resolvedMarkdown(markdown, set);
+    expect(out).toBe('N 1250, s a\\*b, p \\< 0.001, `{{< var n >}}`, {{< var gone >}}, {{< VAR n >}}.\n\n```\n{{< var n >}}\n```\n');
+    expect(warnings).toEqual([
+      'Value `gone` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.',
+      '{{< VAR n >}}: It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.',
+    ]);
+  });
+});
+
+describe('from=', () => {
+  const files = { '/paper/m.csv': 'term,estimate\nage,0.21\n', '/paper/analysis.R': 'x <- 1\n' };
+  const markdown = '---\nvalues: m.csv from=analysis.R\n---\n';
+
+  test('warns where the analysis changed after its results, at the file and each value it gives', () => {
+    const set = readValues(markdown, DOC, resolver(files, { '/paper/m.csv': 1000, '/paper/analysis.R': 2000 }));
+    const message = 'm.csv is older than analysis.R, which changed after it was written, so its values may be out of date. Rerun the analysis.';
+    expect(set.warnings).toEqual([message]);
+    expect(set.issues).toEqual([{ line: 1, message }]);
+    expect(shownValue(set, 'age.estimate', {})).toEqual({ text: '0.21', warning: message });
+  });
+
+  test('is quiet where the results are newer, and warns of a file it can\'t find', () => {
+    expect(readValues(markdown, DOC, resolver(files, { '/paper/m.csv': 3000, '/paper/analysis.R': 2000 })).warnings).toEqual([]);
+    expect(readValues('---\nvalues: m.csv from=gone.R,analysis.R\n---\n', DOC, resolver(files)).warnings).toEqual(['m.csv: from=gone.R isn\'t a file it can find.']);
+  });
+
+  test('reads the times again, though the files\' bytes are the same', () => {
+    const times: Record<string, number> = { '/paper/m.csv': 3000, '/paper/analysis.R': 2000 };
+    const read = resolver(files, times);
+    expect(readValues(markdown, DOC, read).warnings).toEqual([]);
+    times['/paper/analysis.R'] = 4000;
+    expect(readValues(markdown, DOC, read).warnings).toHaveLength(1);
+  });
+});
+
+describe('Quarto\'s _variables.yml', () => {
+  test('is read where frontmatter lists no values, from the folders up to the project\'s', () => {
+    const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n' };
+    expect(shownValue(readValues('N {{< var n >}}', '/p/ch/one/c.md', resolver(files)), 'n', {})).toEqual({ text: '1250' });
+    expect(shownValue(readValues('---\ntitle: T\n---\n', '/p/c.md', resolver(files)), 'n', {})).toEqual({ text: '1250' });
+  });
+
+  test('isn\'t read past the project, nor where frontmatter has values:', () => {
+    const files = { '/p/q/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n', '/p/q/r.json': '{"m": 1}' };
+    expect(readValues('x', '/p/q/c.md', resolver(files)).files).toEqual([]);
+    expect(readValues('---\nvalues: r.json\n---\n', '/p/q/c.md', resolver({ ...files, '/p/q/_variables.yml': 'n: 1\n' })).values.has('n')).toBe(false);
+    expect(readValues('---\nvalues:\n---\n', '/p/c.md', resolver({ '/p/_variables.yml': 'n: 1\n' })).files).toEqual([]);
+  });
+});
+
+describe('the CLI', () => {
+  test('--check fails where a .docx\'s values are out of date, and --to md fills them in', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-values-'));
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1250}');
+    fs.writeFileSync(paper, '---\nvalues: r.json\n---\n\nN = {{< var n >}}.\n');
+    const { argv } = process;
+    const { log, error } = console;
+    const out: string[] = [];
+    try {
+      console.log = (line: unknown) => { out.push(String(line)); };
+      console.error = () => {};
+      const run = (...args: string[]) => { process.argv = ['node', 'cli.js', ...args]; return main(); };
+      await run(paper);
+      await run(paper, '--check', path.join(dir, 'paper.docx'));
+      expect(out.at(-1)).toBe('The value in paper.docx matches what the values files give now.');
+      fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1300}');
+      await expect(run(paper, '--check', path.join(dir, 'paper.docx'))).rejects.toThrow('1 value in paper.docx differs');
+      await run(paper, '--to', 'md');
+      expect(fs.readFileSync(path.join(dir, 'paper.resolved.md'), 'utf8')).toBe('---\nvalues: r.json\n---\n\nN = 1300.\n');
+      await expect(run(paper, '--to', 'md', '--output', paper, '--force')).rejects.toThrow('--to md would overwrite the input');
+    } finally {
+      process.argv = argv;
+      console.log = log;
+      console.error = error;
+    }
+  });
+});

@@ -20,6 +20,7 @@ import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
+import { staleWarningFor } from './value-staleness';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
@@ -905,6 +906,9 @@ export function activate(context: vscode.ExtensionContext) {
 					await vscode.window.showTextDocument(bibDoc, vscode.ViewColumn.Beside);
 				}
 
+				// Values the coauthor's copy shows that the analysis has since changed
+				const stale = await staleWarningFor(new Uint8Array(data), result.markdown, mdUri.fsPath, embedResolver, path.basename(uri.fsPath)).catch(() => undefined);
+				if (stale) result.warnings.push(stale);
 				if (result.warnings.length > 0) {
 					vscode.window.showWarningMessage(`Exported to Markdown with warnings: ${result.warnings.join('; ')}`);
 				} else {

@@ -1346,19 +1346,22 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 			if (file && paper.files.has(file) && listsValueFiles(parent.getText())) { owner = parent; break; }
 		}
 	}
-	if (!owner) return { set: readValues(text, undefined, undefined), listed: false };
+	// None listing files: the document itself, for a Quarto project's
+	// _variables.yml, which it lists if it finds one (see quartoVariables)
+	const discovering = !owner;
+	owner ??= doc;
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
 	const cached = valueSets.get(owner.uri);
 	if (cached && cached.frontmatter === frontmatter) {
-		const changed = changeTimes(cached.set.files, ownerPath);
-		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: true };
+		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
+		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
 	}
-	const set = readValues(ownerText, ownerPath, createEmbedFileCache().resolver);
-	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes(set.files, ownerPath) });
-	return { set, listed: true };
+	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined);
+	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath) });
+	return { set, listed: !discovering || set.files.length > 0 };
 }
 
 /** A values file changed, was made (`added`) or deleted: read it again

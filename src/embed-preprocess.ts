@@ -88,6 +88,9 @@ export interface EmbedResolver {
    *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
+  /** When the file was last changed, in milliseconds, or undefined where
+   *  it can't be found, for a values file's from= (see values.ts) */
+  modifiedTime?(absolutePath: string): number | undefined;
 }
 
 export interface EmbedOptions {
