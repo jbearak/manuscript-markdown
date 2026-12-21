@@ -137,7 +137,7 @@ describe('flattenTable', () => {
     expect(set.warnings).toEqual([]);
     expect(shownValue(set, 'x59999.v', {})).toEqual({ text: '59999' });
     const huge = readValues('---\nvalues: huge.csv\n---\n', DOC, memoryResolver({ '/paper/huge.csv': rows(500_000) }));
-    expect(huge.warnings).toEqual(['huge.csv: The table has more than 1000000 cells, so its first 500000 rows were read.']);
+    expect(huge.warnings).toEqual(['huge.csv: The table has more than 1000000 cells, so its first 500000 rows, its header among them, were read.']);
     expect(shownValue(huge, 'x499998.v', {})).toEqual({ text: '499998' });
     expect(shownValue(huge, 'x499999.v', {}).text).toBeUndefined();
     // A million cells, which a CI runner reads in several seconds

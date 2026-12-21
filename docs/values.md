@@ -385,7 +385,7 @@ A section included from another file uses the `values:` of the parent that inclu
 
 ## Limits
 
-- A values file can be up to 16 MB.
+- A values file can be up to 16 MB, or 32 MB for a CSV, TSV or Stata (.dta) table, as R's `write.csv` of 1,000,000 cells at 15 digits is some 18 MB. A table gives at most 1,000,000 cells.
 - Excel's older `.xls` format isn't read; save the workbook as `.xlsx`.
 - A CSV, TSV or Stata file is read up to 1,000,000 cells, and a workbook up to 1,000,000 cells in all. Past that, the rows that fit are read, with a warning, and the rest aren't. Each table gives up to 1,000,000 values by row and column.
 - A large values file is read only where a shortcode, a completion or a check asks: a CSV, TSV or Stata (.dta) table whose first row, or variables, name its columns, its keys in its first column, repeated or blank as microdata's may be; a JSON file none of whose keys could be given twice; and a YAML file of plain data, as R and Quarto write, of the same. A 1,000,000-cell table or a 16 MB JSON or YAML file takes about as much memory as R's own reader (`read.csv`, `haven::read_dta`, `jsonlite::fromJSON`, `yaml::read_yaml`). `bun scripts/values-memory-bench.ts` measures each. Other files, as tables of a Stata matrix's or modelsummary's layout, and workbooks, are read in full.

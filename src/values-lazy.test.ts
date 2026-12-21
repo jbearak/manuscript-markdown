@@ -814,3 +814,25 @@ describe('values given twice differently, many times', () => {
     expect(resolveValue(set, 'zebrx.v', {}).warnings[0]).not.toContain('Did you mean');
   });
 });
+
+describe('a values file\'s size', () => {
+  test('may be 32 MB for a table, as R\'s write.csv of 1M cells is, and 16 MB for JSON', () => {
+    const row = ',0.123456789012345'.repeat(9);
+    const csv = 'id' + Array.from({ length: 9 }, (_, c) => ',c' + c).join('') + '\n' + Array.from({ length: 99_999 }, (_, r) => '"' + (r + 1) + '"' + row).join('\n') + '\n';
+    const json = JSON.stringify({ pad: 'x'.repeat(17 * 1_048_576) });
+    const files: Record<string, string> = { '/p/big.csv': csv, '/p/big.json': json };
+    const resolver = {
+      resolveRelative: (_: string, relative: string) => '/p/' + relative,
+      readFile: (file: string, most?: number) => {
+        if (!(file in files)) return null;
+        if (most !== undefined && files[file].length > most) throw new Error('too large');
+        return new TextEncoder().encode(files[file]);
+      },
+    };
+    expect(csv.length).toBeGreaterThan(16 * 1_048_576);
+    const set = readValues('---\nvalues: [big.csv, big.json]\n---\n', '/p/size.md', resolver);
+    expect(set.warnings).toContain('Values file big.json is larger than 16 MB, so it wasn\'t read.');
+    expect(set.warnings.some(warning => warning.includes('big.csv is larger'))).toBe(false);
+    expect(set.values.get('99999.c8')).toEqual({ kind: 'number', text: '0.123456789012345' });
+  });
+});

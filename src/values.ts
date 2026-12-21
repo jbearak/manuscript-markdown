@@ -129,6 +129,16 @@ export interface ValueFile extends Mapping { path: string; prefix?: string; head
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
 
+/** The most bytes a table, CSV, TSV or Stata, may have, whose 1,000,000
+ *  cells (see MAX_TABLE_VALUES) bound what it takes, so R's write.csv of
+ *  that many at 15 digits, some 18 MB, is read */
+export const MAX_TABLE_FILE_BYTES = 32 * 1_048_576;
+
+/** The most bytes the values file at `path` may have, by its extension */
+function maxBytesOf(path: string): number {
+  return /\.(?:csv|tsv|tab|dta)$/i.test(path) ? MAX_TABLE_FILE_BYTES : MAX_VALUES_FILE_BYTES;
+}
+
 /** The Word field a value is exported as, ADDIN MANUSCRIPT_VALUE {json} */
 export const VALUE_FIELD = 'MANUSCRIPT_VALUE';
 
@@ -277,7 +287,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
       const absolute = resolver.resolveRelative(documentPath, file.path);
       if (isForeignNetworkPath(absolute, documentPath)) return null;
       try {
-        return resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+        return resolver.readFile(absolute, maxBytesOf(absolute));
       } catch {
         return TOO_LARGE;
       }
@@ -466,12 +476,12 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     let bytes: Uint8Array | null;
     try {
       // The bytes readValues read already
-      const got = prefetched ? prefetched[index] : resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+      const got = prefetched ? prefetched[index] : resolver.readFile(absolute, maxBytesOf(absolute));
       if (got === TOO_LARGE) throw new Error('too large');
       bytes = got;
     } catch {
       set.unread.push(file.path);
-      set.warnings.push('Values file ' + file.path + ' is larger than ' + MAX_VALUES_FILE_BYTES / 1_048_576 + ' MB, so it wasn\'t read.');
+      set.warnings.push('Values file ' + file.path + ' is larger than ' + maxBytesOf(absolute) / 1_048_576 + ' MB, so it wasn\'t read.');
       continue;
     }
     if (!bytes) {
@@ -3010,7 +3020,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
   // A plain table, found only as asked for
   const lazy = lazyTables ? lazyTable(csvGrid(parsed, lines, forced), headerRow) : undefined;
   if (lazy) {
-    if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows were read.');
+    if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, its header among them, were read.');
     return lazy;
   }
   const rows = new Map<number, TableRow>();
@@ -3029,7 +3039,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
   const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow, 0, c => String(c), budget) });
   flat.headers = budget.headers;
-  if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows were read.');
+  if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, its header among them, were read.');
   if (budget.over) flat.warnings.push('The table gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
   if (headerRow !== undefined && headerRow !== NO_HEADER && !rows.has(headerRow)) flat.warnings.push('The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.');
   return { ...flat, cells };
