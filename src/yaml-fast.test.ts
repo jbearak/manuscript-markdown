@@ -103,6 +103,19 @@ function blockLines(r: Random, indent: number, parent: number): string[] {
   return lines;
 }
 
+/** A plain scalar's lines below its first, more indented than `parent`,
+ *  as libyaml wraps a long string, with blank lines between now and then,
+ *  and in rough text lines the package reads otherwise */
+function wrapped(r: Random, parent: number): string[] {
+  const lines: string[] = [];
+  for (let n = 1 + r.int(3); n > 0; n--) {
+    if (r.chance(0.15)) lines.push(spaces(r.int(parent + 4)));
+    const word = r.rough && r.chance(0.2) ? r.pick(['a: b', 'a #b', '- x', '#c', '[a]', 'x:', '? x', '&a', '"q"', '\'q\'']) : r.pick(['word', 'a b', 'x1', '1.5', 'é 中', 'a-b', 'a#b', 'x:y', 'trail  ', '50%', 'null']);
+    lines.push(spaces(parent + 1 + r.int(r.rough ? 3 : 4) - (r.rough && r.chance(0.1) ? 1 : 0)) + word);
+  }
+  return lines;
+}
+
 const comment = (r: Random) => r.pick(['# c', '#', '# a: b', '#- x', '# \'q', '#: :']);
 const spaces = (n: number) => ' '.repeat(n);
 
@@ -128,7 +141,8 @@ function block(r: Random, indent: number, depth: number, lines: string[], start:
     if (pickKind === 'map') {
       const k = key(r) + ':';
       const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'seq', 'empty', 'flow', 'block'] as const);
-      if (inner === 'scalar') lines.push(lead + k + ' ' + scalarOrOdd(r) + trailing());
+      if (inner === 'scalar' && r.chance(0.12)) lines.push(lead + k + ' ' + r.pick(['long', 'a b', '1', 'x:y']), ...wrapped(r, indent));
+      else if (inner === 'scalar') lines.push(lead + k + ' ' + scalarOrOdd(r) + trailing());
       else if (inner === 'empty') lines.push(lead + k + (r.chance(0.3) ? ' ' + comment(r) : '') + trailing());
       else if (inner === 'flow') lines.push(lead + k + ' ' + (r.rough && r.chance(0.5) ? r.pick(ROUGH_FLOWS) : r.pick(FLOWS)) + trailing());
       else if (inner === 'block') {
@@ -144,7 +158,8 @@ function block(r: Random, indent: number, depth: number, lines: string[], start:
     } else {
       const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'map', 'seq', 'empty', 'flow', 'block'] as const);
       const gap = r.chance(0.85) ? 1 : 1 + r.int(3);
-      if (inner === 'scalar') lines.push(lead + '-' + spaces(gap) + scalarOrOdd(r) + trailing());
+      if (inner === 'scalar' && r.chance(0.12)) lines.push(lead + '-' + spaces(gap) + r.pick(['long', 'a b', '1']), ...wrapped(r, indent));
+      else if (inner === 'scalar') lines.push(lead + '-' + spaces(gap) + scalarOrOdd(r) + trailing());
       else if (inner === 'flow') lines.push(lead + '-' + spaces(gap) + (r.rough && r.chance(0.5) ? r.pick(ROUGH_FLOWS) : r.pick(FLOWS)) + trailing());
       else if (inner === 'block') {
         const [header, ...below] = blockLines(r, indent + 2, indent);
