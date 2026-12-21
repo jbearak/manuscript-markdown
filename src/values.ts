@@ -223,7 +223,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
 /** The last set read, by its frontmatter, document and files' bytes, which
  *  a cached file's read gives again unchanged, so the preview and the
  *  editor, reading on each keystroke, rebuild no large file's index */
-let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet } | undefined;
+let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
  *  `resolver` relative to `documentPath`. Of two files, or two places in
@@ -256,10 +256,11 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
     && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && b === bytes![i])
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
-    // A stale file may since be committed, which changes no time
-    && !lastRead.set.stale.size) return lastRead.set;
+    // A stale file may since be committed, which changes no time, so
+    // it's read again after as long as git's answers are kept
+    && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) return lastRead.set;
   const set = readValuesUncached(markdown, documentPath, resolver, files);
-  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set } : undefined;
+  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() } : undefined;
   return set;
 }
 
