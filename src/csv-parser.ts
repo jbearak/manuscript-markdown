@@ -79,8 +79,17 @@ export function parseCsv(content: string, delimiter: string, options?: {
   }
   if (over) {
     options!.truncate!.truncated();
-    // The rows whole within the limit, at its widest
-    while (rows.length && rows.length * widest > limit) rows.pop();
+    // The rows whole within the limit, at the widest of those kept, not
+    // of the row refused
+    let kept = 0;
+    let width = 0;
+    for (const done of rows) {
+      const next = Math.max(width, done.length);
+      if ((kept + 1) * next > limit) break;
+      width = next;
+      kept++;
+    }
+    rows.length = kept;
     return rows;
   }
   if (row.length) rows.push(row);
