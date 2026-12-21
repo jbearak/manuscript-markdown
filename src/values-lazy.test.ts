@@ -2864,7 +2864,7 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['one-record-term-meets', '[{"term":"0.x","x":1}]', flattenJson],
   ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
   ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
-  ['yaml-block-scalar', 'a: |+\n  x\n\nb: 1\n', flattenYaml],
+  ['yaml-block-scalar', 'a: >+\n  x\n\nb: 1\n', flattenYaml],
   ['yaml-anchor', 'a: &x 1\nb: 2\n', flattenYaml],
   ['yaml-alias', 'a: 1\nb: *x\n', flattenYaml],
   ['yaml-tag', 'a: !!str 1\n', flattenYaml],

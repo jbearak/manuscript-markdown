@@ -177,6 +177,14 @@ cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.
   cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values, by row', file: write('frame-rows.yaml', frame(500_000, false)), key: '1.score' });
   cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values and one row more, by column, not read', file: write('frame-past.yaml', frame(500_001, true)), key: 'score.1' });
 }
+// A survey of 50k rows, an id, a score and a note, by R's write_yaml, by
+// column, one note of which starts with a space, ends in two line ends or
+// holds a line separator, which R writes as `|2-`, `|+` and in quotes
+for (const [kind, note] of [['starts with a space', '- |2-\n    indented\n  reply'], ['ends in two line ends', '- |+\n  reply\n'], ['holds a line separator', '- \'see\u2028below\'']]) {
+  const notes = Array.from({ length: 50_000 }, (_, r) => (r === 99 ? note : '- ' + ['Agreed.', 'No comment', 'Mostly fine'][r % 3]));
+  const text = 'id:\n' + notes.map((_, r) => '- r' + (r + 1)).join('\n') + '\nscore:\n' + notes.map((_, r) => '- ' + (r + 1) % 7).join('\n') + '\nnote:\n' + notes.join('\n') + '\n';
+  cases.push({ label: 'YAML, R\'s write_yaml of a 50k-row survey, one note ' + kind, file: write('survey-' + kind.replace(/\W+/g, '-') + '.yaml', text), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[1]'] });
+}
 const records = tidy(80_000);
 cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
 cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.slice(0, 60_000)), key: 'x59999.estimate', reader: ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'], docx: true });

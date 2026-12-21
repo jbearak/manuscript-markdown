@@ -22,12 +22,12 @@ type Random = ReturnType<typeof random>;
 
 const NUMBERS = ['1', '0', '-0', '-0.5', '1e5', '1E+2', '1.5e-3', '.5', '1.', '0x1F', '0o17', '+1', '1_000', '007', '12345678901234567890', '-10.25', '.inf', '-.Inf', '.nan', 'NaN'];
 const MISSING = ['null', 'Null', 'NULL', '~', 'nULL', 'none'];
-const WORDS = ['yes', 'no', 'true', 'False', 'on', 'x', 'a b', 'x1', '(Intercept)', 'age:sex', 'std.error', 'é', '中文', '😀 ok', 'x,y', 'a=b', 'say "hi"', 'it\'s', 'back\\slash', '50%', 'a|b', 'x>y', 'a-b', 'a#b', 'C#', 'a:b:c'];
+const WORDS = ['yes', 'no', 'true', 'False', 'on', 'x', 'a b', 'x1', '(Intercept)', 'age:sex', 'std.error', 'é', '中文', '😀 ok', 'x,y', 'a=b', 'say "hi"', 'it\'s', 'back\\slash', '50%', 'a|b', 'x>y', 'a-b', 'a#b', 'C#', 'a:b:c', 'see\u2028below', 'p\u2029', '\u2028'];
 // Text that's a plain scalar only in quotes
 const QUOTED = ['a # b', 'x: y', '# x', '- x', '[a]', '{a}', 'a: #b', '&a', '*a', '!a', '|', '> x', ' lead', 'trail ', 'x:', '', '\'', '"', '?', ': x', '---'];
 // Characters short random text is made of, every leading character a scalar
 // or key may have
-const CHARACTERS = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCXYZ[\\]^_`abcxyz{|}~é中';
+const CHARACTERS = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCXYZ[\\]^_`abcxyz{|}~é中\u2028\u2029';
 // Text YAML reads as something other than a plain scalar, or as more than one
 const ODD = ['a: b', 'a:', 'a #b', '#a', '- x', '-', '?', '? x', ':', ': x', '?x', ':x', '-x', '[a]', '{a: 1}', '[]', '&a x', '*a', '!t x', '!!str 1', '|', '>', '%x', '@x', '`x', '---', '...', '--- x', 'a, b', 'a]', 'x #', '<<'];
 const KEYS = ['a', 'b', 'c', 'a', 'term', 'estimate', 'std.error', 'p.value', 'conf.low', '1', '0.5', '~', 'null', 'yes', 'a b', 'x:y', 'k#1', 'é', '中', '-k', '.k', '(Intercept)', 'a.b.c', ''];
@@ -87,15 +87,21 @@ const ROUGH_FLOWS = ['{a: 1}', '&a 1', '*a', '!!str 1', '&b', '"x\\ny"', '[1,]',
  *  lines, an indentation given, a folded line more indented, a blank line
  *  more indented, or none */
 function blockLines(r: Random, indent: number, parent: number): string[] {
-  const header = r.pick(r.rough ? ['|', '>', '|-', '>-', '|+', '>+', '|2', '>-1', '|#c', '| # c', '|x'] : ['|', '>', '|-', '>-', '| # c', '>- #c']);
-  const lines = [header];
   const width = r.chance(0.9) ? Math.max(indent, parent + 1) : parent + 1 + r.int(3);
+  // A literal block's indentation given, as R's yaml::write_yaml gives a
+  // string's whose first line starts with a space, and its trailing lines
+  // kept, as of a string that ends in two line ends; in rough text, an
+  // indentation that isn't its lines', or a folded block's
+  const given = String(Math.min(9, width - parent + (r.rough && r.chance(0.3) ? r.pick([-1, 1]) : 0)));
+  const header = r.pick(r.rough ? ['|', '>', '|-', '>-', '|+', '>+', '|' + given, '>-1', '>' + given, '|#c', '| # c', '|x', '|' + given + '-', '|+' + given, '|0'] : ['|', '>', '|-', '>-', '| # c', '>- #c', '|+', '|+ # c', '|' + given + '-', '|' + given, '|' + given + '+', '|-' + given]);
+  const lines = [header];
+  const indented = /\d/.test(header);
   let first = true;
   const text = () => r.pick(['text', 'a b', '# not a comment', 'x: y', '- item', 'é 中', '"q"', '\'s\'', 'trail  ', 'a  b', '|', '>', '---']);
   for (let n = r.chance(0.15) ? 0 : 1 + r.int(4); n > 0; n--) {
     if (r.chance(0.2)) lines.push(spaces(r.int(width + (r.rough ? 3 : 1))));
     // A line more indented than the first, which sets the indentation
-    const more = (r.rough || header.startsWith('|') && !first) && r.chance(0.15) ? spaces(1 + r.int(2)) : '';
+    const more = (r.rough || header.startsWith('|') && (!first || indented)) && r.chance(0.15) ? spaces(1 + r.int(2)) : '';
     lines.push(spaces(width) + more + text());
     first = false;
   }
@@ -272,6 +278,20 @@ describe('plainYamlTree', () => {
     const text = rows.join('');
     expect(plainYamlTree(text)).toStrictEqual(packageYamlTree(text));
     expect(plainYamlTree(text)).toBeDefined();
+  });
+
+  test('reads R\'s yaml::write_yaml of strings that start with a space, end in two line ends or hold a line separator, as the package does', () => {
+    // As R writes data.frame(id, note), by column and by row
+    const notes = ['  indented\nreply', 'reply\n\n', 'see\u2028below', '  both\n\n'];
+    const byColumn = 'id:\n- a\n- b\n- c\n- d\nnote:\n- |2-\n    indented\n  reply\n- |+\n  reply\n\n- \'see\u2028below\'\n- |2+\n    both\n\n';
+    const byRow = '- id: a\n  note: |2-\n      indented\n    reply\n- id: b\n  note: |+\n    reply\n\n- id: c\n  note: \'see\u2028below\'\n- id: d\n  note: |2+\n      both\n\n';
+    for (const text of [byColumn, byRow]) {
+      const own = plainYamlTree(text);
+      expect(own).toBeDefined();
+      expect(own).toStrictEqual(packageYamlTree(text));
+    }
+    const read = plainYamlTree(byColumn) as { tree: { entries: [string, { items: { value: { text: string } }[] }][] } };
+    expect(read.tree.entries[1][1].items.map(item => item.value.text)).toEqual(notes);
   });
 
   test('leaves files past the depth limit to the package, which gives the error', () => {
