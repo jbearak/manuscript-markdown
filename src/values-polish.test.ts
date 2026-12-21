@@ -283,6 +283,14 @@ describe('CodeRabbit on #954', () => {
     expect(shownValue(row, 'm.x', { format: 'est' })).toEqual({ text: '9' });
     expect(row.values.has('m.x.se')).toBe(false);
     expect(shownValue(row, 'm.0.se', {})).toEqual({ text: '3' });
+    // The file's own list stays, and an empty row of the key is no clash, first or last
+    for (const json of ['{"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}],"m.x.estimate":9,"m.x.ci":[3,4]}', '{"m.x.ci":[3,4],"m.x.estimate":9,"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}]}',
+      '{"m":[{"term":"x","ci":[0,1]},{"term":"y","ci":[1,2]}],"m.x.ci":[3,4]}']) {
+      expect(shownValue(read('j.json', json), 'm.x.ci', { format: 'ci' })).toEqual({ text: '3 to 4' });
+    }
+    for (const json of ['{"m.x":{},"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}]}', '{"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}],"m.x":{}}']) {
+      expect(shownValue(read('k.json', json), 'm.x', { format: 'est' })).toEqual({ text: '1' });
+    }
     expect(shownValue(read('g.json', '{"x":{"estimate":7},"m":[{"term":"x","estimate":2},{"term":"y","estimate":3}]}'), 'x.estimate', {})).toEqual({ text: '7' });
   });
 

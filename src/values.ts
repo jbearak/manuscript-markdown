@@ -732,6 +732,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   // records one of whose keys met the file's own, which give none
   const namedKeys = new Map<string, string>();
   const namedRows = new Map<string, string>();
+  const namedLists = new Map<string, string>();
   const clashed = new Set<string>();
   let aliasOf = '';
   // The first row of each key a file writes as a row, not a layout's
@@ -827,7 +828,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       if (earlier) for (const [field, value] of index) if (!earlier.fields.has(field)) earlier.fields.set(field, value);
       // A row by a record's term yields to the file's own row of its key
       if (named && key && index.size && rows.has(key) && !namedRows.has(key)) clashed.add(aliasOf);
-      if (!named && namedRows.has(key)) clashed.add(namedRows.get(key)!);
+      if (!named && key && index.size && namedRows.has(key)) clashed.add(namedRows.get(key)!);
       if (key && index.size && (named ? !rows.has(key) : !rows.has(key) || namedRows.has(key) || rows.get(key)?.column && !node.column)) {
         if (named) namedRows.set(key, aliasOf);
         else namedRows.delete(key);
@@ -851,7 +852,19 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       }
     } else {
       const list = fieldOf(node);
-      if (key && list && !values.has(key) && !lists.has(key)) lists.set(key, { ...list, parent, name });
+      if (key && list && !values.has(key)) {
+        // A list by a record's term yields to the file's own, as a key does
+        const by = namedLists.get(key);
+        if (!lists.has(key)) {
+          lists.set(key, { ...list, parent, name });
+          if (named) namedLists.set(key, aliasOf);
+        } else if (named && by === undefined) clashed.add(aliasOf);
+        else if (!named && by !== undefined) {
+          clashed.add(by);
+          namedLists.delete(key);
+          lists.set(key, { ...list, parent, name });
+        }
+      }
       node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index), undefined, undefined, named));
       // A data frame's records, as jsonlite writes broom::tidy(), each also by
       // its term, as a table's row is, so `wt.estimate` and `wt` with a format
@@ -873,7 +886,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   if (clashed.size) {
     for (const [key, by] of namedKeys) if (clashed.has(by)) values.delete(key);
     for (const [key, by] of namedRows) if (clashed.has(by)) rows.delete(key);
-    for (const key of lists.keys()) if ([...clashed].some(by => key === by || key.startsWith(by + '.'))) lists.delete(key);
+    for (const [key, by] of namedLists) if (clashed.has(by)) lists.delete(key);
   }
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
 }
