@@ -4,7 +4,7 @@ import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { parseCsv, scanCsv } from './csv-parser';
-import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, type EagerReason, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -2429,8 +2429,11 @@ function workbookCell(next: () => number): XLSX.CellObject | undefined {
 
 /** A random sheet's cells, a table's and any titles above it, its keys in
  *  a column other than A at times, as a table pasted right of a margin,
- *  rows given twice, blank or with dots, and rows with no cell between */
-function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
+ *  rows given twice, blank or with dots, and rows with no cell between;
+ *  or, `plain`, its keys each given once, but at times one with a dot or
+ *  a statistic's name, as `b`, and its headings once, but at times an
+ *  interval's spanning two columns or one given twice */
+function sheetCells(next: () => number, plain = false): Map<string, XLSX.CellObject> {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
   const cells = new Map<string, XLSX.CellObject>();
   const set = (r: number, c: number, cell: XLSX.CellObject | undefined) => {
@@ -2454,8 +2457,8 @@ function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
   // Or a table two of whose cells give one key, as row `r0`'s column
   // `value` and row `r0.value` alone, or row `a`'s column `b.c` and row
   // `a.b`'s column `c`
-  const colliding = next() < 0.25;
-  const names = colliding ? pick([['value'], ['b.c', 'c'], ['b.c', 'c', 'n']]) : Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(['estimate', 'se', 'n', 'c1', 'c2', 'value', 'p.value', '95% CI', '', 'x', '2019', 'a.b', 'b', 'b.c', 'c']));
+  const colliding = !plain && next() < 0.25;
+  const names = plain ? [...['estimate', 'se', 'n', 'c1', 'c2', 'value', '2019', ''].filter(() => next() < 0.5), ...(next() < 0.1 ? ['95% CI', ''] : []), ...(next() < 0.1 ? ['n'] : [])] : colliding ? pick([['value'], ['b.c', 'c'], ['b.c', 'c', 'n']]) : Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(['estimate', 'se', 'n', 'c1', 'c2', 'value', 'p.value', '95% CI', '', 'x', '2019', 'a.b', 'b', 'b.c', 'c']));
   const columns = names.length;
   const pairs = colliding ? ['r0', 'r0.value', 'a.b', 'a', 'x', 'k.b', 'k'].filter(() => next() < 0.7) : [];
   set(r, key, next() < 0.85 ? { t: 's', v: pick(['term', 'id', 'parm']) } : undefined);
@@ -2463,9 +2466,11 @@ function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
   r++;
   const rows = colliding ? pairs.length : 1 + Math.floor(next() * 9);
   const micro = next() < 0.3;
+  // The keys of a plain sheet other than k0, k1 and on, each given once
+  const special = ['b', 'se', 'a.b', 'k.1'];
   for (let i = 0; i < rows; i++) {
     if (next() < 0.1) r++;
-    const id = colliding ? pairs[i] : micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'r1.value', 'a.b', 'a', 'a', 'a.b', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
+    const id = plain ? (next() < 0.1 ? '' : next() < 0.05 && special.length ? special.splice(Math.floor(next() * special.length), 1)[0] : 'k' + i) : colliding ? pairs[i] : micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'r1.value', 'a.b', 'a', 'a', 'a.b', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
     if (id) set(r, key, next() < 0.15 ? { t: 'n', v: i + 1 } : { t: 's', v: id });
     const width = columns + pick([-1, 0, 0, 0, 1]);
     for (let c = 0; c < width; c++) set(r, key + 1 + c, workbookCell(next));
@@ -2474,7 +2479,7 @@ function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
   return cells;
 }
 
-function randomWorkbook(next: () => number): { bytes: Uint8Array; names: string[] } {
+function randomWorkbook(next: () => number, plain = false): { bytes: Uint8Array; names: string[] } {
   const book = XLSX.utils.book_new();
   const names: string[] = [];
   for (let s = 1 + Math.floor(next() * 3); s > 0; s--) {
@@ -2482,7 +2487,7 @@ function randomWorkbook(next: () => number): { bytes: Uint8Array; names: string[
     while (names.includes(name)) name += '2';
     names.push(name);
     const sheet: XLSX.WorkSheet = {};
-    const cells = sheetCells(next);
+    const cells = sheetCells(next, plain);
     let last = { r: 0, c: 0 };
     for (const [address, cell] of cells) {
       sheet[address] = cell;
@@ -2523,6 +2528,21 @@ function bothWorkbooks(bytes: Uint8Array, headerRow: number | undefined) {
   return { eager, lazy };
 }
 
+/** That a workbook's values read lazily are those read eagerly: its
+ *  values, rows, warnings, lookups of keys it has and doesn't, cells, and,
+ *  read lazily, its rows' fields' names */
+function expectSameWorkbook(eager: FlatValues, lazy: FlatValues, names: string[], headerRow: number | undefined) {
+  const probes = [...eager.values.keys(), ...eager.rows.keys(), ...[...eager.values.keys()].map(key => key + '.x'), 'age', 'a.b', 'Model.age', 'r1.c1', '_C', ...names.map(name => keyName(name) + '.k1')];
+  const cellProbes = [...(eager.cells ?? new Map()).keys(), 'A1', 'B2', 'C3', 'Z9', ...names.map(name => keyName(name) + '.B2')];
+  expect({ names, headerRow, ...snapshot(lazy), sizes: [lazy.values.size, lazy.rows.size] }).toEqual({ names, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+  expect({ names, headerRow, lookups: lookups(lazy, probes) }).toEqual({ names, headerRow, lookups: lookups(eager, probes) });
+  const cellsOf = (flat: FlatValues) => cellProbes.map(key => [key, flat.cells!.has(key), JSON.stringify(flat.cells!.get(key) ?? null)]);
+  expect({ names, headerRow, cells: cellsOf(lazy), order: [...lazy.cells!.keys()] }).toEqual({ names, headerRow, cells: cellsOf(eager), order: [...eager.cells!.keys()] });
+  const rowsOf = (flat: FlatValues) => [...flat.rows].map(([key, row]) => [key, row.cell ?? '', row.line]);
+  expect({ names, headerRow, rows: rowsOf(lazy) }).toEqual({ names, headerRow, rows: rowsOf(eager) });
+  if (lazy.lazy) expect({ names, headerRow, columns: [...lazy.lazy.columns].sort() }).toEqual({ names, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+}
+
 describe('the lazy reader of a workbook', () => {
   test('agrees with the eager one on 2500 random workbooks, of several sheets, keys right of column A, rows given twice and titles', () => {
     const next = random(20270201);
@@ -2531,20 +2551,12 @@ describe('the lazy reader of a workbook', () => {
       const { bytes, names } = randomWorkbook(next);
       for (const headerRow of [undefined, 0, 1, 2, -2]) {
         const { eager, lazy } = bothWorkbooks(bytes, headerRow);
-        const probes = [...eager.values.keys(), ...eager.rows.keys(), ...[...eager.values.keys()].map(key => key + '.x'), 'age', 'a.b', 'Model.age', 'r1.c1', '_C', ...names.map(name => keyName(name) + '.k1')];
-        const cellProbes = [...(eager.cells ?? new Map()).keys(), 'A1', 'B2', 'C3', 'Z9', ...names.map(name => keyName(name) + '.B2')];
-        expect({ names, headerRow, ...snapshot(lazy), sizes: [lazy.values.size, lazy.rows.size] }).toEqual({ names, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
-        expect({ names, headerRow, lookups: lookups(lazy, probes) }).toEqual({ names, headerRow, lookups: lookups(eager, probes) });
-        const cellsOf = (flat: FlatValues) => cellProbes.map(key => [key, flat.cells!.has(key), JSON.stringify(flat.cells!.get(key) ?? null)]);
-        expect({ names, headerRow, cells: cellsOf(lazy), order: [...lazy.cells!.keys()] }).toEqual({ names, headerRow, cells: cellsOf(eager), order: [...eager.cells!.keys()] });
-        const rowsOf = (flat: FlatValues) => [...flat.rows].map(([key, row]) => [key, row.cell ?? '', row.line]);
-        expect({ names, headerRow, rows: rowsOf(lazy) }).toEqual({ names, headerRow, rows: rowsOf(eager) });
+        expectSameWorkbook(eager, lazy, names, headerRow);
         if (!lazy.lazy) {
           counts.eager++;
           continue;
         }
         counts.lazy++;
-        expect({ names, headerRow, columns: [...lazy.lazy.columns].sort() }).toEqual({ names, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
         if ([...lazy.rows.values()].some(row => row.cell && !/![A]\d+$/.test(row.cell) && !row.column)) counts.keyColumn++;
         if (lazy.warnings.some(warning => warning.includes('given twice'))) counts.repeated++;
         if (new Set([...lazy.values.keys()].map(key => key.split('.')[0]).filter(top => names.some(name => keyName(name) === top))).size > 1) counts.sheets++;
@@ -2570,6 +2582,51 @@ describe('the lazy reader of a workbook', () => {
     // under its name and without
     expect(counts.collide).toBeGreaterThan(500);
     expect(counts.collideSheets).toBeGreaterThan(400);
+  }, 240_000);
+});
+
+describe('the lazy reader of a workbook of more values than are read', () => {
+  afterEach(() => setWorkbookValues());
+  test('agrees with the eager one on 2000 random workbooks, cut at each place, a row\'s first columns read, the rest of it and later sheets not', () => {
+    const next = random(20270203);
+    const counts = { cut: 0, partway: 0, later: 0, first: 0, exact: 0 };
+    for (let i = 0; i < 2000; i++) {
+      // Most of plain keys, which a cut table must have to be read lazily
+      const { bytes, names } = randomWorkbook(next, next() < 0.7);
+      for (const headerRow of [undefined, 1, -2]) {
+        // Few enough values to cut most workbooks, of up to 45 a sheet
+        const most = Math.floor(next() * 40);
+        setWorkbookValues(most);
+        const { eager, lazy } = bothWorkbooks(bytes, headerRow);
+        expectSameWorkbook(eager, lazy, names, headerRow);
+        const cut = eager.warnings.includes('The workbook gives more than ' + most + ' values by row and column, so the rest weren\'t read.');
+        if (!cut || !lazy.lazy) continue;
+        counts.cut++;
+        // A row cut short: one whose fields are fewer than another's
+        const sizes = [...eager.rows.values()].filter(row => !row.column).map(row => row.fields.size);
+        if (sizes.some(size => size < Math.max(...sizes))) counts.partway++;
+        // A later sheet with a cell left of its values, none read
+        if (names.length > 1 && !names.slice(1).some(name => [...eager.values.keys()].some(key => key.startsWith(keyName(name) + '.')))) counts.later++;
+        if (most === 0) counts.first++;
+      }
+      // A budget each sheet's values exactly spend, which isn't over
+      setWorkbookValues();
+      readTablesEagerly(true);
+      const all = flattenWorkbook(bytes.slice());
+      readTablesEagerly(false);
+      if ('error' in all) continue;
+      const total = [...all.rows.values()].filter(row => !row.column).reduce((n, row) => n + row.fields.size, 0);
+      setWorkbookValues(total);
+      const { eager, lazy } = bothWorkbooks(bytes, undefined);
+      expectSameWorkbook(eager, lazy, names, undefined);
+      if (lazy.lazy && !eager.warnings.some(warning => warning.includes('values by row and column'))) counts.exact++;
+    }
+    // Enough of each read lazily to test it at all
+    expect(counts.cut).toBeGreaterThan(1500);
+    expect(counts.partway).toBeGreaterThan(900);
+    expect(counts.later).toBeGreaterThan(600);
+    expect(counts.first).toBeGreaterThan(50);
+    expect(counts.exact).toBeGreaterThan(1500);
   }, 240_000);
 });
 
@@ -2876,7 +2933,9 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
   ['yaml-other', 'a: b: c\n', flattenYaml],
   ['workbook-keys-meet', '{"Results":[["term","n"],["Model.x",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
-  ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + r + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
+  // Its values cut partway through a table one of whose keys is given
+  // twice, which the eager reader warns of only up to where it stops
+  ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + (r % 999) + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
 ];
 
 /** A workbook of sheets given as JSON, each its rows of cells, by name */

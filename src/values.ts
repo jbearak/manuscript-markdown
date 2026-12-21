@@ -3086,7 +3086,9 @@ export function readTablesEagerly(eager: boolean): void {
  *   sheet `Model`'s row `x`, or two sheets' names start alike, as `A` and
  *   `A.b`, so two cells could give one key.
  * - `workbook-over-budget`: its sheets give more than MAX_TABLE_VALUES
- *   values by row and column, of which tableEntries reads the first.
+ *   values by row and column, of which tableEntries reads the first, and
+ *   the table it stops in has a key with a dot, a format alias, is read
+ *   by column too or gives a key or a heading twice (see cutTable).
  *
  * A workbook's sheet is read eagerly for a table's reason too.
  */
@@ -4390,7 +4392,7 @@ const workbookCache = new WeakMap<Uint8Array, Map<string, FlatValues>>();
  * sheet's as `B2`. Read lazily where it can be (see lazyWorkbook).
  */
 export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
-  const cacheKey = String(headerRow) + (lazyTables ? '' : ' eager');
+  const cacheKey = String(headerRow) + (lazyTables ? '' : ' eager') + (workbookValues === MAX_TABLE_VALUES ? '' : ' ' + workbookValues);
   const cached = workbookCache.get(bytes)?.get(cacheKey);
   if (cached) return cached;
   let book: ValueWorkbook;
@@ -4411,7 +4413,7 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
     readEagerly(lazy.eager);
   }
   const read = xlsxParser().valueSheets(book);
-  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
+  const budget = { left: workbookValues, over: false, headers: [] as HeaderName[] };
   const entries: [string, ValueTree][] = [];
   const warnings: string[] = [];
   const cells = new Map<string, { value: Value; line: number; cell: string }>();
@@ -4469,8 +4471,18 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
   }
   flat.warnings = [...warnings, ...flat.warnings];
   if (read.truncated) flat.warnings.push(workbookTruncated());
-  if (budget.over) flat.warnings.push('The workbook gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
+  if (budget.over) flat.warnings.push(workbookOverBudget());
   return keep({ ...flat, cells, headers: budget.headers });
+}
+
+/** The most values a workbook's sheets give by row and column, which a
+ *  test sets lower (see setWorkbookValues) */
+let workbookValues = MAX_TABLE_VALUES;
+
+/** For a test: the most values a workbook gives, read eagerly or lazily,
+ *  or, with none, MAX_TABLE_VALUES again */
+export function setWorkbookValues(most = MAX_TABLE_VALUES): void {
+  workbookValues = most;
 }
 
 /** A sheet's columns, A to XFD, by which a cell's place is r * this + c */
@@ -4480,6 +4492,8 @@ const MAX_XLSX_COLUMNS = 16384;
 const sameSheetKeys = (first: string, later: string) => 'Sheets `' + first + '` and `' + later + '` give the same keys, as `' + keyName(later) + '`; the first\'s are used.';
 /** The warning of a header-row= no sheet has a cell in, `headerRow` from 0 */
 const noSheetRow = (headerRow: number) => 'No sheet has anything in row ' + (headerRow + 1) + ', so header-row= gives no keys.';
+/** The warning of a workbook of more values than are read */
+const workbookOverBudget = () => 'The workbook gives more than ' + workbookValues + ' values by row and column, so the rest weren\'t read.';
 /** The warning of a workbook of more cells than are read */
 const workbookTruncated = () => 'The workbook has more than ' + xlsxParser().MAX_VALUE_WORKBOOK_CELLS + ' cells, so the rest weren\'t read.';
 
@@ -4598,13 +4612,94 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
 }
 
 /**
+ * A sheet's table where the workbook's values run out partway (see
+ * lazyWorkbook), as tableEntries stops: its first `full` keyed rows' values
+ * and rows whole, the next keyed row's first `partial` columns', as a row
+ * cut short, and none past them; its cells, the runs of cells below them,
+ * its headers and what its every row decides, as a span or a column's
+ * data, its own (see LazyTableParts), as the eager reader reads them from
+ * every row before it reads values. Read lazily where each value's key is
+ * its row's key and a column's, so a key's row tells whether it's read:
+ * undefined, so the workbook is read eagerly, where a row's key has a dot,
+ * a column is a format alias's, the table is read by column too or it
+ * would warn of a key or a heading given twice, which the eager reader
+ * warns of only up to the cut.
+ */
+function cutTable(table: LazyTableParts, full: number, partial: number): LazyTableParts | undefined {
+  const own = table.flat;
+  const split = own.lazy.split;
+  if (!split || own.lazy.alias) return undefined;
+  const probe = { repeats: 0, differing: 0 };
+  const conflicts = new Map<string, string>();
+  table.warn('', probe, [], conflicts);
+  if (probe.repeats || probe.differing || conflicts.size) return undefined;
+  // Its keyed rows' keys, each its row's own, as none is given twice: the
+  // row cut short's, and those of the rows read whole or of those not
+  // read, whichever are fewer
+  const keyed = table.keyedRows();
+  const fewerKept = full <= keyed - full;
+  const listed = new Set<string>();
+  let cutKey: string | undefined;
+  let i = 0;
+  for (const key of own.rows.keys()) {
+    // A column's row, past the keyed rows', of a table read by column
+    if (i >= keyed) return undefined;
+    if (i === full) cutKey = key;
+    else if (fewerKept ? i < full : i > full) listed.add(key);
+    i++;
+  }
+  const whole = (key: string) => key !== cutKey && listed.has(key) === fewerKept;
+  // The columns the row cut short gives
+  const cutColumns = new Set([...split.columns].slice(0, partial));
+  const cutShort = (key: string) => partial > 0 && key === cutKey;
+  const read = (key: string) => {
+    const dot = key.indexOf('.');
+    const row = dot < 0 ? key : key.slice(0, dot);
+    return whole(row) || dot >= 0 && cutShort(row) && cutColumns.has(key.slice(dot + 1));
+  };
+  let shortRow: ValueRow | undefined;
+  const rowOf = (key: string): ValueRow | undefined => {
+    if (whole(key)) return own.rows.get(key);
+    if (!cutShort(key)) return undefined;
+    if (!shortRow) {
+      const row = own.rows.get(key)!;
+      shortRow = { ...row, fields: new Map([...row.fields].filter(([name]) => cutColumns.has(name))) };
+    }
+    return shortRow;
+  };
+  const values = new LazyMap<FlatField>(key => (read(key) ? own.values.get(key) : undefined), function* () {
+    for (const key of own.values.keys()) if (read(key)) yield key;
+  }, key => read(key) && own.values.has(key));
+  const rows = new LazyMap<ValueRow>(rowOf, function* () {
+    for (const key of own.rows.keys()) if (whole(key) || cutShort(key)) yield key;
+  }, key => (whole(key) || cutShort(key)) && own.rows.has(key));
+  const lazy: LazyTable = {
+    columns: full > 0 ? own.lazy.columns : cutColumns,
+    peekRow: key => (whole(key) ? own.lazy.peekRow?.(key) ?? own.rows.get(key) : rowOf(key)),
+    peekValue: key => (read(key) ? own.lazy.peekValue?.(key) : undefined),
+    split,
+    *tops() {
+      for (const top of own.lazy.tops()) if (whole(top) || cutShort(top)) yield top;
+    },
+  };
+  return { ...table, flat: { ...own, values, rows, warnings: [], lazy }, warn: () => {} };
+}
+
+/** A table's values past those a workbook gives, none, but its cells and
+ *  headers (see cutTable) */
+function noValues(flat: FlatValues & { lazy: LazyTable }): FlatValues & { lazy: LazyTable } {
+  return { ...flat, values: new Map(), rows: new Map(), warnings: [], lazy: { columns: new Set(), *tops() {} } };
+}
+
+/**
  * A workbook's values (see flattenWorkbook), each sheet's table read
  * lazily (see lazyTable), its cells kept as SheetJS read them (see
  * valueWorkbook), a few bytes a cell beside them; or why it's read
  * eagerly (see EagerReason): a sheet's table that isn't plain, a key of
  * the first sheet without its name that a sheet gives too, or two sheets'
  * names that start alike, which could give one key twice, or more values
- * than MAX_TABLE_VALUES, of which the eager reader reads the first.
+ * than MAX_TABLE_VALUES, of which the eager reader reads the first, where
+ * the table it stops in can't be cut lazily (see cutTable).
  */
 function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   const parser = xlsxParser();
@@ -4613,10 +4708,14 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
    *  table, where its header row has a cell, with the grid row of each of
    *  the sheet's rows that hold a cell (see sheetGrid), and its cells'
    *  fields of no table, by place */
-  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field> }
+  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field>; past?: boolean }
   const parts: Part[] = [];
   const sheetNames = new Map<string, string>();
-  let left = MAX_TABLE_VALUES;
+  // The values the sheets may still give, and whether they give more, as
+  // the eager reader stops partway through a row, its sheet's table cut
+  // there (see cutTable) and the later sheets' giving none
+  let left = workbookValues;
+  let over = false;
   for (const [index, sheet] of book.sheets.entries()) {
     const named = keyName(sheet.name).toLowerCase();
     const other = sheetNames.get(named);
@@ -4645,10 +4744,20 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     const { grid, gridRow } = sheetGrid(sheet, column);
     const table = lazyTableParts(grid, headerRow, none ? -1 : gridRow[top]);
     if ('eager' in table) return table;
-    left -= table.keyedRows() * table.columns;
-    if (left < 0) return { eager: 'workbook-over-budget' };
     part.table = table;
     part.gridRow = gridRow;
+    // Each keyed row's every column's value costs one, a blank's too
+    const cost = table.columns && table.keyedRows() * table.columns;
+    if (over) {
+      part.table = { ...table, flat: noValues(table.flat) };
+      part.past = true;
+    } else if (cost > left) {
+      over = true;
+      const cut = cutTable(table, Math.floor(left / table.columns), left % table.columns);
+      if (!cut) return { eager: 'workbook-over-budget' };
+      part.table = cut;
+      part.past = true;
+    } else left -= cost;
   }
   // The sheets of tables by their names' first parts, none two's the same,
   // so a key with a sheet's name is that sheet's
@@ -4808,12 +4917,15 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   const counts = { repeats: 0, differing: 0 };
   const conflicts = new Map<string, string>();
   for (const part of tables) {
+    // A cut table warns of nothing (see cutTable), nor a later one, of no values
+    if (part.past) continue;
     part.table!.warn(part.key + '.', counts, warnings, conflicts);
     if (part === bare) part.table!.warn('', counts, warnings, conflicts);
   }
   if (counts.repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(counts.repeats));
   if (counts.differing > MAX_REPEAT_WARNINGS) warnings.push(moreDiffering(counts.differing));
   if (book.truncated) warnings.push(workbookTruncated());
+  if (over) warnings.push(workbookOverBudget());
   let columns: Set<string> | undefined;
   return { values, lists: new Map(), rows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: {
     get columns() {
