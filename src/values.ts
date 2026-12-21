@@ -1680,13 +1680,14 @@ function jsonLeaf(tape: ValueTape, id: number): Value {
 
 /**
  * A tape's names as keys' parts, and its data frames' records by their
- * terms, as flattenTree keys them; or NOT_LAZY thrown where two of its keys
- * could be one, which flattenTree would warn of, or keep the first of: two
- * names of one object that are the same, as `a` and `a`, or one the
- * other's start before a dot, as `conf` and `conf.low`; a record's term
- * that starts with another's or with a place's, as `x` and `x.y`, or
- * `0.5`; or, of a one-record array, its `0` and term beside its record's
- * fields' names.
+ * terms, as flattenTree keys them; or a NotLazy thrown where two of its
+ * keys could be one, which flattenTree would warn of, or keep the first
+ * of: two names of one object that are the same, as `a` and `a`, or one
+ * the other's start before a dot, as `conf` and `conf.low`, where the
+ * shorter's member gives keys past its own; a record's term that starts
+ * with another's or with a place's, as `x` and `x.y`, or `0.5`, where the
+ * record there has a field whose name meets the rest; or, of a one-record
+ * array, its `0` and term beside its record's fields' names.
  */
 function tapeKeys(tape: ValueTape): TapeKeys {
   const { kind, name, first, children } = tape;
@@ -1696,28 +1697,57 @@ function tapeKeys(tape: ValueTape): TapeKeys {
   const fieldIds = RECORD_KEY_FIELDS.map(field => tape.raw.indexOf(field));
   const count = (id: number) => children[first[id]];
   const child = (id: number, k: number) => children[first[id] + 1 + k];
-  // The names of the object checked last, which a record's are the same as
+  // Whether a node gives one key only, its own: a leaf, or one in arrays
+  // of one item, as flattenTree passes over them
+  const givesOne = (id: number) => {
+    while (kind[id] === TAPE_ARRAY && count(id) === 1) id = child(id, 0);
+    return kind[id] > TAPE_ARRAY;
+  };
+  // The names of the object checked last, which a record's are the same
+  // as, and its members, by place, whose names another's starts with
   let lastNames: number[] = [];
+  let lastHeads: number[] = [];
+  // Two names of one object give one key where they're the same, or where
+  // one starts with the other before a dot, as `x` and `x.1`, and the
+  // shorter's member gives keys past its own, as an object does, which may
+  // be the longer's; not where it's a leaf, as R's make.unique names a
+  // data frame's column given twice
   const checkObject = (id: number) => {
     const n = count(id);
     if (n < 2) return;
     const base = first[id] + 1;
-    if (n === lastNames.length) {
-      let same = true;
-      for (let k = 0; k < n && same; k++) same = name[children[base + k]] === lastNames[k];
-      if (same) return;
-    }
-    const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
-    if (n <= 16) {
-      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (partsMeet(key[names[a]], key[names[b]])) throw NAMES_MEET;
-    } else {
-      const seen = new Set(names.map(id => key[id]));
-      if (seen.size < n) throw NAMES_MEET;
-      for (const part of seen) {
-        for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) if (seen.has(part.slice(0, dot))) throw NAMES_MEET;
+    let same = n === lastNames.length;
+    for (let k = 0; k < n && same; k++) same = name[children[base + k]] === lastNames[k];
+    if (!same) {
+      const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
+      const heads: number[] = [];
+      if (n <= 16) {
+        for (let a = 0; a < n; a++) {
+          let head = false;
+          for (let b = 0; b < n; b++) {
+            const shorter = key[names[a]], longer = key[names[b]];
+            if (a !== b && shorter === longer) throw NAMES_MEET;
+            head ||= longer.length > shorter.length && startsName(longer, shorter);
+          }
+          if (head) heads.push(a);
+        }
+      } else {
+        const at = new Map<string, number>();
+        names.forEach((id, k) => at.set(key[id], k));
+        if (at.size < n) throw NAMES_MEET;
+        const isHead = new Set<number>();
+        for (const part of at.keys()) {
+          for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) {
+            const head = at.get(part.slice(0, dot));
+            if (head !== undefined) isHead.add(head);
+          }
+        }
+        heads.push(...[...isHead].sort((a, b) => a - b));
       }
+      lastNames = names;
+      lastHeads = heads;
     }
-    lastNames = names;
+    for (const k of lastHeads) if (!givesOne(children[base + k])) throw NAMES_MEET;
   };
   // An array's records' terms, as recordKeyField finds them: the first
   // field of RECORD_KEY_FIELDS each record has as text, each a name, and
@@ -1761,11 +1791,17 @@ function tapeKeys(tape: ValueTape): TapeKeys {
         if (partsMeet(part, '0') || partsMeet(part, term)) throw ONE_RECORD_TERM_MEETS;
       }
     } else {
-      // Its terms beside each other and its places
+      // Its terms beside each other and its places: a term `h.r` whose
+      // head `h` is a place's or another term's gives keys the record
+      // there does where one of that record's fields' names meets `r`, as
+      // `1.foreign` does beside a second record with a field `foreign`
       for (const term of found.keys()) {
         for (let dot = term.indexOf('.'); dot >= 0; dot = term.indexOf('.', dot + 1)) {
           const head = term.slice(0, dot);
-          if (found.has(head) || isPlace(head, n)) throw TERMS_MEET;
+          const at = found.get(head) ?? (isPlace(head, n) ? Number(head) : -1);
+          if (at < 0) continue;
+          const holder = child(id, at), rest = term.slice(dot + 1);
+          for (let m = 0; m < count(holder); m++) if (partsMeet(key[name[child(holder, m)]], rest)) throw TERMS_MEET;
         }
       }
     }
@@ -1857,21 +1893,28 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
   };
   // A large object's members by name, made the first time one is looked for
   const byName = new Map<number, Map<string, number>>();
-  // The name of `names`, an object's members' or an array's terms, that
-  // `rest` starts with, of which there's one at most (see tapeKeys)
-  const headIn = (names: Map<string, number>, rest: string): string | undefined => {
-    if (names.has(rest)) return rest;
+  /** A node lazyValues finds by its key (see locateFrom) */
+  interface Place { id: number; key: string; parent?: string; ownParent?: string; member?: string; own: string; named: boolean }
+  // Each of `names`, an object's members' or an array's terms, that `rest`
+  // starts with, itself first, then by length, of which only one gives
+  // the key, as no two of their keys are the same (see tapeKeys), as a
+  // term `1.foreign` beside a record's place `1`, or a field `x.1` beside
+  // a field `x`
+  const headsIn = (names: Map<string, unknown>, rest: string): string[] => {
+    const out: string[] = [];
+    if (names.has(rest)) out.push(rest);
     for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
       const head = rest.slice(0, dot);
-      if (names.has(head)) return head;
+      if (names.has(head)) out.push(head);
     }
-    return undefined;
+    return out;
   };
-  const memberOf = (id: number, rest: string): number => {
+  const membersOf = (id: number, rest: string): number[] => {
     const n = count(id);
     if (n <= 16) {
-      for (let k = 0; k < n; k++) if (startsName(rest, part[name[child(id, k)]])) return child(id, k);
-      return -1;
+      const out: number[] = [];
+      for (let k = 0; k < n; k++) if (startsName(rest, part[name[child(id, k)]])) out.push(child(id, k));
+      return out;
     }
     let names = byName.get(id);
     if (!names) {
@@ -1879,24 +1922,18 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
       for (let k = 0; k < n; k++) names.set(part[name[child(id, k)]], child(id, k));
       byName.set(id, names);
     }
-    const head = headIn(names, rest);
-    return head === undefined ? -1 : names.get(head)!;
+    return headsIn(names, rest).map(head => names.get(head)!);
   };
   /**
-   * The node at `full`, as flattenTree visits it: with the key's parent and
-   * the member's name there, and those of its own place, which a record's
-   * term doesn't give, whether a record's term gave it (`named`).
+   * The node at `rest` from node `id`, at key `key`, as flattenTree visits
+   * it: with the key's parent and the member's name there, and those of
+   * its own place, `own`, which a record's term doesn't give, whether a
+   * record's term gave it (`named`). Where a key's part may be two names,
+   * as a term `1.foreign` or a place `1` and a field `foreign`, each is
+   * tried, of which only one gives the key.
    */
-  const locate = (full: string) => {
-    if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
-    let id = 0, rest = full, key = '', own = '', named = false;
-    let parent: string | undefined, ownParent: string | undefined, member: string | undefined;
-    const enter = (next: number, by: string, ownBy: string | undefined) => {
-      id = next;
-      key = join(key, by);
-      if (ownBy !== undefined) own = join(own, ownBy);
-      rest = rest.length === by.length ? '' : rest.slice(by.length + 1);
-    };
+  const locateFrom = (id: number, rest: string, key: string, own: string, named: boolean, parent?: string, ownParent?: string, member?: string): Place | undefined => {
+    const past = (by: string) => (rest.length === by.length ? '' : rest.slice(by.length + 1));
     for (;;) {
       const k = kind[id];
       if (k === TAPE_ARRAY && count(id) === 1) {
@@ -1904,43 +1941,42 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
         const alias = !named && rest ? terms.get(id) : undefined;
         const term = alias?.keys().next().value;
         const by = term === undefined ? undefined : startsName(rest, '0') ? '0' : startsName(rest, term) ? term : undefined;
-        if (by !== undefined) {
-          // A one-record array's record by its place and term, whose own
-          // place is the array's
-          parent = ownParent = member = undefined;
-          named = true;
-          enter(record, by, undefined);
-        } else {
-          id = record;
-        }
+        // A one-record array's record by its place and term, whose own
+        // place is the array's
+        if (by !== undefined) return locateFrom(record, past(by), join(key, by), own, true);
+        id = record;
         continue;
       }
       if (!rest) return { id, key, parent, ownParent, member, own, named };
       if (k === TAPE_OBJECT) {
-        const next = memberOf(id, rest);
-        if (next < 0) return undefined;
-        member = part[name[next]];
-        parent = key || undefined;
-        ownParent = own || undefined;
-        enter(next, member, member);
-        continue;
+        for (const next of membersOf(id, rest)) {
+          const m = part[name[next]];
+          const found = locateFrom(next, past(m), join(key, m), join(own, m), named, key || undefined, own || undefined, m);
+          if (found) return found;
+        }
+        return undefined;
       }
       if (k !== TAPE_ARRAY) return undefined;
-      parent = ownParent = member = undefined;
       const dot = rest.indexOf('.');
       const head = dot < 0 ? rest : rest.slice(0, dot);
       if (isPlace(head, count(id))) {
-        enter(child(id, Number(head)), head, head);
-        continue;
+        const found = locateFrom(child(id, Number(head)), past(head), join(key, head), join(own, head), named);
+        if (found) return found;
       }
       // A data frame's record by its term
       const alias = named ? undefined : terms.get(id);
-      const term = alias && headIn(alias, rest);
-      if (term === undefined) return undefined;
-      const place = alias!.get(term)!;
-      named = true;
-      enter(child(id, place), term, String(place));
+      if (!alias) return undefined;
+      for (const term of headsIn(alias, rest)) {
+        const place = alias.get(term)!;
+        const found = locateFrom(child(id, place), past(term), join(key, term), join(own, String(place)), true);
+        if (found) return found;
+      }
+      return undefined;
     }
+  };
+  const locate = (full: string) => {
+    if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
+    return locateFrom(0, full, '', '', false);
   };
   // A record's leaf by its term, a copy whose parent is the term's, as
   // flattenTree copies it
@@ -2937,9 +2973,10 @@ export function readTablesEagerly(eager: boolean): void {
  *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
  *   jsonTree gives its error or reads it.
  * - `names-meet`: two names of one object give one key, or could, as `a b`
- *   and `a_b`, or `conf` and `conf.low`.
+ *   and `a_b`, or `conf` and `conf.low` where `conf` is an object.
  * - `terms-meet`: a record's term starts with another's or a place's, as
- *   `x` and `x.y`, or `1.5`.
+ *   `x` and `x.y`, or `1.5`, and the rest meets a field's name of the
+ *   record there, as `1.foreign` beside a second record's `foreign`.
  * - `one-record-term-meets`: a one-record array's term or `0` meets its
  *   record's fields' names.
  * - `yaml-…`: a YAML text outside the subset plainYamlTape reads (see

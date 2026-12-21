@@ -435,7 +435,8 @@ function jsonText(next: () => number): string {
   const wild = next() < 0.35;
   const NAMES = wild
     ? ['a', 'a.b', 'b', 'b.c', 'std', 'std.error', 'error', '0', '0.a', '1', 'term', 'conf', 'conf.low', 'x y', 'x_y', '', '.lead', 'lead.', 'a..b', '\\u0061', 'é', '\\u00e9', 'term.x', 'estimate']
-    : ['estimate', 'std.error', 'statistic', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', '(Intercept)', 'age 18-24', 'é', 'x\\"q', 'tab\t', 'tab\\t', '\\u00e9t\\u00e9'];
+    // and, as R's make.unique names a column given twice, estimate.1
+    : ['estimate', 'std.error', 'statistic', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', '(Intercept)', 'age 18-24', 'é', 'x\\"q', 'tab\t', 'tab\\t', '\\u00e9t\\u00e9', 'estimate.1', 'std.error.1'];
   const NUMBERS = ['0', '-0', '1', '1.50', '-2.25', '0.000123', '1e-5', '-2.5E+10', '3e2', '12345678901234567890', '0.1234567890123456789', '-1.23456789012345e-05'];
   const STRINGS = ['a', '', ' ', 'x y', 'é', '日本', '\\u00e9', '\\ud83d\\ude00', '😀', 'line\\n', 'q\\"', '\\/', '\\\\', 'raw\u0001\t', 'NA', '1.5', 'true'];
   const pretty = next() < 0.5;
@@ -553,6 +554,7 @@ describe('the lazy reader of JSON', () => {
     const next = random(20261222);
     let lazy = 0;
     let lazyRecords = 0;
+    let meetingNames = 0, meetingTerms = 0;
     for (let i = 0; i < 3000; i++) {
       const text = jsonText(next);
       readTablesEagerly(true);
@@ -562,14 +564,21 @@ describe('the lazy reader of JSON', () => {
       if ('lazy' in read && read.lazy) {
         lazy++;
         if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
+        // A row two of whose fields' names meet, as `x` and `x.1`, or a
+        // key a term with a dot gives beside a place's or another term's
+        // record, as `0.5` or `x.y`
+        if ([...read.rows.values()].some(row => [...row.fields.keys()].some(a => [...row.fields.keys()].some(b => b.startsWith(a + '.'))))) meetingNames++;
+        if (/"(?:0\.5|1\.a|x\.y)"/.test(text) && [...read.values.keys()].some(key => /(?:^|\.)(?:0\.5|1\.a|x\.y)\./.test(key))) meetingTerms++;
       }
       const probes = probesOf(eager, next);
       expect({ text, ...jsonSnapshot(read, probes), same: sameObjects(read) }).toEqual({ text, ...jsonSnapshot(eager, probes), same: sameObjects(eager) });
     }
-    // Enough of them read lazily, records keyed by term among them, to
-    // test the lazy reader at all
+    // Enough of them read lazily, records keyed by term among them, and
+    // names and terms that meet, to test the lazy reader at all
     expect(lazy).toBeGreaterThan(1300);
     expect(lazyRecords).toBeGreaterThan(300);
+    expect(meetingNames).toBeGreaterThan(70);
+    expect(meetingTerms).toBeGreaterThan(45);
   }, 120_000);
 
   test('reads a data frame, an object of objects and a flat object lazily', () => {
@@ -587,7 +596,7 @@ describe('the lazy reader of JSON', () => {
 
   test('reads names that give one key eagerly, in an object of more than 16 members too', () => {
     const many = (extra: string) => '{' + Array.from({ length: 20 }, (_, i) => '"x' + i + '":{"estimate":' + i + '}').join(',') + extra + '}';
-    for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"0.estimate","x":1},{"term":"b","x":2}]']) {
+    for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"1.x","x":1},{"term":"b","x":2}]']) {
       readTablesEagerly(true);
       const eager = flattenJson(text);
       readTablesEagerly(false);
@@ -596,8 +605,19 @@ describe('the lazy reader of JSON', () => {
       const probes = probesOf(eager, random(1));
       expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
     }
-    // And one whose names only look alike
-    expect('lazy' in flattenJson(many(',"x3_estimate":4,"x30":{"x":1}'))).toBe(true);
+    // And those whose names only look alike, or meet where no key does: a
+    // leaf's name another's start, as R's make.unique names a column given
+    // twice, or a term a place's start, as Stata's factor terms
+    for (const text of [many(',"x3_estimate":4,"x30":{"x":1}'), many(',"y":4,"y.1":{"x":1}'), '[{"term":"0.estimate","x":1},{"term":"b","x":2}]',
+      '[{"term":"a","x":1,"x.1":2},{"term":"b","x":3,"x.1":4}]', '[{"term":"1.foreign","x":1},{"term":"2.foreign","x":2}]', '[{"term":"age","x":1},{"term":"age.sq","x":2}]']) {
+      readTablesEagerly(true);
+      const eager = flattenJson(text);
+      readTablesEagerly(false);
+      const read = flattenJson(text);
+      expect({ text, lazy: 'lazy' in read }).toEqual({ text, lazy: true });
+      const probes = probesOf(eager, random(1));
+      expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
+    }
   });
 
   test('gives a record\'s value by its term its own parent, and the value by its place to both rows', () => {
