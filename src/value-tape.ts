@@ -108,6 +108,8 @@ export class TapeWriter {
    *  object's members at `depth`, which reads as `reads` where that isn't
    *  as written, as a name with an escape or in quotes */
   nameOf(depth: number, place: number, from: number, to: number, reads?: string): number {
+    // None past the nodes it keeps, which only count
+    if (this.size >= this.most) return -1;
     const hint = this.hints[depth]?.[place];
     if (hint !== undefined && this.written[hint].length === to - from && this.text.startsWith(this.written[hint], from)) return hint;
     const asWritten = this.text.slice(from, to);

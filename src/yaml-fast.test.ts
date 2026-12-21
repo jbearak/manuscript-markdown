@@ -252,4 +252,24 @@ describe('a tape past the most nodes it keeps', () => {
     expect(tape.kind.length).toBe(2048);
     expect(tape.top).toBe(base);
   });
+
+  test('keeps no names past them, as a mapping of many keys has', async () => {
+    const { TapeWriter } = await import('./value-tape');
+    const keys = Array.from({ length: 5000 }, (_, i) => 'k' + i);
+    const text = keys.join('\n');
+    const tape = new TapeWriter(text, 2000);
+    const object = tape.node(3, 0, 0);
+    const base = tape.top;
+    let at = 0;
+    keys.forEach((key, i) => {
+      const name = tape.nameOf(1, i, at, at + key.length);
+      const value = tape.leaf(1, 0, 0, i);
+      tape.name[value] = name;
+      tape.push(value);
+      at += key.length + 1;
+    });
+    tape.close(object, base);
+    expect(tape.size).toBe(5001);
+    expect(tape.raw.length).toBeLessThanOrEqual(2000);
+  });
 });
