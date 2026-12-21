@@ -21,6 +21,7 @@ import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, 
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
+import { readsDependency, SCRIPT_GLOB } from './values';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
@@ -1288,6 +1289,16 @@ export function activate(context: vscode.ExtensionContext) {
 	// A values file a preview read (see readValues), of a kind no embed is
 	// (CSV and .tsv files are above; a .tab file is TSV only as values): only one it read, as a workspace's
 	// other JSON and YAML files change often
+	// A script a values file's from= names, which may make its values out
+	// of date (see readsDependency)
+	const dependencyWatcher = vscode.workspace.createFileSystemWatcher(SCRIPT_GLOB);
+	const dependencyChanged = (uri: vscode.Uri) => {
+		if (readsDependency(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
+	};
+	dependencyWatcher.onDidChange(dependencyChanged);
+	dependencyWatcher.onDidCreate(dependencyChanged);
+	dependencyWatcher.onDidDelete(dependencyChanged);
+	context.subscriptions.push(dependencyWatcher);
 	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,tab}');
 	const valuesFileChanged = (uri: vscode.Uri) => {
 		if (embedFiles.invalidate(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
@@ -1430,7 +1441,9 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 	const cslWorkspaceWatcher = vscode.workspace.createFileSystemWatcher('**/*.csl');
 	// The files frontmatter `values:` can list, whose keys the server checks
 	const valuesWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,csv,tsv,tab,xlsx,dta}');
-	languageClientDisposables = [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher];
+	// The analysis scripts a values file's from= names
+	const scriptsWatcher = vscode.workspace.createFileSystemWatcher(SCRIPT_GLOB);
+	languageClientDisposables = [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher, scriptsWatcher];
 
 	const clientOptions: LanguageClientOptions = {
 		documentSelector: [
@@ -1442,7 +1455,7 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 		],
 		initializationOptions: getLspSettings(),
 		synchronize: {
-			fileEvents: [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher],
+			fileEvents: [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher, scriptsWatcher],
 		},
 		markdown: {
 			isTrusted: {

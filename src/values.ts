@@ -242,7 +242,10 @@ export function readValues(markdown: string, documentPath: string | undefined, r
         const absolute = resolver.resolveRelative(documentPath, file.path);
         return isForeignNetworkPath(absolute, documentPath) ? null : resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
       });
-      times = files.flatMap(file => file.from ?? []).map(from => resolver.modifiedTime?.(resolver.resolveRelative(documentPath, from)));
+      times = files.flatMap(file => file.from ?? []).map(from => {
+        const dependency = resolver.resolveRelative(documentPath, from);
+        return isForeignNetworkPath(dependency, documentPath) ? undefined : resolver.modifiedTime?.(dependency);
+      });
     } catch {
       bytes = undefined;
     }
@@ -253,6 +256,16 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   const set = readValuesUncached(markdown, documentPath, resolver, files);
   lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set } : undefined;
   return set;
+}
+
+/** The file extensions of analysis scripts a from= names, which the
+ *  editor and preview watch (see readsDependency) */
+export const SCRIPT_GLOB = '**/*.{R,r,Rmd,rmd,qmd,do,ado,py,jl,sas,sps,m,ipynb,sql}';
+
+/** Whether the last set read has `path` as a from= file, so a change to it
+ *  may make its values out of date */
+export function readsDependency(path: string): boolean {
+  return !!lastRead?.set.dependencies.includes(path);
 }
 
 /** Whether frontmatter has a `values:` key, even one listing nothing */
@@ -367,6 +380,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       const written = resolver.modifiedTime(absolute);
       for (const from of file.from) {
         const dependency = resolver.resolveRelative(documentPath, from);
+        // Not one on another machine, whose time would connect to it
+        if (isForeignNetworkPath(dependency, documentPath)) {
+          issue(file.path + ': from=' + from + ' is on another machine, so it isn\'t checked.');
+          continue;
+        }
         set.dependencies.push(dependency);
         const changed = resolver.modifiedTime(dependency);
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');

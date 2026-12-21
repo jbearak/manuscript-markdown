@@ -14,6 +14,13 @@ function escapedText(text: string): string {
   return text.replace(/[\\`*_[\]<>|~$]/g, c => '\\' + c);
 }
 
+/** `text`, escaped for inline syntax, with a block's marker at its start
+ *  escaped too: a list's number or bullet, a heading's #, a quote's >, a
+ *  setext underline or a thematic break */
+function escapedLineStart(text: string): string {
+  return text.replace(/^(\d{1,9})([.)])/, (_, digits: string, mark: string) => digits + '\\' + mark).replace(/^([#>+=-])/, (_, mark: string) => '\\' + mark);
+}
+
 /** `markdown` with each value's shortcode as its text from `set`, and
  *  each warning, a value that shows its shortcode kept as written */
 export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: string; warnings: string[] } {
@@ -32,7 +39,11 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
     }
     const { text, warnings: own } = resolveValue(set, usage.key, usage.options, usage.shortcode);
     for (const warning of own) warn(warning);
-    parts.push(text === undefined ? src : escapedText(text));
+    // At a line's start, or after a quote's > or a list's marker, a value
+    // mustn't read as a block's marker, as `1. million` would a list's
+    const before = markdown.slice(markdown.lastIndexOf('\n', usage.start - 1) + 1, usage.start);
+    const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(before);
+    parts.push(text === undefined ? src : lineStart ? escapedLineStart(escapedText(text)) : escapedText(text));
   }
   parts.push(markdown.slice(at));
   return { markdown: parts.join(''), warnings };

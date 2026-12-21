@@ -121,3 +121,30 @@ describe('the CLI', () => {
     }
   });
 });
+
+describe('a value filled in at a line\'s start', () => {
+  test('doesn\'t read as a block\'s marker', () => {
+    const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": "1. million", "h": "# x", "m": "-0.5"}' }));
+    expect(resolvedMarkdown('{{< var n >}}\n\n> {{< var h >}}\n\n- {{< var m >}} and {{< var n >}}\n', set).markdown)
+      .toBe('1\\. million\n\n> \\# x\n\n- \\-0.5 and 1. million\n');
+    const long = 'x'.repeat(300) + ' {{< var n >}}';
+    expect(resolvedMarkdown(long, set).markdown).toBe('x'.repeat(300) + ' 1. million');
+  });
+});
+
+describe('--to md', () => {
+  test('won\'t overwrite the input through a link to it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-link-'));
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(paper, 'N.\n');
+    fs.symlinkSync(paper, path.join(dir, 'alias.md'));
+    const { argv } = process;
+    try {
+      process.argv = ['node', 'cli.js', path.join(dir, 'alias.md'), '--to', 'md', '--output', paper, '--force'];
+      await expect(main()).rejects.toThrow('--to md would overwrite the input');
+      expect(fs.readFileSync(paper, 'utf8')).toBe('N.\n');
+    } finally {
+      process.argv = argv;
+    }
+  });
+});

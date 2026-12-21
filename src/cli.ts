@@ -461,7 +461,9 @@ async function runCheckValues(options: CliOptions) {
 async function runResolvedMarkdown(options: CliOptions) {
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const outPath = options.outputPath ?? path.join(path.dirname(options.inputPath), path.basename(options.inputPath, path.extname(options.inputPath)) + '.resolved.md');
-  if (path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
+  // The input's real path, as a link to it or through it would write it
+  const real = (file: string) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
+  if (real(outPath) === real(options.inputPath) || path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
   assertNoMdToDocxConflict(outPath, options.force);
   const { readValues } = await import('./values');
   const { resolvedMarkdown } = await import('./value-resolve');

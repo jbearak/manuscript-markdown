@@ -444,7 +444,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 		if (change.uri.toLowerCase().endsWith('.csl')) {
 			cslChanged = true;
 		}
-		if (VALUES_FILE_URI.test(change.uri)) valuesFileChanged(change.uri, change.type !== FileChangeType.Changed);
+		if (VALUES_FILE_URI.test(change.uri) || SCRIPT_URI.test(change.uri)) valuesFileChanged(change.uri, change.type !== FileChangeType.Changed);
 	}
 	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
@@ -1334,6 +1334,8 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 	});
 }
 const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta)$/i;
+// The analysis scripts a values file's from= may name (see SCRIPT_GLOB)
+const SCRIPT_URI = /\.(?:R|Rmd|qmd|do|ado|py|jl|sas|sps|m|ipynb|sql)$/i;
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */
@@ -1372,7 +1374,7 @@ function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
 	let dropped = false;
 	for (const [owner, entry] of valueSets) {
 		// One made or deleted may be one a document couldn't find, or can no more
-		if (!addedOrDeleted && !entry.set.files.includes(file)) continue;
+		if (!addedOrDeleted && !entry.set.files.includes(file) && !entry.set.dependencies.includes(file)) continue;
 		valueSets.delete(owner);
 		dropped = true;
 	}
