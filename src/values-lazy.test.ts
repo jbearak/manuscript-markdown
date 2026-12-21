@@ -2155,8 +2155,8 @@ describe('a table whose keys have dots', () => {
 function collidingTable(next: () => number): string {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
   const names = next() < 0.4 ? ['value'] : [...new Set([...(next() < 0.7 ? ['b.c', 'c'] : []), ...Array.from({ length: 1 + Math.floor(next() * 3) }, () => pick(['b.c', 'c', 'b', 'estimate', 'x.y', 'y', 'c.d', 'b.c.d', 'value']))])];
-  // A heading given twice now and then, read eagerly where a key collides
-  if (next() < 0.1) names.push(pick(names));
+  // A heading given twice now and then, as two models' side by side
+  if (next() < 0.3) names.push(pick(names));
   const lines = [[pick(['id', 'term', '']), ...names].join(',')];
   const pool = ['a', 'a.b', 'a.b.c', 'a.x', 'x', 'r0', 'r0.value', 'r1', 'r1.value', 'k', 'k.b', 'a.value', 'b', ''];
   const keys: string[] = [];
@@ -2168,10 +2168,21 @@ function collidingTable(next: () => number): string {
       keys.push(...(next() < 0.7 ? pair : pair.reverse()));
     } else keys.push(pick(pool));
   }
+  // Or a long table's measures, as `bp`, `bp.mean` and `weight`, given
+  // again for each participant, every row of them
+  const cycle = next() < 0.15;
+  if (cycle) {
+    const base = pick(['a', 'r0', 'k']);
+    keys.splice(0, keys.length, ...Array.from({ length: 2 + Math.floor(next() * 2) }, () => [base, base + '.' + pick(names), pick(['x', 'b', ''])]).flat());
+  }
   const used = new Set<string>();
   for (const key of keys) {
-    // A key given twice now and then, which is read eagerly where it collides
-    if (used.has(key) && next() < 0.85) continue;
+    if (cycle) {
+      lines.push([key, ...names.map(() => pick(['1', '2', '1']))].join(','));
+      continue;
+    }
+    // A key given twice now and then, as a long table's measure is
+    if (used.has(key) && next() < 0.6) continue;
     used.add(key);
     const width = Math.max(0, names.length + pick([-1, 0, 0, 0, 0, 1]));
     lines.push([key, ...Array.from({ length: width }, () => pick(['1', '2', '0.5', 'abc', '', '1', '1']))].join(','));
@@ -2182,9 +2193,12 @@ function collidingTable(next: () => number): string {
 describe('a table two of whose cells give one key', () => {
   test('is read lazily as the eager reader reads it, the first kept and the rest warned of, on 4000 random tables', () => {
     const next = random(20270203);
-    const counts = { lazy: 0, collide: 0, single: 0, differ: 0, eager: 0 };
+    const counts = { lazy: 0, collide: 0, single: 0, differ: 0, repeatedKey: 0, laterRow: 0, repeatedHeading: 0, eager: 0 };
     for (let i = 0; i < 4000; i++) {
       const text = collidingTable(next);
+      // Its rows' keys, and its headings, of which one may be given twice
+      const rowKeys = text.trimEnd().split('\n').slice(1).map(line => line.split(',')[0].trim()).filter(Boolean).map(keyName);
+      const headings = text.split('\n')[0].split(',').slice(1).map(name => keyName(name.trim()));
       for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
@@ -2203,14 +2217,30 @@ describe('a table two of whose cells give one key', () => {
         counts.collide++;
         if (text.startsWith('id,value\n') || /^\w*,value\n/.test(text)) counts.single++;
         if (read.conflicts && [...read.conflicts.values()].some(message => message.startsWith('Value'))) counts.differ++;
+        if (headerRow !== -2 && new Set(rowKeys).size < rowKeys.length) counts.repeatedKey++;
+        // A key's later row compared with another key's cell, the first of
+        // a key they give, as eager compares it, not its own first row's
+        const lines = text.split('\n');
+        const keyAt = (line: number) => keyName(lines[line - 1].split(',')[0].trim());
+        if ([...read.warnings, ...(read.conflicts ?? new Map()).values()].some(warning => {
+          const at = / at lines (\d+) and (\d+)/.exec(warning);
+          return !!at && keyAt(Number(at[1])) !== keyAt(Number(at[2])) && lines.slice(1, Number(at[2]) - 1).some(line => keyName(line.split(',')[0].trim()) === keyAt(Number(at[2])));
+        })) counts.laterRow++;
+        if (headerRow !== -2 && new Set(headings).size < headings.length) counts.repeatedHeading++;
       }
     }
+    if (process.env.COUNTS) console.log(counts);
     // Enough of them read lazily, one-column tables and others, their
-    // values the same and not, and of keys given twice too, read eagerly
+    // values the same and not, a key given twice, as a long table's
+    // measure, and a heading given twice, as two models side by side;
+    // none eagerly, as no format alias is among them
     expect(counts.collide).toBeGreaterThan(2000);
     expect(counts.single).toBeGreaterThan(800);
     expect(counts.differ).toBeGreaterThan(1500);
-    expect(counts.eager).toBeGreaterThan(100);
+    expect(counts.repeatedKey).toBeGreaterThan(900);
+    expect(counts.laterRow).toBeGreaterThan(300);
+    expect(counts.repeatedHeading).toBeGreaterThan(300);
+    expect(counts.eager).toBe(0);
   }, 120_000);
 });
 
@@ -2715,7 +2745,7 @@ describe('a document\'s values from lazy workbooks', () => {
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
   ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
-  ['table-keys-collide', 'id,value\na,1\na.value,2\na,3\n', text => flattenTable(text, ',')],
+  ['table-keys-collide', 'term,95% CI,,x._C\na,1,2,3\na.x,4,5,6\n', text => flattenTable(text, ',')],
   ['json-not-scanned', '{"a": 1', flattenJson],
   ['names-meet', '{"a b": 1, "a_b": 2}', flattenJson],
   ['terms-meet', '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', flattenJson],

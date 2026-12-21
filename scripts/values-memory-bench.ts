@@ -290,6 +290,26 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     for (let r = 0; r < 499_999; r++) lines.push((r % 1000 === 1 ? 'r' + (r - 1) + '.value' : 'r' + r) + ',' + draw.real());
     cases.push({ label: 'table-keys-collide: CSV, 500k rows of two columns, keys as r0 and r0.value', file: csvOf('collide.csv', lines), key: 'r499998', reader: readCsv });
   }
+  // A long table of 500k rows, a measure's name and its value, as
+  // tidyr::pivot_longer writes each participant's, its measures bp,
+  // bp.mean and weight given again for each: a key and one it starts,
+  // each given again, as CSV and as a data set
+  {
+    const measures = ['bp', 'bp.mean', 'weight'];
+    const lines = ['measure,mean'];
+    for (let r = 0; r < 499_999; r++) lines.push(measures[r % 3] + ',' + (r + 1));
+    cases.push({ label: 'table-keys-collide: CSV, 500k rows of a long table\'s measures bp, bp.mean and weight, each given again', file: csvOf('long-measures.csv', lines), key: 'weight', reader: ['read.csv', 'utils', 'tail(x$mean, 1)'] });
+    const values = Array.from({ length: 499_999 }, (_, r) => r + 1);
+    cases.push({ label: 'table-keys-collide: .dta, 500k rows of a long table\'s measures bp, bp.mean and weight, each given again', file: write('long-measures.dta', writeDta({ variables: [{ name: 'measure', values: values.map(r => measures[(r - 1) % 3]) }, { name: 'mean', values }], timestamp: '01 Jan 2026 00:00' })), key: 'weight', reader: ['haven::read_dta', 'haven', 'tail(x$mean, 1)'] });
+  }
+  // Paired summaries of 100k rows, keys age and age.baseline among them,
+  // headings mean, baseline.mean, sd and n given twice, as R's write.csv
+  // of two summaries bound by column writes them
+  {
+    const lines = ['id,mean,baseline.mean,sd,n,mean,baseline.mean,sd,n,p'];
+    for (let r = 0; r < 99_999; r++) lines.push([r === 0 ? 'age' : r === 1 ? 'age.baseline' : 'p' + (r + 1), ...Array.from({ length: 9 }, () => (r + 1) % 100)].join(','));
+    cases.push({ label: 'table-keys-collide: CSV, 1M cells of paired summaries, keys age and age.baseline, headings given twice', file: csvOf('paired.csv', lines), key: 'p99999.p', reader: ['read.csv', 'utils', 'tail(x$p, 1)'] });
+  }
   // JSON of broom::tidy()'s 80k terms, cut short, so it isn't JSON
   {
     const text = JSON.stringify(tidy(80_000));

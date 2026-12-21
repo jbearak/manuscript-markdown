@@ -2969,11 +2969,12 @@ export function readTablesEagerly(eager: boolean): void {
  * - `table-two-level-header`: a Stata matrix's equations over its
  *   variables in two header rows, as putexcel writes them, which
  *   tableEntries reads as a layout.
- * - `table-keys-collide`: two of its cells give one key, as row `a` and
- *   column `b.c` and row `a.b` and column `c` do, or a one-column table's
- *   row `a.b` and row `a`'s column `b`, one of them a format alias's, a
- *   heading's given twice or a row's of a key given twice, of which the
- *   eager reader keeps the first by its own rules.
+ * - `table-keys-collide`: two of its cells give one key, one of them a
+ *   format alias's, as row `a` and column `x._C` and row `a.x` and the
+ *   alias `_C` of a nameless interval bound's column C do, whose value
+ *   the eager reader passes over silently for the other's, before it or
+ *   after: a heading no writer names so (see lazyTable for the others,
+ *   read lazily).
  * - `json-not-scanned`: the text isn't JSON, nests deeper than
  *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
  *   jsonTree gives its error or reads it.
@@ -3062,8 +3063,10 @@ function firstPart(key: string): string {
  * names a statistic, but for a Stata matrix's two header rows (see
  * EagerReason). A key with a dot is read so too, and where two of its
  * cells give one key, as row `a` and column `b.c` and row `a.b` and column
- * `c` do, the first kept and the other warned of, but where one is a
- * format alias's, a heading's given twice or a row's of a key given twice.
+ * `c` do, the first kept and the other warned of, as a later row of
+ * either's key, as a long table's `bp` and `bp.mean` given for each
+ * participant, or a later column of either's heading, is, but where one
+ * is a format alias's.
  */
 /**
  * A table lazyTable reads, one of its rows its header: a CSV's cells, each
@@ -3116,6 +3119,12 @@ interface TableGrid {
   place?(r: number, c: number): string;
 }
 
+/** Whether a character is a space, tab or line end of ASCII's, which
+ *  trim() takes from a cell's text */
+function isAsciiSpace(code: number): boolean {
+  return code === 32 || code >= 9 && code <= 13;
+}
+
 /** A CSV's cells, kept as their places in its text, as a TableGrid, each
  *  cell's text made as it's asked for: its `forced` cells, Excel's ="..."
  *  text, as strings */
@@ -3134,6 +3143,27 @@ function csvGrid(cells: CsvCells, forced: Map<number, Set<number>>): TableGrid {
       if (!has(r, c)) return { kind: 'missing' };
       const cell = cells.text(r, c);
       return forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
+    },
+    same(a, b, c) {
+      // Two cells' texts, trimmed, as plainValue reads them, compared in
+      // place where neither has a quote, which reads as written, a space
+      // that isn't ASCII's, which trim() takes too, or Excel's ="...", as
+      // a cell of a long table's rows of one key is compared with its
+      // first's without a value made of each
+      if (!has(a, c) || !has(b, c) || forced.get(a)?.has(c) || forced.get(b)?.has(c)) return undefined;
+      const text = cells.source;
+      let x = cells.start(a, c), xEnd = cells.end(a, c), y = cells.start(b, c), yEnd = cells.end(b, c);
+      for (let k = x; k < xEnd; k++) if (text.charCodeAt(k) === 34) return undefined;
+      for (let k = y; k < yEnd; k++) if (text.charCodeAt(k) === 34) return undefined;
+      while (x < xEnd && isAsciiSpace(text.charCodeAt(x))) x++;
+      while (xEnd > x && isAsciiSpace(text.charCodeAt(xEnd - 1))) xEnd--;
+      while (y < yEnd && isAsciiSpace(text.charCodeAt(y))) y++;
+      while (yEnd > y && isAsciiSpace(text.charCodeAt(yEnd - 1))) yEnd--;
+      if (x < xEnd && (text.charCodeAt(x) > 127 || text.charCodeAt(xEnd - 1) > 127)) return undefined;
+      if (y < yEnd && (text.charCodeAt(y) > 127 || text.charCodeAt(yEnd - 1) > 127)) return undefined;
+      if (xEnd - x !== yEnd - y) return false;
+      for (let k = 0; k < xEnd - x; k++) if (text.charCodeAt(x + k) !== text.charCodeAt(y + k)) return false;
+      return true;
     },
     line: r => cells.lines[r],
     firstCellRow: 0,
@@ -3278,9 +3308,13 @@ function hashedRowKeys(grid: TableGrid, header: number): RowKeys {
     soughtKey = key;
     return find(keyHash(key));
   };
+  // Whether a key's first row's text is its key, so a later row of the
+  // same text is the same statistic's name or not
+  const asWritten = new Uint8Array(n);
   for (let r = header + 1; r < n; r++) {
     const whole = grid.whole?.(r, 0);
     let hash: number;
+    let text: string | undefined;
     // An integer's text, its digits, has no dot, and is no statistic's
     // name, each of which has a letter
     if (whole !== undefined) {
@@ -3288,17 +3322,23 @@ function hashedRowKeys(grid: TableGrid, header: number): RowKeys {
       soughtWhole = whole;
       hash = wholeHash(whole);
     } else {
-      const text = grid.text(r, 0)?.trim() ?? '';
+      text = grid.text(r, 0)?.trim() ?? '';
       if (!text) continue;
-      if (mayBeStatistic(text) && isStatistic(text)) transposed = true;
       const key = keyName(text);
       if (key.includes('.')) dotted = true;
       soughtKey = key;
       hash = keyHash(key);
     }
     keyed[r] = 1;
-    if (find(hash, r) >= 0) repeated = true;
+    const first = find(hash, r);
+    if (first >= 0) repeated = true;
     else order[count++] = r;
+    if (text === undefined) continue;
+    // Told a statistic's name or not once for each text a key's rows have,
+    // as a long table's rows of a few measures, each given again, are many
+    const plain = text === soughtKey;
+    if (first < 0) asWritten[r] = plain ? 1 : 0;
+    if ((first < 0 || !plain || !asWritten[first]) && mayBeStatistic(text) && isStatistic(text)) transposed = true;
   }
   return {
     keyed: r => keyed[r] === 1,
@@ -3391,7 +3431,6 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
     let key: string | undefined;
     if (plain) {
       if (dot) dotted = true;
-      if ((!digit || endsInTrend(text, start, end)) && isStatistic(text.slice(start, end))) transposed = true;
     } else {
       const trimmed = grid.text(r, 0)!.trim();
       if (!trimmed) continue;
@@ -3401,8 +3440,13 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
       odd.set(r, key);
     }
     keyed[r] = 1;
-    if (find(key, start, end, r) >= 0) repeated = true;
+    const first = find(key, start, end, r);
+    if (first >= 0) repeated = true;
     else order[count++] = r;
+    // A key as its cell's text, told a statistic's name or not once, at
+    // its first row, where that's its text too, as a long table's rows of
+    // a few measures, each given again, are many
+    if (plain && (first < 0 || odd.has(first)) && (!digit || endsInTrend(text, start, end)) && isStatistic(text.slice(start, end))) transposed = true;
   }
   const keyOf = (r: number) => keyed[r] ? odd.get(r) ?? text.slice(cells.start(r, 0), cells.end(r, 0)) : '';
   return {
@@ -3590,9 +3634,11 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // `c`, or, of one column, `m` is its name or alias's, as a row `a.b`
   // gives `a.b` and so does row `a`'s column `b`. Each such key's cells, by
   // the key, each its row and column, or column 0 of a one-column table's
-  // row's key alone, read lazily where none is a format alias's, a heading
-  // given twice's or a row's of a key given twice, of which the eager
-  // reader keeps the first by another rule, else eagerly
+  // row's key alone, of its keys' first rows, read lazily where none is a
+  // format alias's, which the eager reader keeps the first of by another
+  // rule, else eagerly. A key's later row, or a heading's later column,
+  // gives the key again, which is compared with the first of its cells
+  // (see warn)
   let collide: Map<string, { r: number; c: number }[]> | undefined;
   if (dotted) {
     const names = new Set([...colKeys, ...aliasCol.keys()]);
@@ -3611,7 +3657,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Two cells that give one key, as a column's, of `first`'s key and
     // `name`, and r's of `tail`, or of its key alone where `tail` is ''
     const both = (key: string, first: number, name: string, r: number, tail: string): EagerReason | undefined => {
-      if (aliasCol.has(name) || aliasCol.has(tail) || repeatedCols.length) return 'table-keys-collide';
+      if (aliasCol.has(name) || aliasCol.has(tail)) return 'table-keys-collide';
       const cells = (collide ??= new Map<string, { r: number; c: number }[]>()).get(key) ?? [];
       for (const cell of [{ r: first, c: colIndex.get(name)! }, { r, c: tail ? colIndex.get(tail)! : 0 }]) {
         if (!cells.some(at => at.r === cell.r && at.c === cell.c)) cells.push(cell);
@@ -3636,13 +3682,6 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
           }
         }
       }
-    }
-    // None of a key given twice, whose later rows the eager reader reads
-    // as its first's
-    if (collide && repeated) {
-      const rows = new Set<number>();
-      for (const cells of collide.values()) for (const { r } of cells) rows.add(r);
-      for (let r = top + 1; r < grid.length; r++) if (keys.keyed(r) && rows.has(keys.first(r)) && keys.first(r) !== r) return { eager: 'table-keys-collide' };
     }
   }
   const values = new Map<number, Value>();
@@ -3786,9 +3825,14 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // order, row by row, a row's key alone before its columns
   const won = new Map<string, number>();
   const lost = new Map<number, string>();
+  // And of each of those cells, the first's, by the cell, which a later
+  // row of its key, or a later column of its heading, is compared with
+  const winnerOf = new Map<number, number>();
   for (const [key, cells] of collide ?? []) {
     cells.sort((a, b) => a.r - b.r);
-    won.set(key, cells[0].r * width + cells[0].c);
+    const first = cells[0].r * width + cells[0].c;
+    won.set(key, first);
+    for (const { r, c } of cells) winnerOf.set(r * width + c, first);
     for (const { r, c } of cells.slice(1)) lost.set(r * width + c, key);
   }
   const lostInOrder = [...lost.keys()].sort((a, b) => a - b);
@@ -3934,52 +3978,70 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // value of a key is warned of, the first column's used, the same or not
   const warn = (prefix: string, counts: RepeatCounts, warnings: string[], conflicts: Map<string, string>) => {
     if (!repeated && !repeatedCols.length && !lost.size) return;
-    // Where a cell, row `first`'s of column `was`, and row r's of column c
-    // give a key, by their cells' addresses, as a .dta file's, or lines;
-    // `was` a heading's first column, which a .dta file gives again only
-    // where an observation's values name its columns, as its variables'
-    // names are its own
-    const places = (first: number, r: number, c: number, was = c) => {
-      const from = grid.extra?.(first, was).cell;
-      const is = grid.extra?.(r, c).cell;
-      return from !== undefined && is !== undefined ? from + ' and ' + is : 'lines ' + (grid.line(first) + 1) + ' and ' + (grid.line(r) + 1);
+    // The cell that holds the key a key's first row's cell gives, by its
+    // row and column, column 0 a one-column table's row's key alone: the
+    // first cell of the key where two give it (see won), else its own, as
+    // r * width + c
+    const holder = (first: number, c: number) => {
+      const at = first * width + c;
+      return winnerOf.size ? winnerOf.get(at) ?? at : at;
+    };
+    // Where the cell `held`, as holder gives it, and row r's of column c
+    // give a key, by their cells' addresses, as a .dta file's, or lines; a
+    // row's key alone by its one column's cell, as the eager reader's is
+    const places = (held: number, r: number, c: number) => {
+      const hr = Math.floor(held / width), hc = held % width || 1;
+      const from = grid.extra?.(hr, hc).cell;
+      const is = grid.extra?.(r, c || 1).cell;
+      return from !== undefined && is !== undefined ? from + ' and ' + is : 'lines ' + (grid.line(hr) + 1) + ' and ' + (grid.line(r) + 1);
     };
     // A later column's value of a key, which a heading given again gives
-    const twice = (key: string, first: number, r: number, c: number) => {
-      if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places(first, r, c, firstCol[c]) + '; the first is used.');
+    const twice = (key: string, held: number, r: number, c: number) => {
+      if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places(held, r, c) + '; the first is used.');
     };
     // Each of a later row's values made only where the grid can't tell
     // it's the same, or a message shows it, as its rows are seldom used
     const same = (first: number, r: number, c: number) => grid.same?.(first, r, c) ?? sameValue(valueAt(first, c), grid.value(r, c));
-    const again = (key: string, first: number, r: number, c: number) => {
-      if (same(first, r, c)) {
-        if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places(first, r, c) + '; the first is used.');
+    // Whether the cell `held` and row r's of column c give the same value
+    const sameAs = (held: number, r: number, c: number) => {
+      const hr = Math.floor(held / width), hc = held % width || 1;
+      return hc === c ? same(hr, r, c) : sameValue(valueAt(hr, hc), grid.value(r, c));
+    };
+    // A later cell's value of a key, row r's of column c, 0 its key alone,
+    // compared with the cell `held` that gave it first
+    const again = (key: string, held: number, r: number, c: number) => {
+      if (sameAs(held, r, c || 1)) {
+        if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places(held, r, c) + '; the first is used.');
       }
       else if (!conflicts.has(key)) {
-        const message = 'Value `' + key + '` is given twice, at ' + places(first, r, c) + ', as ' + shownText(valueAt(first, c)) + ' and ' + shownText(grid.value(r, c)) + ', so it shows its shortcode.';
+        const shown = valueAt(Math.floor(held / width), held % width || 1);
+        const message = 'Value `' + key + '` is given twice, at ' + places(held, r, c) + ', as ' + shownText(shown) + ' and ' + shownText(grid.value(r, c || 1)) + ', so it shows its shortcode.';
         conflicts.set(key, message);
         if (++counts.differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
       }
     };
-    // A key's cell other than the first two give, as the eager reader warns
-    // of it, as it does of a later row's: a row's key alone's that of its
-    // one column's cell
+    // A key's first row's cells other than the first two give a key, and
+    // its later columns of a heading given again, each warned of, in the
+    // eager reader's order, its key alone before its columns: a key's
+    // made only where its warning is, or it may conflict
     let nextLost = 0;
-    const others = (r: number) => {
-      for (; nextLost < lostInOrder.length && lostInOrder[nextLost] < (r + 1) * width; nextLost++) {
-        const at = lostInOrder[nextLost];
-        const key = prefix + lost.get(at)!;
-        const first = won.get(lost.get(at)!)!;
-        const [wr, wc] = [Math.floor(first / width), first % width || 1];
-        const [lr, lc] = [Math.floor(at / width), at % width || 1];
-        const from = grid.extra?.(wr, wc).cell, is = grid.extra?.(lr, lc).cell;
-        const places = from !== undefined && is !== undefined ? from + ' and ' + is : 'lines ' + (grid.line(wr) + 1) + ' and ' + (grid.line(lr) + 1);
-        if (sameValue(valueAt(wr, wc), grid.value(lr, lc))) {
-          if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places + '; the first is used.');
-        } else if (!conflicts.has(key)) {
-          const message = 'Value `' + key + '` is given twice, at ' + places + ', as ' + shownText(valueAt(wr, wc)) + ' and ' + shownText(grid.value(lr, lc)) + ', so it shows its shortcode.';
-          conflicts.set(key, message);
-          if (++counts.differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
+    const firstRow = (r: number) => {
+      const end = (r + 1) * width;
+      const hasLost = nextLost < lostInOrder.length && lostInOrder[nextLost] < end;
+      if (!hasLost) {
+        if (counts.repeats >= MAX_REPEAT_WARNINGS) counts.repeats += repeatedCols.length;
+        else for (const c of repeatedCols) twice(prefix + keys.key(r) + '.' + colKeys[c - 1], holder(r, firstCol[c]), r, c);
+        return;
+      }
+      let next = 0;
+      for (let c = 0; c <= colKeys.length; c++) {
+        if (nextLost < lostInOrder.length && lostInOrder[nextLost] === r * width + c) {
+          const key = lost.get(lostInOrder[nextLost++])!;
+          again(prefix + key, won.get(key)!, r, c);
+        } else if (next < repeatedCols.length && repeatedCols[next] === c) {
+          next++;
+          if (counts.repeats >= MAX_REPEAT_WARNINGS) counts.repeats++;
+          else twice(prefix + keys.key(r) + '.' + colKeys[c - 1], holder(r, firstCol[c]), r, c);
         }
       }
     };
@@ -3989,21 +4051,21 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       if (!keys.keyed(r)) continue;
       const first = repeated ? keys.first(r) : r;
       if (first === r) {
-        others(r);
-        // A key's first row's later columns of a heading given again, each
-        // warned of, its key made only where its warning is
-        if (counts.repeats >= MAX_REPEAT_WARNINGS) counts.repeats += repeatedCols.length;
-        else for (const c of repeatedCols) twice(prefix + keys.key(r) + '.' + colKeys[c - 1], r, r, c);
+        firstRow(r);
         continue;
       }
-      const key = prefix + keys.key(first);
-      if (single) again(key, first, r, 1);
-      // Its keys once for each key given again, not once a row
+      // Its keys once for each key given again, not once a row, its own
+      // last
       let full = fullKeys.get(first);
-      if (!full) fullKeys.set(first, full = colKeys.map(col => key + '.' + col));
+      if (!full) {
+        const own = prefix + keys.key(first);
+        fullKeys.set(first, full = [...colKeys.map(col => own + '.' + col), own]);
+      }
+      const key = full[colKeys.length];
+      if (single) again(key, holder(first, 0), r, 0);
       for (let c = 1; c <= colKeys.length; c++) {
-        if (firstCol[c] === c) again(full[c - 1], first, r, c);
-        else twice(full[c - 1], first, r, c);
+        if (firstCol[c] === c) again(full[c - 1], holder(first, c), r, c);
+        else twice(full[c - 1], holder(first, firstCol[c]), r, c);
       }
       // Of its fields, a heading's first column's and each format alias's,
       // a later column of a heading's own key none of the row's
@@ -4011,13 +4073,13 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       if (!conflicts.has(key)) {
         for (let c = 1; c <= colKeys.length && differs < 0; c++) if ((firstCol[c] === c || aliasName[c]) && !same(first, r, c)) differs = c;
       }
-      if (differs >= 0) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(first, r, differs) + ', with different values, so it shows its shortcode.');
+      if (differs >= 0) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(first * width + differs, r, differs) + ', with different values, so it shows its shortcode.');
       // Its format alias past the header, a field the first row of its key
       // with something there gave, which a later one's may differ from,
       // the last field both rows give
       else if (beyond >= 0 && !conflicts.has(key) && filledBeyond(r)) {
         const had = beyondRow(first);
-        if (had < r && !same(had, r, beyond)) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(had, r, beyond) + ', with different values, so it shows its shortcode.');
+        if (had < r && !same(had, r, beyond)) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(had * width + beyond, r, beyond) + ', with different values, so it shows its shortcode.');
       }
     }
   };
