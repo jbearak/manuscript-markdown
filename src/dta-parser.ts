@@ -308,28 +308,47 @@ export interface ValueTableCell { display: string; value: Value; date?: boolean 
  * with `truncated` set.
  */
 export function valueTable(data: Uint8Array, limit: number): { names: string[]; rows: ValueTableCell[][]; truncated: boolean } {
+  const table = lazyValueTable(data, limit);
+  return {
+    names: table.names,
+    rows: Array.from({ length: table.length }, (_, r) => Array.from({ length: table.names.length }, (_, c) => table.cell(r, c))),
+    truncated: table.truncated,
+  };
+}
+
+/**
+ * A .dta file read as a values file, as valueTable reads it, but each cell
+ * formatted only as it's asked for, from the observations as the library
+ * reads them, numbers and strings, so a large data set's cells need no
+ * objects each until a shortcode asks for one (see values.ts's lazyTable)
+ */
+export function lazyValueTable(data: Uint8Array, limit: number): { names: string[]; length: number; cell(r: number, c: number): ValueTableCell; truncated: boolean } {
   const { variables, rows, valueLabelTables, truncated } = readTable(data, limit);
   return {
     names: variables.map(v => v.name),
-    rows: rows.map(row => row.map((cell, c): ValueTableCell => {
-      const formatted = formatCell(cell, variables[c], valueLabelTables[c]);
-      const display = formatted.kind === 'missing' ? formatValue(cell, variables[c].format, valueLabelTables[c]) : formatted.html;
-      if (formatted.kind === 'missing') {
-        // A missing value shows its label where it has one, as .a "refused"
-        const label = typeof cell !== 'string' && valueLabelTables[c] ? display.trim() : '';
-        return label && !/^\.[a-z]?$/.test(label) ? { display: label, value: { kind: 'string', text: label } } : { display: '', value: { kind: 'missing' } };
-      }
-      const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variables[c], valueLabelTables[c]) : display).trim();
-      if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
-        const sourceFormat = excelFormatOf(variables[c].format, shown);
-        const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}), stata: true as const };
-        return { display: shown, value: { kind: 'number', text: shown, excel } };
-      }
-      if (!shown) return { display: '', value: { kind: 'missing' } };
-      return { display: shown, value: { kind: 'string', text: shown }, ...(formatted.kind === 'date' || formatted.kind === 'time' ? { date: true } : {}) };
-    })),
+    length: rows.length,
+    cell: (r, c) => valueCell(rows[r][c], variables[c], valueLabelTables[c]),
     truncated: truncated ?? false,
   };
+}
+
+/** A data set's cell as a values file gives it (see ValueTableCell) */
+function valueCell(cell: Cell, variable: Variable, labels: ValueLabels | undefined): ValueTableCell {
+  const formatted = formatCell(cell, variable, labels);
+  const display = formatted.kind === 'missing' ? formatValue(cell, variable.format, labels) : formatted.html;
+  if (formatted.kind === 'missing') {
+    // A missing value shows its label where it has one, as .a "refused"
+    const label = typeof cell !== 'string' && labels ? display.trim() : '';
+    return label && !/^\.[a-z]?$/.test(label) ? { display: label, value: { kind: 'string', text: label } } : { display: '', value: { kind: 'missing' } };
+  }
+  const shown = (formatted.kind === 'text' || formatted.kind === 'label' ? plainText(cell, variable, labels) : display).trim();
+  if (formatted.rawValue !== undefined && Number.isFinite(formatted.rawValue)) {
+    const sourceFormat = excelFormatOf(variable.format, shown);
+    const excel = { raw: formatted.rawValue, kind: formatted.kind as 'number' | 'scientific', ...(sourceFormat ? { sourceFormat } : {}), stata: true as const };
+    return { display: shown, value: { kind: 'number', text: shown, excel } };
+  }
+  if (!shown) return { display: '', value: { kind: 'missing' } };
+  return { display: shown, value: { kind: 'string', text: shown }, ...(formatted.kind === 'date' || formatted.kind === 'time' ? { date: true } : {}) };
 }
 
 /** A cell's text before escaping: its label, string or display */

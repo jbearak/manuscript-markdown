@@ -237,6 +237,16 @@ type ValueFileRead = Uint8Array | null | typeof TOO_LARGE;
 /** The last set read, by its frontmatter, document and files' bytes, which
  *  a cached file's read gives again unchanged, so the preview and the
  *  editor, reading on each keystroke, rebuild no large file's index */
+/** Whether two files' bytes are the same, as a file read again gives a
+ *  new array of, as export's second read of a document's values does */
+function sameBytes(a: Uint8Array, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (!b || a.length !== b.length) return false;
+  if (typeof Buffer !== 'undefined') return Buffer.compare(a, b) === 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
@@ -286,13 +296,15 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     }
   }
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
-    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && b === bytes![i])
+    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && sameBytes(b, bytes![i]))
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
     // A stale file may since be committed, which changes no time, so
     // it's read again after as long as git's answers are kept
     && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) return lastRead.set;
   const set = readValuesUncached(markdown, documentPath, resolver, files, reads);
-  lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() } : undefined;
+  // One that can't be kept, as text with no frontmatter export reads
+  // between a document's two reads, leaves the last one kept
+  if (bytes) lastRead = { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() };
   if (documentPath !== undefined) {
     if (set.dependencies.length) readDependencies.set(documentPath, set.dependencies);
     else readDependencies.delete(documentPath);
@@ -2040,9 +2052,53 @@ export interface LazyTable { columns: Set<string> }
  * after it has a key of its own, without a dot, in its first column, none
  * a statistic's name, as a transposed table's are.
  */
-function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Set<number>>, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | undefined {
-  if (headerRow !== undefined && headerRow !== 0 || parsed.length < 2) return undefined;
-  const header = parsed[0];
+/**
+ * A table lazyTable reads, row 0 its header: a CSV's parsed rows, or a
+ * .dta file's variables' names above its observations, each formatted
+ * only as it's asked for (see dtaGrid)
+ */
+interface TableGrid {
+  /** Its rows, the header's included */
+  length: number;
+  header: string[];
+  /** The widest row's width, so two cells never share a cache's place */
+  stride: number;
+  width(r: number): number;
+  /** A cell's text, as a key or a column's name is read from, or
+   *  undefined where the row has no such cell */
+  text(r: number, c: number): string | undefined;
+  value(r: number, c: number): Value;
+  line(r: number): number;
+  /** A field's more, as a .dta cell's address and whether it's a date */
+  extra?(r: number, c: number): { cell?: string; date?: boolean };
+  /** The row whose cells are A1, B1 and on: a CSV's header, a .dta
+   *  file's first observation */
+  firstCellRow: number;
+}
+
+/** A CSV's parsed rows as a TableGrid: its `forced` cells, Excel's
+ *  ="..." text, as strings */
+function csvGrid(parsed: string[][], lines: Int32Array, forced: Map<number, Set<number>>): TableGrid {
+  let stride = 0;
+  for (const row of parsed) stride = Math.max(stride, row.length);
+  return {
+    length: parsed.length,
+    header: parsed[0] ?? [],
+    stride,
+    width: r => parsed[r].length,
+    text: (r, c) => parsed[r][c],
+    value(r, c) {
+      const cell = parsed[r][c];
+      return cell === undefined ? { kind: 'missing' } : forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
+    },
+    line: r => lines[r],
+    firstCellRow: 0,
+  };
+}
+
+function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | undefined {
+  if (headerRow !== undefined && headerRow !== 0 || grid.length < 2) return undefined;
+  const header = grid.header;
   // The first row is the header where two of its cells have something in
   // them (see detectedHeader)
   if (headerRow === undefined && header.filter(cell => cell.trim()).length < 2) return undefined;
@@ -2060,8 +2116,8 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
   const rowKeys: string[] = [''];
   const rowIndex = new Map<string, number>();
   const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
-  for (let r = 1; r < parsed.length; r++) {
-    const text = parsed[r][0]?.trim() ?? '';
+  for (let r = 1; r < grid.length; r++) {
+    const text = grid.text(r, 0)?.trim() ?? '';
     const key = keyName(text);
     if (!text || key.includes('.') || rowIndex.has(key) || stata.test(text) || isEstimateName(text)) return undefined;
     rowIndex.set(key, r);
@@ -2072,16 +2128,11 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
   const values = new Map<number, Value>();
   // The widest row's, as a ragged row may run past the header, so two
   // cells never share a place in the caches
-  let width = 0;
-  for (const row of parsed) width = Math.max(width, row.length);
+  const width = grid.stride;
   const valueAt = (r: number, c: number): Value => {
     const at = r * width + c;
     let value = values.get(at);
-    if (!value) {
-      const cell = parsed[r][c];
-      value = cell === undefined ? { kind: 'missing' } : forced.get(r)?.has(c) ? { kind: 'string', text: cell } : plainValue(cell.trim());
-      values.set(at, value);
-    }
+    if (!value) values.set(at, value = grid.value(r, c));
     return value;
   };
   // Each field once, as the eager reader's are one object each
@@ -2089,7 +2140,7 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
   const leaf = (r: number, c: number): FlatField => {
     const at = r * width + c;
     let field = leaves.get(at);
-    if (!field) leaves.set(at, field = { value: valueAt(r, c), line: lines[r], parent: rowKeys[r], name: colKeys[c - 1] });
+    if (!field) leaves.set(at, field = { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), parent: rowKeys[r], name: colKeys[c - 1] });
     return field;
   };
   const shorthand = new Map<number, FlatField>();
@@ -2098,7 +2149,7 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
     if (r !== undefined) {
       if (!single) return undefined;
       let field = shorthand.get(r);
-      if (!field) shorthand.set(r, field = { value: valueAt(r, 1), line: lines[r] });
+      if (!field) shorthand.set(r, field = { value: valueAt(r, 1), line: grid.line(r), ...grid.extra?.(r, 1) });
       return field;
     }
     const dot = key.indexOf('.');
@@ -2119,8 +2170,8 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
     let row = rowCache.get(r);
     if (!row) {
       const fields = new Map<string, Field>();
-      for (let c = 1; c <= colKeys.length; c++) fields.set(colKeys[c - 1], { value: valueAt(r, c), line: lines[r] });
-      rowCache.set(r, row = { fields, line: lines[r] });
+      for (let c = 1; c <= colKeys.length; c++) fields.set(colKeys[c - 1], { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c) });
+      rowCache.set(r, row = { fields, line: grid.line(r) });
     }
     return row;
   }, () => rowKeys.slice(1));
@@ -2132,14 +2183,14 @@ function lazyTable(parsed: string[][], lines: Int32Array, forced: Map<number, Se
     let c = 0;
     for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
     c--;
-    const r = Number(match[2]) - 1;
-    if (r >= parsed.length || parsed[r][c] === undefined) return undefined;
+    const r = Number(match[2]) - 1 + grid.firstCellRow;
+    if (r < grid.firstCellRow || r >= grid.length || grid.text(r, c) === undefined) return undefined;
     const at = r * width + c;
     let field = cellFields.get(at);
-    if (!field) cellFields.set(at, field = { value: valueAt(r, c), line: lines[r] });
+    if (!field) cellFields.set(at, field = { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c) });
     return field;
   }, function* () {
-    for (let r = 0; r < parsed.length; r++) for (let c = 0; c < parsed[r].length; c++) yield columnLetters(c) + (r + 1);
+    for (let r = grid.firstCellRow; r < grid.length; r++) for (let c = 0; c < grid.width(r); c++) yield columnLetters(c) + (r - grid.firstCellRow + 1);
   });
   // Its columns' names, for a missing key's warning (see missingHint)
   const headers: HeaderName[] = [];
@@ -2170,7 +2221,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
   const lines = new Int32Array(parsed.length);
   for (let r = 1; r < parsed.length; r++) lines[r] = lines[r - 1] + 1 + lineEndsIn(parsed[r - 1]);
   // A plain table, found only as asked for
-  const lazy = lazyTables ? lazyTable(parsed, lines, forced, headerRow) : undefined;
+  const lazy = lazyTables ? lazyTable(csvGrid(parsed, lines, forced), headerRow) : undefined;
   if (lazy) {
     if (truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows were read.');
     return lazy;
@@ -2303,7 +2354,7 @@ const dtaParser = (): typeof import('./dta-parser') => require('./dta-parser');
 
 /** A data set's values as each header row reads them, by its bytes, as
  *  workbookCache keeps a workbook's */
-const dtaCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues>>();
+const dtaCache = new WeakMap<Uint8Array, Map<string, FlatValues>>();
 
 /**
  * The values of a Stata data set, `bytes`, as of a workbook's one sheet
@@ -2317,13 +2368,29 @@ const dtaCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues>>();
 export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
   // Its variables name its columns, so none is its own names
   if (headerRow === NO_HEADER) headerRow = undefined;
-  const cached = dtaCache.get(bytes)?.get(headerRow);
+  // Read lazily or not, as a test compares the two
+  const cacheKey = String(headerRow) + (lazyTables ? '' : ' eager');
+  const cached = dtaCache.get(bytes)?.get(cacheKey);
   if (cached) return cached;
-  let read: ReturnType<typeof import('./dta-parser').valueTable>;
+  let read: ReturnType<typeof import('./dta-parser').lazyValueTable>;
   try {
-    read = dtaParser().valueTable(bytes, MAX_TABLE_VALUES);
+    read = dtaParser().lazyValueTable(bytes, MAX_TABLE_VALUES);
   } catch (error) {
     return { error: (error as Error).message };
+  }
+  const keep = (result: FlatValues) => {
+    let byHeader = dtaCache.get(bytes);
+    if (!byHeader) dtaCache.set(bytes, byHeader = new Map());
+    byHeader.set(cacheKey, result);
+    return result;
+  };
+  const truncation = 'The data set has more than ' + MAX_TABLE_VALUES + ' values, so the observations past them weren\'t read.';
+  // A plain data set, its variables naming its columns and its first
+  // variable each observation's key, found only as asked for
+  const lazy = lazyTables && headerRow === undefined ? lazyTable(dtaGrid(read), 0) : undefined;
+  if (lazy) {
+    if (read.truncated) lazy.warnings.push(truncation);
+    return keep(lazy);
   }
   const rows = new Map<number, TableRow>();
   const cells = new Map<string, Field>();
@@ -2333,29 +2400,50 @@ export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | 
     read.names.forEach((name, c) => names.set(c, { text: name, field: { value: { kind: 'string', text: name }, line: -1 } }));
     rows.set(-1, { line: -1, cells: names });
   }
-  read.rows.forEach((row, r) => {
+  for (let r = 0; r < read.length; r++) {
     const tableRow: TableRow = { line: -1, cells: new Map() };
-    row.forEach((cell, c) => {
+    for (let c = 0; c < read.names.length; c++) {
+      const cell = read.cell(r, c);
       const address = columnLetters(c) + (r + 1);
       const field: Field = { value: cell.value, line: -1, cell: address, ...(cell.date ? { date: true } : {}) };
       tableRow.cells.set(c, { text: cell.display, field });
       cells.set(address, field);
-    });
+    }
     rows.set(r, tableRow);
-  });
+  }
   const budget = { left: MAX_TABLE_VALUES, over: false };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow ?? -1, 0, columnLetters, budget) });
-  if (headerRow !== undefined && headerRow >= read.rows.length) {
-    flat.warnings.push(read.truncated ? 'Observation ' + (headerRow + 1) + ' is past the ' + read.rows.length + ' read, so header-row= gives no keys.'
+  if (headerRow !== undefined && headerRow >= read.length) {
+    flat.warnings.push(read.truncated ? 'Observation ' + (headerRow + 1) + ' is past the ' + read.length + ' read, so header-row= gives no keys.'
       : 'The data set has no observation ' + (headerRow + 1) + ', so header-row= gives no keys.');
   }
-  if (read.truncated) flat.warnings.push('The data set has more than ' + MAX_TABLE_VALUES + ' values, so the observations past them weren\'t read.');
+  if (read.truncated) flat.warnings.push(truncation);
   if (budget.over) flat.warnings.push('The data set gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
-  const result: FlatValues = { ...flat, cells };
-  let byHeader = dtaCache.get(bytes);
-  if (!byHeader) dtaCache.set(bytes, byHeader = new Map());
-  byHeader.set(headerRow, result);
-  return result;
+  return keep({ ...flat, cells });
+}
+
+/** A .dta file's observations as a TableGrid, its variables' names their
+ *  header, each cell formatted only as it's asked for; A1 the first
+ *  observation's first, as its eager cells are */
+function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>): TableGrid {
+  const width = read.names.length;
+  // The last cell formatted, as its value and its date are asked for in turn
+  let last: { r: number; c: number; cell: import('./dta-parser').ValueTableCell } | undefined;
+  const cell = (r: number, c: number) => {
+    if (last?.r !== r || last.c !== c) last = { r, c, cell: read.cell(r - 1, c) };
+    return last.cell;
+  };
+  return {
+    length: read.length + 1,
+    header: read.names,
+    stride: Math.max(width, 1),
+    width: r => (r === 0 ? 0 : width),
+    text: (r, c) => (c >= width ? undefined : r === 0 ? read.names[c] : cell(r, c).display),
+    value: (r, c) => (c >= width ? { kind: 'missing' } : r === 0 ? { kind: 'string', text: read.names[c] } : cell(r, c).value),
+    line: () => -1,
+    extra: (r, c) => (r === 0 || c >= width ? {} : { cell: columnLetters(c) + r, ...(cell(r, c).date ? { date: true } : {}) }),
+    firstCellRow: 1,
+  };
 }
 
 /** The YAML reader, a bundle of its own (see yaml-values.ts), required the
