@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { parseCsv, scanCsv } from './csv-parser';
-import { flattenDta, flattenJson, flattenTable, flattenYaml, keyName, readTablesEagerly, readValues, resolveValue, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, type EagerReason, type FlatValues, type ValueSet } from './values';
 
 // The lazy reader of plain tables (see lazyTable) against the eager one,
 // tableEntries and flattenTree, which it must agree with in every key,
@@ -10,6 +10,12 @@ import { flattenDta, flattenJson, flattenTable, flattenYaml, keyName, readTables
 // not, as the eager reader is the oracle.
 
 afterEach(() => readTablesEagerly(false));
+
+// Each eager read of the lazy readers' tests by its reason, which the last
+// test holds to EAGER_REASONS, so no new way a file is read in full comes
+// in unnamed
+const eagerReads = new Map<EagerReason, number>();
+beforeAll(() => onEagerRead(reason => eagerReads.set(reason, (eagerReads.get(reason) ?? 0) + 1)));
 
 /** A seeded generator, so a failure can be run again */
 function random(seed: number) {
@@ -78,20 +84,23 @@ function snapshot(flat: FlatValues) {
 describe('the lazy reader of a plain table', () => {
   test('agrees with the eager one on 600 random tables, plain and not', () => {
     const next = random(20261221);
-    let lazy = 0;
+    let lazy = 0, none = 0;
     for (let i = 0; i < 600; i++) {
       const text = table(next);
-      for (const headerRow of [undefined, 0]) {
+      // header-row= the first row, none (-2, NO_HEADER) or not given
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
         const read = flattenTable(text, ',', headerRow);
         if (read.lazy) lazy++;
+        if (read.lazy && headerRow === -2) none++;
         expect({ text, headerRow, ...snapshot(read) }).toEqual({ text, headerRow, ...snapshot(eager) });
       }
     }
     // Enough of them plain to test the lazy reader at all
     expect(lazy).toBeGreaterThan(300);
+    expect(none).toBeGreaterThan(300);
   }, 120_000);
 
   test('gives each value one object, as the eager reader does, which formats compare', () => {
@@ -432,7 +441,8 @@ function jsonText(next: () => number): string {
   const wild = next() < 0.35;
   const NAMES = wild
     ? ['a', 'a.b', 'b', 'b.c', 'std', 'std.error', 'error', '0', '0.a', '1', 'term', 'conf', 'conf.low', 'x y', 'x_y', '', '.lead', 'lead.', 'a..b', '\\u0061', 'é', '\\u00e9', 'term.x', 'estimate']
-    : ['estimate', 'std.error', 'statistic', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', '(Intercept)', 'age 18-24', 'é', 'x\\"q', 'tab\t', 'tab\\t', '\\u00e9t\\u00e9'];
+    // and, as R's make.unique names a column given twice, estimate.1
+    : ['estimate', 'std.error', 'statistic', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', '(Intercept)', 'age 18-24', 'é', 'x\\"q', 'tab\t', 'tab\\t', '\\u00e9t\\u00e9', 'estimate.1', 'std.error.1'];
   const NUMBERS = ['0', '-0', '1', '1.50', '-2.25', '0.000123', '1e-5', '-2.5E+10', '3e2', '12345678901234567890', '0.1234567890123456789', '-1.23456789012345e-05'];
   const STRINGS = ['a', '', ' ', 'x y', 'é', '日本', '\\u00e9', '\\ud83d\\ude00', '😀', 'line\\n', 'q\\"', '\\/', '\\\\', 'raw\u0001\t', 'NA', '1.5', 'true'];
   const pretty = next() < 0.5;
@@ -550,6 +560,7 @@ describe('the lazy reader of JSON', () => {
     const next = random(20261222);
     let lazy = 0;
     let lazyRecords = 0;
+    let meetingNames = 0, meetingTerms = 0;
     for (let i = 0; i < 3000; i++) {
       const text = jsonText(next);
       readTablesEagerly(true);
@@ -559,14 +570,21 @@ describe('the lazy reader of JSON', () => {
       if ('lazy' in read && read.lazy) {
         lazy++;
         if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
+        // A row two of whose fields' names meet, as `x` and `x.1`, or a
+        // key a term with a dot gives beside a place's or another term's
+        // record, as `0.5` or `x.y`
+        if ([...read.rows.values()].some(row => [...row.fields.keys()].some(a => [...row.fields.keys()].some(b => b.startsWith(a + '.'))))) meetingNames++;
+        if (/"(?:0\.5|1\.a|x\.y)"/.test(text) && [...read.values.keys()].some(key => /(?:^|\.)(?:0\.5|1\.a|x\.y)\./.test(key))) meetingTerms++;
       }
       const probes = probesOf(eager, next);
       expect({ text, ...jsonSnapshot(read, probes), same: sameObjects(read) }).toEqual({ text, ...jsonSnapshot(eager, probes), same: sameObjects(eager) });
     }
-    // Enough of them read lazily, records keyed by term among them, to
-    // test the lazy reader at all
+    // Enough of them read lazily, records keyed by term among them, and
+    // names and terms that meet, to test the lazy reader at all
     expect(lazy).toBeGreaterThan(1300);
     expect(lazyRecords).toBeGreaterThan(300);
+    expect(meetingNames).toBeGreaterThan(70);
+    expect(meetingTerms).toBeGreaterThan(45);
   }, 120_000);
 
   test('reads a data frame, an object of objects and a flat object lazily', () => {
@@ -584,7 +602,7 @@ describe('the lazy reader of JSON', () => {
 
   test('reads names that give one key eagerly, in an object of more than 16 members too', () => {
     const many = (extra: string) => '{' + Array.from({ length: 20 }, (_, i) => '"x' + i + '":{"estimate":' + i + '}').join(',') + extra + '}';
-    for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"0.estimate","x":1},{"term":"b","x":2}]']) {
+    for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"1.x","x":1},{"term":"b","x":2}]']) {
       readTablesEagerly(true);
       const eager = flattenJson(text);
       readTablesEagerly(false);
@@ -593,8 +611,19 @@ describe('the lazy reader of JSON', () => {
       const probes = probesOf(eager, random(1));
       expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
     }
-    // And one whose names only look alike
-    expect('lazy' in flattenJson(many(',"x3_estimate":4,"x30":{"x":1}'))).toBe(true);
+    // And those whose names only look alike, or meet where no key does: a
+    // leaf's name another's start, as R's make.unique names a column given
+    // twice, or a term a place's start, as Stata's factor terms
+    for (const text of [many(',"x3_estimate":4,"x30":{"x":1}'), many(',"y":4,"y.1":{"x":1}'), '[{"term":"0.estimate","x":1},{"term":"b","x":2}]',
+      '[{"term":"a","x":1,"x.1":2},{"term":"b","x":3,"x.1":4}]', '[{"term":"1.foreign","x":1},{"term":"2.foreign","x":2}]', '[{"term":"age","x":1},{"term":"age.sq","x":2}]']) {
+      readTablesEagerly(true);
+      const eager = flattenJson(text);
+      readTablesEagerly(false);
+      const read = flattenJson(text);
+      expect({ text, lazy: 'lazy' in read }).toEqual({ text, lazy: true });
+      const probes = probesOf(eager, random(1));
+      expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
+    }
   });
 
   test('gives a record\'s value by its term its own parent, and the value by its place to both rows', () => {
@@ -756,15 +785,16 @@ function yamlText(next: () => number): string {
   if (next() < 0.1) lines.unshift('# values');
   if (next() < 0.05) lines.splice(Math.floor(next() * lines.length), 0, '');
   let text = lines.join(next() < 0.1 ? '\r\n' : '\n') + (next() < 0.8 ? '\n' : '');
-  // Texts plainYamlTape leaves to the package: a flow list, an anchor and
-  // alias, a block scalar, an escape; or that aren't valid YAML
+  // A flow list, a block scalar or an escape, which plainYamlTape reads,
+  // in a value of its own; or texts it leaves to the package: an anchor
+  // and alias, or that aren't valid YAML
   const rough = next();
-  if (rough < 0.02) text = text.replace(/: (\S+)$/m, ': [$1, 2]');
-  else if (rough < 0.04) text = text.replace(/: (\S+)$/m, ': &k $1').replace(/: (\S+)\n(?![\s\S]*&k)/, ': *k\n');
-  else if (rough < 0.05) text = text.replace(/: (\S+)$/m, ': |\n  $1');
-  else if (rough < 0.06) text = text.replace(/"dq"/, '"d\\tq"');
-  else if (rough < 0.07) text = text.replace(/\n {2}(\S)/, '\n   $1');
-  else if (rough < 0.08) text = text.replace(/\n/, '\n\t');
+  if (rough < 0.05) text = text.replace(/: (\S+)$/m, ': [$1, 2]');
+  else if (rough < 0.07) text = text.replace(/: (\S+)$/m, ': &k $1').replace(/: (\S+)\n(?![\s\S]*&k)/, ': *k\n');
+  else if (rough < 0.12) text = text.replace(/^( *)(- )?([^\s:-][^:\n]*): (\S+)$/m, (_, indent: string, dash: string | undefined, key: string, value: string) => indent + (dash ?? '') + key + ': ' + (next() < 0.5 ? '|' : '>-') + '\n' + indent + (dash ? '    ' : '  ') + value + '\n\n' + indent + (dash ? '    ' : '  ') + 'more');
+  else if (rough < 0.16) text = text.replace(/"dq"/, '"d\\tq\\u00e9"');
+  else if (rough < 0.17) text = text.replace(/\n {2}(\S)/, '\n   $1');
+  else if (rough < 0.18) text = text.replace(/\n/, '\n\t');
   return text;
 }
 
@@ -791,6 +821,7 @@ describe('the lazy reader of YAML', () => {
     const next = random(20261223);
     let lazy = 0;
     let lazyRecords = 0;
+    let flows = 0, blocks = 0, escapes = 0;
     for (let i = 0; i < 3000; i++) {
       const text = yamlText(next);
       readTablesEagerly(true);
@@ -800,14 +831,20 @@ describe('the lazy reader of YAML', () => {
       if ('lazy' in read && read.lazy) {
         lazy++;
         if ([...read.values.keys()].some(key => /^x\d/.test(key))) lazyRecords++;
+        if (/: \[/.test(text)) flows++;
+        if (/: (?:\||>-)\n/.test(text)) blocks++;
+        if (text.includes('\\u00e9')) escapes++;
       }
       const probes = probesOf(eager, next);
       expect({ text, ...jsonSnapshot(read, probes), same: sameObjects(read) }).toEqual({ text, ...jsonSnapshot(eager, probes), same: sameObjects(eager) });
     }
-    // Enough of them read lazily, records keyed by term among them, to
-    // test the lazy reader at all
+    // Enough of them read lazily, records keyed by term among them, and
+    // flow lists, block scalars and escapes, to test the lazy reader at all
     expect(lazy).toBeGreaterThan(1800);
     expect(lazyRecords).toBeGreaterThan(800);
+    expect(flows).toBeGreaterThan(90);
+    expect(blocks).toBeGreaterThan(80);
+    expect(escapes).toBeGreaterThan(40);
   }, 120_000);
 
   test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet eagerly', () => {
@@ -896,7 +933,7 @@ describe('a column named for an interval', () => {
     // Or past the header
     ['term,estimate,95% CI\nage,1,0.5,1.5\n', true],
     // Of a table read by column too, as a Stata matrix's statistics are
-    ['parm,b,95% CI,\nb,1,0.5,1.5\nse,0.1,0.2,0.3\n', false],
+    ['parm,b,95% CI,\nb,1,0.5,1.5\nse,0.1,0.2,0.3\n', true],
     // With a key with a dot, which a format alias's may be
     ['term,95% CI\na,1,2\na._C,3\n', false],
   ])('%j is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
@@ -1178,32 +1215,32 @@ describe('a table\'s cells kept as their places in its text', () => {
   });
 });
 
-describe('a lazy table\'s keys found by their places in its text', () => {
-  /** A table whose first column's cells are keys of every kind: quoted,
-   *  with "" or spaces, ="...", with dots, a statistic's name or not, and
-   *  rows ragged, its lines ended by \n, \r\n or \r */
-  function keyedTable(next: () => number): string {
-    const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
-    const KEY_CELLS = ['k1', 'k2', 'k3', 'K1', '"k1"', '"k2"', ' k1 ', '"k 1"', 'k-1', 'k_1', 'k.1', 'k1.c0', ' k1.c0 ', '.k1', 'k1.', '"k""1"', '="k1"', '="007"', 'é', '"a,b"', '"line\nk"', '"cr\r\nk"',
-      'b', 'se', 'B', 'eta2', 'Eta2', 'r1trend', 'TREND', 'x-trend', 'x_trend2', '2', '12', '22', 'mean', 'Mean', 'r2', 'id7', '', ' ', 'k1', 'k2'];
-    const names = next() < 0.8 ? ['c0', 'c1', 'c2'].slice(0, 1 + Math.floor(next() * 3)) : ['v'];
-    const rows = [[pick(['id', '"id"', 'term']), ...names].join(',')];
-    const n = 1 + Math.floor(next() * 10);
-    for (let r = 0; r < n; r++) {
-      const width = names.length - (next() < 0.1 ? 1 : 0) + (next() < 0.1 ? 1 : 0);
-      rows.push([pick(KEY_CELLS), ...Array.from({ length: width }, () => pick(['1', '2', '"3"', '="4"', '', 'x', '"a""b"']))].join(','));
-    }
-    let text = '';
-    for (const row of rows) text += row + pick(['\n', '\r\n', '\n', '\r']);
-    return text;
+/** A table whose first column's cells are keys of every kind: quoted,
+ *  with "" or spaces, ="...", with dots, a statistic's name or not, and
+ *  rows ragged, its lines ended by \n, \r\n or \r */
+function keyedTable(next: () => number): string {
+  const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+  const KEY_CELLS = ['k1', 'k2', 'k3', 'K1', '"k1"', '"k2"', ' k1 ', '"k 1"', 'k-1', 'k_1', 'k.1', 'k1.c0', ' k1.c0 ', '.k1', 'k1.', '"k""1"', '="k1"', '="007"', 'é', '"a,b"', '"line\nk"', '"cr\r\nk"',
+    'b', 'se', 'B', 'eta2', 'Eta2', 'r1trend', 'TREND', 'x-trend', 'x_trend2', '2', '12', '22', 'mean', 'Mean', 'r2', 'id7', '', ' ', 'k1', 'k2'];
+  const names = next() < 0.8 ? ['c0', 'c1', 'c2'].slice(0, 1 + Math.floor(next() * 3)) : ['v'];
+  const rows = [[pick(['id', '"id"', 'term']), ...names].join(',')];
+  const n = 1 + Math.floor(next() * 10);
+  for (let r = 0; r < n; r++) {
+    const width = names.length - (next() < 0.1 ? 1 : 0) + (next() < 0.1 ? 1 : 0);
+    rows.push([pick(KEY_CELLS), ...Array.from({ length: width }, () => pick(['1', '2', '"3"', '="4"', '', 'x', '"a""b"']))].join(','));
   }
+  let text = '';
+  for (const row of rows) text += row + pick(['\n', '\r\n', '\n', '\r']);
+  return text;
+}
 
+describe('a lazy table\'s keys found by their places in its text', () => {
   test('agree with the eager reader\'s on 3000 random tables', () => {
     const next = random(122126);
     const counts = { lazy: 0, transposed: 0, repeated: 0, dotted: 0 };
     for (let i = 0; i < 3000; i++) {
       const text = keyedTable(next);
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
@@ -1432,7 +1469,7 @@ describe('a table whose interval heading spans its bounds\' two columns', () => 
           : { name, values: Array.from({ length: rows }, () => pick([0.06, 0.14, -2.25, null, MISSING['.']])) as never, format: pick(['%9.2f', '%10.0g']) });
       }
       const bytes = writeDta({ variables, timestamp: '01 Jan 2026 00:00' });
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenDta(bytes, headerRow);
         readTablesEagerly(false);
@@ -1577,7 +1614,7 @@ describe('a table whose headings are given twice', () => {
     for (let i = 0; i < 3000; i++) {
       const text = repeatedTable(next);
       const repeats = headingsRepeat(text);
-      for (const headerRow of [undefined, 0]) {
+      for (const headerRow of [undefined, 0, -2]) {
         readTablesEagerly(true);
         const eager = flattenTable(text, ',', headerRow);
         readTablesEagerly(false);
@@ -1585,14 +1622,12 @@ describe('a table whose headings are given twice', () => {
         const probes = [...REPEAT_KEYS, ...eager.values.keys(), ...eager.rows.keys()];
         expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
         expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
-        if (!read.lazy) {
-          // Of a table whose rows' keys are a statistic's, read by column too
-          if (repeats && [...eager.rows.values()].some(row => row.column)) counts.transposed++;
-          continue;
-        }
+        if (!read.lazy) continue;
         expect({ text, columns: [...read.lazy.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
         counts.lazy++;
         if (!repeats) continue;
+        // Of a table whose rows' keys are a statistic's, read by column too
+        if ([...read.rows.values()].some(row => row.column)) counts.transposed++;
         counts.repeating++;
         if (read.warnings.some(warning => warning.endsWith('more values are given twice; the first of each is used.'))) counts.capped++;
         if (read.conflicts?.size) counts.conflicts++;
@@ -1613,7 +1648,7 @@ describe('a table whose headings are given twice', () => {
     expect(counts.interleaved).toBeGreaterThan(1000);
     expect(counts.aliasOfRepeat).toBeGreaterThan(2400);
     expect(counts.spanned).toBeGreaterThan(3000);
-    expect(counts.transposed).toBeGreaterThan(500);
+    expect(counts.transposed).toBeGreaterThan(350);
   }, 120_000);
 
   test('of two models side by side, gives each key the first model\'s, warning of the second\'s, as the eager reader does', () => {
@@ -1649,15 +1684,16 @@ describe('a table whose headings are given twice', () => {
 
   test.each([
     // A Stata matrix's statistics, its columns' headings given twice
-    ['parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n'],
-    // putexcel's equation over its variable, in two header rows
-    ['parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n'],
-  ])('%j, read by column too, is read eagerly, as rare', (text: string) => {
+    ['parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n', true],
+    // putexcel's equation over its variable, in two header rows, which
+    // tableEntries reads as a layout
+    ['parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', false],
+  ])('%j, read by column too, is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
     readTablesEagerly(true);
     const eager = flattenTable(text, ',');
     readTablesEagerly(false);
     const read = flattenTable(text, ',');
-    expect(read.lazy).toBeUndefined();
+    expect(!!read.lazy).toBe(lazy);
     expect(snapshot(read)).toEqual(snapshot(eager));
   });
 });
@@ -1712,4 +1748,493 @@ describe('a document\'s values from tables whose headings are given twice', () =
     }
     expect(lazy).toBeGreaterThan(400);
   }, 120_000);
+});
+
+// Tables whose header isn't their first row: a report's title above it,
+// which header-row= passes over or the reader finds the header past, or
+// a header-row= that names a title, a row of values or no row at all. The
+// rows above the header give no keys, but their cells are cells, each
+// with the run of cells below it.
+
+/** A title's cells, some a key's or a heading's text, over two lines, or
+ *  blank */
+const TITLE_CELLS = ['Table 2: Results', 'Model 1', 'x0', 'b', 'k1', 'term', 'f', '95% CI', 'Notes', '"a,b"', '"two\nlines"', ' ', ''];
+
+/** A table's text with zero to three rows above it, each of one to three
+ *  cells, mostly one, as a title, of which up to two have something in
+ *  them, and how many */
+function titled(next: () => number, text: string): { text: string; titles: number } {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const titles = Math.floor(next() * 4);
+  const end = text.includes('\r\n') ? '\r\n' : '\n';
+  let above = '';
+  for (let t = 0; t < titles; t++) {
+    const width = pick([1, 1, 1, 2, 3]);
+    const cells = Array.from({ length: width }, () => '');
+    for (let filled = Math.min(width, pick([0, 1, 1, 1, 2])); filled > 0; filled--) cells[Math.floor(next() * width)] = pick(TITLE_CELLS);
+    above += cells.join(',') + end;
+  }
+  return { text: above + text, titles };
+}
+
+/** Keys of the titled tables, given or not, a title's among them */
+const TITLE_KEYS = [...new Set([...REPEAT_KEYS, 'k0', 'k1', 'k2', 'k1.c0', 'k1.c1', 'k0.c0_v', 'f', 'm', 'f.c0', 'b.c0', 'term', 'x0.Model_1', 'Table_2__Results', 'A1', 'B1', 'A2', 'B3'])];
+
+describe('a table whose header isn\'t its first row', () => {
+  test('is read lazily as the eager reader reads it, header-row= given or the header found, on 4000 random tables', () => {
+    const next = random(20261229);
+    const counts = { explicit: 0, found: 0, outOfRange: 0, onTitle: 0, titleRuns: 0, twoLines: 0, spanned: 0, repeating: 0, transposed: 0, conflicts: 0, pastEnd: 0, lastRow: 0, oneCell: 0 };
+    const kinds = [table, spannedTable, repeatedTable, keyedTable];
+    for (let i = 0; i < 4000; i++) {
+      const { text, titles } = titled(next, kinds[i % kinds.length](next));
+      const rows = parseCsv(text, ',');
+      // header-row= past the titles, at one of them or a row of values, or
+      // past the table; and none
+      const pointed = Math.floor(next() * (rows.length + 2));
+      for (const headerRow of [undefined, titles, pointed]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...TITLE_KEYS, ...eager.values.keys(), ...eager.rows.keys()];
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
+        if (headerRow !== undefined && headerRow >= rows.length) counts.outOfRange++;
+        if (!read.lazy) continue;
+        if ([...read.rows.values()].some(row => row.column)) counts.transposed++;
+        // Past the last row, at it, or at a row of one cell, read lazily too
+        if (headerRow !== undefined && headerRow >= rows.length) counts.pastEnd++;
+        if (headerRow !== undefined && headerRow === rows.length - 1) counts.lastRow++;
+        if (headerRow !== undefined && rows[headerRow]?.length === 1) counts.oneCell++;
+        expect({ text, headerRow, columns: [...read.lazy.columns].sort() }).toEqual({ text, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+        if (headerRow === undefined) {
+          // Past a title, a row of one cell
+          if (rows[0].length === 1 && titles) counts.found++;
+          continue;
+        }
+        if (headerRow > 0) counts.explicit++;
+        if (headerRow > 0 && headerRow < titles) counts.onTitle++;
+        // A row above the header over two lines, so a row's line isn't its number
+        if (rows.slice(0, headerRow).some(row => row.some(cell => cell.includes('\n')))) counts.twoLines++;
+        // A cell above the header continued by one below it
+        for (const [address, field] of read.cells!) if (field.below && Number(/\d+/.exec(address)![0]) <= headerRow) { counts.titleRuns++; break; }
+        if (hasSpan(read)) counts.spanned++;
+        if (read.warnings.some(warning => warning.includes('given twice'))) counts.repeating++;
+        if (read.conflicts?.size) counts.conflicts++;
+      }
+    }
+    // Enough of each kind read lazily to test the lazy reader at all
+    expect(counts.explicit).toBeGreaterThan(3500);
+    expect(counts.found).toBeGreaterThan(1200);
+    expect(counts.outOfRange).toBeGreaterThan(650);
+    expect(counts.onTitle).toBeGreaterThan(75);
+    expect(counts.titleRuns).toBeGreaterThan(1800);
+    expect(counts.twoLines).toBeGreaterThan(650);
+    expect(counts.spanned).toBeGreaterThan(1100);
+    expect(counts.repeating).toBeGreaterThan(2000);
+    expect(counts.conflicts).toBeGreaterThan(1200);
+    expect(counts.transposed).toBeGreaterThan(450);
+    expect(counts.pastEnd).toBeGreaterThan(750);
+    expect(counts.lastRow).toBeGreaterThan(350);
+    expect(counts.oneCell).toBeGreaterThan(300);
+  }, 120_000);
+
+  test.each([
+    // A report's title, then the headings
+    ['Differential expression: treated vs control\ngene,baseMean,padj\ng1,10,0.01\ng2,20,0.5\n', 1],
+    // A title and a blank line, the header's key column nameless, as R's
+    // write.csv writes it, so a title's cell runs on into the header's
+    ['Table 2\n\n"",estimate,se\nx1,0.1,0.02\n,0.3\n', 2],
+    // A title of two cells, Excel's `Table 1,,`, which is the header
+    // where header-row= doesn't say
+    ['Table 1,,\nterm,b,se\nx1,1,2\n', 1],
+    // A TSV's title
+    ['Results\ngene\tb\tse\ng1\t1\t2\ng2\t3\t4\n', 1, '\t'],
+  ] as const)('%j, read lazily as the eager reader reads it', (text: string, headerRow: number, delimiter: ',' | '\t' = ',') => {
+    for (const row of [undefined, headerRow]) {
+      readTablesEagerly(true);
+      const eager = flattenTable(text, delimiter, row);
+      readTablesEagerly(false);
+      const read = flattenTable(text, delimiter, row);
+      expect(read.lazy).toBeDefined();
+      expect(snapshot(read)).toEqual(snapshot(eager));
+    }
+  });
+
+  test('gives the cells above the header and their runs below as the eager reader does', () => {
+    const text = 'Table 2\n,Model 1\n,b,se\nx1,1,2\n,3,4\n';
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',', 2);
+    expect(read.lazy).toBeDefined();
+    expect([...read.values.keys()]).toEqual(['x1.b', 'x1.se']);
+    // A1's run goes on past the blank first cells below it to x1's, B2's
+    // into the header's, as rows with no key's cell continue a run
+    expect(belows(read.cells!.get('A1'))).toBe('missing:|missing:');
+    expect(shown(read.cells!.get('B2')!.below?.value)).toBe('string:b');
+    expect(read.cells!.get('B2')!.line).toBe(1);
+    expect(shown(read.values.get('x1.b')!.below?.value)).toBe('number:3');
+    readTablesEagerly(true);
+    expect(snapshot(read)).toEqual(snapshot(flattenTable(text, ',', 2)));
+  });
+});
+
+/** A data set of strings as a report's sheet saved by Stata: titles, an
+ *  observation of headings, an interval's over two variables or one given
+ *  twice among them, then a key and numbers' texts in each, and the
+ *  observation of headings' number, from 0 */
+function headedDataSet(next: () => number): { bytes: Uint8Array; header: number } {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const headings: string[] = [];
+  for (let s = 1 + Math.floor(next() * 4); s > 0; s--) headings.push(...(next() < 0.4 ? pick(SPANS) : [pick(MODEL)]));
+  const titles = Array.from({ length: Math.floor(next() * 3) }, () => [pick(TITLE_CELLS), ...headings.map(() => (next() < 0.2 ? pick(TITLE_CELLS) : ''))]);
+  const keyMode = pick(['own', 'repeated', 'odd']);
+  const data = Array.from({ length: Math.floor(next() * 8) }, (_, r) => [
+    keyMode === 'own' ? (next() < 0.1 ? '' : 'x' + r) : keyMode === 'repeated' ? pick(['x0', 'x1', '', 'x0']) : pick(['x0', 'b', 'se', 'Mean', 'a.b', '', ' x0 ', '1.5']),
+    ...headings.map(() => pick(SPAN_VALUES.filter(value => !/["\n]/.test(value)))),
+  ]);
+  const observations = [...titles, [pick(['term', 'id', '', 'parm']), ...headings], ...data];
+  const variables = observations[0].map((_, c) => ({ name: 'v' + c, values: observations.map(row => row[c]) }));
+  return { bytes: writeDta({ variables, timestamp: '01 Jan 2026 00:00' }), header: titles.length };
+}
+
+describe('a .dta file one of whose observations names its columns', () => {
+  test('is read lazily as the eager reader reads it, on 1500 random data sets', () => {
+    const next = random(20261230);
+    const counts = { lazy: 0, below: 0, outOfRange: 0, spanned: 0, repeating: 0, blankNamed: 0 };
+    for (let i = 0; i < 1500; i++) {
+      const { bytes, header } = headedDataSet(next);
+      const length = lazyValueTable(bytes, 1_000_000).length;
+      for (const headerRow of [header, Math.floor(next() * (length + 2))]) {
+        readTablesEagerly(true);
+        const eager = flattenDta(bytes, headerRow);
+        readTablesEagerly(false);
+        const read = flattenDta(bytes, headerRow);
+        if ('error' in eager || 'error' in read) { expect(read).toEqual(eager); continue; }
+        const probes = [...TITLE_KEYS, ...eager.values.keys(), ...eager.rows.keys()];
+        expect({ i, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ i, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ i, headerRow, lookups: lookups(read, probes) }).toEqual({ i, headerRow, lookups: lookups(eager, probes) });
+        if (headerRow >= length) counts.outOfRange++;
+        if (!read.lazy) continue;
+        counts.lazy++;
+        if ([...read.cells!].some(([address, field]) => field.below && Number(/\d+/.exec(address)![0]) <= headerRow + 1)) counts.below++;
+        if (hasSpan(read)) counts.spanned++;
+        if (read.warnings.some(warning => warning.includes('given twice'))) counts.repeating++;
+        // A column named by its letter, its heading blank
+        if ([...read.lazy.columns].some(name => /^[B-Z]$/.test(name))) counts.blankNamed++;
+      }
+    }
+    expect(counts.lazy).toBeGreaterThan(1300);
+    expect(counts.below).toBeGreaterThan(500);
+    expect(counts.outOfRange).toBeGreaterThan(330);
+    expect(counts.spanned).toBeGreaterThan(500);
+    expect(counts.repeating).toBeGreaterThan(500);
+    expect(counts.blankNamed).toBeGreaterThan(700);
+  }, 120_000);
+
+  test('of random data sets, at each observation, agrees with the eager reader', () => {
+    // The data sets of numbers, labelled, dates and strings, an
+    // observation of which is seldom a header, at each of their first few
+    const next = random(20261231);
+    let lazy = 0, pastEnd = 0;
+    for (let i = 0; i < 400; i++) {
+      const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+      const rows = Math.floor(next() * 12);
+      const variables: Parameters<typeof writeDta>[0]['variables'][number][] = [{ name: 'id', values: Array.from({ length: rows }, () => pick(['x0', 'x1', '', 'b', 'a.b', 'Mean', '2'])) }];
+      for (let c = 0; c < 1 + Math.floor(next() * 4); c++) {
+        variables.push(next() < 0.3
+          ? { name: 's' + c, values: Array.from({ length: rows }, () => pick(['a', ' b ', '', 'NA', '1.5', '95% CI'])) }
+          : { name: 'n' + c, values: Array.from({ length: rows }, () => pick([0, 1, -2.25, 1250, null, MISSING['.'], MISSING['.b']])) as never, format: pick(['%9.2f', '%10.0g', '%td', '%9.0fc']) });
+      }
+      const bytes = writeDta({ variables, timestamp: '01 Jan 2026 00:00' });
+      for (const headerRow of [0, 1, 2, Math.floor(next() * (rows + 2))]) {
+        readTablesEagerly(true);
+        const eager = flattenDta(bytes, headerRow);
+        readTablesEagerly(false);
+        const read = flattenDta(bytes, headerRow);
+        if ('error' in eager || 'error' in read) { expect(read).toEqual(eager); continue; }
+        if (read.lazy) lazy++;
+        if (read.lazy && headerRow >= rows) pastEnd++;
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), 'x0.1_250', 'x1.A', 'b.B'];
+        expect({ i, headerRow, ...snapshot(read) }).toEqual({ i, headerRow, ...snapshot(eager) });
+        expect({ i, headerRow, lookups: lookups(read, probes) }).toEqual({ i, headerRow, lookups: lookups(eager, probes) });
+      }
+    }
+    expect(lazy).toBeGreaterThan(650);
+    // Past its last observation too
+    expect(pastEnd).toBeGreaterThan(200);
+  }, 120_000);
+});
+
+describe('a document\'s values from tables whose header isn\'t their first row', () => {
+  test('agree with the eager reader\'s, header-row= given or not, its rows compared with another file\'s and its formats shown', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const next = random(20261232);
+    let lazy = 0;
+    const body = ['x0', 'x1', 'k1', 'm.x0'].flatMap(key => ['apa-ci', 'est-ci'].map(format => '{{< var ' + key + ' format=' + format + ' >}}'))
+      .concat(['{{< var x0.b >}}', '{{< var x0._E >}}', '{{< var k1.c0 >}}', '{{< cell A1 >}}', '{{< cell B2 >}}']).join('\n\n');
+    for (let i = 0; i < 500; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const kinds = [table, spannedTable, repeatedTable];
+      const first = titled(next, pick(kinds)(next));
+      const second = titled(next, pick(kinds)(next));
+      const files: Record<string, string> = {
+        '/p/r.csv': first.text,
+        '/p/t.csv': second.text,
+        '/p/j.json': JSON.stringify(pick([{ x0: { b: 1, se: 0.5 } }, { x1: 5 }, { k1: { c0: 2 } }])),
+      };
+      // header-row= past the titles, from 1, at another row, none, or not given
+      const header = (titles: number) => pick(['', '', ' header-row=' + (titles + 1), ' header-row=' + (titles + 1), ' header-row=' + (1 + Math.floor(next() * 6)), ' header-row=none']);
+      const listing = (name: string, titles: number) => name + header(titles) + pick(['', '', ' prefix=m', ' est=b']);
+      readTablesEagerly(false);
+      if (flattenTable(first.text, ',', first.titles).lazy) lazy++;
+      const listed = [listing('r.csv', first.titles), listing('t.csv', second.titles), 'j.json'];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = [...TITLE_KEYS, ...TITLE_KEYS.map(key => 'm.' + key)];
+      const read = (eager: boolean) => {
+        readTablesEagerly(eager);
+        const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
+        return { ...orderedSnapshot(set, keys), size: [set.values.size, set.sources.size, set.rows.size], entries: entryLookups(set, keys), shown: resolvedMarkdown(markdown, set) };
+      };
+      const eager = read(true);
+      expect({ files, markdown, ...read(false) }).toEqual({ files, markdown, ...eager });
+    }
+    expect(lazy).toBeGreaterThan(300);
+  }, 120_000);
+});
+
+describe('a ragged table of many columns and few cells', () => {
+  test.each([[''], ['Table 1\n']])('stops at the most cells a table gives, as the eager reader does (title %j)', (title: string) => {
+    // 1,001 rows of a key alone under 1,000 columns' names: the cells counted
+    // are the rows by the widest row, so both stop at 999 rows
+    const text = title + 'id,' + Array.from({ length: 1000 }, (_, c) => 'c' + c).join(',') + '\n' + Array.from({ length: 1001 }, (_, r) => 'r' + r).join('\n') + '\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.warnings).toEqual(eager.warnings);
+    expect(read.warnings.some(warning => warning.includes('cells, so its first 999 rows'))).toBe(true);
+    expect(read.values.size).toBe(eager.values.size);
+  }, 120_000);
+});
+
+/** A table read by column too, as a Stata matrix's statistics' rows are,
+ *  or a results table with a term named as one, as t: its headings given
+ *  twice, spanning two columns, or each an equation and a variable, as
+ *  `eq:x`, and now and then a second header row, as putexcel's */
+function statisticTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const colon = next() < 0.35;
+  const names: string[] = [];
+  for (let s = 1 + Math.floor(next() * 4); s > 0; s--) {
+    const segment = next() < 0.3 ? [...pick(SPANS)] : [pick(colon ? ['eq1:x', 'eq1:y', 'eq2:x', 'eq2:x y', 'eq2:x_y', 'eq1:b', ':z', ':b', ''] : MODEL)];
+    names.push(...segment);
+    // A heading given again, now and then
+    if (next() < 0.3) names.push(...segment);
+  }
+  if (next() < 0.2) names.push(pick(['95% CI', 'conf', 'ci']));
+  const lines = [[pick(['parm', 'term', '', 'id']), ...names].join(',')];
+  // A second header row: no key, and each column named, or most
+  if (next() < 0.3) lines.push(['', ...names.map(() => (next() < 0.9 ? pick(['x', 'y', 'z', 'b']) : ''))].join(','));
+  const stata = next() < 0.5;
+  const rows = 1 + Math.floor(next() * 8);
+  for (let r = 0; r < rows; r++) {
+    const key = stata ? pick(['b', 'se', 'z', 'pvalue', 'll', 'ul', 'b', '']) : pick(['x0', 'x1', 't', 'trend', 'Mean', 'a.b', 'a', '', 'b', 'eq1', 'x', 'eq1.x']);
+    const width = Math.max(0, names.length + pick([-1, 0, 0, 0, 1]));
+    lines.push([key, ...Array.from({ length: width }, () => pick(SPAN_VALUES))].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+describe('a table read by column too', () => {
+  test('is read lazily as the eager reader reads it, its headings repeated, spanning or eq:var, on 3000 random tables', () => {
+    const next = random(20261230);
+    const counts = { lazy: 0, columnRows: 0, repeated: 0, spanned: 0, colon: 0, twoLevels: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const text = statisticTable(next);
+      for (const headerRow of [undefined, 0, -2]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), 'x', 'y', 'eq1.x', 'eq2.x', 'eq2.x_y', '_C', '_D', '_E', '_F', 'b', '95__CI'];
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
+        if (!read.lazy) {
+          if ([...eager.rows.values()].some(row => row.column) && text.split('\n')[1]?.startsWith(',')) counts.twoLevels++;
+          continue;
+        }
+        expect({ text, headerRow, columns: [...read.lazy.columns].sort() }).toEqual({ text, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+        counts.lazy++;
+        if (![...read.rows.values()].some(row => row.column)) continue;
+        counts.columnRows++;
+        if (headingsRepeat(text)) counts.repeated++;
+        if (hasSpan(read)) counts.spanned++;
+        if ([...read.rows.keys()].some(key => /^eq\d\./.test(key) && read.rows.get(key)!.column)) counts.colon++;
+      }
+    }
+    // Enough of each kind read lazily, and putexcel's eagerly, to test them
+    expect(counts.columnRows).toBeGreaterThan(2500);
+    expect(counts.repeated).toBeGreaterThan(800);
+    expect(counts.spanned).toBeGreaterThan(800);
+    expect(counts.colon).toBeGreaterThan(400);
+    expect(counts.twoLevels).toBeGreaterThan(20);
+  }, 120_000);
+});
+
+/** Row keys with dots, as Stata's factor terms, among those a row and a
+ *  column of another give, as `a.b` beside row `a` and column `b.c`, and
+ *  a format alias's, as `a._C` */
+const DOTTED_KEYS = ['1.foreign', '2.foreign', '1', 'foreign', 'a', 'a.b', 'a.b.c', 'b', 'a._C', 'a._D', 'a._E', 'x', 'x.std', 'std', '0.v1', '', 'a.b'];
+/** Headings with dots, as broom's, and those a dotted key meets */
+const DOTTED_NAMES = ['estimate', 'std.error', 'std', 'error', 'p.value', 'conf.low', 'b', 'c', 'b.c', 'foreign.estimate', 'error.x', '_C', 'b._C', 'b._D', 'b._E', '', 'n'];
+
+function dottedTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const names: string[] = [];
+  for (let s = 1 + Math.floor(next() * 3); s > 0; s--) names.push(...(next() < 0.35 ? pick(SPANS) : [pick(DOTTED_NAMES)]));
+  if (next() < 0.2) names.push(pick(['95% CI', 'conf']));
+  const lines = [[pick(['term', '', 'id']), ...names].join(',')];
+  const rows = 1 + Math.floor(next() * 8);
+  for (let r = 0; r < rows; r++) {
+    const width = Math.max(0, names.length + pick([-1, 0, 0, 0, 1]));
+    lines.push([pick(DOTTED_KEYS), ...Array.from({ length: width }, () => pick(SPAN_VALUES))].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+describe('a table whose keys have dots', () => {
+  test('is read lazily as the eager reader reads it, beside a format alias or a heading with a dot, but where two cells give one key, on 4000 random tables', () => {
+    const next = random(20261231);
+    const counts = { alias: 0, dottedColumns: 0, collide: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const text = dottedTable(next);
+      for (const headerRow of [undefined, 0, -2]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), ...DOTTED_KEYS.flatMap(row => [row, ...DOTTED_NAMES.map(name => row + '.' + keyName(name)), row + '._C', row + '._D', row + '._E', row + '._F'])];
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
+        if (!read.lazy) {
+          counts.collide++;
+          continue;
+        }
+        const dotted = [...read.rows.keys()].some(key => key.includes('.'));
+        if (dotted && [...read.values.values()].some(field => field.alias)) counts.alias++;
+        if (dotted && [...read.lazy.columns].some(name => name.includes('.'))) counts.dottedColumns++;
+      }
+    }
+    // Enough of each read lazily, and of keys that collide eagerly
+    expect(counts.alias).toBeGreaterThan(2500);
+    expect(counts.dottedColumns).toBeGreaterThan(3500);
+    expect(counts.collide).toBeGreaterThan(25);
+  }, 120_000);
+});
+
+describe('a document\'s values from tables read by column too, with dotted keys or with no header', () => {
+  test('agree with the eager reader\'s, its rows compared with another file\'s and its formats shown', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const next = random(20270101);
+    const counts = { lazy: 0, statistic: 0, dotted: 0, none: 0 };
+    const probeKeys = [...DOTTED_KEYS.flatMap(row => [row, ...DOTTED_NAMES.map(name => row + '.' + keyName(name)), row + '._C', row + '._D', row + '._E', row + '._F', row + '.1', row + '.2']),
+      'x', 'y', 'eq1.x', 'eq2.x', 'b', 'se', 'x0', 'x1', 't', 'x0.b', 'b.x0', '1', '2', '_C', '_E'];
+    const body = ['a', 'x0', '1.foreign', 'a.b', 'x', 't'].flatMap(key => ['apa-ci', 'est-ci'].map(format => '{{< var ' + key + ' format=' + format + ' >}}'))
+      .concat(['{{< var a._C >}}', '{{< var a.b._C >}}', '{{< var x0.b >}}', '{{< var b.x0 >}}', '{{< var 1.foreign.std_error >}}', '{{< var a.1 >}}']).join('\n\n');
+    for (let i = 0; i < 600; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const kind = pick(['statistic', 'dotted', 'none'] as const);
+      const files: Record<string, string> = {
+        '/p/r.csv': kind === 'statistic' ? statisticTable(next) : kind === 'dotted' ? dottedTable(next) : table(next),
+        // Another file of some of the same rows and columns
+        '/p/t.csv': next() < 0.5 ? dottedTable(next) : pick(['id,estimate,std.error\na,1,0.5\n1.foreign,1,2\n', 'id,b,se\nx0,1,2\nt,3,4\n', 'parm,x,y\nb,1,2\nse,3,4\n']),
+        '/p/j.json': JSON.stringify(pick([{ a: { estimate: 1, _C: 0.5 } }, { x0: 5 }, [{ term: '1.foreign', estimate: 2 }, { term: 'a', estimate: 3 }]])),
+      };
+      const header = kind === 'none' ? ' header-row=none' : '';
+      readTablesEagerly(false);
+      if (flattenTable(files['/p/r.csv'], ',', kind === 'none' ? -2 : undefined).lazy) {
+        counts.lazy++;
+        counts[kind]++;
+      }
+      const option = () => pick(['', '', ' prefix=m', ' est=estimate', ' level=90']);
+      const listed = ['r.csv' + header + option(), 't.csv' + option(), 'j.json' + option()];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+      const keys = [...probeKeys, ...probeKeys.map(key => 'm.' + key)];
+      const read = (eager: boolean) => {
+        readTablesEagerly(eager);
+        const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
+        return {
+          ...orderedSnapshot(set, keys),
+          size: [set.values.size, set.sources.size, set.rows.size],
+          entries: entryLookups(set, keys),
+          shown: resolvedMarkdown(markdown, set),
+        };
+      };
+      const eager = read(true);
+      expect({ files, markdown, ...read(false) }).toEqual({ files, markdown, ...eager });
+    }
+    // Enough of each kind read lazily to test it at all
+    expect(counts.statistic).toBeGreaterThan(120);
+    expect(counts.dotted).toBeGreaterThan(150);
+    expect(counts.none).toBeGreaterThan(80);
+  }, 120_000);
+});
+
+/**
+ * The reasons a values file may still be read eagerly (see EagerReason),
+ * each with a file that is, and why it's left so: a layout tableEntries
+ * reads, which a research file of a million cells doesn't have, keys that
+ * give one key twice, which the eager reader warns of, text that isn't
+ * JSON or YAML, which gives an error, YAML the package reads, as anchors,
+ * tags, tabs and flow mappings, which R's yaml::write_yaml doesn't write,
+ * and workbooks (see values-memory-bench.ts for each one's memory beside
+ * R's).
+ */
+const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
+  ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
+  ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
+  ['table-keys-collide', 'id,value\na,1\na.value,2\n', text => flattenTable(text, ',')],
+  ['json-not-scanned', '{"a": 1', flattenJson],
+  ['names-meet', '{"a b": 1, "a_b": 2}', flattenJson],
+  ['terms-meet', '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', flattenJson],
+  ['one-record-term-meets', '[{"term":"0.x","x":1}]', flattenJson],
+  ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
+  ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
+  ['yaml-block-scalar', 'a: |+\n  x\n\nb: 1\n', flattenYaml],
+  ['yaml-anchor', 'a: &x 1\nb: 2\n', flattenYaml],
+  ['yaml-alias', 'a: 1\nb: *x\n', flattenYaml],
+  ['yaml-tag', 'a: !!str 1\n', flattenYaml],
+  ['yaml-escape', 'a: "x\\qy"\n', flattenYaml],
+  ['yaml-multi-line-scalar', 'a: \'x\n  y\'\n', flattenYaml],
+  ['yaml-complex-key', '? a\n: 1\n', flattenYaml],
+  ['yaml-merge-key', '<<: {a: 1}\n', flattenYaml],
+  ['yaml-long-key', 'a' + 'x'.repeat(1001) + ': 1\n', flattenYaml],
+  ['yaml-documents', 'a: 1\n---\nb: 2\n', flattenYaml],
+  ['yaml-empty', '# nothing\n', flattenYaml],
+  ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
+  ['yaml-other', 'a: b: c\n', flattenYaml],
+  ['xlsx', 'PK', text => flattenWorkbook(new TextEncoder().encode(text))],
+];
+
+describe('a values file read eagerly', () => {
+  test.each(EAGER_REASONS)('for %s, as of %j, is told why', (reason, text, read) => {
+    const reasons: EagerReason[] = [];
+    onEagerRead(why => reasons.push(why));
+    try {
+      read(text);
+    } finally {
+      onEagerRead(why => eagerReads.set(why, (eagerReads.get(why) ?? 0) + 1));
+    }
+    expect(reasons).toEqual([reason]);
+  });
+
+  test('is read so in these tests only for a reason listed', () => {
+    const allowed = new Set(EAGER_REASONS.map(([reason]) => reason));
+    const unlisted = [...eagerReads.keys()].filter(reason => !allowed.has(reason));
+    expect(unlisted).toEqual([]);
+  });
 });

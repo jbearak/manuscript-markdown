@@ -54,10 +54,11 @@ function scalar(r: Random, text: string): string {
   if (quote) text = text.slice(1);
   const style = quote ? 6 + r.int(4) : r.int(10);
   if (style < 6) return text;
-  if (style < 8 || (!r.rough && /["\\]/.test(text))) return '\'' + text.replace(/'/g, '\'\'') + '\'';
-  // An escape now and then, which plainYamlTree leaves to the package
+  if (style < 8) return '\'' + text.replace(/'/g, '\'\'') + '\'';
+  // An escape now and then, as Python's yaml.dump writes a line end, and
+  // rough text's escapes the package doesn't read as a character
   const escaped = text.replace(/["\\]/g, c => '\\' + c);
-  return '"' + (r.rough && r.chance(0.05) ? escaped + '\\t' : escaped) + '"';
+  return '"' + (r.chance(0.2) ? escaped + r.pick(DOUBLE_ESCAPES) : escaped) + (r.rough && r.chance(0.05) ? r.pick(BAD_ESCAPES) : '') + '"';
 }
 
 function key(r: Random): string {
@@ -67,8 +68,52 @@ function key(r: Random): string {
   const style = r.int(10);
   // Random text is plain only in rough text
   if (style < 7 && name !== '' && (r.rough || !made)) return name;
+  if (style === 9 && r.chance(0.3)) return '"' + name.replace(/["\\]/g, c => '\\' + c) + r.pick(DOUBLE_ESCAPES) + '"';
   if (style < 9 || (!r.rough && /["\\]/.test(name))) return '\'' + name.replace(/'/g, '\'\'') + '\'';
   return '"' + name.replace(/["\\]/g, c => '\\' + c) + '"';
+}
+
+// Escapes of a double-quoted scalar the package reads as characters, and
+// those it doesn't, or that run past the line
+const DOUBLE_ESCAPES = ['\\n', '\\t', '\\"', '\\\\', '\\/', '\\u00e9', '\\x41', '\\U0001F600', '\\ud83d\\ude00', '\\0', '\\e', '\\N', '\\_', '\\L', '\\ ', 'a\\nb', '\\r\\n'];
+const BAD_ESCAPES = ['\\q', '\\x4', '\\u12', '\\U00110000', '\\', '\\\t'];
+// One-line flow collections plainYamlTree reads, and, in rough text, those
+// it leaves to the package
+const FLOWS = ['[1, 2]', '[]', '{}', '[ ]', '{ }', '[a, \'b c\', "d\\n"]', '[[1, 2], [3]]', '[x, -1, .5, ~, null]', '[a b,c]', '[-x, a#b]', '[{}, []]', '[\'\', ""]'];
+const ROUGH_FLOWS = ['{a: 1}', '&a 1', '*a', '!!str 1', '&b', '"x\\ny"', '[1,]', '[a: 1]', '[a, [b]', '[a', '[a,,b]', '[a #c]', '[? x]', '[- x]', '[a]x', '[a] #c', '[a]#c', '[:x]', '[a, {b}]', '[a\tb]'];
+
+/** A block scalar's header and lines below it, at `indent`, in clean text
+ *  as plainYamlTree reads them, and in rough text past that: kept trailing
+ *  lines, an indentation given, a folded line more indented, a blank line
+ *  more indented, or none */
+function blockLines(r: Random, indent: number, parent: number): string[] {
+  const header = r.pick(r.rough ? ['|', '>', '|-', '>-', '|+', '>+', '|2', '>-1', '|#c', '| # c', '|x'] : ['|', '>', '|-', '>-', '| # c', '>- #c']);
+  const lines = [header];
+  const width = r.chance(0.9) ? Math.max(indent, parent + 1) : parent + 1 + r.int(3);
+  let first = true;
+  const text = () => r.pick(['text', 'a b', '# not a comment', 'x: y', '- item', 'é 中', '"q"', '\'s\'', 'trail  ', 'a  b', '|', '>', '---']);
+  for (let n = r.chance(0.15) ? 0 : 1 + r.int(4); n > 0; n--) {
+    if (r.chance(0.2)) lines.push(spaces(r.int(width + (r.rough ? 3 : 1))));
+    // A line more indented than the first, which sets the indentation
+    const more = (r.rough || header.startsWith('|') && !first) && r.chance(0.15) ? spaces(1 + r.int(2)) : '';
+    lines.push(spaces(width) + more + text());
+    first = false;
+  }
+  if (r.chance(0.2)) lines.push(spaces(r.int(width + 1)));
+  return lines;
+}
+
+/** A plain scalar's lines below its first, more indented than `parent`,
+ *  as libyaml wraps a long string, with blank lines between now and then,
+ *  and in rough text lines the package reads otherwise */
+function wrapped(r: Random, parent: number): string[] {
+  const lines: string[] = [];
+  for (let n = 1 + r.int(3); n > 0; n--) {
+    if (r.chance(0.15)) lines.push(spaces(r.int(parent + 4)));
+    const word = r.rough && r.chance(0.2) ? r.pick(['a: b', 'a #b', '- x', '#c', '[a]', 'x:', '? x', '&a', '"q"', '\'q\'']) : r.pick(['word', 'a b', 'x1', '1.5', 'é 中', 'a-b', 'a#b', 'x:y', 'trail  ', '50%', 'null']);
+    lines.push(spaces(parent + 1 + r.int(r.rough ? 3 : 4) - (r.rough && r.chance(0.1) ? 1 : 0)) + word);
+  }
+  return lines;
 }
 
 const comment = (r: Random) => r.pick(['# c', '#', '# a: b', '#- x', '# \'q', '#: :']);
@@ -95,13 +140,14 @@ function block(r: Random, indent: number, depth: number, lines: string[], start:
     first = false;
     if (pickKind === 'map') {
       const k = key(r) + ':';
-      const inner = depth >= 4 ? 'scalar' : r.pick(r.rough ? ['scalar', 'scalar', 'map', 'seq', 'empty', 'flow', 'block'] as const : ['scalar', 'scalar', 'map', 'seq', 'empty'] as const);
-      if (inner === 'scalar') lines.push(lead + k + ' ' + scalarOrOdd(r) + trailing());
+      const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'seq', 'empty', 'flow', 'block'] as const);
+      if (inner === 'scalar' && r.chance(0.12)) lines.push(lead + k + ' ' + r.pick(['long', 'a b', '1', 'x:y']), ...wrapped(r, indent));
+      else if (inner === 'scalar') lines.push(lead + k + ' ' + scalarOrOdd(r) + trailing());
       else if (inner === 'empty') lines.push(lead + k + (r.chance(0.3) ? ' ' + comment(r) : '') + trailing());
-      else if (inner === 'flow') lines.push(lead + k + ' ' + r.pick(['[1, 2]', '{a: 1}', '[]', '{}', '&a 1', '*a', '!!str 1', '&b', '"x\\ny"']));
+      else if (inner === 'flow') lines.push(lead + k + ' ' + (r.rough && r.chance(0.5) ? r.pick(ROUGH_FLOWS) : r.pick(FLOWS)) + trailing());
       else if (inner === 'block') {
-        lines.push(lead + k + ' ' + r.pick(['|', '>', '|-', '>+']));
-        lines.push(spaces(indent + 2) + 'text');
+        const [header, ...below] = blockLines(r, indent + 2, indent);
+        lines.push(lead + k + ' ' + header, ...below);
       } else {
         lines.push(lead + k + (r.chance(0.1) ? ' ' + comment(r) : ''));
         filler();
@@ -110,9 +156,15 @@ function block(r: Random, indent: number, depth: number, lines: string[], start:
         block(r, under, depth + 1, lines, spaces(under), inner);
       }
     } else {
-      const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'map', 'seq', 'empty'] as const);
+      const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'map', 'seq', 'empty', 'flow', 'block'] as const);
       const gap = r.chance(0.85) ? 1 : 1 + r.int(3);
-      if (inner === 'scalar') lines.push(lead + '-' + spaces(gap) + scalarOrOdd(r) + trailing());
+      if (inner === 'scalar' && r.chance(0.12)) lines.push(lead + '-' + spaces(gap) + r.pick(['long', 'a b', '1']), ...wrapped(r, indent));
+      else if (inner === 'scalar') lines.push(lead + '-' + spaces(gap) + scalarOrOdd(r) + trailing());
+      else if (inner === 'flow') lines.push(lead + '-' + spaces(gap) + (r.rough && r.chance(0.5) ? r.pick(ROUGH_FLOWS) : r.pick(FLOWS)) + trailing());
+      else if (inner === 'block') {
+        const [header, ...below] = blockLines(r, indent + 2, indent);
+        lines.push(lead + '-' + spaces(gap) + header, ...below);
+      }
       else if (inner === 'empty') lines.push(lead + '-' + (r.chance(0.5) ? ' ' : '') + (r.chance(0.3) ? ' ' + comment(r) : ''));
       else if (r.chance(0.7)) {
         // Compact: the item's first line on the dash's
@@ -227,6 +279,13 @@ describe('plainYamlTree', () => {
     expect(plainYamlTree(deep(MAX_VALUE_DEPTH))).toStrictEqual(packageYamlTree(deep(MAX_VALUE_DEPTH)));
     expect(plainYamlTree(deep(MAX_VALUE_DEPTH + 1))).toBeUndefined();
     expect(yamlTree(deep(MAX_VALUE_DEPTH + 1))).toEqual({ error: 'Nested more than ' + MAX_VALUE_DEPTH + ' deep' });
+    // A flow list's scalar is one deeper than its list, as are its lists
+    for (const n of [MAX_VALUE_DEPTH - 2, MAX_VALUE_DEPTH - 1, MAX_VALUE_DEPTH, MAX_VALUE_DEPTH + 1]) {
+      for (const item of ['1', '"a"', '[]', '{}']) {
+        const text = 'x: ' + '['.repeat(n) + item + ']'.repeat(n) + '\n';
+        expect({ n, item, read: yamlTree(text) }).toStrictEqual({ n, item, read: packageYamlTree(text) });
+      }
+    }
   });
 
   test('gives the package\'s error past the node limit', () => {

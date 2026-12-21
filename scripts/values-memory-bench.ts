@@ -5,13 +5,15 @@
 // is measured the same way: the peak resident size of its process, from
 // Bun.spawnSync.
 //
-//   bun scripts/values-memory-bench.ts [text]
+//   bun scripts/values-memory-bench.ts [--reasons] [text]
 //
-// With text, only the runs whose labels have it, as `shared ids`.
+// With text, only the runs whose labels have it, as `shared ids` or an
+// eager read's reason, as `table-no-header`. With --reasons, why each
+// file is read eagerly, if it is, rather than how much it takes.
 //
 // Writes its files under a temporary folder and prints a table.
 
-import { mkdtempSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { writeDta } from '@jbearak/dta-parser';
@@ -96,7 +98,7 @@ if (knitr) runs.push(['R, empty', ['Rscript', '-e', 'cat(1)']]);
 
 // Each kind at its limit: 1,000,000 cells of a table, the header within
 // it, and 16 MB of JSON or YAML
-const cases: { label: string; file: string; key: string; reader?: [string, string, string]; docx?: boolean }[] = [];
+const cases: { label: string; file: string; listing?: string; key: string; reader?: [string, string, string]; readerLabel?: string; docx?: boolean; shortcode?: 'cell' }[] = [];
 for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M cells', 99_999, false], ['CSV, 1M cells of 15-character numbers', 99_999, true]] as const) {
   const file = csv(label.replace(/\W+/g, '-') + '.csv', table(rows, 'own', real));
   cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
@@ -146,6 +148,18 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
   for (let r = 0; r < 99_999; r++) lines.push(['x' + r, ...model(), ...model(), 100 + draw.small()].join(','));
   cases.push({ label: 'CSV results, 1M cells, two models side by side, their headings repeated', file: write('two-models.csv', lines.join('\n') + '\n'), key: 'x99998.b', reader: ['read.csv', 'utils', 'tail(x$b, 1)'] });
 }
+// A results file of 100k genes and nine numbers each, its first row a
+// report's title and its second the headings, as a pipeline writes it:
+// listed with header-row=2, and without, its header found past the title
+{
+  const draw = numbers();
+  const lines = ['Differential expression: treated vs control', 'gene,baseMean,log2FoldChange,lfcSE,stat,pvalue,padj,meanA,meanB,n'];
+  for (let r = 0; r < 99_998; r++) lines.push(['g' + r, ...Array.from({ length: 8 }, draw.real), 10 + draw.small()].join(','));
+  const file = write('genes.csv', lines.join('\n') + '\n');
+  const reader: [string, string, string] = ['(function(f) read.csv(f, skip = 1))', 'utils', 'tail(x$padj, 1)'];
+  cases.push({ label: 'CSV results, 1M cells, a title above the headings, header-row=2', file, listing: file + ' header-row=2', key: 'g99997.padj', reader, readerLabel: 'read.csv(skip=1)' });
+  cases.push({ label: 'CSV results, 1M cells, a title above the headings, its header found', file, key: 'g99997.padj' });
+}
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
 const records = tidy(80_000);
@@ -189,18 +203,182 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   cases.push({ label: '.dta, 500k rows of two columns, string ids', file: write('narrow-strings.dta', writeDta({ variables: [{ name: 'id', values: ids.map(String) }, { name: 'value', values: scores }], timestamp: '01 Jan 2026 00:00' })), key: '499998.value', reader: ['haven::read_dta', 'haven', 'tail(x$value, 1)'], docx: true });
 }
 
-for (const { label, file, key, reader, docx } of cases) {
-  const one = doc(file + '.md', file, 'Result {{< var ' + key + ' >}}.');
+// Each reason a values file was read eagerly, at the limit of its kind,
+// labeled with that reason, as `table-no-header`, so its runs are found by
+// it: those EagerReason in values.ts still lists, and those the lazy
+// readers now read, which --reasons tells apart
+{
+  const draw = numbers();
+  const est = () => {
+    const estimate = draw.real(), se = Math.abs(draw.real()) / 10;
+    return [estimate, se, Number((estimate - 1.96 * se).toPrecision(12)), Number((estimate + 1.96 * se).toPrecision(12))];
+  };
+  const csvOf = (name: string, lines: string[]) => write(name, lines.join('\n') + '\n');
+  const readCsv: [string, string, string] = ['read.csv', 'utils', 'nrow(x)'];
+  // A narrow table of 500k rows with no row of names, as a Stata loop's
+  // file write of key,value lines, listed with header-row=none
+  {
+    const lines: string[] = [];
+    for (let r = 0; r < 499_999; r++) lines.push('r' + r + ',' + draw.real());
+    const file = csvOf('no-header.csv', lines);
+    cases.push({ label: 'table-no-header: CSV, 500k rows of two columns, header-row=none', file, listing: file + ' header-row=none', key: 'r499998', reader: ['(function(f) read.csv(f, header = FALSE))', 'utils', 'tail(x$V2, 1)'], readerLabel: 'read.csv(header=FALSE)' });
+  }
+  // A 1M-cell table whose header-row= is past its last row, or its last
+  const wide = csv('wide.csv', table(99_999, 'own', true));
+  cases.push({ label: 'table-header-past-end: CSV, 1M cells, header-row=200000', file: wide, listing: wide + ' header-row=200000', key: 'J100000', reader: readCsv, shortcode: 'cell' });
+  cases.push({ label: 'table-no-rows: CSV, 1M cells, header-row= its last row', file: wide, listing: wide + ' header-row=100000', key: 'J100000', reader: readCsv, shortcode: 'cell' });
+  // One column of 1M ids, as a list of participants
+  {
+    const lines = ['id'];
+    for (let r = 0; r < 999_998; r++) lines.push('p' + r);
+    cases.push({ label: 'table-one-cell-header: CSV, 1M rows of one column', file: csvOf('one-column.csv', lines), key: 'A999999', reader: readCsv, shortcode: 'cell' });
+  }
+  // Stata's equation:variable headings over 100k terms' rows
+  {
+    const lines = ['term,' + Array.from({ length: 9 }, (_, c) => 'eq' + (c % 3) + ':c' + c).join(',')];
+    for (let r = 0; r < 99_999; r++) lines.push(['r' + r, ...Array.from({ length: 9 }, draw.real)].join(','));
+    cases.push({ label: 'table-colon-headings: CSV, 1M cells, eq:var headings', file: csvOf('colon.csv', lines), key: 'r99998.eq2_c8', reader: readCsv });
+  }
+  // modelsummary's CSV of five models, 62k terms' estimates and errors
+  {
+    const lines = ['part,term,statistic,(1),(2),(3),(4),(5)'];
+    for (let t = 0; t < 62_499; t++) {
+      lines.push(['estimates', 'x' + t, 'estimate', ...Array.from({ length: 5 }, draw.real)].join(','));
+      lines.push(['estimates', 'x' + t, 'std.error', ...Array.from({ length: 5 }, () => '(' + Math.abs(draw.real()) + ')')].join(','));
+    }
+    cases.push({ label: 'table-modelsummary: CSV, 1M cells, five models', file: csvOf('modelsummary.csv', lines), key: 'x62498._5_', reader: readCsv });
+  }
+  // esttab's results of 200k terms with a 95% CI over two columns, one
+  // term t, as a time trend, which names a statistic
+  {
+    const lines = ['term,estimate,se,95% CI,'];
+    for (let r = 0; r < 199_999; r++) lines.push([r === 100 ? 't' : 'x' + r, ...est()].join(','));
+    cases.push({ label: 'table-statistic-span: CSV, 1M cells, a 95% CI over two columns, one term t', file: csvOf('statistic-span.csv', lines), key: 'x199998 format=apa-ci', reader: readCsv });
+  }
+  // Two models side by side, their headings repeated, one term t
+  {
+    const lines = ['term,b,se,lo,hi,b,se,lo,hi,n'];
+    for (let r = 0; r < 99_999; r++) lines.push([r === 100 ? 't' : 'x' + r, ...est(), ...est(), 100 + draw.small()].join(','));
+    cases.push({ label: 'table-statistic-repeated-headings: CSV, 1M cells, two models side by side, one term t', file: csvOf('statistic-repeated.csv', lines), key: 'x99998.b', reader: readCsv });
+  }
+  // A Stata matrix's r(table), as putexcel writes it: equations over
+  // variables in two header rows, nine statistics' rows, 60k columns
+  {
+    const columns = 60_000;
+    const lines = [',' + Array.from({ length: columns }, (_, c) => 'eq' + (c % 2)).join(','), ',' + Array.from({ length: columns }, (_, c) => 'v' + c).join(',')];
+    for (const stat of ['b', 'se', 'z', 'pvalue', 'll', 'ul', 'df', 'crit', 'eform']) lines.push(stat + ',' + Array.from({ length: columns }, draw.real).join(','));
+    cases.push({ label: 'table-two-level-header: CSV, a Stata matrix of 540k cells, putexcel\'s two header rows', file: csvOf('putexcel.csv', lines), key: 'b.eq0', reader: readCsv });
+  }
+  // esttab's results of 200k factor terms, as Stata's 1.foreign, with a
+  // 95% CI over two columns
+  {
+    const lines = ['term,estimate,se,95% CI,'];
+    for (let r = 0; r < 199_999; r++) lines.push([(r % 5) + '.v' + r, ...est()].join(','));
+    cases.push({ label: 'table-dotted-alias: CSV, 1M cells, factor terms as 1.foreign, a 95% CI over two columns', file: csvOf('dotted-alias.csv', lines), key: '3.v199998 format=apa-ci', reader: readCsv });
+  }
+  // broom::tidy() of 140k factor terms, its headings std.error and conf.low
+  {
+    const lines = ['term,estimate,std.error,statistic,p.value,conf.low,conf.high'];
+    for (let r = 0; r < 142_856; r++) lines.push([(r % 5) + '.v' + r, ...Array.from({ length: 6 }, draw.real)].join(','));
+    cases.push({ label: 'table-dotted-columns: CSV, 1M cells, factor terms as 1.foreign, broom\'s headings', file: csvOf('dotted-columns.csv', lines), key: '0.v142855.std.error', reader: readCsv });
+  }
+  // A narrow table of 500k rows, of which some keys are another's and its
+  // one column's name, as `r1` and `r1.value`
+  {
+    const lines = ['id,value'];
+    for (let r = 0; r < 499_999; r++) lines.push((r % 1000 === 1 ? 'r' + (r - 1) + '.value' : 'r' + r) + ',' + draw.real());
+    cases.push({ label: 'table-keys-collide: CSV, 500k rows of two columns, keys as r0 and r0.value', file: csvOf('collide.csv', lines), key: 'r499998', reader: readCsv });
+  }
+  // JSON of broom::tidy()'s 80k terms, cut short, so it isn't JSON
+  {
+    const text = JSON.stringify(tidy(80_000));
+    cases.push({ label: 'json-not-scanned: JSON, 16 MB, cut short', file: write('cut.json', text.slice(0, -2)), key: 'x0.estimate', reader: ['(function(f) tryCatch(jsonlite::fromJSON(f), error = function(e) list()))', 'jsonlite', 'length(x)'], readerLabel: 'jsonlite::fromJSON' });
+  }
+  // A data frame of 80k rows with columns x and x.1, as R's make.unique
+  // names a name given twice, written by jsonlite
+  {
+    const rows = tidy(80_000).map(record => ({ term: record.term, x: record.estimate, 'x.1': record['std.error'], statistic: record.statistic, 'p.value': record['p.value'], 'conf.low': record['conf.low'], 'conf.high': record['conf.high'] }));
+    cases.push({ label: 'names-meet: JSON, 80k records with fields x and x.1', file: write('names-meet.json', JSON.stringify(rows)), key: 'x79999.p.value', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$x, 1)'] });
+  }
+  // broom::tidy() of 80k factor terms, as Stata's 1.foreign, or terms one
+  // of which starts with another, as age and age.sq
+  {
+    const factors = tidy(80_000).map((record, r) => ({ ...record, term: (r % 5) + '.v' + r }));
+    cases.push({ label: 'terms-meet: JSON, broom::tidy() of 80k factor terms as 1.foreign', file: write('terms-places.json', JSON.stringify(factors)), key: '3.v79998.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'] });
+    const squares = tidy(80_000).map((record, r) => ({ ...record, term: r % 2 ? 'x' + (r - 1) + '.sq' : 'x' + r }));
+    cases.push({ label: 'terms-meet: JSON, broom::tidy() of 80k terms as age and age.sq', file: write('terms-prefix.json', JSON.stringify(squares)), key: 'x79998.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'] });
+  }
+  // The YAML records, one of them with a note in a block scalar, a flow
+  // list, an anchor, a tag, an escape, a value over two lines or a tab
+  {
+    const plain = yaml('plain.yaml', tidy(60_000));
+    const text = (insert: string) => {
+      const base = String(readFileSync(join(dir, plain)));
+      const at = base.indexOf('\n- ', 1);
+      return base.slice(0, at) + '\n' + insert + base.slice(at);
+    };
+    const yamlReader: [string, string, string] = ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'];
+    for (const [reason, insert] of [
+      ['yaml-block-scalar', '  note: |\n    Estimated by OLS.\n    Robust errors.'],
+      ['yaml-flow-collection', '  ci: [-1.5, 2.25]'],
+      ['yaml-anchor', '  model: &ols OLS'],
+      ['yaml-tag', '  model: !!str OLS'],
+      ['yaml-escape', '  note: "Estimated\\nby OLS"'],
+      ['yaml-multi-line-scalar', '  note: Estimated\n    by OLS'],
+      ['yaml-tab-or-control', '  note: "Estimated\tby OLS"'],
+    ]) cases.push({ label: reason + ': YAML, 60k records, one with ' + reason.slice(5).replace(/-/g, ' '), file: write(reason + '.yaml', text(insert)), key: 'x59999.estimate', reader: yamlReader });
+  }
+  // A workbook of one sheet just under the 32 MB its XML may inflate to:
+  // a key and nine numbers a row
+  {
+    const XLSX = require('@e965/xlsx') as typeof import('@e965/xlsx');
+    const data = table(72_000, 'own', true);
+    const aoa: (string | number)[][] = [data.names];
+    for (let r = 0; r < data.keys.length; r++) aoa.push([data.keys[r], ...data.columns.map(column => column[r])]);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(aoa), 'Results');
+    const bytes = XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true }) as Uint8Array;
+    cases.push({ label: 'xlsx: Excel, 720k cells, its XML just under 32 MB', file: write('book.xlsx', bytes), key: 'r71999.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 1)'] });
+  }
+}
+
+for (const [index, { label, file, listing, key, reader, readerLabel, docx, shortcode }] of cases.entries()) {
+  // Its own document, as two cases may read one file listed alike
+  const one = doc(index + '-' + file + (listing ? '.listed' : '') + (shortcode ? '.' + shortcode : '') + '.md', listing ?? file, 'Result {{< ' + (shortcode ?? 'var') + ' ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
   if (docx) runs.push([label + ', Word export', ['bun', cli, one, '--to', 'docx', '--force']]);
-  if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + reader[0], r(reader[0], file, reader[2])]);
+  if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + (readerLabel ?? reader[0]), r(reader[0], file, reader[2])]);
 }
 
 // Only the runs whose label has this text, where one is given
-const only = process.argv[2];
+const only = process.argv[2] === '--reasons' ? process.argv[3] : process.argv[2];
+// With --reasons, why each case's file is read eagerly, if it is, read here
+if (process.argv[2] === '--reasons') {
+  const values = await import('../src/values');
+  for (const { label, file, listing } of cases) {
+    if (only && !label.includes(only)) continue;
+    const reasons: string[] = [];
+    values.onEagerRead(reason => reasons.push(reason));
+    const header = / header-row=(\S+)/.exec(listing ?? '')?.[1];
+    const headerRow = header === undefined ? undefined : header === 'none' ? -2 : Number(header) - 1;
+    const bytes = new Uint8Array(readFileSync(join(dir, file)));
+    const text = () => new TextDecoder().decode(bytes);
+    if (file.endsWith('.csv')) values.flattenTable(text(), ',', headerRow);
+    else if (file.endsWith('.dta')) values.flattenDta(bytes, headerRow);
+    else if (file.endsWith('.json')) values.flattenJson(text());
+    else if (file.endsWith('.yaml')) values.flattenYaml(text());
+    else if (file.endsWith('.xlsx')) values.flattenWorkbook(bytes, headerRow);
+    console.log(label + ' => ' + (reasons.join(', ') || 'lazy'));
+  }
+  process.exit(0);
+}
 console.log('| Run | Peak RSS | Seconds |\n| --- | --- | --- |');
 for (const [label, command] of runs) {
   if (only && !label.includes(only)) continue;
   const { mb, seconds, ok } = measure(command);
-  console.log('| ' + label + ' | ' + (ok ? mb.toFixed(0) + ' MB' : 'failed') + ' | ' + seconds.toFixed(2) + ' |');
+  // Of an export to Markdown, whether it shows its value, as a key it
+  // misses takes another path, the missing key's hint
+  const md = command[0] === 'bun' && command.at(-2) === 'md' ? join(dir, command[2].replace(/\.md$/, '.resolved.md')) : undefined;
+  const missed = md && existsSync(md) && readFileSync(md, 'utf8').includes('{{<') ? ' (shows its shortcode)' : '';
+  console.log('| ' + label + missed + ' | ' + (ok ? mb.toFixed(0) + ' MB' : 'failed') + ' | ' + seconds.toFixed(2) + ' |');
 }

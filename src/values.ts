@@ -20,6 +20,7 @@ import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
 import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
+import type { YamlNotPlain } from './yaml-values';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
@@ -1355,7 +1356,8 @@ export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 export function flattenJson(text: string): FlatValues | { error: string } {
   // Found as asked for, where no key is given twice (see lazyJson)
   const lazy = lazyTables ? lazyJson(text) : undefined;
-  if (lazy) return lazy;
+  if (lazy && !('eager' in lazy)) return lazy;
+  if (lazy) readEagerly(lazy.eager);
   const tree = jsonTree(text);
   return 'error' in tree ? tree : flattenTree(tree, true);
 }
@@ -1459,8 +1461,15 @@ const J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6;
 
 /** What scanJson and tapeKeys throw where lazyValues doesn't read a text,
  *  which jsonTree or the YAML reader, and flattenTree, then read, with
- *  jsonTree's error where it has one */
-const NOT_LAZY = new Error('read eagerly');
+ *  jsonTree's error where it has one: why, as a test is told (see
+ *  EagerReason) */
+class NotLazy {
+  constructor(readonly reason: EagerReason) {}
+}
+const NOT_LAZY = new NotLazy('json-not-scanned');
+const NAMES_MEET = new NotLazy('names-meet');
+const TERMS_MEET = new NotLazy('terms-meet');
+const ONE_RECORD_TERM_MEETS = new NotLazy('one-record-term-meets');
 
 /** A JSON string's escapes but \u, as jsonTree reads them */
 const JSON_ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
@@ -1671,13 +1680,14 @@ function jsonLeaf(tape: ValueTape, id: number): Value {
 
 /**
  * A tape's names as keys' parts, and its data frames' records by their
- * terms, as flattenTree keys them; or NOT_LAZY thrown where two of its keys
- * could be one, which flattenTree would warn of, or keep the first of: two
- * names of one object that are the same, as `a` and `a`, or one the
- * other's start before a dot, as `conf` and `conf.low`; a record's term
- * that starts with another's or with a place's, as `x` and `x.y`, or
- * `0.5`; or, of a one-record array, its `0` and term beside its record's
- * fields' names.
+ * terms, as flattenTree keys them; or a NotLazy thrown where two of its
+ * keys could be one, which flattenTree would warn of, or keep the first
+ * of: two names of one object that are the same, as `a` and `a`, or one
+ * the other's start before a dot, as `conf` and `conf.low`, where the
+ * shorter's member gives keys past its own; a record's term that starts
+ * with another's or with a place's, as `x` and `x.y`, or `0.5`, where the
+ * record there has a field whose name meets the rest; or, of a one-record
+ * array, its `0` and term beside its record's fields' names.
  */
 function tapeKeys(tape: ValueTape): TapeKeys {
   const { kind, name, first, children } = tape;
@@ -1687,28 +1697,57 @@ function tapeKeys(tape: ValueTape): TapeKeys {
   const fieldIds = RECORD_KEY_FIELDS.map(field => tape.raw.indexOf(field));
   const count = (id: number) => children[first[id]];
   const child = (id: number, k: number) => children[first[id] + 1 + k];
-  // The names of the object checked last, which a record's are the same as
+  // Whether a node gives one key only, its own: a leaf, or one in arrays
+  // of one item, as flattenTree passes over them
+  const givesOne = (id: number) => {
+    while (kind[id] === TAPE_ARRAY && count(id) === 1) id = child(id, 0);
+    return kind[id] > TAPE_ARRAY;
+  };
+  // The names of the object checked last, which a record's are the same
+  // as, and its members, by place, whose names another's starts with
   let lastNames: number[] = [];
+  let lastHeads: number[] = [];
+  // Two names of one object give one key where they're the same, or where
+  // one starts with the other before a dot, as `x` and `x.1`, and the
+  // shorter's member gives keys past its own, as an object does, which may
+  // be the longer's; not where it's a leaf, as R's make.unique names a
+  // data frame's column given twice
   const checkObject = (id: number) => {
     const n = count(id);
     if (n < 2) return;
     const base = first[id] + 1;
-    if (n === lastNames.length) {
-      let same = true;
-      for (let k = 0; k < n && same; k++) same = name[children[base + k]] === lastNames[k];
-      if (same) return;
-    }
-    const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
-    if (n <= 16) {
-      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (partsMeet(key[names[a]], key[names[b]])) throw NOT_LAZY;
-    } else {
-      const seen = new Set(names.map(id => key[id]));
-      if (seen.size < n) throw NOT_LAZY;
-      for (const part of seen) {
-        for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) if (seen.has(part.slice(0, dot))) throw NOT_LAZY;
+    let same = n === lastNames.length;
+    for (let k = 0; k < n && same; k++) same = name[children[base + k]] === lastNames[k];
+    if (!same) {
+      const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
+      const heads: number[] = [];
+      if (n <= 16) {
+        for (let a = 0; a < n; a++) {
+          let head = false;
+          for (let b = 0; b < n; b++) {
+            const shorter = key[names[a]], longer = key[names[b]];
+            if (a !== b && shorter === longer) throw NAMES_MEET;
+            head ||= longer.length > shorter.length && startsName(longer, shorter);
+          }
+          if (head) heads.push(a);
+        }
+      } else {
+        const at = new Map<string, number>();
+        names.forEach((id, k) => at.set(key[id], k));
+        if (at.size < n) throw NAMES_MEET;
+        const isHead = new Set<number>();
+        for (const part of at.keys()) {
+          for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) {
+            const head = at.get(part.slice(0, dot));
+            if (head !== undefined) isHead.add(head);
+          }
+        }
+        pushAll(heads, [...isHead].sort((a, b) => a - b));
       }
+      lastNames = names;
+      lastHeads = heads;
     }
-    lastNames = names;
+    for (const k of lastHeads) if (!givesOne(children[base + k])) throw NAMES_MEET;
   };
   // An array's records' terms, as recordKeyField finds them: the first
   // field of RECORD_KEY_FIELDS each record has as text, each a name, and
@@ -1746,17 +1785,23 @@ function tapeKeys(tape: ValueTape): TapeKeys {
       // No alias where a field of the record has its term's name
       for (let m = 0; m < count(record); m++) if (key[name[child(record, m)]] === term) return;
       // Its `0` and term beside its own fields' names
-      if (partsMeet('0', term)) throw NOT_LAZY;
+      if (partsMeet('0', term)) throw ONE_RECORD_TERM_MEETS;
       for (let m = 0; m < count(record); m++) {
         const part = key[name[child(record, m)]];
-        if (partsMeet(part, '0') || partsMeet(part, term)) throw NOT_LAZY;
+        if (partsMeet(part, '0') || partsMeet(part, term)) throw ONE_RECORD_TERM_MEETS;
       }
     } else {
-      // Its terms beside each other and its places
+      // Its terms beside each other and its places: a term `h.r` whose
+      // head `h` is a place's or another term's gives keys the record
+      // there does where one of that record's fields' names meets `r`, as
+      // `1.foreign` does beside a second record with a field `foreign`
       for (const term of found.keys()) {
         for (let dot = term.indexOf('.'); dot >= 0; dot = term.indexOf('.', dot + 1)) {
           const head = term.slice(0, dot);
-          if (found.has(head) || isPlace(head, n)) throw NOT_LAZY;
+          const at = found.get(head) ?? (isPlace(head, n) ? Number(head) : -1);
+          if (at < 0) continue;
+          const holder = child(id, at), rest = term.slice(dot + 1);
+          for (let m = 0; m < count(holder); m++) if (partsMeet(key[name[child(holder, m)]], rest)) throw TERMS_MEET;
         }
       }
     }
@@ -1773,12 +1818,12 @@ function tapeKeys(tape: ValueTape): TapeKeys {
  *  two of its keys could be one, or jsonTree reads it: where it isn't valid
  *  JSON, or nests deeper than MAX_VALUE_DEPTH, for jsonTree's error, or a
  *  number is longer than jsonTree reads */
-function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined {
+function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   let tape: ValueTape;
   try {
     tape = scanJson(text);
   } catch (error) {
-    if (error === NOT_LAZY) return undefined;
+    if (error instanceof NotLazy) return { eager: error.reason };
     throw error;
   }
   return lazyValues(tape);
@@ -1796,12 +1841,12 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | undefined 
  * leaves as not unique, which only a leaf it visits twice, as a tree that
  * holds a node twice, tells apart, and a tape holds each once.
  */
-function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undefined {
+function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   let keys: TapeKeys;
   try {
     keys = tapeKeys(tape);
   } catch (error) {
-    if (error === NOT_LAZY) return undefined;
+    if (error instanceof NotLazy) return { eager: error.reason };
     throw error;
   }
   const { kind, line, name, first, children } = tape;
@@ -1848,21 +1893,28 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undef
   };
   // A large object's members by name, made the first time one is looked for
   const byName = new Map<number, Map<string, number>>();
-  // The name of `names`, an object's members' or an array's terms, that
-  // `rest` starts with, of which there's one at most (see tapeKeys)
-  const headIn = (names: Map<string, number>, rest: string): string | undefined => {
-    if (names.has(rest)) return rest;
+  /** A node lazyValues finds by its key (see locateFrom) */
+  interface Place { id: number; key: string; parent?: string; ownParent?: string; member?: string; own: string; named: boolean }
+  // Each of `names`, an object's members' or an array's terms, that `rest`
+  // starts with, itself first, then by length, of which only one gives
+  // the key, as no two of their keys are the same (see tapeKeys), as a
+  // term `1.foreign` beside a record's place `1`, or a field `x.1` beside
+  // a field `x`
+  const headsIn = (names: Map<string, unknown>, rest: string): string[] => {
+    const out: string[] = [];
+    if (names.has(rest)) out.push(rest);
     for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
       const head = rest.slice(0, dot);
-      if (names.has(head)) return head;
+      if (names.has(head)) out.push(head);
     }
-    return undefined;
+    return out;
   };
-  const memberOf = (id: number, rest: string): number => {
+  const membersOf = (id: number, rest: string): number[] => {
     const n = count(id);
     if (n <= 16) {
-      for (let k = 0; k < n; k++) if (startsName(rest, part[name[child(id, k)]])) return child(id, k);
-      return -1;
+      const out: number[] = [];
+      for (let k = 0; k < n; k++) if (startsName(rest, part[name[child(id, k)]])) out.push(child(id, k));
+      return out;
     }
     let names = byName.get(id);
     if (!names) {
@@ -1870,24 +1922,18 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undef
       for (let k = 0; k < n; k++) names.set(part[name[child(id, k)]], child(id, k));
       byName.set(id, names);
     }
-    const head = headIn(names, rest);
-    return head === undefined ? -1 : names.get(head)!;
+    return headsIn(names, rest).map(head => names.get(head)!);
   };
   /**
-   * The node at `full`, as flattenTree visits it: with the key's parent and
-   * the member's name there, and those of its own place, which a record's
-   * term doesn't give, whether a record's term gave it (`named`).
+   * The node at `rest` from node `id`, at key `key`, as flattenTree visits
+   * it: with the key's parent and the member's name there, and those of
+   * its own place, `own`, which a record's term doesn't give, whether a
+   * record's term gave it (`named`). Where a key's part may be two names,
+   * as a term `1.foreign` or a place `1` and a field `foreign`, each is
+   * tried, of which only one gives the key.
    */
-  const locate = (full: string) => {
-    if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
-    let id = 0, rest = full, key = '', own = '', named = false;
-    let parent: string | undefined, ownParent: string | undefined, member: string | undefined;
-    const enter = (next: number, by: string, ownBy: string | undefined) => {
-      id = next;
-      key = join(key, by);
-      if (ownBy !== undefined) own = join(own, ownBy);
-      rest = rest.length === by.length ? '' : rest.slice(by.length + 1);
-    };
+  const locateFrom = (id: number, rest: string, key: string, own: string, named: boolean, parent?: string, ownParent?: string, member?: string): Place | undefined => {
+    const past = (by: string) => (rest.length === by.length ? '' : rest.slice(by.length + 1));
     for (;;) {
       const k = kind[id];
       if (k === TAPE_ARRAY && count(id) === 1) {
@@ -1895,43 +1941,42 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | undef
         const alias = !named && rest ? terms.get(id) : undefined;
         const term = alias?.keys().next().value;
         const by = term === undefined ? undefined : startsName(rest, '0') ? '0' : startsName(rest, term) ? term : undefined;
-        if (by !== undefined) {
-          // A one-record array's record by its place and term, whose own
-          // place is the array's
-          parent = ownParent = member = undefined;
-          named = true;
-          enter(record, by, undefined);
-        } else {
-          id = record;
-        }
+        // A one-record array's record by its place and term, whose own
+        // place is the array's
+        if (by !== undefined) return locateFrom(record, past(by), join(key, by), own, true);
+        id = record;
         continue;
       }
       if (!rest) return { id, key, parent, ownParent, member, own, named };
       if (k === TAPE_OBJECT) {
-        const next = memberOf(id, rest);
-        if (next < 0) return undefined;
-        member = part[name[next]];
-        parent = key || undefined;
-        ownParent = own || undefined;
-        enter(next, member, member);
-        continue;
+        for (const next of membersOf(id, rest)) {
+          const m = part[name[next]];
+          const found = locateFrom(next, past(m), join(key, m), join(own, m), named, key || undefined, own || undefined, m);
+          if (found) return found;
+        }
+        return undefined;
       }
       if (k !== TAPE_ARRAY) return undefined;
-      parent = ownParent = member = undefined;
       const dot = rest.indexOf('.');
       const head = dot < 0 ? rest : rest.slice(0, dot);
       if (isPlace(head, count(id))) {
-        enter(child(id, Number(head)), head, head);
-        continue;
+        const found = locateFrom(child(id, Number(head)), past(head), join(key, head), join(own, head), named);
+        if (found) return found;
       }
       // A data frame's record by its term
       const alias = named ? undefined : terms.get(id);
-      const term = alias && headIn(alias, rest);
-      if (term === undefined) return undefined;
-      const place = alias!.get(term)!;
-      named = true;
-      enter(child(id, place), term, String(place));
+      if (!alias) return undefined;
+      for (const term of headsIn(alias, rest)) {
+        const place = alias.get(term)!;
+        const found = locateFrom(child(id, place), past(term), join(key, term), join(own, String(place)), true);
+        if (found) return found;
+      }
+      return undefined;
     }
+  };
+  const locate = (full: string) => {
+    if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
+    return locateFrom(0, full, '', '', false);
   };
   // A record's leaf by its term, a copy whose parent is the term's, as
   // flattenTree copies it
@@ -2751,6 +2796,27 @@ function detectedHeader(rows: Map<number, TableRow>, numbers: number[]): number 
   return numbers[0];
 }
 
+/**
+ * The row that names a CSV's columns where header-row= doesn't say, as
+ * detectedHeader finds it, from a grid whose rows' cells run from its
+ * first column with none missing, as a CSV's do: the first row of two
+ * cells or more, where a row has two with something in them, else the
+ * first. A row of one cell, as a title or a blank line, is passed over,
+ * as its one cell is in the first column, left of every other.
+ */
+function foundHeader(grid: TableGrid): number {
+  let first = -1;
+  for (let r = 0; r < grid.length; r++) {
+    const width = grid.width(r);
+    if (width < 2) continue;
+    if (first < 0) first = r;
+    let filled = 0;
+    for (let c = 0; c < width && filled < 2; c++) if (grid.text(r, c)?.trim()) filled++;
+    if (filled === 2) return first;
+  }
+  return 0;
+}
+
 /** A workbook cell's place, as Excel writes it in a formula: `Results!B2`,
  *  the sheet's name in quotes where it isn't letters, digits and _ */
 function sheetCell(sheet: string, r: number, c: number): string {
@@ -2887,6 +2953,52 @@ export function readTablesEagerly(eager: boolean): void {
   lazyTables = !eager;
 }
 
+/**
+ * Why a values file the lazy readers would read is read eagerly, its every
+ * value made as tableEntries or flattenTree makes it, at about 1.5 KB a
+ * cell, where R's own reader takes about a tenth of that:
+ *
+ * - `table-modelsummary`: the header is modelsummary's part, term and
+ *   statistic, whose rows tableEntries reads as a layout.
+ * - `table-two-level-header`: a Stata matrix's equations over its
+ *   variables in two header rows, as putexcel writes them, which
+ *   tableEntries reads as a layout.
+ * - `table-keys-collide`: two of its cells give one key, as row `a` and
+ *   column `b.c` and row `a.b` and column `c` do, or a one-column table's
+ *   row `a.b` and row `a`'s column `b`.
+ * - `json-not-scanned`: the text isn't JSON, nests deeper than
+ *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
+ *   jsonTree gives its error or reads it.
+ * - `names-meet`: two names of one object give one key, or could, as `a b`
+ *   and `a_b`, or `conf` and `conf.low` where `conf` is an object.
+ * - `terms-meet`: a record's term starts with another's or a place's, as
+ *   `x` and `x.y`, or `1.5`, and the rest meets a field's name of the
+ *   record there, as `1.foreign` beside a second record's `foreign`.
+ * - `one-record-term-meets`: a one-record array's term or `0` meets its
+ *   record's fields' names.
+ * - `yaml-…`: a YAML text outside the subset plainYamlTape reads (see
+ *   YamlNotPlain), which the `yaml` package reads.
+ * - `xlsx`: a workbook, which SheetJS reads in full, in about 1.3 times
+ *   what R's readxl takes, and valueSheets and tableEntries then read in
+ *   full, which is most of its memory.
+ */
+export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
+  | `yaml-${YamlNotPlain}` | 'xlsx';
+
+/** A test's record of each eager read and its reason, or none */
+let eagerReads: ((reason: EagerReason) => void) | undefined;
+
+/** For a test: be told of each values file read eagerly, and why, where
+ *  the lazy readers are on (see readTablesEagerly), or no longer */
+export function onEagerRead(record: ((reason: EagerReason) => void) | undefined): void {
+  eagerReads = record;
+}
+
+/** A values file read eagerly, for `reason` */
+function readEagerly(reason: EagerReason): void {
+  if (lazyTables) eagerReads?.(reason);
+}
+
 /** A table, JSON file or YAML file read lazily (see lazyTable and
  *  lazyValues): its rows' fields' names, for a values file line's defaults */
 export interface LazyTable {
@@ -2924,25 +3036,33 @@ function firstPart(key: string): string {
  * A plain table's values, read as tableEntries reads them, but found only
  * as they're asked for, from its cells, a CSV's kept as their places in
  * its text, a few bytes a cell (see csvGrid and LazyMap); or undefined where the table isn't plain, so
- * tableEntries reads it. Plain: its first row names its columns, in a
- * way no layout tableEntries knows, as a Stata matrix's two header rows
- * or modelsummary's, makes special, and each row after it has a key in
- * its first column. A heading given twice, as two models' side by side,
- * is read as tableEntries reads it, but not in a table read by column
- * too. An interval's heading spanning its bounds' two columns is read as
- * tableEntries reads it, but not in a table read by column too, nor where
- * a key has a dot and the span gives a format alias, whose key one of the
- * table's own may be.
+ * tableEntries reads it. Plain: a row names its columns, the grid's row
+ * `headerRow`, or, where that's undefined, a CSV's first past any title
+ * (see foundHeader), or none, of header-row=none, in a way no layout tableEntries knows, as a Stata
+ * matrix's two header rows or modelsummary's, makes special, and each row
+ * after it has a key in its first column, at least one row after it. The
+ * rows above it give no keys, but their cells are cells, and a cell's
+ * run of cells below it, as tableEntries' are, starts in any row. A heading given twice, as two models' side by side,
+ * an interval's heading spanning its bounds' two columns, and headings
+ * each an equation and a variable, as `eq:var`, are read as tableEntries
+ * reads them, in a table read by column too as well, as one of its keys
+ * names a statistic, but for a Stata matrix's two header rows (see
+ * EagerReason). A key with a dot is read so too, but where two of its
+ * cells give one key, as row `a` and column `b.c` and row `a.b` and column
+ * `c` do.
  */
 /**
- * A table lazyTable reads, row 0 its header: a CSV's cells, each made
- * from its text as it's asked for (see csvGrid), or a .dta file's variables' names above its observations, each formatted
- * only as it's asked for (see dtaGrid)
+ * A table lazyTable reads, one of its rows its header: a CSV's cells, each
+ * made from its text as it's asked for (see csvGrid), or a .dta file's
+ * variables' names above its observations, each formatted only as it's
+ * asked for (see dtaGrid)
  */
 interface TableGrid {
-  /** Its rows, the header's included */
+  /** Its rows, the header's and any above it included */
   length: number;
-  header: string[];
+  /** A column's name where its header's cell is blank, as tableEntries
+   *  names it */
+  blankName(c: number): string;
   /** The widest row's width, so two cells never share a cache's place */
   stride: number;
   width(r: number): number;
@@ -2962,7 +3082,7 @@ interface TableGrid {
   same?(a: number, b: number, c: number): boolean | undefined;
   /** A field's more, as a .dta cell's address and whether it's a date */
   extra?(r: number, c: number): { cell?: string; date?: boolean };
-  /** The row whose cells are A1, B1 and on: a CSV's header, a .dta
+  /** The row whose cells are A1, B1 and on: a CSV's first, a .dta
    *  file's first observation */
   firstCellRow: number;
   /** Where its cells' texts are in one text, a CSV's, by which its rows'
@@ -2979,7 +3099,7 @@ function csvGrid(cells: CsvCells, forced: Map<number, Set<number>>): TableGrid {
   const has = (r: number, c: number) => c < cells.width(r);
   return {
     length: cells.length,
-    header: cells.length ? Array.from({ length: cells.width(0) }, (_, c) => cells.text(0, c)) : [],
+    blankName: c => String(c),
     stride,
     width: r => cells.width(r),
     has,
@@ -2996,7 +3116,7 @@ function csvGrid(cells: CsvCells, forced: Map<number, Set<number>>): TableGrid {
 }
 
 /**
- * A table's rows' keys, read from the cells of its first column past the
+ * A table's rows' keys, read from the cells of its first column below its
  * header: a cell's text, trimmed, as keyName writes it, none where it's
  * empty, which the eager reader skips; and each key's first row, which
  * gives its values, as a later row of the key gives none of its own.
@@ -3088,7 +3208,7 @@ function wholeHash(value: number): number {
  * A cell whose text is an integer as String writes it (see
  * TableGrid.whole) is read without making its text.
  */
-function hashedRowKeys(grid: TableGrid): RowKeys {
+function hashedRowKeys(grid: TableGrid, header: number): RowKeys {
   const n = grid.length;
   const keyed = new Uint8Array(n);
   // Each key's first row, plus one, and its hash, the next free slot taken,
@@ -3132,7 +3252,7 @@ function hashedRowKeys(grid: TableGrid): RowKeys {
     soughtKey = key;
     return find(keyHash(key));
   };
-  for (let r = 1; r < n; r++) {
+  for (let r = header + 1; r < n; r++) {
     const whole = grid.whole?.(r, 0);
     let hash: number;
     // An integer's text, its digits, has no dot, and is no statistic's
@@ -3184,7 +3304,7 @@ function hashedRowKeys(grid: TableGrid): RowKeys {
  * name could be, which has no digit but an estimate's or ends in trend
  * (see ESTIMATE_DIGITS), to tell whether it is one.
  */
-function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>): RowKeys {
+function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, header: number): RowKeys {
   const text = cells.source;
   const n = grid.length;
   const keyed = new Uint8Array(n);
@@ -3229,7 +3349,7 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>): 
       if (isKey(at - 1, key, start, end)) return at - 1;
     }
   };
-  for (let r = 1; r < n; r++) {
+  for (let r = header + 1; r < n; r++) {
     if (!grid.has(r, 0)) continue;
     const start = cells.start(r, 0), end = cells.end(r, 0);
     // Its cell's text is its key: letters, digits, _, - and dots, none
@@ -3274,15 +3394,52 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>): 
   };
 }
 
-function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | undefined {
-  if (headerRow !== undefined && headerRow !== 0 || grid.length < 2) return undefined;
-  const header = grid.header;
-  // The first row is the header where two of its cells have something in
-  // them (see detectedHeader)
-  if (headerRow === undefined && header.filter(cell => cell.trim()).length < 2) return undefined;
-  const names = header.slice(1).map((cell, i) => cell.trim() || String(i + 1));
+/** A table whose header-row= is past its last row: no keys, as the eager
+ *  reader gives none, and its cells by address, each made as it's asked
+ *  for, none continued by the cell below it, as the eager reader links
+ *  none */
+function cellsOnly(grid: TableGrid): FlatValues & { lazy: LazyTable } {
+  const fields = new Map<number, Field>();
+  const cells = new LazyMap<Field>(address => {
+    const at = cellAt(address, grid);
+    if (at < 0) return undefined;
+    let field = fields.get(at);
+    const r = Math.floor(at / grid.stride), c = at % grid.stride;
+    if (!field) fields.set(at, field = { value: grid.value(r, c), line: grid.line(r), ...grid.extra?.(r, c) });
+    return field;
+  }, () => cellAddresses(grid));
+  return { values: new Map(), lists: new Map(), rows: new Map(), warnings: [], cells, headers: [], lazy: { columns: new Set(), tops: () => [] } };
+}
+
+/** A cell's place in a grid, as r * stride + c, by its address, as `B2`,
+ *  A1 the grid's first cell row's first, or -1 where it has no such cell */
+function cellAt(address: string, grid: TableGrid): number {
+  const match = /^([A-Z]+)([1-9]\d*)$/.exec(address);
+  if (!match) return -1;
+  let c = 0;
+  for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
+  c--;
+  const r = Number(match[2]) - 1 + grid.firstCellRow;
+  return r < grid.firstCellRow || r >= grid.length || !grid.has(r, c) ? -1 : r * grid.stride + c;
+}
+
+/** A grid's cells' addresses, by row, from its first cell row */
+function* cellAddresses(grid: TableGrid): Generator<string> {
+  for (let r = grid.firstCellRow; r < grid.length; r++) for (let c = 0; c < grid.width(r); c++) yield columnLetters(c) + (r - grid.firstCellRow + 1);
+}
+
+function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
+  // The header's row, and the rows above it, as a report's title; or, of
+  // header-row=none, NO_HEADER, a row above the first, of which every
+  // column, as wide as the widest row, is nameless, as tableEntries adds
+  // one, on no line
+  const none = headerRow === NO_HEADER;
+  const top = none ? -1 : headerRow ?? foundHeader(grid);
+  if (grid.length <= top) return cellsOnly(grid);
+  const header = none ? Array.from({ length: grid.stride }, () => '') : Array.from({ length: grid.width(top) }, (_, c) => grid.text(top, c) ?? '');
+  const headerLine = none ? -1 : grid.line(top);
+  const names = header.slice(1).map((cell, i) => cell.trim() || grid.blankName(i + 1));
   const colKeys = names.map(keyName);
-  if (!colKeys.length) return undefined;
   // Each column's first column of its key, by column, as a heading given
   // twice, as two models' side by side, gives its key once, the first
   // column's, and a row's field of it once, the first column's marked as
@@ -3297,12 +3454,14 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     else repeatedCols.push(i + 1);
     firstCol.push(first);
   });
+  // Whether each heading is an equation and a variable, as `eq:var`, which
+  // name a column row of a table read by column too twice (see columnRows)
   const filled = header.slice(1).map(cell => cell.trim()).filter(Boolean);
-  if (filled.length && filled.every(name => name.includes(':'))) return undefined;
-  if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return undefined;
-  if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return undefined;
+  const colon = filled.length > 0 && filled.every(name => name.includes(':'));
+  if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
+  if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
   // Each row's key and each key's first row (see RowKeys)
-  const keys = grid.source ? textRowKeys(grid, grid.source) : hashedRowKeys(grid);
+  const keys = grid.source ? textRowKeys(grid, grid.source, top) : hashedRowKeys(grid, top);
   const { order, repeated, dotted, transposed } = keys;
   // An interval's heading spanning two columns, its bounds', as
   // tableEntries finds one: a heading that names an interval, as `95% CI`,
@@ -3316,33 +3475,33 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     return name.interval || name.words.at(-1) === 'conf';
   };
   const hasData = (c: number) => {
-    for (let r = 1; r < grid.length; r++) if (keys.keyed(r) && grid.text(r, c)?.trim()) return true;
+    for (let r = top + 1; r < grid.length; r++) if (keys.keyed(r) && grid.text(r, c)?.trim()) return true;
     return false;
   };
   const headerLast = header.length - 1;
   // The last column a row's cells are read from: the column past the
-  // header, where the last heading spans it
-  const last = spans(headerLast) && hasData(headerLast + 1) ? headerLast + 1 : headerLast;
+  // header, where the last heading, not the keys', spans it
+  const last = headerLast > 0 && spans(headerLast) && hasData(headerLast + 1) ? headerLast + 1 : headerLast;
   // Each column's bound, by column, where its heading spans two, which
   // its every cell past the header has, as the eager reader's do
   const span: ('lo' | 'hi' | undefined)[] = [];
-  let spanned = false;
   for (let c = 2; c <= last; c++) {
     const raw = header[c]?.trim() ?? '';
     if (!span[c - 1] && spans(c - 1) && (!raw || fieldName(keyName(raw)).words.join(' ') === 'interval') && hasData(c)) {
       span[c - 1] = 'lo';
       span[c] = 'hi';
-      spanned = true;
     }
   }
-  // Not one read by column too, whose column rows a nameless bound's
-  // column names otherwise (see tableEntries)
-  if (transposed && (spanned || last > headerLast)) return undefined;
-  // Nor one read by column too whose headings repeat, as a Stata matrix's
-  // equation over its variable in two header rows, which tableEntries
-  // reads as a layout, or whose column rows are its columns' of a key
-  // of their own only; which is rare, so the eager reader reads it
-  if (transposed && repeatedCols.length) return undefined;
+  // Not a Stata matrix's equations over its variables in two header rows,
+  // as putexcel writes them, which tableEntries reads as a layout: a
+  // heading given twice as written, the row below the header with no key
+  // and every column named, and every keyed row's key a Stata statistic's
+  if (transposed && repeatedCols.length && new Set(filled).size < filled.length && !grid.text(top + 1, 0)?.trim()
+    && header.every((_, c) => c === 0 || !!grid.text(top + 1, c)?.trim())) {
+    let stata = order.length > 0;
+    for (const r of order) if (!(stata = STATA_STATISTIC.test(grid.text(r, 0)!.trim()))) break;
+    if (stata) return { eager: 'table-two-level-header' };
+  }
   // The format alias of each bound's nameless column, as `_E`, by column,
   // but where it's a column's name: in each keyed row, beside its value
   // by the column's number, or, past the header, `beyond`, its only value,
@@ -3360,16 +3519,27 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const colIndex = firstOfKey;
   const rowIndex = keys;
   const single = colKeys.length === 1;
-  // Not where two of its cells give one key, as row `a` and column `b.c`
-  // give `a.b.c` and so do row `a.b` and column `c`, or a one-column
-  // table's row `a.b` and row `a`'s column `b`, which the eager reader
-  // warns of, nor where a key has a dot and a format alias may be a key's
-  if (dotted && (aliasCol.size || colKeys.some(key => key.includes('.')))) return undefined;
-  if (dotted && single) {
-    const suffix = '.' + colKeys[0];
-    for (const r of order) {
-      const key = keys.key(r);
-      if (key.endsWith(suffix) && rowIndex.get(key.slice(0, -suffix.length)) !== undefined) return undefined;
+  // Not where two of its cells give one key, which the eager reader keeps
+  // the first of: a row `p.m` beside a row `p`, where `m` and a column's
+  // name or a format alias's, `k`, are another's, `m.k`, as row `a` and
+  // column `b.c` give `a.b.c` and so do row `a.b` and column `c`, or, of
+  // one column, `m` is its name or alias's, as a row `a.b` gives `a.b` and
+  // so does row `a`'s column `b`
+  if (dotted) {
+    const names = new Set([...colKeys, ...aliasCol.keys()]);
+    // Each `m` a name `m.k` starts with
+    const heads = new Set<string>();
+    for (const name of names) {
+      for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) if (names.has(name.slice(dot + 1))) heads.add(name.slice(0, dot));
+    }
+    if (heads.size || single) {
+      for (const r of order) {
+        const key = keys.key(r);
+        for (let dot = key.indexOf('.'); dot >= 0; dot = key.indexOf('.', dot + 1)) {
+          const m = key.slice(dot + 1);
+          if ((heads.has(m) || single && names.has(m)) && rowIndex.get(key.slice(0, dot)) !== undefined) return { eager: 'table-keys-collide' };
+        }
+      }
     }
   }
   const values = new Map<number, Value>();
@@ -3390,14 +3560,18 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // cell has none
   const spanOf = (r: number, c: number): { span?: 'lo' | 'hi' } => {
     const bound = span[c];
-    return bound && r > 0 && hasCell(r, c) ? { span: bound } : {};
+    return bound && r > top && hasCell(r, c) ? { span: bound } : {};
   };
+  // Whether a row ends the runs of cells above it: a keyed row, or one
+  // above it or the header with something in its first column, as a
+  // title, as tableEntries ends a run at each row with a key's cell
+  const endsRun = (r: number) => (r > top ? keys.keyed(r) : !!grid.text(r, 0)?.trim());
   // The row of the cell below a cell's that continues it, in a row with no
   // key, as an estimate's standard error under it, past rows with no key
   // that lack its column; or -1, as a keyed row ends the run
   const nextBelow = (r: number, c: number) => {
     if (!hasCell(r, c)) return -1;
-    for (let k = r + 1; k < grid.length && !keys.keyed(k); k++) if (hasCell(k, c)) return k;
+    for (let k = r + 1; k < grid.length && !endsRun(k); k++) if (hasCell(k, c)) return k;
     return -1;
   };
   const cellField = (r: number, c: number): Field => {
@@ -3454,7 +3628,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const beyondByKey = () => {
     if (beyondRows) return beyondRows;
     const rows = new Map<number, number>(), later: number[] = [];
-    for (let r = 1; r < grid.length; r++) {
+    for (let r = top + 1; r < grid.length; r++) {
       if (!keys.keyed(r) || !filledBeyond(r)) continue;
       const first = keys.first(r);
       if (rows.has(first)) continue;
@@ -3466,14 +3640,17 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // The row whose cell past the header gives a key's format alias there,
   // by the key's first row, or -1
   const beyondRow = (first: number) => (repeated ? beyondByKey().rows.get(first) ?? -1 : filledBeyond(first) ? first : -1);
-  // Whether a key is a format alias's: none has a dot where there's one
+  // Whether a key is a format alias's: a row's key and the alias's name,
+  // after its last dot, as an alias's name has none, which no other cell's
+  // key is (see above), but a key with a dot whose row isn't one, as row
+  // `a._C`'s own or column `b._C`'s
   const isAlias = (key: string) => {
-    const dot = key.indexOf('.');
-    return dot >= 0 && aliasCol.has(key.slice(dot + 1));
+    const dot = key.lastIndexOf('.');
+    return dot >= 0 && aliasCol.has(key.slice(dot + 1)) && rowIndex.get(key.slice(0, dot)) !== undefined;
   };
   // The cell a format alias's key names, as r * width + c, or -1
   const aliasOfKey = (key: string): number => {
-    const dot = key.indexOf('.');
+    const dot = key.lastIndexOf('.');
     const c = dot < 0 ? undefined : aliasCol.get(key.slice(dot + 1));
     const first = c === undefined ? undefined : rowIndex.get(key.slice(0, dot));
     if (first === undefined) return -1;
@@ -3527,20 +3704,44 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // column too, as tableEntries reads a Stata matrix: each column, but
   // one a row's key names, a row of its own, its fields each keyed row's
   // cell in it, the first of a key given twice marked as given twice
-  const columnRows = transposed ? colKeys.flatMap((key, i) => (rowIndex.get(key) !== undefined ? [] : [i + 1])) : [];
+  // Each column row's key and column, in order: by each column past the
+  // keys', the bound's past the header too (see last), its variable, where no other column's is the same, and its
+  // equation and variable, where its heading has both; the first of a key
+  // given twice, but none a row's key gives
+  const columnRows = new Map<string, number>();
+  if (transposed) {
+    const variables: { c: number; variable: string; equation?: string }[] = [];
+    const counts = new Map<string, number>();
+    for (let c = 1; c <= last; c++) {
+      const raw = header[c]?.trim() ?? '';
+      const name = raw || (span[c] ? '_' + columnLetters(c) : grid.blankName(c));
+      const split = colon && raw ? name.indexOf(':') : -1;
+      const variable = split < 0 ? name : name.slice(split + 1);
+      counts.set(keyName(variable), (counts.get(keyName(variable)) ?? 0) + 1);
+      variables.push({ c, variable, ...(split < 0 ? {} : { equation: name.slice(0, split) }) });
+    }
+    for (const { c, variable, equation } of variables) {
+      for (const key of [counts.get(keyName(variable)) === 1 ? keyName(variable) : undefined, equation ? keyName(equation) + '.' + keyName(variable) : undefined]) {
+        if (key !== undefined && !columnRows.has(key) && rowIndex.get(key) === undefined) columnRows.set(key, c);
+      }
+    }
+  }
   const columnCache = new Map<number, ValueRow>();
   const columnRow = (c: number): ValueRow => {
     let row = columnCache.get(c);
     if (row) return row;
     const fields = new Map<string, Field>();
-    for (let r = 1; r < grid.length; r++) {
-      if (!keys.keyed(r)) continue;
+    // Its cells as the values' fields, but a column past the header's, which
+    // gives no value, only in a row with something there
+    const past = c > headerLast;
+    for (let r = top + 1; r < grid.length; r++) {
+      if (!keys.keyed(r) || past && !grid.text(r, c)?.trim()) continue;
       const key = keys.key(r);
       const had = fields.get(key);
-      fields.set(key, had ? { ...had, duplicate: true } : leaf(r, c));
+      fields.set(key, had ? { ...had, duplicate: true } : past ? rowField(r, c) : leaf(r, c));
     }
     const first = fields.values().next().value!;
-    columnCache.set(c, row = { fields, line: grid.line(0), ...(first.cell !== undefined ? { cell: first.cell } : {}), column: true });
+    columnCache.set(c, row = { fields, line: headerLine, ...(first.cell !== undefined ? { cell: first.cell } : {}), column: true });
     return row;
   };
   // A key's first row's, r, fields, `field` making each from its column
@@ -3558,11 +3759,14 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (beyond >= 0 && filledBeyond(r)) fields.set(aliasName[beyond]!, field(beyond, true));
   };
   const rowCache = new Map<number, ValueRow>();
+  // A key's first row, which gives a row only where the header names a
+  // column past the keys', as the eager reader gives none of no fields
+  const rowOf = (key: string) => (colKeys.length ? rowIndex.get(key) : undefined);
   const flatRows = new LazyMap<ValueRow>(key => {
-    const r = rowIndex.get(key);
+    const r = rowOf(key);
     if (r === undefined) {
-      const c = transposed ? colIndex.get(key) : undefined;
-      return c !== undefined && columnRows.includes(c) ? columnRow(c) : undefined;
+      const c = columnRows.get(key);
+      return c === undefined ? undefined : columnRow(c);
     }
     let row = rowCache.get(r);
     if (!row) {
@@ -3574,9 +3778,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     }
     return row;
   }, function* () {
-    for (const r of order) yield keys.key(r);
-    for (const c of columnRows) yield colKeys[c - 1];
-  }, key => rowIndex.get(key) !== undefined || transposed && columnRows.includes(colIndex.get(key) ?? 0));
+    if (colKeys.length) for (const r of order) yield keys.key(r);
+    yield* columnRows.keys();
+  }, key => rowOf(key) !== undefined || columnRows.has(key));
   // A value's, as peekRow's, none of a format alias's, which only entry()
   // finds (see readValues)
   const peekValue = (key: string): Value | undefined => {
@@ -3587,12 +3791,11 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // A keyed row's fields' values, for a comparison with another file's,
   // made without the objects a row kept has (see LazyTable.peekRow)
   const peekRow = (key: string): ValueRow | undefined => {
-    const r = rowIndex.get(key);
+    const r = rowOf(key);
     if (r === undefined) {
       // A column's row only as one, as a comparison of rows skips it,
       // not its every keyed row's field
-      const c = transposed ? colIndex.get(key) : undefined;
-      if (c !== undefined && columnRows.includes(c)) return { fields: new Map(), line: grid.line(0), column: true };
+      if (columnRows.has(key)) return { fields: new Map(), line: headerLine, column: true };
       return flatRows.get(key);
     }
     const kept = rowCache.get(r);
@@ -3611,8 +3814,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   if (repeated || repeatedCols.length) {
     // Where a cell, row `first`'s of column `was`, and row r's of column c
     // give a key, by their cells' addresses, as a .dta file's, or lines;
-    // `was` a heading's first column, which only a CSV's can give again,
-    // as a .dta file's variables' names are its own
+    // `was` a heading's first column, which a .dta file gives again only
+    // where an observation's values name its columns, as its variables'
+    // names are its own
     const places = (first: number, r: number, c: number, was = c) => {
       const from = grid.extra?.(first, was).cell;
       const is = grid.extra?.(r, c).cell;
@@ -3639,7 +3843,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     const fullKeys = new Map<number, string[]>();
     let repeats = 0;
     let differing = 0;
-    for (let r = 1; r < grid.length; r++) {
+    for (let r = top + 1; r < grid.length; r++) {
       if (!keys.keyed(r)) continue;
       const first = repeated ? keys.first(r) : r;
       if (first === r) {
@@ -3678,21 +3882,14 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }
   // Every cell by its address, the header's and the key column's too
   const cells = new LazyMap<Field>(address => {
-    const match = /^([A-Z]+)([1-9]\d*)$/.exec(address);
-    if (!match) return undefined;
-    let c = 0;
-    for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
-    c--;
-    const r = Number(match[2]) - 1 + grid.firstCellRow;
-    if (r < grid.firstCellRow || !hasCell(r, c)) return undefined;
-    return cellField(r, c);
-  }, function* () {
-    for (let r = grid.firstCellRow; r < grid.length; r++) for (let c = 0; c < grid.width(r); c++) yield columnLetters(c) + (r - grid.firstCellRow + 1);
-  });
+    const at = cellAt(address, grid);
+    return at < 0 ? undefined : cellField(Math.floor(at / grid.stride), at % grid.stride);
+  }, () => cellAddresses(grid));
   // Its fields' names, a column row's its keyed rows' keys, for a values
   // file line's defaults, made the first time they're asked for
   let columns: Set<string> | undefined;
-  // Its columns' names, for a missing key's warning (see missingHint)
+  // Its columns' names, for a missing key's warning (see missingHint), as
+  // tableEntries gives them where it finds the header
   const headers: HeaderName[] = [];
   if (headerRow === undefined) {
     const data = colKeys.length === 1 && plainValue(header[1]?.trim() ?? '').kind === 'number';
@@ -3709,12 +3906,20 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (!order.length) return new Set<string>();
     const names = new Set([...colKeys, ...aliasName.filter((name, c): name is string => !!name && c !== beyond)]);
     if (beyond >= 0 && order.some(r => filledBeyond(r))) names.add(aliasName[beyond]!);
-    if (columnRows.length) for (const r of order) names.add(keys.key(r));
+    // A column row's fields, each keyed row's, but the column past the
+    // header's, only those with something there
+    for (const c of new Set(columnRows.values())) {
+      if (c <= headerLast) {
+        for (const r of order) names.add(keys.key(r));
+        break;
+      }
+      for (const key of columnRow(c).fields.keys()) names.add(key);
+    }
     return names;
   };
   return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= fieldNamesOf(); }, peekRow, peekValue, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), ...(aliasCol.size ? { alias: isAlias, valueKeys: () => valueKeys(false) } : {}), *tops() {
     for (const r of order) yield firstPart(keys.key(r));
-    for (const c of columnRows) yield firstPart(colKeys[c - 1]);
+    for (const key of columnRows.keys()) yield firstPart(key);
   } } };
 }
 
@@ -3734,8 +3939,10 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     // only as asked for; else its cells' strings, as parseCsv gives them
     const cells = scanCsv(content, delimiter, { excelText, truncate: { cells: MAX_TABLE_VALUES } });
     const lazy = lazyTable(csvGrid(cells, forced), headerRow);
-    if (lazy) {
+    if ('eager' in lazy) readEagerly(lazy.eager);
+    else {
       if (cells.truncated) lazy.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + cells.length + ' rows, counting any header row, were read.');
+      if (headerRow !== undefined && headerRow !== NO_HEADER && headerRow >= cells.length) lazy.warnings.push(noHeaderRow(headerRow));
       return lazy;
     }
     parsed = Array.from({ length: cells.length }, (_, r) => Array.from({ length: cells.width(r) }, (_, c) => cells.text(r, c)));
@@ -3766,9 +3973,12 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
   flat.headers = budget.headers;
   if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows, counting any header row, were read.');
   if (budget.over) flat.warnings.push('The table gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
-  if (headerRow !== undefined && headerRow !== NO_HEADER && !rows.has(headerRow)) flat.warnings.push('The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.');
+  if (headerRow !== undefined && headerRow !== NO_HEADER && !rows.has(headerRow)) flat.warnings.push(noHeaderRow(headerRow));
   return { ...flat, cells };
 }
+
+/** The warning of a header-row= past a table's last row, `headerRow` from 0 */
+const noHeaderRow = (headerRow: number) => 'The table has no row ' + (headerRow + 1) + ', so header-row= gives no keys.';
 
 /** How many line ends a row's cells hold, as \r\n, \r or \n */
 function lineEndsIn(row: readonly string[]): number {
@@ -3798,6 +4008,7 @@ const workbookCache = new WeakMap<Uint8Array, Map<number | undefined, FlatValues
 export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValues | { error: string } {
   const cached = workbookCache.get(bytes)?.get(headerRow);
   if (cached) return cached;
+  readEagerly('xlsx');
   let read: ReturnType<typeof import('./xlsx-parser').valueSheets>;
   try {
     read = xlsxParser().valueSheets(bytes);
@@ -3907,10 +4118,13 @@ export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | 
     return result;
   };
   const truncation = 'The data set has more than ' + MAX_TABLE_VALUES + ' values, so the observations past them weren\'t read.';
-  // A plain data set, its variables naming its columns and its first
+  // A plain data set, its variables naming its columns, or an observation
+  // naming them, the grid's row past the variables' names, and its first
   // variable each observation's key, found only as asked for
-  const lazy = lazyTables && headerRow === undefined ? lazyTable(dtaGrid(read), 0) : undefined;
-  if (lazy) {
+  const lazy = lazyTables ? lazyTable(dtaGrid(read), headerRow === undefined ? 0 : headerRow + 1) : undefined;
+  if (lazy && 'eager' in lazy) readEagerly(lazy.eager);
+  else if (lazy) {
+    if (headerRow !== undefined && headerRow >= read.length) lazy.warnings.push(pastObservations(headerRow, read));
     if (read.truncated) lazy.warnings.push(truncation);
     return keep(lazy);
   }
@@ -3935,18 +4149,22 @@ export function flattenDta(bytes: Uint8Array, headerRow?: number): FlatValues | 
   }
   const budget = { left: MAX_TABLE_VALUES, over: false };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow ?? -1, 0, columnLetters, budget) });
-  if (headerRow !== undefined && headerRow >= read.length) {
-    flat.warnings.push(read.truncated ? 'Observation ' + (headerRow + 1) + ' is past the ' + read.length + ' read, so header-row= gives no keys.'
-      : 'The data set has no observation ' + (headerRow + 1) + ', so header-row= gives no keys.');
-  }
+  if (headerRow !== undefined && headerRow >= read.length) flat.warnings.push(pastObservations(headerRow, read));
   if (read.truncated) flat.warnings.push(truncation);
   if (budget.over) flat.warnings.push('The data set gives more than ' + MAX_TABLE_VALUES + ' values by row and column, so the rest weren\'t read.');
   return keep({ ...flat, cells });
 }
 
-/** A .dta file's observations as a TableGrid, its variables' names their
- *  header, each cell formatted only as it's asked for; A1 the first
- *  observation's first, as its eager cells are */
+/** The warning of a header-row= past a data set's observations read,
+ *  `headerRow` from 0 */
+function pastObservations(headerRow: number, read: { length: number; truncated: boolean }): string {
+  return read.truncated ? 'Observation ' + (headerRow + 1) + ' is past the ' + read.length + ' read, so header-row= gives no keys.'
+    : 'The data set has no observation ' + (headerRow + 1) + ', so header-row= gives no keys.';
+}
+
+/** A .dta file's observations as a TableGrid, its variables' names a row
+ *  above them, row 0, each cell formatted only as it's asked for; A1 the
+ *  first observation's first, as its eager cells are */
 function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>): TableGrid {
   const width = read.names.length;
   // The last cell formatted, as its value and its date are asked for in turn
@@ -3957,9 +4175,9 @@ function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>)
   };
   return {
     length: read.length + 1,
-    header: read.names,
+    blankName: columnLetters,
     stride: Math.max(width, 1),
-    width: r => (r === 0 ? 0 : width),
+    width: () => width,
     has: (_, c) => c < width,
     text: (r, c) => (c >= width ? undefined : r === 0 ? read.names[c] : last?.r === r && last.c === c ? last.cell.display : read.text(r - 1, c)),
     value: (r, c) => (c >= width ? { kind: 'missing' } : r === 0 ? { kind: 'string', text: read.names[c] } : cell(r, c).value),
@@ -3980,9 +4198,17 @@ const yamlValues = (): typeof import('./yaml-values') => require('./yaml-values'
  *  twice (see lazyValues), from its nodes (see plainYamlTape) */
 export function flattenYaml(text: string): FlatValues | { error: string } {
   const yaml = yamlValues();
-  const tape = lazyTables ? yaml.plainYamlTape(text) : undefined;
-  if (tape) return 'error' in tape ? tape : lazyValues(tape) ?? flattenTree(tapeTree(tape));
+  let notPlain: YamlNotPlain | undefined;
+  const tape = lazyTables ? yaml.plainYamlTape(text, why => { notPlain = why; }) : undefined;
+  if (tape && 'error' in tape) return tape;
+  if (tape) {
+    const lazy = lazyValues(tape);
+    if (!('eager' in lazy)) return lazy;
+    readEagerly(lazy.eager);
+    return flattenTree(tapeTree(tape));
+  }
   // Text that isn't plain, which the package reads, without a second look
+  if (notPlain) readEagerly(`yaml-${notPlain}`);
   const read = lazyTables ? yaml.packageYamlTree(text) : yaml.yamlTree(text);
   if ('error' in read) return read;
   const flat = flattenTree(read.tree);
