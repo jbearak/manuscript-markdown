@@ -2924,13 +2924,15 @@ function firstPart(key: string): string {
  * A plain table's values, read as tableEntries reads them, but found only
  * as they're asked for, from its cells, a CSV's kept as their places in
  * its text, a few bytes a cell (see csvGrid and LazyMap); or undefined where the table isn't plain, so
- * tableEntries reads it. Plain: its first row names its columns, each a
- * name of its own that no layout tableEntries knows, as a Stata matrix's
- * two header rows or modelsummary's, makes special, and each row after it
- * has a key in its first column. An interval's heading spanning its
- * bounds' two columns is read as tableEntries reads it, but not in a table
- * read by column too, nor where a key has a dot and the span gives a
- * format alias, whose key one of the table's own may be.
+ * tableEntries reads it. Plain: its first row names its columns, in a
+ * way no layout tableEntries knows, as a Stata matrix's two header rows
+ * or modelsummary's, makes special, and each row after it has a key in
+ * its first column. A heading given twice, as two models' side by side,
+ * is read as tableEntries reads it, but not in a table read by column
+ * too. An interval's heading spanning its bounds' two columns is read as
+ * tableEntries reads it, but not in a table read by column too, nor where
+ * a key has a dot and the span gives a format alias, whose key one of the
+ * table's own may be.
  */
 /**
  * A table lazyTable reads, row 0 its header: a CSV's cells, each made
@@ -3608,7 +3610,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const conflicts = new Map<string, string>();
   if (repeated || repeatedCols.length) {
     // Where a cell, row `first`'s of column `was`, and row r's of column c
-    // give a key, by their cells' addresses, as a .dta file's, or lines
+    // give a key, by their cells' addresses, as a .dta file's, or lines;
+    // `was` a heading's first column, which only a CSV's can give again,
+    // as a .dta file's variables' names are its own
     const places = (first: number, r: number, c: number, was = c) => {
       const from = grid.extra?.(first, was).cell;
       const is = grid.extra?.(r, c).cell;

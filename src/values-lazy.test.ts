@@ -1330,7 +1330,8 @@ function spannedTable(next: () => number): string {
   const names: string[] = [];
   for (let s = 1 + Math.floor(next() * 4); s > 0; s--) {
     const segment = next() < 0.55 ? pick(SPANS) : [pick(OWN)];
-    // Names of their own, mostly, as a table with two alike isn't plain
+    // Names of their own, mostly, as headings given twice are fuzzed
+    // apart (see repeatedTable)
     if (segment.some(name => name && names.includes(name)) && next() < 0.9) continue;
     names.push(...segment);
   }
@@ -1515,7 +1516,8 @@ describe('a document\'s values from tables whose interval heading spans two colu
 // Tables whose headings are given twice, as two models' side by side: the
 // lazy reader against the eager one, which reads each later column of a
 // heading's key as given twice, warns of each such value, the first
-// column's used, and marks the first's field of a row given twice.
+// column's used, and marks the first's field of a row given twice. Only a
+// CSV's: a .dta file's variables' names are its own, and keys already.
 
 /** A model's headings, some alike only once made keys, as `p value` and
  *  `p_value`, some a number a nameless column is named by, or nameless */
@@ -1581,7 +1583,7 @@ describe('a table whose headings are given twice', () => {
         readTablesEagerly(false);
         const read = flattenTable(text, ',', headerRow);
         const probes = [...REPEAT_KEYS, ...eager.values.keys(), ...eager.rows.keys()];
-        expect({ text, headerRow, ...snapshot(read) }).toEqual({ text, headerRow, ...snapshot(eager) });
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
         expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
         if (!read.lazy) {
           // Of a table whose rows' keys are a statistic's, read by column too
@@ -1699,6 +1701,7 @@ describe('a document\'s values from tables whose headings are given twice', () =
         const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
         return {
           ...orderedSnapshot(set, keys),
+          size: [set.values.size, set.sources.size, set.rows.size],
           duplicates: [...set.rows.entries()].map(([key, row]) => [key, [...row.fields].filter(([, field]) => field.duplicate).map(([name]) => name)]),
           entries: entryLookups(set, keys),
           shown: resolvedMarkdown(markdown, set),
