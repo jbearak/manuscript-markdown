@@ -285,7 +285,8 @@ describe('CodeRabbit on #954', () => {
     expect(shownValue(row, 'm.0.se', {})).toEqual({ text: '3' });
     // The file's own list stays, and an empty row of the key is no clash, first or last
     for (const json of ['{"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}],"m.x.estimate":9,"m.x.ci":[3,4]}', '{"m.x.ci":[3,4],"m.x.estimate":9,"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}]}',
-      '{"m":[{"term":"x","ci":[0,1]},{"term":"y","ci":[1,2]}],"m.x.ci":[3,4]}']) {
+      '{"m":[{"term":"x","ci":[0,1]},{"term":"y","ci":[1,2]}],"m.x.ci":[3,4]}',
+      '{"m":[{"term":"x","estimate":1,"ci":0},{"term":"y","estimate":2,"ci":1}],"m.x.estimate":9,"m.x.ci":[3,4]}']) {
       expect(shownValue(read('j.json', json), 'm.x.ci', { format: 'ci' })).toEqual({ text: '3 to 4' });
     }
     for (const json of ['{"m.x":{},"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}]}', '{"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}],"m.x":{}}']) {

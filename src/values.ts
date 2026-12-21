@@ -852,7 +852,11 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       }
     } else {
       const list = fieldOf(node);
-      if (key && list && !values.has(key)) {
+      // Not where a value has the key, unless a record's term gave it, which
+      // the file's own list beats too
+      const scalarBy = !named && key ? namedKeys.get(key) : undefined;
+      if (scalarBy !== undefined) clashed.add(scalarBy);
+      if (key && list && (!values.has(key) || scalarBy !== undefined)) {
         // A list by a record's term yields to the file's own, as a key does
         const by = namedLists.get(key);
         if (!lists.has(key)) {
