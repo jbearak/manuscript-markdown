@@ -169,6 +169,11 @@ describe('value-strict', () => {
     await expect(exported(front + table, true)).rejects.toThrow('lower case');
   });
 
+  test('stops at an unknown option of a value within a caption\'s tracked change', async () => {
+    const table = '| a |\n| --- |\n| 1 |\n\n: Rates {++{{< var n digts=2 >}}++} {#tbl-rates}\n';
+    await expect(exported(front + table, true)).rejects.toThrow('digts=');
+  });
+
   test('is a frontmatter setting of true or false', () => {
     expect(readValues('---\nvalue-strict: true\n---\n', DOC, undefined).strict).toBe(true);
     expect(readValues('---\nvalue-strict: yes\n---\n', DOC, undefined).warnings).toEqual(['value-strict must be true or false.']);
