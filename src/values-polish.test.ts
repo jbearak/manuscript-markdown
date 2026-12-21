@@ -200,3 +200,15 @@ describe('review fixes', () => {
     }
   });
 });
+
+describe('a values file read once', () => {
+  test('each file is read once on a cache miss', () => {
+    const reads: string[] = [];
+    const base = resolver({ '/paper/a.csv': 'term,estimate\nage,1\n', '/paper/b.json': '{"n": 5}' });
+    const counting = { ...base, readFile: (file: string) => { reads.push(file); return base.readFile(file); } };
+    const set = readValues('---\nvalues: [a.csv, b.json, gone.csv]\n---\n', '/paper/once.md', counting);
+    expect(shownValue(set, 'n', {})).toEqual({ text: '5' });
+    expect(set.warnings).toEqual(['Values file gone.csv couldn\'t be read.']);
+    expect(reads.sort()).toEqual(['/paper/a.csv', '/paper/b.json', '/paper/gone.csv']);
+  });
+});

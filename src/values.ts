@@ -259,7 +259,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     // A stale file may since be committed, which changes no time, so
     // it's read again after as long as git's answers are kept
     && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) return lastRead.set;
-  const set = readValuesUncached(markdown, documentPath, resolver, files);
+  const set = readValuesUncached(markdown, documentPath, resolver, files, bytes);
   lastRead = bytes ? { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() } : undefined;
   return set;
 }
@@ -314,7 +314,7 @@ function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFi
   return [];
 }
 
-function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[]): ValueSet {
+function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[], prefetched?: (Uint8Array | null)[]): ValueSet {
   // Retain the reader's index. Only a format needs a field's parent,
   // so avoid copying every field into another map when loading large files.
   const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
@@ -350,7 +350,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     set.values.set(key, field.value);
     set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
   };
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
     // Not a file of a format none reads, which isn't read at all
@@ -376,7 +376,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
     let bytes: Uint8Array | null;
     try {
-      bytes = resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
+      // The bytes readValues read already, where it could read them all
+      bytes = prefetched ? prefetched[index] : resolver.readFile(absolute, MAX_VALUES_FILE_BYTES);
     } catch {
       set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' is larger than ' + MAX_VALUES_FILE_BYTES / 1_048_576 + ' MB, so it wasn\'t read.');
