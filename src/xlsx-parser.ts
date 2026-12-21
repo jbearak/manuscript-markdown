@@ -541,6 +541,9 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
       held.push(r);
       most += row.length;
     }
+    // No more than are kept, as a row's length counts the holes before a
+    // cell far to its right
+    most = Math.min(most, left);
     const rowNumbers: number[] = [];
     const cellStart: number[] = [];
     const cols = new Int32Array(most);

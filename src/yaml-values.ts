@@ -34,7 +34,7 @@ export const MAX_VALUE_DEPTH = 256;
 export const MAX_YAML_NODES = 1_000_000;
 
 /** The error past MAX_YAML_NODES */
-const TOO_MANY_NODES = 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias';
+const TOO_MANY_NODES = 'More than ' + MAX_YAML_NODES + ' values, or lists and mappings, counting each use of an alias';
 
 type YamlRead = { tree: ValueTree; warnings: string[] } | { error: string };
 
