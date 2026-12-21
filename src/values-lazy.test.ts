@@ -1545,13 +1545,21 @@ function repeatedTable(next: () => number): string {
   const keyMode = pick(['own', 'own', 'repeated', 'odd', 'many', 'many groups']);
   const lines = [[pick(['term', 'id', '', 'parm']), ...names].join(',')];
   const rows = keyMode.startsWith('many') ? 8 + Math.floor(next() * 20) : 1 + Math.floor(next() * 10);
+  let cells: string[] = [];
   for (let r = 0; r < rows; r++) {
     const key = keyMode === 'own' || keyMode === 'many' ? (next() < 0.1 ? '' : 'x' + r)
       : keyMode === 'repeated' || keyMode === 'many groups' ? pick(['x0', 'x1', 'x2', '', 'x0'])
         : pick(['x0', 'b', 'se', 'Mean', 'a.b', 'a', '', ' x0 ', '(Intercept)', 'x1']);
-    const width = Math.max(0, names.length + pick([-2, -1, 0, 0, 0, 0, 1, 2]));
-    // Two models' cells alike, now and then, as a row given again is
-    const cells = Array.from({ length: width }, () => pick(next() < 0.3 ? ['1', '0.5'] : SPAN_VALUES));
+    if (r && next() < 0.4) {
+      // The row before's cells but one, so a row given again differs, if
+      // at all, in one field, which may be a later column's of a heading
+      cells = [...cells];
+      if (cells.length) cells[Math.floor(next() * cells.length)] = pick(SPAN_VALUES);
+    } else {
+      const width = Math.max(0, names.length + pick([-2, -1, 0, 0, 0, 0, 1, 2]));
+      // Two models' cells alike, now and then, as a row given again is
+      cells = Array.from({ length: width }, () => pick(next() < 0.3 ? ['1', '0.5'] : SPAN_VALUES));
+    }
     lines.push([key, ...cells].join(','));
   }
   return lines.join(next() < 0.5 ? '\n' : '\r\n') + (next() < 0.5 ? '\n' : '');
@@ -1622,6 +1630,19 @@ describe('a table whose headings are given twice', () => {
     expect([...row.fields.keys()]).toEqual(['b', 'se', '95__CI', '4', '_E', '8', '_I', 'n']);
     expect(row.fields.get('b')).toMatchObject({ value: { kind: 'number', text: '0.1' }, duplicate: true });
     expect(row.fields.get('_I')).toMatchObject({ value: { kind: 'number', text: '0.4' }, alias: 'format', span: 'hi' });
+  });
+
+  test('compares a key\'s rows by a later column\'s format alias, as a nameless bound named as an earlier heading is', () => {
+    // The bound's column, D, nameless, is named 4, as the first column is
+    const text = 'term,4,se,95% CI,\nk,1,2,3,5\nk,1,2,3,6\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+    expect([...read.rows.get('k')!.fields.keys()]).toEqual(['4', 'se', '95__CI', '_E']);
+    expect([...read.conflicts!]).toEqual([['k', 'Row `k` is given twice, at lines 2 and 3, with different values, so it shows its shortcode.']]);
   });
 
   test.each([
