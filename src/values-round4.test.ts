@@ -105,6 +105,9 @@ describe('a key,value file with no row of names', () => {
     expect(resolveValue(read('s.csv', KV), 'n', {}).warnings[0]).toBe('Value `n` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. `n` names a column of s.csv, whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.');
     // A table's real header, whose column a row's key names
     const table = readValues('---\nvalues: t.csv prefix=m\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error\nage,1,0.1\nsex,2,0.2\n' }));
+    // A wide table's years are its columns' names, not data
+    const wide = readValues('---\nvalues: y.csv prefix=y\n---\n', DOC, resolver({ '/paper/y.csv': 'country,2019,2020\nUS,1,2\nUK,3,4\n' }));
+    expect(resolveValue(wide, 'y.2019', {}).warnings[0]).toContain('a row\'s value in it is its key and the column\'s, as `y.US.2019`.');
     expect(resolveValue(table, 'm.term', {}).warnings[0]).toBe('Value `m.term` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. `m.term` names the column of t.csv whose cells are its rows\' keys, as `m.age`.');
     expect(resolveValue(table, 'm.estimate', {}).warnings[0]).toBe('Value `m.estimate` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. `m.estimate` names a column of t.csv; a row\'s value in it is its key and the column\'s, as `m.age.estimate`.');
   });

@@ -1602,7 +1602,9 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   // The names a row found to be the header gives, which a key meant as a
   // row's may be, as a key,value file with no header row's first
   if (headerRow === undefined && budget.headers) {
-    const data = columns.some(c => plainValue(text(header, c)).kind === 'number');
+    // A key,value file's first line, one column of values beside the keys
+    // with a number in it, not a wide table's years
+    const data = columns.length === 1 && plainValue(text(header, columns[0])).kind === 'number';
     const row = stats.length ? keyName(text(stats[0], keyColumn)) : undefined;
     for (const c of names.keys()) {
       const name = text(header, c);
