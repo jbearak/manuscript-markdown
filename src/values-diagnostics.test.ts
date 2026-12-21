@@ -201,7 +201,10 @@ describe('value-strict', () => {
 describe('review fixes', () => {
   test('a third row of a key that differs from the second conflicts', () => {
     const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"r": {"estimate": 1}, "r": {"lo": 0}, "r": {"lo": 9}}' }));
-    expect(set.conflicts.has('r')).toBe(true);
+    expect(set.conflicts.get('r')).toContain('lines 1 and 1');
+    // Named by the rows that differ, the second and third
+    const lines = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{\n"r": {"estimate": 1},\n"r": {"lo": 0},\n"r": {"lo": 9}\n}' }));
+    expect(lines.conflicts.get('r')).toContain('lines 3 and 4');
   });
 
   test('a CSV cut at its limit keeps the rows that fit, by their own width', () => {
@@ -219,7 +222,7 @@ describe('review fixes', () => {
     const set = readValues('---\nvalues: [a.json, b.json, c.json]\n---\n', DOC, resolver({
       '/paper/a.json': '{"r": {"estimate": 1}}', '/paper/b.json': '{"r": {"lo": 0}}', '/paper/c.json': '{"r": {"lo": 9}}',
     }));
-    expect(set.conflicts.has('r')).toBe(true);
+    expect(set.conflicts.get('r')).toContain('/paper/b.json and c.json');
   });
 
   test('a format on a key reads its row\'s conflict', () => {

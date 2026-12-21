@@ -267,6 +267,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   const models = new Map<string, IndexedField>();
   // Each row's fields from every file that gives it (see the conflicts below)
   const seenFields = new Map<string, Map<string, Field>>();
+  // And the file of each field that a later file added, the first's the row's
+  const seenFiles = new Map<string, Map<string, string>>();
   const addValue = (key: string, field: Field, file: string) => {
     set.values.set(key, field.value);
     set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
@@ -339,15 +341,24 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       // value: neither shows. Its field's own key is warned of below, so
       // the row's is warned of where it's used.
       const seen = earlier && earlier.file !== absolute && !earlier.column && !row.column ? seenFields.get(full) ?? earlier.fields : undefined;
-      if (seen && !set.conflicts.has(full) && !fieldsAgree(seen, row.fields)) {
-        set.conflicts.set(full, 'Row `' + full + '` is given by ' + earlier!.file + ' and ' + file.path + ' with different values, so it shows its shortcode. Give one file a prefix=.');
+      const differs = seen && !set.conflicts.has(full) ? disagreement(seen, row.fields) : undefined;
+      if (differs !== undefined) {
+        // The file that gave the field that differs, which may not be the first
+        const by = seenFiles.get(full)?.get(differs) ?? earlier!.file;
+        set.conflicts.set(full, 'Row `' + full + '` is given by ' + by + ' and ' + file.path + ' with different values, so it shows its shortcode. Give one file a prefix=.');
       }
       // Every file's fields of the row, kept together, so a third file that
       // differs only from the second is found too
       if (seen) {
         const all = seenFields.get(full) ?? new Map(seen);
-        for (const [field, value] of row.fields) if (!all.has(field)) all.set(field, value);
+        const files = seenFiles.get(full) ?? new Map();
+        for (const [field, value] of row.fields) {
+          if (all.has(field)) continue;
+          all.set(field, value);
+          files.set(field, absolute);
+        }
         seenFields.set(full, all);
+        seenFiles.set(full, files);
       }
       if (earlier || set.shadowedRows.has(full)) continue;
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
@@ -611,8 +622,13 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       const earlier = plain ? ordinary.get(key) : undefined;
       if (plain && !earlier) ordinary.set(key, { fields: new Map(index), place: String((node.line ?? -1) + 1), cell: node.cell });
       // Its fields' own keys are warned of, so it's warned of where it's used
-      if (earlier && !conflicts.has(key) && !fieldsAgree(earlier.fields, index)) {
-        conflicts.set(key, 'Row `' + key + '` is given twice, at ' + (earlier.cell !== undefined && node.cell !== undefined ? earlier.cell + ' and ' + node.cell : 'lines ' + earlier.place + ' and ' + ((node.line ?? -1) + 1)) + ', with different values, so it shows its shortcode.');
+      const differs = earlier && !conflicts.has(key) ? disagreement(earlier.fields, index) : undefined;
+      if (differs !== undefined) {
+        // Where the field that differs was given, which may be a later row
+        // than the first
+        const was = earlier!.fields.get(differs)!;
+        const is = index.get(differs)!;
+        conflicts.set(key, 'Row `' + key + '` is given twice, at ' + (was.cell !== undefined && is.cell !== undefined ? was.cell + ' and ' + is.cell : 'lines ' + (was.line + 1) + ' and ' + (is.line + 1)) + ', with different values, so it shows its shortcode.');
       }
       // Every earlier row's fields, kept together, so a third row that
       // differs only from the second is found too
@@ -633,14 +649,15 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
 }
 
-/** Whether two rows agree: each field both have has the same value in
- *  each, as two tables of one term's different statistics do */
-function fieldsAgree(a: Map<string, Field>, b: Map<string, Field>): boolean {
-  for (const [name, field] of a) {
-    const other = b.get(name);
-    if (other && !sameField(field, other)) return false;
+/** The first field two rows give with different values, or none where
+ *  they agree, as two tables of one term's different statistics do; by
+ *  the smaller row's fields, as one row given often grows the other */
+function disagreement(a: Map<string, Field>, b: Map<string, Field>): string | undefined {
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  for (const [name, field] of small) {
+    const other = large.get(name);
+    if (other && !sameField(field, other)) return name;
   }
-  return true;
 }
 
 /** Whether two fields are the same, a list of two by each of its values */
