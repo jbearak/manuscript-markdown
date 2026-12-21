@@ -2931,10 +2931,9 @@ export function readTablesEagerly(eager: boolean): void {
  * - `table-two-level-header`: a Stata matrix's equations over its
  *   variables in two header rows, as putexcel writes them, which
  *   tableEntries reads as a layout.
- * - `table-dotted-alias`: a key has a dot, and a span gives a format alias.
- * - `table-dotted-columns`: a key and a heading have a dot.
- * - `table-keys-collide`: two of its cells give one key, as a one-column
- *   table's row `a.b` and row `a`'s column `b` do.
+ * - `table-keys-collide`: two of its cells give one key, as row `a` and
+ *   column `b.c` and row `a.b` and column `c` do, or a one-column table's
+ *   row `a.b` and row `a`'s column `b`.
  * - `json-not-scanned`: the text isn't JSON, nests deeper than
  *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
  *   jsonTree gives its error or reads it.
@@ -2950,8 +2949,7 @@ export function readTablesEagerly(eager: boolean): void {
  *   asked for.
  */
 export type EagerReason = 'table-no-header' | 'table-header-past-end' | 'table-no-rows' | 'table-one-cell-header'
-  | 'table-modelsummary' | 'table-two-level-header' | 'table-dotted-alias' | 'table-dotted-columns'
-  | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
+  | 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
   | `yaml-${YamlNotPlain}` | 'xlsx';
 
 /** A test's record of each eager read and its reason, or none */
@@ -3016,8 +3014,9 @@ function firstPart(key: string): string {
  * each an equation and a variable, as `eq:var`, are read as tableEntries
  * reads them, in a table read by column too as well, as one of its keys
  * names a statistic, but for a Stata matrix's two header rows (see
- * EagerReason), nor where a key has a dot and the span gives a format
- * alias, whose key one of the table's own may be.
+ * EagerReason). A key with a dot is read so too, but where two of its
+ * cells give one key, as row `a` and column `b.c` and row `a.b` and column
+ * `c` do.
  */
 /**
  * A table lazyTable reads, one of its rows its header: a CSV's cells, each
@@ -3452,17 +3451,27 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const colIndex = firstOfKey;
   const rowIndex = keys;
   const single = colKeys.length === 1;
-  // Not where two of its cells give one key, as row `a` and column `b.c`
-  // give `a.b.c` and so do row `a.b` and column `c`, or a one-column
-  // table's row `a.b` and row `a`'s column `b`, which the eager reader
-  // warns of, nor where a key has a dot and a format alias may be a key's
-  if (dotted && aliasCol.size) return { eager: 'table-dotted-alias' };
-  if (dotted && colKeys.some(key => key.includes('.'))) return { eager: 'table-dotted-columns' };
-  if (dotted && single) {
-    const suffix = '.' + colKeys[0];
-    for (const r of order) {
-      const key = keys.key(r);
-      if (key.endsWith(suffix) && rowIndex.get(key.slice(0, -suffix.length)) !== undefined) return { eager: 'table-keys-collide' };
+  // Not where two of its cells give one key, which the eager reader keeps
+  // the first of: a row `p.m` beside a row `p`, where `m` and a column's
+  // name or a format alias's, `k`, are another's, `m.k`, as row `a` and
+  // column `b.c` give `a.b.c` and so do row `a.b` and column `c`, or, of
+  // one column, `m` is its name or alias's, as a row `a.b` gives `a.b` and
+  // so does row `a`'s column `b`
+  if (dotted) {
+    const names = new Set([...colKeys, ...aliasCol.keys()]);
+    // Each `m` a name `m.k` starts with
+    const heads = new Set<string>();
+    for (const name of names) {
+      for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) if (names.has(name.slice(dot + 1))) heads.add(name.slice(0, dot));
+    }
+    if (heads.size || single) {
+      for (const r of order) {
+        const key = keys.key(r);
+        for (let dot = key.indexOf('.'); dot >= 0; dot = key.indexOf('.', dot + 1)) {
+          const m = key.slice(dot + 1);
+          if ((heads.has(m) || single && names.has(m)) && rowIndex.get(key.slice(0, dot)) !== undefined) return { eager: 'table-keys-collide' };
+        }
+      }
     }
   }
   const values = new Map<number, Value>();
@@ -3563,14 +3572,16 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   // The row whose cell past the header gives a key's format alias there,
   // by the key's first row, or -1
   const beyondRow = (first: number) => (repeated ? beyondByKey().rows.get(first) ?? -1 : filledBeyond(first) ? first : -1);
-  // Whether a key is a format alias's: none has a dot where there's one
+  // Whether a key is a format alias's: its row's key and the alias's name,
+  // after its last dot, as an alias's name has none, which no other cell's
+  // key is (see above)
   const isAlias = (key: string) => {
-    const dot = key.indexOf('.');
+    const dot = key.lastIndexOf('.');
     return dot >= 0 && aliasCol.has(key.slice(dot + 1));
   };
   // The cell a format alias's key names, as r * width + c, or -1
   const aliasOfKey = (key: string): number => {
-    const dot = key.indexOf('.');
+    const dot = key.lastIndexOf('.');
     const c = dot < 0 ? undefined : aliasCol.get(key.slice(dot + 1));
     const first = c === undefined ? undefined : rowIndex.get(key.slice(0, dot));
     if (first === undefined) return -1;

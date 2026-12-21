@@ -2035,3 +2035,54 @@ describe('a table read by column too', () => {
     expect(counts.twoLevels).toBeGreaterThan(20);
   }, 120_000);
 });
+
+/** Row keys with dots, as Stata's factor terms, among those a row and a
+ *  column of another give, as `a.b` beside row `a` and column `b.c`, and
+ *  a format alias's, as `a._C` */
+const DOTTED_KEYS = ['1.foreign', '2.foreign', '1', 'foreign', 'a', 'a.b', 'a.b.c', 'b', 'a._C', 'a._D', 'a._E', 'x', 'x.std', 'std', '0.v1', '', 'a.b'];
+/** Headings with dots, as broom's, and those a dotted key meets */
+const DOTTED_NAMES = ['estimate', 'std.error', 'std', 'error', 'p.value', 'conf.low', 'b', 'c', 'b.c', 'foreign.estimate', 'error.x', '_C', 'b._C', 'b._D', 'b._E', '', 'n'];
+
+function dottedTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const names: string[] = [];
+  for (let s = 1 + Math.floor(next() * 3); s > 0; s--) names.push(...(next() < 0.35 ? pick(SPANS) : [pick(DOTTED_NAMES)]));
+  if (next() < 0.2) names.push(pick(['95% CI', 'conf']));
+  const lines = [[pick(['term', '', 'id']), ...names].join(',')];
+  const rows = 1 + Math.floor(next() * 8);
+  for (let r = 0; r < rows; r++) {
+    const width = Math.max(0, names.length + pick([-1, 0, 0, 0, 1]));
+    lines.push([pick(DOTTED_KEYS), ...Array.from({ length: width }, () => pick(SPAN_VALUES))].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+describe('a table whose keys have dots', () => {
+  test('is read lazily as the eager reader reads it, beside a format alias or a heading with a dot, but where two cells give one key, on 4000 random tables', () => {
+    const next = random(20261231);
+    const counts = { alias: 0, dottedColumns: 0, collide: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const text = dottedTable(next);
+      for (const headerRow of [undefined, 0]) {
+        readTablesEagerly(true);
+        const eager = flattenTable(text, ',', headerRow);
+        readTablesEagerly(false);
+        const read = flattenTable(text, ',', headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), ...DOTTED_KEYS.flatMap(row => [row, ...DOTTED_NAMES.map(name => row + '.' + keyName(name)), row + '._C', row + '._D', row + '._E', row + '._F'])];
+        expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
+        if (!read.lazy) {
+          counts.collide++;
+          continue;
+        }
+        const dotted = [...read.rows.keys()].some(key => key.includes('.'));
+        if (dotted && [...read.values.values()].some(field => field.alias)) counts.alias++;
+        if (dotted && [...read.lazy.columns].some(name => name.includes('.'))) counts.dottedColumns++;
+      }
+    }
+    // Enough of each read lazily, and of keys that collide eagerly
+    expect(counts.alias).toBeGreaterThan(2500);
+    expect(counts.dottedColumns).toBeGreaterThan(3500);
+    expect(counts.collide).toBeGreaterThan(25);
+  }, 120_000);
+});
