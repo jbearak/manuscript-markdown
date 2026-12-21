@@ -1351,6 +1351,28 @@ const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta)$/i;
 // The analysis scripts and data a values file's from= may name (see SCRIPT_GLOB)
 const SCRIPT_URI = FROM_FILE;
 
+/** A commit makes no file event, so while `uri` shows a stale warning
+ *  from `set`, it's checked again, one check pending at a time, less often
+ *  the longer it stays, from a read cached or not; this ends when the
+ *  warning does, the document closes or the server stops */
+function recheckStale(uri: string, set: ValueSet): void {
+	if (!set.stale.size) {
+		clearTimeout(staleRecheck.get(uri));
+		staleRecheck.delete(uri);
+		staleWait.delete(uri);
+		return;
+	}
+	if (staleRecheck.has(uri)) return;
+	const wait = staleWait.get(uri) ?? 30_000;
+	staleWait.set(uri, Math.min(wait * 2, 300_000));
+	const timer = setTimeout(() => {
+		staleRecheck.delete(uri);
+		if (documents.get(uri)) scheduleValidation(uri);
+	}, wait);
+	timer.unref?.();
+	staleRecheck.set(uri, timer);
+}
+
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */
 function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
@@ -1385,25 +1407,14 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	// have made current, after as long as git's answers are kept
 	if (cached && cached.frontmatter === frontmatter && cached.looks === looks && (!cached.set.stale.size || Date.now() - cached.at < 10_000)) {
 		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
-		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
+		if (changed.every((time, k) => time === cached.changed[k])) {
+			recheckStale(doc.uri, cached.set);
+			return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
+		}
 	}
 	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
 	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
-	// A commit makes no file event, so while a stale warning shows, it's
-	// checked again, one check pending at a time, less often the longer it
-	// stays, which ends when the warning does, the document closes or the
-	// server stops
-	if (!set.stale.size) staleWait.delete(doc.uri);
-	else if (!staleRecheck.has(doc.uri)) {
-		const wait = staleWait.get(doc.uri) ?? 30_000;
-		staleWait.set(doc.uri, Math.min(wait * 2, 300_000));
-		const timer = setTimeout(() => {
-			staleRecheck.delete(doc.uri);
-			if (documents.get(doc.uri)) scheduleValidation(doc.uri);
-		}, wait);
-		timer.unref?.();
-		staleRecheck.set(doc.uri, timer);
-	}
+	recheckStale(doc.uri, set);
 	return { set, listed: !discovering || set.files.length > 0 };
 }
 
