@@ -279,6 +279,13 @@ describe('plainYamlTree', () => {
     expect(plainYamlTree(deep(MAX_VALUE_DEPTH))).toStrictEqual(packageYamlTree(deep(MAX_VALUE_DEPTH)));
     expect(plainYamlTree(deep(MAX_VALUE_DEPTH + 1))).toBeUndefined();
     expect(yamlTree(deep(MAX_VALUE_DEPTH + 1))).toEqual({ error: 'Nested more than ' + MAX_VALUE_DEPTH + ' deep' });
+    // A flow list's scalar is one deeper than its list, as are its lists
+    for (const n of [MAX_VALUE_DEPTH - 2, MAX_VALUE_DEPTH - 1, MAX_VALUE_DEPTH, MAX_VALUE_DEPTH + 1]) {
+      for (const item of ['1', '"a"', '[]', '{}']) {
+        const text = 'x: ' + '['.repeat(n) + item + ']'.repeat(n) + '\n';
+        expect({ n, item, read: yamlTree(text) }).toStrictEqual({ n, item, read: packageYamlTree(text) });
+      }
+    }
   });
 
   test('gives the package\'s error past the node limit', () => {

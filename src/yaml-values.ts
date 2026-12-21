@@ -595,6 +595,9 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
           item = flow(q, depth + 1);
           if (item < 0) return -1;
           q = flowEnd;
+        } else if (depth + 1 > MAX_VALUE_DEPTH) {
+          // A scalar item one deeper than its list, as the package counts it
+          return fail('too-deep');
         } else if (c === QUOTE || c === DOUBLE_QUOTE) {
           const read = quoted(q);
           if (!read) return fail('flow-collection');
