@@ -658,9 +658,6 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // And those it gives differently, each of which shows its shortcode
     let differ = 0;
     for (const key of read.lazy && !earlierFiles ? [] : read.values.keys()) {
-      // A lazy table's format alias, which only a format reads, skipped
-      // before it's looked for, as an eager file's is
-      if (read.lazy?.alias?.(key)) continue;
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
       // A lazy file's value, and the earlier file's, made for the
@@ -709,7 +706,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         const key = keyOf(full);
         return key !== undefined && lazyValues.has(key);
       };
-      layers.values.push({ find: full => own(full)?.value, list, has, ...(peekValue ? { peek: (full: string) => { const key = keyOf(full); return key === undefined ? undefined : peekValue(key); } } : {}) });
+      // peekValue gives no format alias's value, so a format alias is
+      // found by get() where it's compared, and skipped, as an eager
+      // file's is
+      layers.values.push({ find: full => own(full)?.value, list, has, ...(peekValue ? { peek: (full: string) => full.startsWith(prefix) ? peekValue(full.slice(prefix.length)) : undefined } : {}) });
       layers.sources.push({ find: full => { const field = own(full); return field && { file: absolute, line: field.line, ...(field.cell ? { cell: field.cell } : {}) }; }, list, has });
     }
     // Its keys and rows given twice with different values, which conflict
@@ -3554,7 +3554,8 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     for (const r of order) yield keys.key(r);
     for (const c of columnRows) yield colKeys[c - 1];
   }, key => rowIndex.get(key) !== undefined || transposed && columnRows.includes(colIndex.get(key) ?? 0));
-  // A value's, as peekRow's
+  // A value's, as peekRow's, none of a format alias's, which only entry()
+  // finds (see readValues)
   const peekValue = (key: string): Value | undefined => {
     const r = rowIndex.get(key);
     const at = r !== undefined && single ? r * width + 1 : cellOfKey(key);
