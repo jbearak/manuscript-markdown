@@ -240,7 +240,9 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   const range = frontmatterRange(markdown);
   const frontmatter = range ? markdown.slice(0, range.closingStart) : '';
   let files = valueFilesOf(markdown);
-  if (!files.length && documentPath && resolver && !listsValues(markdown)) files = quartoVariables(documentPath, resolver);
+  // Quarto's _variables.yml, looked for only where a var shortcode may use
+  // it, as most documents have none
+  if (!files.length && documentPath && resolver && !listsValues(markdown) && usesVar(markdown)) files = quartoVariables(documentPath, resolver);
   let bytes: (Uint8Array | null)[] | undefined;
   // Each file's bytes, or that it was too large, which the reader uses
   // rather than read any file again
@@ -310,6 +312,12 @@ function listsValues(markdown: string): boolean {
  * with `_quarto.yml`, as Quarto reads it for `{{< var >}}`, and none
  * outside a project, as Quarto reads none there. None past eight folders up.
  */
+/** Whether `markdown` has a var shortcode, which alone makes readValues
+ *  look for a Quarto project's _variables.yml */
+export function usesVar(markdown: string): boolean {
+  return markdown.includes('{{<') && /\{\{<\s*var\b/.test(markdown);
+}
+
 function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFile[] {
   for (let up = 0; up <= 8; up++) {
     const folder = '../'.repeat(up);
