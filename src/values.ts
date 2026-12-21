@@ -4797,9 +4797,13 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
       if (!tops.size) break;
     }
     if (!met.size) continue;
+    // None of a key's dots past the longest rest's, as a key may have
+    // thousands
+    let longest = 0;
+    for (const rest of met.keys()) longest = Math.max(longest, rest.length);
     for (const [own, map, row] of [[flat.values, values, false], [flat.rows, rows, true]] as const) {
       for (const key of own.keys()) {
-        for (let dot = key.indexOf('.'); dot >= 0; dot = key.indexOf('.', dot + 1)) {
+        for (let dot = key.indexOf('.'); dot >= 0 && dot < longest; dot = key.indexOf('.', dot + 1)) {
           for (const j of met.get(key.slice(0, dot + 1)) ?? []) {
             const other = sources[j].flat;
             if (row ? other.rows.has(key.slice(dot + 1)) : other.values.has(key.slice(dot + 1))) add(map, prefix + key, i, j);

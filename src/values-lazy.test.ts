@@ -2653,6 +2653,22 @@ describe('the lazy reader of a workbook two of whose sheets give one key', () =>
   }, 240_000);
 });
 
+describe('a workbook whose first sheet has keys of many dots', () => {
+  test('is read in time in their length beside a sheet named as their start', () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ['r.' + i + '.a'.repeat(16_000), ...Array.from({ length: 10 }, (_, c) => i + c)]);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['k', ...Array.from({ length: 10 }, (_, c) => 'c' + c)], ...rows]), 'A');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['k', 'v'], ['x', 1]]), 'r.0');
+    const bytes = new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    const started = performance.now();
+    const read = flattenWorkbook(bytes) as FlatValues;
+    // Tens of ms, where a look at each of a key's dots takes over 5 s
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(read.lazy).toBeDefined();
+    expect(read.values.get('r.0.x.v')?.value).toMatchObject({ text: '1' });
+  }, 120_000);
+});
+
 describe('the lazy reader of a workbook of more values than are read', () => {
   afterEach(() => setWorkbookValues());
   test('agrees with the eager one on 2000 random workbooks, cut at each place, a row\'s first columns read, the rest of it and later sheets not, keys given again warned of to the cut', () => {
