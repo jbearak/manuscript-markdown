@@ -316,6 +316,7 @@ When the analysis writes its file again, the preview and the editor show the new
 
 - **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed. If the values files can't be read from where the Markdown is written, import says so instead.
 - **`--check`.** `manuscript-markdown paper.md --check paper.docx` lists those values without importing, and fails if any differs, as a check before you send a draft.
+
 `from=` sees only the files it names. A [targets](https://docs.ropensci.org/targets/) pipeline knows every input, so check it before a strict export:
 
 ```sh
