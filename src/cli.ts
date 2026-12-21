@@ -423,7 +423,11 @@ export function assertNoDocxToMdConflicts(
 function fileResolver(): import('./embed-preprocess').EmbedResolver {
   return {
     readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
-      try { return new Uint8Array(readRegularFileSync(absolutePath, maxBytes)); }
+      try {
+        // The bytes read, not a copy of them, as a large file's are held twice
+        const read = readRegularFileSync(absolutePath, maxBytes);
+        return new Uint8Array(read.buffer, read.byteOffset, read.byteLength);
+      }
       catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
     },
     resolveRelative(basePath: string, relativePath: string): string {
