@@ -4311,12 +4311,17 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
     held[length++] = i;
     stride = Math.max(stride, cols[cellStart[i + 1] - 1] - key + 1);
   }
-  // A grid row's row in the sheet, a gap's its first, and header-row=none's
-  // row above the first's, as tableEntries adds one, NO_HEADER
-  const sheetRow = (r: number) => (r < 0 ? NO_HEADER : held[r] >= 0 ? rowNumbers[held[r]] : rowNumbers[held[r - 1]] + 1);
   // A grid row's place among the sheet's rows that hold a cell, -1 of a
   // gap or a row past the last
   const rowOf = (r: number) => (r >= 0 && r < length ? held[r] : -1);
+  // A grid row's row in the sheet, a gap's its first, a row past the
+  // last's the one past the sheet's last, and header-row=none's row above
+  // the first's, as tableEntries adds one, NO_HEADER
+  const sheetRow = (r: number) => {
+    if (r < 0) return NO_HEADER;
+    if (r >= length) return rowNumbers[n - 1] + 1 + r - length;
+    return held[r] >= 0 ? rowNumbers[held[r]] : rowNumbers[held[r - 1]] + 1;
+  };
   // The last cell made, as its text, value and date are asked for in turn
   let last = -1;
   let made: ReturnType<typeof parser.valueCell> | undefined;

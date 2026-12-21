@@ -17,6 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { writeDta } from '@jbearak/dta-parser';
+import JSZip from 'jszip';
 
 const cli = resolve(import.meta.dir, '../src/cli.ts');
 const dir = mkdtempSync(join(tmpdir(), 'values-bench-'));
@@ -359,10 +360,17 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     for (let r = 0; r < 1000; r++) wide.push(['r' + r, draw.real()]);
     cases.push({ label: 'workbook-over-budget: Excel, 1,000 rows under 1,001 headings', file: workbook('wide.xlsx', [['Results', wide]]), key: 'r999.c0', reader: ['readxl::read_excel', 'readxl', 'tail(x$c0, 1)'] });
     // 100 sheets of 4 cells each, two in row 1 and two in row 1048576, as
-    // the reader keeps only rows with a cell, not each row to the last
+    // the reader keeps only rows with a cell, not each row to the last;
+    // written in rows 1 and 2, then row 2 moved in each sheet's XML, as
+    // SheetJS writes each row of a sheet's range, a million a sheet
     const sparse = XLSX.utils.book_new();
-    for (let s = 1; s <= 100; s++) XLSX.utils.book_append_sheet(sparse, { A1: { t: 's', v: 'key' }, B1: { t: 's', v: 'value' }, A1048576: { t: 's', v: 'x' }, B1048576: { t: 'n', v: s }, '!ref': 'A1:B1048576' }, 'S' + s);
-    cases.push({ label: 'xlsx: Excel, 100 sheets of 4 cells, each\'s last in row 1048576', file: write('sparse.xlsx', XLSX.write(sparse, { type: 'buffer', bookType: 'xlsx', compression: true }) as Uint8Array), key: 'S5.x' });
+    for (let s = 1; s <= 100; s++) XLSX.utils.book_append_sheet(sparse, { A1: { t: 's', v: 'key' }, B1: { t: 's', v: 'value' }, A2: { t: 's', v: 'x' }, B2: { t: 'n', v: s }, '!ref': 'A1:B2' }, 'S' + s);
+    const zip = await JSZip.loadAsync(XLSX.write(sparse, { type: 'array', bookType: 'xlsx' }));
+    for (let s = 1; s <= 100; s++) {
+      const path = 'xl/worksheets/sheet' + s + '.xml';
+      zip.file(path, (await zip.file(path)!.async('string')).replace(/<row r="2"/, '<row r="1048576"').replace(/<c r="([AB])2"/g, (_, c: string) => '<c r="' + c + '1048576"').replace('ref="A1:B2"', 'ref="A1:B1048576"'));
+    }
+    cases.push({ label: 'xlsx: Excel, 100 sheets of 4 cells, each\'s last in row 1048576', file: write('sparse.xlsx', await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })), key: 'S5.x' });
   }
 }
 
