@@ -2711,10 +2711,6 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   if (filled.length && filled.every(name => name.includes(':'))) return undefined;
   if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return undefined;
   if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return undefined;
-  for (const name of names) {
-    const field = fieldName(keyName(name));
-    if (field.interval || field.words.at(-1) === 'conf' || field.words.join(' ') === 'interval') return undefined;
-  }
   // Each row's key, '' for a row with none, which gives no keys, as the
   // eager reader skips it, and each key's first row, which gives its
   // values, as a later row of the key gives none of its own
@@ -2734,6 +2730,22 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     if (rowIndex.has(key)) { repeated = true; continue; }
     rowIndex.set(key, r);
     order.push(r);
+  }
+  // Not where an interval's heading spans two columns, its bounds', as
+  // tableEntries finds one: a heading that names an interval, as `95% CI`,
+  // or ends in conf, with the column after it nameless or named interval,
+  // or past the header, and something in it in a keyed row; a column named
+  // interval alone, as a panel's period, is a column as any other
+  const spans = (c: number) => {
+    const name = fieldName(keyName(header[c]?.trim() ?? ''));
+    return name.interval || name.words.at(-1) === 'conf';
+  };
+  const hasData = (c: number) => rowKeys.some((key, r) => key && grid.text(r, c)?.trim());
+  const last = header.length - 1;
+  if (last > 0 && spans(last) && hasData(last + 1)) return undefined;
+  for (let c = 2; c <= last; c++) {
+    const raw = header[c]?.trim() ?? '';
+    if (spans(c - 1) && (!raw || fieldName(keyName(raw)).words.join(' ') === 'interval') && hasData(c)) return undefined;
   }
   const colIndex = new Map(colKeys.map((key, i) => [key, i + 1]));
   const single = colKeys.length === 1;

@@ -100,6 +100,17 @@ for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M 
   cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
 }
 cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.csv', table(99_999, 'groups', true)), key: 'f.c8', reader: ['read.csv', 'utils', 'x$c8[1]'] });
+// A survival panel's rows, a subject's nine periods, its column named
+// interval a period's number, not an interval's heading
+{
+  const draw = numbers();
+  const lines = ['id,subject,interval,start,stop,event,arm,age,estimate,se'];
+  for (let r = 0; r < 99_999; r++) {
+    const period = r % 9;
+    lines.push(['r' + r, Math.floor(r / 9) + 1, period + 1, period, period + 1, draw.small() < 1 ? 1 : 0, draw.small() % 2, 20 + draw.small() % 61, Math.abs(draw.real()) / 10, Math.abs(draw.real()) / 10].join(','));
+  }
+  cases.push({ label: 'CSV panel, 1M cells, a column named interval', file: write('panel.csv', lines.join('\n') + '\n'), key: 'r99998.estimate', reader: ['read.csv', 'utils', 'tail(x$estimate, 1)'] });
+}
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
 const records = tidy(80_000);

@@ -20,7 +20,7 @@ function random(seed: number) {
 }
 
 const KEYS = ['age', 'sex', 'wt', 'hp', 'x', 'y', 'a.b', 'estimate', 'b', '(Intercept)', 'group 1', 'r1', 'r2', 'r3', 'n', ''];
-const NAMES = ['estimate', 'std.error', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', 'value', 'c1', 'c2', 'c3', '2019', 'part', 'term', 'statistic', 'ci', 'lo', 'hi', '', 'x:y'];
+const NAMES = ['estimate', 'std.error', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', 'value', 'c1', 'c2', 'c3', '2019', 'part', 'term', 'statistic', 'ci', 'lo', 'hi', '', 'x:y', 'interval', '95% CI', 'conf', 'period'];
 const VALUES = ['1', '0.5', '-2.25', '.497', '-.3', '1e-5', 'abc', '', ' 3 ', '="1,2"', '"a,b"', '"line\nbreak"', 'NA', '0', '1250'];
 
 function table(next: () => number): string {
@@ -755,5 +755,25 @@ describe('a document\'s values from lazy YAML', () => {
       expect({ files, markdown, ...read }).toEqual({ files, markdown, ...eager });
     }
     expect(lazy).toBeGreaterThan(170);
+  });
+});
+
+describe('a column named for an interval', () => {
+  test.each([
+    // A panel's period, a column as any other, read lazily
+    ['id,subject,interval,start,stop,estimate\nr0,1,1,0,1,0.5\nr1,1,2,1,2,0.25\n', true],
+    // A heading spanning the bounds' two columns, the second named interval
+    ['term,95% CI,interval\nage,1,2\nsex,3,4\n', false],
+    // Or nameless
+    ['term,estimate,conf,\nage,1,0.5,1.5\n', false],
+    // Or past the header
+    ['term,estimate,95% CI\nage,1,0.5,1.5\n', false],
+  ])('%j is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(!!read.lazy).toBe(lazy);
+    expect(snapshot(read)).toEqual(snapshot(eager));
   });
 });
