@@ -96,7 +96,7 @@ if (knitr) runs.push(['R, empty', ['Rscript', '-e', 'cat(1)']]);
 
 // Each kind at its limit: 1,000,000 cells of a table, the header within
 // it, and 16 MB of JSON or YAML
-const cases: { label: string; file: string; key: string; reader?: [string, string, string]; docx?: boolean }[] = [];
+const cases: { label: string; file: string; listing?: string; key: string; reader?: [string, string, string]; docx?: boolean }[] = [];
 for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M cells', 99_999, false], ['CSV, 1M cells of 15-character numbers', 99_999, true]] as const) {
   const file = csv(label.replace(/\W+/g, '-') + '.csv', table(rows, 'own', real));
   cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
@@ -146,6 +146,18 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
   for (let r = 0; r < 99_999; r++) lines.push(['x' + r, ...model(), ...model(), 100 + draw.small()].join(','));
   cases.push({ label: 'CSV results, 1M cells, two models side by side, their headings repeated', file: write('two-models.csv', lines.join('\n') + '\n'), key: 'x99998.b', reader: ['read.csv', 'utils', 'tail(x$b, 1)'] });
 }
+// A results file of 100k genes and nine numbers each, its first row a
+// report's title and its second the headings, as a pipeline writes it:
+// listed with header-row=2, and without, its header found past the title
+{
+  const draw = numbers();
+  const lines = ['Differential expression: treated vs control', 'gene,baseMean,log2FoldChange,lfcSE,stat,pvalue,padj,meanA,meanB,n'];
+  for (let r = 0; r < 99_998; r++) lines.push(['g' + r, ...Array.from({ length: 8 }, draw.real), 10 + draw.small()].join(','));
+  const file = write('genes.csv', lines.join('\n') + '\n');
+  const reader: [string, string, string] = ['(function(f) read.csv(f, skip = 1))', 'utils', 'tail(x$padj, 1)'];
+  cases.push({ label: 'CSV results, 1M cells, a title above the headings, header-row=2', file, listing: file + ' header-row=2', key: 'g99997.padj', reader });
+  cases.push({ label: 'CSV results, 1M cells, a title above the headings, its header found', file, key: 'g99997.padj' });
+}
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
 const records = tidy(80_000);
@@ -189,8 +201,8 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   cases.push({ label: '.dta, 500k rows of two columns, string ids', file: write('narrow-strings.dta', writeDta({ variables: [{ name: 'id', values: ids.map(String) }, { name: 'value', values: scores }], timestamp: '01 Jan 2026 00:00' })), key: '499998.value', reader: ['haven::read_dta', 'haven', 'tail(x$value, 1)'], docx: true });
 }
 
-for (const { label, file, key, reader, docx } of cases) {
-  const one = doc(file + '.md', file, 'Result {{< var ' + key + ' >}}.');
+for (const { label, file, listing, key, reader, docx } of cases) {
+  const one = doc(file + (listing ? '.listed' : '') + '.md', listing ?? file, 'Result {{< var ' + key + ' >}}.');
   runs.push([label, ['bun', cli, one, '--to', 'md', '--force']]);
   if (docx) runs.push([label + ', Word export', ['bun', cli, one, '--to', 'docx', '--force']]);
   if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + reader[0], r(reader[0], file, reader[2])]);
