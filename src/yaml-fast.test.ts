@@ -122,6 +122,22 @@ function wrapped(r: Random, parent: number): string[] {
   return lines;
 }
 
+/** A single-quoted scalar over lines, as R's yaml::write_yaml wraps a long
+ *  string that needs quotes: its first line, from its opening quote, and
+ *  lines below more indented than `parent`, blank lines between now and
+ *  then, the last with its closing quote; in rough text, a line not
+ *  indented past `parent`, text after the quote or no closing quote */
+function quotedOverLines(r: Random, parent: number): string[] {
+  const word = () => r.pick(['word', 'a b', 'it\'\'s', 'x: y', 'a #b', '- x', '"q"', 'é 中', 'trail  ', '  lead', '50%', '[a]', 'see\u2028it', '']);
+  const lines = ['\'' + word()];
+  for (let n = 1 + r.int(3); n > 0; n--) {
+    if (r.chance(0.15)) lines.push(spaces(r.int(parent + 4)));
+    lines.push(spaces(Math.max(0, parent + 1 + r.int(3) - (r.rough && r.chance(0.1) ? 1 + r.int(2) : 0))) + word());
+  }
+  if (!(r.rough && r.chance(0.1))) lines[lines.length - 1] += '\'' + (r.chance(0.1) ? ' # c' : '') + (r.rough && r.chance(0.1) ? r.pick(['x', ' x', '\'']) : '');
+  return lines;
+}
+
 const comment = (r: Random) => r.pick(['# c', '#', '# a: b', '#- x', '# \'q', '#: :']);
 const spaces = (n: number) => ' '.repeat(n);
 
@@ -148,6 +164,10 @@ function block(r: Random, indent: number, depth: number, lines: string[], start:
       const k = key(r) + ':';
       const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'seq', 'empty', 'flow', 'block'] as const);
       if (inner === 'scalar' && r.chance(0.12)) lines.push(lead + k + ' ' + r.pick(['long', 'a b', '1', 'x:y']), ...wrapped(r, indent));
+      else if (inner === 'scalar' && r.chance(0.08)) {
+        const [first, ...below] = quotedOverLines(r, indent);
+        lines.push(lead + k + ' ' + first, ...below);
+      }
       else if (inner === 'scalar') lines.push(lead + k + ' ' + scalarOrOdd(r) + trailing());
       else if (inner === 'empty') lines.push(lead + k + (r.chance(0.3) ? ' ' + comment(r) : '') + trailing());
       else if (inner === 'flow') lines.push(lead + k + ' ' + (r.rough && r.chance(0.5) ? r.pick(ROUGH_FLOWS) : r.pick(FLOWS)) + trailing());
@@ -165,6 +185,10 @@ function block(r: Random, indent: number, depth: number, lines: string[], start:
       const inner = depth >= 4 ? 'scalar' : r.pick(['scalar', 'scalar', 'map', 'map', 'seq', 'empty', 'flow', 'block'] as const);
       const gap = r.chance(0.85) ? 1 : 1 + r.int(3);
       if (inner === 'scalar' && r.chance(0.12)) lines.push(lead + '-' + spaces(gap) + r.pick(['long', 'a b', '1']), ...wrapped(r, indent));
+      else if (inner === 'scalar' && r.chance(0.08)) {
+        const [first, ...below] = quotedOverLines(r, indent);
+        lines.push(lead + '-' + spaces(gap) + first, ...below);
+      }
       else if (inner === 'scalar') lines.push(lead + '-' + spaces(gap) + scalarOrOdd(r) + trailing());
       else if (inner === 'flow') lines.push(lead + '-' + spaces(gap) + (r.rough && r.chance(0.5) ? r.pick(ROUGH_FLOWS) : r.pick(FLOWS)) + trailing());
       else if (inner === 'block') {
@@ -222,7 +246,11 @@ function document(r: Random): string {
     for (let i = 0; i < changes; i++) mutate(r, lines);
   }
   const eol = r.chance(0.15) ? '\r\n' : '\n';
-  return lines.join(eol) + (r.chance(0.8) ? eol : '');
+  // A file with a block that keeps its trailing lines ends in a line end,
+  // as R writes one, in clean text, as plainYamlTree leaves one that
+  // doesn't to the package
+  const kept = !r.rough && lines.some(line => /\|-?[1-9]?\+/.test(line));
+  return lines.join(eol) + (kept || r.chance(0.8) ? eol : '');
 }
 
 describe('plainYamlTree', () => {
@@ -292,6 +320,21 @@ describe('plainYamlTree', () => {
     }
     const read = plainYamlTree(byColumn) as { tree: { entries: [string, { items: { value: { text: string } }[] }][] } };
     expect(read.tree.entries[1][1].items.map(item => item.value.text)).toEqual(notes);
+  });
+
+  test('reads R\'s yaml::write_yaml of a long string that needs quotes, wrapped over lines, as the package does', () => {
+    // As R writes a note past 80 columns with a colon or a hash in it, or
+    // that starts with a dash, by column and by row
+    const words = Array.from({ length: 16 }, () => 'word').join(' ');
+    const byColumn = 'id:\n- a\n- b\nnote:\n- \'' + words + '\n  ' + words + '\n  end: colon # hash\'\n- \'- ' + words + '\n\n  it\'\'s\'\n';
+    const byRow = '- id: a\n  note: \'' + words + '\n    ' + words + '\n    end: colon # hash\'\n- id: b\n  note: \'- ' + words + '\n\n    it\'\'s\'\n';
+    for (const text of [byColumn, byRow]) {
+      const own = plainYamlTree(text);
+      expect(own).toBeDefined();
+      expect(own).toStrictEqual(packageYamlTree(text));
+    }
+    const read = plainYamlTree(byColumn) as { tree: { entries: [string, { items: { value: { text: string } }[] }][] } };
+    expect(read.tree.entries[1][1].items.map(item => item.value.text)).toEqual([words + ' ' + words + ' end: colon # hash', '- ' + words + '\nit\'s']);
   });
 
   test('leaves files past the depth limit to the package, which gives the error', () => {
