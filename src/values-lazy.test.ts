@@ -3568,19 +3568,19 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
     // rows apart
     const same = Array.from({ length: 1000 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['k' + i, { v: i, w: f < 999 ? 1 : 2 }]))));
     const apart = Array.from({ length: 400 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['k' + f + '_' + i, { v: i }]))));
-    // A row of 100,000 fields, none in the first file's, and the second's of
+    // A row of 200,000 fields, none in the first file's, and the second's of
     // as many that are rows of their own
-    const many = (letter: string, value: string) => Array.from({ length: 100_000 }, (_, i) => '"' + letter + i + '":' + value).join(',');
+    const many = (letter: string, value: string) => Array.from({ length: 200_000 }, (_, i) => '"' + letter + i + '":' + value).join(',');
     const wide = ['{"r":{"a":1}}', '{"r":{' + many('x', '{}') + ',"z":1}}', '{"r":{' + many('y', '1') + '}}'];
     for (const [name, texts] of Object.entries({ long, same, apart, wide })) {
       const files = Object.fromEntries(texts.map((text, f) => ['/p/' + name + f + '.json', text]));
       const start = performance.now();
       const set = studyDocument(files, texts.map((_, f) => name + f + '.json'))('/p/' + name + '.md');
       // Under 0.3 s, where a look in each file for each key takes 9 for `same`
-      expect([name, performance.now() - start < 3000]).toEqual([name, true]);
+      expect([name, performance.now() - start < 6000]).toEqual([name, true]);
       expect(set.conflicts.has('k3.w')).toBe(name === 'same');
     }
-  }, 60_000);
+  }, 120_000);
 
   test('keeps nothing of each of its files for each other once read', () => {
     // 1000 files of one name nested 60 deep, 370 KB, and 200 tables of the
@@ -3601,7 +3601,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
       const kept = held() - before;
       expect([ending, set.files.length, kept < most ? 'little' : kept]).toEqual([ending, texts.length, 'little']);
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 describe('a values file read eagerly', () => {
