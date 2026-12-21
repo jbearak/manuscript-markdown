@@ -220,10 +220,11 @@ describe('the lazy reader of a .dta file', () => {
 describe('a document\'s values read again', () => {
   test('are the set read before, from files read again into new arrays, past a read of text with no frontmatter', () => {
     let reads = 0;
+    let estimate = '1';
     const resolver = {
       resolveRelative: (_: string, relative: string) => '/p/' + relative,
       // Each read a new array, as a file read from disk again is
-      readFile: (file: string) => { reads++; return file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,1\n') : null; },
+      readFile: (file: string) => { reads++; return file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,' + estimate + '\n') : null; },
     };
     const markdown = '---\nvalues: m.csv\n---\n\nAge {{< var age.estimate >}}.\n';
     const first = readValues(markdown, '/p/memo.md', resolver);
@@ -237,9 +238,15 @@ describe('a document\'s values read again', () => {
     // its files again after
     readValues('No values now.\n', '/p/memo.md', resolver);
     expect(readValues(markdown, '/p/memo.md', resolver)).not.toBe(first);
-    // A file whose bytes changed is read again
-    const changed = { ...resolver, readFile: (file: string) => (file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,2\n') : null) };
-    expect(readValues(markdown, '/p/memo.md', changed)).not.toBe(first);
+    // A file whose bytes changed is read again, by the same resolver
+    const kept = readValues(markdown, '/p/memo.md', resolver);
+    expect(readValues(markdown, '/p/memo.md', resolver)).toBe(kept);
+    estimate = '2';
+    expect(readValues(markdown, '/p/memo.md', resolver)).not.toBe(kept);
+    // A file missing from both reads leaves the set kept
+    const missing = '---\nvalues: [m.csv, gone.csv]\n---\n';
+    const once = readValues(missing, '/p/memo.md', resolver);
+    expect(readValues(missing, '/p/memo.md', resolver)).toBe(once);
   });
 });
 

@@ -297,7 +297,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     }
   }
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
-    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => b !== null && sameBytes(b, bytes![i]))
+    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => (b === null ? bytes![i] === null : sameBytes(b, bytes![i])))
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
     // A stale file may since be committed, which changes no time, so
     // it's read again after as long as git's answers are kept
