@@ -115,6 +115,10 @@ describe('a key,value file with no row of names', () => {
   test('a key a typo away from one a file gives is suggested', () => {
     const set = read('m.json', '{"wt": {"estimate": 1}}');
     expect(resolveValue(set, 'wt.estimat', {}).warnings[0]).toBe('Value `wt.estimat` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. Did you mean `wt.estimate`?');
+    // A short key is too short to guess at
+    const short = read('s.json', '{"n": 1, "p": 2, "a": {"1": 3}, "wt": {"estimate": 1}}');
+    for (const key of ['zz', 'pp', 'p.v']) expect(resolveValue(short, key, {}).warnings[0]).not.toContain('Did you mean');
+    expect(resolveValue(short, 'wt.estmate', {}).warnings[0]).toContain('Did you mean `wt.estimate`?');
     expect(resolveValue(set, 'unrelated', {}).warnings[0]).toBe('Value `unrelated` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.');
   });
 });

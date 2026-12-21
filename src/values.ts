@@ -1239,9 +1239,11 @@ function missingHint(set: ValueSet, key: string): string {
   if (header?.data) return ' `' + key + '` names a column of ' + header.file + ', whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.';
   if (header?.keys) return ' `' + key + '` names the column of ' + header.file + ' whose cells are its rows\' keys' + (header.row ? ', as `' + header.row + '`' : '') + '.';
   if (header) return ' `' + key + '` names a column of ' + header.file + '; a row\'s value in it is its key and the column\'s' + (header.row ? ', as `' + header.row + '.' + header.name + '`' : '') + '.';
-  // The nearest of up to 200,000 keys, those of a length within two
+  // The nearest of up to 200,000 keys, within edits that grow with the
+  // key's length, so a short key, as `zz`, is matched to nothing
   let near: string | undefined;
-  let best = 3;
+  let best = Math.min(2, Math.floor((key.length - 1) / 3)) + 1;
+  if (best === 1) return '';
   let seen = 0;
   for (const other of set.values.keys()) {
     if (++seen > 200_000) break;
