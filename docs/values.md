@@ -303,11 +303,7 @@ A `.dta` file's numbers show as Stata shows them, in each variable's display for
 
 When the analysis writes its file again, the preview and the editor show the new numbers as soon as the file is saved. Three things tell you when a number may be out of date.
 
-- **`from=`.** Name the script that writes a file after its path, and the editor warns, at `values:` and at each value from that file, whenever the script has changed since the file was written. Export warns too, and `value-strict` stops it. Separate more than one with commas.
-
-  ```yaml
-  values: results/model.csv from=analysis.R,clean.R
-  ```
+- **`from=`.** Name the script that writes a file after its path, and the editor warns, at `values:` and at each value from that file, whenever the script has changed since the file was written. Export warns too, and `value-strict` stops it. Separate more than one with commas, as `values: results/model.csv from=analysis.R,clean.R`.
 
 - **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed. If the values files can't be read from where the Markdown is written, import says so instead.
 - **`--check`.** `manuscript-markdown paper.md --check paper.docx` lists those values without importing, and fails if any differs, as a check before you send a draft.

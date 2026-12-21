@@ -45,7 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
-import { readValues, resolveValue, type ValueSet } from '../values';
+import { readValues, resolveValue, usesVar, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -1322,7 +1322,7 @@ function validateBibKeys(doc: TextDocument): void {
 // as one outside the workspace, which its time of change shows. Each read
 // is of the files as they are on disk now, through a reader of its own,
 // as a shared one keeps a file's bytes for a time without checking.
-const valueSets = new Map<string, { frontmatter: string; set: ValueSet; changed: number[] }>();
+const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[] }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
@@ -1357,12 +1357,14 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
 	const cached = valueSets.get(owner.uri);
-	if (cached && cached.frontmatter === frontmatter) {
+	// A first var shortcode starts the look for _variables.yml
+	const looks = discovering && usesVar(ownerText);
+	if (cached && cached.frontmatter === frontmatter && cached.looks === looks) {
 		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
 		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
 	}
 	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined);
-	valueSets.set(owner.uri, { frontmatter, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath) });
+	valueSets.set(owner.uri, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath) });
 	return { set, listed: !discovering || set.files.length > 0 };
 }
 

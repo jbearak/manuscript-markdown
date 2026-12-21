@@ -89,19 +89,19 @@ describe('Quarto\'s _variables.yml', () => {
   test('is the project\'s, read where frontmatter lists no values, as Quarto reads it', () => {
     const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'a: ROOT\n', '/p/ch/_variables.yml': 'a: CHAP\n' };
     expect(shownValue(readValues('A {{< var a >}}', '/p/ch/one/c.md', resolver(files)), 'a', {})).toEqual({ text: 'ROOT' });
-    expect(shownValue(readValues('---\ntitle: T\n---\n', '/p/c.md', resolver(files)), 'a', {})).toEqual({ text: 'ROOT' });
+    expect(shownValue(readValues('---\ntitle: T\n---\n\n{{< var a >}}', '/p/c.md', resolver(files)), 'a', {})).toEqual({ text: 'ROOT' });
   });
 
   test('isn\'t read outside a project, nor where frontmatter has values:', () => {
-    expect(readValues('x', '/s/sub/c.md', resolver({ '/s/_variables.yml': 'a: 1\n', '/s/sub/_variables.yml': 'a: 2\n' })).files).toEqual([]);
+    expect(readValues('{{< var a >}}', '/s/sub/c.md', resolver({ '/s/_variables.yml': 'a: 1\n', '/s/sub/_variables.yml': 'a: 2\n' })).files).toEqual([]);
     const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n', '/p/r.json': '{"m": 1}' };
     expect(readValues('---\nvalues: r.json\n---\n', '/p/c.md', resolver(files)).values.has('n')).toBe(false);
     expect(readValues('---\nvalues:\n---\n', '/p/c.md', resolver(files)).files).toEqual([]);
   });
 
   test('is either spelling of each name', () => {
-    expect(readValues('x', '/p/sub/c.md', resolver({ '/p/_quarto.yaml': 'project: {}\n', '/p/_variables.yml': 'a: 1\n' })).files).toEqual(['/p/_variables.yml']);
-    expect(readValues('x', '/p/c.md', resolver({ '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yaml': 'a: 1\n' })).files).toEqual(['/p/_variables.yaml']);
+    expect(readValues('{{< var a >}}', '/p/sub/c.md', resolver({ '/p/_quarto.yaml': 'project: {}\n', '/p/_variables.yml': 'a: 1\n' })).files).toEqual(['/p/_variables.yml']);
+    expect(readValues('{{< var a >}}', '/p/c.md', resolver({ '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yaml': 'a: 1\n' })).files).toEqual(['/p/_variables.yaml']);
   });
 });
 
