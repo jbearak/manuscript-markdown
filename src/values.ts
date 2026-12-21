@@ -1047,9 +1047,10 @@ function significant(plain: string, sig: number, halfEven: boolean): string {
     // The integer's first digits rounded, then zeros, by text, as a shift
     // of more than plainDecimal's 400 places would refuse, as 10e400
     const negative = plain.startsWith('-');
-    const integer = plain.replace('-', '').split('.')[0];
+    const [integer, fraction = ''] = plain.replace('-', '').split('.');
     const keep = integer.length + decimals;
-    const rounded = roundedNumber((negative ? '-' : '') + integer.slice(0, keep) + '.' + integer.slice(keep), 0, halfEven);
+    // Its fraction too, which decides a half-even tie, as 125.1 to 2 is 130
+    const rounded = roundedNumber((negative ? '-' : '') + integer.slice(0, keep) + '.' + integer.slice(keep) + fraction, 0, halfEven);
     return rounded === '0' || rounded === '-0' ? rounded : rounded + '0'.repeat(-decimals);
   }
   const rounded = roundedNumber(plain, decimals, halfEven);

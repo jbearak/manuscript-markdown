@@ -218,5 +218,8 @@ describe('review fixes', () => {
     const set = read('', '{"n": 10e400, "m": 12345}', 'big.json');
     expect(shownValue(set, 'n', { sig: '1' })).toEqual({ text: '1' + '0'.repeat(401) });
     expect(shownValue(set, 'm', { sig: '2' })).toEqual({ text: '12000' });
+    // A fraction past the tie decides it
+    const even = read('value-rounding: half-even\n', '{"a": 125.1, "b": 125, "c": 135}', 'even.json');
+    expect([shownValue(even, 'a', { sig: '2' }).text, shownValue(even, 'b', { sig: '2' }).text, shownValue(even, 'c', { sig: '2' }).text]).toEqual(['130', '120', '140']);
   });
 });
