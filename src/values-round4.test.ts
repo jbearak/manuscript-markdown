@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { main } from './cli';
 import { valueNearMissAt } from './inline-syntax';
 import { readValues, resolveValue, shownValue } from './values';
 import { convertMdToDocx, ValueStrictError } from './md-to-docx';
@@ -119,5 +123,30 @@ describe('a format whose parts round to zero', () => {
     const set = read('t.json', '[{"term":"x","estimate":0.0012,"conf.low":0.0004,"conf.high":0.002},{"term":"y","estimate":1,"conf.low":0,"conf.high":2}]');
     expect(shownValue(set, 'x', { format: 'apa-ci' })).toEqual({ text: '0.00, 95% CI [0.00, 0.00]', warning: 'x: `0.0012` and 2 more round to zero in this format. Add digits= or sig= to the shortcode for more digits.' });
     expect(shownValue(set, 'x', { format: 'apa-ci', sig: '2' })).toEqual({ text: '0.0012, 95% CI [0.00040, 0.0020]' });
+  });
+});
+
+describe('--check', () => {
+  test('lists each value that differs on its own line, where its shortcode is', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-located-'));
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1250, "m": 3}');
+    fs.writeFileSync(paper, '---\nvalues: r.json\n---\n\nN = {{< var n >}}.\n\nM = {{< var m >}}.\n');
+    const { argv } = process;
+    const { log, error } = console;
+    const errors: string[] = [];
+    try {
+      console.log = () => {};
+      console.error = (line: unknown) => { errors.push(String(line)); };
+      const run = (...args: string[]) => { process.argv = ['node', 'cli.js', ...args]; return main(); };
+      await run(paper);
+      fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1300, "m": 4}');
+      await expect(run(paper, '--check', path.join(dir, 'paper.docx'))).rejects.toThrow('2 values in paper.docx differ from what the values files give now, so it was exported before the analysis changed.');
+      expect(errors).toEqual([paper + ':5:5: {{< var n >}} shows 1250 in paper.docx, and the files give 1300 now', paper + ':7:5: {{< var m >}} shows 3 in paper.docx, and the files give 4 now']);
+    } finally {
+      process.argv = argv;
+      console.log = log;
+      console.error = error;
+    }
   });
 });

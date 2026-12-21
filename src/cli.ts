@@ -438,7 +438,7 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
 
 /** The warning, if any, that `docx`'s values differ from what the files
  *  `markdown`, at `mdPath`, lists give now (see staleValues) */
-async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number }> {
+async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number; stale?: import('./value-staleness').StaleValue[] }> {
   const { checkDocxValues } = await import('./value-staleness');
   return checkDocxValues(docx, markdown, mdPath, fileResolver(), name);
 }
@@ -459,9 +459,21 @@ async function runCheckValues(options: CliOptions) {
   if (!fs.existsSync(docxPath)) throw new Error('File not found: ' + docxPath);
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
-  const { warning, checked } = await staleWarning(docx, markdown, options.inputPath, path.basename(docxPath));
-  if (warning) throw new Error(warning);
+  const { warning, checked, stale } = await staleWarning(docx, markdown, options.inputPath, path.basename(docxPath));
+  // Each value that differs on its own line, where its shortcode is, as
+  // other warnings are, or the .docx's name where a section gives it
+  const from = new Map<string, number>();
+  for (const { src, shown, now } of stale ?? []) {
+    const at = markdown.indexOf(src, from.get(src) ?? 0);
+    if (at >= 0) from.set(src, at + src.length);
+    const before = markdown.slice(0, Math.max(at, 0));
+    const place = at < 0 ? path.basename(docxPath) : options.inputPath + ':' + before.split('\n').length + ':' + (at - before.lastIndexOf('\n'));
+    console.error(place + ': ' + src + ' shows ' + shown + ' in ' + path.basename(docxPath) + (now === undefined ? ', and no file gives it now' : ', and the files give ' + now + ' now'));
+  }
+  // The list printed above, so the error only counts them
   const name = path.basename(docxPath);
+  if (stale?.length) throw new Error((stale.length === 1 ? '1 value in ' + name + ' differs' : stale.length + ' values in ' + name + ' differ') + ' from what the values files give now, so it was exported before the analysis changed.');
+  if (warning) throw new Error(warning);
   console.log(checked === 0 ? name + ' has no values.' : checked === 1 ? 'The value in ' + name + ' matches what the values files give now.' : 'The ' + checked + ' values in ' + name + ' match what the values files give now.');
 }
 

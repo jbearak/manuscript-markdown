@@ -75,7 +75,7 @@ export async function staleWarningFor(docx: Uint8Array, markdown: string, mdPath
  *  staleWarningFor): a warning if not, or where a values file can't be
  *  read from `mdPath`, as a copy imported elsewhere, which says so in
  *  place of blaming the analysis, and how many values it has */
-export async function checkDocxValues(docx: Uint8Array, markdown: string, mdPath: string, resolver: EmbedResolver, name: string): Promise<{ warning?: string; checked: number }> {
+export async function checkDocxValues(docx: Uint8Array, markdown: string, mdPath: string, resolver: EmbedResolver, name: string): Promise<{ warning?: string; checked: number; stale?: StaleValue[] }> {
   const fields = await valueFieldsOfDocx(docx);
   if (!fields.length) return { checked: 0 };
   // The .docx's own var fields too, as from a section the Markdown includes
@@ -83,7 +83,8 @@ export async function checkDocxValues(docx: Uint8Array, markdown: string, mdPath
   if (set.unread.length) {
     return { checked: fields.length, warning: 'The values in ' + name + ' weren\'t checked against the values files, as ' + set.unread.join(', ') + ' can\'t be read from ' + mdPath + '.' };
   }
-  return { checked: fields.length, warning: staleValuesWarning(staleValues(fields, set), name) };
+  const stale = staleValues(fields, set);
+  return { checked: fields.length, warning: staleValuesWarning(stale, name), ...(stale.length ? { stale } : {}) };
 }
 
 /** A warning listing `stale`, values in the Word file `name`, up to ten */

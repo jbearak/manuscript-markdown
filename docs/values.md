@@ -58,9 +58,6 @@ readr::write_csv(broom::tidy(model), "model.csv")
 # Excel: each sheet is a table, as in a CSV file
 writexl::write_xlsx(list(Model = broom::tidy(model)), "results.xlsx")
 
-# A model or list saved with saveRDS: write what the text needs from it
-jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
-jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
 
 # Stata: Stata's names can't have dots, so std.error becomes std_error
 tidy <- broom::tidy(model, conf.int = TRUE)
@@ -68,7 +65,18 @@ names(tidy) <- gsub(".", "_", names(tidy), fixed = TRUE)
 haven::write_dta(tidy, "model.dta")
 ```
 
-In Stata, save a data set with one row per term, as `parmest` or `regsave` does:
+### From an `.rds` file
+
+A model or list saved with `saveRDS` isn't read itself. Write what the text needs from it as JSON:
+
+```r
+jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
+jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
+```
+
+### In Stata
+
+Save a data set with one row per term, as `parmest` or `regsave` does:
 
 ```stata
 regress price mpg weight
@@ -89,7 +97,8 @@ file close h
 
 `{{< var n >}}` then shows 74 and `{{< var mean_price digits=0 >}}` 6165. Without `header-row=none`, the first line names the columns, and a shortcode for its key says so.
 
-In Python:
+### In Python
+
 
 ```python
 import json
