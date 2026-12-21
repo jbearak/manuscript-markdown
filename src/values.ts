@@ -762,6 +762,13 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         if (!namedKeys.has(key)) clashed.add(aliasOf);
         return;
       }
+      // Nor the file's own list of the key
+      if (named && lists.has(key) && !namedLists.has(key)) {
+        clashed.add(aliasOf);
+        return;
+      }
+      // The file's own value of a key a record's list gave
+      if (!named && namedLists.has(key)) clashed.add(namedLists.get(key)!);
       const by = had !== undefined ? namedKeys.get(key) : undefined;
       if (by !== undefined) { clashed.add(by); namedKeys.delete(key); }
       const aliased = by !== undefined;
@@ -856,6 +863,8 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // the file's own list beats too
       const scalarBy = !named && key ? namedKeys.get(key) : undefined;
       if (scalarBy !== undefined) clashed.add(scalarBy);
+      // A record's list where the file gives a value of its key clashes too
+      if (named && key && fieldOf(node) && values.has(key) && !namedKeys.has(key)) clashed.add(aliasOf);
       if (key && list && (!values.has(key) || scalarBy !== undefined)) {
         // A list by a record's term yields to the file's own, as a key does
         const by = namedLists.get(key);

@@ -289,6 +289,14 @@ describe('CodeRabbit on #954', () => {
       '{"m":[{"term":"x","estimate":1,"ci":0},{"term":"y","estimate":2,"ci":1}],"m.x.estimate":9,"m.x.ci":[3,4]}']) {
       expect(shownValue(read('j.json', json), 'm.x.ci', { format: 'ci' })).toEqual({ text: '3 to 4' });
     }
+    // A record's scalar of a key the file gives as a list, or its list of one
+    // the file gives as a value, in either order: none of its term keys
+    for (const json of ['{"m.x.ci":[3,4],"m":[{"term":"x","estimate":1,"ci":0},{"term":"y","estimate":2,"ci":1}]}', '{"m":[{"term":"x","estimate":1,"ci":0},{"term":"y","estimate":2,"ci":1}],"m.x.ci":[3,4]}',
+      '{"m.x.ci":5,"m":[{"term":"x","estimate":1,"ci":[0,1]},{"term":"y","estimate":2,"ci":[1,2]}]}', '{"m":[{"term":"x","estimate":1,"ci":[0,1]},{"term":"y","estimate":2,"ci":[1,2]}],"m.x.ci":5}']) {
+      const set = read('o.json', json);
+      expect(set.values.has('m.x.estimate')).toBe(false);
+      expect(shownValue(set, 'm.0.estimate', {})).toEqual({ text: '1' });
+    }
     for (const json of ['{"m.x":{},"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}]}', '{"m":[{"term":"x","estimate":1},{"term":"y","estimate":2}],"m.x":{}}']) {
       expect(shownValue(read('k.json', json), 'm.x', { format: 'est' })).toEqual({ text: '1' });
     }
