@@ -3565,13 +3565,38 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
     // rows apart
     const same = Array.from({ length: 1000 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['k' + i, { v: i, w: f < 999 ? 1 : 2 }]))));
     const apart = Array.from({ length: 400 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['k' + f + '_' + i, { v: i }]))));
-    for (const [name, texts] of Object.entries({ long, same, apart })) {
+    // A row of 100,000 fields, none in the first file's, and the second's of
+    // as many that are rows of their own
+    const many = (letter: string, value: string) => Array.from({ length: 100_000 }, (_, i) => '"' + letter + i + '":' + value).join(',');
+    const wide = ['{"r":{"a":1}}', '{"r":{' + many('x', '{}') + ',"z":1}}', '{"r":{' + many('y', '1') + '}}'];
+    for (const [name, texts] of Object.entries({ long, same, apart, wide })) {
       const files = Object.fromEntries(texts.map((text, f) => ['/p/' + name + f + '.json', text]));
       const start = performance.now();
       const set = studyDocument(files, texts.map((_, f) => name + f + '.json'))('/p/' + name + '.md');
       // Under 0.3 s, where a look in each file for each key takes 9 for `same`
       expect([name, performance.now() - start < 3000]).toEqual([name, true]);
       expect(set.conflicts.has('k3.w')).toBe(name === 'same');
+    }
+  }, 60_000);
+
+  test('keeps nothing of each of its files for each other once read', () => {
+    // 1000 files of one name nested 60 deep, 370 KB, and 200 tables of the
+    // same 1000 ids
+    const nested = Array.from({ length: 1000 }, (_, f) => '{"a":'.repeat(60) + '{"m' + f + '":1}' + '}'.repeat(60));
+    const tables = Array.from({ length: 200 }, (_, f) => 'id,v\n' + Array.from({ length: 1000 }, (_, i) => 'r' + i + ',' + f).join('\n') + '\n');
+    const held = () => {
+      Bun.gc(true);
+      const { heapUsed, external } = process.memoryUsage();
+      return (heapUsed + external) / 2 ** 20;
+    };
+    // MB: 8 and 29, where a table of each file by each other held 611 and 107
+    for (const [ending, texts, most] of [['json', nested, 60], ['csv', tables, 60]] as const) {
+      const files = Object.fromEntries(texts.map((text, f) => ['/p/kept' + f + '.' + ending, text]));
+      const read = studyDocument(files, texts.map((_, f) => 'kept' + f + '.' + ending));
+      const before = held();
+      const set = read('/p/kept.' + ending + '.md');
+      const kept = held() - before;
+      expect([ending, set.files.length, kept < most ? 'little' : kept]).toEqual([ending, texts.length, 'little']);
     }
   }, 60_000);
 });

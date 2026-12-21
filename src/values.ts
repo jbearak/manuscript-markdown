@@ -580,7 +580,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     const lazy = read.lazy;
     const ownTops = lazy && (() => file.prefix ? [firstPart(file.prefix)] : lazy.tops());
     // Those earlier files, by their places in rowFiles
-    const near: number[] = [];
+    let near: number[] = [];
     if (ownTops && loaded.length) {
       const rest = [...earlierTops.keys()];
       if (rest.length >= FILTERED_FILES) {
@@ -606,7 +606,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // alias, none of whose rows' keys has a dot, as two waves of one
     // study's ids are, compared by row and column, each row looked for once
     // in each earlier table, for its row here and its values below
-    const { view, met } = meets ? meetingRows(rowFiles, mine) : {};
+    const { view, met: rowsMet } = meets ? meetingRows(rowFiles, mine) : {};
+    let met = rowsMet;
     const columns = !!view && rowFiles.some(other => other.lazy!.view!.columnRows.size);
     const columnGives = (key: string) => rowFiles.some(other => other.lazy!.view!.columnRows.has(key));
     // No function made in these loops, or a function whose variables it
@@ -628,13 +629,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // places, by those (see Meeting), its rows here and its values below;
     // but a row an earlier file gives as a value or list, by its key
     const ownTree = meets && !view ? keyTree(lazy) : undefined;
-    const nearTrees = ownTree ? near.map(i => keyTree(rowFiles[i].lazy)) : [];
+    let nearTrees = ownTree ? near.map(i => keyTree(rowFiles[i].lazy)) : [];
     const meeting = ownTree && nearTrees.every(tree => !!tree)
       ? new Meeting(ownTree, file.prefix ?? '', near.map((i, k) => ({ tree: nearTrees[k]!, prefix: rowFiles[i].prefix.slice(0, -1) }))) : undefined;
     // Whether the set may have a conflict of a key both files give
     const conflicted = crossed || nearTrees.some(tree => tree?.conflicts);
     const metAsValues: string[] = [];
-    meeting?.rows(() => {
+    meeting?.rows(meeting => {
       if (meeting.first < 0 || set.shadowedRows.size && set.shadowedRows.has(meeting.key)) {
         metAsValues.push(meeting.key.slice(prefix.length));
         return;
@@ -805,7 +806,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         }
       }
     }
-    meeting?.values(() => {
+    meeting?.values(meeting => {
       const { id, variant, same } = meeting;
       // This file's own two values, as above; a one-column table's row's
       // key alone, its row's too, may have its row's conflict
@@ -849,6 +850,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       addValue(full, entry!, absolute);
     }
+    // What was as large as the earlier files are many let go, as what the set
+    // keeps of this file, its conflicts' messages, holds what's named here
+    near = [];
+    nearTrees = [];
+    met = undefined;
     if (differ > MAX_REPEAT_WARNINGS) set.warnings.push((differ - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' differ from an earlier file\'s, so each shows its shortcode. Give one file a prefix= to keep both.');
     if (given > MAX_REPEAT_WARNINGS) set.warnings.push((given - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
     if (read.lazy) {

@@ -492,6 +492,9 @@ export class Meeting {
    *  and in `mine` */
   private firstPlace = NONE;
   private place = 0;
+  /** By later file, its place of the row met, NONE where it gives none,
+   *  as they're looked for, once a row and not once a field */
+  private laterPlaces: number[] | undefined;
 
   constructor(private readonly mine: TapeTree | TableTree, private readonly prefix: string, private readonly earlier: Earlier[]) {
     this.count = earlier.length;
@@ -568,12 +571,13 @@ export class Meeting {
   }
 
   /** Each of the file's values an earlier file gives, `first` that file and
-   *  `same` whether it gives it alike */
-  values(met: () => void): void { this.walk(false, met); }
+   *  `same` whether it gives it alike. `met` is given this, so what holds
+   *  it need not hold a Meeting too, which is as large as there are files */
+  values(met: (meeting: Meeting) => void): void { this.walk(false, () => met(this)); }
 
   /** Each of the file's rows whose key an earlier file gives, `first` the
    *  first that gives it as a row, or NONE where none does */
-  rows(met: () => void): void { this.walk(true, met); }
+  rows(met: (meeting: Meeting) => void): void { this.walk(true, () => met(this)); }
 
   private walk(rows: boolean, met: () => void): void {
     const { mine } = this;
@@ -688,6 +692,7 @@ export class Meeting {
   rowDiffers(): 'first' | 'some' | undefined {
     const { mine, place, first } = this;
     let differs = false, all = true;
+    this.laterPlaces = undefined;
     for (let k = 0, n = mine.names(place); k < n; k++) {
       const own = mine.fieldAt(place, k);
       if (own === NONE) continue;
@@ -707,10 +712,14 @@ export class Meeting {
   /** Whether the first file after the first to give the row met a field of
    *  a name gives another value than `mine`'s */
   private laterDiffers(name: string, hint: number, own: number): boolean {
-    for (let i = this.first + 1; i < this.count; i++) {
+    const places = this.laterPlaces ??= [];
+    for (let i = this.first + 1, n = 0; i < this.count; i++, n++) {
       const { tree } = this.earlier[i];
-      const at = this.met(i);
-      const theirs = at !== NONE && tree.isRow(at) ? tree.field(at, name, hint) : NONE;
+      if (n === places.length) {
+        const at = this.met(i);
+        places.push(at !== NONE && tree.isRow(at) ? at : NONE);
+      }
+      const theirs = places[n] === NONE ? NONE : tree.field(places[n], name, hint);
       if (theirs !== NONE) return !sameField(tree, theirs, this.mine, own);
     }
     return false;
