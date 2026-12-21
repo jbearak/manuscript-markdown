@@ -405,13 +405,18 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   if (failed) return;
   // Bound each expansion before joining, including in preview and hover.
   let left = 16 * 1_048_576;
+  const roundsToZero: string[] = [];
   const chunks: string[] = [];
   for (const token of template.tokens) {
     let chunk: string;
     if ('literal' in token) chunk = token.literal;
     else {
       const shown = displays.get(token.name)!(token.format);
-      if (shown.warning && !warnings.includes(shown.warning)) warnings.push(shown.warning);
+      // A part that rounds to zero is told of once for the format, as
+      // style= doesn't apply in one
+      const zero = shown.warning && /^`([^`]*)` rounds to (\S+) with (\d+) digits?\./.exec(shown.warning);
+      if (zero) roundsToZero.push(zero[1]);
+      else if (shown.warning && !warnings.includes(shown.warning)) warnings.push(shown.warning);
       if (shown.text === undefined && shown.warning) return fail('{' + token.name + '} can\'t be shown so.');
       chunk = shown.text ?? '';
       // p = {p:p} with a p-value below what it shows reads p < 0.001, where
@@ -428,6 +433,10 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     left -= chunk.length;
     if (left < 0) return fail('The formatted value exceeds 16 MB of text.');
     chunks.push(chunk);
+  }
+  if (roundsToZero.length) {
+    const which = '`' + roundsToZero[0] + '`' + (roundsToZero.length > 1 ? ' and ' + (roundsToZero.length - 1) + ' more' : '');
+    warnings.push(key + ': ' + which + (roundsToZero.length > 1 ? ' round' : ' rounds') + ' to zero in this format. Add digits= or sig= to the shortcode for more digits.');
   }
   result.text = chunks.join('');
 }

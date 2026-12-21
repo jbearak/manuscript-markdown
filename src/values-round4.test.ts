@@ -113,3 +113,11 @@ describe('a number below 1 as Stata writes it', () => {
     expect(shownValue(set, 'mean_price', { digits: '0' })).toEqual({ text: '6165' });
   });
 });
+
+describe('a format whose parts round to zero', () => {
+  test('warns once, with advice that applies in a format', () => {
+    const set = read('t.json', '[{"term":"x","estimate":0.0012,"conf.low":0.0004,"conf.high":0.002},{"term":"y","estimate":1,"conf.low":0,"conf.high":2}]');
+    expect(shownValue(set, 'x', { format: 'apa-ci' })).toEqual({ text: '0.00, 95% CI [0.00, 0.00]', warning: 'x: `0.0012` and 2 more round to zero in this format. Add digits= or sig= to the shortcode for more digits.' });
+    expect(shownValue(set, 'x', { format: 'apa-ci', sig: '2' })).toEqual({ text: '0.0012, 95% CI [0.00040, 0.0020]' });
+  });
+});
