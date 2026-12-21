@@ -74,6 +74,10 @@ describe('the confidence level of a journal format', () => {
     const parm = read('p.csv', 'parm,estimate,min90,max90\nmpg,-49.5,-200,100\n');
     expect(shownValue(parm, 'mpg', { format: 'apa-ci', level: '95' })).toEqual({ text: '-49.50, 95% CI [-200.00, 100.00]', warning: 'mpg: The level is 95% but the interval is 90%.' });
     expect(shownValue(read('m.json', TIDY), 'wt', { format: 'apa-ci', level: '150' }).warning).toBe('wt: level=150 isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.');
+    expect(shownValue(read('m.json', TIDY), 'wt', { format: 'apa-ci', level: '1' }).warning).toBe('wt: level=1 isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.');
+    // A conf.level field is the interval's own level, which level= is checked against
+    const field = read('f.json', '[{"term":"wt","estimate":-5.34,"conf.low":-6.29,"conf.high":-4.4,"conf.level":0.9},{"term":"x","estimate":1,"conf.low":0,"conf.high":2,"conf.level":0.9}]');
+    expect(shownValue(field, 'wt', { format: 'apa-ci', level: '95' })).toEqual({ text: '-5.34, 95% CI [-6.29, -4.40]', warning: 'wt: The level is 95% but the interval is 90%.' });
   });
 });
 
@@ -99,6 +103,9 @@ describe('a key,value file with no row of names', () => {
 
   test('without it, a key that names a column says why it\'s missing', () => {
     expect(resolveValue(read('s.csv', KV), 'n', {}).warnings[0]).toBe('Value `n` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. `n` names a column of s.csv, whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.');
+    // A table's real header, whose column a row's key names
+    const table = readValues('---\nvalues: t.csv prefix=m\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error\nage,1,0.1\nsex,2,0.2\n' }));
+    expect(resolveValue(table, 'm.estimate', {}).warnings[0]).toBe('Value `m.estimate` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode. `m.estimate` names a column of t.csv; a row\'s value in it is its key and the column\'s, as `m.age.estimate`.');
   });
 
   test('a key a typo away from one a file gives is suggested', () => {

@@ -305,7 +305,7 @@ value-digit-grouping: thin-space
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
 | `style=p` in a shortcode | | A p-value, to 3 digits or `digits=`: `0.035`, `< 0.001` below the smallest those show, and `> 0.999` where it rounds to 1, never `0.000`. A number outside 0 to 1 shows the shortcode. |
 | `style=p2` in a shortcode | | A p-value as NEJM writes one: two decimals, three below 0.01, and `< 0.001` below that: `0.51`, `0.03`, `0.004`. |
-| `style=gtsummary` in a shortcode | | A p-value as `gtsummary::style_pvalue(digits = 2)` writes one, so prose matches a gtsummary table: three decimals until it rounds to 0.10, two from there, `< 0.001` and `> 0.99`: `0.51`, `0.034`, `0.004`. |
+| `style=gtsummary` in a shortcode | | A p-value as `gtsummary::style_pvalue(digits = 2)` writes one, with a space after `<` and `>` as the other styles have, so prose matches a gtsummary table: three decimals until it rounds to 0.10, two from there, `< 0.001` and `> 0.99`: `0.51`, `0.034`, `0.004`. |
 | `style=percent` in a shortcode | | A proportion times 100, with `%`, rounded after it's scaled: `0.4123` with `digits=1` is `41.2%`. |
 | `style=sci` in a shortcode | | Scientific notation, as `2.6 × 10⁻²⁰`, its first part to `sig=` significant digits or `digits=` decimals, or as written. |
 | `sig=` in a shortcode | 1 to 15 | Significant digits, in place of `digits=`: `0.012345` with 3 is `0.0123`. |

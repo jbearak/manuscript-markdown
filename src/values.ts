@@ -114,7 +114,7 @@ export interface ValueSet {
   warnings: string[];
   /** Each column name, as a key, of a table whose first row was taken to
    *  name its columns, with the file's path as written */
-  headerNames?: Map<string, string>;
+  headerNames?: Map<string, HeaderName>;
 }
 
 /** A file frontmatter lists, with its options: `prefix=`, and
@@ -556,7 +556,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Its keys and rows given twice with different values, which conflict
     // whichever file gives the key, as one of its two values differs from
     // an earlier file's too
-    for (const name of read.headers ?? []) if (!set.headerNames?.has(fullKey(name))) (set.headerNames ??= new Map()).set(fullKey(name), file.path);
+    for (const header of read.headers ?? []) {
+      const key = fullKey(header.name);
+      if (!set.headerNames?.has(key)) (set.headerNames ??= new Map()).set(key, { ...header, file: file.path, ...(header.row ? { row: fullKey(header.row) } : {}) });
+    }
     for (const [key, message] of read.conflicts ?? []) {
       const full = fullKey(key);
       if (!set.conflicts.has(full)) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
@@ -709,6 +712,11 @@ interface FlatField extends Field { parent?: string; name?: string }
  *  gives twice, of which the first is kept, and a table's cells by
  *  address (see ValueSet.cells), each with its line, or a workbook's its
  *  cell, as `Results!B2` */
+/** A column's name a table's first row gave (see missingHint): whether
+ *  that row looks like data, a number beside its key, as a key,value
+ *  file's first line, and a row's key, for an example */
+interface HeaderName { name: string; data: boolean; row?: string; file?: string }
+
 export interface FlatValues {
   values: Map<string, FlatField>;
   lists: Map<string, FlatField>;
@@ -719,7 +727,7 @@ export interface FlatValues {
   conflicts?: Map<string, string>;
   /** A table's column names, as keys, where its first row was taken to
    *  name them, which a missing key's warning tells of */
-  headers?: string[];
+  headers?: HeaderName[];
 }
 
 /**
@@ -1225,8 +1233,11 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
  *  a key,value file's first row, taken to name the columns, would; or a
  *  key within two edits of it, as `wt.estimat` of `wt.estimate` */
 function missingHint(set: ValueSet, key: string): string {
-  const table = set.headerNames?.get(key);
-  if (table) return ' `' + key + '` names a column of ' + table + ', whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.';
+  const header = set.headerNames?.get(key);
+  // Its first row read as names that look like data, as a key,value file's
+  // first line; else a column of a table, whose values a row's key gives
+  if (header?.data) return ' `' + key + '` names a column of ' + header.file + ', whose first row is read as its columns\' names. Add a row of names above it, or header-row=none.';
+  if (header) return ' `' + key + '` names a column of ' + header.file + '; a row\'s value in it is its key and the column\'s' + (header.row ? ', as `' + header.row + '.' + header.name + '`' : '') + '.';
   // The nearest of up to 200,000 keys, those of a length within two
   let near: string | undefined;
   let best = 3;
@@ -1559,7 +1570,7 @@ export function columnLetters(column: number): string {
  * rest aren't read, with `over` set.
  */
 function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined, keyColumn: number | undefined, blankName: (column: number) => string,
-  budget: { left: number; over: boolean; headers?: string[] }, sheet?: string): [string, ValueTree][] {
+  budget: { left: number; over: boolean; headers?: HeaderName[] }, sheet?: string): [string, ValueTree][] {
   if (headerRow === NO_HEADER) {
     // A row of names above the first, each column's as a nameless one's
     const names = new Map<number, TableCell>();
@@ -1570,9 +1581,6 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   const header = headerRow ?? detectedHeader(rows, numbers);
   const names = rows.get(header)?.cells;
   if (!names) return [];
-  // The names a row found to be the header gives, which a key meant as a
-  // row's may be, as a key,value file with no header row's first
-  if (headerRow === undefined && budget.headers) for (const cell of names.values()) if (cell.text.trim()) budget.headers.push(keyName(cell.text.trim()));
   if (keyColumn === undefined) {
     keyColumn = Infinity;
     for (const r of numbers) if (r >= header) for (const c of rows.get(r)!.cells.keys()) keyColumn = Math.min(keyColumn, c);
@@ -1590,6 +1598,16 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   // A repeated equation distinguishes this from esttab's model numbers.
   const headers = columns.map(c => text(header, c)).filter(Boolean);
   const stats = numbers.filter(r => r > header && text(r, keyColumn));
+  // The names a row found to be the header gives, which a key meant as a
+  // row's may be, as a key,value file with no header row's first
+  if (headerRow === undefined && budget.headers) {
+    const data = columns.some(c => plainValue(text(header, c)).kind === 'number');
+    const row = stats.length ? keyName(text(stats[0], keyColumn)) : undefined;
+    for (const c of names.keys()) {
+      const name = text(header, c);
+      if (name) budget.headers.push({ name: keyName(name), data, ...(row ? { row } : {}) });
+    }
+  }
   const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
   const twoLevels = new Set(headers).size < headers.length && !text(header + 1, keyColumn)
     && columns.every(c => text(header + 1, c)) && stats.length > 0 && stats.every(r => stata.test(text(r, keyColumn)));
@@ -1827,7 +1845,7 @@ export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: nu
     });
     rows.set(r, row);
   }
-  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as string[] };
+  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
   const flat = flattenTree({ kind: 'object', entries: tableEntries(rows, headerRow, 0, c => String(c), budget) });
   flat.headers = budget.headers;
   if (truncated) flat.warnings.push('The table has more than ' + MAX_TABLE_VALUES + ' cells, so its first ' + parsed.length + ' rows were read.');
@@ -1870,7 +1888,7 @@ export function flattenWorkbook(bytes: Uint8Array, headerRow?: number): FlatValu
   } catch (error) {
     return { error: (error as Error).message };
   }
-  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as string[] };
+  const budget = { left: MAX_TABLE_VALUES, over: false, headers: [] as HeaderName[] };
   const entries: [string, ValueTree][] = [];
   const warnings: string[] = [];
   const cells = new Map<string, { value: Value; line: number; cell: string }>();

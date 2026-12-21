@@ -476,11 +476,16 @@ const LEVEL_FIELDS = ['conf.level', 'conf_level', 'ci.level', 'ci_level', 'cilev
  *  interval's own, or why it can't be read */
 function confidenceLevel(option: string | undefined, row: LoadedRow | undefined, known: number | undefined): { level: number; warning?: string } | string {
   const field = LEVEL_FIELDS.map(name => row?.fields.get(name)?.value).find(value => value?.kind === 'number');
+  const asPercent = (number: number) => Number((number < 1 ? number * 100 : number).toPrecision(12));
+  // A conf.level field records the interval's own level, which level= is
+  // checked against, as an interval's min90 is
+  if (field?.kind === 'number' && Number(field.text) > 0 && Number(field.text) < 100 && Number(field.text) !== 1) known ??= asPercent(Number(field.text));
   const given = option ?? (field?.kind === 'number' ? field.text : undefined) ?? row?.level;
   if (given === undefined) return { level: known ?? 95 };
   const number = Number(given);
-  if (!(number > 0 && number < 100)) return 'level=' + given + ' isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.';
-  const level = Number((number < 1 ? number * 100 : number).toPrecision(12));
+  // Not 1, which as a share is 100% and as a percent 1%, neither a level
+  if (!(number > 0 && number < 100) || number === 1) return 'level=' + given + ' isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.';
+  const level = asPercent(number);
   return { level, ...(known !== undefined && known !== level ? { warning: 'The level is ' + level + '% but the interval is ' + known + '%.' } : {}) };
 }
 
