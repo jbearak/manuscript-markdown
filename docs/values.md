@@ -309,12 +309,12 @@ When the analysis writes its file again, the preview and the editor show the new
   values: results/model.csv from=analysis.R,clean.R
   ```
 
-- **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed.
+- **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed. If the values files can't be read from where the Markdown is written, import says so instead.
 - **`--check`.** `manuscript-markdown paper.md --check paper.docx` lists those values without importing, and fails if any differs, as a check before you send a draft.
 
 ## Quarto and other tools
 
-A Quarto project's `_variables.yml` is read without listing it: where frontmatter has no `values:` key, the nearest `_variables.yml` in the document's folder, or a folder above it up to the one with `_quarto.yml`, gives the keys. To use it with other files, list it under `values:` too.
+A Quarto project's `_variables.yml` is read without listing it, as Quarto reads it: where frontmatter has no `values:` key, the `_variables.yml` beside the project's `_quarto.yml`, in the document's folder or a folder above it, gives the keys. Outside a Quarto project none is read, as in Quarto. To use it with other files, list it under `values:` too.
 
 Quarto reads only `{{< var key >}}`, from `_variables.yml`, and as the file writes the value. It ignores the options here: `digits=1` shows the unrounded number, a `format=` on a row shows nothing, and `{{< cell >}}` stays as written, with a warning. To give Quarto, pandoc or any other tool the same numbers this extension shows, export the Markdown with the values filled in:
 
@@ -322,7 +322,7 @@ Quarto reads only `{{< var key >}}`, from `_variables.yml`, and as the file writ
 manuscript-markdown paper.md --to md
 ```
 
-This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown, and everything else as written. Code keeps its shortcodes. With `--strict`, it writes nothing while any value has a warning.
+This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown, and everything else as written. Code keeps its shortcodes. In a grid table, a value keeps its cell's width; one wider than its cell has room for keeps its shortcode, with a warning. With `--strict`, it writes nothing while any value has a warning.
 
 ## In Word
 

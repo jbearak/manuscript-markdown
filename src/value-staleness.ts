@@ -64,8 +64,21 @@ export function staleValues(fields: readonly ValueFieldPayload[], set: ValueSet)
  *  differ from what the files `markdown`, at `mdPath`, lists give now,
  *  read with `resolver`, as import gives it */
 export async function staleWarningFor(docx: Uint8Array, markdown: string, mdPath: string, resolver: EmbedResolver, name: string): Promise<string | undefined> {
+  return (await checkDocxValues(docx, markdown, mdPath, resolver, name)).warning;
+}
+
+/** Whether the values of `docx` match what the files give now (see
+ *  staleWarningFor): a warning if not, or where a values file can't be
+ *  read from `mdPath`, as a copy imported elsewhere, which says so in
+ *  place of blaming the analysis, and how many values it has */
+export async function checkDocxValues(docx: Uint8Array, markdown: string, mdPath: string, resolver: EmbedResolver, name: string): Promise<{ warning?: string; checked: number }> {
   const fields = await valueFieldsOfDocx(docx);
-  return fields.length ? staleValuesWarning(staleValues(fields, readValues(markdown, mdPath, resolver)), name) : undefined;
+  if (!fields.length) return { checked: 0 };
+  const set = readValues(markdown, mdPath, resolver);
+  if (set.unread.length) {
+    return { checked: fields.length, warning: 'The values in ' + name + ' weren\'t checked against the values files, as ' + set.unread.join(', ') + ' can\'t be read from ' + mdPath + '.' };
+  }
+  return { checked: fields.length, warning: staleValuesWarning(staleValues(fields, set), name) };
 }
 
 /** A warning listing `stale`, values in the Word file `name`, up to ten */

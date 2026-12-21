@@ -434,13 +434,9 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
 
 /** The warning, if any, that `docx`'s values differ from what the files
  *  `markdown`, at `mdPath`, lists give now (see staleValues) */
-async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number; stale: number }> {
-  const { valueFieldsOfDocx, staleValues, staleValuesWarning } = await import('./value-staleness');
-  const fields = await valueFieldsOfDocx(docx);
-  if (!fields.length) return { checked: 0, stale: 0 };
-  const { readValues } = await import('./values');
-  const stale = staleValues(fields, readValues(markdown, mdPath, fileResolver()));
-  return { warning: staleValuesWarning(stale, name), checked: fields.length, stale: stale.length };
+async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number }> {
+  const { checkDocxValues } = await import('./value-staleness');
+  return checkDocxValues(docx, markdown, mdPath, fileResolver(), name);
 }
 
 /** --check: whether a .docx's values match what the Markdown's files give

@@ -104,6 +104,8 @@ export interface ValueSet {
   /** The files values files' from= name, resolved, which the editor
    *  watches as it does the values files */
   dependencies: string[];
+  /** The values files listed that couldn't be read, as written */
+  unread: string[];
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -275,20 +277,20 @@ function listsValues(markdown: string): boolean {
 }
 
 /**
- * Quarto's `_variables.yml`, where frontmatter has no `values:`: in the
- * document's folder or the nearest folder above it, up to the Quarto
- * project's, which has `_quarto.yml`, as Quarto reads it for
- * `{{< var >}}`. None past eight folders up.
+ * Quarto's `_variables.yml`, where frontmatter has no `values:`: the one
+ * in the Quarto project's folder, the nearest at or above the document's
+ * with `_quarto.yml`, as Quarto reads it for `{{< var >}}`, and none
+ * outside a project, as Quarto reads none there. None past eight folders up.
  */
 function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFile[] {
   for (let up = 0; up <= 8; up++) {
     const folder = '../'.repeat(up);
-    const path = folder + '_variables.yml';
-    const absolute = resolver.resolveRelative(documentPath, path);
-    if (isForeignNetworkPath(absolute, documentPath)) return [];
+    const project = resolver.resolveRelative(documentPath, folder + '_quarto.yml');
+    if (isForeignNetworkPath(project, documentPath)) return [];
     try {
-      if (resolver.readFile(absolute, MAX_VALUES_FILE_BYTES)) return [{ path, line: -1 }];
-      if (resolver.readFile(resolver.resolveRelative(documentPath, folder + '_quarto.yml'), 1_048_576)) return [];
+      if (!resolver.readFile(project, 1_048_576)) continue;
+      const path = folder + '_variables.yml';
+      return resolver.readFile(resolver.resolveRelative(documentPath, path), MAX_VALUES_FILE_BYTES) ? [{ path, line: -1 }] : [];
     } catch {
       return [];
     }
@@ -311,7 +313,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       if (read.rows.has(key)) return;
     }
   }
-  const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], sources: new Map(), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: new Map(), files: [], warnings: [], format: {} };
   const range = frontmatterRange(markdown);
   const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
   set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
@@ -353,6 +355,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       continue;
     }
     if (!bytes) {
+      set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' couldn\'t be read.');
       continue;
     }

@@ -21,6 +21,17 @@ function escapedLineStart(text: string): string {
   return text.replace(/^(\d{1,9})([.)])/, (_, digits: string, mark: string) => digits + '\\' + mark).replace(/^([#>+=-])/, (_, mark: string) => '\\' + mark);
 }
 
+/** Whether the line from `begin` to `end` is a grid table's row: it starts
+ *  with |, and its block, the lines around it without a blank one, has a
+ *  border of + and - or = */
+function inGridTable(markdown: string, begin: number, end: number): boolean {
+  if (!/^[ \t]*\|/.test(markdown.slice(begin, end))) return false;
+  const blockStart = markdown.lastIndexOf('\n\n', begin);
+  const next = markdown.indexOf('\n\n', end);
+  const block = markdown.slice(blockStart < 0 ? 0 : blockStart, next < 0 ? markdown.length : next);
+  return /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/m.test(block);
+}
+
 /** `markdown` with each value's shortcode as its text from `set`, and
  *  each warning, a value that shows its shortcode kept as written */
 export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: string; warnings: string[] } {
@@ -29,6 +40,7 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
   const parts: string[] = [];
   let at = 0;
   for (const usage of scanValues(markdown)) {
+    if (usage.start < at) continue;
     parts.push(markdown.slice(at, usage.start));
     const src = markdown.slice(usage.start, usage.end);
     at = usage.end;
@@ -39,11 +51,28 @@ export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: s
     }
     const { text, warnings: own } = resolveValue(set, usage.key, usage.options, usage.shortcode);
     for (const warning of own) warn(warning);
+    if (text === undefined) { parts.push(src); continue; }
     // At a line's start, or after a quote's > or a list's marker, a value
-    // mustn't read as a block's marker, as `1. million` would a list's
-    const before = markdown.slice(markdown.lastIndexOf('\n', usage.start - 1) + 1, usage.start);
-    const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(before);
-    parts.push(text === undefined ? src : lineStart ? escapedLineStart(escapedText(text)) : escapedText(text));
+    // mustn't read as a block's marker, as `1. million` would a list's, nor
+    // a number with the text's . after it, as `{{< var n >}}. The` would
+    const lineBegin = markdown.lastIndexOf('\n', usage.start - 1) + 1;
+    const lineEnd = markdown.indexOf('\n', usage.end) < 0 ? markdown.length : markdown.indexOf('\n', usage.end);
+    const lineStart = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*>?[ \t]*$/.test(markdown.slice(lineBegin, usage.start));
+    let shown = lineStart ? escapedLineStart(escapedText(text)) : escapedText(text);
+    if (lineStart && /^\d{1,9}$/.test(shown) && /^[.)]/.test(markdown.slice(usage.end))) shown += '\\';
+    // In a grid table's row, the cell keeps its width, so its | stays under
+    // the border's +: padded, or taking the spaces after it
+    if (inGridTable(markdown, lineBegin, lineEnd)) {
+      const room = /^ */.exec(markdown.slice(usage.end, lineEnd))![0].length;
+      const extra = shown.length - src.length;
+      if (extra <= 0) shown += ' '.repeat(-extra);
+      else if (extra < room) at += extra;
+      else {
+        warn(src + ' is wider than its grid table cell has room for, so it\'s kept as written. Widen the column.');
+        shown = src;
+      }
+    }
+    parts.push(shown);
   }
   parts.push(markdown.slice(at));
   return { markdown: parts.join(''), warnings };

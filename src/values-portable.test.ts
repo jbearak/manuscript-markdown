@@ -79,17 +79,27 @@ describe('from=', () => {
 });
 
 describe('Quarto\'s _variables.yml', () => {
-  test('is read where frontmatter lists no values, from the folders up to the project\'s', () => {
-    const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n' };
-    expect(shownValue(readValues('N {{< var n >}}', '/p/ch/one/c.md', resolver(files)), 'n', {})).toEqual({ text: '1250' });
-    expect(shownValue(readValues('---\ntitle: T\n---\n', '/p/c.md', resolver(files)), 'n', {})).toEqual({ text: '1250' });
+  test('is the project\'s, read where frontmatter lists no values, as Quarto reads it', () => {
+    const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'a: ROOT\n', '/p/ch/_variables.yml': 'a: CHAP\n' };
+    expect(shownValue(readValues('A {{< var a >}}', '/p/ch/one/c.md', resolver(files)), 'a', {})).toEqual({ text: 'ROOT' });
+    expect(shownValue(readValues('---\ntitle: T\n---\n', '/p/c.md', resolver(files)), 'a', {})).toEqual({ text: 'ROOT' });
   });
 
-  test('isn\'t read past the project, nor where frontmatter has values:', () => {
-    const files = { '/p/q/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n', '/p/q/r.json': '{"m": 1}' };
-    expect(readValues('x', '/p/q/c.md', resolver(files)).files).toEqual([]);
-    expect(readValues('---\nvalues: r.json\n---\n', '/p/q/c.md', resolver({ ...files, '/p/q/_variables.yml': 'n: 1\n' })).values.has('n')).toBe(false);
-    expect(readValues('---\nvalues:\n---\n', '/p/c.md', resolver({ '/p/_variables.yml': 'n: 1\n' })).files).toEqual([]);
+  test('isn\'t read outside a project, nor where frontmatter has values:', () => {
+    expect(readValues('x', '/s/sub/c.md', resolver({ '/s/_variables.yml': 'a: 1\n', '/s/sub/_variables.yml': 'a: 2\n' })).files).toEqual([]);
+    const files = { '/p/_quarto.yml': 'project: {}\n', '/p/_variables.yml': 'n: 1250\n', '/p/r.json': '{"m": 1}' };
+    expect(readValues('---\nvalues: r.json\n---\n', '/p/c.md', resolver(files)).values.has('n')).toBe(false);
+    expect(readValues('---\nvalues:\n---\n', '/p/c.md', resolver(files)).files).toEqual([]);
+  });
+});
+
+describe('a Word file\'s values where its values files can\'t be read', () => {
+  test('says so, in place of blaming the analysis', async () => {
+    const { checkDocxValues } = await import('./value-staleness');
+    const markdown = '---\nvalues: v.json\n---\n\nN {{< var n >}}.\n';
+    const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver({ '/paper/v.json': '{"n": 12}' }) });
+    expect(await checkDocxValues(docx, markdown, '/elsewhere/paper.md', resolver({ '/paper/v.json': '{"n": 12}' }), 'paper.docx'))
+      .toEqual({ checked: 1, warning: 'The values in paper.docx weren\'t checked against the values files, as v.json can\'t be read from /elsewhere/paper.md.' });
   });
 });
 
@@ -127,6 +137,8 @@ describe('a value filled in at a line\'s start', () => {
     const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": "1. million", "h": "# x", "m": "-0.5"}' }));
     expect(resolvedMarkdown('{{< var n >}}\n\n> {{< var h >}}\n\n- {{< var m >}} and {{< var n >}}\n', set).markdown)
       .toBe('1\\. million\n\n> \\# x\n\n- \\-0.5 and 1. million\n');
+    const twelve = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"n": 12}' }));
+    expect(resolvedMarkdown('{{< var n >}}. The results were good.\n', twelve).markdown).toBe('12\\. The results were good.\n');
     const long = 'x'.repeat(300) + ' {{< var n >}}';
     expect(resolvedMarkdown(long, set).markdown).toBe('x'.repeat(300) + ' 1. million');
   });
@@ -146,5 +158,16 @@ describe('--to md', () => {
     } finally {
       process.argv = argv;
     }
+  });
+});
+
+describe('a value filled in in a grid table', () => {
+  test('keeps its cell\'s width, or its shortcode where it can\'t', () => {
+    const set = readValues('---\nvalues: r.json\n---\n', DOC, resolver({ '/paper/r.json': '{"u": "a_b", "w": "a much wider value than this"}' }));
+    const table = '+---------------+-----+\n| a             | b   |\n+===============+=====+\n| {{< var u >}} | b   |\n+---------------+-----+\n';
+    expect(resolvedMarkdown(table, set).markdown).toBe(table.replace('{{< var u >}}', 'a\\_b' + ' '.repeat(9)));
+    const wide = resolvedMarkdown(table.replace('var u', 'var w'), set);
+    expect(wide.markdown).toBe(table.replace('var u', 'var w'));
+    expect(wide.warnings).toEqual(['{{< var w >}} is wider than its grid table cell has room for, so it\'s kept as written. Widen the column.']);
   });
 });
