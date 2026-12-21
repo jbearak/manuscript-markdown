@@ -1,10 +1,13 @@
-// .xlsx embeds read with SheetJS. A bundle of its own, out/xlsx.js, required
-// the first time a workbook is embedded or checked (see `lazy` in esbuild.mjs).
+// .xlsx embeds read with SheetJS, and values files' workbooks with our own
+// reader (see xlsx-workbook.ts), their numbers shown by SheetJS's formatter.
+// A bundle of its own, out/xlsx.js, required the first time a workbook is
+// embedded, checked or listed as a values file (see `lazy` in esbuild.mjs).
 import * as XLSX from '@e965/xlsx';
 import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 import type { Value } from './values';
+import { CELL, MAX_XLSX_COL, MAX_XLSX_ROW, openWorkbook } from './xlsx-workbook';
 
 export interface XlsxParseOptions {
   sheet?: string;   // sheet name or 1-based index
@@ -20,8 +23,6 @@ interface SpreadsheetFormatApi {
 
 /** Most cells an embedded range may hold, blanks included */
 export const MAX_XLSX_CELLS = MAX_EMBED_CELLS;
-// The last row and column (0-based) an .xlsx sheet can have: 1048576, XFD
-const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
 
 /** Most bytes an embedded workbook's archive may inflate to. SheetJS
  *  inflates all of it inside XLSX.read and reads every cell of a sheet,
@@ -376,13 +377,13 @@ export interface ValueSheet { name: string; cells: ValueSheetCell[] }
 
 /**
  * A sheet's cells that hold something, as valueWorkbook keeps them: what
- * valueCell reads of the cells SheetJS made, kept in arrays, about 20
- * bytes a cell and its text, not SheetJS's objects, of about 100, in row
- * then column order, by their places, so a cell's text and value are made
- * only as they're asked for (see cellObject). Only its rows that hold a
- * cell are kept, so a sheet of a cell at A1 and one at A1048576 takes two
- * rows, not 1048576; a row's place among them, from 0, isn't its row in
- * the sheet, which `rowNumbers` gives (see sheetRowAt).
+ * valueCell reads of each, in arrays of about 15 bytes a cell and the
+ * workbook's strings, in row then column order, by their places, so a
+ * cell's text and value are made only as they're asked for (see
+ * cellObject). Only its rows that hold a cell are kept, so a sheet of a
+ * cell at A1 and one at A1048576 takes two rows, not 1048576; a row's place
+ * among them, from 0, isn't its row in the sheet, which `rowNumbers` gives
+ * (see sheetRowAt).
  */
 export interface ValueSheetIndex {
   name: string;
@@ -393,46 +394,97 @@ export interface ValueSheetIndex {
    *  past the last's, their length */
   cellStart: Int32Array;
   /** Each cell's column, from 0 */
-  cols: Int32Array;
+  cols: Uint16Array;
   cells: ValueSheetCells;
 }
 
-/** A sheet's cells' t, v, w and z, as SheetJS gives them, by their places */
+/** A sheet's cells' types, values and formats, by their places */
 export interface ValueSheetCells {
-  /** Each cell's t, its type, as a character's code */
+  /** Each cell's type (see CELL) */
   types: Uint8Array;
-  /** What each cell's v is: a number, a boolean, a string the same as its
-   *  w, another string, or none (see VALUE_IS) */
-  kinds: Uint8Array;
-  /** Each cell's v, a number's, a boolean's as 1 or 0 */
-  numbers: Float64Array;
-  /** Each cell's w, the text Excel shows */
-  texts: (string | undefined)[];
-  /** Each cell's v, a string other than its w, by its place */
-  strings: Map<number, string>;
-  /** Each cell's z, its number format, by its place in `formats`, plus 1,
-   *  0 of none */
-  formats: Int32Array;
-  /** The workbook's formats */
-  formatList: string[];
+  /** Each cell's number, a boolean's as 1 or 0, or its string's place in
+   *  `strings`, or its error's name's */
+  values: Float64Array;
+  /** Each cell's number format's place in `formats` */
+  styles: Uint16Array;
+  /** The workbook's strings, shared by its sheets */
+  strings: string[];
+  /** The workbook's number formats, each once */
+  formats: CellFormat[];
+  /** The text SheetJS shows of a cell where it isn't its value's in its
+   *  format, by its place, of a workbook SheetJS read (see otherWorkbook) */
+  shown?: Map<number, string>;
 }
 
-/** What a cell's v is (see ValueSheetCells) */
-const VALUE_IS = { number: 0, boolean: 1, text: 2, string: 3, none: 4 } as const;
+/** A number format, and what it shows of a number and of text */
+class CellFormat {
+  /** Whether text shows as it is */
+  readonly plainText: boolean;
+  /** Whether each number, or, of a date, each to the year 9999, shows as
+   *  more than blanks */
+  private readonly showsNumber: boolean;
+  private readonly showsDate: boolean;
 
-/** A sheet's cell by its place among its cells, as SheetJS made it, its
+  constructor(readonly code: string, private readonly date1904: boolean) {
+    // Text in letters and in digits, which SheetJS tells apart in a section
+    // for text that has a 0
+    this.plainText = ['x', '5'].every(text => this.show(text) === text);
+    // Its sections for numbers each have a 0, whose digit is always shown,
+    // and no letter, or each a date's letter
+    const sections = formatSections(code).slice(0, 3);
+    const every = (shows: (token: FormatToken) => boolean) => code.trim() !== '' && sections.every(tokens => tokens.some(shows));
+    const letters = sections.some(tokens => tokens.some(token => token.type === 'other' && /^(?:[^\W\d_]|\[[hms])/i.test(token.text)));
+    this.showsNumber = !letters && every(token => token.type === 'general' || token.type === 'place' && token.text === '0');
+    this.showsDate = this.showsNumber || every(token => token.type === 'other' && /^[ymdhs]$/i.test(token.text));
+  }
+
+  /** A value's text in the format, as SheetJS writes it, undefined where it
+   *  can't read the format */
+  show(value: number | string | boolean): string | undefined {
+    try {
+      return (XLSX.SSF as unknown as { format: (format: string, value: unknown, options: object) => string }).format(this.code, value, { date1904: this.date1904 });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether a cell of the type `type` shows as blank */
+  isBlank(type: number, value: number, text: string | undefined): boolean {
+    if (type === CELL.error) return !text!.trim();
+    if (type === CELL.number) {
+      if (this.showsNumber || this.showsDate && value >= 0 && value < LAST_DATE) return false;
+    } else if (this.plainText) {
+      // Most strings start with a character of their own, so none is trimmed
+      return type === CELL.string && !(text!.charCodeAt(0) > 0x20 && text!.charCodeAt(0) < 0x7f) && !text!.trim();
+    }
+    const shown = this.show(type === CELL.string ? text! : type === CELL.boolean ? value === 1 : value);
+    // General's where the format can't be read, as shownText has it
+    return !(shown ?? (type === CELL.string ? text! : '0')).trim();
+  }
+}
+
+/** The last day SheetJS shows a date of, December 31, 9999, from 1904 */
+const LAST_DATE = 2957003;
+
+/** An error's code, as SheetJS gives it as its cell's value, by its name */
+const ERROR_CODES = new Map([['#NULL!', 0], ['#DIV/0!', 7], ['#VALUE!', 15], ['#REF!', 23], ['#NAME?', 29], ['#NUM!', 36], ['#N/A', 42], ['#GETTING_DATA', 43], ['#WTF?', 255]]);
+
+/** A sheet's cell by its place among its cells, as SheetJS makes it, its
  *  t, v, w and z, which valueCell reads */
 export function cellObject(cells: ValueSheetCells, i: number): XLSX.CellObject {
-  const cell = { t: String.fromCharCode(cells.types[i]) } as XLSX.CellObject;
-  switch (cells.kinds[i]) {
-    case VALUE_IS.number: cell.v = cells.numbers[i]; break;
-    case VALUE_IS.boolean: cell.v = cells.numbers[i] === 1; break;
-    case VALUE_IS.text: cell.v = cells.texts[i]; break;
-    case VALUE_IS.string: cell.v = cells.strings.get(i); break;
+  const type = cells.types[i], value = cells.values[i];
+  const format = cells.formats[cells.styles[i]];
+  const cell = { t: String.fromCharCode(type), z: format.code } as XLSX.CellObject;
+  let shown: string | undefined;
+  if (type === CELL.error) {
+    shown = cells.strings[value];
+    cell.v = ERROR_CODES.get(shown);
+  } else {
+    cell.v = type === CELL.string ? cells.strings[value] : type === CELL.boolean ? value === 1 : value;
+    shown = type === CELL.string && format.plainText ? cells.strings[value] : format.show(cell.v);
   }
-  const text = cells.texts[i];
-  if (text !== undefined) cell.w = text;
-  if (cells.formats[i]) cell.z = cells.formatList[cells.formats[i] - 1];
+  shown = cells.shown?.get(i) ?? shown;
+  if (shown !== undefined) cell.w = shown;
   return cell;
 }
 
@@ -505,100 +557,198 @@ export function valueCell(cell: XLSX.CellObject): { display: string; value: Valu
   return { display: shown, value, ...(kind === 'date' ? { date: true } : {}) };
 }
 
+/** A sheet's cells as they're read, in any order, to be kept by row, then
+ *  column, the last of two at one place, without those that show nothing.
+ *  Its arrays, as long as a sheet's XML could have cells, are used again
+ *  for each of a workbook's sheets, whose own are made as long as theirs */
+class SheetStore {
+  private rows = new Int32Array(0);
+  private cols = new Uint16Array(0);
+  private types = new Uint8Array(0);
+  private values = new Float64Array(0);
+  private styles = new Uint16Array(0);
+  /** The text SheetJS gives, of cells it read, which are in order */
+  private shown = new Map<number, string>();
+  /** How many are kept, those a later one takes the place of too */
+  private n = 0;
+  private most = 0;
+  /** The furthest one's place in the sheet, row * 16384 + column */
+  private last = -1;
+  /** Whether each came after those before it in the sheet */
+  inOrder = true;
+  /** Whether there was one past the most to keep */
+  full = false;
+
+  constructor(private readonly formats: CellFormat[], private readonly strings: string[]) {}
+
+  /** For a sheet of `size` cells, at most, of which `most` are kept */
+  start(size: number, most: number): void {
+    size = Math.min(size, most);
+    if (size > this.rows.length) {
+      this.rows = new Int32Array(size);
+      this.cols = new Uint16Array(size);
+      this.types = new Uint8Array(size);
+      this.values = new Float64Array(size);
+      this.styles = new Uint16Array(size);
+    }
+    this.shown = new Map();
+    this.n = 0;
+    this.most = most;
+    this.last = -1;
+    this.inOrder = true;
+    this.full = false;
+  }
+
+  add(row: number, col: number, type: number, value: number, text: string | undefined, style: number, shown?: string): void {
+    const at = row * (MAX_XLSX_COL + 1) + col;
+    const past = at > this.last;
+    if (past) this.last = at;
+    else this.inOrder = false;
+    if (this.n === this.most) {
+      this.full = true;
+      return;
+    }
+    const ofText = type === CELL.string || type === CELL.error;
+    const string = ofText ? text ?? this.strings[value] : undefined;
+    const blank = shown === undefined ? this.formats[style].isBlank(type, value, string) : !shown.trim();
+    // A blank one takes the place of another there, as nothing
+    if (blank && past) return;
+    const { n } = this;
+    this.rows[n] = row;
+    this.cols[n] = col;
+    this.types[n] = blank ? 0 : type;
+    if (ofText && text !== undefined && !blank) value = this.strings.push(text) - 1;
+    this.values[n] = value;
+    this.styles[n] = style;
+    if (shown !== undefined) this.shown.set(n, shown);
+    this.n++;
+  }
+
+  /** The sheet, of `most` cells at most, setting `full` where it has more */
+  sheet(name: string, most: number): ValueSheetIndex {
+    if (!this.inOrder) this.sort();
+    if (this.n > most) {
+      this.full = true;
+      this.n = most;
+    }
+    const { n, rows } = this;
+    let held = 0;
+    for (let i = 0; i < n; i++) if (i === 0 || rows[i] !== rows[i - 1]) held++;
+    const rowNumbers = new Int32Array(held), cellStart = new Int32Array(held + 1);
+    for (let i = 0, k = 0; i < n; i++) {
+      if (i > 0 && rows[i] === rows[i - 1]) continue;
+      rowNumbers[k] = rows[i];
+      cellStart[k++] = i;
+    }
+    cellStart[held] = n;
+    return {
+      name, rowNumbers, cellStart, cols: this.cols.slice(0, n),
+      cells: { types: this.types.slice(0, n), values: this.values.slice(0, n), styles: this.styles.slice(0, n), strings: this.strings, formats: this.formats, ...(this.shown.size ? { shown: this.shown } : {}) },
+    };
+  }
+
+  private sort(): void {
+    const { rows, cols, types, values, styles } = this;
+    // By row, column and then order, so the last at a place is the one kept
+    const order = Uint32Array.from({ length: this.n }, (_, i) => i).sort((a, b) => rows[a] - rows[b] || cols[a] - cols[b] || a - b);
+    const kept = order.filter((i, k) => types[i] !== 0 && !(k + 1 < order.length && rows[order[k + 1]] === rows[i] && cols[order[k + 1]] === cols[i]));
+    const by = <T extends Uint8Array | Uint16Array | Int32Array | Float64Array>(array: T): T => {
+      const sorted = new (array.constructor as new (length: number) => T)(kept.length);
+      for (let k = 0; k < kept.length; k++) sorted[k] = array[kept[k]];
+      return sorted;
+    };
+    this.rows = by(rows);
+    this.cols = by(cols);
+    this.types = by(types);
+    this.values = by(values);
+    this.styles = by(styles);
+    this.n = kept.length;
+  }
+}
+
 /**
  * A workbook used as a values file, its sheets in its order, each with
- * its cells that hold something, read from the cells SheetJS gives, not
- * the sheet's range, which one far cell makes large, in row then column
- * order; past MAX_VALUE_WORKBOOK_CELLS cells, so counted, the rest aren't
- * read, with `truncated` set. SheetJS reads it into rows of cells
- * (`dense`), which takes less than a cell by its address each.
+ * its cells that hold something, in row then column order; past
+ * MAX_VALUE_WORKBOOK_CELLS cells, so counted, the rest aren't read, with
+ * `truncated` set. Its sheets are inflated and read one at a time, straight
+ * into the arrays that are kept (see xlsx-workbook.ts).
  */
 export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   // A workbook is a zip archive, without which SheetJS would read text as
   // a sheet of its own
   if (!(data[0] === 0x50 && data[1] === 0x4b)) throw new Error('It isn\'t an .xlsx workbook.');
-  const wb = readWorkbook(data, { cellNF: true, cellDates: false, dense: true }, undefined, MAX_VALUE_XLSX_INFLATED);
-  const sheets: ValueSheetIndex[] = [];
+  const book = openWorkbook(data, MAX_VALUE_XLSX_INFLATED);
+  if (!book) return otherWorkbook(data);
+  const { formats, placeOf } = formatPlaces(book.date1904);
+  const styles = Uint16Array.from(book.formats, placeOf);
+  const store = new SheetStore(formats, book.strings);
+  return readSheets(store, book.sheets.map(sheet => ({
+    name: sheet.name,
+    read(most) {
+      const cells = sheet.cells();
+      store.start(cells.most, most);
+      while (cells.next()) store.add(cells.row, cells.col, cells.type, cells.value, cells.text, cells.style < 0 ? 0 : styles[cells.style]);
+    },
+  })));
+}
+
+/** The number formats given to `placeOf`, each once, the first General */
+function formatPlaces(date1904: boolean): { formats: CellFormat[]; placeOf: (code: string) => number } {
+  const formats: CellFormat[] = [];
+  const places = new Map<string, number>();
+  const placeOf = (code: string) => {
+    let place = places.get(code);
+    // As many as a cell's place among them can be, more than Excel's most
+    if (place === undefined) places.set(code, place = formats.length > 0xffff ? 0 : formats.push(new CellFormat(code, date1904)) - 1);
+    return place;
+  };
+  placeOf('General');
+  return { formats, placeOf };
+}
+
+/** Sheets read in order, to MAX_VALUE_WORKBOOK_CELLS cells in all, each by
+ *  its `read` to `store`, which keeps as many cells as it's given */
+function readSheets(store: SheetStore, sheets: { name: string; read: (most: number) => void }[]): ValueWorkbook {
+  const read: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
-  let truncated = false;
-  // The workbook's formats, each kept once, by its place plus 1
-  const formatList: string[] = [];
-  const formatPlace = new Map<string, number>();
-  for (const name of wb.SheetNames) {
-    const data = (wb.Sheets[name] as { '!data'?: (XLSX.CellObject | null | undefined)[][] } | undefined)?.['!data'] ?? [];
-    // SheetJS's cells of each sheet, once copied, for the collector, not
-    // kept with the workbook while the next sheet's are copied
-    delete wb.Sheets[name];
-    // Its rows that hold anything, found once, only those there gone
-    // through, as a row far down leaves the rest of a million holes, and
-    // as many cells as they hold, blank ones too
-    const held: number[] = [];
-    let most = 0;
-    for (const at in data) {
-      const r = Number(at);
-      const row = data[r];
-      if (!row) continue;
-      held.push(r);
-      most += row.length;
-    }
-    const rowNumbers: number[] = [];
-    const cellStart: number[] = [];
-    const cols = new Int32Array(most);
-    const types = new Uint8Array(most);
-    const kinds = new Uint8Array(most);
-    const numbers = new Float64Array(most);
-    const texts: (string | undefined)[] = [];
-    const strings = new Map<number, string>();
-    const formats = new Int32Array(most);
-    let n = 0;
-    read: for (const r of held) {
-      const row = data[r];
-      for (let c = 0; c < row.length; c++) {
-        const cell = row[c];
-        if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
-        if (left === 0) { truncated = true; break read; }
-        if (!shownText(cell).trim()) continue;
-        if (r > MAX_XLSX_ROW || c > MAX_XLSX_COL) continue;
-        left--;
-        if (rowNumbers.at(-1) !== r) {
-          rowNumbers.push(r);
-          cellStart.push(n);
-        }
-        cols[n] = c;
-        types[n] = cell.t.charCodeAt(0);
-        const v = cell.v;
-        if (typeof v === 'number') {
-          kinds[n] = VALUE_IS.number;
-          numbers[n] = v;
-        } else if (typeof v === 'boolean') {
-          kinds[n] = VALUE_IS.boolean;
-          numbers[n] = v ? 1 : 0;
-        } else if (typeof v === 'string') {
-          kinds[n] = v === cell.w ? VALUE_IS.text : VALUE_IS.string;
-          if (v !== cell.w) strings.set(n, v);
-        } else kinds[n] = VALUE_IS.none;
-        texts.push(cell.w);
-        if (typeof cell.z === 'string') {
-          let place = formatPlace.get(cell.z);
-          if (place === undefined) {
-            formatList.push(cell.z);
-            formatPlace.set(cell.z, place = formatList.length);
-          }
-          formats[n] = place;
-        }
-        n++;
-      }
-    }
-    cellStart.push(n);
-    // Where cells were skipped, as blank, only the cells kept
-    const fit = <T extends Uint8Array | Int32Array | Float64Array>(array: T): T => (n < most ? array.slice(0, n) as T : array);
-    sheets.push({
-      name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: fit(cols),
-      cells: { types: fit(types), kinds: fit(kinds), numbers: fit(numbers), texts, strings, formats: fit(formats), formatList },
-    });
-    if (truncated) break;
+  for (const { name, read: readSheet } of sheets) {
+    readSheet(left);
+    // One with more, not in order, may have one of its first past those kept
+    if (store.full && !store.inOrder) readSheet(Infinity);
+    const sheet = store.sheet(name, left);
+    read.push(sheet);
+    if (store.full) return { sheets: read, truncated: true };
+    left -= sheet.cols.length;
   }
-  return { sheets, truncated };
+  return { sheets: read, truncated: false };
+}
+
+/** A workbook with no XML for our reader, as an .xlsb or .ods file named
+ *  .xlsx, as SheetJS reads it, within an embed's limits, as it reads it all
+ *  first; or SheetJS's reason it's no workbook */
+function otherWorkbook(data: Uint8Array): ValueWorkbook {
+  const book = readWorkbook(data, { cellNF: true, cellDates: false, dense: true });
+  const { formats, placeOf } = formatPlaces(false);
+  const store = new SheetStore(formats, []);
+  return readSheets(store, book.SheetNames.map(name => ({
+    name,
+    read(most) {
+      const rows = (book.Sheets[name] as { '!data'?: (XLSX.CellObject | undefined)[][] } | undefined)?.['!data'] ?? [];
+      let size = 0;
+      for (const r in rows) size += rows[r].length;
+      store.start(size, most);
+      // Its rows that are there, as one far down leaves the rest holes
+      for (const r in rows) {
+        for (const c in rows[r]) {
+          const cell = rows[r][c];
+          if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined || Number(r) > MAX_XLSX_ROW || Number(c) > MAX_XLSX_COL) continue;
+          const text = cell.t === 'e' ? shownText(cell) : typeof cell.v === 'string' ? cell.v : undefined;
+          const type = cell.t === 'e' ? CELL.error : text !== undefined ? CELL.string : typeof cell.v === 'boolean' ? CELL.boolean : CELL.number;
+          store.add(Number(r), Number(c), type, Number(cell.v), text, placeOf(typeof cell.z === 'string' ? cell.z : 'General'), shownText(cell));
+        }
+      }
+    },
+  })));
 }
 
 /** A workbook's sheets as valueWorkbook reads them, each with its cells
