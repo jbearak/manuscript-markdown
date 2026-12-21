@@ -1285,7 +1285,7 @@ describe('a document\'s values from waves of one study, compared by row and colu
         const read = name.endsWith('.json') ? flattenJson(bytes as string) : name.endsWith('.dta') ? flattenDta(bytes as Uint8Array) : flattenTable(bytes as string, ',');
         return { read: 'error' in read ? undefined : read, prefix: prefix ?? '' };
       });
-      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.aliases && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
+      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.dotted && !read.lazy.view.aliases && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
       const given = lazy.warnings.some(warning => / is already given by /.test(warning));
       const differs = lazy.conflicts.some(([, message]) => /^Value .* but .* so it shows/.test(message));
       if (!byCells) {
@@ -3490,7 +3490,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
         const text = files['/p/' + line.split(' ')[0]];
         const flat = line.includes('.csv') ? flattenTable(text, ',') : line.includes('.yaml') ? flattenYaml(text) : flattenJson(text);
         if ('error' in flat) throw new Error(flat.error);
-        return { places: !!flat.lazy?.tree || !!flat.lazy?.view && !flat.lazy.view.aliases && !flat.lazy.view.columnRows.size, wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
+        return { places: !!flat.lazy?.tree || !!flat.lazy?.view && !flat.lazy.view.dotted && !flat.lazy.view.aliases && !flat.lazy.view.columnRows.size, wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
       });
       const set = read('/p/lazy' + i + '.md');
       const keys = [...set.values.keys()].slice(0, 6).concat(['k0', 'k1.est', 'm.k0.est', 'm1', 'conf.low', 'std', '0', '0.est']);
