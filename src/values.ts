@@ -602,7 +602,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       // one an earlier file's conflict has too is found there first
       if (nextMet(met!, n, i + 1) >= 0 || columns && columnGives(view.key(r))) {
         const key = view.key(r);
-        const by = rowConflict(rowFiles, mine, prefix + key);
+        const by = set.conflicts.has(prefix + key) ? undefined : rowConflict(rowFiles, mine, prefix + key);
         if (by !== undefined) rowMarks.set(key, set.files.indexOf(by) + 1);
       } else if (first.file !== absolute && viewsDisagree(first.lazy!.view!, met![i][n], view, r)) rowMarks.setCell(r, 0, set.files.indexOf(first.file) + 1);
     }
