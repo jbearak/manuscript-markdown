@@ -2,8 +2,11 @@
 // to the tree the `yaml` package's reader gives (packageYamlTree) on random
 // YAML, within what plainYamlTree reads and just past it: each text either
 // gives the same tree and warnings, or plainYamlTree leaves it to the package.
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, setDefaultTimeout } from 'bun:test';
 import { MAX_VALUE_DEPTH, MAX_YAML_NODES, packageYamlTree, plainYamlTree, yamlTree } from './yaml-values';
+
+// CI takes up to seven times as long as a laptop, past the 5 s a test has
+setDefaultTimeout(120_000);
 
 /** A seeded generator, so a failure names the text that gives it */
 function random(seed: number, rough: boolean) {
@@ -420,7 +423,7 @@ describe('plainYamlTree', () => {
     const started = performance.now();
     expect(packageYamlTree(lines.join('\n') + '\n')).toStrictEqual({ error: 'More than ' + MAX_YAML_NODES + ' values, or lists and mappings, counting each use of an alias' });
     expect(performance.now() - started).toBeLessThan(20_000);
-  }, 60_000);
+  }, 120_000);
 });
 
 describe('a tape past the most nodes it keeps', () => {
