@@ -2807,11 +2807,14 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   const order: number[] = [];
   let repeated = false;
   let dotted = false;
+  let transposed = false;
   const stata = /^(b|se|z|t|pvalue|ll|ul|df|crit|eform)$/i;
   for (let r = 1; r < grid.length; r++) {
     const text = grid.text(r, 0)?.trim() ?? '';
     if (!text) continue;
-    if (stata.test(text) || isEstimateName(text)) return undefined;
+    // A statistic's name, as a Stata matrix's rows' b and se, makes the
+    // table one tableEntries also reads by column (see columnRow)
+    if (stata.test(text) || isEstimateName(text)) transposed = true;
     const key = keyName(text);
     rowKeys[r] = key;
     if (key.includes('.')) dotted = true;
@@ -2919,18 +2922,46 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       for (const col of colKeys) yield rowKeys[r] + '.' + col;
     }
   });
+  // A table one of whose rows' keys is a statistic's name is read by
+  // column too, as tableEntries reads a Stata matrix: each column, but
+  // one a row's key names, a row of its own, its fields each keyed row's
+  // cell in it, the first of a key given twice marked as given twice
+  const columnRows = transposed ? colKeys.flatMap((key, i) => (rowIndex.has(key) ? [] : [i + 1])) : [];
+  const columnCache = new Map<number, ValueRow>();
+  const columnRow = (c: number): ValueRow => {
+    let row = columnCache.get(c);
+    if (row) return row;
+    const fields = new Map<string, Field>();
+    for (let r = 1; r < grid.length; r++) {
+      const key = rowKeys[r];
+      if (!key) continue;
+      const had = fields.get(key);
+      fields.set(key, had ? { ...had, duplicate: true } : leaf(r, c));
+    }
+    const first = fields.values().next().value!;
+    columnCache.set(c, row = { fields, line: grid.line(0), ...(first.cell !== undefined ? { cell: first.cell } : {}), column: true });
+    return row;
+  };
   const rowCache = new Map<number, ValueRow>();
   const flatRows = new LazyMap<ValueRow>(key => {
     const r = rowIndex.get(key);
-    if (r === undefined) return undefined;
+    if (r === undefined) {
+      const c = transposed ? colIndex.get(key) : undefined;
+      return c !== undefined && columnRows.includes(c) ? columnRow(c) : undefined;
+    }
     let row = rowCache.get(r);
     if (!row) {
       const fields = new Map<string, Field>();
       for (let c = 1; c <= colKeys.length; c++) fields.set(colKeys[c - 1], { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), ...belowOf(r, c) });
-      rowCache.set(r, row = { fields, line: grid.line(r) });
+      // Its first field's cell, as a .dta row's, as the eager reader's
+      const cell = fields.values().next().value?.cell;
+      rowCache.set(r, row = { fields, line: grid.line(r), ...(cell !== undefined ? { cell } : {}) });
     }
     return row;
-  }, () => order.map(r => rowKeys[r]));
+  }, function* () {
+    for (const r of order) yield rowKeys[r];
+    for (const c of columnRows) yield colKeys[c - 1];
+  });
   // A key's later rows, which the eager reader warns of as it reads them,
   // in its order: a value the same as the first row's is warned of, one
   // that differs shows its shortcode, as does a row with a field that does
@@ -2987,6 +3018,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }, function* () {
     for (let r = grid.firstCellRow; r < grid.length; r++) for (let c = 0; c < grid.width(r); c++) yield columnLetters(c) + (r - grid.firstCellRow + 1);
   });
+  // Its fields' names, a column row's its keyed rows' keys, for a values
+  // file line's defaults, made the first time they're asked for
+  let columns: Set<string> | undefined;
   // Its columns' names, for a missing key's warning (see missingHint)
   const headers: HeaderName[] = [];
   if (headerRow === undefined) {
@@ -2999,7 +3033,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   }
   // Its columns' keys, which a row gives, none where no row has a key, as
   // the eager reader's rows give none
-  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { columns: new Set(order.length ? colKeys : []), tops: () => new Set(order.map(r => firstPart(rowKeys[r]))) } };
+  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { get columns() { return columns ??= new Set(order.length ? [...colKeys, ...(columnRows.length ? order.map(r => rowKeys[r]) : [])] : []); }, tops: () => new Set([...order.map(r => firstPart(rowKeys[r])), ...columnRows.map(c => firstPart(colKeys[c - 1]))]) } };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {

@@ -99,6 +99,13 @@ for (const [label, rows, real] of [['CSV, 100k cells', 9_999, false], ['CSV, 1M 
   const file = csv(label.replace(/\W+/g, '-') + '.csv', table(rows, 'own', real));
   cases.push({ label, file, key: 'r' + (rows - 1) + '.c8', reader: ['read.csv', 'utils', 'tail(x$c8, 1)'], docx: real });
 }
+{
+  // Keys of their own, one of them B, as a trial's arm, which a Stata
+  // matrix's statistic's name is too
+  const data = table(99_999, 'own', true);
+  data.keys[100] = 'B';
+  cases.push({ label: 'CSV, 1M cells, one key B', file: csv('one-b.csv', data), key: 'r0.c8', reader: ['read.csv', 'utils', 'x$c8[1]'] });
+}
 cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.csv', table(99_999, 'groups', true)), key: 'f.c8', reader: ['read.csv', 'utils', 'x$c8[1]'] });
 // A survival panel's rows, a subject's nine periods, its column named
 // interval a period's number, not an interval's heading

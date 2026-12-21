@@ -64,7 +64,7 @@ function snapshot(flat: FlatValues) {
     order: [...flat.values.keys()],
     rowOrder: [...flat.rows.keys()],
     values: [...flat.values.entries()].map(([key, field]) => [key, shown(field.value), field.parent ?? '', field.name ?? '', field.line, belows(field)]).sort(),
-    rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line, belows(field)])]).sort(),
+    rows: [...flat.rows.entries()].map(([key, row]) => [key, row.line, row.cell ?? '', !!row.column, [...row.fields].map(([name, field]) => [name, shown(field.value), field.line, belows(field), !!field.duplicate])]).sort(),
     cells: [...(flat.cells ?? new Map()).entries()].map(([address, field]) => [address, shown(field.value), field.line, belows(field)]).sort(),
     lists: [...flat.lists.keys()].sort(),
     headers: (flat.headers ?? []).map(header => JSON.stringify(header)).sort(),
@@ -834,5 +834,26 @@ describe('a values file\'s size', () => {
     expect(set.warnings).toContain('Values file big.json is larger than 16 MB, so it wasn\'t read.');
     expect(set.warnings.some(warning => warning.includes('big.csv is larger'))).toBe(false);
     expect(set.values.get('99999.c8')).toEqual({ kind: 'number', text: '0.123456789012345' });
+  });
+});
+
+describe('a table one of whose keys is a statistic\'s name', () => {
+  test.each([
+    // Unique ids, one of them B, as a trial's arm or a grade
+    ['id,c0,c1\nA,1,2\nB,3,4\nC,5,6\n'],
+    // A Stata matrix's statistics, b given twice, and a column a key names
+    ['parm,b,se,y\nb,1,2,3\nse,0.1,0.2,0.3\nb,9,9,9\nx,7,8,9\n'],
+    // A trial's arms, each given again
+    ['arm,score,age\nA,1,30\nB,2,40\nA,3,50\nB,2,60\n'],
+    // Mean and Median rows, a blank-keyed row among them
+    ['stat,age,bmi\nMean,40,25\n,1,2\nMedian,39,24\n'],
+  ])('%j is read lazily, by column too, as the eager reader reads it', (text: string) => {
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+    expect([...read.rows.values()].some(row => row.column)).toBe(true);
   });
 });
