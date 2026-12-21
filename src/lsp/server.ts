@@ -1361,9 +1361,12 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
-	const cached = valueSets.get(owner.uri);
 	// A first var shortcode starts the look for _variables.yml
 	const looks = discovering && (usesVar(ownerText) || owner !== doc && usesVar(text));
+	// Kept apart by whether it looks, as a paper and its section may
+	// differ, so neither displaces the other's
+	const cacheKey = owner.uri + (looks ? '#looks' : '');
+	const cached = valueSets.get(cacheKey);
 	// Not a set with a stale file, which a commit, changing no time, may
 	// have made current, after as long as git's answers are kept
 	if (cached && cached.frontmatter === frontmatter && cached.looks === looks && (!cached.set.stale.size || Date.now() - cached.at < 10_000)) {
@@ -1371,7 +1374,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
 	}
 	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
-	valueSets.set(owner.uri, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
+	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
 	return { set, listed: !discovering || set.files.length > 0 };
 }
 

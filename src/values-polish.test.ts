@@ -262,10 +262,18 @@ describe('CodeRabbit on #954', () => {
     expect(shownValue(set, '0.estimate', { format: 'est-ci' }).text).toBeUndefined();
   });
 
-  test('commits decide, though the checkout\'s times say otherwise', () => {
+  test('commits only clear what the times say, as a rerun with the same bytes commits nothing', () => {
     const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/a.R': 'x\n' };
     const markdown = '---\nvalues: m.csv from=a.R\n---\n';
-    expect(readValues(markdown, '/paper/commit-order.md', resolver(files, { '/paper/m.csv': 2000, '/paper/a.R': 1000 }, { '/paper/m.csv': 4000, '/paper/a.R': 5000 })).warnings).toHaveLength(1);
+    expect(readValues(markdown, '/paper/commit-order.md', resolver(files, { '/paper/m.csv': 2000, '/paper/a.R': 1000 }, { '/paper/m.csv': 4000, '/paper/a.R': 5000 })).warnings).toEqual([]);
+  });
+
+  test('a record\'s term or place yields to the file\'s own key', () => {
+    expect(read('e.json', '{"m":[{"term":"x","estimate":2}],"m.x.estimate":9}').warnings).toEqual([]);
+    expect(shownValue(read('e.json', '{"m":[{"term":"x","estimate":2}],"m.x.estimate":9}'), 'm.x.estimate', {})).toEqual({ text: '9' });
+    expect(read('f.json', '[{"term":"x","estimate":2,"0":{"estimate":9}}]').warnings).toEqual([]);
+    expect(shownValue(read('f.json', '[{"term":"x","estimate":2,"0":{"estimate":9}}]'), '0.estimate', {})).toEqual({ text: '9' });
+    expect(shownValue(read('g.json', '{"x":{"estimate":7},"m":[{"term":"x","estimate":2},{"term":"y","estimate":3}]}'), 'x.estimate', {})).toEqual({ text: '7' });
   });
 
   test('style=sci of a number whose shift is past 400 places', () => {

@@ -468,7 +468,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
         // Both committed unchanged, as a fresh clone's, whose file times are
         // the checkout's: their commits' order decides
-        else if (written !== undefined && !set.stale.has(absolute) && (committedLater(resolver, absolute, written, dependency, changed) ?? changed > written)) {
+        // Commits only clear what the times say: a rerun that writes the same
+        // bytes commits nothing, so a commit order alone could warn forever
+        else if (written !== undefined && changed > written && !set.stale.has(absolute) && committedLater(resolver, absolute, written, dependency, changed) !== false) {
           const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
           set.stale.set(absolute, message);
           issue(message);
@@ -724,6 +726,10 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const conflicts = new Map<string, string>();
   // The leaves visited, each of which is its own field the first time
   const claimed = new WeakSet<ValueTree>();
+  // The keys and rows a record's term or place gives, which yield to the
+  // file's own (see visit)
+  const namedKeys = new Set<string>();
+  const namedRows = new Set<string>();
   // The first row of each key a file writes as a row, not a layout's
   // repeat, with where it is
   const ordinary = new Map<string, { fields: Map<string, Field>; place: string; cell?: string }>();
@@ -745,7 +751,11 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // A modelsummary term's own key wins over a statistic alias that
       // only formats read, as term `age.std.error` over `age`'s std.error
       if (had && node.alias && !(node.alias === 'model' && had.alias === 'format')) return;
-      if (had && !had.alias) {
+      // A record's key by its term or place yields to a key the file gives
+      // itself, before or after it, as `m.x.estimate` beside `m`'s records
+      if (had && named) return;
+      const aliased = had !== undefined && namedKeys.delete(key);
+      if (had && !had.alias && !aliased) {
         const places = node.cell !== undefined && had.cell !== undefined ? had.cell + ' and ' + node.cell : 'lines ' + (had.line + 1) + ' and ' + (node.line + 1);
         if (node.repeated === 'layout') {
           // A layout's repeat, which nobody reads
@@ -770,6 +780,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
           field.name = name;
         }
         values.set(key, field);
+        if (named) namedKeys.add(key);
       }
     } else if (node.kind === 'object') {
       // Only direct members belong to this row. Never reconstruct it by
@@ -790,7 +801,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         if (!node.column) visit(child, full, owner, safe, named);
       }
       // Two ordinary rows of one key whose fields differ: neither shows
-      const plain = key && index.size && !node.column && !node.repeated;
+      const plain = key && index.size && !node.column && !node.repeated && !named;
       const earlier = plain ? ordinary.get(key) : undefined;
       if (plain && !earlier) ordinary.set(key, { fields: new Map(index), place: String((node.line ?? -1) + 1), cell: node.cell });
       // Its fields' own keys are warned of, so it's warned of where it's used
@@ -805,7 +816,10 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       // Every earlier row's fields, kept together, so a third row that
       // differs only from the second is found too
       if (earlier) for (const [field, value] of index) if (!earlier.fields.has(field)) earlier.fields.set(field, value);
-      if (key && index.size && (!rows.has(key) || rows.get(key)?.column && !node.column)) {
+      // A row by a record's term yields to the file's own row of its key
+      if (key && index.size && (named ? !rows.has(key) : !rows.has(key) || namedRows.has(key) || rows.get(key)?.column && !node.column)) {
+        if (named) namedRows.add(key);
+        else namedRows.delete(key);
         const first = index.values().next().value!;
         rows.set(key, { fields: index, line: node.line ?? first.line, cell: node.cell ?? first.cell, column: node.column });
       }
