@@ -22,21 +22,37 @@ type Random = ReturnType<typeof random>;
 
 const NUMBERS = ['1', '0', '-0', '-0.5', '1e5', '1E+2', '1.5e-3', '.5', '1.', '0x1F', '0o17', '+1', '1_000', '007', '12345678901234567890', '-10.25', '.inf', '-.Inf', '.nan', 'NaN'];
 const MISSING = ['null', 'Null', 'NULL', '~', 'nULL', 'none'];
-const WORDS = ['yes', 'no', 'true', 'False', 'on', 'x', 'a b', 'x1', '(Intercept)', 'age:sex', 'std.error', 'é', '中文', '😀 ok', 'x,y', 'a=b', 'say "hi"', 'it\'s', 'back\\slash', '50%', 'a|b', 'x>y', 'a-b'];
+const WORDS = ['yes', 'no', 'true', 'False', 'on', 'x', 'a b', 'x1', '(Intercept)', 'age:sex', 'std.error', 'é', '中文', '😀 ok', 'x,y', 'a=b', 'say "hi"', 'it\'s', 'back\\slash', '50%', 'a|b', 'x>y', 'a-b', 'a#b', 'C#', 'a:b:c'];
+// Text that's a plain scalar only in quotes
+const QUOTED = ['a # b', 'x: y', '# x', '- x', '[a]', '{a}', 'a: #b', '&a', '*a', '!a', '|', '> x', ' lead', 'trail ', 'x:', '', '\'', '"', '?', ': x', '---'];
+// Characters short random text is made of, every leading character a scalar
+// or key may have
+const CHARACTERS = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCXYZ[\\]^_`abcxyz{|}~é中';
 // Text YAML reads as something other than a plain scalar, or as more than one
 const ODD = ['a: b', 'a:', 'a #b', '#a', '- x', '-', '?', '? x', ':', ': x', '?x', ':x', '-x', '[a]', '{a: 1}', '[]', '&a x', '*a', '!t x', '!!str 1', '|', '>', '%x', '@x', '`x', '---', '...', '--- x', 'a, b', 'a]', 'x #', '<<'];
 const KEYS = ['a', 'b', 'c', 'a', 'term', 'estimate', 'std.error', 'p.value', 'conf.low', '1', '0.5', '~', 'null', 'yes', 'a b', 'x:y', 'k#1', 'é', '中', '-k', '.k', '(Intercept)', 'a.b.c', ''];
 
+/** One to six random characters */
+function randomText(r: Random): string {
+  let text = '';
+  for (let n = 1 + r.int(6); n > 0; n--) text += r.pick([...CHARACTERS]);
+  return text;
+}
+
 function scalarText(r: Random): string {
   if (r.rough && r.chance(0.04)) return r.pick(ODD);
+  if (r.chance(0.1)) return r.rough ? randomText(r) : '\u0000' + r.pick([randomText(r), r.pick(QUOTED)]);
   if (r.chance(0.35)) return r.pick(NUMBERS);
   if (r.chance(0.15)) return r.chance(0.3) ? '' : r.pick(MISSING);
   return r.pick(WORDS);
 }
 
-/** A scalar as YAML writes it: plain, in single quotes or in double quotes */
+/** A scalar as YAML writes it: plain, in single quotes or in double quotes,
+ *  and always quoted after a \0 */
 function scalar(r: Random, text: string): string {
-  const style = r.int(10);
+  const quote = text.startsWith('\u0000');
+  if (quote) text = text.slice(1);
+  const style = quote ? 6 + r.int(4) : r.int(10);
   if (style < 6) return text;
   if (style < 8 || (!r.rough && /["\\]/.test(text))) return '\'' + text.replace(/'/g, '\'\'') + '\'';
   // An escape now and then, which plainYamlTree leaves to the package
@@ -45,9 +61,12 @@ function scalar(r: Random, text: string): string {
 }
 
 function key(r: Random): string {
-  const name = r.rough && r.chance(0.05) ? r.pick(ODD) : r.pick(KEYS);
+  const odd = r.rough && r.chance(0.05);
+  const made = !odd && r.chance(0.1);
+  const name = odd ? r.pick(ODD) : made ? randomText(r) : r.pick(KEYS);
   const style = r.int(10);
-  if (style < 7 && name !== '') return name;
+  // Random text is plain only in rough text
+  if (style < 7 && name !== '' && (r.rough || !made)) return name;
   if (style < 9 || (!r.rough && /["\\]/.test(name))) return '\'' + name.replace(/'/g, '\'\'') + '\'';
   return '"' + name.replace(/["\\]/g, c => '\\' + c) + '"';
 }
