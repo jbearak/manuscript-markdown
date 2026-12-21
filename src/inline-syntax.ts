@@ -310,7 +310,7 @@ const VALUE_OPTION_CHAR_RE = /[A-Za-z0-9_.-]/;
  * digits, `_`, `-` and `.`, not starting or ending with `.`, none of which
  * is syntax anywhere a shortcode can be, as a table's cell or a tracked
  * change (values.ts gives a file's other characters in names as `_`). An
- * option's name and value are of the key's characters. A backslash before the first { makes it text, which
+ * option's name and value are of the key's characters, each name once. A backslash before the first { makes it text, which
  * markdown-it's escape rule reads before this does.
  *
  * Linear time: it reads forward once from `start`, and none of the
@@ -338,6 +338,8 @@ export function valueSpanAt(src: string, start: number, max = src.length): Value
     while (at < max && VALUE_OPTION_CHAR_RE.test(src[at])) at++;
     if (at === nameFrom || src[at] !== '=') return undefined;
     const name = src.slice(nameFrom, at++);
+    // An option given twice is two instructions, neither surely meant
+    if (Object.hasOwn(options, name)) return undefined;
     const valueFrom = at;
     while (at < max && VALUE_OPTION_CHAR_RE.test(src[at])) at++;
     if (at === valueFrom) return undefined;
@@ -389,6 +391,10 @@ export function valueNearMissAt(src: string, start: number, max = src.length): V
   if (key !== written) reasons.push('a key has only letters, digits, `_`, `.` and `-`, other characters as `_`, as `' + key + '`');
   const options = words.slice(2).map(option => option.replace(/^([A-Za-z0-9_.-]+)=(["'])(.*)\2$/, (_, optionName: string, _quote: string, value: string) => optionName + '=' + value));
   if (options.some((option, i) => option !== words[i + 2])) reasons.push('an option\'s value isn\'t in quotes');
+  // An option given twice, which no fix can choose between
+  const names = options.map(option => option.split('=')[0]);
+  const twice = names.find((name, i) => names.indexOf(name) !== i);
+  if (twice) return { end, message: 'It isn\'t read as a value: `' + twice + '=` is given twice. Keep one.' };
   const fix = '{{< ' + [name, key, ...options].join(' ') + ' >}}';
   const fixed = valueSpanAt(fix, 0);
   if (!reasons.length || !fixed || fixed.end !== fix.length) {

@@ -358,7 +358,13 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (role && errors[role]) { fail(errors[role]!); continue; }
     const located = role && parts[role];
     const field = row?.fields.get(name);
-    const from = located ? located.from : field && { name, field };
+    let from = located ? located.from : field && { name, field };
+    // {p}, where no field is named p: the row's p-value, by p= or its name
+    if (name === 'p' && !located && !(field && !options.p)) {
+      const found = pValueField(row, options.p ?? row?.defaults.p, sibling ? { name: entry!.name!, field: ownField! } : !row && ownField ? { name: key, field: ownField } : undefined);
+      if (typeof found === 'string') { fail(found); continue; }
+      from = found;
+    }
     if (!from || !located && from.field.value.kind === 'missing') { fail('Missing field {' + name + '}.'); continue; }
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const value = from.field.value;
@@ -407,6 +413,27 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     chunks.push(chunk);
   }
   result.text = chunks.join('');
+}
+
+/** A p-value field's name, as broom's `p.value`, Stata's `pvalue` or `p`,
+ *  regsave's `pval`, R's summary() `Pr(>|t|)` or Stata's `P>|z|` give it,
+ *  lowercased without other characters */
+const P_NAMES = new Set(['p', 'pvalue', 'pvalues', 'pval', 'pt', 'pz', 'prt', 'prz', 'prf', 'prchi', 'prchisq']);
+const isPName = (name: string) => P_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
+
+/** The field {p} shows: `mapped`, p= of the shortcode or the file, where
+ *  given; `own`, a key itself a p-value, as `age.p.value`, or a key with no
+ *  row, as a JSON scalar; else the row's one field named as a p-value; or
+ *  why none */
+function pValueField(row: LoadedRow | undefined, mapped: string | undefined, own: { name: string; field: Field } | undefined): { name: string; field: Field } | string {
+  if (mapped) {
+    const field = row?.fields.get(mapped);
+    return field ? { name: mapped, field } : 'No field for p=' + mapped + '.';
+  }
+  if (own && (!row || isPName(own.name))) return own;
+  const found = [...row?.fields ?? []].filter(([name]) => isPName(name));
+  if (found.length === 1) return { name: found[0][0], field: found[0][1] };
+  return found.length ? 'Several fields could be the p-value: ' + found.map(([name]) => name).join(', ') + '. Choose one with p=.' : 'No p-value field for {p}. Choose one with p=.';
 }
 
 /** A format with a placeholder's own over it (see PlaceholderFormat) */

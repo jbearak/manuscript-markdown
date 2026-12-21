@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { EmbedResolver } from './embed-preprocess';
 import { readRegularFileSync } from './regular-file';
+import { committedTime } from './git-times';
 
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
@@ -115,6 +116,7 @@ export function createEmbedFileCache({
 		modifiedTime(absolutePath: string): number | undefined {
 			try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
 		},
+		committedTime,
 	};
 	return {
 		resolver,

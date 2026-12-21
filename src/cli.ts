@@ -8,6 +8,7 @@ import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalize
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
 import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
+import { committedTime } from './git-times';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
@@ -429,6 +430,7 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
     modifiedTime(absolutePath: string): number | undefined {
       try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
     },
+    committedTime,
   };
 }
 
@@ -437,6 +439,15 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
 async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number }> {
   const { checkDocxValues } = await import('./value-staleness');
   return checkDocxValues(docx, markdown, mdPath, fileResolver(), name);
+}
+
+/** The warnings of `markdown`'s values, each where it is (see
+ *  locatedValueWarnings), and whether its frontmatter sets value-strict */
+async function locatedWarnings(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver) {
+  const { readValues } = await import('./values');
+  const { locatedValueWarnings } = await import('./value-resolve');
+  const set = readValues(markdown, inputPath, resolver);
+  return { warnings: locatedValueWarnings(markdown, set, inputPath), strict: !!set.strict };
 }
 
 /** --check: whether a .docx's values match what the Markdown's files give
@@ -465,7 +476,10 @@ async function runResolvedMarkdown(options: CliOptions) {
   const { resolvedMarkdown } = await import('./value-resolve');
   const set = readValues(markdown, options.inputPath, fileResolver());
   const result = resolvedMarkdown(markdown, set);
-  const problems = [...new Set([...set.warnings, ...result.warnings])];
+  const { locatedValueWarnings } = await import('./value-resolve');
+  const problems = locatedValueWarnings(markdown, set, options.inputPath).map(warning => warning.located);
+  // A grid cell's own warning, which no value has
+  for (const warning of result.warnings) if (!problems.some(problem => problem.endsWith(': ' + warning))) problems.push(options.inputPath + ': ' + warning);
   if ((options.strict || set.strict) && problems.length) {
     const { ValueStrictError } = await import('./md-to-docx');
     throw new ValueStrictError(problems);
@@ -662,6 +676,13 @@ async function runMdToDocx(options: CliOptions) {
   const authorName = resolveAuthor(options.authorName);
 
   const embedResolver = fileResolver();
+  // Its values' warnings, each where it is, which --strict stops at before
+  // export writes anything
+  const located = await locatedWarnings(markdown, options.inputPath, embedResolver);
+  if ((options.strict || located.strict) && located.warnings.length) {
+    const { ValueStrictError } = await import('./md-to-docx');
+    throw new ValueStrictError(located.warnings.map(warning => warning.located));
+  }
 
   const result = await convertMdToDocx(markdown, {
     bibtex,
@@ -679,7 +700,9 @@ async function runMdToDocx(options: CliOptions) {
     strictValues: options.strict,
   });
 
-  const warnings = [...result.warnings];
+  // A value's warning with where it is, in place of export's own
+  const valueWarnings = new Set(result.valueWarnings);
+  const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);

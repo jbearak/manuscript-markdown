@@ -96,7 +96,7 @@ describe('a value\'s options', () => {
   test('an option it doesn\'t know is warned of, with the one meant', () => {
     expect(shownValue(set(), 'age.estimate', { digts: '1' })).toEqual({ text: '41.237', warning: '`digts=` isn\'t an option; did you mean `digits=`?' });
     expect(shownValue(set(), 'n', { cii: '95' }).warning).toBe('`cii=` isn\'t an option; did you mean `ci=`?');
-    expect(shownValue(set(), 'n', { colour: 'red' }).warning).toBe('`colour=` isn\'t an option; the options are `digits=`, `format=`, `est=`, `lo=`, `hi=`, `ci=`, `style=`, `sig=`, `leading-zero=`.');
+    expect(shownValue(set(), 'n', { colour: 'red' }).warning).toBe('`colour=` isn\'t an option; the options are `digits=`, `format=`, `est=`, `lo=`, `hi=`, `ci=`, `p=`, `style=`, `sig=`, `leading-zero=`.');
   });
 
   test('a digits= it can\'t read shows the shortcode, not an unrounded number', () => {

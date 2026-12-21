@@ -114,7 +114,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
 | `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools) filled in, for other tools | — |
 | `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, and fail if any does | — |
-| `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does | `false` |
+| `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:` | `false` |
 | `--help` | both | Show help message | — |
 | `--version` | both | Show version number | — |
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |

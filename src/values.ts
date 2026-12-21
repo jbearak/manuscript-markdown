@@ -51,7 +51,7 @@ export interface ValueSource { file: string; line: number; cell?: string }
  *  groups of three digits, where they're set and not `source` */
 export interface ValueFormat extends NumberStyle { digits?: number; decimalMark?: string; grouping?: string }
 
-export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string }
+export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string; p?: string }
 export interface Field {
   line: number;
   cell?: string;
@@ -215,7 +215,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     if (option?.[1] === 'prefix') file.prefix = option[2];
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
     else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
-    else if (option && /^(est|lo|hi|ci)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
+    else if (option && /^(est|lo|hi|ci|p)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
 }
@@ -271,6 +271,15 @@ export function readsDependency(path: string): boolean {
   return !!lastRead?.set.dependencies.includes(path);
 }
 
+/** Whether git committed both the values file `file`, its time `written`,
+ *  and its script `script`, its time `changed`, unchanged since, the
+ *  script no later than the file */
+function committedFirst(resolver: EmbedResolver, file: string, written: number, script: string, changed: number): boolean {
+  const fileCommit = resolver.committedTime?.(file, written);
+  const scriptCommit = fileCommit === undefined ? undefined : resolver.committedTime?.(script, changed);
+  return fileCommit !== undefined && scriptCommit !== undefined && scriptCommit <= fileCommit;
+}
+
 /** Whether frontmatter has a `values:` key, even one listing nothing */
 function listsValues(markdown: string): boolean {
   const range = frontmatterRange(markdown);
@@ -306,6 +315,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Retain the reader's index. Only a format needs a field's parent,
   // so avoid copying every field into another map when loading large files.
   const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
+  // Each file's cells by address, in order, from which set.cells is built
+  // the first time it's read, as a large table's are seldom all used
+  const cellFiles: { cells: Map<string, Field>; prefix: string; file: string }[] = [];
   function entry(full: string): IndexedField | undefined {
     for (const { read, prefix, file } of loaded) {
       if (!full.startsWith(prefix)) continue;
@@ -318,6 +330,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
   }
   const set: ValueSet = { rows: new Map(), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: new Map(), cells: new Map(), conflicts: new Map(), stale: new Map(), dependencies: [], unread: [], sources: new Map(), files: [], warnings: [], format: {} };
+  let cells: ValueSet['cells'] | undefined;
+  Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
   const lines = range ? markdown.slice(range.yamlStart, range.closingStart).split('\n') : [];
   set.templates = templatesOf(lines, range ? markdown.slice(0, range.yamlStart).split('\n').length - 1 : 0, set.issues);
@@ -380,7 +394,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
     for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
     const fullKey = (key: string) => file.prefix ? file.prefix + '.' + key : key;
-    const defaults: Mapping = { est: file.est, lo: file.lo, hi: file.hi, ci: file.ci };
+    const defaults: Mapping = { est: file.est, lo: file.lo, hi: file.hi, ci: file.ci, p: file.p };
     const issue = (message: string) => {
       set.issues.push({ line: file.line, message });
       set.warnings.push(message);
@@ -399,7 +413,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         set.dependencies.push(dependency);
         const changed = resolver.modifiedTime(dependency);
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
-        else if (written !== undefined && changed > written && !set.stale.has(absolute)) {
+        // Both committed unchanged, as a fresh clone's, whose file times are
+        // the checkout's: their commits' order decides
+        else if (written !== undefined && changed > written && !set.stale.has(absolute) && !committedFirst(resolver, absolute, written, dependency, changed)) {
           const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
           set.stale.set(absolute, message);
           issue(message);
@@ -464,20 +480,15 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       const full = fullKey(key);
       if (!set.conflicts.has(full)) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
     }
-    // Its cells by address, of which a file without a prefix gives the
-    // same as another's, as two CSV files' B2, which is warned of once
-    let clash: string | undefined;
-    for (const [address, entry] of read.cells ?? []) {
-      const key = file.prefix ? file.prefix + '.' + address : address;
-      const lower = key.toLowerCase();
-      const had = set.cells.get(lower);
-      if (had) {
-        clash ??= had.source.file;
-        continue;
-      }
-      set.cells.set(lower, { key, field: entry, prefix: file.prefix ? file.prefix + '.' : '', value: entry.value, source: { file: absolute, line: entry.line, ...(entry.cell ? { cell: entry.cell } : {}) } });
+    // Its cells by address, indexed only where a shortcode or completion
+    // asks (see cellIndex), of which a file with the prefix of another's
+    // gives the same, as two CSV files' B2, which is warned of once
+    if (read.cells?.size) {
+      const prefix = file.prefix ? file.prefix + '.' : '';
+      const earlier = cellFiles.find(other => other.prefix.toLowerCase() === prefix.toLowerCase() && [...read.cells!.keys()].some(address => other.cells.has(address)));
+      if (earlier) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + earlier.file + ', which are used; give one of them a prefix=.');
+      cellFiles.push({ cells: read.cells, prefix, file: absolute });
     }
-    if (clash) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + clash + ', which are used; give one of them a prefix=.');
   }
   // A modelsummary term may fill a free key only after every ordinary
   // value has had its turn, including values in later files.
@@ -638,6 +649,8 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
   const rows = new Map<string, ValueRow>();
   const lists = new Map<string, FlatField>();
   const conflicts = new Map<string, string>();
+  // The leaves visited, each of which is its own field the first time
+  const claimed = new WeakSet<ValueTree>();
   // The first row of each key a file writes as a row, not a layout's
   // repeat, with where it is
   const ordinary = new Map<string, { fields: Map<string, Field>; place: string; cell?: string }>();
@@ -671,8 +684,10 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         }
       } else {
         // JSON leaves have one path. Tables reuse leaves for shorthand
-        // and sheet-qualified keys, which can have different parents.
-        const field: FlatField = parent && !uniqueLeaves ? { ...node } : node;
+        // and sheet-qualified keys, which can have different parents: a
+        // leaf is its own field the first time, and copied after
+        const field: FlatField = parent && !uniqueLeaves && claimed.has(node) ? { ...node } : node;
+        claimed.add(node);
         if (parent) {
           field.parent = parent;
           field.name = name;
@@ -715,10 +730,50 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       const list = fieldOf(node);
       if (key && list && !values.has(key) && !lists.has(key)) lists.set(key, { ...list, parent, name });
       node.items.forEach((child, index) => visit(child, key ? key + '.' + index : String(index)));
+      // A data frame's records, as jsonlite writes broom::tidy(), each also by
+      // its term, as a table's row is, so `wt.estimate` and `wt` with a format
+      const field = recordKeyField(node.items);
+      if (field) {
+        for (const child of node.items) {
+          const term = (child as Extract<ValueTree, { kind: 'object' }>).entries.find(([name]) => name === field)![1] as Field;
+          const name = keyName((term.value as { text: string }).text);
+          visit(child, key ? key + '.' + name : name);
+        }
+      }
     }
   };
   visit(tree, '');
   return { values, warnings, rows, lists, ...(conflicts.size ? { conflicts } : {}) };
+}
+
+/** The fields that name a data frame's records, as broom's `term`, Stata's
+ *  `parm` and `var`, or jsonlite's `_row` for row names */
+const RECORD_KEY_FIELDS = ['term', 'variable', 'parm', 'var', 'parameter', 'Parameter', 'Variable', 'rowname', '_row'];
+
+/** The field that names each of `items`, records of a data frame: the
+ *  first of RECORD_KEY_FIELDS each has as text, if each's is a name */
+function recordKeyField(items: ValueTree[]): string | undefined {
+  if (items.length < 2 || !items.every(item => item.kind === 'object')) return undefined;
+  const records = items as Extract<ValueTree, { kind: 'object' }>[];
+  return RECORD_KEY_FIELDS.find(field => records.every(record => {
+    const entry = record.entries.find(([name]) => name === field)?.[1];
+    return entry?.kind === 'leaf' && entry.value.kind === 'string' && entry.value.text.trim() !== '';
+  }));
+}
+
+/** The cells of `files`, in order, by their keys lowercased, as Excel reads
+ *  addresses without regard to case, the first file's where two give one
+ *  (see ValueSet.cells) */
+function cellIndex(files: { cells: Map<string, Field>; prefix: string; file: string }[]): ValueSet['cells'] {
+  const index: ValueSet['cells'] = new Map();
+  for (const { cells, prefix, file } of files) {
+    for (const [address, field] of cells) {
+      const key = prefix + address;
+      const lower = key.toLowerCase();
+      if (!index.has(lower)) index.set(lower, { key, field, prefix, value: field.value, source: { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) } });
+    }
+  }
+  return index;
 }
 
 /** Whether two rows agree: each field both have has the same value in
@@ -916,7 +971,7 @@ export function rowExample(set: ValueSet, key: string) {
 }
 
 /** The options a value's shortcode reads */
-export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', ...STYLE_OPTIONS];
+export const VALUE_OPTIONS = ['digits', 'format', 'est', 'lo', 'hi', 'ci', 'p', ...STYLE_OPTIONS];
 
 const validDigits = (digits: string) => digits === 'source' || /^\d{1,2}$/.test(digits);
 const invalidDigits = (key: string, digits: string) => '`digits=' + digits + '` isn\'t source or a number from 0 to 99, so `' + key + '` shows its shortcode.';
@@ -1032,6 +1087,13 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
     : value.excel ? excelNumberText(value.text, value.excel, format)
     : { text: formattedNumber(value.text, format) };
   if (shown.text === undefined) return shown;
+  // A number not zero that its digits round to zero, as 2.6e-20 to 0.00,
+  // which shows, with a warning: it reads as none
+  const source = value.excel ? String(value.excel.raw) : value.text;
+  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2'
+    && !/[1-9]/.test(shown.text) && /[1-9]/.test(source.replace(/[eE].*$/, ''))) {
+    return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + ' digits. Add style=sci, or style=p for a p-value, to show it.' };
+  }
   // A number written with an exponent, as R writes a tiny p-value, which no
   // manuscript shows, unless its format is scientific
   if (!shown.warning && /\d[eE][+-]?\d/.test(shown.text) && value.excel?.kind !== 'scientific') {
@@ -1052,7 +1114,8 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   const halfEven = format.rounding === 'half-even' && !value.excel;
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
-  if (format.style === 'p') {
+  if (format.style === 'sci') return { text: scientific(source, format, marks, halfEven) };
+  if (format.style === 'p' || format.style === 'p2') {
     // Compared as the decimal written, not as a binary number, so
     // 1.00000000000000001 is past 1 and 0.00099999999999999999 below 0.001
     const plain = plainDecimal(source);
@@ -1060,9 +1123,14 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
     if (plain === undefined || plain.startsWith('-') || integer !== '0' && !(integer === '1' && /^0*$/.test(fraction))) {
       return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
     }
-    const digits = Math.max(1, format.digits ?? 3);
-    const smallest = '0.' + '0'.repeat(digits - 1) + '1';
-    if (integer === '0' && /^0*$/.test(fraction.slice(0, digits))) return { text: '< ' + formattedNumber(smallest, marks) };
+    // p2: three digits below 0.01, where 0.001 is the smallest it shows,
+    // and two at or above it, a 0.00995 that rounds to 0.010 written 0.01
+    const nejm = format.style === 'p2';
+    const below = integer === '0' && /^0$|^00/.test(fraction.padEnd(2, '0'));
+    const three = nejm && below && roundedNumber(plain, 3, halfEven) !== '0.010';
+    const digits = nejm ? (three ? 3 : 2) : Math.max(1, format.digits ?? 3);
+    const smallest = nejm ? '0.001' : '0.' + '0'.repeat(digits - 1) + '1';
+    if (integer === '0' && /^0*$/.test(fraction.slice(0, smallest.length - 2))) return { text: '< ' + formattedNumber(smallest, marks) };
     const rounded = roundedNumber(plain, digits, halfEven);
     if (!rounded.startsWith('0')) return { text: '> ' + formattedNumber('0.' + '9'.repeat(digits), marks) };
     return { text: formattedNumber(rounded, marks) };
@@ -1073,6 +1141,28 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   if (format.sig !== undefined) plain = significant(plain, format.sig, halfEven);
   else if (format.digits !== undefined) plain = roundedNumber(plain, format.digits, halfEven);
   return { text: formattedNumber(plain, marks) + (percent ? '%' : '') };
+}
+
+/** Superscript digits and minus, for an exponent */
+const SUPERSCRIPT: Record<string, string> = { '-': '\u207b', 0: '\u2070', 1: '\u00b9', 2: '\u00b2', 3: '\u00b3', 4: '\u2074', 5: '\u2075', 6: '\u2076', 7: '\u2077', 8: '\u2078', 9: '\u2079' };
+
+/** A number, its text `source`, in scientific notation, as 2.6 × 10⁻²⁰:
+ *  its mantissa to `sig` significant digits or `digits` decimals, or as
+ *  written, from 1 to under 10, and 0 as 0 */
+function scientific(source: string, format: ValueFormat, marks: ValueFormat, halfEven: boolean): string {
+  const plain = plainDecimal(source);
+  if (plain === undefined) return source;
+  if (!/[1-9]/.test(plain)) return '0';
+  let exponent = -decimalsForSig(plain, 1);
+  const round = (mantissa: string) => format.sig !== undefined ? significant(mantissa, format.sig, halfEven)
+    : format.digits !== undefined ? roundedNumber(mantissa, format.digits, halfEven) : mantissa;
+  let mantissa = round(plainDecimal(plain, -exponent)!);
+  // Rounded up to 10, as 9.96 to 9.96 × 10⁰ to 1 decimal: 1.0 × 10¹
+  if (/^-?10(?:\.|$)/.test(mantissa)) {
+    exponent++;
+    mantissa = round(plainDecimal(plain, -exponent)!);
+  }
+  return formattedNumber(mantissa, marks) + ' \u00d7 10' + String(exponent).split('').map(c => SUPERSCRIPT[c]).join('');
 }
 
 /** `plain`, a plain decimal, to `sig` significant digits: 0.012345 to 3 is

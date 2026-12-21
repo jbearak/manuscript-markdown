@@ -32,6 +32,39 @@ function inGridTable(markdown: string, begin: number, end: number): boolean {
   return /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/m.test(block);
 }
 
+/** A value's warning with where it is: `file:line:col: message`, the
+ *  shortcode's start, its file's issue's line, or the `values:` key's */
+export interface LocatedWarning { message: string; located: string }
+
+/** The warnings of `markdown`'s values in `set`, each where it is, in its
+ *  file `file`, as a compiler gives them, for the CLI and CI */
+export function locatedValueWarnings(markdown: string, set: ValueSet, file: string): LocatedWarning[] {
+  const out: LocatedWarning[] = [];
+  const seen = new Set<string>();
+  const add = (offset: number, message: string) => {
+    const before = markdown.slice(0, offset);
+    const line = before.split('\n').length;
+    const located = file + ':' + line + ':' + (offset - (before.lastIndexOf('\n') + 1) + 1) + ': ' + message;
+    if (seen.has(located)) return;
+    seen.add(located);
+    out.push({ message, located });
+  };
+  const lineStart = (line: number) => {
+    let at = 0;
+    for (let k = 0; k < line && at >= 0; k++) at = markdown.indexOf('\n', at) + 1 || -1;
+    return Math.max(0, at);
+  };
+  const issued = new Set(set.issues.map(issue => issue.message));
+  for (const issue of set.issues) add(lineStart(issue.line), issue.message);
+  const key = /^values:/m.exec(markdown);
+  for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
+  for (const usage of scanValues(markdown)) {
+    if (usage.problem) { add(usage.start, markdown.slice(usage.start, usage.end) + ': ' + usage.problem); continue; }
+    for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning);
+  }
+  return out;
+}
+
 /** `markdown` with each value's shortcode as its text from `set`, and
  *  each warning, a value that shows its shortcode kept as written */
 export function resolvedMarkdown(markdown: string, set: ValueSet): { markdown: string; warnings: string[] } {
