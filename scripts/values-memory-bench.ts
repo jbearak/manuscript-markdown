@@ -442,16 +442,24 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     cases.push({ label: 'xlsx: Excel, two sheets of 200,000 rows each, over 32 MiB decompressed', file: workbook('two-sheets.xlsx', [['A', scores(200_000)], ['B', scores(200_000)]]), key: 'B.p200000.score', reader: eachSheet('x[[2]]$score[200000]'), readerLabel: eachLabel });
     // 11,000 rows of an id and 100 columns, X1 the row's number and the
     // rest 91% blank, as R's matrix of NA and 1 to 9 is, 1.1 million values
-    // of 200,000 cells, read to the millionth, partway through a row; and
-    // read eagerly where an id is given twice, which the eager reader warns
-    // of only where it's read
-    const sparseRows = (twice: boolean) => {
+    // of 200,000 cells, read to the millionth, partway through a row; read
+    // so too where an id is given twice, which the eager reader warns of
+    // only where it's read, and eagerly where an id has a dot
+    const sparseRows = (last: string) => {
       const rows: (string | number | null)[][] = [['id', ...Array.from({ length: 100 }, (_, c) => 'X' + (c + 1))]];
-      for (let r = 0; r < 11_000; r++) rows.push([twice && r === 10_999 ? 'p1' : 'p' + (r + 1), r + 1, ...Array.from({ length: 99 }, () => (draw.small() < 91 ? null : 1 + draw.small() % 9))]);
+      for (let r = 0; r < 11_000; r++) rows.push([r === 10_999 ? last : 'p' + (r + 1), r + 1, ...Array.from({ length: 99 }, () => (draw.small() < 91 ? null : 1 + draw.small() % 9))]);
       return rows;
     };
-    cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values', file: workbook('blank.xlsx', [['Sheet1', sparseRows(false)]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
-    cases.push({ label: 'workbook-over-budget: Excel, 11,000 rows under 101 headings, most cells blank, an id given twice', file: workbook('blank-twice.xlsx', [['Sheet1', sparseRows(true)]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values', file: workbook('blank.xlsx', [['Sheet1', sparseRows('p11000')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values, an id given twice', file: workbook('blank-twice.xlsx', [['Sheet1', sparseRows('p1')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    cases.push({ label: 'workbook-over-budget: Excel, 11,000 rows under 101 headings, most cells blank, an id with a dot', file: workbook('blank-dot.xlsx', [['Sheet1', sparseRows('p1.a')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    // A panel, as openxlsx writes a data frame of each id's two waves: an
+    // id, the wave and 50 numbers a row, 10,000 ids, 1,020,000 values, each
+    // id's second wave's values differing from its first's, so each shows
+    // its shortcode, as a key given twice differently does
+    const panel: (string | number | null)[][] = [['id', 'wave', ...Array.from({ length: 50 }, (_, c) => 'x.' + (c + 1))]];
+    for (let r = 0; r < 20_000; r++) panel.push([1 + (r >> 1), 1 + (r & 1), ...Array.from({ length: 50 }, () => draw.real())]);
+    cases.push({ label: 'xlsx: Excel, a panel of 10,000 ids in two waves, 1,020,000 values', file: workbook('panel.xlsx', [['Sheet1', panel]]), key: '9000.wave', reader: ['readxl::read_excel', 'readxl', 'x$wave[17999]'] });
     // 100 sheets of 4 cells each, two in row 1 and two in row 1048576, as
     // the reader keeps only rows with a cell, not each row to the last;
     // written in rows 1 and 2, then row 2 moved in each sheet's XML, as

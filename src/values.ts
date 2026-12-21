@@ -3087,8 +3087,8 @@ export function readTablesEagerly(eager: boolean): void {
  *   `A.b`, so two cells could give one key.
  * - `workbook-over-budget`: its sheets give more than MAX_TABLE_VALUES
  *   values by row and column, of which tableEntries reads the first, and
- *   the table it stops in has a key with a dot, a format alias, is read
- *   by column too or gives a key or a heading twice (see cutTable).
+ *   the table it stops in has a key with a dot, a format alias or a
+ *   heading given twice, or is read by column too (see cutTable).
  *
  * A workbook's sheet is read eagerly for a table's reason too.
  */
@@ -4614,48 +4614,85 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
 /**
  * A sheet's table where the workbook's values run out partway (see
  * lazyWorkbook), as tableEntries stops: its first `full` keyed rows' values
- * and rows whole, the next keyed row's first `partial` columns', as a row
- * cut short, and none past them; its cells, the runs of cells below them,
- * its headers and what its every row decides, as a span or a column's
- * data, its own (see LazyTableParts), as the eager reader reads them from
- * every row before it reads values. Read lazily where each value's key is
- * its row's key and a column's, so a key's row tells whether it's read:
- * undefined, so the workbook is read eagerly, where a row's key has a dot,
- * a column is a format alias's, the table is read by column too or it
- * would warn of a key or a heading given twice, which the eager reader
- * warns of only up to the cut.
+ * and rows, the next keyed row's first `partial` columns', as a row cut
+ * short, and none past them, a key given again past them none of its;
+ * its cells, the runs of cells below them, its headers and what its every
+ * row decides, as a span or a column's data, its own (see LazyTableParts),
+ * as the eager reader reads them from every row before it reads values.
+ * Of a key given again, as a panel's id each wave, the rows read warned of
+ * as the eager reader warns of them, a value the same as the key's first
+ * row's as given twice, one that differs as showing its shortcode, and
+ * the row so too, and `quiet` where none is. Its grid `grid`, its header
+ * the grid row `top`. Read lazily where each value's key is its row's key
+ * and a column's, so a key's row tells whether it's read: undefined, so
+ * the workbook is read eagerly, where a row's key has a dot, a heading is
+ * given twice, a column is a format alias's or the table is read by
+ * column too, which the eager reader reads by other rules.
  */
-function cutTable(table: LazyTableParts, full: number, partial: number): LazyTableParts | undefined {
+function cutTable(table: LazyTableParts, grid: TableGrid, top: number, full: number, partial: number): { table: LazyTableParts; quiet: boolean } | undefined {
   const own = table.flat;
   const split = own.lazy.split;
-  if (!split || own.lazy.alias) return undefined;
-  const probe = { repeats: 0, differing: 0 };
-  const conflicts = new Map<string, string>();
-  table.warn('', probe, [], conflicts);
-  if (probe.repeats || probe.differing || conflicts.size) return undefined;
-  // Its keyed rows' keys, each its row's own, as none is given twice: the
-  // row cut short's, and those of the rows read whole or of those not
-  // read, whichever are fewer
-  const keyed = table.keyedRows();
-  const fewerKept = full <= keyed - full;
-  const listed = new Set<string>();
-  let cutKey: string | undefined;
-  let i = 0;
-  for (const key of own.rows.keys()) {
-    // A column's row, past the keyed rows', of a table read by column
-    if (i >= keyed) return undefined;
-    if (i === full) cutKey = key;
-    else if (fewerKept ? i < full : i > full) listed.add(key);
-    i++;
+  if (!split || own.lazy.alias || split.columns.size !== table.columns) return undefined;
+  const names = [...split.columns];
+  // Each key's first keyed row, of the rows read, the row cut short's
+  // only where it gives a value, and the rows read of a key given before
+  const first = new Map<string, number>();
+  const again: number[] = [];
+  let cutRow = -1;
+  for (let r = top + 1, index = 0; r < grid.length; r++) {
+    const text = grid.text(r, 0)?.trim();
+    if (!text) continue;
+    // A statistic's name, of a table read by column too, in any row
+    if (mayBeStatistic(text) && isStatistic(text)) return undefined;
+    if (index < full || index === full && partial > 0) {
+      const key = keyName(text);
+      if (first.has(key)) again.push(r);
+      else first.set(key, r);
+      if (index === full) cutRow = r;
+    }
+    index++;
   }
-  const whole = (key: string) => key !== cutKey && listed.has(key) === fewerKept;
+  const whole = (key: string) => {
+    const r = first.get(key);
+    return r !== undefined && r !== cutRow;
+  };
+  const cutShort = (key: string) => cutRow >= 0 && first.get(key) === cutRow;
   // The columns the row cut short gives
-  const cutColumns = new Set([...split.columns].slice(0, partial));
-  const cutShort = (key: string) => partial > 0 && key === cutKey;
+  const cutColumns = new Set(names.slice(0, partial));
   const read = (key: string) => {
     const dot = key.indexOf('.');
     const row = dot < 0 ? key : key.slice(0, dot);
     return whole(row) || dot >= 0 && cutShort(row) && cutColumns.has(key.slice(dot + 1));
+  };
+  // The eager reader's warnings of a key's later rows, to the row cut
+  // short, of its columns read, as LazyTableParts' warn gives them of all
+  const warn = (prefix: string, counts: RepeatCounts, warnings: string[], conflicts: Map<string, string>) => {
+    const places = (a: number, b: number, c: number) => grid.extra!(a, c).cell + ' and ' + grid.extra!(b, c).cell;
+    for (const r of again) {
+      const key = keyName(grid.text(r, 0)!.trim());
+      const f = first.get(key)!;
+      const rowKey = prefix + key;
+      const same = (c: number) => sameValue(grid.value(f, c), grid.value(r, c));
+      const told = (name: string, c: number) => {
+        if (same(c)) {
+          if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + name + '` is given twice, at ' + places(f, r, c) + '; the first is used.');
+        } else if (!conflicts.has(name)) {
+          const message = 'Value `' + name + '` is given twice, at ' + places(f, r, c) + ', as ' + shownText(grid.value(f, c)) + ' and ' + shownText(grid.value(r, c)) + ', so it shows its shortcode.';
+          conflicts.set(name, message);
+          if (++counts.differing <= MAX_REPEAT_WARNINGS) warnings.push(message);
+        }
+      };
+      const n = r === cutRow ? partial : names.length;
+      if (split.single) told(rowKey, 1);
+      for (let c = 1; c <= n; c++) told(rowKey + '.' + names[c - 1], c);
+      if (!conflicts.has(rowKey)) {
+        for (let c = 1; c <= n; c++) {
+          if (same(c)) continue;
+          conflicts.set(rowKey, 'Row `' + rowKey + '` is given twice, at ' + places(f, r, c) + ', with different values, so it shows its shortcode.');
+          break;
+        }
+      }
+    }
   };
   let shortRow: ValueRow | undefined;
   const rowOf = (key: string): ValueRow | undefined => {
@@ -4682,7 +4719,7 @@ function cutTable(table: LazyTableParts, full: number, partial: number): LazyTab
       for (const top of own.lazy.tops()) if (whole(top) || cutShort(top)) yield top;
     },
   };
-  return { ...table, flat: { ...own, values, rows, warnings: [], lazy }, warn: () => {} };
+  return { table: { ...table, flat: { ...own, values, rows, warnings: [], lazy }, warn }, quiet: !again.length };
 }
 
 /** Whether a table would warn of nothing of its own, of no key or heading
@@ -4895,10 +4932,10 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
       part.empty = part.quiet = true;
     } else if (cost > left) {
       over = true;
-      const cut = cutTable(table, Math.floor(left / table.columns), left % table.columns);
+      const cut = cutTable(table, grid, none ? -1 : gridRow[top], Math.floor(left / table.columns), left % table.columns);
       if (!cut) return { eager: 'workbook-over-budget' };
-      part.table = cut;
-      part.quiet = true;
+      part.table = cut.table;
+      part.quiet = cut.quiet;
     } else left -= cost;
   }
   // The sheets that give keys, and the first, whose keys are given without

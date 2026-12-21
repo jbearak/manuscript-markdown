@@ -36,8 +36,11 @@ export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
  *  them and its tables read lazily (see valueWorkbook), where an embed's
  *  range is made a table: two sheets of 200,000 rows of an id and a
  *  number, as openxlsx writes them, inflate to 45 MiB and take 683 MB to
- *  read, where readxl takes 508 MB; 48 MiB of the shortest cells, 1.66
- *  million of them, 672 MB, where readxl takes 901 */
+ *  read, where readxl takes 508 MB; 48 MiB of 1.66 million cells as
+ *  SheetJS writes them, each with its address, 672 MB, where readxl takes
+ *  901; and 48 MiB of the shortest cells, `<c><v>1</v></c>`, 3.1 million,
+ *  1503 MB, where readxl takes 1270 (at 32 MiB, 706 and 861), as SheetJS
+ *  reads every cell before any is dropped past MAX_VALUE_WORKBOOK_CELLS */
 export const MAX_VALUE_XLSX_INFLATED = 48 * 1024 * 1024;
 
 /** XLSX.read, on a workbook from a document, once its archive (if it is

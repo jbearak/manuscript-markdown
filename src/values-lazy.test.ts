@@ -2431,9 +2431,10 @@ function workbookCell(next: () => number): XLSX.CellObject | undefined {
 /** A random sheet's cells, a table's and any titles above it, its keys in
  *  a column other than A at times, as a table pasted right of a margin,
  *  rows given twice, blank or with dots, and rows with no cell between;
- *  or, `plain`, its keys each given once, but at times one with a dot or
- *  a statistic's name, as `b`, and its headings once, but at times an
- *  interval's spanning two columns or one given twice */
+ *  or, `plain`, its keys k0, k1 and on, at times one given again, as a
+ *  panel's id, or one with a dot or a statistic's name, as `b`, and its
+ *  headings once, but at times an interval's spanning two columns or one
+ *  given twice */
 function sheetCells(next: () => number, plain = false): Map<string, XLSX.CellObject> {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
   const cells = new Map<string, XLSX.CellObject>();
@@ -2471,7 +2472,7 @@ function sheetCells(next: () => number, plain = false): Map<string, XLSX.CellObj
   const special = ['b', 'se', 'a.b', 'k.1'];
   for (let i = 0; i < rows; i++) {
     if (next() < 0.1) r++;
-    const id = plain ? (next() < 0.1 ? '' : next() < 0.05 && special.length ? special.splice(Math.floor(next() * special.length), 1)[0] : 'k' + i) : colliding ? pairs[i] : micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'r1.value', 'a.b', 'a', 'a', 'a.b', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
+    const id = plain ? (next() < 0.1 ? '' : next() < 0.05 && special.length ? special.splice(Math.floor(next() * special.length), 1)[0] : 'k' + (next() < 0.15 ? Math.floor(next() * i) : i)) : colliding ? pairs[i] : micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'r1.value', 'a.b', 'a', 'a', 'a.b', 'Model', 'Model.k1', 'S.x', '', 'k' + i, 'k' + i, 'k' + i]);
     if (id) set(r, key, next() < 0.15 ? { t: 'n', v: i + 1 } : { t: 's', v: id });
     const width = columns + pick([-1, 0, 0, 0, 1]);
     for (let c = 0; c < width; c++) set(r, key + 1 + c, workbookCell(next));
@@ -2596,10 +2597,11 @@ describe('the lazy reader of a workbook', () => {
 });
 
 describe('the lazy reader of a workbook two of whose sheets give one key', () => {
-  test('agrees with the eager one on 3000 random workbooks of sheets named alike and the first\'s rows named as sheets', () => {
+  afterEach(() => setWorkbookValues());
+  test('agrees with the eager one on 3000 random workbooks of sheets named alike and the first\'s rows named as sheets, some cut short of their values', () => {
     const next = random(20270204);
     const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
-    const counts = { lazy: 0, across: 0, differ: 0, rows: 0, three: 0, eager: 0 };
+    const counts = { lazy: 0, across: 0, differ: 0, rows: 0, three: 0, eager: 0, cut: 0 };
     for (let i = 0; i < 3000; i++) {
       const names: string[] = [];
       for (let n = 2 + Math.floor(next() * 3); n > 0; n--) {
@@ -2607,15 +2609,24 @@ describe('the lazy reader of a workbook two of whose sheets give one key', () =>
         if (!names.includes(name)) names.push(name);
       }
       const json: Record<string, (string | number | null)[][]> = {};
-      for (const name of names) {
+      // A third of them cut short of their values partway through the last
+      // sheet, whose keys have no dot, as a table cut short must
+      const cut = next() < 0.33;
+      let before = 0;
+      let last = 0;
+      for (const [s, name] of names.entries()) {
         const columns = ['x', 'n', 'value', 'c1'].filter(() => next() < 0.5);
-        const keys = ['x', 'k1', '2', 'a', 'S.x', 'S.k1', 'S.2.x', 'S.2.a.x', '2.x', '2.a', 'M.k1', 'M.x'].filter(() => next() < 0.4);
+        const plain = cut && s === names.length - 1;
+        const keys = (plain ? ['x', 'k1', '2', 'a'] : ['x', 'k1', '2', 'a', 'S.x', 'S.k1', 'S.2.x', 'S.2.a.x', '2.x', '2.a', 'M.k1', 'M.x']).filter(() => next() < 0.4);
         // At times a key given twice or a statistic's, `se`, whose table is
         // read by column too
-        if (next() < 0.1) keys.push(pick(['se', ...keys]));
+        if (next() < 0.1 && !plain) keys.push(pick(['se', ...keys]));
         json[name] = [['term', ...columns], ...keys.map(key => [key, ...columns.map(() => pick([1, 2, 2, null]))])];
+        if (plain) last = keys.length * columns.length;
+        else before += keys.length * columns.length;
       }
       const bytes = workbookOf(JSON.stringify(json));
+      setWorkbookValues(cut ? before + Math.floor(next() * last) : undefined);
       const { eager, lazy } = bothWorkbooks(bytes, undefined);
       expectSameWorkbook(eager, lazy, names, undefined);
       if (!lazy.lazy) {
@@ -2630,20 +2641,23 @@ describe('the lazy reader of a workbook two of whose sheets give one key', () =>
       // A key three sources give, as the first sheet's `S.2.x`, sheet S's
       // `2.x` and sheet S.2's `x`
       if (new Set(told.map(at => at![1] + at![2])).size < told.length) counts.three++;
+      if (told.length && lazy.warnings.some(warning => warning.includes('values by row and column'))) counts.cut++;
     }
     expect(counts.lazy).toBeGreaterThan(2500);
     expect(counts.across).toBeGreaterThan(500);
     expect(counts.differ).toBeGreaterThan(350);
     expect(counts.rows).toBeGreaterThan(300);
     expect(counts.three).toBeGreaterThan(300);
+    // Keys two sources give, warned of, in a workbook cut short
+    expect(counts.cut).toBeGreaterThan(80);
   }, 240_000);
 });
 
 describe('the lazy reader of a workbook of more values than are read', () => {
   afterEach(() => setWorkbookValues());
-  test('agrees with the eager one on 2000 random workbooks, cut at each place, a row\'s first columns read, the rest of it and later sheets not', () => {
+  test('agrees with the eager one on 2000 random workbooks, cut at each place, a row\'s first columns read, the rest of it and later sheets not, keys given again warned of to the cut', () => {
     const next = random(20270203);
-    const counts = { cut: 0, partway: 0, later: 0, first: 0, exact: 0 };
+    const counts = { cut: 0, partway: 0, later: 0, first: 0, exact: 0, repeated: 0 };
     for (let i = 0; i < 2000; i++) {
       // Most of plain keys, which a cut table must have to be read lazily
       const { bytes, names } = randomWorkbook(next, next() < 0.7);
@@ -2662,6 +2676,8 @@ describe('the lazy reader of a workbook of more values than are read', () => {
         // A later sheet with a cell left of its values, none read
         if (names.length > 1 && !names.slice(1).some(name => [...eager.values.keys()].some(key => key.startsWith(keyName(name) + '.')))) counts.later++;
         if (most === 0) counts.first++;
+        // A key given again, as a panel's id, warned of to the cut
+        if ([...lazy.warnings, ...(lazy.conflicts ?? new Map()).values()].some(warning => warning.includes('given twice'))) counts.repeated++;
       }
       // A budget each sheet's values exactly spend, which isn't over
       setWorkbookValues();
@@ -2681,6 +2697,7 @@ describe('the lazy reader of a workbook of more values than are read', () => {
     expect(counts.later).toBeGreaterThan(600);
     expect(counts.first).toBeGreaterThan(50);
     expect(counts.exact).toBeGreaterThan(1500);
+    expect(counts.repeated).toBeGreaterThan(250);
   }, 240_000);
 });
 
@@ -3028,9 +3045,9 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   // and sheet `Model`'s row `x`, as the eager reader warns of each where it
   // reaches it
   ['workbook-keys-meet', '{"Results":[["term","n"],["Model.x",1],["Model.x",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
-  // Its values cut partway through a table one of whose keys is given
-  // twice, which the eager reader warns of only up to where it stops
-  ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + (r % 999) + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
+  // Its values cut partway through a table one of whose keys has a dot,
+  // which could be another row's and column's
+  ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + (r ? r : '0.a') + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
 ];
 
 /** A workbook of sheets given as JSON, each its rows of cells, by name */
