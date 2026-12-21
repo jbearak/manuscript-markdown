@@ -45,7 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
-import { readValues, resolveValue, usesVar, type ValueSet } from '../values';
+import { FROM_FILE, readValues, resolveValue, usesVar, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -1322,7 +1322,7 @@ function validateBibKeys(doc: TextDocument): void {
 // as one outside the workspace, which its time of change shows. Each read
 // is of the files as they are on disk now, through a reader of its own,
 // as a shared one keeps a file's bytes for a time without checking.
-const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[] }>();
+const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[]; at: number }>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
@@ -1334,37 +1334,44 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 	});
 }
 const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta)$/i;
-// The analysis scripts a values file's from= may name (see SCRIPT_GLOB)
-const SCRIPT_URI = /\.(?:R|Rmd|qmd|do|ado|py|jl|sas|sps|m|ipynb|sql)$/i;
+// The analysis scripts and data a values file's from= may name (see SCRIPT_GLOB)
+const SCRIPT_URI = FROM_FILE;
 
 /** The values `doc`'s shortcodes show, and whether it, or the parent it's
  *  a section of, lists files, without which no key is checked */
 function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const text = doc.getText();
 	let owner: TextDocument | undefined = listsValueFiles(text) ? doc : undefined;
+	// A section's parent listing none, whose _variables.yml export reads
+	let including: TextDocument | undefined;
 	if (!owner) {
 		const file = uriToFsPath(doc.uri);
 		for (const [parent, paper] of papers) {
-			if (file && paper.files.has(file) && listsValueFiles(parent.getText())) { owner = parent; break; }
+			if (!file || !paper.files.has(file)) continue;
+			if (listsValueFiles(parent.getText())) { owner = parent; break; }
+			including ??= parent;
 		}
 	}
-	// None listing files: the document itself, for a Quarto project's
-	// _variables.yml, which it lists if it finds one (see quartoVariables)
+	// None listing files: the paper, or the document itself, for a Quarto
+	// project's _variables.yml, which it lists if it finds one (see
+	// quartoVariables), as a var in this section or the paper may use
 	const discovering = !owner;
-	owner ??= doc;
+	owner ??= including ?? doc;
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
 	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
 	const cached = valueSets.get(owner.uri);
 	// A first var shortcode starts the look for _variables.yml
-	const looks = discovering && usesVar(ownerText);
-	if (cached && cached.frontmatter === frontmatter && cached.looks === looks) {
+	const looks = discovering && (usesVar(ownerText) || owner !== doc && usesVar(text));
+	// Not a set with a stale file, which a commit, changing no time, may
+	// have made current, after as long as git's answers are kept
+	if (cached && cached.frontmatter === frontmatter && cached.looks === looks && (!cached.set.stale.size || Date.now() - cached.at < 10_000)) {
 		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
 		if (changed.every((time, k) => time === cached.changed[k])) return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
 	}
-	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined);
-	valueSets.set(owner.uri, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath) });
+	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
+	valueSets.set(owner.uri, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
 	return { set, listed: !discovering || set.files.length > 0 };
 }
 

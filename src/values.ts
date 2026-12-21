@@ -293,7 +293,12 @@ export function readValues(markdown: string, documentPath: string | undefined, r
 
 /** The file extensions of analysis scripts a from= names, which the
  *  editor and preview watch (see readsDependency) */
-export const SCRIPT_GLOB = '**/*.{R,r,Rmd,rmd,qmd,do,ado,py,jl,sas,sps,m,ipynb,sql}';
+export const FROM_EXTENSIONS = ['R', 'r', 'Rmd', 'rmd', 'qmd', 'do', 'ado', 'py', 'jl', 'sas', 'sps', 'm', 'ipynb', 'sql', 'sh', 'smk', 'mk',
+  // and the data an analysis reads, which a from= may name too
+  'csv', 'tsv', 'txt', 'dat', 'dta', 'rds', 'RData', 'rda', 'parquet', 'feather', 'arrow', 'sav', 'xlsx', 'xls', 'json', 'yaml', 'yml'];
+export const SCRIPT_GLOB = '**/*.{' + FROM_EXTENSIONS.join(',') + '}';
+/** A path of a kind SCRIPT_GLOB watches */
+export const FROM_FILE = new RegExp('\\.(?:' + FROM_EXTENSIONS.join('|') + ')$', 'i');
 
 /** Whether any document's last read has `path` as a from= file, so a
  *  change to it may make its values out of date */
@@ -302,13 +307,13 @@ export function readsDependency(path: string): boolean {
   return false;
 }
 
-/** Whether git committed both the values file `file`, its time `written`,
- *  and its script `script`, its time `changed`, unchanged since, the
- *  script no later than the file */
-function committedFirst(resolver: EmbedResolver, file: string, written: number, script: string, changed: number): boolean {
+/** Where git committed both the values file `file`, its time `written`,
+ *  and its script `script`, its time `changed`, unchanged since, whether
+ *  the script's commit is the later; else undefined, and their times decide */
+function committedLater(resolver: EmbedResolver, file: string, written: number, script: string, changed: number): boolean | undefined {
   const fileCommit = resolver.committedTime?.(file, written);
   const scriptCommit = fileCommit === undefined ? undefined : resolver.committedTime?.(script, changed);
-  return fileCommit !== undefined && scriptCommit !== undefined && scriptCommit <= fileCommit;
+  return fileCommit !== undefined && scriptCommit !== undefined ? scriptCommit > fileCommit : undefined;
 }
 
 /** Each document's from= files, as its last read found them, so a change
@@ -463,7 +468,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
         // Both committed unchanged, as a fresh clone's, whose file times are
         // the checkout's: their commits' order decides
-        else if (written !== undefined && changed > written && !set.stale.has(absolute) && !committedFirst(resolver, absolute, written, dependency, changed)) {
+        else if (written !== undefined && !set.stale.has(absolute) && (committedLater(resolver, absolute, written, dependency, changed) ?? changed > written)) {
           const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
           set.stale.set(absolute, message);
           issue(message);
@@ -756,7 +761,9 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         // JSON leaves have one path. Tables reuse leaves for shorthand
         // and sheet-qualified keys, which can have different parents: a
         // leaf is its own field the first time, and copied after
-        const field: FlatField = parent && !uniqueLeaves && claimed.has(node) ? { ...node } : node;
+        // A record's leaf visited again by its term, as JSON's are, is copied
+        // too, so its place keeps its own parent
+        const field: FlatField = parent && (!uniqueLeaves || named) && claimed.has(node) ? { ...node } : node;
         claimed.add(node);
         if (parent) {
           field.parent = parent;
@@ -804,6 +811,16 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
       }
     } else if (node.items.length === 1) {
       visit(node.items[0], key, parent, name, named);
+      // A one-row data frame, as broom::tidy() of a one-term model, also by
+      // its place and its term, as a longer one is, but not where the term
+      // is one of its own fields' names, whose keys it would take
+      const field = named ? undefined : recordKeyField(node.items);
+      const record = node.items[0] as Extract<ValueTree, { kind: 'object' }>;
+      const term = field && keyName(((record.entries.find(([entry]) => entry === field)![1] as Field).value as { text: string }).text);
+      if (term && !record.entries.some(([entry]) => keyName(entry) === term)) {
+        visit(record, key ? key + '.0' : '0', undefined, undefined, true);
+        visit(record, key ? key + '.' + term : term, undefined, undefined, true);
+      }
     } else {
       const list = fieldOf(node);
       if (key && list && !values.has(key) && !lists.has(key)) lists.set(key, { ...list, parent, name });
@@ -831,7 +848,7 @@ const RECORD_KEY_FIELDS = ['term', 'variable', 'parm', 'var', 'parameter', 'Para
 /** The field that names each of `items`, records of a data frame: the
  *  first of RECORD_KEY_FIELDS each has as text, if each's is a name */
 function recordKeyField(items: ValueTree[]): string | undefined {
-  if (items.length < 2 || !items.every(item => item.kind === 'object')) return undefined;
+  if (!items.length || !items.every(item => item.kind === 'object')) return undefined;
   const records = items as Extract<ValueTree, { kind: 'object' }>[];
   // Only where each record's term is its own key, and none reads as a
   // position, as a grouped model's repeated terms or a term `0` would
@@ -1266,11 +1283,16 @@ function scientific(source: string, format: ValueFormat, marks: ValueFormat, hal
   let exponent = -decimalsForSig(plain, 1);
   const round = (mantissa: string) => format.sig !== undefined ? significant(mantissa, format.sig, halfEven)
     : format.digits !== undefined ? roundedNumber(mantissa, format.digits, halfEven) : mantissa;
-  let mantissa = round(plainDecimal(plain, -exponent)!);
+  // From the text as written, whose own exponent keeps the shift within
+  // plainDecimal's, as 0.1e-400's
+  const shifted = (by: number) => plainDecimal(source, by);
+  const first = shifted(-exponent);
+  if (first === undefined) return source;
+  let mantissa = round(first);
   // Rounded up to 10, as 9.96 to 9.96 × 10⁰ to 1 decimal: 1.0 × 10¹
   if (/^-?10(?:\.|$)/.test(mantissa)) {
     exponent++;
-    mantissa = round(plainDecimal(plain, -exponent)!);
+    mantissa = round(shifted(-exponent)!);
   }
   return formattedNumber(mantissa, marks) + ' \u00d7 10' + String(exponent).split('').map(c => SUPERSCRIPT[c]).join('');
 }

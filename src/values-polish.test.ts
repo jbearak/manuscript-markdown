@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import { valueNearMissAt, valueSpanAt } from './inline-syntax';
 import { readValues, shownValue } from './values';
-import { locatedValueWarnings } from './value-resolve';
+import { locatedValueWarnings, resolvedMarkdown } from './value-resolve';
 
 const DOC = '/paper/paper.md';
 function resolver(files: Record<string, string>, times: Record<string, number> = {}, commits: Record<string, number> = {}) {
@@ -238,5 +238,60 @@ describe('the memo and a values file\'s own time', () => {
     expect(readValues(markdown, '/paper/memo-time.md', same).warnings).toEqual([]);
     times['/paper/m.csv'] = 1000;
     expect(readValues(markdown, '/paper/memo-time.md', same).warnings).toHaveLength(1);
+  });
+});
+
+describe('CodeRabbit on #954', () => {
+  test('a one-row data frame is keyed by its term and place, with no new warnings', () => {
+    const one = read('one.json', '[{"term":"wt","estimate":-5.3,"conf.low":-6.3,"conf.high":-4.3,"p.value":0.0001}]');
+    expect(one.warnings).toEqual([]);
+    expect(shownValue(one, 'wt', { format: 'apa' })).toEqual({ text: '-5.30, 95% CI [-6.30, -4.30], p < .001' });
+    expect(shownValue(one, '0.estimate', {})).toEqual({ text: '-5.3' });
+    expect(shownValue(one, 'estimate', {})).toEqual({ text: '-5.3' });
+    // A term that is a field's name, a number, or none at all, as glance()'s
+    for (const json of ['[{"term":"estimate","estimate":1}]', '[{"term":"1","estimate":2}]', '[{"r.squared":0.75,"nobs":32}]']) {
+      expect(read('x.json', json).warnings).toEqual([]);
+    }
+    expect(read('t.json', '[{"term":"estimate","estimate":1}]').values.has('estimate.estimate')).toBe(false);
+    expect(read('n.json', '[{"term":"1","estimate":2}]').values.has('1.estimate')).toBe(false);
+  });
+
+  test('a record\'s place keeps its own row, though its term gives it again', () => {
+    const files = { '/paper/a.json': '[{"term":"a","estimate":1,"lo":0,"hi":2},{"term":"b","estimate":3,"lo":2,"hi":4}]', '/paper/b.json': '{"0":{"estimate":1,"lo":0.5,"hi":1.5}}' };
+    const set = readValues('---\nvalues: [a.json, b.json]\n---\n', DOC, resolver(files));
+    expect(shownValue(set, '0.estimate', { format: 'est-ci' }).text).toBeUndefined();
+  });
+
+  test('commits decide, though the checkout\'s times say otherwise', () => {
+    const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/a.R': 'x\n' };
+    const markdown = '---\nvalues: m.csv from=a.R\n---\n';
+    expect(readValues(markdown, '/paper/commit-order.md', resolver(files, { '/paper/m.csv': 2000, '/paper/a.R': 1000 }, { '/paper/m.csv': 4000, '/paper/a.R': 5000 })).warnings).toHaveLength(1);
+  });
+
+  test('style=sci of a number whose shift is past 400 places', () => {
+    expect(shownValue(read('s.json', '{"n": 0.1e-400}'), 'n', { style: 'sci', sig: '3' })).toEqual({ text: '1.00 \u00d7 10\u207b\u2074\u2070\u00b9' });
+  });
+
+  test('two values that make a number before a . are escaped', () => {
+    const set = read('n.json', '{"n": 12}');
+    expect(resolvedMarkdown('---\nvalues: n.json\n---\n\n{{< var n >}}{{< var n >}}. Results\n', set).markdown).toContain('1212\\. Results');
+  });
+});
+
+describe('a .docx field with no separator', () => {
+  test('ends at its own end, not the next field\'s separator', async () => {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { valueFieldsOfDocx } = await import('./value-staleness');
+    const JSZip = (await import('jszip')).default;
+    const markdown = '---\nvalues: n.json\n---\n\nN {{< var n >}}.\n';
+    const { docx } = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver({ '/paper/n.json': '{"n": 12}' }) });
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const bare = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    const at = xml.indexOf('<w:r><w:fldChar w:fldCharType="begin"');
+    expect(at).toBeGreaterThan(0);
+    zip.file('word/document.xml', xml.slice(0, at) + bare + xml.slice(at));
+    const fields = await valueFieldsOfDocx(new Uint8Array(await zip.generateAsync({ type: 'uint8array' })));
+    expect(fields.map(field => field.src)).toEqual(['{{< var n >}}']);
   });
 });
