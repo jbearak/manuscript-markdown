@@ -203,9 +203,10 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   cases.push({ label: '.dta, 500k rows of two columns, string ids', file: write('narrow-strings.dta', writeDta({ variables: [{ name: 'id', values: ids.map(String) }, { name: 'value', values: scores }], timestamp: '01 Jan 2026 00:00' })), key: '499998.value', reader: ['haven::read_dta', 'haven', 'tail(x$value, 1)'], docx: true });
 }
 
-// Each reason a values file is read eagerly (see EagerReason in values.ts),
-// at the limit of its kind, labeled with its reason, as `table-no-header`,
-// so its runs are found by it
+// Each reason a values file was read eagerly, at the limit of its kind,
+// labeled with that reason, as `table-no-header`, so its runs are found by
+// it: those EagerReason in values.ts still lists, and those the lazy
+// readers now read, which --reasons tells apart
 {
   const draw = numbers();
   const est = () => {
@@ -266,7 +267,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     const columns = 60_000;
     const lines = [',' + Array.from({ length: columns }, (_, c) => 'eq' + (c % 2)).join(','), ',' + Array.from({ length: columns }, (_, c) => 'v' + c).join(',')];
     for (const stat of ['b', 'se', 'z', 'pvalue', 'll', 'ul', 'df', 'crit', 'eform']) lines.push(stat + ',' + Array.from({ length: columns }, draw.real).join(','));
-    cases.push({ label: 'table-statistic-repeated-headings: CSV, a Stata matrix of 540k cells, putexcel\'s two header rows', file: csvOf('putexcel.csv', lines), key: 'b.v59999', reader: readCsv });
+    cases.push({ label: 'table-two-level-header: CSV, a Stata matrix of 540k cells, putexcel\'s two header rows', file: csvOf('putexcel.csv', lines), key: 'b.v59999', reader: readCsv });
   }
   // esttab's results of 200k factor terms, as Stata's 1.foreign, with a
   // 95% CI over two columns
