@@ -436,9 +436,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // message
   const conflictLayers: Layer<string>[] = [];
   // Whether a file so far gives a row or value an earlier one does with
-  // another value, and whether the set has any conflict
+  // another value
   let crossed = false;
-  let conflicted = false;
   const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
@@ -599,11 +598,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       if (i < 0) continue;
       const r = view.order[n];
       const first = rowFiles[i];
-      // One a third file gives too, or an earlier file's column, or whose
-      // key an earlier file's conflict may have, by its key
-      if (conflicted || nextMet(met!, n, i + 1) >= 0 || columns && columnGives(view.key(r))) {
+      // One a third file gives too, or an earlier file's column, by its key;
+      // one an earlier file's conflict has too is found there first
+      if (nextMet(met!, n, i + 1) >= 0 || columns && columnGives(view.key(r))) {
         const key = view.key(r);
-        const by = set.conflicts.has(prefix + key) ? undefined : rowConflict(rowFiles, mine, prefix + key);
+        const by = rowConflict(rowFiles, mine, prefix + key);
         if (by !== undefined) rowMarks.set(key, set.files.indexOf(by) + 1);
       } else if (first.file !== absolute && viewsDisagree(first.lazy!.view!, met![i][n], view, r)) rowMarks.setCell(r, 0, set.files.indexOf(first.file) + 1);
     }
@@ -828,7 +827,6 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
     const { conflicts } = read;
     crossed ||= rowMarks.any || valueMarks.any;
-    conflicted ||= crossed || !!conflicts;
     if (conflicts && lazyTables) {
       conflictLayers.push({
         find: full => {
@@ -4482,8 +4480,9 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
         if (firstCol[c] === c) again(holder(first, c), r, c);
         else twice(holder(first, firstCol[c]), r, c);
       }
-      const at = single ? holder(first, 0) : rowPlace(first);
-      if (!later.get(at) && differing(first, r) && !taken?.(keys.key(r))) later.set(at, -(r + 1));
+      // One an earlier table's conflict has too is found there first
+      const at = rowPlace(first);
+      if (!later.get(at) && differing(first, r)) later.set(at, -(r + 1));
     }
     if (!later.any) return found;
     const markOf = (key: string) => {
@@ -4516,7 +4515,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
           for (let c = single ? 0 : 1; c <= colKeys.length; c++) {
             if ((first === r ? lost.has(r * width + c) : firstCol[c] === c) && later.get(holder(first, c)) === r + 1) yield keyAt(r, c);
           }
-          if (later.get(single ? holder(first, 0) : rowPlace(first)) === -(r + 1)) yield keys.key(r);
+          if (later.get(rowPlace(first)) === -(r + 1)) yield keys.key(r);
         }
       },
     };

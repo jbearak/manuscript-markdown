@@ -212,6 +212,28 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   if (knitr) runs.push(['CSV, two tables of 1M cells, shared ids, columns apart, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c("' + files.join('", "') + '"), read.csv); cat(knitr::knit(text = "Result `r tail(x[[2]]$d9, 1)`", quiet = TRUE))']]);
   runs.push(['CSV, two identical tables of 1M cells', ['bun', cli, doc('twice.md', '[' + files[0] + ', ' + csv('baseline-copy.csv', first) + ']', 'Result {{< var r99998.c8 >}}.'), '--to', 'md', '--force']]);
 }
+// A panel, as write.csv and haven::write_dta write a data frame of each
+// id's two waves: an id, the wave and 50 numbers of three decimals a row,
+// 9,000 ids, whose second wave's values differ from their first's, so
+// nearly each of 936,000 values shows its shortcode, as does a workbook's
+// below; two panels of the same ids, listed together; and one whose ids
+// have a dot, a site's and a participant's
+{
+  const draw = numbers();
+  const panel = (id: (n: number) => string) => {
+    const rows = Array.from({ length: 18_000 }, (_, r) => [id(1 + (r >> 1)), 1 + (r & 1), ...Array.from({ length: 50 }, () => Math.round(draw.real() * 1000) / 1000)] as [string, ...number[]]);
+    return { names: ['id', 'wave', ...Array.from({ length: 50 }, (_, c) => 'x_' + (c + 1))], keys: rows.map(row => row[0]), columns: Array.from({ length: 51 }, (_, c) => rows.map(row => row[c + 1] as number)) };
+  };
+  const first = panel(String);
+  const file = csv('ids-twice.csv', first);
+  const key = '9000.wave';
+  cases.push({ label: 'CSV, a panel of 9,000 ids in two waves, 936,000 cells', file, key, reader: ['read.csv', 'utils', 'tail(x$x_50, 1)'] });
+  cases.push({ label: '.dta, a panel of 9,000 ids in two waves, 936,000 cells', file: write('ids-twice.dta', writeDta({ variables: [{ name: 'id', values: first.keys.map(Number) }, ...first.columns.map((values, c) => ({ name: first.names[c + 1], values, format: '%9.0g' }))], timestamp: '01 Jan 2026 00:00' })), key, reader: ['haven::read_dta', 'haven', 'tail(x$x_50, 1)'] });
+  cases.push({ label: 'CSV, a panel of 9,000 ids with a dot in two waves, 936,000 cells', file: csv('ids-dotted.csv', panel(n => 's' + n % 50 + '.' + n)), key: 's0.9000.wave', reader: ['read.csv', 'utils', 'tail(x$x_50, 1)'] });
+  const later = csv('ids-twice-later.csv', panel(String));
+  runs.push(['CSV, two panels of the same 9,000 ids, 936,000 cells each', ['bun', cli, doc('two-panels.md', '[' + file + ', ' + later + ']', 'Result {{< var ' + key + ' >}}.'), '--to', 'md', '--force']]);
+  if (knitr) runs.push(['CSV, two panels of the same 9,000 ids, 936,000 cells each, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c("' + file + '", "' + later + '"), read.csv); cat(knitr::knit(text = "Result `r tail(x[[2]]$x_50, 1)`", quiet = TRUE))']]);
+}
 // Two waves of one study, 100k ids and nine measures each, eight of them
 // named alike, as a baseline's and a follow-up's: listed together, their
 // values the same or a seventh of them changed, or the second with

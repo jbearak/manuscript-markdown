@@ -1163,6 +1163,15 @@ describe('a document\'s values from files that give the same rows', () => {
     { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[b.csv, a.csv, c.csv]', key: 'c1', conflict: false },
     // Last, which isn't compared with the rows before it
     { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[a.csv, c.csv, b.csv]', key: 'c1', conflict: false },
+    // First, a later file's row of its key differing from the file's
+    // between them, which isn't the row the set keeps
+    { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,3\n' }, order: '[b.csv, a.csv, c.csv]', key: 'c1', conflict: false },
+    // A column's row whose key an earlier file gives as a value, which
+    // shadows it
+    { files: { 'a.csv': 'id,c,d\nk,1,2\n', 'b.csv': 'id,k.c\nb,5\nx,9\n' }, order: '[a.csv, b.csv]', key: 'k.c', conflict: false },
+    // One file listed twice, its columns named by another row, whose row
+    // differs from its own, which isn't compared
+    { files: { 'a.csv': 'id,x,y\nk,y,x\np,1,2\n' }, order: '[a.csv, a.csv header-row=2]', key: 'p', conflict: false },
     // A one-column table's row's key with a dot gives a key a later
     // table's row and column give too, its columns' names apart
     { files: { 'x.csv': 'id,v\nk1.c0,5\nk2,1\n', 'y.csv': 'id,c0,c1\nk1,6,7\n' }, order: '[x.csv, y.csv]', key: 'k1.c0', conflict: true },
@@ -3149,8 +3158,10 @@ function panelBook(next: () => number, sheets: [string, string[][]][]): Uint8Arr
       // Two numbers one format shows alike, or a date, or its text
       if (kind < 0.15) return { t: 'n', v: Number(cell) + 0.001, z: '0.00' };
       if (kind < 0.22) return { t: 'n', v: Number(cell), z: 'yyyy' };
-      if (kind < 0.28) return { t: 's', v: cell };
-      return { t: 'n', v: Number(cell), ...(kind < 0.4 ? { z: '0' } : {}) };
+      // An identifier, two numbers of which show one text
+      if (kind < 0.36) return { t: 'n', v: Number(cell) / 10, z: '00' };
+      if (kind < 0.42) return { t: 's', v: cell };
+      return { t: 'n', v: Number(cell), ...(kind < 0.54 ? { z: '0' } : {}) };
     }));
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells as never), name);
   }
