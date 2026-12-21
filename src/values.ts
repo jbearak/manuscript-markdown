@@ -4780,16 +4780,19 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
   };
   for (const [i, tops] of needs) {
     const { flat, prefix } = sources[i];
-    const met: { rest: string; j: number }[] = [];
+    // By the first part of their rest, so a key is looked for only in the
+    // sources its own meets, not each of a thousand sheets named as rows
+    const met = new Map<string, { rest: string; j: number }[]>();
     for (const top of flat.lazy.tops()) {
-      for (const j of tops.get(top) ?? []) met.push({ rest: sources[j].prefix.slice(prefix.length), j });
+      const found = tops.get(top);
+      if (found) met.set(top, found.map(j => ({ rest: sources[j].prefix.slice(prefix.length), j })));
       tops.delete(top);
       if (!tops.size) break;
     }
-    if (!met.length) continue;
+    if (!met.size) continue;
     for (const [own, map, row] of [[flat.values, values, false], [flat.rows, rows, true]] as const) {
       for (const key of own.keys()) {
-        for (const { rest, j } of met) {
+        for (const { rest, j } of met.get(firstPart(key)) ?? []) {
           if (!key.startsWith(rest)) continue;
           const other = sources[j].flat;
           if (row ? other.rows.has(key.slice(rest.length)) : other.values.has(key.slice(rest.length))) add(map, prefix + key, i, j);

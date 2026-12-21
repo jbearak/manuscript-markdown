@@ -203,6 +203,16 @@ function doubleQuoted(text: string, from: number, to: number): string {
   return out;
 }
 
+/** A line's text past the spaces at its start and, where `end`, before
+ *  those at its end, found from the ends, as a pattern for the last tries
+ *  each space of a long run within the line, and each run's rest again */
+function pastSpaces(line: string, end = true): string {
+  let a = 0, b = line.length;
+  while (a < b && line[a] === ' ') a++;
+  if (end) while (b > a && line[b - 1] === ' ') b--;
+  return line.slice(a, b);
+}
+
 /** A plain scalar's text over lines, from `from` to `to` (see
  *  plainLinesBelow): its lines' texts, past their spaces, each two lines
  *  with no blank line between joined by a space and those with blank
@@ -210,7 +220,7 @@ function doubleQuoted(text: string, from: number, to: number): string {
 function plainLines(text: string, from: number, to: number): string {
   let out = '', gap = 0;
   for (const raw of text.slice(from, to).split('\n')) {
-    const line = raw.replace(/\r$/, '').replace(/^ +| +$/g, '');
+    const line = pastSpaces(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
     if (line === '') {
       gap++;
       continue;
@@ -229,10 +239,12 @@ function plainLines(text: string, from: number, to: number): string {
  *  '' one ' */
 function singleLines(text: string, from: number, to: number): string {
   const lines = text.slice(from + 1, to - 1).split('\n').map(line => (line.endsWith('\r') ? line.slice(0, -1) : line));
-  let out = lines[0].replace(/ +$/, ''), gap = 0;
+  let end = lines[0].length;
+  while (end && lines[0][end - 1] === ' ') end--;
+  let out = lines[0].slice(0, end), gap = 0;
   for (let i = 1; i < lines.length; i++) {
     const last = i === lines.length - 1;
-    const line = last ? lines[i].replace(/^ +/, '') : lines[i].replace(/^ +| +$/g, '');
+    const line = pastSpaces(lines[i], !last);
     if (line === '' && !last) {
       gap++;
       continue;
@@ -268,7 +280,8 @@ function doubleLines(text: string, from: number, to: number): string {
     if (escaped) line = line.slice(0, -1);
     else if (!last) line = line.slice(0, end);
     if (i === 0) out = line;
-    else if (line === '' && !last && !joined) {
+    // A line of `\` alone isn't blank, its line end escaped
+    else if (line === '' && !last && !joined && !escaped) {
       gap++;
       continue;
     } else out += (joined ? '' : gap ? '\n'.repeat(gap) : ' ') + line;

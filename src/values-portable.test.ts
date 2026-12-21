@@ -213,12 +213,12 @@ describe('review fixes', () => {
   });
 
   test('a script change refreshes a preview though another read values since', () => {
-    const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/a.R': 'x\n', '/other/n.csv': 'term,estimate\nage,2\n', '/other/b.R': 'y\n' };
-    readValues('---\nvalues: m.csv from=a.R\n---\n', '/paper/one.md', resolver(files));
+    const files = { '/paper/m.csv': 'term,estimate\nage,1\n', '/paper/own-script.R': 'x\n', '/other/n.csv': 'term,estimate\nage,2\n', '/other/b.R': 'y\n' };
+    readValues('---\nvalues: m.csv from=own-script.R\n---\n', '/paper/one.md', resolver(files));
     readValues('---\nvalues: n.csv from=b.R\n---\n', '/other/two.md', resolver(files));
-    expect(readsDependency('/paper/a.R')).toBe(true);
+    expect(readsDependency('/paper/own-script.R')).toBe(true);
     expect(readsDependency('/other/b.R')).toBe(true);
     readValues('---\nvalues: m.csv\n---\n', '/paper/one.md', resolver(files));
-    expect(readsDependency('/paper/a.R')).toBe(false);
+    expect(readsDependency('/paper/own-script.R')).toBe(false);
   });
 });

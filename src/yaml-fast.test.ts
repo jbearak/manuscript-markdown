@@ -132,7 +132,7 @@ function wrapped(r: Random, parent: number): string[] {
 function quotedOverLines(r: Random, parent: number): string[] {
   const double = r.chance(0.5);
   const word = () => double
-    ? r.pick(['word', 'a b', 'tab\\there', '\\x41', '\\"q\\"', 'back\\\\', 'x: y', 'a #b', '- x', 'é 中', 'trail  ', '  lead', 'esc\\ ', '\\ sp', 'join\\', 'join \\', '\\u00e9', ''])
+    ? r.pick(['word', 'a b', 'tab\\there', '\\x41', '\\"q\\"', 'back\\\\', 'x: y', 'a #b', '- x', 'é 中', 'trail  ', '  lead', 'esc\\ ', '\\ sp', 'join\\', 'join \\', '\\', '\\u00e9', ''])
       + (r.rough && r.chance(0.05) ? r.pick(BAD_ESCAPES) : '')
     : r.pick(['word', 'a b', 'it\'\'s', 'x: y', 'a #b', '- x', '"q"', 'é 中', 'trail  ', '  lead', '50%', '[a]', 'see\u2028it', '']);
   const quote = double ? '"' : '\'';
@@ -342,6 +342,26 @@ describe('plainYamlTree', () => {
     const read = plainYamlTree(byColumn) as { tree: { entries: [string, { items: { value: { text: string } }[] }][] } };
     expect(read.tree.entries[1][1].items.map(item => item.value.text)).toEqual(notes);
   });
+
+  test('reads a line of a double-quoted string that is an escaped line end alone as the package does, not as a blank one', () => {
+    const texts = { 'x: "a\n  \\\n  b"\n': 'a b', 'x: "a\n\n  \\\n  b"\n': 'a\nb', 'x: " a\n  \\\n  "\n': ' a ' };
+    for (const [text, value] of Object.entries(texts)) {
+      const plain = plainYamlTree(text);
+      expect(plain).toEqual(packageYamlTree(text));
+      expect(JSON.stringify(plain)).toContain('"text":' + JSON.stringify(value));
+    }
+  });
+
+  test('reads a string over lines with a long run of spaces within a line in time in its length', () => {
+    const gap = ' '.repeat(400_000);
+    const started = performance.now();
+    for (const [open, close] of [['\'', '\''], ['"', '"'], ['', '']]) {
+      const read = plainYamlTree('k: ' + open + 'a' + gap + 'b\n  c' + gap + 'd\n  e' + close + '\n');
+      expect(JSON.stringify(read)).toContain('"text":' + JSON.stringify('a' + gap + 'b c' + gap + 'd e'));
+    }
+    // Under 50 ms, where a try from each space takes most of a minute each
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 120_000);
 
   test('reads R\'s yaml::write_yaml of a long string that needs quotes, wrapped over lines, as the package does', () => {
     // As R writes a note past 80 columns with a colon or a hash in it, or
