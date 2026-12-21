@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
+import * as XLSX from '@e965/xlsx';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, type EagerReason, type FlatValues, type ValueSet } from './values';
@@ -2184,6 +2185,180 @@ describe('a document\'s values from tables read by column too, with dotted keys 
   }, 120_000);
 });
 
+/** Sheets' names, some of which give one key, as `A B` and `A_B`, start
+ *  as another's, as `Model` and `Model.1`, or as a key, as `r1` */
+const SHEET_NAMES = ['Results', 'Sheet 2', 'A B', 'A_B', 'Model', 'Model.1', 'S', 'r1', 'data'];
+/** A workbook cell: a number in a format, as Excel shows it, a date, a
+ *  formula's cached value, a string that looks like a number, a boolean */
+function workbookCell(next: () => number): XLSX.CellObject | undefined {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const number = pick([1, 0.5, -2.25, 0.497, 1250, 0.03, 12345.678, 3, 0, 1e-5]);
+  switch (pick(['number', 'number', 'format', 'date', 'formula', 'text', 'numeric text', 'boolean', 'blank', 'key'])) {
+    case 'number': return { t: 'n', v: number };
+    case 'format': return { t: 'n', v: number, z: pick(['0.00', '0.0%', '0.00E+00', '"$"#,##0.00', '000', '#,##0', '0.000;(0.000)']) };
+    case 'date': return { t: 'n', v: 43862 + Math.floor(next() * 400), z: pick(['m/d/yy', 'yyyy-mm-dd']) };
+    case 'formula': return { t: 'n', v: number, f: 'B1*2' };
+    case 'text': return { t: 's', v: pick(['abc', 'NA', ' 3 ', '(0.030)', 'a,b', 'x y']) };
+    case 'numeric text': return { t: 's', v: pick(['1.50', '0.5', '-2', '1e3']) };
+    case 'boolean': return { t: 'b', v: next() < 0.5 };
+    case 'key': return { t: 's', v: pick(['f', 'm', 'a.b', 'x']) };
+    default: return undefined;
+  }
+}
+
+/** A random sheet's cells, a table's and any titles above it, its keys in
+ *  a column other than A at times, as a table pasted right of a margin,
+ *  rows given twice, blank or with dots, and rows with no cell between */
+function sheetCells(next: () => number): Map<string, XLSX.CellObject> {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const cells = new Map<string, XLSX.CellObject>();
+  const set = (r: number, c: number, cell: XLSX.CellObject | undefined) => {
+    if (cell) cells.set(XLSX.utils.encode_cell({ r, c }), cell);
+  };
+  if (next() < 0.08) return cells;
+  const key = pick([0, 0, 0, 1, 2]);
+  let r = 0;
+  // A title, in the table's first column or left of it, and a blank row
+  if (next() < 0.3) {
+    set(r++, Math.max(0, key - pick([0, 0, 1])), { t: 's', v: 'Table ' + r });
+    if (next() < 0.5) r++;
+  }
+  const columns = 1 + Math.floor(next() * 4);
+  const names = Array.from({ length: columns }, () => pick(['estimate', 'se', 'n', 'c1', 'c2', 'value', 'p.value', '95% CI', '', 'x', '2019', 'a.b']));
+  set(r, key, next() < 0.85 ? { t: 's', v: pick(['term', 'id', 'parm']) } : undefined);
+  names.forEach((name, c) => set(r, key + 1 + c, name ? { t: 's', v: name } : undefined));
+  r++;
+  const rows = 1 + Math.floor(next() * 9);
+  const micro = next() < 0.3;
+  for (let i = 0; i < rows; i++) {
+    if (next() < 0.1) r++;
+    const id = micro ? pick(['f', 'm', '', '1', 'a.b', 'a']) : pick(['age', 'sex', 'x', 'r1', 'r2', 'a.b', 'a', 'Model', '', 'k' + i, 'k' + i, 'k' + i]);
+    if (id) set(r, key, next() < 0.15 ? { t: 'n', v: i + 1 } : { t: 's', v: id });
+    const width = columns + pick([-1, 0, 0, 0, 1]);
+    for (let c = 0; c < width; c++) set(r, key + 1 + c, workbookCell(next));
+    r++;
+  }
+  return cells;
+}
+
+function randomWorkbook(next: () => number): { bytes: Uint8Array; names: string[] } {
+  const book = XLSX.utils.book_new();
+  const names: string[] = [];
+  for (let s = 1 + Math.floor(next() * 3); s > 0; s--) {
+    let name = SHEET_NAMES[Math.floor(next() * SHEET_NAMES.length)];
+    while (names.includes(name)) name += '2';
+    names.push(name);
+    const sheet: XLSX.WorkSheet = {};
+    const cells = sheetCells(next);
+    let last = { r: 0, c: 0 };
+    for (const [address, cell] of cells) {
+      sheet[address] = cell;
+      const at = XLSX.utils.decode_cell(address);
+      last = { r: Math.max(last.r, at.r), c: Math.max(last.c, at.c) };
+    }
+    if (cells.size) sheet['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: last });
+    XLSX.utils.book_append_sheet(book, sheet, name);
+  }
+  return { bytes: new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), names };
+}
+
+/** A workbook's values read lazily and eagerly, each from its own bytes,
+ *  as each read is cached by them */
+function bothWorkbooks(bytes: Uint8Array, headerRow: number | undefined) {
+  readTablesEagerly(true);
+  const eager = flattenWorkbook(bytes.slice(), headerRow);
+  readTablesEagerly(false);
+  const lazy = flattenWorkbook(bytes.slice(), headerRow);
+  if ('error' in eager || 'error' in lazy) throw new Error('unread');
+  return { eager, lazy };
+}
+
+describe('the lazy reader of a workbook', () => {
+  test('agrees with the eager one on 2500 random workbooks, of several sheets, keys right of column A, rows given twice and titles', () => {
+    const next = random(20270201);
+    const counts = { lazy: 0, eager: 0, keyColumn: 0, repeated: 0, sheets: 0, header: 0 };
+    for (let i = 0; i < 2500; i++) {
+      const { bytes, names } = randomWorkbook(next);
+      for (const headerRow of [undefined, 0, 1, 2, -2]) {
+        const { eager, lazy } = bothWorkbooks(bytes, headerRow);
+        const probes = [...eager.values.keys(), ...eager.rows.keys(), ...[...eager.values.keys()].map(key => key + '.x'), 'age', 'a.b', 'Model.age', 'r1.c1', '_C', ...names.map(name => keyName(name) + '.k1')];
+        const cellProbes = [...(eager.cells ?? new Map()).keys(), 'A1', 'B2', 'C3', 'Z9', ...names.map(name => keyName(name) + '.B2')];
+        expect({ names, headerRow, ...snapshot(lazy), sizes: [lazy.values.size, lazy.rows.size] }).toEqual({ names, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
+        expect({ names, headerRow, lookups: lookups(lazy, probes) }).toEqual({ names, headerRow, lookups: lookups(eager, probes) });
+        const cellsOf = (flat: FlatValues) => cellProbes.map(key => [key, flat.cells!.has(key), JSON.stringify(flat.cells!.get(key) ?? null)]);
+        expect({ names, headerRow, cells: cellsOf(lazy), order: [...lazy.cells!.keys()] }).toEqual({ names, headerRow, cells: cellsOf(eager), order: [...eager.cells!.keys()] });
+        const rowsOf = (flat: FlatValues) => [...flat.rows].map(([key, row]) => [key, row.cell ?? '', row.line]);
+        expect({ names, headerRow, rows: rowsOf(lazy) }).toEqual({ names, headerRow, rows: rowsOf(eager) });
+        if (!lazy.lazy) {
+          counts.eager++;
+          continue;
+        }
+        counts.lazy++;
+        expect({ names, headerRow, columns: [...lazy.lazy.columns].sort() }).toEqual({ names, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+        if ([...lazy.rows.values()].some(row => row.cell && !/![A]\d+$/.test(row.cell) && !row.column)) counts.keyColumn++;
+        if (lazy.warnings.some(warning => warning.includes('given twice'))) counts.repeated++;
+        if (new Set([...lazy.values.keys()].map(key => key.split('.')[0]).filter(top => names.some(name => keyName(name) === top))).size > 1) counts.sheets++;
+        if (headerRow !== undefined && headerRow >= 0) counts.header++;
+      }
+    }
+    // Enough of each kind read lazily to test it at all
+    expect(counts.lazy).toBeGreaterThan(9000);
+    expect(counts.keyColumn).toBeGreaterThan(500);
+    expect(counts.repeated).toBeGreaterThan(500);
+    expect(counts.sheets).toBeGreaterThan(1000);
+    expect(counts.header).toBeGreaterThan(2000);
+  }, 240_000);
+});
+
+describe('a document\'s values from lazy workbooks', () => {
+  test('agree with the eager reader\'s, beside a table and JSON of the same keys, with prefix=, header-row= and cells', async () => {
+    const { resolvedMarkdown } = await import('./value-resolve');
+    const next = random(20270202);
+    let lazy = 0;
+    const probeKeys = ['age', 'sex', 'x', 'r1', 'a.b', 'a', 'k1', 'k2', 'f', 'm', 'Model', '1'].flatMap(row => [row, ...['estimate', 'se', 'n', 'c1', 'value', 'p.value', 'x', '2019', 'B', 'C', 'a.b', '_C'].map(name => row + '.' + name)]);
+    const sheetKeys = ['Results', 'Sheet_2', 'A_B', 'Model', 'Model.1', 'S', 'r1', 'data'];
+    const cellKeys = ['A1', 'B2', 'C3', 'b2', ...sheetKeys.flatMap(sheet => [sheet + '.B2', sheet.toLowerCase() + '.a1'])];
+    const body = ['age', 'Results.age', 'x', 'Model.x'].flatMap(key => ['', ' format=est-ci'].map(format => '{{< var ' + key + format + ' >}}'))
+      .concat(['B2', 'Results.B2', 'results.c3', 'S.A1', 'm.B2'].map(key => '{{< cell ' + key + ' >}}')).join('\n\n');
+    for (let i = 0; i < 500; i++) {
+      const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+      const { bytes } = randomWorkbook(next);
+      const files: Record<string, string | Uint8Array> = {
+        '/p/w.xlsx': bytes,
+        '/p/t.csv': pick(['id,estimate,se\nage,1,0.5\nx,2,3\n', 'term,n\nk1,5\nr1,6\n', 'id,c1\nage,1\n']),
+        '/p/j.json': JSON.stringify(pick([{ age: { estimate: 1 } }, { Results: { x: { n: 2 } } }, { B2: 3 }])),
+      };
+      const option = () => pick(['', '', ' prefix=m', ' est=estimate', ' header-row=2', ' header-row=none']);
+      const listed = ['w.xlsx' + option(), 't.csv' + pick(['', ' prefix=m']), 'j.json' + pick(['', ' prefix=m'])];
+      if (next() < 0.5) listed.reverse();
+      const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => {
+        const data = files[file];
+        return data === undefined ? null : typeof data === 'string' ? new TextEncoder().encode(data) : data.slice();
+      } };
+      const keys = [...probeKeys, ...sheetKeys.flatMap(sheet => probeKeys.slice(0, 40).map(key => sheet + '.' + key)), ...probeKeys.map(key => 'm.' + key)];
+      const read = (eager: boolean) => {
+        readTablesEagerly(eager);
+        const set = readValues(markdown, '/p/' + (eager ? 'eager' : 'lazy') + i + '.md', resolver);
+        return {
+          ...orderedSnapshot(set, keys),
+          size: [set.values.size, set.sources.size, set.rows.size, set.cells.size],
+          entries: entryLookups(set, keys),
+          cells: cellKeys.flatMap(key => [key, 'm.' + key]).map(key => [key, JSON.stringify(set.cells.get(key.toLowerCase()) ?? null)]),
+          cellOrder: [...set.cells.keys()],
+          shown: resolvedMarkdown(markdown, set),
+        };
+      };
+      const eager = read(true);
+      readTablesEagerly(false);
+      if (!('error' in flattenWorkbook(bytes.slice())) && (flattenWorkbook(bytes.slice()) as FlatValues).lazy) lazy++;
+      expect({ markdown, ...read(false) }).toEqual({ markdown, ...eager });
+    }
+    // Enough of them read lazily to test the lazy reader at all
+    expect(lazy).toBeGreaterThan(350);
+  }, 240_000);
+});
+
 /**
  * The reasons a values file may still be read eagerly (see EagerReason),
  * each with a file that is, and why it's left so: a layout tableEntries
@@ -2191,8 +2366,9 @@ describe('a document\'s values from tables read by column too, with dotted keys 
  * give one key twice, which the eager reader warns of, text that isn't
  * JSON or YAML, which gives an error, YAML the package reads, as anchors,
  * tags, tabs and flow mappings, which R's yaml::write_yaml doesn't write,
- * and workbooks (see values-memory-bench.ts for each one's memory beside
- * R's).
+ * and workbooks a cell or a key of which could be another's, or of more
+ * values than are read (see values-memory-bench.ts for each one's memory
+ * beside R's).
  */
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
@@ -2217,8 +2393,17 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['yaml-empty', '# nothing\n', flattenYaml],
   ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
   ['yaml-other', 'a: b: c\n', flattenYaml],
-  ['xlsx', 'PK', text => flattenWorkbook(new TextEncoder().encode(text))],
+  ['workbook-cells-left-of-keys', '{"Results":[["Table 1"],[],[null,"term","estimate"],[null,"age",1]]}', text => flattenWorkbook(workbookOf(text))],
+  ['workbook-keys-meet', '{"Results":[["term","n"],["Model",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
+  ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + r + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
 ];
+
+/** A workbook of sheets given as JSON, each its rows of cells, by name */
+function workbookOf(json: string): Uint8Array {
+  const book = XLSX.utils.book_new();
+  for (const [name, rows] of Object.entries(JSON.parse(json) as Record<string, (string | number | null)[][]>)) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
+  return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+}
 
 describe('a values file read eagerly', () => {
   test.each(EAGER_REASONS)('for %s, as of %j, is told why', (reason, text, read) => {
