@@ -74,10 +74,13 @@ export function valueCompletions(set: ValueSet, prefix: string, shortcode: Value
 			const origin = context?.key && set.cells.get(context.key.toLowerCase());
 			const sheet = origin && origin.key.slice(0, origin.key.lastIndexOf('.') + 1);
 			// By each cell's key, lowercased, before its cell, so a large table
-			// makes no cell it won't suggest (see LazyMap)
-			const within = origin ? origin.prefix.toLowerCase() : lower;
+			// makes no cell it won't suggest (see LazyMap): the typed text after
+			// the origin's prefix, or after its sheet's for a sheet's address
+			const starts = origin
+				? [origin.prefix.toLowerCase() + lower, ...(sheet && sheet !== origin.prefix ? [sheet.toLowerCase() + lower] : [])]
+				: [lower];
 			for (const lowerKey of set.cells.keys()) {
-				if (!lowerKey.startsWith(within)) continue;
+				if (!starts.some(start => lowerKey.startsWith(start))) continue;
 				const cell = set.cells.get(lowerKey)!;
 				if (origin && (cell.prefix !== origin.prefix || cell.source.file !== origin.source.file)) continue;
 				// A bare mapping is local to the origin sheet. Keep qualified

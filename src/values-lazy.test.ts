@@ -127,3 +127,20 @@ describe('a document\'s values from lazy tables', () => {
     }
   });
 });
+
+describe('cell completions from a lazy table', () => {
+  test('make only the cells they suggest, with an origin cell too', async () => {
+    const { valueCompletions } = await import('./lsp/value-language');
+    const rows = ['id,a,b', ...Array.from({ length: 2000 }, (_, r) => 'r' + r + ',' + r + ',' + (r * 2))];
+    const files: Record<string, string> = { '/p/t.csv': rows.join('\n') + '\n' };
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+    const set = readValues('---\nvalues: t.csv\n---\n', '/p/complete.md', resolver);
+    const made = new Set<string>();
+    const get = set.cells.get.bind(set.cells);
+    set.cells.get = (key: string) => { made.add(key); return get(key); };
+    const items = valueCompletions(set, 'C19', 'cell', { shortcode: 'cell', replaceStart: 0, prefix: 'C19', option: 'level', key: 'B2' }).items;
+    expect(items.map(item => item.key)).toContain('C19');
+    // The origin's own, and those that start C19: C19, C190 to C199, C1900 to C1999
+    expect(made.size).toBeLessThan(150);
+  });
+});

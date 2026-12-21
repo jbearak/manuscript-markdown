@@ -18,7 +18,7 @@ const dir = mkdtempSync(join(tmpdir(), 'values-bench-'));
 function csv(name: string, rows: number): string {
   const lines = ['id,' + Array.from({ length: 9 }, (_, c) => 'c' + c).join(',')];
   let seed = 1;
-  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) % 100;
+  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % 100;
   for (let r = 0; r < rows; r++) lines.push('r' + r + ',' + Array.from({ length: 9 }, next).join(','));
   const path = join(dir, name);
   writeFileSync(path, lines.join('\n') + '\n');
