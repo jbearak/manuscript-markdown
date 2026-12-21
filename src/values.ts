@@ -300,17 +300,28 @@ export function readValues(markdown: string, documentPath: string | undefined, r
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
     // A stale file may since be committed, which changes no time, so
     // it's read again after as long as git's answers are kept
-    && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) return lastRead.set;
+    && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) {
+    noteDependencies(documentPath, lastRead.set);
+    return lastRead.set;
+  }
   const set = readValuesUncached(markdown, documentPath, resolver, files, reads);
   // One that can't be kept, or has no files to keep, as text with no
   // frontmatter export reads between a document's two reads, leaves the
-  // last one kept
+  // last one kept; but not the document's own, whose values it no longer
+  // lists, so a large set isn't kept for nothing
   if (bytes?.length) lastRead = { frontmatter, documentPath, resolver, bytes, times, set, at: Date.now() };
+  else if (documentPath !== undefined && lastRead?.documentPath === documentPath) lastRead = undefined;
+  noteDependencies(documentPath, set);
+  return set;
+}
+
+/** The files a document's values come from, as its from= scripts, which
+ *  readsDependency answers for, as of its last read, kept or not */
+function noteDependencies(documentPath: string | undefined, set: ValueSet): void {
   if (documentPath !== undefined) {
     if (set.dependencies.length) readDependencies.set(documentPath, set.dependencies);
     else readDependencies.delete(documentPath);
   }
-  return set;
 }
 
 /** The file extensions of analysis scripts a from= names, which the
@@ -581,6 +592,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     loaded.push({ read: { values, lists, rows }, prefix, file: absolute });
     // A lazy table's keys an earlier file also gives, the rest a view
     const earlierFiles = loaded.length > 1;
+    // Its values an earlier file gives alike, of which the first
+    // MAX_REPEAT_WARNINGS are warned of each
+    let given = 0;
     for (const key of read.lazy && !earlierFiles ? [] : read.values.keys()) {
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
@@ -599,7 +613,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
           set.conflicts.set(full, message);
           set.warnings.push(message);
         } else if (sameValue(had, entry.value)) {
-          set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
+          if (++given <= MAX_REPEAT_WARNINGS) set.warnings.push('Value `' + full + '` in ' + file.path + ' is already given by ' + set.sources.get(full)!.file + ', which is used.');
         } else if (!set.conflicts.has(full)) {
           const message = 'Value `' + full + '` is ' + shownText(had) + ' in ' + set.sources.get(full)!.file + ' but ' + shownText(entry.value) + ' in ' + file.path + ', so it shows its shortcode. Give one file a prefix=.';
           set.conflicts.set(full, message);
@@ -609,6 +623,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       addValue(full, entry, absolute);
     }
+    if (given > MAX_REPEAT_WARNINGS) set.warnings.push((given - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
     if (read.lazy) {
       const lazyValues = read.values;
       const own = (full: string) => full.startsWith(prefix) ? lazyValues.get(full.slice(prefix.length)) : undefined;
@@ -806,6 +821,9 @@ export interface FlatValues {
  * Visits each node once.
  */
 export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
+  // The values given twice alike, of which the first MAX_REPEAT_WARNINGS
+  // are warned of each
+  let repeats = 0;
   const values = new Map<string, FlatField>();
   const rows = new Map<string, ValueRow>();
   const lists = new Map<string, FlatField>();
@@ -873,7 +891,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
         if (node.repeated === 'layout') {
           // A layout's repeat, which nobody reads
         } else if (node.repeated || sameValue(had.value, node.value)) {
-          warnings.push('Value `' + key + '` is given twice, at ' + places + '; the first is used.');
+          if (++repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places + '; the first is used.');
         } else if (!conflicts.has(key)) {
           // Neither is surely the one meant, so neither shows
           const message = 'Value `' + key + '` is given twice, at ' + places + ', as ' + shownText(had.value) + ' and ' + shownText(node.value) + ', so it shows its shortcode.';
@@ -987,6 +1005,7 @@ export function flattenTree(tree: ValueTree, uniqueLeaves = false): FlatValues {
     }
   };
   visit(tree, '');
+  if (repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(repeats));
   // A record one of whose keys by its term or place met the file's own
   // gives none of them, so no two of its keys disagree
   if (clashed.size) {
@@ -1082,6 +1101,17 @@ interface Layer<V> { find(key: string): V | undefined; list(): Iterable<string> 
  *  layer's, in order, the first that gives a key (see LazyMap) */
 function layered<V>(layers: Layer<V>[]): LazyMap<V> {
   return new LayeredMap(layers);
+}
+
+/** The values given twice alike in one file, or by two files, warned of
+ *  each, past which one warning counts the rest, as a panel data set's
+ *  rows of one id, or a file listed twice, give a value for each cell */
+const MAX_REPEAT_WARNINGS = 20;
+
+/** The warning that counts a file's values given twice alike past those
+ *  warned of each */
+function moreRepeats(repeats: number): string {
+  return (repeats - MAX_REPEAT_WARNINGS) + ' more values are given twice, each the same both times; the first is used.';
 }
 
 /** The first field two rows give with different values, or none where
@@ -2248,7 +2278,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
     // it's the same, or a message shows it, as its rows are seldom used
     const same = (first: number, r: number, c: number) => grid.same?.(first, r, c) ?? sameValue(valueAt(first, c), grid.value(r, c));
     const again = (key: string, first: number, r: number, c: number) => {
-      if (same(first, r, c)) warnings.push('Value `' + key + '` is given twice, at ' + places(first, r, c) + '; the first is used.');
+      if (same(first, r, c)) {
+        if (++repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + places(first, r, c) + '; the first is used.');
+      }
       else if (!conflicts.has(key)) {
         const message = 'Value `' + key + '` is given twice, at ' + places(first, r, c) + ', as ' + shownText(valueAt(first, c)) + ' and ' + shownText(grid.value(r, c)) + ', so it shows its shortcode.';
         conflicts.set(key, message);
@@ -2256,6 +2288,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       }
     };
     const fullKeys = new Map<string, string[]>();
+    let repeats = 0;
     for (let r = 1; r < grid.length; r++) {
       const key = rowKeys[r];
       if (!key) continue;
@@ -2269,6 +2302,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       const differs = conflicts.has(key) ? -1 : colKeys.findIndex((_, i) => !same(first, r, i + 1));
       if (differs >= 0) conflicts.set(key, 'Row `' + key + '` is given twice, at ' + places(first, r, differs + 1) + ', with different values, so it shows its shortcode.');
     }
+    if (repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(repeats));
   }
   // Every cell by its address, the header's and the key column's too
   const cells = new LazyMap<Field>(address => {
@@ -2293,7 +2327,9 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
       if (name) headers.push({ name: keyName(name), data, ...(row ? { row } : {}), ...(c === 0 ? { keys: true as const } : {}) });
     });
   }
-  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { columns: new Set(colKeys) } };
+  // Its columns' keys, which a row gives, none where no row has a key, as
+  // the eager reader's rows give none
+  return { values: flatValues, lists: new Map(), rows: flatRows, warnings, ...(conflicts.size ? { conflicts } : {}), cells, headers, lazy: { columns: new Set(order.length ? colKeys : []) } };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {

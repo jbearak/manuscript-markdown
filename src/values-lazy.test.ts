@@ -227,13 +227,66 @@ describe('a document\'s values read again', () => {
     };
     const markdown = '---\nvalues: m.csv\n---\n\nAge {{< var age.estimate >}}.\n';
     const first = readValues(markdown, '/p/memo.md', resolver);
-    // As export reads a fragment's values between a document's two reads
-    readValues('No frontmatter here.\n', '/p/memo.md', resolver);
+    // As export reads a fragment's values, of no document, between a
+    // document's two reads
+    readValues('No frontmatter here.\n', undefined, resolver);
     const again = readValues(markdown, '/p/memo.md', resolver);
     expect(again).toBe(first);
     expect(reads).toBe(2);
+    // The document's own text without values lets the set go, and reads
+    // its files again after
+    readValues('No values now.\n', '/p/memo.md', resolver);
+    expect(readValues(markdown, '/p/memo.md', resolver)).not.toBe(first);
     // A file whose bytes changed is read again
     const changed = { ...resolver, readFile: (file: string) => (file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,2\n') : null) };
     expect(readValues(markdown, '/p/memo.md', changed)).not.toBe(first);
+  });
+});
+
+describe('what a lazy read registers', () => {
+  test('a from= script, on a read the last one gives again, past one with no frontmatter', async () => {
+    const { readsDependency } = await import('./values');
+    const resolver = {
+      resolveRelative: (_: string, relative: string) => '/p/' + relative,
+      readFile: (file: string) => (file === '/p/m.csv' ? new TextEncoder().encode('term,estimate\nage,1\n') : null),
+      modifiedTime: (file: string) => (file === '/p/m.csv' ? 2000 : file === '/p/a.R' ? 1000 : undefined),
+    };
+    const markdown = '---\nvalues: m.csv from=a.R\n---\n';
+    readValues(markdown, '/p/deps.md', resolver);
+    expect(readsDependency('/p/a.R')).toBe(true);
+    // The document's text without values, then with them again
+    readValues('Nothing.\n', '/p/deps.md', resolver);
+    expect(readsDependency('/p/a.R')).toBe(false);
+    readValues(markdown, '/p/deps.md', resolver);
+    expect(readsDependency('/p/a.R')).toBe(true);
+  });
+
+  test('no columns of a table no row of which has a key, as the eager reader gives none', () => {
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file === '/p/m.csv' ? new TextEncoder().encode('id,estimate\n,2\n') : null) };
+    for (const eager of [true, false]) {
+      readTablesEagerly(eager);
+      expect(readValues('---\nvalues: m.csv est=estimate\n---\n', '/p/cols' + eager + '.md', resolver).warnings).toContain('m.csv has no field for est=estimate.');
+    }
+  });
+});
+
+describe('values given twice alike, many times', () => {
+  test('are warned of each 20 times, then counted, lazily and not, within a file and across two', () => {
+    // A panel's rows of one id, its time-invariant column the same in each
+    const text = 'id,sex,score\n' + Array.from({ length: 40 }, (_, r) => 'p1,f,' + r).join('\n') + '\n';
+    readTablesEagerly(true);
+    const eager = flattenTable(text, ',');
+    readTablesEagerly(false);
+    const read = flattenTable(text, ',');
+    expect(read.lazy).toBeDefined();
+    expect(snapshot(read)).toEqual(snapshot(eager));
+    expect(read.warnings.filter(warning => warning.endsWith('the first is used.')).length).toBe(21);
+    expect(read.warnings.at(-1)).toBe('19 more values are given twice, each the same both times; the first is used.');
+    const table = 'id,a\n' + Array.from({ length: 30 }, (_, r) => 'r' + r + ',1').join('\n') + '\n';
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file === '/p/x.csv' || file === '/p/y.csv' ? new TextEncoder().encode(table) : null) };
+    const set = readValues('---\nvalues: [x.csv, y.csv]\n---\n', '/p/twice.md', resolver);
+    expect(set.warnings.filter(warning => warning.includes('is already given by')).length).toBe(20);
+    // A one-column table's row gives its value by its key too: 60 in all
+    expect(set.warnings).toContain('40 more values in y.csv are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
   });
 });
