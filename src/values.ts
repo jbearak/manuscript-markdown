@@ -1289,7 +1289,7 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
   // A number not zero that its digits round to zero, as 2.6e-20 to 0.00,
   // which shows, with a warning: it reads as none
   const source = value.excel ? String(value.excel.raw) : value.text;
-  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2'
+  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2' && format.style !== 'gtsummary'
     && !/[1-9]/.test(shown.text) && /[1-9]/.test(source.replace(/[eE].*$/, ''))) {
     return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + (format.digits === 1 ? ' digit' : ' digits') + '. Add style=sci, or style=p for a p-value, to show it.' };
   }
@@ -1314,13 +1314,24 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
   if (format.style === 'sci') return { text: scientific(source, format, marks, halfEven) };
-  if (format.style === 'p' || format.style === 'p2') {
+  if (format.style === 'p' || format.style === 'p2' || format.style === 'gtsummary') {
     // Compared as the decimal written, not as a binary number, so
     // 1.00000000000000001 is past 1 and 0.00099999999999999999 below 0.001
     const plain = plainDecimal(source);
     const [integer, fraction = ''] = (plain ?? '').split('.');
     if (plain === undefined || plain.startsWith('-') || integer !== '0' && !(integer === '1' && /^0*$/.test(fraction))) {
       return { warning: '`' + value.text + '` isn\'t a p-value, from 0 to 1, so it shows its shortcode.' };
+    }
+    // gtsummary: as gtsummary::style_pvalue(digits = 2), rounding half up as
+    // its round5 does: < 0.001; three digits until it rounds to 0.10 at two;
+    // two to 0.99; > 0.99 past it
+    if (format.style === 'gtsummary') {
+      const digitsOf = (text: string) => text.split('.')[1] ?? '';
+      const below = (bound: string) => integer === '0' && fraction.padEnd(digitsOf(bound).length, '0').slice(0, digitsOf(bound).length) < digitsOf(bound);
+      if (below('0.001')) return { text: '< ' + formattedNumber('0.001', marks) };
+      if (integer !== '0' || fraction.padEnd(3, '0') > '99' && !/^990*$/.test(fraction)) return { text: '> ' + formattedNumber('0.99', marks) };
+      const two = roundedNumber(plain, 2, false);
+      return { text: formattedNumber(roundedNumber(plain, two >= '0.10' ? 2 : 3, false), marks) };
     }
     // p2: three digits below 0.01, where 0.001 is the smallest it shows,
     // and two at or above it, a 0.00995 that rounds to 0.010 written 0.01

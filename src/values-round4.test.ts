@@ -72,3 +72,13 @@ describe('the confidence level of a journal format', () => {
     expect(shownValue(read('m.json', TIDY), 'wt', { format: 'apa-ci', level: '150' }).warning).toBe('wt: level=150 isn\'t a confidence level. Use a percent, as 90, or a share, as 0.9.');
   });
 });
+
+describe('style=gtsummary', () => {
+  // gtsummary::style_pvalue(x, digits = 2) in gtsummary 2.6.1, its < and > with a space after
+  const R: [string, string][] = [['0.0004', '< 0.001'], ['0.00099', '< 0.001'], ['0.001', '0.001'], ['0.0095', '0.010'], ['0.00999', '0.010'], ['0.01', '0.010'],
+    ['0.0499', '0.050'], ['0.05', '0.050'], ['0.0995', '0.10'], ['0.09951', '0.10'], ['0.1', '0.10'], ['0.104', '0.10'], ['0.105', '0.11'], ['0.5', '0.50'],
+    ['0.985', '0.99'], ['0.99', '0.99'], ['0.991', '> 0.99'], ['0.994', '> 0.99'], ['0.995', '> 0.99'], ['1', '> 0.99']];
+  test.each(R)('%s is %s, as gtsummary writes it', (x: string, text: string) => {
+    expect(shownValue(read('g.json', '{"p": ' + x + '}'), 'p', { style: 'gtsummary' })).toEqual({ text });
+  });
+});
