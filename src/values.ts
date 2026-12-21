@@ -230,9 +230,10 @@ let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedReso
  *  one, that give a key the same value, the first is kept, with a warning;
  *  different values show the shortcode (see ValueSet.conflicts). A set
  *  read is never changed, so the last is given again where its frontmatter
- *  and files are the same. */
-/** `uses`: whether a var shortcode is used, where `markdown` isn't all the
- *  text that may hold one, as a paper's sections or a .docx's fields */
+ *  and files are the same. `uses`, whether a var shortcode is used, where
+ *  `markdown` isn't all the text that may hold one, as a paper's sections
+ *  or a .docx's fields, decides whether a Quarto project's _variables.yml
+ *  is looked for. */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, uses = usesVar(markdown)): ValueSet {
   const range = frontmatterRange(markdown);
   const frontmatter = range ? markdown.slice(0, range.closingStart) : '';
