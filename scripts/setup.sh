@@ -56,7 +56,8 @@ if bun run build:binary; then
   
   # Install CLI to ~/bin
   mkdir -p ~/bin
-  cp "$(ls -t bin/manuscript-markdown-* | head -1)" ~/bin/manuscript-markdown
+  BINARY=$(bun -e 'import { detect_platform } from "./scripts/build-binary"; console.log(detect_platform().binary_name)')
+  cp "bin/$BINARY" ~/bin/manuscript-markdown
   chmod +x ~/bin/manuscript-markdown
   echo -e "${GREEN}✓ CLI installed to ~/bin/manuscript-markdown${NC}"
 else
