@@ -437,6 +437,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // own (see ConflictMarks), of which the first that has a key gives its
   // message
   const conflictLayers: Layer<string>[] = [];
+  // Where each file's layers of them start, by its place in rowFiles
+  const conflictsFrom: number[] = [];
   // Whether a file so far gives a row or value an earlier one does with
   // another value
   let crossed = false;
@@ -629,6 +631,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     const meets = byCells || (lazy ? near.length > 0 : !!loaded.length);
     const rowMarks = new ConflictMarks(read, true);
     const givenBy = (full: string, by: string) => 'Row `' + full + '` is given by ' + by + ' and ' + file.path + ' with different values, so it shows its shortcode. Give one file a prefix=.';
+    conflictsFrom.push(conflictLayers.length);
     if (lazyTables) conflictLayers.push(rowMarks.layer(prefix, (full, by) => givenBy(full, set.files[by - 1])));
     const mine: RowFile = { file: absolute, at: set.files.indexOf(absolute) + 1, prefix, rows: read.rows, values: read.values, ...(read.lazy ? { lazy: read.lazy } : {}) };
     // Where it's no such table (see TableFiles), but each file that may give
@@ -642,12 +645,21 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Those of them that have conflicts of their own, the only ones where no
     // two files so far give a key differently (see crossed)
     const conflicted = nearTrees.flatMap((tree, k) => (tree?.conflicts ? [k] : []));
+    // Whether the set has a conflict of a key: one of a file that gives it, so
+    // of those near or this one, not each other's, which may be many
+    const inConflict = (key: string) => {
+      for (let k = 0; k <= near.length; k++) {
+        const i = k < near.length ? near[k] : before;
+        for (let l = conflictsFrom[i], end = conflictsFrom[i + 1] ?? conflictLayers.length; l < end; l++) if (layerHas(conflictLayers[l], key)) return true;
+      }
+      return false;
+    };
     // Whether the set has one of the key met, kept by the place of the first
     // file's that gives it, so it's looked for once
     const isKnown = (meeting: Meeting) => {
       const { known } = rowFiles[near[meeting.first]];
       if (known?.has(meeting.slot)) return true;
-      if (crossed ? !set.conflicts.has(meeting.key) : !conflicted.some(k => meeting.conflictsIn(k))) return false;
+      if (crossed ? !inConflict(meeting.key) : !conflicted.some(k => meeting.conflictsIn(k))) return false;
       keepKnown(meeting);
       return true;
     };
@@ -815,7 +827,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       // key alone, its row's too, may have its row's conflict
       const view = lazy!.sources ? lazy!.sources[meeting.source].view : lazy!.view;
       const twice = !!view?.conflictAt?.(id, variant);
-      const known = (!same || twice) && (isKnown(meeting) || !!view && variant === 0 && set.conflicts.has(meeting.key));
+      const known = (!same || twice) && (isKnown(meeting) || !!view && variant === 0 && inConflict(meeting.key));
       if (same && (!twice || known)) {
         if (++given <= MAX_REPEAT_WARNINGS) set.warnings.push('Value `' + meeting.key + '` in ' + file.path + ' is already given by ' + rowFiles[near[meeting.first]].file + ', which is used.');
         return;

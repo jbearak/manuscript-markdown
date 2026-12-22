@@ -588,7 +588,8 @@ export class TableTree implements KeyTree {
   step(at: number, name: string): number {
     if (at === ROOT) {
       const found = this.bare ? this.rowNamed(this.bare, name) : NONE;
-      return found === NONE ? this.named.get(name)?.base ?? NONE : found;
+      // A sheet's own name is no key, and one with a dot opens
+      return found === NONE && !name.includes('.') ? this.named.get(name)?.base ?? NONE : found;
     }
     const part = this.part(at);
     if (at === part.base) return this.rowNamed(part, name);
@@ -597,7 +598,11 @@ export class TableTree implements KeyTree {
     return this.inRow(part, at) || r >= part.view.grid.length ? NONE : this.inRowOf(part, r, name);
   }
   opens(name: string): boolean {
-    // A sheet named as a row of the first's too, each of whose keys starts so
+    // A name that a sheet's is, or starts, before a dot, as `S.x`, which sheet
+    // `S`'s row `x` is too; or a sheet named as a row of the first's
+    if (this.parts.length > 1) for (let dot = name.indexOf('.'); dot >= 0 && dot <= this.longest; dot = name.indexOf('.', dot + 1)) {
+      if (this.named.has(name.slice(0, dot)) || this.named.has(name)) return true;
+    }
     if (this.dotted.opens(name) || this.bare && this.named.has(name) && this.rowNamed(this.bare, name) !== NONE) return true;
     if (!this.dottedRows) return false;
     if (!this.rowStarts) {
@@ -641,8 +646,6 @@ export class TableTree implements KeyTree {
   find(key: string): number {
     const found = this.bare ? this.findIn(this.bare, key) : NONE;
     if (found !== NONE) return found;
-    const whole = this.named.get(key);
-    if (whole) return whole.base;
     for (let dot = key.indexOf('.'); dot >= 0 && dot <= this.longest; dot = key.indexOf('.', dot + 1)) {
       const part = this.named.get(key.slice(0, dot));
       const at = part ? this.findIn(part, key.slice(dot + 1)) : NONE;
@@ -698,25 +701,30 @@ export class TableTree implements KeyTree {
 }
 
 /** Whether no two of a table's values, format aliases and rows have one key,
- *  but a one-column table's row's key alone, its value's too: not where a
- *  row's key with a dot is another's and a field's name, as row `a.b` and
- *  row `a`'s column `b`, nor, of such a table, a name another's rest, by
- *  which two cells may give one; nor a column's row's key a cell's */
+ *  but a one-column table's row's key alone, its value's too, and each key
+ *  that starts with a row's and a dot is of that row: not where a row's key
+ *  with a dot is another's and a field's name, or one's start, as row `a.b`
+ *  beside row `a`'s column `b` or `b.c`, nor, of such a table, a name
+ *  another's rest, by which two cells may give one; nor a column's row's key
+ *  so */
 function keysOnce(view: TableView): boolean {
+  // Each field's name, and its starts, each to one of its dots
   const names = new Set(view.fields.map(({ name }) => name));
+  const starts = new Set(names);
+  for (const name of names) for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) starts.add(name.slice(0, dot));
   if (view.dotted) {
     const tails = new HashSet();
     for (const name of names) {
       for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) if (names.has(name.slice(dot + 1))) return false;
-      tails.add(rangeHash(name, name.lastIndexOf('.') + 1, name.length));
     }
+    for (const start of starts) tails.add(rangeHash(start, start.lastIndexOf('.') + 1, start.length));
     for (const r of view.order) {
       if (!tails.has(rowTailHash(view, r))) continue;
       const key = view.key(r);
-      for (const { dot } of rowsStarting(view, key)) if (names.has(key.slice(dot + 1))) return false;
+      for (const { dot } of rowsStarting(view, key)) if (starts.has(key.slice(dot + 1))) return false;
     }
   }
-  for (const key of view.columnRows.keys()) for (const { dot } of rowsStarting(view, key)) if (names.has(key.slice(dot + 1))) return false;
+  for (const key of view.columnRows.keys()) for (const { dot } of rowsStarting(view, key)) if (starts.has(key.slice(dot + 1))) return false;
   return true;
 }
 

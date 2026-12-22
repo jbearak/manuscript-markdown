@@ -3743,6 +3743,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
     ['a record\'s term in the one record of another list', [['a.json', '[{"term":"k0","x":[{"term":"k1","y":1}]}]'], ['b.json', '[{"term":"k0","x":[{"term":"k1","y":2}]}]']], 'Value `x.k1.y` is `1`'],
     ['a row beside a table\'s column\'s row, whose fields are compared with none', [['a.json', '{"hh":{"v":1},"a":{"v":1}}'], ['b.csv', 'id,w,hh\nse,1,2\na,3,4\n'], ['c.json', '{"hh":{"w":5},"a":{"w":9}}']], 'Value `a.w` is `3`'],
     ['a row of a nameless bound\'s key', [['a.csv', 'id,v,95% CI,\nk0.1,1,2,3\n'], ['b.json', '{"k0.1":{"v":2,"_D":{"x":1}}}']], 'Value `k0.1.v` is `1`'],
+    ['a row whose key another\'s, and a heading\'s start, give too', [['a.csv', 'id,v,foreign.est\n1,2,3\n1.foreign,4,5\n'], ['b.json', '{"1.foreign":{"est":1,"w":1}}']], 'Value `1.foreign.est` is `3`'],
     ['a row beside a table\'s nameless bound\'s', [['a.csv', 'id,v,95% CI,\nk0,1,2,3\n'], ['b.json', '{"k0":{"v":1,"_D":4}}']], 'Row `k0` is given by'],
     ['true and "true", and 1 and "1"', [['a.json', '{"k0":{"v":true,"w":1}}'], ['b.json', '{"k0":{"v":"true","w":"1"}}']], 'Value `k0.w` is `1`'],
     ['names of one hash, in objects of many', [['a.json', wideOf('"costarring":{"v":1},"declinate":{"v":1}')], ['b.json', wideOf('"liquid":{"v":2},"declinate":{"v":3}')]], 'Value `declinate.v` is `1`'],
@@ -3950,8 +3951,8 @@ describe('a document\'s values from several modules of one study, some of whose 
 function mixedSet(next: () => number) {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
   const plain = next() < 0.2, tricky = next() < 0.25;
-  const ids = plain ? ['p1', 'p2', 'p3', '4'] : ['p1.1', 'p1.2', 'q.1', 'p2.10', '1.foreign', '2.5', ...(tricky ? ['p1', 'p1.1.hh', 'hh', 'S.p1.1', 'q', '1'] : [])];
-  const columns = ['hh', 'est', 'se.x', 'conf.low', ...(tricky ? ['1', '1.hh', 'low', '_C'] : [])];
+  const ids = plain ? ['p1', 'p2', 'p3', '4'] : ['p1.1', 'p1.2', 'q.1', 'p2.10', '1.foreign', '2.5', ...(tricky ? ['p1', 'p1.1.hh', 'hh', 'S.p1.1', 'q', '1', 'x', 'x.2'] : [])];
+  const columns = ['hh', 'est', 'se.x', 'conf.low', ...(tricky ? ['1', '1.hh', 'low', '_C', 'foreign.hh', 'foreign', '1.foreign.hh'] : [])];
   const spans = next() < 0.3, statistics = next() < 0.2;
   const changed = pick([0, 0.1, 0.4]);
   const prefix = next() < 0.75 ? '' : pick([' prefix=m', ' prefix=p1', ' prefix=S']);
@@ -4022,7 +4023,7 @@ describe('a document\'s values from files of different kinds, whose ids have dot
         const bytes = files[file];
         return bytes === undefined ? null : typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes.slice();
       } };
-      const keys = ['p1.1', 'p1.1.hh', 'p1', 'p1.hh', 'S.p1.1.hh', 'q.1.est', '1.foreign.conf.low', 'm.p2.10.hh', 'se', 'hh', 'hh.p1.1', 'p1.1._C', 'T.q.1'];
+      const keys = ['p1.1', 'p1.1.hh', '1.foreign.hh', 'S.x.hh', 'p1', 'p1.hh', 'S.p1.1.hh', 'q.1.est', '1.foreign.conf.low', 'm.p2.10.hh', 'se', 'hh', 'hh.p1.1', 'p1.1._C', 'T.q.1'];
       readTablesEagerly(true);
       const eager = orderedSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
       readTablesEagerly(false);

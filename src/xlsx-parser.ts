@@ -542,10 +542,11 @@ function shownText(cell: XLSX.CellObject): string {
  */
 export function valueCell(cell: XLSX.CellObject): { display: string; value: Value; date?: boolean } {
   // A number in General, as most are, shows as SheetJS writes it, which it
-  // has: its format's sections aren't looked for in each cell
-  if (cell.t === 'n' && cell.w && (cell.z === undefined || cell.z === 'General') && Number.isFinite(cell.v)) {
+  // has: its format's sections aren't looked for in each cell. Not one of no
+  // format, whose text SheetJS may have written in another
+  if (cell.t === 'n' && cell.w && cell.z === 'General' && Number.isFinite(cell.v)) {
     const text = cell.w.trim();
-    return { display: text, value: { kind: 'number', text, excel: { raw: cell.v as number, kind: 'number', ...(cell.z ? { sourceFormat: cell.z } : {}) } } };
+    return { display: text, value: { kind: 'number', text, excel: { raw: cell.v as number, kind: 'number', sourceFormat: cell.z } } };
   }
   return formattedCell(cell);
 }
