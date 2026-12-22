@@ -467,7 +467,10 @@ async function valuesResolver(options: CliOptions, markdown: string, mdPath: str
   // which nothing here waits for
   await reader.ready(files);
   const read = new Map(files.map(file => [file, reader.json(file)]));
-  return { ...resolver, rdsJson: file => read.has(file) ? read.get(file) : reader.json(file) };
+  return { ...resolver, rdsJson: file => {
+    const kept = read.get(file);
+    return kept && !('pending' in kept) ? kept : reader.json(file);
+  } };
 }
 
 /** The warning, if any, that `docx`'s values differ from what the files

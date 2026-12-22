@@ -517,6 +517,21 @@ function writeDate(out: string[], { tokens }: FormatSection, value: number, date
   return true;
 }
 
+/** A number as a fraction's format scales it: 100 times for a %, and a
+ *  thousandth for a comma past its last place, which isn't shown */
+function scaledFraction(out: string[], tokens: FormatToken[], { denominator }: FractionPlaces, value: number): number {
+  let shift = 0;
+  tokens.forEach(({ type }, k) => {
+    if (type === 'percent') shift += 2;
+    if (type !== 'comma' || k < denominator[denominator.length - 1]) return;
+    shift -= 3;
+    out[k] = '';
+  });
+  if (!shift) return value;
+  const { digits, point } = decimalOf(value);
+  return Number('0.' + (digits || '0') + 'e' + (point + shift));
+}
+
 /** Whether a second section, where conditions pick them, is for negative
  *  numbers alone: by its own, as in [>0]"▲"0;[<0]"▼"0;0, or by the
  *  first's, as in [>=0]0;0 */
@@ -580,7 +595,7 @@ export function formatNumber(sections: FormatSection[], value: number, date1904 
   const size = Math.abs(value);
   const minus = value < 0 && !writesOwnMinus(sections, index);
   let shows = false;
-  if (fraction) shows = writeFractionOf(out, tokens, fraction, size, marks);
+  if (fraction) shows = writeFractionOf(out, tokens, fraction, scaledFraction(out, tokens, fraction, size), marks);
   else if (tokens.some(({ type }) => type === 'place')) shows = writeNumber(out, section, size, marks);
   tokens.forEach(({ type }, k) => { if (type === 'general') out[k] = (minus ? '-' : '') + generalText(size, marks); });
   return (minus && shows ? '-' : '') + out.join('');
