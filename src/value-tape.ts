@@ -143,6 +143,36 @@ export class TapeWriter {
     return id;
   }
 
+  /** Adds the members of a mapping, or of each of a list of them, to the
+   *  object open since `base`, but those of a name it has, and of none of
+   *  the source after; the source, and what's left out, made leaves of
+   *  kind `none`, in no node; or false where it's no mapping */
+  merge(source: number, base: number, none: number): boolean {
+    if (this.size > this.most) return true;
+    const at = this.first[source], n = this.children[at];
+    if (this.kind[source] === TAPE_ARRAY) {
+      for (let k = 0; k < n; k++) if (this.kind[this.children[at + 1 + k]] !== TAPE_OBJECT || !this.merge(this.children[at + 1 + k], base, none)) return false;
+      this.kind[source] = none;
+      return true;
+    }
+    if (this.kind[source] !== TAPE_OBJECT) return false;
+    const given = new Set<number>();
+    for (let k = base; k < this.top; k++) given.add(this.name[this.stack[k]]);
+    this.kind[source] = none;
+    for (let k = 0; k < n; k++) {
+      const member = this.children[at + 1 + k];
+      if (given.has(this.name[member])) this.drop(member, none);
+      else this.push(member);
+    }
+    return true;
+  }
+
+  /** Makes a node and all below it leaves of kind `none` */
+  private drop(id: number, none: number): void {
+    if (this.kind[id] === TAPE_OBJECT || this.kind[id] === TAPE_ARRAY) for (let k = 0, at = this.first[id]; k < this.children[at]; k++) this.drop(this.children[at + 1 + k], none);
+    this.kind[id] = none;
+  }
+
   /** An object's line, where it's one it keeps */
   setLine(id: number, line: number): void { if (id < this.kind.length && this.kind[id] === TAPE_OBJECT) this.line[id] = line; }
 

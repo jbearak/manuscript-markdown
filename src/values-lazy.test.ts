@@ -1008,6 +1008,27 @@ describe('the lazy reader of YAML', () => {
     expect(read.rows.get('age')!.fields.get('estimate')).toBe(byPlace);
   });
 
+  test('of aliases and merge keys agrees with the eager one, its rows\' fields\' names too, on 3000 random texts', () => {
+    const next = random(20271350);
+    let merged = 0, conflicts = 0;
+    for (let i = 0; i < 3000; i++) {
+      const object = () => twiceText(next, 5).startsWith('[') ? '{a: 1}' : jsonOf(['a', 'b', 'x', 'term'].filter(() => next() < 0.6), () => twiceText(next, 3));
+      const merge = () => ['<<: *one', '<<: [*one, *two]', '<<: *two', '<<: {q: ' + twiceText(next, 3) + ', a: {own: 1, below: {under: 1}}}', 'k: *one'][Math.floor(next() * 5)];
+      const text = 'd1: &one ' + object() + '\nd2: &two ' + object() + '\nm:\n  ' + merge() + '\n  a: ' + twiceText(next, 4) + '\nn: {b: *two, ' + merge() + '}\n' + (next() < 0.5 ? 'm.a: 2\n' : '');
+      readTablesEagerly(true);
+      const eager = flattenYaml(text) as FlatValues;
+      readTablesEagerly(false);
+      const lazy = flattenYaml(text) as FlatValues;
+      const probes = probesOf(eager, next);
+      expect({ text, ...jsonSnapshot(lazy, probes) }).toEqual({ text, ...jsonSnapshot(eager, probes) });
+      expect({ text, columns: [...lazy.lazy!.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      if (text.includes('<<')) merged++;
+      if (lazy.conflicts) conflicts++;
+    }
+    expect(merged).toBeGreaterThan(2500);
+    expect(conflicts).toBeGreaterThan(300);
+  }, 120_000);
+
   test('reads a file of too many values as the eager reader does, with its error', () => {
     const sameShown = (a: { value: unknown; line: number }, b: { value: unknown; line: number }) => a.line === b.line && JSON.stringify(a.value) === JSON.stringify(b.value);
     const text = Array.from({ length: 1_000_001 }, (_, i) => '- ' + i).join('\n');
@@ -3529,7 +3550,7 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['yaml-escape', 'a: "x\\qy"\n', flattenYaml],
   ['yaml-multi-line-scalar', 'a: "x\ny"\n', flattenYaml],
   ['yaml-complex-key', '? a\n: 1\n', flattenYaml],
-  ['yaml-merge-key', '<<: {a: 1}\n', flattenYaml],
+  ['yaml-merge-key', '<<: 1\n', flattenYaml],
   ['yaml-long-key', 'a' + 'x'.repeat(1001) + ': 1\n', flattenYaml],
   ['yaml-documents', 'a: 1\n---\nb: 2\n', flattenYaml],
   ['yaml-empty', '# nothing\n', flattenYaml],

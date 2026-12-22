@@ -454,7 +454,7 @@ function flowText(r: Random, depth: number, at: number): string {
   const n = r.int(4);
   const items = Array.from({ length: n }, () => {
     if (kind < 15) return flowText(r, depth + 1, at);
-    const name = r.pick(['a', 'b c', '"k"', '\'k\'', '1', 'a:b', ...(r.rough ? ['<<', '&a k', '', '? a'] : [])]);
+    const name = r.pick(['a', 'b c', '"k"', '\'k\'', '1', 'a:b', '<<', ...(r.rough ? ['&a k', '', '? a'] : [])]);
     return name + (r.chance(0.08) ? '' : r.pick(r.rough ? [': ', ':', ' :', ' : ', ':\n' + spaces(at + 2)] : [': ', ': ', ': ', ' : ', '\n' + spaces(at + 2) + ': ', ':\n' + spaces(at + 2)]) + (r.chance(0.85) ? flowText(r, depth + 1, at) : ''));
   });
   const [open, close] = kind < 15 ? '[]' : '{}';
@@ -465,9 +465,10 @@ function flowText(r: Random, depth: number, at: number): string {
  *  and its value, of flow collections, anchors, aliases, tags and blocks */
 function flowBlock(r: Random, at: number, depth: number, seq: boolean): string {
   return Array.from({ length: 1 + r.int(4) }, () => {
-    const lead = spaces(at) + (seq ? '-' : r.pick(['a', 'b', 'c', '"k"', 'x y', ...(r.rough ? ['&a k', '*a ', '!!str k'] : [])]) + ':');
+    const lead = spaces(at) + (seq ? '-' : r.pick(['a', 'b', 'c', '"k"', 'x y', '<<', ...(r.rough ? ['&a k', '*a ', '!!str k'] : [])]) + ':');
     const kind = r.int(10);
     const trail = r.pick(['', '', '', ' # c', ' # a\tb', ' ']) + '\n';
+    if (lead.endsWith('<<:') && (!r.rough || r.chance(0.7))) return lead + r.pick([' *b', ' *id001', ' [*b, *id001]', ' {a: 7, k: 8}']) + trail;
     if (kind < 2) return lead + ' *' + r.pick(ANCHORS) + trail;
     if (kind < 6 || depth > 3) return lead + ' ' + flowText(r, 0, at) + trail;
     if (kind < 7) return lead + ' ' + props(r) + r.pick(['|\n' + spaces(at + 1) + 'x', '|2-\n' + spaces(at + 3) + 'x', '>-\n' + spaces(at + 2) + 'x\n' + spaces(at + 2) + 'y']) + '\n';
@@ -478,7 +479,7 @@ function flowBlock(r: Random, at: number, depth: number, seq: boolean): string {
 
 describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', () => {
   test.each([1, 2, 3])('gives the package\'s tree and warnings, or leaves the text to it, on 15,000 random texts (seed %d)', seed => {
-    const counts = { clean: 0, flowMaps: 0, overLines: 0, aliases: 0, aliasOfMap: 0, tags: 0, anchoredBlock: 0, tabs: 0, folded: 0, top: 0, redefined: 0 };
+    const counts = { clean: 0, flowMaps: 0, overLines: 0, aliases: 0, aliasOfMap: 0, tags: 0, anchoredBlock: 0, tabs: 0, folded: 0, top: 0, redefined: 0, merged: 0, mergedLess: 0 };
     let clean = 0, rough = 0;
     for (let i = 1; i <= 15_000; i++) {
       const r = random(seed * 1_000_000 + i, i % 3 === 0);
@@ -502,10 +503,13 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
       if (text.includes('\t')) counts.tabs++;
       if (/(?:a long|x|1)\n +(?:note|goes)/.test(text)) counts.folded++;
       if (top) counts.top++;
+      if (/<<: [*[{]/.test(own_)) counts.merged++;
+      // A mapping that has a member its merge gives too
+      if (/(?:^|\n)( *)(?:<<: \{a: 7.*\n(?:\1.*\n)*\1a|a:.*\n(?:\1.*\n)*\1<<: \{a: 7)/.test(own_)) counts.mergedLess++;
       if (/&id001/.test(own_) && /\*id001/.test(own_.slice(own_.indexOf('&id001')))) counts.redefined++;
     }
     if (process.env.COUNTS) console.log(JSON.stringify({ ...counts, cleanAll: clean, rough }));
-    const floors: typeof counts = { clean: 7000, flowMaps: 7000, overLines: 1700, aliases: 4800, aliasOfMap: 2400, tags: 2600, anchoredBlock: 600, tabs: 3500, folded: 1200, top: 150, redefined: 500 };
+    const floors: typeof counts = { clean: 6200, flowMaps: 6100, overLines: 850, aliases: 4400, aliasOfMap: 2600, tags: 1500, anchoredBlock: 280, tabs: 2600, folded: 620, top: 130, redefined: 170, merged: 2600, mergedLess: 220 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
 
@@ -516,7 +520,8 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
     const shared = 'a: &id001\n- 1\n- 2\nb: *id001\nm1: &id002\n  n: 100\n  terms: *id001\nm2: *id002\nt: !!python/tuple\n- 1\n- x\n';
     // One of many objects, each used again
     const many = Array.from({ length: 1000 }, (_, i) => 'a' + i + ': &id' + i + '\n  n: ' + i + '\nb' + i + ':\n  c: *id' + i + '\n').join('');
-    for (const text of [leaves, shared, many]) {
+    const merged = 'base: &base\n  model: OLS\n  n: 100\nm1:\n  <<: *base\n  n: 90\nm2: {<<: [*base, {se: 1}], estimate: 2}\n';
+    for (const text of [leaves, shared, many, merged]) {
       expect(plainYamlTree(text)).toBeDefined();
       expect(plainYamlTree(text)).toStrictEqual(packageYamlTree(text));
     }
@@ -528,7 +533,7 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
       expect({ text, read: plainYamlTree(text) }).toStrictEqual({ text, read: packageYamlTree(text) });
     }
     // Or not, where the package reads them so
-    for (const text of ['{a: 1,\n---\n b: 2}', '[1,\n...\n2]', 'a: [1,#c\n  2]', 'a: {b\n  : 1}', 'a: {b:\n  , c: 1}', 'a: {b:\n  }', 'a: {"b"\n  :1}', '- &a *b', 'a: &a 1\nb: &b *a', 'a: &a 1\nb: [&b *a]', '- &a - 1', '- &a x: 1', '- &a "x": 1',
+    for (const text of ['k:\n  <<: &b {x: 1}\nj: *b\n', 'k: {<<: &b {x: 1}}\nj: *b\n', '{a: 1,\n---\n b: 2}', '[1,\n...\n2]', 'a: [1,#c\n  2]', 'a: {b\n  : 1}', 'a: {b:\n  , c: 1}', 'a: {b:\n  }', 'a: {"b"\n  :1}', '- &a *b', 'a: &a 1\nb: &b *a', 'a: &a 1\nb: [&b *a]', '- &a - 1', '- &a x: 1', '- &a "x": 1',
       'a: {b: [1,\n  2\n]}', 'a: {b\n}', 'a: [1, 2]]', 'a: [1}', 'a: [\n', 'a: [1,\n', 'a: {b c\n  d: 1}', 'a: {x: "b\n  c": 1}', 'a: &a', 'a: &a\n', '- !!str\n- 1', 'a: *a\nb: &a 1', 'a: &x 1\n*x : 2', '{a: 1}: 2', 'a: {b: 1}: 2', '[a: 1]', 'a: [*b]', 'a: {b: *a}']) {
       const read = plainYamlTree(text);
       if (read) expect({ text, read }).toStrictEqual({ text, read: packageYamlTree(text) });
@@ -546,6 +551,10 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
       // Each under 0.1 s
       expect(performance.now() - started).toBeLessThan(5000);
     }
+    // Each use of a mapping counts what its merge leaves out too
+    const members = Array.from({ length: 1000 }, (_, i) => 'k' + i + ': 1').join(', ');
+    const uses = 'a: &a {' + members + '}\nb: &b {' + members + ', <<: *a}\n' + Array.from({ length: 600 }, (_, i) => 'c' + i + ': *b\n').join('');
+    expect(yamlTree(uses)).toStrictEqual(many);
     // Each alias is one deeper than its anchor's collection, and its own item
     for (const n of [126, 127, 128, 129]) {
       const text = levels('{x: 1}', name => '{x: ' + name + '}', n);

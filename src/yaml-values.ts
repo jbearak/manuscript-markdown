@@ -361,7 +361,8 @@ export function plainYamlTree(text: string): YamlRead | undefined {
  * line or an escape; a quoted scalar whose line below isn't more indented
  * than its key or dash, or a
  * plain one whose line below has what the package may read otherwise, as
- * `a: b`; a `?` or `<<` key, or one longer than
+ * `a: b`; a `?` key, a merge, `<<`, of what's no mapping or has an anchor
+ * in it, or in an anchor's node an alias uses, or a key longer than
  * 1000 characters; a second document or `---` with more on its line;
  * nothing but comments; deeper than MAX_VALUE_DEPTH; or anything else,
  * as YAML the package reads as an error.
@@ -391,7 +392,7 @@ const YAML_READS = Array.from({ length: Y_TAGGED + 1 }, (_, kind) => (kind === Y
  * indentation, as `|+` and `|2-`, see blockScalar), flow collections, over
  * lines too (see flow), anchors, whose nodes an alias has a copy of, and
  * tags, comments, and one `---` first. Undefined for anything else, as a
- * `?` or `<<` key, a tab but in a comment or quotes, a scalar or empty file, past
+ * `?` key, a merge within an anchor's node an alias uses, a tab but in a comment or quotes, a scalar or empty file, past
  * MAX_VALUE_DEPTH, or YAML the package would read as an error, with why
  * to `notPlain`. A leaf's `first` is where it ends, past its
  * closing quote; a mapping's line is its key's, its dash's, or 0 at the
@@ -442,8 +443,10 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   };
   // Each anchor's node, the last of its name, -1 till it's read, and the
   // most aliases within aliases in it, each of which the package counts as
-  // one deeper; `nested`, those so far of the innermost anchor being read
-  const anchors = new Map<string, { id: number; nested: number }>();
+  // one deeper; `nested`, those so far of the innermost anchor being read;
+  // and how many merge keys the file had by its start, then those in it
+  const anchors = new Map<string, { id: number; nested: number; merges: number }>();
+  let merges = 0, anchored = 0;
   let nested = 0;
   // Why a scalar or key can't start at `p`, by its first character
   const startReason = (p: number): YamlNotPlain => {
@@ -540,7 +543,6 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
         let end = j;
         while (text.charCodeAt(end - 1) === SPACE) end--;
         if (j - p > 1000) return fail('long-key');
-        if (end - p === 2 && text.startsWith('<<', p)) return fail('merge-key');
         keyFrom = p;
         keyTo = end;
         keyText = undefined;
@@ -628,7 +630,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   };
   // The position past an anchor and a tag that start at `p`, in either
   // order, and spaces after them, setting `anchor` and `tag`, or -1
-  let anchor: { id: number; nested: number } | undefined, tag = false;
+  let anchor: ReturnType<typeof anchors.get>, tag = false;
   const pastProps = (p: number): number => {
     anchor = undefined;
     tag = false;
@@ -641,8 +643,9 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       if (!found || (c === AND ? anchor : tag)) return fail(c === AND ? 'anchor' : 'tag');
       // One's from where it starts, so an alias to it within it is known
       if (c === AND) {
-        anchors.set(found[1], anchor = { id: -1, nested });
+        anchors.set(found[1], anchor = { id: -1, nested, merges });
         nested = 0;
+        anchored++;
       }
       else tag = true;
       p = re.lastIndex;
@@ -674,6 +677,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   const named = (own: typeof anchor, id: number): void => {
     if (!own) return;
     own.id = id;
+    own.merges = merges - own.merges;
     [own.nested, nested] = [nested, Math.max(nested, own.nested)];
   };
   // A copy of the node of the alias that starts at `p`, at `line` where
@@ -684,6 +688,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     const name = ANCHOR_RE.exec(text)?.[1];
     const from = name === undefined ? undefined : anchors.get(name);
     if (!from || from.id < 0) return fail('alias');
+    // The package counts what a merge leaves out each time it's used
+    if (from.merges) return fail('merge-key');
     const id = tape.copy(from.id, MAX_VALUE_DEPTH - depth - 1 - from.nested, (was, is) => { if (indents.has(was)) indents.set(is, indents.get(was)!); });
     if (id < 0) return fail('too-deep');
     nested = Math.max(nested, from.nested + 1);
@@ -964,6 +970,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     const mapping = text.charCodeAt(p) === OPEN_BRACE, close = mapping ? CLOSE_BRACE : CLOSE_BRACKET;
     const id = tape.node(mapping ? TAPE_OBJECT : TAPE_ARRAY, p, mapping ? rowLine : lineNo);
     const base = tape.top;
+    let sources: number[] | undefined;
     let q = p + 1;
     for (;;) {
       q = flowSpace(q, parent, level);
@@ -976,8 +983,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
         if (flowScalar(q, parent, level, false, true) < 0) return -1;
         if (flowEnd - q > 1000) return fail('long-key');
         if (quote) { keyFrom = q; keyTo = flowEnd; }
-        else if (keyTo - keyFrom === 2 && text.startsWith('<<', keyFrom)) return fail('merge-key');
-        const name = tape.nameOf(depth, tape.top - base, keyFrom, keyTo, flowKey);
+        const merged = isMerge(), were = anchored;
+        const name = merged ? -1 : tape.nameOf(depth, tape.top - base, keyFrom, keyTo, flowKey);
         const past = flowSpace(flowEnd, parent, level);
         if (past < 0) return -1;
         const c = text.charCodeAt(past);
@@ -998,12 +1005,17 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
           flowEnd = past;
         }
         if (item < 0) return -1;
-        tape.name[item] = name;
+        if (merged && anchored > were) return fail('merge-key');
+        if (merged) (sources ??= []).push(item);
+        else {
+          tape.name[item] = name;
+          tape.push(item);
+        }
       } else {
         item = flowValue(q, depth + 1, lineNo, parent, level);
         if (item < 0) return -1;
+        tape.push(item);
       }
-      tape.push(item);
       q = flowSpace(flowEnd, parent, level);
       if (q < 0) return -1;
       const sep = text.charCodeAt(q);
@@ -1011,9 +1023,22 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       if (sep !== COMMA) return fail('flow-collection');
       q++;
     }
+    if (sources && mergeAll(sources, base) < 0) return -1;
     tape.close(id, base);
     flowEnd = q + 1;
     return id;
+  };
+
+  // Whether the key keyAt or flowScalar found is `<<`, whose mapping's, or
+  // list of mappings', members are its mapping's too, but those it has
+  const isMerge = (): boolean => keyTo - keyFrom === 2 && text.startsWith('<<', keyFrom);
+  // The members of the mapping open since `base`, with those of `sources`,
+  // the values of its merge keys, after its own; or -1, failed, for one
+  // that's no mapping
+  const mergeAll = (sources: number[], base: number): number => {
+    for (const source of sources) if (!tape.merge(source, base, Y_MISSING)) return fail('merge-key');
+    merges += sources.length;
+    return 0;
   };
 
   // The block that starts at the current line's column, in one at column
@@ -1057,10 +1082,12 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     const at = col;
     const id = tape.node(TAPE_OBJECT, lineStart + at, line);
     const base = tape.top;
+    let sources: number[] | undefined;
     while (col === at) {
       const after = keyAt(lineStart + at);
       if (after < 0) return fail(startReason(lineStart + at));
-      const name = tape.nameOf(depth, tape.top - base, keyFrom, keyTo, keyText);
+      const merged = isMerge(), were = anchored;
+      const name = merged ? -1 : tape.nameOf(depth, tape.top - base, keyFrom, keyTo, keyText);
       const keyLine = lineNo;
       let p = after;
       while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
@@ -1073,10 +1100,16 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
         value = isItem(p) ? fail('other') : scalar(p, depth + 1, at, keyLine, true);
       }
       if (value < 0) return -1;
-      tape.name[value] = name;
-      tape.push(value);
+      // Not one with an anchor in it, whose node a merge takes apart
+      if (merged && anchored > were) return fail('merge-key');
+      if (merged) (sources ??= []).push(value);
+      else {
+        tape.name[value] = name;
+        tape.push(value);
+      }
     }
     if (col > at) return fail('multi-line-scalar');
+    if (sources && mergeAll(sources, base) < 0) return -1;
     tape.close(id, base);
     return id;
   };
