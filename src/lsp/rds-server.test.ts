@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-languageserver/node';
-import { RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp } from '../rds-values';
+import { RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, type RdsFile } from '../rds-values';
 
 // The language server's side of .rds values files: it runs no R, asks the
 // extension to, and shows what it's told.
@@ -15,6 +15,8 @@ const uri = pathToFileURL(join(dir, 'paper.md')).href;
 let server: ChildProcess;
 let connection: MessageConnection;
 const wanted: string[] = [];
+const values = { path: model, part: 'values' };
+const tables = { path: model, part: 'tables' };
 let problems: string[] | undefined;
 
 beforeAll(async () => {
@@ -22,7 +24,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'kept.json'), '{"wt":{"estimate":-5.25}}');
   server = spawn(process.execPath, [join(import.meta.dir, 'server.ts'), '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
   connection = createMessageConnection(new StreamMessageReader(server.stdout!), new StreamMessageWriter(server.stdin!));
-  connection.onNotification(RDS_WANTED_NOTIFICATION, (path: string) => { wanted.push(path); });
+  connection.onNotification(RDS_WANTED_NOTIFICATION, ({ path, part }: RdsFile) => { wanted.push(part + ' ' + path); });
   connection.onNotification('textDocument/publishDiagnostics', (params: { diagnostics: { message: string }[] }) => { problems = params.diagnostics.map(d => d.message); });
   connection.listen();
   await connection.sendRequest('initialize', { processId: null, rootUri: null, capabilities: {}, initializationOptions: { readRds: 'off' } });
@@ -52,14 +54,33 @@ test('asks for an .rds file only once R is on, and shows its values once it\'s t
 
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: { readRds: 'on' } });
   await until(() => !!problems?.every(message => message === 'Reading model.rds with R…') && wanted.length > 0);
-  expect(new Set(wanted)).toEqual(new Set([model]));
+  expect(new Set(wanted)).toEqual(new Set(['values ' + model]));
 
-  await connection.sendNotification(RDS_READ_NOTIFICATION, { path: model, stamp: rdsStamp(model), json: { message: 'It failed.' } });
+  await connection.sendNotification(RDS_READ_NOTIFICATION, { ...values, stamp: rdsStamp(model), json: { message: 'It failed.' } });
   await until(() => !!problems?.length && problems.every(message => message === 'It failed.'));
 
-  await connection.sendNotification(RDS_READ_NOTIFICATION, { path: model, stamp: rdsStamp(model), json: { file: join(dir, 'kept.json') } });
+  await connection.sendNotification(RDS_READ_NOTIFICATION, { ...values, stamp: rdsStamp(model), json: { file: join(dir, 'kept.json') } });
   await until(() => problems?.length === 0);
   const hover = await connection.sendRequest<{ contents: { value: string } }>('textDocument/hover', document);
   expect(hover.contents.value).toBe('**\\-5\\.25**\n\n`wt.estimate` from model\\.rds');
   expect(await connection.sendRequest('textDocument/definition', document)).toBeNull();
+}, 60_000);
+
+test('says what R said of an embedded file, and which tables it has', async () => {
+  const embed = (text: string, version: number) => connection.sendNotification('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text }] });
+  const shown = async (message: string) => {
+    await until(() => problems?.length === 1 && problems[0].includes(message));
+    expect(problems![0]).toContain(message);
+  };
+  wanted.length = 0;
+  await embed('<!-- embed: model.rds sheet=second -->\n', 2);
+  await shown('Reading model.rds with R…');
+  expect(new Set(wanted)).toEqual(new Set(['tables ' + model]));
+  await connection.sendNotification(RDS_READ_NOTIFICATION, { ...tables, stamp: rdsStamp(model), json: { message: 'it wasn\'t read with R. Why.' } });
+  await shown('Could not embed model.rds — it wasn\'t read with R. Why.');
+  writeFileSync(join(dir, 'tables.json'), JSON.stringify({ tables: [{ name: 'first', place: 1, header: true, rows: 1, columns: [{ name: 'a', type: 'number', values: ['1'] }] }] }));
+  await connection.sendNotification(RDS_READ_NOTIFICATION, { ...tables, stamp: rdsStamp(model), json: { file: join(dir, 'tables.json') } });
+  await shown('it has no table "second". Its tables: first');
+  await embed('<!-- embed: model.rds sheet=first -->\n', 3);
+  await until(() => problems?.length === 0);
 }, 60_000);

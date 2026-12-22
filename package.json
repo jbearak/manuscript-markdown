@@ -1731,13 +1731,13 @@
           ],
           "default": "ask",
           "scope": "machine",
-          "markdownDescription": "Whether your own R may read the `.rds` files that frontmatter `values:` lists, with its `jsonlite` package, and `broom` for models. R runs in the background, and only in a workspace you trust, as opening an `.rds` file can run code it holds. A workspace's settings can't set this."
+          "markdownDescription": "Whether your own R may read the `.rds` files that a document embeds or lists under `values:`, with its `jsonlite` package, and `broom` for models. R runs in the background, and only in a workspace you trust, as opening an `.rds` file can run code it holds. A workspace's settings can't set this."
         },
         "manuscriptMarkdown.values.rscriptPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "The full path of `Rscript`, which reads `.rds` values files (see `#manuscriptMarkdown.values.readRds#`). Empty, it's looked for on your PATH, then where R's installers put it. A workspace's settings can't set it, as it names a program to run."
+          "markdownDescription": "The full path of `Rscript`, which reads `.rds` files (see `#manuscriptMarkdown.values.readRds#`). Empty, it's looked for on your PATH, then where R's installers put it. A workspace's settings can't set it, as it names a program to run."
         },
         "manuscriptMarkdown.embedDtaMaxFileSize": {
           "type": "integer",
