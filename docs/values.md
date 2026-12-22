@@ -74,10 +74,11 @@ jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.
 jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
 ```
 
-Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. This is off until you turn it on, as opening an `.rds` file can run code it holds. Turn it on only for files you trust. A workspace's own settings can turn it on too, once you trust that workspace.
+Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. Opening an `.rds` file can run code it holds, so VS Code asks you first, once in each workspace. Allow it only if you trust the files.
 
-1. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
-2. In VS Code, turn on the setting `manuscriptMarkdown.values.readRds`. On the command line, add `--read-rds`, which asks nothing more, so give it only for files you trust.
+1. Use R 4.4.0 or later. An older R can run code hidden in an `.rds` file [just by opening it](https://nvd.nist.gov/vuln/detail/CVE-2024-27322), so it isn't used, unless your system's own version has that fixed. The one that Debian 12, Ubuntu 22.04 and Ubuntu 24.04 install doesn't.
+2. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
+3. In VS Code, choose **Allow in This Workspace** when it asks. To change your answer, run the command **Choose Whether R Reads .rds Files**. To be asked nowhere, set `manuscriptMarkdown.values.readRds` to `always` or `never` in your user settings. On the command line, add `--read-rds`, which asks nothing more, so give it only for files you trust.
 
 In VS Code, R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, with "Reading model.rds with R…" as its warning. Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
 
@@ -94,7 +95,7 @@ The keys are those of the JSON above, with these differences.
 
 A model from another package needs that package installed too, as its own methods give its standard errors. Mixed and Bayesian models, as from `lme4` or `brms`, also need `broom.mixed`. An object `broom` has no method for, as a plot, gives a warning that names it, and none of the file's values are read, so save the list without it. An interval's level isn't in `broom`'s columns. A model's are 95%, and a test's are of the level it was run with, as `t.test(conf.level = 0.9)`.
 
-If R isn't found, set `manuscriptMarkdown.values.rscriptPath` to the full path of `Rscript`, as `/usr/local/bin/Rscript`. The command line doesn't read that setting, so put `Rscript` on your `PATH`. R uses your own library, not a project's `renv` library, as your `.Rprofile` and the project's don't run. R is stopped after 60 seconds. If it can't read a file, the warning says why, and it tries again when the file or a setting changes. After you install R or a package, run **Developer: Reload Window**.
+If R isn't found, set `manuscriptMarkdown.values.rscriptPath` to the full path of `Rscript`, as `/usr/local/bin/Rscript`. The command line doesn't read that setting, so put `Rscript` on your `PATH`. R uses your own library, not a project's `renv` library, as no `.Rprofile` runs, yours, the project's or your computer's `Rprofile.site`. Your `~/.Renviron` is still read, so a library set there is found. R is stopped after 60 seconds. If it can't read a file, the warning says why, and it tries again when the file or a setting changes. After you install R or a package, run **Developer: Reload Window**.
 
 ### In Stata
 
@@ -163,7 +164,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 | JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. A list of records, as `jsonlite::write_json(broom::tidy(model))` writes, also gives each record by its `term` (or `variable`, `parm`, `var`, `parameter` or `_row`), as a table's row, where each record's term is its own and none is a number; else, as for a grouped model's repeated terms, only by its place. A list of one record gives its fields as they are, and also by its place and its term, unless the term is one of its fields' names. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1`; `[{"term": "wt", "estimate": -5.3}, …]` gives `wt.estimate` and `0.estimate` |
 | CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
 | Excel (`.xlsx`) | As in a CSV file, for each sheet, after the sheet's name and a dot. The first sheet's keys also work without its name. | A `Model` sheet gives `Model.age.estimate`, and `age.estimate` too if it's the first sheet |
-| R (`.rds`), where [R is turned on](#from-an-rds-file) | As in the JSON R writes of it, with a named vector's and a table's names, and a model's rows by term | `saveRDS(list(m1 = lm(mpg ~ wt, mtcars)), "models.rds")` gives `m1.wt.estimate` |
+| R (`.rds`), where [you let R read it](#from-an-rds-file) | As in the JSON R writes of it, with a named vector's and a table's names, and a model's rows by term | `saveRDS(list(m1 = lm(mpg ~ wt, mtcars)), "models.rds")` gives `m1.wt.estimate` |
 | Stata (`.dta`) | As in a CSV file whose first row holds the variables' names: the first variable's value, a dot and the variable's name. | `parmest` output gives `mpg.estimate` and `mpg.min95` |
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.

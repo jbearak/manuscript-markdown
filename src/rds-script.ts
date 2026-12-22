@@ -221,7 +221,14 @@ tidied <- function(x, at) {
   frame(as.data.frame(table), at)
 }
 
+# A saved promise, of TRUE, which an R before 4.4.0 gives back, and runs the
+# code of as it's looked at, and one with that fixed (CVE-2024-27322), as a
+# Linux distribution's older R may be, stops at. So R is asked, not its number
+promise <- as.raw(c(0x58, 0x0a, 0, 0, 0, 2, 0, 4, 3, 0, 0, 2, 3, 0, 0, 0, 0, 5, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xfe))
+runs_saved_code <- tryCatch({ unserialize(promise); TRUE }, error = function(e) FALSE)
+
 tryCatch({
+  if (runs_saved_code) fail("Your R, ", getRversion(), ", can run code hidden in an .rds file just by opening it (CVE-2024-27322), so it wasn't used. Update R to 4.4.0 or later.")
   if (!has("jsonlite")) fail("R doesn't have the jsonlite package. ", install("jsonlite"))
   object <- tryCatch(readRDS(input), error = function(e) fail("R can't open it as an .rds file: ", conditionMessage(e), "."))
   values <- plain(object)

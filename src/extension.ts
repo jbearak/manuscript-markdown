@@ -157,12 +157,51 @@ const embedFiles = createEmbedFileCache({
 });
 const embedResolver: EmbedResolver = embedFiles.resolver;
 
-// .rds values files, which the user's own R reads, where they turned that
-// on and trust the workspace (see rds-values.ts)
+// .rds values files, which the user's own R reads, where they allowed that
+// and trust the workspace (see rds-values.ts)
 let rdsConverter: RdsConverter | undefined;
 let rdsDir = '';
+/** What the user answered in this workspace: true, false or not yet */
+let rdsAnswers: vscode.Memento | undefined;
+const RDS_ALLOWED = 'values.rdsAllowed';
+/** Whether the question was shown in this window, which isn't shown again
+ *  unasked where it's closed with no answer */
+let rdsAsked = false;
+const rdsSetting = (): unknown => vscode.workspace.getConfiguration('manuscriptMarkdown').get<unknown>('values.readRds');
 function rdsAccess(): RdsAccess {
-	return rdsAccessOf(vscode.workspace.getConfiguration('manuscriptMarkdown').get<unknown>('values.readRds'), vscode.workspace.isTrusted);
+	return rdsAccessOf(rdsSetting(), vscode.workspace.isTrusted, rdsAnswers?.get<boolean>(RDS_ALLOWED));
+}
+async function allowRds(allowed: boolean): Promise<void> {
+	await rdsAnswers?.update(RDS_ALLOWED, allowed);
+	rdsSettingsChanged();
+}
+
+/** Asks whether R may read this workspace's .rds files, as `name`, in a
+ *  dialog where an export waits for the answer */
+async function askToReadRds(name: string, modal = false): Promise<void> {
+	rdsAsked = true;
+	const why = 'It runs your own R, to show values from the .rds files this workspace\'s documents list. Opening an .rds file can run code it holds, so allow it only if you trust these files.';
+	const question = 'Let R read ' + name + '?';
+	const [yes, no] = ['Allow in This Workspace', 'Don\'t Allow'];
+	const answer = modal
+		? await vscode.window.showWarningMessage(question, { modal, detail: why }, yes, no)
+		: await vscode.window.showWarningMessage(question + ' ' + why, yes, no);
+	if (answer) await allowRds(answer === yes);
+}
+
+/** The command that asks again */
+async function chooseRdsReading(): Promise<void> {
+	const setting = rdsSetting();
+	if (setting === 'always' || setting === 'never' || !vscode.workspace.isTrusted) {
+		const trusted = vscode.workspace.isTrusted || setting === 'never';
+		const open = trusted ? 'Open Settings' : 'Manage Workspace Trust';
+		const message = trusted ? 'The setting manuscriptMarkdown.values.readRds is "' + String(setting) + '", for every workspace. Set it to "ask" to choose for each.'
+			: 'R doesn\'t run in a workspace you don\'t trust.';
+		if (await vscode.window.showInformationMessage(message, open) !== open) return;
+		await (trusted ? vscode.commands.executeCommand('workbench.action.openSettings', 'manuscriptMarkdown.values.readRds') : vscode.commands.executeCommand('workbench.trust.manage'));
+		return;
+	}
+	await askToReadRds('this workspace\'s .rds files', true);
 }
 // What runs R loads the first time it's to run: in the bundle it's
 // out/rds.js (see esbuild.mjs)
@@ -174,13 +213,14 @@ const rdsReader = createRdsReader(rdsAccess, () => rdsConverter ??= (require('./
 		sendRdsRead(path);
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	},
-}));
+}), file => { if (!rdsAsked) void askToReadRds(path.basename(file)); });
 
-/** Tells the language server what R read of the file at `path`, once it has */
+/** Tells the language server what R read of the file at `path`, once it
+ *  has; or asks the user, where it's to */
 function sendRdsRead(path: string): void {
 	const stamp = rdsStamp(path);
 	const json = rdsReader.json(path);
-	if (!stamp || !json || 'pending' in json) return;
+	if (!stamp || !json || 'pending' in json || rdsAccess() !== 'on') return;
 	if (languageClient?.isRunning()) void languageClient.sendNotification(RDS_READ_NOTIFICATION, { path, stamp, json } satisfies RdsRead);
 }
 
@@ -196,6 +236,8 @@ function rdsSettingsChanged(): void {
  *  does: false where the user cancels */
 async function rdsFilesRead(markdown: string, documentPath: string): Promise<boolean> {
 	const files = rdsFilesOf(markdown, documentPath, embedResolver);
+	const there = files.find(file => rdsStamp(file));
+	if (there && rdsAccess() === 'ask') await askToReadRds(path.basename(there), true);
 	const waiting = files.filter(file => 'pending' in (rdsReader.json(file) ?? {}));
 	if (!waiting.length) return true;
 	return vscode.window.withProgress({
@@ -379,6 +421,7 @@ async function writeFileThroughSymlink(symlinkUri: vscode.Uri, data: Uint8Array)
 export function activate(context: vscode.ExtensionContext) {
 	cslCacheDir = path.join(context.globalStorageUri.fsPath, 'csl-styles');
 	rdsDir = path.join(context.globalStorageUri.fsPath, 'rds');
+	rdsAnswers = context.workspaceState;
 	syncLanguageClient(context);
 	context.subscriptions.push(
 		{ dispose: () => rdsConverter?.reset() },
@@ -412,6 +455,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}
 	context.subscriptions.push(
 		vscode.commands.registerCommand('manuscript-markdown.choosePreviewMarkup', choosePreviewMarkup),
+		vscode.commands.registerCommand('manuscript-markdown.chooseRdsReading', chooseRdsReading),
 		vscode.commands.registerCommand('manuscript-markdown.togglePreviewMarkup', () =>
 			setPreviewMarkup(getConfiguredPreviewMarkup() === 'none' ? 'all' : 'none')),
 		vscode.workspace.onDidChangeConfiguration(e => {

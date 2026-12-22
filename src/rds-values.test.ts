@@ -32,7 +32,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 function fake(does: string): void {
-  fs.writeFileSync(rscript, '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done >> "' + log.replace(/"/g, '\\"') + '"\necho -- >> "' + log.replace(/"/g, '\\"') + '"\nshift 3\nfile="$2"; out="$3"\n' + does + '\n', { mode: 0o755 });
+  fs.writeFileSync(rscript, '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done >> "' + log.replace(/"/g, '\\"') + '"\necho -- >> "' + log.replace(/"/g, '\\"') + '"\nshift 4\nfile="$2"; out="$3"\n' + does + '\n', { mode: 0o755 });
 }
 const WRITES = 'printf \'{"n":"%s"}\' "$(cat "$file")" > "$out"';
 const runs = (): string[][] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('--\n').slice(0, -1).map(run => run.trimEnd().split('\n').filter(line => line !== '')) : [];
@@ -55,7 +55,7 @@ unix('an .rds values file', () => {
     const { reader, resolver, made } = reading({}, () => 'off');
     const set = readValues('---\nvalues: model.rds\n---\n', paper, resolver);
     expect(set.warnings).toHaveLength(1);
-    expect(set.warnings[0]).toContain('manuscriptMarkdown.values.readRds');
+    expect(set.warnings[0]).toContain('run the command Choose Whether R Reads .rds Files');
     expect(set.warnings[0]).toContain('--read-rds');
     expect(set.warnings[0]).toContain('jsonlite::write_json(readRDS("model.rds"), "model.json", digits = NA, auto_unbox = TRUE)');
     expect(shows(resolver)).toBe(set.warnings[0]);
@@ -64,6 +64,23 @@ unix('an .rds values file', () => {
     expect(await reader.ready([model])).toBe(true);
     expect(made()).toBe(0);
     expect(runs()).toEqual([]);
+  });
+
+  test('asks about a file that\'s there, running nothing until it\'s allowed', async () => {
+    fake(WRITES);
+    let access: RdsAccess = 'ask';
+    const asked: string[] = [];
+    let made = 0;
+    const reader = createRdsReader(() => access, () => { made++; return converter(); }, file => asked.push(file));
+    const { resolver } = createEmbedFileCache({ rdsJson: reader.json });
+    expect(shows(resolver)).toContain('VS Code asks before it runs R');
+    expect(asked).toEqual([model]);
+    shows(resolver, 'n', 'missing.rds');
+    expect(asked.filter(file => file !== model)).toEqual([]);
+    expect(await reader.ready([model])).toBe(true);
+    expect([made, runs()]).toEqual([0, []]);
+    access = 'on';
+    expect(shows(resolver)).toBe('Reading model.rds with R…');
   });
 
   test('runs nothing in a workspace that isn\'t trusted', async () => {
@@ -257,9 +274,15 @@ unix('an .rds values file', () => {
     expect(files.filter(file => !('file' in reader.json(file)!))).toEqual([]);
   });
 
-  test('is read only where the setting is true, not some text', () => {
-    expect([true, false, undefined, 'false', 'true', 1, null].map(setting => rdsAccessOf(setting, true))).toEqual(['on', 'off', 'off', 'off', 'off', 'off', 'off']);
-    expect([true, 'true', false].map(setting => rdsAccessOf(setting, false))).toEqual(['untrusted', 'off', 'off']);
+  test('is read only where the user said so, in a trusted workspace, and asked about where they haven\'t', () => {
+    // The setting, the answer in this workspace, and whether it's trusted
+    for (const setting of ['ask', undefined, null, true, false, 'true', 'Always', 1]) {
+      expect([setting, ...[undefined, true, false].map(allowed => rdsAccessOf(setting, true, allowed))]).toEqual([setting, 'ask', 'on', 'off']);
+      expect([undefined, true, false].map(allowed => rdsAccessOf(setting, false, allowed))).toEqual(['untrusted', 'untrusted', 'untrusted']);
+    }
+    for (const allowed of [undefined, true, false]) {
+      expect([rdsAccessOf('always', true, allowed), rdsAccessOf('always', false, allowed), rdsAccessOf('never', true, allowed), rdsAccessOf('never', false, allowed)]).toEqual(['on', 'untrusted', 'off', 'off']);
+    }
   });
 
   test('keeps nothing of a file replaced while R read it, though put back as it was', async () => {
@@ -290,9 +313,9 @@ unix('an .rds values file', () => {
       await reader.ready([file]);
       expect(reader.json(file)).toHaveProperty('file');
       const args = runs().at(-1)!;
-      expect(args.slice(0, 3)).toEqual(['--no-save', '--no-restore', '--no-init-file']);
-      expect(args[3]).toMatch(/^[0-9a-f-]+\.R$/);
-      expect(args[4]).toBe(file);
+      expect(args.slice(0, 4)).toEqual(['--no-save', '--no-restore', '--no-init-file', '--no-site-file']);
+      expect(args[4]).toMatch(/^[0-9a-f-]+\.R$/);
+      expect(args[5]).toBe(file);
     }
   });
 

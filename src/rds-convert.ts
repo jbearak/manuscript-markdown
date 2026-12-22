@@ -9,10 +9,14 @@
 // - Rscript is started with its path and arguments as they are, never
 //   through a shell, and the file's path is an argument, never R code. The
 //   path is absolute, so it can't start with a dash.
-// - R's --no-init-file keeps .Rprofile from running. Not --vanilla, which
-//   also skips ~/.Renviron and Rprofile.site, where a user or a server names
-//   the library that holds jsonlite and broom. R runs in the cache folder,
-//   so a project's own .Renviron isn't read in place of the user's.
+// - R's --no-init-file and --no-site-file keep any .Rprofile and
+//   Rprofile.site from running, and --no-restore a saved workspace from being
+//   loaded. Not --vanilla, which also skips ~/.Renviron, which runs nothing,
+//   and where a user or a server names the library that holds jsonlite and
+//   broom. R runs in the cache folder, so a project's own .Renviron isn't
+//   read in place of the user's.
+// - The script opens no .rds file with an R that runs code from one as it's
+//   opened (see rds-script.ts).
 // - The JSON is written beside its place and renamed there once complete.
 import { spawn } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
@@ -171,7 +175,7 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(dir, script), RDS_SCRIPT);
-      const { code, stderr, stopped } = await run(program, ['--no-save', '--no-restore', '--no-init-file', script, file, written, String(maxBytes)], dir, timeLimitMs, signal);
+      const { code, stderr, stopped } = await run(program, ['--no-save', '--no-restore', '--no-init-file', '--no-site-file', script, file, written, String(maxBytes)], dir, timeLimitMs, signal);
       if (stopped === 'time') return 'R was stopped after ' + timeLimitMs / 1000 + ' seconds. Save only what the text needs, as broom::tidy() of a large model.';
       if (stopped) return undefined;
       // The script's own message

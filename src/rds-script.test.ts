@@ -29,8 +29,9 @@ function save(code: string): string {
 }
 const read = (name: string, resolver = createEmbedFileCache().resolver): ValueSet => readValues('---\nvalues: ' + name + '\n---\n', join(dir, 'paper.md'), resolver);
 /** The values R gives of the object `code` makes */
-async function values(code: string): Promise<ValueSet> {
-  const name = save(code);
+const values = (code: string): Promise<ValueSet> => converted(save(code));
+/** The values R gives of a file that's saved already */
+async function converted(name: string): Promise<ValueSet> {
   const converter = createRdsConverter({ dir: join(dir, 'cache'), maxBytes: MAX_VALUES_FILE_BYTES });
   const reader = createRdsReader(() => 'on', () => converter);
   await reader.ready([join(dir, name)]);
@@ -95,6 +96,37 @@ describe.skipIf(!has('jsonlite'))('R reads an .rds file', () => {
     const converter = createRdsConverter({ dir: join(dir, 'cache'), maxBytes: MAX_VALUES_FILE_BYTES });
     await createRdsReader(() => 'on', () => converter).ready([join(dir, 'text.rds')]);
     expect(converter.json(join(dir, 'text.rds'))).toMatchObject({ message: expect.stringContaining('R can\'t open it as an .rds file') });
+  }, 60_000);
+
+  test('opens nothing with an R that runs a saved promise\'s code, and says to update it', async () => {
+    const { RDS_SCRIPT } = await import('./rds-script');
+    // As an R before 4.4.0, whose unserialize gives the promise back
+    const script = join(dir, 'unpatched.R');
+    fs.writeFileSync(script, 'unserialize <- function(x) x\nreadRDS <- function(...) stop("opened it")\n' + RDS_SCRIPT);
+    const run = spawnSync(rscript!, ['--no-init-file', script, join(dir, save('1')), join(dir, 'out'), '1e6']);
+    expect(run.status).toBe(3);
+    expect(fs.readFileSync(join(dir, 'out'), 'utf8')).toMatch(/^Your R, [\d.]+, can run code hidden in an \.rds file just by opening it \(CVE-2024-27322\), so it wasn't used\. Update R to 4\.4\.0 or later\.$/);
+  }, 60_000);
+
+  test('runs no .Rprofile, the user\'s or the computer\'s', async () => {
+    const mark = join(dir, 'profile ran');
+    const profile = join(dir, 'Rprofile');
+    // R doesn't run a last line with no line ending
+    fs.writeFileSync(profile, 'file.create(' + JSON.stringify(mark) + ')\n');
+    // Saved first, as the R that saves it runs profiles
+    const name = save('list(a = 1)');
+    const kept = { user: process.env.R_PROFILE_USER, site: process.env.R_PROFILE };
+    try {
+      process.env.R_PROFILE_USER = process.env.R_PROFILE = profile;
+      expect(all(await converted(name))).toEqual({ a: '1' });
+      expect(fs.existsSync(mark)).toBe(false);
+      r('1');
+      expect(fs.existsSync(mark)).toBe(true);
+    } finally {
+      for (const [name, value] of [['R_PROFILE_USER', kept.user], ['R_PROFILE', kept.site]] as const) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
   }, 60_000);
 
   test('says that broom, or jsonlite, isn\'t installed', async () => {

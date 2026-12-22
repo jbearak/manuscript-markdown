@@ -1369,8 +1369,10 @@ const rdsRead = new Map<string, RdsRead>();
  *  extension read of the file as it is now, else asked of it */
 function rdsJson(path: string): RdsJson | undefined {
 	const access = settings.readRds ?? 'off';
-	if (access !== 'on') return rdsBlocked(access, path);
 	const stamp = rdsStamp(path);
+	// The extension asks the user, where they haven't said
+	if (access === 'ask' && stamp) void connection.sendNotification(RDS_WANTED_NOTIFICATION, path);
+	if (access !== 'on') return rdsBlocked(access, path);
 	if (!stamp) return undefined;
 	const read = rdsRead.get(path);
 	// Not one since removed from the extension's folder for room

@@ -1,5 +1,5 @@
 // What an .rds values file shows before, or in place of, its values: R
-// alone reads one, and runs only where the user has turned that on, in a
+// alone reads one, and runs only where the user has allowed that, in a
 // workspace they trust (see RdsAccess). This module decides whether R may
 // run and says why not; rds-convert.ts, which runs it, loads the first time
 // it's needed. No vscode import, so both are tested without it.
@@ -12,14 +12,23 @@
 import { statSync } from 'fs';
 import { basename } from 'path';
 
-/** Whether R may run: only where the setting, or the command line's flag,
- *  is on, and the workspace is trusted, as opening an .rds file can run
- *  code it holds */
-export type RdsAccess = 'on' | 'off' | 'untrusted';
+/** Whether R may run: only where the user has said so, or gave the command
+ *  line's flag, and the workspace is trusted, as opening an .rds file can
+ *  run code it holds. 'ask' is where they haven't been asked, or answered */
+export type RdsAccess = 'on' | 'off' | 'ask' | 'untrusted';
 
-/** The access a setting gives, whatever settings.json has in its place: on
- *  only for true itself, as "false" is text */
-export const rdsAccessOf = (setting: unknown, trusted: boolean): RdsAccess => (setting !== true ? 'off' : trusted ? 'on' : 'untrusted');
+/** The access that manuscriptMarkdown.values.readRds gives, whatever
+ *  settings.json has in its place, and what the user answered in this
+ *  workspace, if they did, which counts only where the setting is to ask */
+export function rdsAccessOf(setting: unknown, trusted: boolean, allowed: boolean | undefined): RdsAccess {
+  if (setting === 'never') return 'off';
+  if (!trusted) return 'untrusted';
+  if (setting === 'always') return 'on';
+  return allowed === undefined ? 'ask' : allowed ? 'on' : 'off';
+}
+
+/** The command that asks again, by its name in VS Code */
+export const RDS_COMMAND = 'Choose Whether R Reads .rds Files';
 
 /** An .rds file as JSON, in the file `file`, or why there's none, or none
  *  yet (`pending`) */
@@ -47,14 +56,17 @@ export function rdsStamp(path: string): string | undefined {
 export const readingRds = (path: string): { message: string; pending: true } => ({ message: 'Reading ' + basename(path) + ' with R…', pending: true });
 
 /** Why R may not read the file at `path`, and what to do */
-export function rdsBlocked(access: 'off' | 'untrusted', path: string): { message: string } {
+export function rdsBlocked(access: Exclude<RdsAccess, 'on'>, path: string): { message: string } {
   const name = basename(path);
   // As R writes the name's string
   const inR = (text: string) => JSON.stringify(text);
   const recipe = 'jsonlite::write_json(readRDS(' + inR(name) + '), ' + inR(name.replace(/\.rds$/i, '.json')) + ', digits = NA, auto_unbox = TRUE)';
-  return { message: access === 'untrusted'
-    ? 'Values file ' + name + ' wasn\'t read: only R can read it, and R doesn\'t run in a workspace you don\'t trust. Trust the workspace, or write it as JSON in R: ' + recipe
-    : 'Values file ' + name + ' wasn\'t read: only R can read it, and running R is off. Turn on manuscriptMarkdown.values.readRds in VS Code\'s settings, or give the command line --read-rds. Or write it as JSON in R: ' + recipe };
+  const [why, instead] = {
+    untrusted: ['and R doesn\'t run in a workspace you don\'t trust. Trust the workspace', ', or'],
+    ask: ['and VS Code asks before it runs R. Answer its question, or run the command ' + RDS_COMMAND, '. Or'],
+    off: ['and running R is off. In VS Code, run the command ' + RDS_COMMAND + '. On the command line, give --read-rds', '. Or'],
+  }[access];
+  return { message: 'Values file ' + name + ' wasn\'t read: only R can read it, ' + why + instead + ' write it as JSON in R: ' + recipe };
 }
 
 /** What reads .rds files with R (see rds-convert.ts) */
@@ -76,11 +88,14 @@ export interface RdsReader {
 }
 
 /** A reader of .rds files that asks for `converter` only where `access`
- *  lets R run */
-export function createRdsReader(access: () => RdsAccess, converter: () => RdsConverter): RdsReader {
+ *  lets R run, and calls `ask` with a file that's there where the user
+ *  hasn't said whether it may */
+export function createRdsReader(access: () => RdsAccess, converter: () => RdsConverter, ask?: (path: string) => void): RdsReader {
   const json = (path: string): RdsJson | undefined => {
     const now = access();
-    return now === 'on' ? converter().json(path) : rdsBlocked(now, path);
+    if (now === 'on') return converter().json(path);
+    if (now === 'ask' && ask && rdsStamp(path)) ask(path);
+    return rdsBlocked(now, path);
   };
   const isPending = (path: string): boolean => {
     const got = json(path);

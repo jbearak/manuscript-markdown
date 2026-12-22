@@ -51,7 +51,7 @@ The tables omit the `manuscriptMarkdown.` prefix. In `settings.json`, use the fu
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `values.readRds` | boolean | `false` | Read `.rds` files listed under `values:` by running your own R. See [From an `.rds` file](values.md#from-an-rds-file). R runs only in a workspace you trust. |
+| `values.readRds` | string | `"ask"` | Whether your own R may read `.rds` files listed under `values:`. `ask` asks once in each workspace, `always` doesn't ask, and `never` doesn't run R. Either way, R runs only in a workspace you trust. Only your user settings, or a remote computer's, can set it. See [From an `.rds` file](values.md#from-an-rds-file). |
 | `values.rscriptPath` | string | `""` | Full path of `Rscript`. Empty, it's looked for on your `PATH`, then where R's installers put it. Only your user settings, or a remote computer's, can set it, as it names a program to run. |
 
 ## DOCX Conversion
