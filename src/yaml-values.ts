@@ -4,7 +4,8 @@
 // esbuild.mjs), which values.ts requires the first time a document lists a
 // YAML file, so the extension and the language server start without it.
 //
-// Plain data, as R's yaml::write_yaml writes a data frame, is read line by
+// Data as R's yaml::write_yaml and PyYAML write it, and as people do, block
+// and flow, with anchors, aliases, merge keys and tags, is read line by
 // line without the package (plainYamlTape), as the package's document of a
 // large file takes several times the memory of the tree, into its nodes (see
 // value-tape.ts), which values.ts finds keys in lazily, or makes the tree

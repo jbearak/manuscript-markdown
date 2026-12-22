@@ -1757,7 +1757,7 @@ export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
  * once, without JSON.parse, which would lose a number's text.
  */
 export function flattenJson(text: string): FlatValues | { error: string } {
-  // Found as asked for, where no key is given twice (see lazyJson)
+  // Found as asked for (see lazyJson)
   const lazy = lazyTables ? lazyJson(text) : undefined;
   if (lazy && !('eager' in lazy)) return lazy;
   if (lazy) readEagerly(lazy.eager);
@@ -2359,8 +2359,8 @@ function lazyJson(text: string): ReturnType<typeof lazyValues> | { error: string
  * tree, found only as they're asked for, from its nodes (see ValueTape),
  * which hold it in a few bytes a value; or why not (see KeysTwice.tooMany).
  * A key two of its places give is told by flattenTree's rules (see
- * KeysTwice), where two could (see tapeKeys). Where no key is given twice, flattenTree's values are each leaf by its
- * path, its rows each object's fields and its lists each array of two, by
+ * KeysTwice), where two could (see tapeKeys). Where no key is given twice,
+ * flattenTree's values are each leaf by its path, its rows each object's fields and its lists each array of two, by
  * their paths, and a data frame's records by their terms too, in the
  * order it visits them, with no warning. flattenTree reads a YAML file's
  * leaves as not unique, which only a leaf it visits twice, as a tree that
@@ -3739,19 +3739,18 @@ function firstPart(key: string): string {
 /**
  * A plain table's values, read as tableEntries reads them, but found only
  * as they're asked for, from its cells, a CSV's kept as their places in
- * its text, a few bytes a cell (see csvGrid and LazyMap); or undefined where the table isn't plain, so
- * tableEntries reads it. Plain: a row names its columns, the grid's row
- * `headerRow`, or, where that's undefined, a CSV's first past any title
- * (see foundHeader), or none, of header-row=none, in a way no layout tableEntries knows, as a Stata
- * matrix's two header rows or modelsummary's, makes special, and each row
- * after it has a key in its first column, at least one row after it. The
+ * its text, a few bytes a cell (see csvGrid and LazyMap); or why not (see
+ * EagerReason). A row names its columns, the grid's row `headerRow`, or,
+ * where that's undefined, a CSV's first past any title (see foundHeader),
+ * or none, of header-row=none, and each row after it has a key in its first
+ * column. A Stata matrix's two header rows are read as one whose columns
+ * have a format alias each, and modelsummary's layout by withTerms. The
  * rows above it give no keys, but their cells are cells, and a cell's
  * run of cells below it, as tableEntries' are, starts in any row. A heading given twice, as two models' side by side,
  * an interval's heading spanning its bounds' two columns, and headings
  * each an equation and a variable, as `eq:var`, are read as tableEntries
  * reads them, in a table read by column too as well, as one of its keys
- * names a statistic, but for a Stata matrix's two header rows (see
- * EagerReason). A key with a dot is read so too, and where two of its
+ * names a statistic. A key with a dot is read so too, and where two of its
  * cells give one key, as row `a` and column `b.c` and row `a.b` and column
  * `c` do, the first kept and the other warned of, as a later row of
  * either's key, as a long table's `bp` and `bp.mean` given for each
@@ -6192,8 +6191,7 @@ function dtaGrid(read: ReturnType<typeof import('./dta-parser').lazyValueTable>)
 const yamlValues = (): typeof import('./yaml-values') => require('./yaml-values');
 
 /** The values of a YAML text, as flattenTree joins them (see
- *  yaml-values.ts): plain data's found as asked for, where no key is given
- *  twice (see lazyValues), from its nodes (see plainYamlTape) */
+ *  yaml-values.ts): plain data's found as asked for (see lazyValues), from its nodes (see plainYamlTape) */
 export function flattenYaml(text: string): FlatValues | { error: string } {
   const yaml = yamlValues();
   let notPlain: YamlNotPlain | undefined;
