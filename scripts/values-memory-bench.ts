@@ -365,7 +365,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   ];
   for (const [i, { label, kinds, counts, make, key, prefix }] of sets.entries()) {
     const labels = counts.map(count => count + ' ' + label);
-    if (only && !labels.some(label => (label + ', knitr').includes(only))) continue;
+    if (only && !labels.some(label => (label + ', knitr ' + (kinds.length === 1 ? readers[kinds[0]] ?? '' : '')).includes(only))) continue;
     const files: string[] = [];
     for (let m = 1; m <= Math.max(...counts); m++) {
       const kind = kinds[m % kinds.length];
