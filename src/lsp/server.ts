@@ -1,4 +1,4 @@
-import { promises as fsp, statSync } from 'fs';
+import { existsSync, promises as fsp, statSync } from 'fs';
 import * as path from 'path';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
@@ -45,6 +45,7 @@ import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
+import { isRds, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsBlocked, rdsStamp, readingRds, type RdsAccess, type RdsJson, type RdsRead } from '../rds-values';
 import { FROM_FILE, readValues, resolveValue, usesVar, type ValueSet } from '../values';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
@@ -324,6 +325,8 @@ interface LspSettings {
 	cslCacheDirs?: string[];
 	/** Whether the window can reveal a file in the OS; not over SSH, say */
 	revealFiles?: boolean;
+	/** Whether the extension may run R to read .rds values files */
+	readRds?: RdsAccess;
 }
 let settings: LspSettings = {};
 
@@ -353,7 +356,16 @@ connection.onInitialize((params: InitializeParams) => {
 connection.onDidChangeConfiguration((params) => {
 	if (params.settings) {
 		settings = params.settings as LspSettings;
+		// What R read, or couldn't, may differ with where Rscript is
+		rdsRead.clear();
+		valueSets.clear();
+		validateMarkdown();
 	}
+});
+
+connection.onNotification(RDS_READ_NOTIFICATION, (read: RdsRead) => {
+	rdsRead.set(read.path, read);
+	valuesFileChanged(read.path, false);
 });
 
 documents.onDidOpen((event) => {
@@ -449,7 +461,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 		if (change.uri.toLowerCase().endsWith('.csl')) {
 			cslChanged = true;
 		}
-		if (VALUES_FILE_URI.test(change.uri) || SCRIPT_URI.test(change.uri)) valuesFileChanged(change.uri, change.type !== FileChangeType.Changed);
+		if (VALUES_FILE_URI.test(change.uri) || SCRIPT_URI.test(change.uri)) valuesFileChanged(uriToFsPath(change.uri), change.type !== FileChangeType.Changed);
 	}
 	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
@@ -631,11 +643,11 @@ connection.onDefinition(async (params: DefinitionParams): Promise<Location | nul
 		const noteDefinition = note && scanNoteDefinitions(text).get(note.label);
 		if (noteDefinition) return Location.create(doc.uri, Range.create(doc.positionAt(noteDefinition.start), doc.positionAt(noteDefinition.end)));
 		// A value's key, in the file and on the line that gives it, but not
-		// a workbook's cell, which has no line, and which VS Code would open
-		// as text
+		// a workbook's cell or an .rds file, which has no line, and which VS
+		// Code would open as text
 		const value = valueUsageAt(scanValues(text), doc.offsetAt(params.position));
 		const source = value && resolveValue(valuesFor(doc).set, value.key, value.options, value.shortcode).source;
-		if (source && source.line >= 0) return Location.create(fsPathToUri(source.file), Range.create(source.line, 0, source.line, 0));
+		if (source && source.line >= 0 && !isRds(source.file)) return Location.create(fsPathToUri(source.file), Range.create(source.line, 0, source.line, 0));
 	}
 	const symbol = await resolveSymbolAtPosition(params.textDocument.uri, params.position);
 	if (!symbol || !symbol.bibPath) {
@@ -1347,9 +1359,27 @@ function changeTimes(files: readonly string[], documentPath: string | undefined)
 		try { return statSync(file).mtimeMs; } catch { return -1; }
 	});
 }
-const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta)$/i;
+const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta|rds)$/i;
 // The analysis scripts and data a values file's from= may name (see SCRIPT_GLOB)
 const SCRIPT_URI = FROM_FILE;
+
+/** Each .rds file the extension has read with R, or couldn't, as R never
+ *  runs from here */
+const rdsRead = new Map<string, RdsRead>();
+
+/** An .rds file's JSON, as EmbedResolver.rdsJson gives it, from what the
+ *  extension read of the file as it is now, else asked of it */
+function rdsJson(path: string): RdsJson | undefined {
+	const access = settings.readRds ?? 'off';
+	if (access !== 'on') return rdsBlocked(access, path);
+	const stamp = rdsStamp(path);
+	if (!stamp) return undefined;
+	const read = rdsRead.get(path);
+	// Not one since removed from the extension's folder for room
+	if (read?.stamp === stamp && (!('file' in read.json) || existsSync(read.json.file))) return read.json;
+	void connection.sendNotification(RDS_WANTED_NOTIFICATION, path);
+	return readingRds(path);
+}
 
 /** A commit makes no file event, so while `uri` shows a stale warning
  *  from `set`, it's checked again, one check pending at a time, less often
@@ -1412,7 +1442,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 			return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
 		}
 	}
-	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache().resolver : undefined, looks || usesVar(ownerText));
+	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache({ rdsJson }).resolver : undefined, looks || usesVar(ownerText));
 	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
 	recheckStale(doc.uri, set);
 	return { set, listed: !discovering || set.files.length > 0 };
@@ -1420,8 +1450,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 
 /** A values file changed, was made (`added`) or deleted: read it again
  *  where a document lists it, and check those documents again */
-function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
-	const file = uriToFsPath(uri);
+function valuesFileChanged(file: string | null | undefined, addedOrDeleted: boolean): void {
 	if (!file) return;
 	let dropped = false;
 	for (const [owner, entry] of valueSets) {
@@ -1430,7 +1459,11 @@ function valuesFileChanged(uri: string, addedOrDeleted: boolean): void {
 		valueSets.delete(owner);
 		dropped = true;
 	}
-	if (!dropped) return;
+	if (dropped) validateMarkdown();
+}
+
+/** Checks each open Markdown document again */
+function validateMarkdown(): void {
 	for (const doc of documents.all()) {
 		if (isMarkdownUri(doc.uri, doc.languageId)) scheduleValidation(doc.uri);
 	}

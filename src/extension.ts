@@ -21,7 +21,8 @@ import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, 
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
-import { readsDependency, SCRIPT_GLOB } from './values';
+import { MAX_VALUES_FILE_BYTES, rdsFilesOf, readsDependency, SCRIPT_GLOB } from './values';
+import { createRdsReader, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsRead } from './rds-values';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
@@ -152,8 +153,62 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 // Shared by preview, word count and md-to-docx conversion.
 const embedFiles = createEmbedFileCache({
 	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
+	rdsJson: file => rdsReader.json(file),
 });
 const embedResolver: EmbedResolver = embedFiles.resolver;
+
+// .rds values files, which the user's own R reads, where they turned that
+// on and trust the workspace (see rds-values.ts)
+let rdsConverter: RdsConverter | undefined;
+let rdsDir = '';
+function rdsAccess(): RdsAccess {
+	if (!vscode.workspace.getConfiguration('manuscriptMarkdown').get<boolean>('values.readRds', false)) return 'off';
+	return vscode.workspace.isTrusted ? 'on' : 'untrusted';
+}
+// What runs R loads the first time it's to run: in the bundle it's
+// out/rds.js (see esbuild.mjs)
+const rdsReader = createRdsReader(rdsAccess, () => rdsConverter ??= (require('./rds-convert') as typeof import('./rds-convert')).createRdsConverter({
+	dir: rdsDir,
+	rscript: () => vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('values.rscriptPath', ''),
+	maxBytes: MAX_VALUES_FILE_BYTES,
+	onRead: path => {
+		sendRdsRead(path);
+		void vscode.commands.executeCommand('markdown.preview.refresh');
+	},
+}));
+
+/** Tells the language server what R read of the file at `path`, once it has */
+function sendRdsRead(path: string): void {
+	const stamp = rdsStamp(path);
+	const json = rdsReader.json(path);
+	if (!stamp || !json || 'pending' in json) return;
+	if (languageClient?.isRunning()) void languageClient.sendNotification(RDS_READ_NOTIFICATION, { path, stamp, json } satisfies RdsRead);
+}
+
+/** The setting for .rds files, or for where Rscript is, or trust changed:
+ *  what failed may not now, and what R is reading may not be wanted */
+function rdsSettingsChanged(): void {
+	rdsConverter?.reset();
+	sendLspSettings();
+	void vscode.commands.executeCommand('markdown.preview.refresh');
+}
+
+/** Waits for R to read the .rds files `markdown` lists, showing that it
+ *  does: false where the user cancels */
+async function rdsFilesRead(markdown: string, documentPath: string): Promise<boolean> {
+	const files = rdsFilesOf(markdown, documentPath, embedResolver);
+	const waiting = files.filter(file => 'pending' in (rdsReader.json(file) ?? {}));
+	if (!waiting.length) return true;
+	return vscode.window.withProgress({
+		location: vscode.ProgressLocation.Notification,
+		title: waiting.map(file => readingRds(file).message).join(' '),
+		cancellable: true,
+	}, (_, token) => {
+		const stop = new AbortController();
+		token.onCancellationRequested(() => stop.abort());
+		return rdsReader.ready(waiting, stop.signal);
+	});
+}
 function getConfiguredPreviewMarkup(): PreviewMarkup {
 	return parsePreviewMarkup(vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('previewMarkup'));
 }
@@ -323,20 +378,17 @@ async function writeFileThroughSymlink(symlinkUri: vscode.Uri, data: Uint8Array)
 
 export function activate(context: vscode.ExtensionContext) {
 	cslCacheDir = path.join(context.globalStorageUri.fsPath, 'csl-styles');
+	rdsDir = path.join(context.globalStorageUri.fsPath, 'rds');
 	syncLanguageClient(context);
 	context.subscriptions.push(
+		{ dispose: () => rdsConverter?.reset() },
+		vscode.workspace.onDidGrantWorkspaceTrust(rdsSettingsChanged),
 		vscode.workspace.onDidChangeConfiguration((e) => {
+			if (e.affectsConfiguration('manuscriptMarkdown.values')) rdsSettingsChanged();
 			if (e.affectsConfiguration('manuscriptMarkdown.enableCitekeyLanguageServer')) {
 				syncLanguageClient(context);
 			}
-			if (
-				e.affectsConfiguration('manuscriptMarkdown.citekeyReferencesFromMarkdown') &&
-				languageClient
-			) {
-				void languageClient.sendNotification('workspace/didChangeConfiguration', {
-					settings: getLspSettings(),
-				});
-			}
+			if (e.affectsConfiguration('manuscriptMarkdown.citekeyReferencesFromMarkdown')) sendLspSettings();
 		})
 	);
 	context.subscriptions.push({
@@ -908,7 +960,7 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 
 				// Values the coauthor's copy shows that the analysis has since changed
-				const stale = await staleWarningFor(new Uint8Array(data), result.markdown, mdUri.fsPath, embedResolver, path.basename(uri.fsPath)).catch(() => undefined);
+				const stale = await rdsFilesRead(result.markdown, mdUri.fsPath) && await staleWarningFor(new Uint8Array(data), result.markdown, mdUri.fsPath, embedResolver, path.basename(uri.fsPath)).catch(() => undefined);
 				if (stale) result.warnings.push(stale);
 				if (result.warnings.length > 0) {
 					vscode.window.showWarningMessage(`Exported to Markdown with warnings: ${result.warnings.join('; ')}`);
@@ -1299,7 +1351,7 @@ export function activate(context: vscode.ExtensionContext) {
 	dependencyWatcher.onDidCreate(dependencyChanged);
 	dependencyWatcher.onDidDelete(dependencyChanged);
 	context.subscriptions.push(dependencyWatcher);
-	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,tab}');
+	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,tab,[rR][dD][sS]}');
 	const valuesFileChanged = (uri: vscode.Uri) => {
 		if (embedFiles.invalidate(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
@@ -1440,7 +1492,7 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 	const cslCacheWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(cslCacheDir), '*.csl'));
 	const cslWorkspaceWatcher = vscode.workspace.createFileSystemWatcher('**/*.csl');
 	// The files frontmatter `values:` can list, whose keys the server checks
-	const valuesWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,csv,tsv,tab,xlsx,dta}');
+	const valuesWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,csv,tsv,tab,xlsx,dta,[rR][dD][sS]}');
 	// The analysis scripts a values file's from= names
 	const scriptsWatcher = vscode.workspace.createFileSystemWatcher(SCRIPT_GLOB);
 	languageClientDisposables = [markdownWatcher, bibWatcher, cslCacheWatcher, cslWorkspaceWatcher, valuesWatcher, scriptsWatcher];
@@ -1489,6 +1541,7 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 	languageClient.onRequest(WORKSPACE_BIB_FILES_REQUEST, async () =>
 		(await vscode.workspace.findFiles('**/*.bib')).map(uri => uri.toString())
 	);
+	languageClient.onNotification(RDS_WANTED_NOTIFICATION, sendRdsRead);
 	const client = languageClient;
 	const bibFilesChanged = () => {
 		if (client.isRunning()) {
@@ -1512,7 +1565,12 @@ function getLspSettings(): Record<string, unknown> {
 		citekeyReferencesFromMarkdown: config.get<boolean>('citekeyReferencesFromMarkdown', false),
 		cslCacheDirs: [cslCacheDir],
 		revealFiles: windowIsLocalDesktop(),
+		readRds: rdsAccess(),
 	};
+}
+
+function sendLspSettings(): void {
+	if (languageClient) void languageClient.sendNotification('workspace/didChangeConfiguration', { settings: getLspSettings() });
 }
 
 async function stopLanguageClient(): Promise<void> {
@@ -1883,6 +1941,9 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 			return;
 		}
 	}
+
+	// Its values from .rds files, which R may still be reading
+	if (!await rdsFilesRead(input.markdown, input.sourceUri.fsPath)) return;
 
 	const authorName = author.getAuthorName();
 	// basePath has .md stripped, but dirname still yields the parent directory

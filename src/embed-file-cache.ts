@@ -3,6 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { EmbedResolver } from './embed-preprocess';
+import type { RdsJson } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedTime } from './git-times';
 
@@ -30,10 +31,12 @@ export function createEmbedFileCache({
 	maxBytes = 256 * 1_048_576,
 	maxMisses = 10_000,
 	openMarkdown,
+	rdsJson,
 }: {
 	maxBytes?: number;
 	maxMisses?: number;
 	openMarkdown?: (absolutePath: string) => string | undefined;
+	rdsJson?: (absolutePath: string) => RdsJson | undefined;
 } = {}): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
@@ -59,14 +62,17 @@ export function createEmbedFileCache({
 			uncache(key);
 		}
 	};
+	const noteRead = (absolutePath: string): void => {
+		read.delete(absolutePath);
+		read.add(absolutePath);
+		if (read.size > maxMisses) {
+			read.delete(read.values().next().value!);
+			forgot = true;
+		}
+	};
 	const resolver: EmbedResolver = {
 		readFile(absolutePath: string, maxFileBytes = Infinity, target?: string): Uint8Array | null {
-			read.delete(absolutePath);
-			read.add(absolutePath);
-			if (read.size > maxMisses) {
-				read.delete(read.values().next().value!);
-				forgot = true;
-			}
+			noteRead(absolutePath);
 			// Unsaved text belongs to the editor. Never cache it as file
 			// content, so discarding the edits reveals the disk copy.
 			const text = openMarkdown && /\.md$/i.test(absolutePath)
@@ -117,6 +123,13 @@ export function createEmbedFileCache({
 			try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
 		},
 		committedTime,
+		...(rdsJson ? {
+			// Read, so a change to the .rds file itself refreshes the preview
+			rdsJson(absolutePath: string): RdsJson | undefined {
+				noteRead(absolutePath);
+				return rdsJson(absolutePath);
+			},
+		} : {}),
 	};
 	return {
 		resolver,

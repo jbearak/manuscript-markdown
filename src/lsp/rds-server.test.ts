@@ -1,0 +1,60 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { spawn, type ChildProcess } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-languageserver/node';
+import { RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp } from '../rds-values';
+
+// The language server's side of .rds values files: it runs no R, asks the
+// extension to, and shows what it's told.
+const dir = mkdtempSync(join(tmpdir(), 'rds-server-'));
+const model = join(dir, 'model.rds');
+const uri = pathToFileURL(join(dir, 'paper.md')).href;
+let server: ChildProcess;
+let connection: MessageConnection;
+const wanted: string[] = [];
+let problems: string[] | undefined;
+
+beforeAll(async () => {
+  writeFileSync(model, 'x');
+  writeFileSync(join(dir, 'kept.json'), '{"wt":{"estimate":-5.25}}');
+  server = spawn(process.execPath, [join(import.meta.dir, 'server.ts'), '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  connection = createMessageConnection(new StreamMessageReader(server.stdout!), new StreamMessageWriter(server.stdin!));
+  connection.onNotification(RDS_WANTED_NOTIFICATION, (path: string) => { wanted.push(path); });
+  connection.onNotification('textDocument/publishDiagnostics', (params: { diagnostics: { message: string }[] }) => { problems = params.diagnostics.map(d => d.message); });
+  connection.listen();
+  await connection.sendRequest('initialize', { processId: null, rootUri: null, capabilities: {}, initializationOptions: { readRds: 'off' } });
+  await connection.sendNotification('initialized', {});
+});
+afterAll(() => {
+  connection.dispose();
+  server.kill();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function until(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(50);
+  expect(problems ?? []).toEqual(done() ? problems ?? [] : ['timed out']);
+}
+const document = { textDocument: { uri }, position: { line: 4, character: 10 } };
+
+test('asks for an .rds file only once R is on, and shows its values once it\'s told of them', async () => {
+  await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'markdown', version: 1, text: '---\nvalues: model.rds\n---\n\n{{< var wt.estimate >}}\n' } });
+  await until(() => !!problems?.some(message => message.includes('running R is off')));
+  expect(wanted).toEqual([]);
+
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: { readRds: 'on' } });
+  await until(() => !!problems?.every(message => message === 'Reading model.rds with R…') && wanted.length > 0);
+  expect(new Set(wanted)).toEqual(new Set([model]));
+
+  await connection.sendNotification(RDS_READ_NOTIFICATION, { path: model, stamp: rdsStamp(model), json: { message: 'It failed.' } });
+  await until(() => !!problems?.length && problems.every(message => message === 'It failed.'));
+
+  await connection.sendNotification(RDS_READ_NOTIFICATION, { path: model, stamp: rdsStamp(model), json: { file: join(dir, 'kept.json') } });
+  await until(() => problems?.length === 0);
+  const hover = await connection.sendRequest<{ contents: { value: string } }>('textDocument/hover', document);
+  expect(hover.contents.value).toBe('**\\-5\\.25**\n\n`wt.estimate` from model\\.rds');
+  expect(await connection.sendRequest('textDocument/definition', document)).toBeNull();
+}, 60_000);

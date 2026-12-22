@@ -1704,6 +1704,17 @@
           "default": false,
           "description": "Include markdown usages in Find All References when invoked from a markdown file. Off by default because VS Code's built-in Markdown Language Features extension already reports these; enabling this may produce duplicate entries."
         },
+        "manuscriptMarkdown.values.readRds": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Read `.rds` files that frontmatter `values:` lists, by running your own R, with its `jsonlite` package, and `broom` for models. R runs in the background, and only in a workspace you trust, as opening an `.rds` file can run code it holds."
+        },
+        "manuscriptMarkdown.values.rscriptPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The full path of `Rscript`, which reads `.rds` values files (see `#manuscriptMarkdown.values.readRds#`). Empty, it's looked for on your PATH, then where R's installers put it. A workspace's settings can't set it, as it names a program to run."
+        },
         "manuscriptMarkdown.embedDtaMaxFileSize": {
           "type": "integer",
           "default": 10485760,

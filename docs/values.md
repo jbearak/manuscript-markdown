@@ -67,12 +67,34 @@ haven::write_dta(tidy, "model.dta")
 
 ### From an `.rds` file
 
-A model or list saved with `saveRDS` isn't read itself. Write what the text needs from it as JSON:
+Only R can read a file saved with `saveRDS`. Write what the text needs from it as JSON:
 
 ```r
 jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
 jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
 ```
+
+Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. This is off until you turn it on, as opening an `.rds` file can run code it holds. Turn it on only for files you trust. A workspace's own settings can turn it on too, once you trust that workspace.
+
+1. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
+2. In VS Code, turn on the setting `manuscriptMarkdown.values.readRds`. On the command line, add `--read-rds`.
+
+R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, with "Reading model.rds with R…" as its warning. Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
+
+The keys are those of the JSON above, with these differences.
+
+| In R | Keys |
+| --- | --- |
+| A named vector, as `coef(m)` | Its names, as `wt`. In a list, `list(b = coef(m))` gives `b.wt`, and `list(slope = coef(m)["wt"])` gives `slope.wt`. Write `coef(m)[["wt"]]` for a plain `slope`. |
+| A `table()` | Its categories, as `female`, or `female.yes` for a table of two variables |
+| A model or test, as from `lm`, `glm`, `coxph` or `t.test`, alone or in a list | Those of `broom::tidy(model, conf.int = TRUE)`, so `list(m1 = m)` gives `m1.wt.estimate` |
+| `NA` | The key, as missing, so its shortcode shows, with a warning |
+| `Inf`, as a one-sided test's bound | The text `Inf` or `-Inf` |
+| A function, environment, call or formula | None |
+
+A model from another package needs that package installed too, as its own methods give its standard errors. Mixed and Bayesian models, as from `lme4` or `brms`, also need `broom.mixed`. An object `broom` has no method for, as a plot, gives a warning that names it, and none of the file's values are read, so save the list without it. An interval's level isn't in `broom`'s columns. A model's are 95%, and a test's are of the level it was run with, as `t.test(conf.level = 0.9)`.
+
+If R isn't found, set `manuscriptMarkdown.values.rscriptPath` to the full path of `Rscript`, as `/usr/local/bin/Rscript`. R uses your own library, not a project's `renv` library, as your `.Rprofile` and the project's don't run. R is stopped after 60 seconds. If it can't read a file, the warning says why, and it tries again when the file or a setting changes.
 
 ### In Stata
 
@@ -141,6 +163,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 | JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. A list of records, as `jsonlite::write_json(broom::tidy(model))` writes, also gives each record by its `term` (or `variable`, `parm`, `var`, `parameter` or `_row`), as a table's row, where each record's term is its own and none is a number; else, as for a grouped model's repeated terms, only by its place. A list of one record gives its fields as they are, and also by its place and its term, unless the term is one of its fields' names. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1`; `[{"term": "wt", "estimate": -5.3}, …]` gives `wt.estimate` and `0.estimate` |
 | CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
 | Excel (`.xlsx`) | As in a CSV file, for each sheet, after the sheet's name and a dot. The first sheet's keys also work without its name. | A `Model` sheet gives `Model.age.estimate`, and `age.estimate` too if it's the first sheet |
+| R (`.rds`), where [R is turned on](#from-an-rds-file) | As in the JSON R writes of it, with a named vector's and a table's names, and a model's rows by term | `saveRDS(list(m1 = lm(mpg ~ wt, mtcars)), "models.rds")` gives `m1.wt.estimate` |
 | Stata (`.dta`) | As in a CSV file whose first row holds the variables' names: the first variable's value, a dot and the variable's name. | `parmest` output gives `mpg.estimate` and `mpg.min95` |
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.
@@ -378,14 +401,14 @@ Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table c
 - Type `{{< var ` to see the keys, each with what it shows and where it comes from, or `{{< cell ` to see the cells' addresses.
 - Hover over a value to see what it shows, or why it shows its shortcode.
 - A value from a file older than its `from=` script is marked out of date.
-- **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead, and for a Stata data set's, its cell.
+- **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead, for a Stata data set's, its cell, and for an `.rds` file's, the file's name.
 - The editor warns about a key no file gives, an empty value, a file it can't find or read, a key given twice, an option it doesn't know, and text nearly a shortcode, with a quick fix (see [Typos](#typos)).
 
 A section included from another file uses the `values:` of the parent that includes it, when the parent is open. See [the language server](language-server.md#values).
 
 ## Limits
 
-- A values file can be up to 16 MB, or 32 MB for a CSV, TSV or Stata (.dta) table, as R's `write.csv` of 1,000,000 cells at 15 digits is some 18 MB. A table gives at most 1,000,000 cells.
+- A values file can be up to 16 MB, as can the JSON R writes of an `.rds` file, or 32 MB for a CSV, TSV or Stata (.dta) table, as R's `write.csv` of 1,000,000 cells at 15 digits is some 18 MB. A table gives at most 1,000,000 cells.
 - Excel's older `.xls` format isn't read; save the workbook as `.xlsx`. A workbook can be up to 48 MB once decompressed, as two sheets of 200,000 rows each are; an [embedded table](embedded-tables.md)'s, 32 MB.
 - A CSV, TSV or Stata file is read up to 1,000,000 cells, and a workbook up to 1,000,000 cells in all. Past that, the rows that fit are read, with a warning, and the rest aren't. Each table gives up to 1,000,000 values by row and column.
 - A large values file is read only where a shortcode, a completion or a check asks: a CSV, TSV or Stata (.dta) table, its header any row, found past a title or `header-row=none`, its keys repeated, blank, with dots or a statistic's name as they may be, its headings repeated, `equation:variable` or an interval's spanning two columns; an Excel (.xlsx) workbook's sheets, read so too, a sheet's keys in any column, under a title or not, two of its sheets' keys the same or not, and its values past 1,000,000 or not; a table of modelsummary's layout or putexcel's two header rows; a JSON file, a key given twice or not, as names `<65` and `>65`, both `_65`; and a YAML file of data as R, Python and Quarto write it, block text, flow lists and mappings, anchors, aliases, merge keys, tags, escapes and long lines among them. A 1,000,000-cell table or a 16 MB JSON or YAML file takes about as much memory as R's own reader (`read.csv`, `haven::read_dta`, `readxl::read_excel`, `jsonlite::fromJSON`, `yaml::read_yaml`). `bun scripts/values-memory-bench.ts` measures each. Other files are read in full: a workbook with a sheet of modelsummary's layout, or a table of it two of whose terms may give one key; a table two of whose cells give one key where one is a format alias's; JSON or YAML hundreds of whose members have one name and each its own names given twice; and YAML with a `?` key, a tab outside quotes and comments, or an alias to a mapping that merges another.

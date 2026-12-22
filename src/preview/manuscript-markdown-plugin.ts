@@ -42,7 +42,7 @@ import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type 
 import type { CitationCluster } from '../citation-engine';
 import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange, valueNearMissAt, valueSpanAt } from '../inline-syntax';
-import { readValues, resolveValue, type ValueSet } from '../values';
+import { placeInFile, readValues, resolveValue, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
 import { diagramContext, diagramLink } from '../diagram-view';
@@ -1359,7 +1359,7 @@ function valueRule(state: StateInline, silent: boolean): boolean {
       shortcode: span.shortcode, key: span.key, options: span.options, offset: inlineSourceOffset(state, start), shown: text,
       title: missing ? warnings[0].replace('`' + span.key + '`', span.key).replace(', so it shows its shortcode.', '')
         : warnings.length ? warnings.join(' ')
-        : span.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + (source.cell ? ', ' + source.cell : ':' + (source.line + 1)) : ''),
+        : span.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + placeInFile(source) : ''),
     };
   }
   state.pos = span.end;

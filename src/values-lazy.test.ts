@@ -4505,7 +4505,7 @@ describe('a document\'s values from files of different kinds, whose ids have dot
       if (lazy.conflicts.some(([key]) => /^[ST]\./.test(key))) counts.sheetPrefixed++;
       if (views.flat().some(view => view.dotted)) counts.dotted++;
       if (views.flat().some(view => view.columnRows.size)) counts.columns++;
-      if (views.flat().some(view => view.aliases)) counts.aliases++;
+      if (views.flat().some(view => view.aliases.size)) counts.aliases++;
       if (views.flat().some(view => view.keys.repeated)) counts.twice++;
       if (lazy.warnings.some(warning => warning.includes('values by row and column'))) counts.cut++;
       if (tables > 1 && kinds.length > 3) counts.tablesApart++;
