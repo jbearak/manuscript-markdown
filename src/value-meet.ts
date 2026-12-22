@@ -133,12 +133,13 @@ export interface KeyTree {
  *  aren't a number, or one not within a ten-thousandth of it, as General
  *  rounds to no fewer than five digits, but one below 0.0001, which SheetJS
  *  may write in two, as -9.95e-10; and so where they're the number as
- *  String writes it in up to nine characters, which General writes so too */
+ *  String writes it in up to nine characters, with no exponent, which
+ *  General writes so too */
 export function generalShows(shown: number, text: string, from: number, to: number): boolean | undefined {
   const size = Math.abs(shown);
   if (size < 1e-4) return undefined;
   const own = text.slice(from, to), number = Number(own);
-  if (number === shown) return own.length <= 9 && String(shown) === own || undefined;
+  if (number === shown) return size < 1e9 && own.length <= 9 && String(shown) === own || undefined;
   return Math.abs(number - shown) <= 1e-4 * size ? undefined : false;
 }
 

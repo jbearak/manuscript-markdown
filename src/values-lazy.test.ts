@@ -2836,8 +2836,8 @@ describe('a workbook\'s values, cut at every place', () => {
         if (rows.some(row => row.column) && cells.slice(read.length + (left % width ? 1 : 0)).some(row => names.includes(row[0]) && !read.includes(row[0]))) counts.rowAfterColumn++;
       }
     }
-    if (process.env.COUNTS) console.log(counts);
-    const floors: typeof counts = { cut: 0, whole: 0, dotted: 0, headings: 0, aliases: 0, columns: 0, sheets: 0, partway: 0, across: 0, acrossTwice: 0, columnMeets: 0, rowAfterColumn: 0 };
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { cut: 9000, whole: 700, dotted: 5500, headings: 2700, aliases: 3000, columns: 2000, sheets: 2700, partway: 5500, across: 110, acrossTwice: 100, columnMeets: 45, rowAfterColumn: 180 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 240_000);
 });
@@ -2846,7 +2846,7 @@ describe('a workbook two of whose sheets give one key, however each does', () =>
   afterEach(() => setWorkbookValues());
   test.each([1, 2, 3])('is read as the eager reader reads it, on 4000 random workbooks, some cut short (seed %d)', seed => {
     const next = random(20271100 + seed);
-    const counts = { values: 0, rows: 0, own: 0, ownConflict: 0, three: 0, cut: 0, columnBefore: 0, columnAfter: 0, aliases: 0, aliasFirst: 0, differ: 0 };
+    const counts = { values: 0, rows: 0, own: 0, three: 0, cut: 0, columnBefore: 0, columnAfter: 0, aliases: 0, aliasFirst: 0, differ: 0 };
     for (let i = 0; i < 4000; i++) {
       const sheets = meetingSheets(next, true);
       const bytes = workbookOf(JSON.stringify(sheets));
@@ -2866,15 +2866,14 @@ describe('a workbook two of whose sheets give one key, however each does', () =>
       // A key that a sheet gives twice itself, and another too
       const both = across.filter(at => told.some(other => other[2] === at[2] && other[3] === other[4]));
       if (both.length) counts.own++;
-      if (both.some(at => lazy.conflicts?.get(at[2])?.includes(' at ' + at[3] + '!') === false)) counts.ownConflict++;
       if (new Set(across.map(at => at[1] + at[2] + at[4])).size > new Set(across.map(at => at[1] + at[2])).size) counts.three++;
       if (across.length && lazy.warnings.some(warning => warning.includes('values by row and column'))) counts.cut++;
       // Where a sheet's column has a row's key of another's, before it or
       // after, and a format alias a value's key
       const names = Object.keys(sheets), read = names.map(name => {
         const flat = flattenWorkbook(workbookOf(JSON.stringify({ [name]: sheets[name] }))) as FlatValues;
-        return names[0] === name ? [flat] : [flat];
-      }).map(([flat]) => flat);
+        return flat;
+      });
       const kinds = new Map<string, string>();
       for (const [n, flat] of read.entries()) for (const [key, row] of flat.rows) {
         if (!key.startsWith(keyName(names[n]) + '.') && n) continue;
@@ -2889,8 +2888,8 @@ describe('a workbook two of whose sheets give one key, however each does', () =>
       if (aliased.length) counts.aliases++;
       if (aliased.some(([, kind]) => /^a+v/.test(kind))) counts.aliasFirst++;
     }
-    if (process.env.COUNTS) console.log(counts);
-    const floors: typeof counts = { values: 0, rows: 0, own: 0, ownConflict: 0, three: 0, cut: 0, columnBefore: 0, columnAfter: 0, aliases: 0, aliasFirst: 0, differ: 0 };
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { values: 550, rows: 250, own: 100, three: 8, cut: 50, columnBefore: 110, columnAfter: 200, aliases: 95, aliasFirst: 25, differ: 450 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 240_000);
 });
@@ -3614,6 +3613,73 @@ function studyDocument(files: Record<string, string>, listed: string[]) {
   return (path: string) => readValues(markdown, path, resolver);
 }
 
+/** An object some of whose names start others before a dot, as `x` and
+ *  `x.y`, whose members may give one key, by a field, an object's of its
+ *  own, a list's place or a record's term, or not */
+function startingNames(next: () => number, depth = 0): unknown {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  if (depth > 2 || next() < 0.15 * depth) return pick([1, 2, 'a', null]);
+  const names = ['x', 'x.y', 'x.y.z', 'x.1', 'x.0', 'y', 'z', 'y.z', '1', 'a', 'x.a', ...(next() < 0.05 ? ['x y', 'x_y'] : [])];
+  const object = () => Object.fromEntries(names.filter(() => next() < 0.28).map(name => [name, startingNames(next, depth + 1)]));
+  const kind = next();
+  if (depth && kind < 0.2) return Array.from({ length: 1 + Math.floor(next() * 3) }, () => startingNames(next, depth + 1));
+  if (depth && kind < 0.35) return ['a', 'y', 'q'].slice(0, 1 + Math.floor(next() * 3)).map(term => ({ term, ...object() }));
+  const own = object();
+  // Past the names looked for one by one
+  if (next() < 0.15) for (let k = 0; k < 17; k++) own['w' + k] = 1;
+  return own;
+}
+
+describe('an object whose names start others', () => {
+  test('is read as the eager reader reads it, lazily where none gives another\'s key, on 12,000 random JSON and YAML files', () => {
+    const next = random(20271300);
+    const counts = { objects: 0, lists: 0, wide: 0, eager: 0 };
+    let reasons = 0;
+    onEagerRead(reason => { if (reason === 'names-meet') reasons++; });
+    try {
+      for (let i = 0; i < 12_000; i++) {
+        const tree = startingNames(next);
+        const text = JSON.stringify(tree);
+        const read = next() < 0.7 ? () => flattenJson(text) : () => flattenYaml(text);
+        readTablesEagerly(true);
+        const eager = read() as FlatValues;
+        readTablesEagerly(false);
+        const was = reasons;
+        const lazy = read() as FlatValues;
+        expect({ text, ...snapshot(lazy) }).toEqual({ text, ...snapshot(eager) });
+        if (reasons > was) counts.eager++;
+        if (!lazy.lazy) continue;
+        // A name that's an object's, or a list's, and starts another
+        const top = tree as Record<string, unknown>;
+        const heads = Object.keys(top).filter(name => top[name] && typeof top[name] === 'object' && Object.keys(top).some(other => other.startsWith(name + '.')));
+        if (heads.length) counts.objects++;
+        if (heads.some(name => Array.isArray(top[name]))) counts.lists++;
+        if (heads.length && Object.keys(top).length > 16) counts.wide++;
+      }
+    } finally {
+      onEagerRead(reason => eagerReads.set(reason, (eagerReads.get(reason) ?? 0) + 1));
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { objects: 700, lists: 240, wide: 90, eager: 1700 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  test('is read in time in their number and lengths', () => {
+    // An object of 30,000 rows that starts 30,000 others, each `x.` and a
+    // name it hasn't; and names each the start of the next
+    const wide = JSON.stringify({ x: Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['k' + i, { v: 1 }])), ...Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['x.r' + i, { v: 2 }])) });
+    const chain = JSON.stringify(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['a' + '.a'.repeat(i), { v: 1 }])));
+    for (const [name, text] of Object.entries({ wide, chain })) {
+      const started = performance.now();
+      const read = flattenJson(text) as FlatValues;
+      expect([name, read.values.has('x.k5.v') || read.values.has('a.a.v')]).toEqual([name, true]);
+      // Each under 0.4 s, where each name looked for in each takes 20
+      const took = performance.now() - started;
+      expect([name, took < (process.env.CI ? 18_000 : 3000) ? 'in time' : took]).toEqual([name, 'in time']);
+    }
+  }, 120_000);
+});
+
 describe('a document\'s values from files of one study, JSON, YAML and CSV, their keys found beside each other\'s', () => {
   test.each([1, 2, 3, 4])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 3000 random sets (seed %d)', seed => {
     const next = random(20261223 + seed);
@@ -3945,7 +4011,7 @@ describe('a document\'s values from files of different kinds, whose ids have dot
   afterEach(() => setWorkbookValues());
   test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 3000 random sets (seed %d)', seed => {
     const next = random(20271200 + seed);
-    const counts = { met: 0, csv: 0, book: 0, sheets: 0, sheetPrefixed: 0, dotted: 0, columns: 0, aliases: 0, twice: 0, cut: 0, tablesApart: 0, given: 0, differ: 0, rows: 0, laterGives: 0, shadowed: 0, byKey: 0 };
+    const counts = { met: 0, csv: 0, book: 0, sheets: 0, sheetPrefixed: 0, dotted: 0, columns: 0, aliases: 0, twice: 0, cut: 0, tablesApart: 0, given: 0, differ: 0, rows: 0, laterGives: 0, shadowed: 0 };
     for (let i = 0; i < 3000; i++) {
       const { files, listed, kinds, most } = mixedSet(next);
       setWorkbookValues(most);
@@ -3971,7 +4037,7 @@ describe('a document\'s values from files of different kinds, whose ids have dot
         const bytes = files['/p/f' + f + '.' + kind];
         return (kind === 'xlsx' ? flattenWorkbook(bytes as Uint8Array) : kind === 'csv' ? flattenTable(bytes as string, ',') : kind === 'json' ? flattenJson(bytes as string) : flattenYaml(bytes as string)) as FlatValues;
       });
-      if (!flats.every(hasPlaces)) { counts.byKey++; continue; }
+      if (!flats.every(hasPlaces)) continue;
       // Found by places, if any of its files may give another kind's keys
       counts.met++;
       const views = flats.map(({ lazy }) => lazy!.sources?.map(({ view }) => view) ?? (lazy!.view ? [lazy!.view] : []));
@@ -3991,8 +4057,8 @@ describe('a document\'s values from files of different kinds, whose ids have dot
       if (rows.some(message => !message.includes('given by /p/' + listed[0].split(' ')[0]))) counts.laterGives++;
       if (lazy.shadowed.length) counts.shadowed++;
     }
-    if (process.env.COUNTS) console.log(counts);
-    const floors: typeof counts = { met: 0, csv: 0, book: 0, sheets: 0, sheetPrefixed: 0, dotted: 0, columns: 0, aliases: 0, twice: 0, cut: 0, tablesApart: 0, given: 0, differ: 0, rows: 0, laterGives: 0, shadowed: 0, byKey: 0 };
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { met: 750, csv: 430, book: 530, sheets: 310, sheetPrefixed: 145, dotted: 530, columns: 195, aliases: 170, twice: 175, cut: 40, tablesApart: 250, given: 700, differ: 450, rows: 410, laterGives: 195, shadowed: 15 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
 });
@@ -4028,10 +4094,22 @@ describe('a document\'s values from many files that share rows and a column', ()
     ['40 JSON modules of 5000 people', 'json', () => many(40, f => json(module(f, 5000)))],
     ['24 modules, JSON and a table read by column in turn', 'csv', () => many(24, f => (f % 2 ? text(module(f, 5000, r => (r ? r : 'se'))) : json(module(f, 5000, r => r || 'se'))))],
     ['300,000 rows whose ids have dots, then 100 files of columns of their own', 'csv', () => many(101, f => (f ? text(rowsOf(5, r => 's.' + r, own(f, 50).concat('hh'), (r, c) => r * c)) : 'id,hh\n' + Array.from({ length: 300_000 }, (_, r) => 's.' + r + ',' + r % 7).join('\n') + '\n'))],
+    ['3 CSV files, 3 JSON files and 3 workbooks of 8000 genes whose ids have dots, keyed by them in each', 'csv', () => many(9, f => {
+      const rows = contrast(f, 8000, r => 'ENSG' + r + '.' + r % 9);
+      return f < 3 ? text(rows) : f < 6 ? json(rows) : xlsx(rows);
+    })],
+    ['60 JSON files and tables in turn, of 1500 ids of their own, whose ids have dots', 'csv', () => many(60, f => (f % 2 ? text : json)(contrast(f, 1500, r => 's' + (f >> 1) + '.' + r)))],
+    ['a workbook of 300 sheets, a row named as each, then 5 JSON files of their keys', 'xlsx', () => many(6, f => {
+      if (f) return JSON.stringify(Object.fromEntries(Array.from({ length: 300 }, (_, s) => ['S' + s, { ['p.' + f]: { v: s, w: 1 }, 'p.1': { v: s } }])));
+      const book = XLSX.utils.book_new();
+      for (let s = 0; s < 300; s++) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['id', 'v', 'w'], ...(s ? [1, 2, 3, 4].map(r => ['p.' + r, r, s]) : Array.from({ length: 300 }, (_, r) => ['S' + r, r, r]))]), 'S' + s);
+      return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+    })],
+    ['a table and 5 JSON files of 40 ids of 4000 dots', 'csv', () => many(6, f => (f ? json : text)(rowsOf(40, r => 'a' + r % 5 + '.b'.repeat(4000) + r, ['v', 'w'], (r, c) => (c ? r * f : r))))],
     ['600 small CSV files of the same rows', 'csv', () => many(600, f => text(rowsOf(100, r => 'r' + r, ['v', 'w'], (r, c) => (c && f === 599 ? -1 : r))))],
   ])('is read in time in their number: %s', (_, ending, make) => {
     const texts = make();
-    const names = texts.map((text, f) => 'f' + f + '.' + (typeof text === 'string' && text.startsWith('{') ? 'json' : ending));
+    const names = texts.map((text, f) => 'f' + f + '.' + (typeof text !== 'string' ? (ending === 'dta' ? ending : 'xlsx') : text.startsWith('{') ? 'json' : ending));
     const files = Object.fromEntries(texts.map((text, f) => ['/p/' + names[f], typeof text === 'string' ? new TextEncoder().encode(text) : text]));
     const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => files[file] ?? null };
     const start = performance.now();

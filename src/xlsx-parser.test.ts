@@ -3,7 +3,8 @@ import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
 import { renderHtmlTable } from './embed-preprocess';
 import { formatTableNumbers } from './table-number-format';
-import { MAX_VALUE_XLSX_INFLATED, MAX_XLSX_INFLATED, parseXlsx, readWorkbook, valueWorkbook, workbookNames } from './xlsx-parser';
+import { generalShows } from './value-meet';
+import { formattedCell, MAX_VALUE_XLSX_INFLATED, MAX_XLSX_INFLATED, parseXlsx, readWorkbook, valueCell, valueWorkbook, workbookNames } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
 function buildXlsx(data: string[][], opts?: {
@@ -35,6 +36,40 @@ function buildXlsx(data: string[][], opts?: {
   const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
   return new Uint8Array(buf);
 }
+
+describe('a number shown in General', () => {
+  // Numbers of each size, with few digits and many
+  let state = 7;
+  const next = () => (state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const numbers = [0, -0, 1e-7, 1e10, 1e11, 99999999999.5, ...Array.from({ length: 30 }, (_, k) => 10 ** k), 2e22, 1e21, 5e-324, 1e300, -9.950033318814055e-10, 0.0001, 0.00012345678912, 123456789, 1234567890, 0.12345678];
+  for (let i = 0; i < 20_000; i++) {
+    const sign = next() < 0.5 ? -1 : 1;
+    numbers.push(sign * next() * 10 ** Math.floor(next() * 40 - 20), sign * Math.round(next() * 10 ** Math.floor(next() * 11)) / 10 ** Math.floor(next() * 12));
+  }
+  const cellOf = (v: number, z?: string): XLSX.CellObject => ({ t: 'n', v, ...(z ? { z } : {}), w: XLSX.SSF.format('General', v) });
+
+  it('is read as its format would have it, without a look at the format', () => {
+    for (const v of numbers) for (const z of [undefined, 'General']) expect({ v, z, ...valueCell(cellOf(v, z)) }).toEqual({ v, z, ...formattedCell(cellOf(v, z)) });
+  });
+
+  it('is told the same as a text or not only where its own text is or isn\'t', () => {
+    let same = 0, not = 0;
+    for (const v of numbers) {
+      const { value } = valueCell(cellOf(v));
+      const shown = (value as { text: string }).text;
+      for (const text of [shown, String(v), v.toFixed(3), v.toPrecision(5), String(v * 1.00001), String(v * 1.01), ' ' + v, 'NA', '']) {
+        const told = generalShows(v, text, 0, text.length);
+        if (told === undefined) continue;
+        if (told) same++;
+        else not++;
+        expect({ v, shown, text, told }).toEqual({ v, shown, text, told: text === shown });
+      }
+    }
+    // Of 40,000 numbers' nine texts, most told so
+    expect(same).toBeGreaterThan(18_000);
+    expect(not).toBeGreaterThan(60_000);
+  });
+});
 
 describe('parseXlsx', () => {
   it('parses a simple table from the first sheet', () => {
