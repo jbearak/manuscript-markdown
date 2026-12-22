@@ -92,6 +92,9 @@ const knitr = hasR('knitr');
 /** knitr reading `file` with `reader` and showing one value of it */
 const r = (reader: string, file: string, value: string) => ['Rscript', '-e', 'x <- ' + reader + '("' + file + '"); cat(knitr::knit(text = "Result `r ' + value + '`", quiet = TRUE))'];
 
+// Only the runs whose label has this text, where one is given
+const only = process.argv[2] === '--reasons' ? process.argv[3] : process.argv[2];
+
 const runs: [string, string[]][] = [];
 const doc = (name: string, values: string, body: string) => write(name, '---\nvalues: ' + values + '\n---\n\n' + body + '\n');
 runs.push(['empty document', ['bun', cli, doc('empty.md', '[]', 'A.'), '--to', 'md', '--force']]);
@@ -300,6 +303,56 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     for (const [suffix, second, listed, key] of [['', post, post, 'p99999.post'], [', a seventh of three changed', changed, changed, 'p99999.post'], [', the second prefix=w2', post, post + ' prefix=w2', 'w2.p99999.post']]) {
       runs.push([label + suffix, ['bun', cli, doc('waves-' + kind + suffix.replace(/\W+/g, '-') + '.md', '[' + pre + ', ' + listed + ']', 'Result {{< var ' + key + ' >}}.'), '--to', 'md', '--force']]);
       if (knitr) runs.push([label + suffix + ', knitr ' + reader, ['Rscript', '-e', 'x <- lapply(c("' + pre + '", "' + second + '"), ' + reader + '); cat(knitr::knit(text = "Result `r tail(x[[2]]$post, 1)`", quiet = TRUE))']]);
+    }
+  }
+}
+// A survey saved as modules, each a file of the same 30,000 people: an id,
+// a household's id, the same in each, and eight variables of its own,
+// listed with no prefix=, 4 to 20 of them; 20 contrasts of one experiment,
+// each of the same 22,000 genes and six statistics, no two alike; 300 sites of
+// 1,000 people each; and 12 modules of 10,000 people of each other kind. Written only where they're
+// run, as they're many
+{
+  const draw = numbers();
+  const own = (m: number) => Array.from({ length: 8 }, (_, q) => 'm' + m + '_q' + (q + 1));
+  const module = (m: number, rows: number, id: (r: number) => string) => ({ names: ['pid', 'hhid', ...own(m)], keys: Array.from({ length: rows }, (_, r) => id(r)), columns: [Array.from({ length: rows }, (_, r) => r >> 2), ...own(m).map(() => Array.from({ length: rows }, () => 20 + draw.small() / 2))] });
+  const contrast = (_: number, rows: number, id: (r: number) => string) => ({ names: ['gene', 'baseMean', 'log2FoldChange', 'lfcSE', 'stat', 'pvalue', 'padj'], keys: Array.from({ length: rows }, (_, r) => id(r)), columns: Array.from({ length: 6 }, () => Array.from({ length: rows }, draw.real)) });
+  type Module = ReturnType<typeof module>;
+  const records = (data: Module) => Object.fromEntries(data.keys.map((key, r) => [key, Object.fromEntries(data.columns.map((column, c) => [data.names[c + 1], column[r]]))]));
+  const pid = (r: number) => 'p' + (r + 1);
+  const writers: Record<string, (name: string, data: Module) => string | Promise<string>> = {
+    csv,
+    dta: (name, data) => write(name, writeDta({ variables: [{ name: data.names[0], values: data.keys.map(key => Number(key.slice(1))) }, ...data.columns.map((values, c) => ({ name: data.names[c + 1], values, format: '%10.0g' }))], timestamp: '01 Jan 2026 00:00' })),
+    json: (name, data) => write(name, JSON.stringify(records(data))),
+    yaml: (name, data) => write(name, Object.entries(records(data)).map(([key, row]) => key + ':\n' + Object.entries(row).map(([name, value]) => '  ' + name + ': ' + value + '\n').join('')).join('')),
+    xlsx: async (name, data) => {
+      const XLSX = await import('@e965/xlsx');
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([data.names, ...data.keys.map((key, r) => [key, ...data.columns.map(column => column[r])])]), 'Sheet1');
+      return write(name, new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })));
+    },
+  };
+  const readers: Record<string, string> = { csv: 'read.csv', dta: 'haven::read_dta', xlsx: 'readxl::read_excel' };
+  const sets: { label: string; kinds: string[]; counts: number[]; make: (m: number) => Module; key: (m: number) => string }[] = [
+    ...['dta', 'csv'].map(kind => ({ label: 'modules of 30,000 people, ' + (kind === 'csv' ? 'CSV' : '.dta'), kinds: [kind], counts: [4, 8, 12, 20], make: (m: number) => module(m, 30_000, pid), key: (m: number) => (kind === 'dta' ? '' : 'p') + '30000.m' + m + '_q8' })),
+    { label: 'contrasts of 22,000 genes, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r)), key: () => 'ENSG100005.padj' },
+    { label: 'contrasts of 22,000 genes, their ids with versions, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r) + '.' + r % 19), key: () => 'ENSG100005.5.padj' },
+    { label: 'sites of 1,000 people of their own each, six measures named alike, CSV', kinds: ['csv'], counts: [300], make: m => contrast(m, 1000, r => 's' + m + '_' + r), key: m => 's' + m + '_999.padj' },
+    ...[['xlsx'], ['json'], ['yaml'], ['json', 'xlsx']].map(kinds => ({ label: 'modules of 10,000 people, ' + kinds.join(' and ') + (kinds.length > 1 ? ' in turn' : ''), kinds, counts: [12], make: (m: number) => module(m, 10_000, pid), key: (m: number) => 'p10000.m' + m + '_q8' })),
+  ];
+  for (const [i, { label, kinds, counts, make, key }] of sets.entries()) {
+    const labels = counts.map(count => count + ' ' + label);
+    if (only && !labels.some(label => (label + ', knitr').includes(only))) continue;
+    const files: string[] = [];
+    for (let m = 1; m <= Math.max(...counts); m++) {
+      const kind = kinds[m % kinds.length];
+      files.push(await writers[kind]('set' + i + '-' + m + '.' + kind, make(m)));
+    }
+    for (const [c, count] of counts.entries()) {
+      const listed = files.slice(0, count);
+      runs.push([labels[c], ['bun', cli, doc('set' + i + '-' + count + '.md', '[' + listed.join(', ') + ']', 'Result {{< var ' + key(count) + ' >}}.'), '--to', 'md', '--force']]);
+      const reader = kinds.length === 1 ? readers[kinds[0]] : undefined;
+      if (knitr && reader && (!reader.includes('::') || hasR(reader.split('::')[0]))) runs.push([labels[c] + ', knitr ' + reader, ['Rscript', '-e', 'x <- lapply(c(' + listed.map(file => '"' + file + '"').join(', ') + '), ' + reader + '); cat(knitr::knit(text = "Result `r tail(x[[' + count + ']][[7]], 1)`", quiet = TRUE))']]);
     }
   }
 }
@@ -554,8 +607,6 @@ for (const [index, { label, file, listing, key, reader, readerLabel, docx, short
   if (knitr && reader && hasR(reader[1])) runs.push([label + ', knitr ' + (readerLabel ?? reader[0]), r(reader[0], file, reader[2])]);
 }
 
-// Only the runs whose label has this text, where one is given
-const only = process.argv[2] === '--reasons' ? process.argv[3] : process.argv[2];
 // With --reasons, why each case's file is read eagerly, if it is, read here
 if (process.argv[2] === '--reasons') {
   const values = await import('../src/values');

@@ -31,6 +31,15 @@ export function keyHash(key: string): number {
   return h;
 }
 
+/** The hash of a text's characters `from` to `to`, as keyHash's, apart, as
+ *  bounds given keyHash, which hashes a file's every name, take it a third
+ *  longer */
+export function rangeHash(text: string, from: number, to: number): number {
+  let h = NO_HASH;
+  for (let k = from; k < to; k++) h = Math.imul(h ^ text.charCodeAt(k), 0x01000193);
+  return h;
+}
+
 /** Keys' hashes, a bit each, by which a key none has is mostly told so,
  *  and one of them always told as one that may be, in 256 KB */
 export class HashFilter {
@@ -55,6 +64,10 @@ const ABOVE = -2;
  *  as `a` and `b.c` or `a.b` and `c`, so its place, and that of each key
  *  that starts with it, is looked for by the whole key */
 const BY_KEY = -3;
+/** Whether a row differs from earlier files' (see Meeting.rowDiffers): it
+ *  doesn't, or it does from two files' */
+export const ROW_SAME = -1;
+export const ROW_OF_MANY = -2;
 /** A file's whole value, the place of none of its keys */
 const ROOT = 0;
 
@@ -97,6 +110,10 @@ export interface KeyTree {
   readonly text: string;
   from: number;
   to: number;
+  /** A number of a value's or row's key's place that no other key of the
+   *  file has, whichever way the key was found, or NONE where it's not told
+   *  apart, as a node's in records of records, each found by its term */
+  slot(at: number): number;
   /** Whether it gives some key twice, differently, itself */
   readonly conflicts: boolean;
 }
@@ -350,6 +367,12 @@ export class TapeTree implements KeyTree {
     const at = this.locate(key);
     return at ? at.id * 2 + (at.variant ? 1 : 0) : NONE;
   }
+  slot(at: number): number {
+    // By one list's records' terms, a node has one key so, and one by its
+    // place; by those of lists in lists, or a list of one record, more
+    if (at & 1 && (this.terms.size > 1 || this.count(this.terms.keys().next().value!) === 1)) return NONE;
+    return this.unwrapped(at >> 1) * 2 + (at & 1);
+  }
   leaf(at: number): number {
     const id = this.unwrapped(at >> 1);
     return this.isLeafNode(id) ? id : NONE;
@@ -414,6 +437,7 @@ export class TableTree implements KeyTree {
     const row = this.step(ROOT, dot < 0 ? key : key.slice(0, dot));
     return dot < 0 || row === NONE ? row : this.step(row, key.slice(dot + 1));
   }
+  slot(at: number): number { return at; }
   leaf(at: number): number { return at % this.width ? at : this.view.single ? at + 1 : NONE; }
   isRow(at: number): boolean { return at % this.width === 0; }
   isList(): boolean { return false; }
@@ -422,8 +446,8 @@ export class TableTree implements KeyTree {
     return c === undefined ? NONE : at + c;
   }
   names(): number { return this.view.fields.length; }
-  nameAt(_at: number, k: number): string { return this.view.names[this.view.fields[k] - 1]; }
-  fieldAt(at: number, k: number): number { return at + this.view.fields[k]; }
+  nameAt(_at: number, k: number): string { return this.view.fields[k].name; }
+  fieldAt(at: number, k: number): number { return at + this.view.fields[k].c; }
   item(): number { return NONE; }
   value(leaf: number): Value { return this.view.value(this.row(leaf), leaf % this.width); }
   reads(leaf: number): number {
@@ -443,8 +467,24 @@ export class TableTree implements KeyTree {
   }
 }
 
-/** An earlier file's keys, and its prefix=, '' for none */
-export interface Earlier { tree: KeyTree; prefix: string }
+/** An earlier file's keys, its prefix=, '' for none, and its path */
+export interface Earlier { tree: KeyTree; prefix: string; file: string }
+
+/** Places' slots (see KeyTree.slot), a bit each */
+export class PlaceBits {
+  private bits = new Int32Array(0);
+  has(slot: number): boolean { return slot >= 0 && (this.bits[slot >>> 5] & 1 << (slot & 31)) !== 0; }
+  add(slot: number): void {
+    if (slot < 0) return;
+    const at = slot >>> 5;
+    if (at >= this.bits.length) {
+      const grown = new Int32Array(Math.max(at + 1, 2 * this.bits.length));
+      grown.set(this.bits);
+      this.bits = grown;
+    }
+    this.bits[at] |= 1 << (slot & 31);
+  }
+}
 
 /**
  * The keys of a file, `mine`, that earlier files give too, in its keys'
@@ -469,6 +509,8 @@ export class Meeting {
    *  NodeMarks), or a table's row and column */
   id = 0;
   variant = 0;
+  /** The first's place of it */
+  private at = NONE;
   private readonly count: number;
   /** The names of the key read, and of each its index in `mine`'s names,
    *  or -1, its place among its fellows, and whether it's a value's last */
@@ -494,9 +536,19 @@ export class Meeting {
   private place = 0;
   /** By later file, its place of the row met, NONE where it gives none,
    *  as they're looked for, once a row and not once a field */
-  private laterPlaces: number[] | undefined;
+  private laterPlaces: (number | undefined)[] | undefined;
+  /** The earlier files that may give a value's key, or a row's field, that
+   *  ends in a name, by the name, so a name of this file alone is looked
+   *  for in none */
+  private readonly giving = new Map<string, readonly number[]>();
+  private readonly every: readonly number[];
 
-  constructor(private readonly mine: TapeTree | TableTree, private readonly prefix: string, private readonly earlier: Earlier[]) {
+  /** `among`, those files of a name, in order, a superset, or undefined for
+   *  all of them; `tops`, of a file of no prefix, the hashes of every
+   *  earlier file's keys' first parts, where they're many, by which a row
+   *  of this file's own is looked for in none */
+  constructor(private readonly mine: TapeTree | TableTree, private readonly prefix: string, private readonly earlier: Earlier[], private readonly among?: (name: string) => readonly number[], private readonly tops?: HashFilter) {
+    this.every = earlier.map((_, i) => i);
     this.count = earlier.length;
     this.places = [Float64Array.from(earlier, ({ tree, prefix: theirs }) => {
       const at = theirs ? ABOVE : ROOT;
@@ -504,6 +556,16 @@ export class Meeting {
     })];
     this.found = [new Float64Array(this.count)];
   }
+
+  private givingOf(name: string): readonly number[] {
+    if (!this.among) return this.every;
+    let files = this.giving.get(name);
+    if (!files) this.giving.set(name, files = this.among(name));
+    return files;
+  }
+
+  /** The slot of the first's place of the key met (see KeyTree.slot) */
+  get slot(): number { return this.earlier[this.first].tree.slot(this.at); }
 
   /** The key met, its prefix with it */
   get key(): string {
@@ -565,6 +627,7 @@ export class Meeting {
     this.last[depth] = last;
     this.hash[depth] = keyHash(part);
     this.serial[depth] = ++this.read;
+    if (depth === 1 && this.tops && !this.tops.has(this.hash[1]) && !part.includes('.')) return false;
     if (last) return true;
     for (let i = 0; i < this.count; i++) if (this.placeAt(depth, i) !== NONE) return true;
     return false;
@@ -647,19 +710,33 @@ export class Meeting {
 
   private value(leaf: number, id: number, variant: number, met: () => void): void {
     this.made = undefined;
-    for (let i = 0; i < this.count; i++) {
-      const at = this.met(i);
-      if (at === NONE) continue;
-      const { tree } = this.earlier[i];
-      const theirs = tree.leaf(at);
-      if (theirs === NONE) continue;
-      this.first = i;
-      this.id = id;
-      this.variant = variant;
-      this.same = sameLeaf(tree, theirs, this.mine, leaf);
-      met();
-      return;
+    // The files a name is known to be of, or, till one of its keys isn't the
+    // first file's, that file alone, as waves' names all are its
+    const name = this.among && this.path.length ? this.path[this.path.length - 1] : undefined;
+    let files = name === undefined ? undefined : this.giving.get(name);
+    if (name !== undefined && !files) {
+      if (this.valueOf(0, leaf, id, variant, met)) return;
+      files = this.givingOf(name);
     }
+    if (files) {
+      for (let k = 0; k < files.length; k++) if (this.valueOf(files[k], leaf, id, variant, met)) return;
+    } else for (let i = 0; i < this.count; i++) if (this.valueOf(i, leaf, id, variant, met)) return;
+  }
+
+  /** Whether an earlier file gives the value met */
+  private valueOf(i: number, leaf: number, id: number, variant: number, met: () => void): boolean {
+    const at = this.met(i);
+    if (at === NONE) return false;
+    const { tree } = this.earlier[i];
+    const theirs = tree.leaf(at);
+    if (theirs === NONE) return false;
+    this.first = i;
+    this.at = at;
+    this.id = id;
+    this.variant = variant;
+    this.same = sameLeaf(tree, theirs, this.mine, leaf);
+    met();
+    return true;
   }
 
   private row(place: number, id: number, variant: number, met: () => void): void {
@@ -672,7 +749,7 @@ export class Meeting {
       const { tree } = this.earlier[i];
       if (tree.isRow(at)) {
         this.first = i;
-        this.firstPlace = at;
+        this.at = this.firstPlace = at;
       } else given ||= tree.leaf(at) !== NONE || tree.isList(at);
     }
     if (!given && this.first === NONE) return;
@@ -683,46 +760,46 @@ export class Meeting {
   }
 
   /**
-   * Whether the row met has a field that differs from the first earlier
-   * file's that gives it: 'first' where that's the first that gives the
-   * row, whichever field, and 'some' where it may be a later one, or none
-   * where that's a file listed twice (see rowConflict in values.ts). Later
-   * ones are looked in only for a field the first's row hasn't.
+   * The earlier file that gave a field of the row met with another value,
+   * as rowConflict in values.ts finds it: the first that gives the row, or,
+   * of a field the first's row hasn't, the next one that has it, but one of
+   * the first's path; or ROW_SAME where none differs, or ROW_OF_MANY where
+   * two files' do, whose first field rowConflict tells.
    */
-  rowDiffers(): 'first' | 'some' | undefined {
+  rowDiffers(): number {
     const { mine, place, first } = this;
-    let differs = false, all = true;
+    let by = ROW_SAME;
     this.laterPlaces = undefined;
+    const { tree } = this.earlier[first];
     for (let k = 0, n = mine.names(place); k < n; k++) {
       const own = mine.fieldAt(place, k);
       if (own === NONE) continue;
       const name = mine.nameAt(place, k);
-      const { tree } = this.earlier[first];
       const theirs = tree.field(this.firstPlace, name, k);
-      if (theirs !== NONE) differs ||= !sameField(tree, theirs, mine, own);
-      else {
-        all = false;
-        differs ||= this.laterDiffers(name, k, own);
-      }
-      if (differs && !all) return 'some';
+      const from = theirs === NONE ? this.laterDiffers(name, k, own) : sameField(tree, theirs, mine, own) ? ROW_SAME : first;
+      if (from === ROW_SAME || from === by) continue;
+      if (by !== ROW_SAME) return ROW_OF_MANY;
+      by = from;
     }
-    return differs ? 'first' : undefined;
+    return by;
   }
 
-  /** Whether the first file after the first to give the row met a field of
-   *  a name gives another value than `mine`'s */
-  private laterDiffers(name: string, hint: number, own: number): boolean {
+  /** The first file after the first to give the row met a field of a name,
+   *  where it gives it another value than `mine`'s, or ROW_SAME */
+  private laterDiffers(name: string, hint: number, own: number): number {
     const places = this.laterPlaces ??= [];
-    for (let i = this.first + 1, n = 0; i < this.count; i++, n++) {
+    for (const i of this.givingOf(name)) {
+      if (i <= this.first || this.earlier[i].file === this.earlier[this.first].file) continue;
       const { tree } = this.earlier[i];
-      if (n === places.length) {
-        const at = this.met(i);
-        places.push(at !== NONE && tree.isRow(at) ? at : NONE);
+      let at = places[i];
+      if (at === undefined) {
+        at = this.met(i);
+        places[i] = at = at !== NONE && tree.isRow(at) ? at : NONE;
       }
-      const theirs = places[n] === NONE ? NONE : tree.field(places[n], name, hint);
-      if (theirs !== NONE) return !sameField(tree, theirs, this.mine, own);
+      const theirs = at === NONE ? NONE : tree.field(at, name, hint);
+      if (theirs !== NONE) return sameField(tree, theirs, this.mine, own) ? ROW_SAME : i;
     }
-    return false;
+    return ROW_SAME;
   }
 }
 

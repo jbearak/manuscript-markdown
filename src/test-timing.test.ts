@@ -13,6 +13,9 @@ describe('growthOverSixteenfold', () => {
   // can't slow it the 4 times that would pass it
   it('finds work that took time in the square of its size by its real times', () => {
     const quadratic = (n: number) => fastestRun(() => { let s = 0; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) s += i ^ j; return s; });
+    // Compiled first, as the smaller size's few runs before it is take up to
+    // four times as long on CI, whose growth was then 55 and 63
+    for (let k = 0; k < 50; k++) quadratic(1000);
     expect(growthOverSixteenfold(quadratic, 1000)).toBeGreaterThan(GROWTH_LIMIT);
   }, 60000);
 

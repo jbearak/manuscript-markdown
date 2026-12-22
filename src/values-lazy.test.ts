@@ -1186,6 +1186,15 @@ describe('a document\'s values from files that give the same rows', () => {
     { files: { 'a.csv': 'id,c0,c1\nk0,1,2\n', 'b.csv': 'id,c0,c1\nm_k0,5,6\n', 'c.csv': 'id,c0,c1\nm_k0,5,6\n' }, order: '[a.csv prefix=m, b.csv, c.csv]', key: 'm_k0.c0', conflict: false },
     // A third file's row that differs only from the second's field
     { files: { 'a.csv': 'id,c0\nk1,1\n', 'b.csv': 'id,d1\nk1,2\n', 'c.csv': 'id,d1,e1\nk1,3,4\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1', conflict: true },
+    // An interval's bound past the header, which the first file's row lacks
+    // and the second's gives
+    { files: { 'a.csv': 'id,95% CI\nk1,1\nk2,1,2\n', 'b.csv': 'id,95% CI\nk1,1,5\nk2,1,2\n', 'c.csv': 'id,95% CI\nk1,1,6\nk2,1,2\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1', conflict: true },
+    // A row's key with a dot, of which two files' rows differ, that later
+    // ones give as a row's column's value, each another
+    { files: { 'a.csv': 'id,hh\nk1.1,5\n', 'b.csv': 'id,hh\nk1.1,6\n', 'c.csv': 'id,1\nk1,7\n', 'd.csv': 'id,1\nk1,8\n' }, order: '[a.csv, b.csv, c.csv, d.csv]', key: 'k1.1', conflict: true },
+    // A one-column table's row's key with a dot, alone a value, that another
+    // gives as a row's column's
+    { files: { 'a.csv': 'id,v\nk1.w,5\n', 'b.csv': 'id,w\nk1,6\n', 'c.csv': 'id,v\nk1.w,7\n' }, order: '[a.csv, b.csv, c.csv]', key: 'k1.w', conflict: true },
   ])('in $order agree with the eager reader\'s', ({ files, order, key, conflict }) => {
     const bytes = (file: string) => {
       const name = file.slice(3) as keyof typeof files;
@@ -1285,7 +1294,7 @@ describe('a document\'s values from waves of one study, compared by row and colu
         const read = name.endsWith('.json') ? flattenJson(bytes as string) : name.endsWith('.dta') ? flattenDta(bytes as Uint8Array) : flattenTable(bytes as string, ',');
         return { read: 'error' in read ? undefined : read, prefix: prefix ?? '' };
       });
-      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.aliases && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
+      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.dotted && !read.lazy.view.aliases && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
       const given = lazy.warnings.some(warning => / is already given by /.test(warning));
       const differs = lazy.conflicts.some(([, message]) => /^Value .* but .* so it shows/.test(message));
       if (!byCells) {
@@ -3490,7 +3499,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
         const text = files['/p/' + line.split(' ')[0]];
         const flat = line.includes('.csv') ? flattenTable(text, ',') : line.includes('.yaml') ? flattenYaml(text) : flattenJson(text);
         if ('error' in flat) throw new Error(flat.error);
-        return { places: !!flat.lazy?.tree || !!flat.lazy?.view && !flat.lazy.view.aliases && !flat.lazy.view.columnRows.size, wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
+        return { places: !!flat.lazy?.tree || !!flat.lazy?.view && !flat.lazy.view.dotted && !flat.lazy.view.aliases && !flat.lazy.view.columnRows.size, wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
       });
       const set = read('/p/lazy' + i + '.md');
       const keys = [...set.values.keys()].slice(0, 6).concat(['k0', 'k1.est', 'm.k0.est', 'm1', 'conf.low', 'std', '0', '0.est']);
@@ -3593,14 +3602,202 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
       return (heapUsed + external) / 2 ** 20;
     };
     // MB: 8 and 29, where a table of each file by each other held 611 and 107
-    for (const [ending, texts, most] of [['json', nested, 60], ['csv', tables, 60]] as const) {
-      const files = Object.fromEntries(texts.map((text, f) => ['/p/kept' + f + '.' + ending, text]));
-      const read = studyDocument(files, texts.map((_, f) => 'kept' + f + '.' + ending));
+    for (const [name, ending, texts, most] of [['nested', 'json', nested, 60], ['waves', 'csv', tables, 60]] as const) {
+      const files = Object.fromEntries(texts.map((text, f) => ['/p/' + name + f + '.' + ending, text]));
+      const read = studyDocument(files, texts.map((_, f) => name + f + '.' + ending));
       const before = held();
-      const set = read('/p/kept.' + ending + '.md');
+      const set = read('/p/kept.' + name + '.md');
       const kept = held() - before;
-      expect([ending, set.files.length, kept < most ? 'little' : kept]).toEqual([ending, texts.length, 'little']);
+      expect([name, set.files.length, kept < most ? 'little' : kept]).toEqual([name, texts.length, 'little']);
     }
+  }, 120_000);
+});
+
+/** One of several modules of a survey, waves of it or a contrast: its rows
+ *  a few of the same ids, some with a dot, its columns some shared, some its
+ *  own, its cells mostly its study's own values, some changed */
+interface ModuleOf { rows: string[][]; kind: 'csv' | 'dta' | 'json' | 'yaml' | 'xlsx' }
+
+function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint8Array {
+  const quoted = (text: string) => (/^\d+$/.test(text) ? text : JSON.stringify(text));
+  const objects = () => rows.slice(1).map(row => [row[0], rows[0].slice(1).flatMap((name, c) => (row[c + 1] ? [[name || '_', quoted(row[c + 1])]] : []))] as const);
+  if (kind === 'csv') return csvOfRows(rows);
+  // Stata's names have no dot; its numbers in a format, its ids numbers or not
+  if (kind === 'dta') return writeDta({
+    variables: [...new Set(rows[0])].map(name => {
+      const c = rows[0].indexOf(name);
+      const cells = rows.slice(1).map(row => row[c] ?? '');
+      const numbers = cells.every(cell => cell === '' || /^\d+$/.test(cell));
+      return { name: name.replace(/\W|^(?=\d)/g, '_') || 'blank', ...(numbers ? { values: cells.map(cell => (cell === '' ? null : Number(cell))), format: next() < 0.8 ? '%10.0g' : '%9.2f' } : { values: cells }) };
+    }),
+    timestamp: '01 Jan 2026 00:00',
+  });
+  if (kind === 'xlsx') {
+    const book = XLSX.utils.book_new();
+    const cells = rows.map((row, r) => row.map((cell): XLSX.CellObject | null => (cell === '' ? null : r && /^\d+$/.test(cell) ? { t: 'n', v: Number(cell), ...(next() < 0.2 ? { z: '0.00' } : {}) } : { t: 's', v: cell })));
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells as never), 'S');
+    // A second sheet, now and then named as a row of the first's
+    if (next() < 0.3) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['id', 'hh'], ['p1', 1 + Math.floor(next() * 2)]]), next() < 0.7 ? 'T' : rows[1]?.[0] || 'T');
+    return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+  }
+  if (kind === 'json') {
+    if (next() < 0.3) return '[' + objects().map(([id, fields]) => '{"term":' + JSON.stringify(id) + fields.map(([name, value]) => ',' + JSON.stringify(name) + ':' + value).join('') + '}').join(',') + ']';
+    return '{' + objects().map(([id, fields]) => JSON.stringify(id) + ':{' + fields.map(([name, value]) => JSON.stringify(name) + ':' + value).join(',') + '}').join(',') + '}';
+  }
+  return objects().map(([id, fields]) => '"' + id + '":' + (fields.length ? '\n' + fields.map(([name, value]) => '  "' + name + '": ' + value + '\n').join('') : ' {}\n')).join('');
+}
+
+/** A random set of 3 to 6 modules, now and then 10 */
+function moduleSet(next: () => number) {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const dots = next() < 0.35, only = next() < 0.6 ? pick(['csv', 'csv', 'dta', 'xlsx', 'json', 'yaml'] as const) : undefined;
+  // Whether each is a table, read by row and column whichever it is
+  const tables = next() < 0.5;
+  const ids = dots ? ['p1', 'p1.1', 'p1.2', 'q.1', 'p2'] : next() < 0.3 ? ['1', '2', '30', '4', '5'] : ['p1', 'p2', 'p3', 'p4', 'p5'];
+  // A name the rest of another past a dot, or a row's last part, now and
+  // then, by which a key could be two rows' and columns', or a format
+  // alias's
+  const shared = next() < (dots ? 0.35 : 0.12) ? pick([['low', 'conf.low', 'hh'], ['1', 'hh', 'est'], ['_D', 'hh', 'est']]) : pick([['hh'], ['hh', 'wave'], ['est', 'se', 'p'], ['hh', 'conf.low']]);
+  const changed = pick([0, 0.03, 0.2, 0.8]);
+  const lacking = pick([0, 0.15, 0.5]);
+  const files: Record<string, string | Uint8Array> = {};
+  const listed: string[] = [];
+  const kinds: string[] = [];
+  const n = next() < 0.04 ? 10 : 3 + Math.floor(next() * 4);
+  const prefix = next() < 0.7 ? '' : pick([' prefix=m', ' prefix=p1', ' prefix=a.b']);
+  for (let f = 0; f < n; f++) {
+    const kind = only ?? pick(tables ? ['csv', 'dta', 'xlsx'] as const : ['csv', 'csv', 'dta', 'json', 'yaml', 'xlsx'] as const);
+    // Of one column, or some shared, in any order, and its own
+    const names = next() < 0.06 ? [pick(shared)] : [...shared.filter(() => next() < 0.75), ...Array.from({ length: Math.floor(next() * 3) }, (_, q) => 'm' + f + '_' + q)];
+    if (!names.length) names.push('m' + f);
+    if (next() < 0.3) names.reverse();
+    const spans = kind === 'csv' && next() < 0.12;
+    if (spans) names.push('95% CI', '');
+    if (kind === 'csv' && next() < 0.04) names.push(names[0]);
+    let own = ids.filter(() => next() >= lacking);
+    if (next() < 0.2) own.reverse();
+    if (next() < 0.1) own = own.map(id => (next() < 0.3 ? id + 'x' : id));
+    // An id given again, a later row of it another's values
+    if (own.length && next() < 0.12) own.push(pick(own));
+    // A statistic's name, which makes a table read by column too, of whose
+    // columns' rows one may be a row of another's
+    if (next() < 0.06) own[0] = 'se';
+    if (next() < 0.04) own.push('hh');
+    const rows = [['id', ...names], ...own.map(id => [id, ...names.map((name, c) => (next() < changed ? pick(['7', '8', 'abc', '']) : String((ids.indexOf(id) + 2) * (shared.indexOf(name) + 3) + (shared.includes(name) ? 0 : c))))])];
+    const name = 'f' + f + '.' + kind;
+    files['/p/' + name] = moduleFile(next, { rows, kind });
+    kinds.push(kind);
+    listed.push(name + (next() < 0.06 ? pick(['', ' prefix=m', ' prefix=S']) : prefix));
+  }
+  // A file listed again, in any place, now and then with its columns named
+  // by another row
+  if (next() < 0.15) listed.splice(Math.floor(next() * listed.length), 0, pick(listed).split(' header')[0] + (next() < 0.2 ? ' header-row=2' : ''));
+  return { files, listed, kinds, dots };
+}
+
+describe('a document\'s values from several modules of one study, some of whose columns are shared', () => {
+  test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 2500 random sets (seed %d)', seed => {
+    const next = random(20270900 + seed);
+    const counts = { csv: 0, dta: 0, json: 0, yaml: 0, xlsx: 0, mixed: 0, tables: 0, dots: 0, spans: 0, twice: 0, many: 0, given: 0, differ: 0, rows: 0, laterGives: 0, own: 0, columns: 0, shadowed: 0, prefixed: 0, alone: 0 };
+    for (let i = 0; i < 2500; i++) {
+      const { files, listed, kinds, dots } = moduleSet(next);
+      const markdown = '---\nvalues: [' + listed.join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => {
+        const bytes = files[file];
+        return bytes === undefined ? null : typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes.slice();
+      } };
+      const keys = ['p1', 'p1.hh', 'p1.1.hh', 'p1.1', '1.hh', 'q.1.est', 'm.p1.hh', 'S.p1.hh', 'p2.m1_0', 'se', 'hh', 'hh.p1'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      const messages = lazy.conflicts.map(([, message]) => message);
+      const given = lazy.warnings.some(warning => / is already given by /.test(warning));
+      const differ = messages.some(message => /^Value .* but .* so it shows/.test(message));
+      const rows = messages.filter(message => /^Row .* is given by /.test(message));
+      if (!given && !differ && !rows.length) continue;
+      const one = new Set(kinds).size === 1;
+      if (one) counts[kinds[0] as 'csv']++;
+      else {
+        counts.mixed++;
+        if (!kinds.some(kind => kind === 'json' || kind === 'yaml')) counts.tables++;
+      }
+      if (dots && !kinds.some(kind => kind === 'json' || kind === 'yaml')) counts.dots++;
+      if (kinds.every(kind => kind === 'csv') && Object.values(files).filter(text => typeof text === 'string' && text.includes('95% CI')).length > 1) counts.spans++;
+      if (new Set(listed.map(line => line.split(' ')[0])).size < listed.length) counts.twice++;
+      if (kinds.length > 9) counts.many++;
+      if (given) counts.given++;
+      if (differ) counts.differ++;
+      if (rows.length) counts.rows++;
+      // A row that differs from a file's past the first's, which gives none
+      // of the fields that do
+      if (rows.some(message => !message.includes('given by /p/' + listed[0].split(' ')[0]))) counts.laterGives++;
+      if (messages.some(message => message.includes(', and the earlier '))) counts.own++;
+      if (lazy.rowFields.some(row => row[4])) counts.columns++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (listed.every(line => line.includes(' prefix='))) counts.prefixed++;
+      if (messages.some(message => /^Value `[^.`]+` is /.test(message))) counts.alone++;
+    }
+    // Enough of each kind to test them at all
+    const floors: typeof counts = { csv: 300, dta: 150, json: 150, yaml: 140, xlsx: 150, mixed: 600, tables: 330, dots: 330, spans: 35, twice: 220, many: 50, given: 1500, differ: 1100, rows: 1000, laterGives: 500, own: 90, columns: 270, shadowed: 3, prefixed: 400, alone: 90 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+});
+
+describe('a document\'s values from many files that share rows and a column', () => {
+  const rowsOf = (n: number, id: (r: number) => string | number, names: string[], cell: (r: number, c: number) => number) => [['id', ...names], ...Array.from({ length: n }, (_, r) => [id(r), ...names.map((_, c) => cell(r, c))])];
+  const text = (rows: (string | number)[][]) => rows.map(row => row.join(',')).join('\n') + '\n';
+  const own = (f: number, count: number) => Array.from({ length: count }, (_, c) => 'm' + f + '_' + c);
+  const stats = ['base', 'lfc', 'se', 'stat', 'p', 'padj'];
+  const many = (count: number, make: (f: number) => string | Uint8Array) => Array.from({ length: count }, (_, f) => make(f));
+  const module = (f: number, n: number, id: (r: number) => string | number = r => 100_001 + r) => rowsOf(n, id, ['hhid', ...own(f, 8)], (r, c) => (c ? (r * (c + f)) % 100 / 10 : r >> 2));
+  const contrast = (f: number, n: number, id: (r: number) => string) => rowsOf(n, id, stats, (r, c) => (r * 7 + c * 3 + f * 11) % 1000 / 8);
+  const json = (rows: (string | number)[][]) => JSON.stringify(Object.fromEntries(rows.slice(1).map(row => [row[0], Object.fromEntries(rows[0].slice(1).map((name, c) => [name, row[c + 1]]))])));
+  const xlsx = (rows: (string | number)[][]) => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), 'S');
+    return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+  };
+  // Six times as long on CI, whose machines are about that much slower
+  const within = (ms: number) => (process.env.CI ? 6 * ms : ms);
+  // Each under 0.5 s, where every earlier file's whole row made for each
+  // row, or a look in each file for each key, took 3 or more
+  test.each<[string, string, () => (string | Uint8Array)[]]>([
+    ['20 .dta modules of 5000 people', 'dta', () => many(20, f => {
+      const rows = module(f, 5000);
+      return writeDta({ variables: rows[0].map((name, c) => ({ name: String(name), values: rows.slice(1).map(row => Number(row[c])), format: '%10.0g' })), timestamp: '01 Jan 2026 00:00' });
+    })],
+    ['20 CSV modules of 20,000 people', 'csv', () => many(20, f => text(module(f, 20_000)))],
+    ['20 CSV modules of 10,000 people whose ids have dots', 'csv', () => many(20, f => text(module(f, 10_000, r => 's' + r % 50 + '.' + r)))],
+    ['20 CSV modules of 10,000 people beside an interval\'s two columns', 'csv', () => many(20, f => text(module(f, 10_000)).split('\n').map((line, i) => line && line + (i ? ',1,2' : ',95% CI,')).join('\n'))],
+    ['12 workbooks of 2000 people', 'xlsx', () => many(12, f => xlsx(module(f, 2000)))],
+    ['20 CSV contrasts of 22,000 genes', 'csv', () => many(20, f => text(contrast(f, 22_000, r => 'ENSG' + r + '.' + r % 9)))],
+    ['40 JSON modules of 5000 people', 'json', () => many(40, f => json(module(f, 5000)))],
+    ['24 modules, JSON and a table read by column in turn', 'csv', () => many(24, f => (f % 2 ? text(module(f, 5000, r => (r ? r : 'se'))) : json(module(f, 5000, r => r || 'se'))))],
+    ['300,000 rows whose ids have dots, then 100 files of columns of their own', 'csv', () => many(101, f => (f ? text(rowsOf(5, r => 's.' + r, own(f, 50).concat('hh'), (r, c) => r * c)) : 'id,hh\n' + Array.from({ length: 300_000 }, (_, r) => 's.' + r + ',' + r % 7).join('\n') + '\n'))],
+    ['600 small CSV files of the same rows', 'csv', () => many(600, f => text(rowsOf(100, r => 'r' + r, ['v', 'w'], (r, c) => (c && f === 599 ? -1 : r))))],
+  ])('is read in time in their number: %s', (_, ending, make) => {
+    const texts = make();
+    const names = texts.map((text, f) => 'f' + f + '.' + (typeof text === 'string' && text.startsWith('{') ? 'json' : ending));
+    const files = Object.fromEntries(texts.map((text, f) => ['/p/' + names[f], typeof text === 'string' ? new TextEncoder().encode(text) : text]));
+    const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => files[file] ?? null };
+    const start = performance.now();
+    const set = readValues('---\nvalues: [' + names.join(', ') + ']\n---\n', '/p/many.md', resolver);
+    const took = performance.now() - start;
+    expect(set.unread).toEqual([]);
+    expect(set.warnings.length).toBeGreaterThan(20);
+    expect(took < within(1500) ? 'in time' : took).toBe('in time');
+  }, 120_000);
+
+  test('lists its values, as a completion does, in time in their number', () => {
+    const files = Object.fromEntries(Array.from({ length: 200 }, (_, f) => ['/p/l' + f + '.csv', new TextEncoder().encode(text(rowsOf(1000, r => 'r' + r, ['hh', 'v' + f, 'w' + f], (r, c) => (c ? r * f : r))))]));
+    const set = readValues('---\nvalues: [' + Array.from({ length: 200 }, (_, f) => 'l' + f + '.csv').join(', ') + ']\n---\n', '/p/listed.md', { resolveRelative: (_, relative) => '/p/' + relative, readFile: file => files[file] ?? null });
+    const start = performance.now();
+    expect(set.values.size).toBe(401_000);
+    // Under 0.2 s, where a look in each earlier file for each key took 7
+    const took = performance.now() - start;
+    expect(took < within(2000) ? 'in time' : took).toBe('in time');
   }, 120_000);
 });
 
