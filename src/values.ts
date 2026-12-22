@@ -4421,14 +4421,17 @@ function withTerms(grid: TableGrid, { flat, cellField }: LazyTableParts, top: nu
   const allRecent = (grid.length - top) * width <= recentTermCells;
   let lastModels = '', lastRead: FlatValues | undefined;
   const readModels = (at: number, rest: string): FlatValues | undefined => {
+    // Nor of a nameless model, whose name a column left out has too
+    if (rest === '_' || rest.startsWith('_.')) return undefined;
     const own = columnsOf.at.get(rest);
     const columns = own === undefined ? [] : [...modelColumns[own]];
     for (const start of columnsOf.startsOf(rest)) pushAll(columns, modelColumns[columnsOf.at.get(start)!]);
     if (!columns.length || columns.length === models.length) return undefined;
-    let other = first;
-    while (columns.includes(other)) other++;
-    columns.push(other);
+    // The first column that's none of them, which they're in order to tell
     columns.sort((a, b) => a - b);
+    let other = 0;
+    while (columns[other] === first + other) other++;
+    columns.splice(other, 0, first + other);
     // The last read, as a key is looked for a few times in turn
     const name = at + ' ' + columns.join(' ');
     if (name !== lastModels) {

@@ -2370,7 +2370,7 @@ function modelsTable(next: () => number): string {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
   const wild = next() < 0.25;
   const numbered = next() < 0.25;
-  const models = Array.from({ length: pick([0, 1, 1, 2, 2, 3]) }, (_, m) => (wild ? pick(['(1)', 'm', 'm', 'estimate', 'term', '95% CI', '', 'a.b']) : pick(['(' + (m + 1) + ')', 'OLS' + m, 'm' + m])));
+  const models = Array.from({ length: pick([0, 1, 1, 2, 2, 3, 4, 5]) }, (_, m) => (wild ? pick(['(1)', 'm', 'm', 'estimate', 'term', '95% CI', '', '', 'a.b', '2']) : pick(['(' + (m + 1) + ')', 'OLS' + m, 'm' + m])));
   const terms = someOf(next, wild ? ['x', 'x.m', 'x.estimate', 'x.(1)', '(Intercept)', 'a:b', 'a b', 'estimates', 'gof', '1', 'm', ''] : ['x', 'x.sq', 'age', '(Intercept)', 'factor(cyl)6', 'a:b', '1', 'gof']);
   const statistics = pick([['estimate'], ['estimate', 'std.error'], ['estimate', 'conf.low', 'conf.high'], ['std.error', 'estimate'], ['estimate', '']]);
   const value = () => pick(['1', '0.25', '-2.5', '(0.03)', '(1.5)', '', '***', '1.2***', '("a")', '2019-01-02', '(a)']);
@@ -2384,7 +2384,7 @@ function modelsTable(next: () => number): string {
   return lines.map(row => row.join(',')).join('\n') + '\n';
 }
 
-const MODEL_KEYS = ['x', 'x._1_', 'x._1_.estimate', 'x._1_.std.error', 'x.estimate', 'x.m', 'x.m.estimate', 'x.sq', 'x.sq.m0', 'R2', 'R2._1_', 'Num.Obs_', 'Num.Obs_._1_', 'estimates.term', 'estimates', 'gof._1_', '1', '1.term', '_Intercept_', 'a_b', 'x.OLS1', 'm.x._1_', 'age.std.error'];
+const MODEL_KEYS = ['x', 'x._', 'x._.estimate', 'x._1_', 'x._1_.estimate', 'x._1_.std.error', 'x.estimate', 'x.m', 'x.m.estimate', 'x.sq', 'x.sq.m0', 'R2', 'R2._1_', 'Num.Obs_', 'Num.Obs_._1_', 'estimates.term', 'estimates', 'gof._1_', '1', '1.term', '_Intercept_', 'a_b', 'x.OLS1', 'm.x._1_', 'age.std.error'];
 
 /** Whether the lazy reader read modelsummary's layout */
 const isModels = (flat: FlatValues) => !!flat.lazy?.models;
@@ -2399,6 +2399,20 @@ describe('a table of modelsummary\'s layout', () => {
     expect(read.lazy).toBeDefined();
     // A few MB, where a name of each model's statistic took 400
     expect((process.memoryUsage().rss - before) / 2 ** 20).toBeLessThan(150);
+  });
+
+  test('of a nameless model past others gives its value, not theirs left out, and of many of one name in time', () => {
+    setRecentTermCells(0);
+    const big = 'part,term,statistic,a,b,c,\n' + Array.from({ length: 20 }, (_, t) => 'estimates,t' + t + ',estimate,1,2,3,' + t).join('\n') + '\n';
+    const set = studyDocument({ '/p/big.csv': big, '/p/small.csv': 'part,term,statistic,,a\nestimates,t7,estimate,7,1\n' }, ['big.csv', 'small.csv'])('/p/nameless.md');
+    expect(set.conflicts.has('t7._')).toBe(false);
+    expect(resolveValue(set, 't7._', {}).text).toBe('7');
+    setRecentTermCells();
+    const many = flattenTable('part,term,statistic,' + 'm,'.repeat(80_000) + 'z\nestimates,x,estimate,1\n' + 'gof,y,,1\n'.repeat(12), ',') as FlatValues;
+    const start = performance.now();
+    expect(many.values.has('x.m')).toBe(true);
+    // Under 0.1 s, where each column looked for among those before took 2.5
+    expect(performance.now() - start).toBeLessThan(process.env.CI ? 6000 : 1000);
   });
 
   test('is read lazily as the eager reader reads it, on 5000 random tables', () => {
@@ -2430,7 +2444,7 @@ describe('a table of modelsummary\'s layout', () => {
       if ([...lazy.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate))) counts.twice++;
     }
     if (process.env.COUNTS) console.log(JSON.stringify(counts));
-    const floors: typeof counts = { models: 3500, one: 1100, numbered: 850, dotted: 1100, shadowed: 2500, parens: 900, twice: 480, eager: 450 };
+    const floors: typeof counts = { models: 3500, one: 900, numbered: 850, dotted: 1100, shadowed: 2500, parens: 900, twice: 480, eager: 450 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
 
