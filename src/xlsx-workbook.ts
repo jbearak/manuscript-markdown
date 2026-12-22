@@ -68,13 +68,15 @@ export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | und
   const stringsPart = partOf(STRINGS_TYPE) ?? relatedPart(related, 'sharedStrings');
   const stylesPart = partOf(STYLES_TYPE) ?? relatedPart(related, 'styles');
   const strings = stringsPart === undefined ? [] : sharedStrings(pack.read(stringsPart));
+  // As many as the workbook lists, as a reader may add cells' own past them
+  const shared = strings.length;
   const formats = stylesPart === undefined ? [] : styleFormats(pack.read(stylesPart));
   const sheets = listed.map(({ name, id }, i): XlsxSheet => {
     const relationship = related.get(id);
     // By its place where it names no part, as SheetJS reads it
     const target = relationship?.target ?? 'xl/worksheets/sheet' + (i + 1) + '.xml';
     const isSheet = !relationship?.type || /\/worksheet$/.test(relationship.type);
-    return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, strings.length, formats.length, date1904) };
+    return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, shared, formats.length, date1904) };
   });
   return { sheets, strings, formats, date1904 };
 }

@@ -586,6 +586,15 @@ test('a sheet out of order, read again past a million cells, keeps its strings o
   expect(cells.strings.length).toBe(1_001_000);
 }, 120_000);
 
+test('a cell of a shared string the workbook hasn\'t is none, not another cell\'s own string', () => {
+  const book = valueWorkbook(bookOf({ strings: '<si><t>s</t></si>', sheets: [{ rows: '<row><c t="str"><v>own</v></c></row>' }, { rows: '<row><c t="s"><v>1</v></c><c t="s"><v>0</v></c></row>' }] }));
+  expect(valueSheets(book).sheets.map(({ cells }) => cells.map(({ c, display }) => [c, display]))).toEqual([[[0, 'own']], [[1, 's']]]);
+  // Nor where the sheet is read again
+  const rows = '<row r="2000"><c t="s"><v>5</v></c></row>' + Array.from({ length: 1001 }, (_, i) => '<row r="' + (1001 - i) + '">' + '<c t="str"><v>a</v></c>'.repeat(1000) + '</row>').join('');
+  const again = valueWorkbook(bookOf({ strings: '<si><t>s</t></si>', sheets: [{ rows }] }));
+  expect([again.truncated, again.sheets[0].cols.length, again.sheets[0].cells.strings.length]).toEqual([true, 1_000_000, 1_001_001]);
+}, 120_000);
+
 test('dates count from 1904 where the workbook says so and an extension of it after has a workbookPr too', () => {
   const book = (after: string) => shown(ours(bookOf({
     styles: '<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>', workbook: '<workbookPr date1904="1" defaultThemeVersion="124226"/>', after,
