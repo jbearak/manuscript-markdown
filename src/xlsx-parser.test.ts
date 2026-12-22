@@ -810,9 +810,9 @@ describe('a small workbook with one long shared string in many cells', () => {
 });
 
 it('gives a table\'s numbers their digits in time in their formats\' lengths', () => {
-  for (const code of [','.repeat(900) + '0a', '['.repeat(900) + '0', '[$'.repeat(450) + '0,']) {
+  for (const code of [','.repeat(900) + '0a', '['.repeat(900) + '0', '[$'.repeat(450) + '0,', '[$'.repeat(449) + '-]0;0;"-"']) {
     const sheet: XLSX.WorkSheet = { '!ref': 'A1:A300' };
-    for (let r = 1; r <= 300; r++) sheet['A' + r] = { t: 'n', v: r + 0.25, z: code };
+    for (let r = 1; r <= 300; r++) sheet['A' + r] = { t: 'n', v: code.endsWith('"') ? 0 : r + 0.25, z: code };
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet, 'S');
     const table = renderHtmlTable(parseXlsx(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))));

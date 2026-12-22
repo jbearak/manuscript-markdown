@@ -223,10 +223,26 @@ export function isCurrencySourceFormat(sourceFormat: string, value = 1): boolean
 	return /\[\$[^\]]+\]/.test(toLastBracket(active)) || /\p{Sc}/u.test(semantic) || CURRENCY_CODE_RE.test(active);
 }
 
+/** The currency of a format's first [$€-407] or [$EUR], read once from its
+ *  start: one with none, as [$-407], or nothing after its -, isn't one */
+function bracketedCurrency(format: string): string | undefined {
+	for (const [, inside] of toLastBracket(format).matchAll(/\[\$([^\]]*)\]/g)) {
+		// One may start within another that has none, as in [$-[$€]
+		let at = 0;
+		while (inside[at] === '-') {
+			const next = inside.indexOf('[$', at);
+			at = next < 0 ? inside.length : next + 2;
+		}
+		const dash = inside.indexOf('-', at);
+		if (at < inside.length && dash !== inside.length - 1) return inside.slice(at, dash < 0 ? undefined : dash);
+	}
+	return undefined;
+}
+
 function currencyAffixFromFormat(sourceFormat: string, value = 1): string {
 	const primary = selectExcelFormatSection(sourceFormat, value);
-	const locale = toLastBracket(primary).match(/\[\$([^-\]]+)(?:-[^\]]+)?\]/)?.[1];
-	if (locale) return locale;
+	const currency = bracketedCurrency(primary);
+	if (currency) return currency;
 	const withoutControls = withoutBrackets(primary);
 	const quoted = withoutControls.match(/"([A-Z]{3})"/)?.[1];
 	if (quoted && CURRENCY_CODE_RE.test(quoted)) return quoted;
