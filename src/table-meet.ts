@@ -4,7 +4,7 @@
 // household's id, compared each person's row with every earlier module's
 // whole row, each number of it formatted, though only the id could differ
 // (see TablesMet). values.ts warns of what's found, and marks its conflicts.
-import { isAsciiSpace, rangeHash, sameValue } from './value-meet';
+import { HashSet, isAsciiSpace, rangeHash, rowTailHash, sameValue } from './value-meet';
 import type { TableGrid, TableView } from './values';
 
 type TextCells = NonNullable<TableGrid['source']>;
@@ -90,33 +90,6 @@ class PlacedNumbers<T extends Int32Array | Uint8Array> {
 const givers = () => new PlacedNumbers(length => new Int32Array(length));
 const marks = () => new PlacedNumbers(length => new Uint8Array(length));
 
-/** Hashes, but 0, each told exactly, four to eight bytes each */
-class HashSet {
-  private slots = new Int32Array(64);
-  private size = 0;
-  add(hash: number): void {
-    if (!hash || this.has(hash)) return;
-    if (2 * ++this.size > this.slots.length) {
-      const { slots } = this;
-      this.slots = new Int32Array(2 * slots.length);
-      for (const old of slots) if (old) this.put(old);
-    }
-    this.put(hash);
-  }
-  has(hash: number): boolean {
-    const { slots } = this, mask = slots.length - 1;
-    let slot = hash & mask;
-    for (; slots[slot]; slot = (slot + 1) & mask) if (slots[slot] === hash) return true;
-    return false;
-  }
-  private put(hash: number): void {
-    const { slots } = this, mask = slots.length - 1;
-    let slot = hash & mask;
-    while (slots[slot]) slot = (slot + 1) & mask;
-    slots[slot] = hash;
-  }
-}
-
 /** One of the tables met: its path and view, and the number of each of its
  *  keys' rows, by its place in the view's order (see TablesMet), where
  *  they've been asked for */
@@ -154,30 +127,15 @@ function tailHash(name: string): number {
   return rangeHash(name, name.lastIndexOf('.') + 1, name.length);
 }
 
-/** The hash of the last part of a table's row's key, one with a dot, told
- *  in place where it's its cell's text, or 0 */
-function rowTailHash(view: TableView, r: number): number {
-  const cells = view.grid.source;
-  if (!cells || !view.keys.written?.(r)) {
-    const key = view.key(r);
-    return key.includes('.') ? tailHash(key) : 0;
-  }
-  const { source } = cells;
-  const start = cells.start(r, 0), end = cells.end(r, 0);
-  for (let k = end - 1; k >= start; k--) if (source.charCodeAt(k) === 46) return rangeHash(source, k + 1, end);
-  return 0;
-}
-
 /**
- * The files a document lists, while each is of tables whose keys are each
- * told by a row and a column in one way, whichever file gives it: those of
- * one prefix are met with each other (see TablesMet), and no key of one
- * prefix's is another's.
+ * The files a document lists that are of tables whose keys are each told by
+ * a row and a column in one way, whichever of them gives it, and none of
+ * which a file of another kind before them gives: those of one prefix are
+ * met with each other (see TablesMet), and no key of one prefix's is
+ * another's.
  */
 export class TableFiles {
   private readonly groups = new Map<string, { met: TablesMet; files: number[] }>();
-  private length = 0;
-
   /** The prefixes that each start of one, to one of its dots, starts */
   private readonly longer = new Map<string, string[]>();
 
@@ -204,15 +162,15 @@ export class TableFiles {
   }
 
   /** What a file's tables, taken, have of the earlier ones', of each in
-   *  turn, `last` where no file is after it; else it's added */
-  meet(file: string, sources: readonly TableSource[], last: boolean, foundOf: (source: number) => TablesMetFound): void {
+   *  turn, the file the document's `at`th, by which it's named of a later
+   *  one's, `last` where no file is after it; else it's added */
+  meet(file: string, at: number, sources: readonly TableSource[], last: boolean, foundOf: (source: number) => TablesMetFound): void {
     sources.forEach(({ prefix, view }, i) => {
       const { met, files } = this.groups.get(prefix)!;
       const found = foundOf(i);
       met.meet(file, view, last, { ...found, row: (r, by) => found.row(r, files[by]), same: (r, c, by) => found.same(r, c, files[by]) });
-      files.push(this.length);
+      files.push(at);
     });
-    this.length++;
   }
 }
 

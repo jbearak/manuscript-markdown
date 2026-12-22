@@ -6,6 +6,7 @@
 // key (see Meeting), one name's step from its parent's. values.ts warns of
 // what's found, and marks its conflicts.
 import { TAPE_ARRAY, TAPE_OBJECT, READ_MISSING, READ_NUMBER, READ_OTHER, READ_PLAIN_CSV, READ_QUOTED, READ_STRING, type ValueTape } from './value-tape';
+import type { TableSource } from './table-meet';
 import type { TableView, Value } from './values';
 
 /** Whether two values are the same: of one kind, with the same text */
@@ -92,9 +93,12 @@ export interface KeyTree {
   find(key: string): number;
   /** The leaf of a value's key's place, or NONE */
   leaf(at: number): number;
-  /** Whether a place's key is a row's, or a list of two's */
+  /** Whether a place's key is a row's, and one of a table's columns', whose
+   *  fields are compared with none, or a value's, a list of two's or a
+   *  format alias's, before which a later file's row of the key yields */
   isRow(at: number): boolean;
-  isList(at: number): boolean;
+  isColumn(at: number): boolean;
+  isEntry(at: number): boolean;
   /** A row's field of a name: its leaf, or its list, or NONE */
   field(at: number, name: string, hint: number): number;
   /** A row's names, in order, how many and each one's name and field */
@@ -381,7 +385,11 @@ export class TapeTree implements KeyTree {
     const id = this.unwrapped(at >> 1);
     return this.tape.kind[id] === TAPE_OBJECT && this.hasField(id);
   }
-  isList(at: number): boolean { return this.isListNode(this.unwrapped(at >> 1)); }
+  isColumn(): boolean { return false; }
+  isEntry(at: number): boolean {
+    const id = this.unwrapped(at >> 1);
+    return this.isLeafNode(id) || this.isListNode(id);
+  }
   field(at: number, name: string, hint: number): number {
     const member = this.member(this.unwrapped(at >> 1), name, hint);
     return member === NONE ? NONE : this.fieldNode(member);
@@ -400,60 +408,236 @@ export class TapeTree implements KeyTree {
   }
 }
 
-/** A table's rows and cells as keys' places (see KeyTree), where none of
- *  its rows' keys has a dot: a row r's (r + 1) * width, and its column c's
- *  c past that, which is its value's leaf too */
+/** Hashes, but 0, each told exactly, four to eight bytes each */
+export class HashSet {
+  private slots = new Int32Array(64);
+  private size = 0;
+  add(hash: number): void {
+    if (!hash || this.has(hash)) return;
+    if (2 * ++this.size > this.slots.length) {
+      const { slots } = this;
+      this.slots = new Int32Array(2 * slots.length);
+      for (const old of slots) if (old) this.put(old);
+    }
+    this.put(hash);
+  }
+  has(hash: number): boolean {
+    const { slots } = this, mask = slots.length - 1;
+    let slot = hash & mask;
+    for (; slots[slot]; slot = (slot + 1) & mask) if (slots[slot] === hash) return true;
+    return false;
+  }
+  private put(hash: number): void {
+    const { slots } = this, mask = slots.length - 1;
+    let slot = hash & mask;
+    while (slots[slot]) slot = (slot + 1) & mask;
+    slots[slot] = hash;
+  }
+}
+
+/** Each row of a table whose key is `key`'s start before one of its dots,
+ *  with the dot's place, found by the starts' hashes, in no more than the
+ *  key's length, as one may have thousands of dots */
+function* rowsStarting(view: TableView, key: string): Generator<{ r: number; dot: number }> {
+  let hash: number = NO_HASH;
+  for (let k = 0; k < key.length; k++) {
+    const c = key.charCodeAt(k);
+    if (c === 46) {
+      const r = view.keys.seek(hash, r => {
+        const own = view.key(r);
+        return own.length === k && key.startsWith(own);
+      });
+      if (r >= 0) yield { r, dot: k };
+      if (!view.dotted) return;
+    }
+    hash = Math.imul(hash ^ c, 0x01000193);
+  }
+}
+
+/** One of a TableTree's tables: its keys' start, a sheet's name, '' for
+ *  none; the place of its own top, `base`, past which its rows' and their
+ *  cells' are, `width` a row's; its fields' places in a row, by name; and
+ *  its columns' rows', past its rows' */
+interface TreePart { name: string; view: TableView; base: number; width: number; size: number; field: Map<string, number>; columnRows: Map<string, number> }
+
+/**
+ * A table's rows and cells as keys' places (see KeyTree), or a workbook's
+ * several's, each after its sheet's name, the first's after none too: of
+ * each table, a row r's (r + 1) * width past its top, its column c's c past
+ * that, which is its value's leaf too, and its format aliases' past its
+ * columns'; and its columns' rows', where it's read by column too, after
+ * its last row's. Of tables no two of whose cells or rows give one key (see
+ * treeOf).
+ */
 export class TableTree implements KeyTree {
   readonly text: string;
   from = 0;
   to = 0;
-  private readonly width: number;
+  readonly parts: TreePart[] = [];
+  /** The table whose keys have no name before them, and the rest by name,
+   *  the longest's length */
+  private readonly bare: TreePart | undefined;
+  private readonly named = new Map<string, TreePart>();
+  private longest = 0;
+  /** The table a place was in last */
+  private last: TreePart;
+  /** Its names with a dot, but its rows' keys, the hashes of whose starts
+   *  to each of their dots are `rowStarts` */
   private readonly dotted: DottedNames;
-  constructor(readonly view: TableView) {
-    this.text = view.grid.source?.source ?? '';
-    this.width = view.names.length + 1;
-    this.dotted = new DottedNames([...view.column.keys()].filter(name => name.includes('.')));
-  }
-  get conflicts(): boolean { return !!this.view.conflictAt; }
-  place(r: number, c: number): number { return (r + 1) * this.width + c; }
-  private row(at: number): number { return Math.floor(at / this.width) - 1; }
-  step(at: number, part: string): number {
-    if (at === ROOT) {
-      const r = this.view.row(part);
-      return r === undefined ? NONE : this.place(r, 0);
+  private rowStarts: HashSet | undefined;
+  constructor(sources: readonly TableSource[]) {
+    // A place of 0 is the whole file's, as it is one table's of no name
+    let base = sources.length > 1 ? 1 : 0;
+    const dotted: string[] = [];
+    for (const { prefix, view } of sources) {
+      const name = prefix.slice(0, -1);
+      const aliases = view.fields.filter(({ alias }) => alias);
+      const width = view.names.length + 1 + aliases.length;
+      const field = new Map<string, number>(view.column);
+      aliases.forEach((alias, k) => field.set(alias.name, view.names.length + 1 + k));
+      const part: TreePart = { name, view, base, width, size: (view.grid.length + 1 + view.columnRows.size) * width, field,
+        columnRows: new Map([...view.columnRows.keys()].map((key, k) => [key, base + (view.grid.length + 1 + k) * width])) };
+      this.parts.push(part);
+      base += part.size;
+      if (name) {
+        this.named.set(name, part);
+        this.longest = Math.max(this.longest, name.length);
+      } else this.bare = part;
+      for (const names of [[name], view.column.keys(), view.columnRows.keys()]) for (const one of names) if (one.includes('.')) dotted.push(one);
     }
-    if (at % this.width) return NONE;
-    const c = this.view.column.get(part);
-    return c === undefined ? NONE : at + c;
+    this.last = this.parts[0];
+    this.text = this.parts.length === 1 ? this.last.view.grid.source?.source ?? '' : '';
+    this.dotted = new DottedNames(dotted);
   }
-  opens(part: string): boolean { return this.dotted.opens(part); }
-  get dots(): boolean { return this.dotted.any; }
-  starts(at: number, part: string): boolean {
-    // Nothing is below a column's cell, whose name another starts with
-    return at === ROOT && this.view.row(part.slice(0, part.indexOf('.'))) !== undefined;
+  get conflicts(): boolean { return this.parts.some(({ view }) => !!view.conflictAt); }
+  private part(at: number): TreePart {
+    const { last } = this;
+    if (at >= last.base && at < last.base + last.size) return last;
+    let low = 0, high = this.parts.length;
+    while (high - low > 1) {
+      const mid = (low + high) >> 1;
+      if (this.parts[mid].base <= at) low = mid;
+      else high = mid;
+    }
+    return this.last = this.parts[low];
+  }
+  place(part: TreePart, r: number, c: number): number { return part.base + (r + 1) * part.width + c; }
+  /** A place's row, or one past the grid's of a column's, and its place in
+   *  the row, 0 the row's own */
+  private rowOf(part: TreePart, at: number): number { return Math.floor((at - part.base) / part.width) - 1; }
+  private inRow(part: TreePart, at: number): number { return (at - part.base) % part.width; }
+  /** The column of a field's place in a row */
+  private columnOf({ view }: TreePart, c: number): number {
+    return c <= view.names.length ? c : view.fields.filter(({ alias }) => alias)[c - view.names.length - 1].c;
+  }
+  private rowNamed(part: TreePart, key: string): number {
+    const r = part.view.row(key);
+    return r === undefined ? part.columnRows.get(key) ?? NONE : this.place(part, r, 0);
+  }
+  private inRowOf(part: TreePart, r: number, name: string): number {
+    const c = part.field.get(name);
+    if (c === undefined || (part.view.ragged || c > part.view.names.length) && !part.view.gives(r, this.columnOf(part, c))) return NONE;
+    return this.place(part, r, c);
+  }
+  step(at: number, name: string): number {
+    if (at === ROOT) {
+      const found = this.bare ? this.rowNamed(this.bare, name) : NONE;
+      return found === NONE ? this.named.get(name)?.base ?? NONE : found;
+    }
+    const part = this.part(at);
+    if (at === part.base) return this.rowNamed(part, name);
+    const r = this.rowOf(part, at);
+    // Nothing is below a cell, nor a column's row, whose cells are its rows'
+    return this.inRow(part, at) || r >= part.view.grid.length ? NONE : this.inRowOf(part, r, name);
+  }
+  opens(name: string): boolean {
+    if (this.dotted.opens(name)) return true;
+    if (!this.parts.some(({ view }) => view.dotted)) return false;
+    if (!this.rowStarts) {
+      this.rowStarts = new HashSet();
+      for (const view of new Set(this.parts.map(({ view }) => view))) {
+        if (!view.dotted) continue;
+        const cells = view.grid.source;
+        for (const r of view.order) {
+          // Told in place where its key's its cell's text
+          const inPlace = cells && view.keys.written?.(r);
+          const text = inPlace ? cells.source : view.key(r);
+          let hash: number = NO_HASH;
+          for (let k = inPlace ? cells.start(r, 0) : 0, end = inPlace ? cells.end(r, 0) : text.length; k < end; k++) {
+            const c = text.charCodeAt(k);
+            if (c === 46) this.rowStarts.add(hash || 1);
+            hash = Math.imul(hash ^ c, 0x01000193);
+          }
+        }
+      }
+    }
+    return this.rowStarts.has(keyHash(name) || 1);
+  }
+  get dots(): boolean { return this.dotted.any || this.parts.some(({ view }) => view.dotted); }
+  starts(at: number, name: string): boolean {
+    if (at === ROOT) {
+      if (this.bare && !rowsStarting(this.bare.view, name).next().done) return true;
+      for (let dot = name.indexOf('.'); dot >= 0 && dot <= this.longest; dot = name.indexOf('.', dot + 1)) if (this.named.has(name.slice(0, dot))) return true;
+      return false;
+    }
+    const part = this.part(at);
+    return at === part.base && !rowsStarting(part.view, name).next().done;
+  }
+  private findIn(part: TreePart, key: string): number {
+    const row = this.rowNamed(part, key);
+    if (row !== NONE) return row;
+    for (const { r, dot } of rowsStarting(part.view, key)) {
+      const at = this.inRowOf(part, r, key.slice(dot + 1));
+      if (at !== NONE) return at;
+    }
+    return NONE;
   }
   find(key: string): number {
-    const dot = key.indexOf('.');
-    const row = this.step(ROOT, dot < 0 ? key : key.slice(0, dot));
-    return dot < 0 || row === NONE ? row : this.step(row, key.slice(dot + 1));
+    const found = this.bare ? this.findIn(this.bare, key) : NONE;
+    if (found !== NONE) return found;
+    const whole = this.named.get(key);
+    if (whole) return whole.base;
+    for (let dot = key.indexOf('.'); dot >= 0 && dot <= this.longest; dot = key.indexOf('.', dot + 1)) {
+      const part = this.named.get(key.slice(0, dot));
+      const at = part ? this.findIn(part, key.slice(dot + 1)) : NONE;
+      if (at !== NONE) return at;
+    }
+    return NONE;
   }
   slot(at: number): number { return at; }
-  leaf(at: number): number { return at % this.width ? at : this.view.single ? at + 1 : NONE; }
-  isRow(at: number): boolean { return at % this.width === 0; }
-  isList(): boolean { return false; }
-  field(at: number, name: string): number {
-    const c = this.view.column.get(name);
-    return c === undefined ? NONE : at + c;
+  leaf(at: number): number {
+    if (at === ROOT) return NONE;
+    const part = this.part(at), c = this.inRow(part, at);
+    if (c) return c <= part.view.names.length ? at : NONE;
+    return part.view.single && this.isRow(at) && !this.isColumn(at) ? at + 1 : NONE;
   }
-  names(): number { return this.view.fields.length; }
-  nameAt(_at: number, k: number): string { return this.view.fields[k].name; }
-  fieldAt(at: number, k: number): number { return at + this.view.fields[k].c; }
+  isRow(at: number): boolean {
+    const part = this.part(at);
+    return at > ROOT && at !== part.base && this.inRow(part, at) === 0;
+  }
+  isColumn(at: number): boolean {
+    const part = this.part(at);
+    return this.rowOf(part, at) >= part.view.grid.length;
+  }
+  isEntry(at: number): boolean { return this.inRow(this.part(at), at) > 0 || this.leaf(at) !== NONE; }
+  field(at: number, name: string): number {
+    const part = this.part(at);
+    return this.inRowOf(part, this.rowOf(part, at), name);
+  }
+  names(at: number): number { return this.part(at).view.fields.length; }
+  nameAt(at: number, k: number): string { return this.part(at).view.fields[k].name; }
+  fieldAt(at: number, k: number): number { return this.field(at, this.nameAt(at, k)); }
   item(): number { return NONE; }
-  value(leaf: number): Value { return this.view.value(this.row(leaf), leaf % this.width); }
+  value(leaf: number): Value {
+    const part = this.part(leaf);
+    return part.view.value(this.rowOf(part, leaf), this.columnOf(part, this.inRow(part, leaf)));
+  }
   reads(leaf: number): number {
-    const { grid } = this.view, cells = grid.source;
-    const r = this.row(leaf), c = leaf % this.width;
-    if (!cells || !grid.plain?.(r, c)) return READ_OTHER;
+    const part = this.part(leaf);
+    const { grid } = part.view, cells = grid.source;
+    if (!cells) return READ_OTHER;
+    const r = this.rowOf(part, leaf), c = this.columnOf(part, this.inRow(part, leaf));
+    if (!grid.plain?.(r, c)) return READ_OTHER;
     const { text } = this;
     let from = cells.start(r, c), to = cells.end(r, c);
     while (from < to && isAsciiSpace(text.charCodeAt(from))) from++;
@@ -467,22 +651,69 @@ export class TableTree implements KeyTree {
   }
 }
 
+/** Whether no two of a table's values, format aliases and rows have one key,
+ *  but a one-column table's row's key alone, its value's too: not where a
+ *  row's key with a dot is another's and a field's name, as row `a.b` and
+ *  row `a`'s column `b`, nor, of such a table, a name another's rest, by
+ *  which two cells may give one; nor a column's row's key a cell's */
+function keysOnce(view: TableView): boolean {
+  const names = new Set(view.fields.map(({ name }) => name));
+  if (view.dotted) {
+    const tails = new HashSet();
+    for (const name of names) {
+      for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) if (names.has(name.slice(dot + 1))) return false;
+      tails.add(rangeHash(name, name.lastIndexOf('.') + 1, name.length));
+    }
+    for (const r of view.order) {
+      if (!tails.has(rowTailHash(view, r))) continue;
+      const key = view.key(r);
+      for (const { dot } of rowsStarting(view, key)) if (names.has(key.slice(dot + 1))) return false;
+    }
+  }
+  for (const key of view.columnRows.keys()) for (const { dot } of rowsStarting(view, key)) if (names.has(key.slice(dot + 1))) return false;
+  return true;
+}
+
+/** The hash of the last part of a table's row's key, one with a dot, told
+ *  in place where it's its cell's text, or 0 */
+export function rowTailHash(view: TableView, r: number): number {
+  const cells = view.grid.source;
+  if (!cells || !view.keys.written?.(r)) {
+    const key = view.key(r);
+    return key.includes('.') ? rangeHash(key, key.lastIndexOf('.') + 1, key.length) : 0;
+  }
+  const { source } = cells;
+  const start = cells.start(r, 0), end = cells.end(r, 0);
+  for (let k = end - 1; k >= start; k--) if (source.charCodeAt(k) === 46) return rangeHash(source, k + 1, end);
+  return 0;
+}
+
+/** Tables' keys as places, or undefined where two of one's may be one key
+ *  (see keysOnce), or one has no column past its keys' */
+export function treeOf(sources: readonly TableSource[]): TableTree | undefined {
+  return sources.length && sources.every(({ view }) => view.names.length && keysOnce(view)) ? new TableTree(sources) : undefined;
+}
+
 /** An earlier file's keys, its prefix=, '' for none, and its path */
 export interface Earlier { tree: KeyTree; prefix: string; file: string }
 
-/** Places' slots (see KeyTree.slot), a bit each */
+/** The places of a page of PlaceBits */
+const PAGE_PLACES = 1 << 15;
+
+/** Places' slots (see KeyTree.slot), a bit each, in pages of 4 KB, as a
+ *  sheet of few cells far right has places in the billions */
 export class PlaceBits {
-  private bits = new Int32Array(0);
-  has(slot: number): boolean { return slot >= 0 && (this.bits[slot >>> 5] & 1 << (slot & 31)) !== 0; }
+  private readonly pages = new Map<number, Int32Array>();
+  has(slot: number): boolean {
+    const page = slot < 0 ? undefined : this.pages.get(Math.floor(slot / PAGE_PLACES)), at = slot % PAGE_PLACES;
+    return !!page && (page[at >> 5] & 1 << (at & 31)) !== 0;
+  }
   add(slot: number): void {
     if (slot < 0) return;
-    const at = slot >>> 5;
-    if (at >= this.bits.length) {
-      const grown = new Int32Array(Math.max(at + 1, 2 * this.bits.length));
-      grown.set(this.bits);
-      this.bits = grown;
-    }
-    this.bits[at] |= 1 << (slot & 31);
+    const number = Math.floor(slot / PAGE_PLACES), at = slot % PAGE_PLACES;
+    let page = this.pages.get(number);
+    if (!page) this.pages.set(number, page = new Int32Array(PAGE_PLACES / 32));
+    page[at >> 5] |= 1 << (at & 31);
   }
 }
 
@@ -506,9 +737,11 @@ export class Meeting {
   /** Whether the value met is the same as the first's */
   same = false;
   /** Where the file's own key is: a node, and how its key names it (see
-   *  NodeMarks), or a table's row and column */
+   *  NodeMarks), or a table's row and column, and of a workbook's which of
+   *  its tables, in its sources' order */
   id = 0;
   variant = 0;
+  source = 0;
   /** The first's place of it */
   private at = NONE;
   private readonly count: number;
@@ -648,20 +881,36 @@ export class Meeting {
       this.node(mine, 0, 0, 0, rows, met);
       return;
     }
-    const { view } = mine;
+    for (const [i, part] of mine.parts.entries()) {
+      this.source = i;
+      if (!part.name) this.table(mine, part, rows, met);
+      else {
+        if (this.down(part.name, -1, -1, false)) this.table(mine, part, rows, met);
+        this.path.pop();
+      }
+    }
+  }
+
+  /** A table's rows' keys, or its values', but its format aliases' */
+  private table(mine: TableTree, part: TableTree['parts'][number], rows: boolean, met: () => void): void {
+    const { view } = part;
     for (const r of view.order) {
       if (this.down(view.key(r), -1, -1, false)) {
-        if (rows) this.row(mine.place(r, 0), r, 0, met);
+        if (rows) this.row(mine.place(part, r, 0), r, 0, met);
         else {
-          if (view.single) this.value(mine.place(r, 1), r, 0, met);
+          if (view.single) this.value(mine.place(part, r, 1), r, 0, met);
           for (let c = 1; c <= view.names.length; c++) {
-            if (view.firstCol[c] !== c) continue;
+            if (view.firstCol[c] !== c || view.ragged && !view.gives(r, c)) continue;
             this.down(view.names[c - 1], -1, c - 1, true);
-            this.value(mine.place(r, c), r, c, met);
+            this.value(mine.place(part, r, c), r, c, met);
             this.path.pop();
           }
         }
       }
+      this.path.pop();
+    }
+    if (rows) for (const [key, at] of part.columnRows) {
+      if (this.down(key, -1, -1, false)) this.row(at, -1, 0, met);
       this.path.pop();
     }
   }
@@ -750,7 +999,7 @@ export class Meeting {
       if (tree.isRow(at)) {
         this.first = i;
         this.at = this.firstPlace = at;
-      } else given ||= tree.leaf(at) !== NONE || tree.isList(at);
+      } else given ||= tree.isEntry(at);
     }
     if (!given && this.first === NONE) return;
     this.id = id;
@@ -763,7 +1012,7 @@ export class Meeting {
    * The earlier file that gave a field of the row met with another value,
    * as rowConflict in values.ts finds it: the first that gives the row, or,
    * of a field the first's row hasn't, the next one that has it, but one of
-   * the first's path; or ROW_SAME where none differs, or ROW_OF_MANY where
+   * the first's path, or whose row is a column's; or ROW_SAME where none differs, or ROW_OF_MANY where
    * two files' do, whose first field rowConflict tells.
    */
   rowDiffers(): number {
@@ -771,6 +1020,7 @@ export class Meeting {
     let by = ROW_SAME;
     this.laterPlaces = undefined;
     const { tree } = this.earlier[first];
+    if (mine.isColumn(place) || tree.isColumn(this.firstPlace)) return ROW_SAME;
     for (let k = 0, n = mine.names(place); k < n; k++) {
       const own = mine.fieldAt(place, k);
       if (own === NONE) continue;
@@ -794,7 +1044,7 @@ export class Meeting {
       let at = places[i];
       if (at === undefined) {
         at = this.met(i);
-        places[i] = at = at !== NONE && tree.isRow(at) ? at : NONE;
+        places[i] = at = at !== NONE && tree.isRow(at) && !tree.isColumn(at) ? at : NONE;
       }
       const theirs = at === NONE ? NONE : tree.field(at, name, hint);
       if (theirs !== NONE) return sameField(tree, theirs, this.mine, own) ? ROW_SAME : i;
