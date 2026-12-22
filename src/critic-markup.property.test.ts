@@ -234,9 +234,10 @@ describe('Property 6: Streaming Preprocessor Equivalence', () => {
 
   test('streaming builder matches original slice-and-rebuild', () => {
     // The reference reads no equation, an opener in which pairs only with a
-    // closer in it (see equationsAtOpeners in critic-markup.ts)
+    // closer in it (see equationsAtOpeners in critic-markup.ts), nor a tag, an
+    // opener in which, as in <A B= {>>, is its attribute's text
     fc.assert(
-      fc.property(textGen.filter(text => !hasReferenceHtmlBlock(text) && !text.includes('$')), (text) => {
+      fc.property(textGen.filter(text => !hasReferenceHtmlBlock(text) && !text.includes('$') && !/<[a-z/]/i.test(text)), (text) => {
         expect(preprocessCriticMarkup(text)).toBe(preprocessCriticMarkupReference(text));
       }),
       { numRuns: 200 }

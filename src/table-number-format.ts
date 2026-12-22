@@ -193,8 +193,18 @@ function numberToDecimalParts(value: number, shift: number): { integer: string; 
   return { integer: digits.slice(0, target), fraction: digits.slice(target) };
 }
 
+/** A format to its last ], past which nothing's in brackets, so a search
+ *  for what is doesn't read on to the end from each of many [ */
+const toLastBracket = (format: string): string => format.slice(0, format.lastIndexOf(']') + 1);
+
+/** A format without its colors, conditions and the like, but [$€-407] */
+function withoutBrackets(format: string): string {
+	const bracketed = toLastBracket(format);
+	return bracketed.replace(/\[(?!\$)[^\]]+\]/g, '') + format.slice(bracketed.length);
+}
+
 export function stripExcelFormatLiterals(sourceFormat: string): string {
-	return sourceFormat.replace(/"[^"]*"/g, '').replace(/\\./g, '').replace(/[_*]./g, '').replace(/\[(?!\$)[^\]]+\]/gi, '');
+	return withoutBrackets(sourceFormat.replace(/"[^"]*"/g, '').replace(/\\./g, '').replace(/[_*]./g, ''));
 }
 
 /** The section of an Excel number format that shows a number, as it's written */
@@ -210,14 +220,14 @@ function hasExcelNegativeSection(sourceFormat: string): boolean {
 export function isCurrencySourceFormat(sourceFormat: string, value = 1): boolean {
 	const active = selectExcelFormatSection(sourceFormat, value);
 	const semantic = stripExcelFormatLiterals(active);
-	return /\[\$[^\]]+\]/.test(active) || /\p{Sc}/u.test(semantic) || CURRENCY_CODE_RE.test(active);
+	return /\[\$[^\]]+\]/.test(toLastBracket(active)) || /\p{Sc}/u.test(semantic) || CURRENCY_CODE_RE.test(active);
 }
 
 function currencyAffixFromFormat(sourceFormat: string, value = 1): string {
 	const primary = selectExcelFormatSection(sourceFormat, value);
-	const locale = primary.match(/\[\$([^-\]]+)(?:-[^\]]+)?\]/)?.[1];
+	const locale = toLastBracket(primary).match(/\[\$([^-\]]+)(?:-[^\]]+)?\]/)?.[1];
 	if (locale) return locale;
-	const withoutControls = primary.replace(/\[(?!\$)[^\]]+\]/gi, '');
+	const withoutControls = withoutBrackets(primary);
 	const quoted = withoutControls.match(/"([A-Z]{3})"/)?.[1];
 	if (quoted && CURRENCY_CODE_RE.test(quoted)) return quoted;
 	const code = withoutControls.match(CURRENCY_CODE_RE)?.[0];
@@ -228,7 +238,8 @@ function currencyAffixFromFormat(sourceFormat: string, value = 1): string {
 function excelScaleExponent(sourceFormat: string, value: number): number {
 	if (!sourceFormat.includes(',')) return 0;
 	const primary = stripExcelFormatLiterals(selectExcelFormatSection(sourceFormat, value));
-	const commas = primary.match(/,+(?=[^0#?]*$)/)?.[0].length ?? 0;
+	// The first commas past the last digit's place
+	const commas = primary.slice(primary.search(/[0#?][^0#?]*$/) + 1).match(/,+/)?.[0].length ?? 0;
 	return -3 * commas;
 }
 
