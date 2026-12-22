@@ -1682,6 +1682,11 @@ function sameField(a: Field, b: Field): boolean {
   return sameValue(a.value, b.value);
 }
 
+/** Where two fields are, for a warning: their cells, or their lines */
+function bothPlaces(a: { line: number; cell?: string }, b: { line: number; cell?: string }): string {
+  return a.cell !== undefined && b.cell !== undefined ? a.cell + ' and ' + b.cell : 'lines ' + (a.line + 1) + ' and ' + (b.line + 1);
+}
+
 /** A value's text for a warning, as `1.2`, or `empty` */
 function shownText(value: Value): string {
   return value.kind === 'missing' ? 'empty' : '`' + (value.text.length > 40 ? value.text.slice(0, 40) + '…' : value.text) + '`';
@@ -3636,10 +3641,12 @@ export interface TableView {
   /** Its first column of each key, by the key */
   column: Map<string, number>;
   /** A row's fields, in order: each key's first column's, and each format
-   *  alias's, whose keys the values don't list, and whether a row gives one
-   *  of those, as one past the header's is only where there's something */
+   *  alias's, whose keys the values don't list, and whether a row gives one,
+   *  as one past the header's is only where there's something, and, where
+   *  the table's cut short in a row, `ragged`, any other */
   fields: { name: string; c: number; alias: boolean }[];
   gives(r: number, c: number): boolean;
+  ragged: boolean;
   single: boolean;
   /** Whether one of its rows' keys has a dot */
   dotted: boolean;
@@ -3720,6 +3727,8 @@ export interface RowKeys {
   written?(r: number): boolean;
   /** Each key's first row, in the table's order */
   order: Int32Array;
+  /** How many rows have a key */
+  rows: number;
   /** Whether a key is given again, or has a dot */
   repeated: boolean;
   dotted: boolean;
@@ -3802,7 +3811,7 @@ function hashedRowKeys(grid: TableGrid, header: number): RowKeys {
   const slots = new Int32Array(size);
   const hashes = new Int32Array(size);
   const order = new Int32Array(n);
-  let count = 0;
+  let count = 0, rows = 0;
   let repeated = false, dotted = false, transposed = false;
   const keyOf = (r: number) => (keyed[r] ? keyName(grid.text(r, 0)!.trim()) : '');
   // The key looked for: its text, or, where that's undefined, the integer
@@ -3856,6 +3865,7 @@ function hashedRowKeys(grid: TableGrid, header: number): RowKeys {
       hash = keyHash(key);
     }
     keyed[r] = 1;
+    rows++;
     const first = find(hash, r);
     if (first >= 0) repeated = true;
     else order[count++] = r;
@@ -3889,6 +3899,7 @@ function hashedRowKeys(grid: TableGrid, header: number): RowKeys {
       return -1;
     },
     order: order.slice(0, count),
+    rows,
     repeated,
     dotted,
     transposed,
@@ -3916,7 +3927,7 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
   // Each key's first row, plus one, by its hash, the next free slot taken
   const slots = new Int32Array(size);
   const order = new Int32Array(n);
-  let count = 0;
+  let count = 0, rows = 0;
   let repeated = false, dotted = false, transposed = false;
   const hashOf = (key: string | undefined, start: number, end: number) => {
     let h = 0x811c9dc5;
@@ -3974,6 +3985,7 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
       odd.set(r, key);
     }
     keyed[r] = 1;
+    rows++;
     const first = find(key, start, end, r);
     if (first >= 0) repeated = true;
     else order[count++] = r;
@@ -3998,9 +4010,37 @@ function textRowKeys(grid: TableGrid, cells: NonNullable<TableGrid['source']>, h
     },
     written: r => !odd.has(r),
     order: order.slice(0, count),
+    rows,
     repeated,
     dotted,
     transposed,
+  };
+}
+
+/** A table's row keys to its row `end`, `rows` of them, where its values are
+ *  read no further (see lazyTableParts): a key's first row past it gives
+ *  the key none */
+function rowKeysTo(all: RowKeys, end: number, rows: number): RowKeys {
+  let low = 0, high = all.order.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (all.order[mid] <= end) low = mid + 1;
+    else high = mid;
+  }
+  return {
+    ...all,
+    keyed: r => r <= end && all.keyed(r),
+    get(key) {
+      const r = all.get(key);
+      return r === undefined || r > end ? undefined : r;
+    },
+    seek(hash, is) {
+      const r = all.seek(hash, is);
+      return r > end ? -1 : r;
+    },
+    order: all.order.subarray(0, low),
+    rows,
+    repeated: low < rows,
   };
 }
 
@@ -4074,22 +4114,30 @@ function tellRepeats(found: TableRepeats, prefix: string, counts: RepeatCounts, 
   });
 }
 
+/** What an earlier table of its workbook gives of a table's own keys (see
+ *  sharedKeys): the first value of each, and each row's fields so far, to
+ *  which the table's rows' are added */
+interface GivenBefore { values: Map<string, Field>; rows: Map<string, Map<string, Field>> }
+
 /**
  * A table read lazily (see lazyTable), before its warnings: `repeats`
  * finds its keys given twice (see TableRepeats), once but where some key
- * is `taken`, one an earlier table of its workbook gives a conflict of,
- * and to the row and column a table cut short stops at, where `cut` is
- * given (see cutTable); `cellField` a cell's field, of
- * which the cell below it, by its row and column; `keyedRows` how many
- * rows have a key, each of which gives `columns` values by the eager
- * reader's count (see tableEntries' budget)
+ * is `taken`, one an earlier table of its workbook gives a conflict of, or
+ * `given` before (see GivenBefore); `rowGiven` the fields of a key's rows,
+ * each the first's that has it, as a later table's are compared with;
+ * `cellField` a cell's field, of
+ * which the cell below it, by its row and column; `cost` how many values
+ * its keyed rows give by the eager reader's count (see tableEntries'
+ * budget), a blank's too, and `over` whether they're more than it may
+ * give, so it's cut short (see lazyTableParts)
  */
 interface LazyTableParts {
   flat: FlatValues & { lazy: LazyTable };
-  repeats(taken?: (key: string) => boolean, cut?: { row: number; columns: number }): TableRepeats;
+  repeats(taken?: (key: string) => boolean, given?: GivenBefore): TableRepeats;
+  rowGiven(key: string): Map<string, Field>;
   cellField(r: number, c: number): Field;
-  keyedRows(): number;
-  columns: number;
+  cost: number;
+  over: boolean;
 }
 
 function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
@@ -4110,9 +4158,18 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
   return parts.flat;
 }
 
-/** A table read lazily, of `grid`, its header the row `top` (see
- *  lazyTable), before its warnings (see LazyTableParts) */
-function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: number): LazyTableParts | { eager: EagerReason } {
+/**
+ * A table read lazily, of `grid`, its header the row `top` (see
+ * lazyTable), before its warnings (see LazyTableParts): its first `most`
+ * values, past which it's cut short where the eager reader stops, partway
+ * through a row, as one of a workbook of more values than are read. The
+ * rows to there are read as any table's, the row it's cut in with its first
+ * columns alone, and none past it, whose key it may be the first of, or a
+ * key given again; but its cells, the runs of cells below them, its headers
+ * and what its every row decides, as a span or whether it's read by column
+ * too, are its own, as the eager reader reads those from every row first.
+ */
+function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: number, most = Infinity): LazyTableParts | { eager: EagerReason } {
   // The header's row, and the rows above it, as a report's title; or, of
   // header-row=none, NO_HEADER, a row above the first, of which every
   // column, as wide as the widest row, is nameless, as tableEntries adds
@@ -4144,8 +4201,8 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
   if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
   // Each row's key and each key's first row (see RowKeys)
-  const keys = grid.source ? textRowKeys(grid, grid.source, top) : hashedRowKeys(grid, top);
-  const { order, repeated, dotted, transposed } = keys;
+  const every = grid.source ? textRowKeys(grid, grid.source, top) : hashedRowKeys(grid, top);
+  const { transposed } = every;
   // An interval's heading spanning two columns, its bounds', as
   // tableEntries finds one: a heading that names an interval, as `95% CI`,
   // or ends in conf, with the column after it nameless or named interval,
@@ -4158,7 +4215,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     return name.interval || name.words.at(-1) === 'conf';
   };
   const hasData = (c: number) => {
-    for (let r = top + 1; r < grid.length; r++) if (keys.keyed(r) && grid.text(r, c)?.trim()) return true;
+    for (let r = top + 1; r < grid.length; r++) if (every.keyed(r) && grid.text(r, c)?.trim()) return true;
     return false;
   };
   const headerLast = header.length - 1;
@@ -4181,10 +4238,32 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // and every column named, and every keyed row's key a Stata statistic's
   if (transposed && repeatedCols.length && new Set(filled).size < filled.length && !grid.text(top + 1, 0)?.trim()
     && header.every((_, c) => c === 0 || !!grid.text(top + 1, c)?.trim())) {
-    let stata = order.length > 0;
-    for (const r of order) if (!(stata = STATA_STATISTIC.test(grid.text(r, 0)!.trim()))) break;
+    let stata = every.rows > 0;
+    for (const r of every.order) if (!(stata = STATA_STATISTIC.test(grid.text(r, 0)!.trim()))) break;
     if (stata) return { eager: 'table-two-level-header' };
   }
+  // The rows read, to `end`, and, where the last of them is cut short, that
+  // row and its columns read
+  const cost = every.rows * colKeys.length;
+  const over = cost > most;
+  let end = grid.length - 1, cutRow = -1, cutColumns = 0;
+  let keys = every;
+  if (over) {
+    const full = Math.floor(most / colKeys.length);
+    cutColumns = most % colKeys.length;
+    end = top;
+    let read = 0;
+    for (let r = top + 1; read < full + (cutColumns ? 1 : 0); r++) {
+      if (!every.keyed(r)) continue;
+      end = r;
+      if (read++ === full) cutRow = r;
+    }
+    keys = rowKeysTo(every, end, read);
+  }
+  const { order, repeated, dotted } = keys;
+  // How many of its columns a row's are read, and whether it's read of one
+  const columnsOf = (r: number) => (r === cutRow ? cutColumns : colKeys.length);
+  const isRead = (r: number, c: number) => r !== cutRow || c <= cutColumns;
   // The format alias of each bound's nameless column, as `_E`, by column,
   // but where it's a column's name: in each keyed row, beside its value
   // by the column's number, or, past the header, `beyond`, its only value,
@@ -4216,6 +4295,8 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // (see warn)
   let collide: Map<string, { r: number; c: number }[]> | undefined;
   if (dotted) {
+    // None of a column its row, cut short, isn't read to
+    const reads = (r: number, name: string) => cutRow < 0 || isRead(r, colIndex.get(name) ?? aliasCol.get(name)!);
     const names = new Set([...colKeys, ...aliasCol.keys()]);
     // Each `m` a name `m.k` starts with, with each such `k`
     const heads = new Map<string, string[]>();
@@ -4232,6 +4313,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Two cells that give one key, as a column's, of `first`'s key and
     // `name`, and r's of `tail`, or of its key alone where `tail` is ''
     const both = (key: string, first: number, name: string, r: number, tail: string): EagerReason | undefined => {
+      if (!reads(first, name) || tail && !reads(r, tail)) return undefined;
       if (aliasCol.has(name) || aliasCol.has(tail)) return 'table-keys-collide';
       const cells = (collide ??= new Map<string, { r: number; c: number }[]>()).get(key) ?? [];
       for (const cell of [{ r: first, c: colIndex.get(name)! }, { r, c: tail ? colIndex.get(tail)! : 0 }]) {
@@ -4282,7 +4364,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // Whether a row ends the runs of cells above it: a keyed row, or one
   // above it or the header with something in its first column, as a
   // title, as tableEntries ends a run at each row with a key's cell
-  const endsRun = (r: number) => !!grid.gap?.(r) || (r > top ? keys.keyed(r) : !!grid.text(r, 0)?.trim());
+  const endsRun = (r: number) => !!grid.gap?.(r) || (r > top ? every.keyed(r) : !!grid.text(r, 0)?.trim());
   // The row of the cell below a cell's that continues it, in a row with no
   // key, as an estimate's standard error under it, past rows with no key
   // that lack its column; or -1, as a keyed row ends the run
@@ -4334,8 +4416,9 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   function rowField(r: number, c: number): Field {
     return { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), ...spanOf(r, c), ...belowOf(r, c) };
   }
-  // Whether a row has something in the column past the header
-  const filledBeyond = (r: number) => !!grid.text(r, beyond)?.trim();
+  // Whether a row has something in the column past the header, which one
+  // cut short isn't read to
+  const filledBeyond = (r: number, c = beyond) => r !== cutRow && !!grid.text(r, c)?.trim();
   // Each key's first row with something in the column past the header,
   // where a key is given again, by the key's first row, which gives its
   // format alias there, and those rows that aren't their keys' first, in
@@ -4345,7 +4428,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   const beyondByKey = () => {
     if (beyondRows) return beyondRows;
     const rows = new Map<number, number>(), later: number[] = [];
-    for (let r = top + 1; r < grid.length; r++) {
+    for (let r = top + 1; r <= end; r++) {
       if (!keys.keyed(r) || !filledBeyond(r)) continue;
       const first = keys.first(r);
       if (rows.has(first)) continue;
@@ -4371,7 +4454,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     const c = dot < 0 ? undefined : aliasCol.get(key.slice(dot + 1));
     const first = c === undefined ? undefined : rowIndex.get(key.slice(0, dot));
     if (first === undefined) return -1;
-    const r = c === beyond ? beyondRow(first) : first;
+    const r = c === beyond ? beyondRow(first) : isRead(first, c!) ? first : -1;
     return r < 0 ? -1 : r * width + c!;
   };
   // Its values' keys, in the eager reader's order, with the format
@@ -4390,6 +4473,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       const key = keys.key(r);
       if (single && !lost.has(r * width)) yield key;
       for (const c of columns) {
+        if (!isRead(r, c)) break;
         if (firstCol[c] === c && !lost.has(r * width + c)) yield key + '.' + colKeys[c - 1];
         if (aliases && aliasName[c]) yield key + '.' + aliasName[c];
       }
@@ -4422,7 +4506,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     for (let dot = key.indexOf('.'); dot >= 0; dot = dotted ? key.indexOf('.', dot + 1) : -1) {
       const row = rowIndex.get(key.slice(0, dot));
       const c = colIndex.get(key.slice(dot + 1));
-      if (row !== undefined && c !== undefined) return row * width + c;
+      if (row !== undefined && c !== undefined && isRead(row, c)) return row * width + c;
     }
     return -1;
   };
@@ -4452,6 +4536,10 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // equation and variable, where its heading has both; the first of a key
   // given twice, but none a row's key gives
   const columnRows = new Map<string, number>();
+  const beyondFilled = (c: number) => {
+    for (let r = top + 1; r <= end; r++) if (keys.keyed(r) && filledBeyond(r, c)) return true;
+    return false;
+  };
   if (transposed) {
     const variables: { c: number; variable: string; equation?: string }[] = [];
     const counts = new Map<string, number>();
@@ -4464,6 +4552,8 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       variables.push({ c, variable, ...(split < 0 ? {} : { equation: name.slice(0, split) }) });
     }
     for (const { c, variable, equation } of variables) {
+      // One of a cell read
+      if (over && !(c > headerLast ? beyondFilled(c) : order.some(r => isRead(r, c)))) continue;
       for (const key of [counts.get(keyName(variable)) === 1 ? keyName(variable) : undefined, equation ? keyName(equation) + '.' + keyName(variable) : undefined]) {
         if (key !== undefined && !columnRows.has(key) && rowIndex.get(key) === undefined) columnRows.set(key, c);
       }
@@ -4477,8 +4567,8 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Its cells as the values' fields, but a column past the header's, which
     // gives no value, only in a row with something there
     const past = c > headerLast;
-    for (let r = top + 1; r < grid.length; r++) {
-      if (!keys.keyed(r) || past && !grid.text(r, c)?.trim()) continue;
+    for (let r = top + 1; r <= end; r++) {
+      if (!keys.keyed(r) || (past ? !filledBeyond(r, c) : !isRead(r, c))) continue;
       const key = keys.key(r);
       const had = fields.get(key);
       fields.set(key, had ? { ...had, duplicate: true } : past ? rowField(r, c) : leaf(r, c));
@@ -4495,7 +4585,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // row has something there, as the eager reader's row has where a later
   // row of its key gives it
   const rowFields = (r: number, fields: Map<string, Field>, field: (c: number, alias: boolean) => Field) => {
-    for (let c = 1; c <= colKeys.length; c++) {
+    for (let c = 1, n = columnsOf(r); c <= n; c++) {
       const name = colKeys[c - 1];
       fields.set(name, firstCol[c] === c ? field(c, false) : { ...fields.get(name)!, duplicate: true });
       if (aliasName[c]) fields.set(aliasName[c]!, field(c, true));
@@ -4557,6 +4647,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
         onlyColumns = [...colIndex.values(), ...aliasCol.values()].filter(c => only.has(aliasName[c] ?? '') || firstCol[c] === c && only.has(colKeys[c - 1])).sort((a, b) => a - b);
       }
       for (const c of onlyColumns) {
+        if (c <= colKeys.length && !isRead(r, c)) break;
         if (firstCol[c] === c && only.has(colKeys[c - 1])) fields.set(colKeys[c - 1], field(c));
         if (aliasName[c] && (c !== beyond || filledBeyond(r))) fields.set(aliasName[c]!, field(c));
       }
@@ -4605,16 +4696,22 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // shortcode, as does a row with a field that does; and a later column's
   // value of a key is warned of, the first column's used, the same or not
   let whole: TableRepeats | undefined;
-  const repeatsOf: LazyTableParts['repeats'] = (taken, cut) => {
-    if (taken || cut) return findRepeats(taken, cut);
-    return whole ??= findRepeats();
-  };
-  const findRepeats = (taken?: (key: string) => boolean, cut?: { row: number; columns: number }): TableRepeats => {
+  const repeatsOf: LazyTableParts['repeats'] = (taken, given) => (taken || given ? findRepeats(taken, given) : whole ??= findRepeats());
+  const findRepeats = (taken?: (key: string) => boolean, given?: GivenBefore): TableRepeats => {
     const found: TableRepeats = { repeats: 0, differing: 0, told: [] };
-    if (!repeated && !repeatedCols.length && !lost.size) return found;
-    const end = cut ? cut.row + 1 : grid.length;
-    // The columns read of a row, all but of the row a table's cut in
-    const columnsOf = (r: number) => (r === cut?.row ? cut.columns : colKeys.length);
+    if (!repeated && !repeatedCols.length && !lost.size && !given) return found;
+    // By its place, the value of a key an earlier table gives, with which
+    // its every cell here is compared, and by its key's first row, the
+    // fields so far of a row one does; and each such row that differs, by
+    // its place, its fields that do
+    const before = new Map<number, Field>();
+    for (const [key, field] of given?.values ?? []) before.set(placeOf(key), field);
+    const rowsBefore = new Map<number, Map<string, Field>>();
+    for (const [key, fields] of given?.rows ?? []) rowsBefore.set(rowIndex.get(key)!, fields);
+    const rowsDiffer = new Map<number, { was: Field; is: Field }>();
+    // The cells of keys' first rows that give a key given before
+    const givenBefore = before.size ? new Set([...lost.keys(), ...before.keys()]) : lost;
+    const inOrder = before.size ? [...givenBefore.keys()].sort((a, b) => a - b) : lostInOrder;
     // The later row that first gave each key another value, or its row one
     // with a field that differs, by the place of the key: a value's as its
     // row plus one, a row's as less than 0
@@ -4631,14 +4728,11 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Where the cell `held`, as holder gives it, and row r's of column c
     // give a key, by their cells' addresses, as a .dta file's, or lines; a
     // row's key alone by its one column's cell, as the eager reader's is
-    const places = (held: number, r: number, c: number) => {
-      const hr = Math.floor(held / width), hc = held % width || 1;
-      const from = grid.extra?.(hr, hc).cell;
-      const is = grid.extra?.(r, c || 1).cell;
-      return from !== undefined && is !== undefined ? from + ' and ' + is : 'lines ' + (grid.line(hr) + 1) + ' and ' + (grid.line(r) + 1);
-    };
+    const placed = (r: number, c: number) => ({ line: grid.line(r), cell: grid.extra?.(r, c || 1).cell });
+    const places = (held: number, r: number, c: number) => bothPlaces(before.get(held) ?? placed(Math.floor(held / width), held % width), placed(r, c));
+    const heldValue = (held: number) => before.get(held)?.value ?? grid.value(Math.floor(held / width), held % width || 1);
     const valueMessage = (prefix: string, held: number, r: number, c: number) => 'Value `' + prefix + keyAt(r, c) + '` is given twice, at ' + places(held, r, c)
-      + ', as ' + shownText(grid.value(Math.floor(held / width), held % width || 1)) + ' and ' + shownText(grid.value(r, c || 1)) + ', so it shows its shortcode.';
+      + ', as ' + shownText(heldValue(held)) + ' and ' + shownText(grid.value(r, c || 1)) + ', so it shows its shortcode.';
     // A value of a key given again alike, or a later column's, which a
     // heading given again gives
     const twice = (held: number, r: number, c: number) => { if (found.repeats++ < MAX_REPEAT_WARNINGS) tell(true, held, r, c); };
@@ -4653,7 +4747,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Whether the cell `held` and row r's of column c give the same value
     const sameAs = (held: number, r: number, c: number) => {
       const hr = Math.floor(held / width), hc = held % width || 1;
-      return hc === c ? same(hr, r, c) : sameValue(grid.value(hr, hc), grid.value(r, c));
+      return hc === c && !before.has(held) ? same(hr, r, c) : sameValue(heldValue(held), grid.value(r, c));
     };
     // A later cell's value of a key, row r's of column c, 0 its key alone,
     // compared with the cell `held` that gave it first
@@ -4676,21 +4770,21 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       const had = beyondRow(first);
       return had < r && !same(had, r, beyond) ? { held: had * width + beyond, c: beyond } : undefined;
     };
-    // A key's first row's cells other than the first two give a key, and
+    // A key's first row's cells other than the first that give a key, and
     // its later columns of a heading given again, each warned of, in the
     // eager reader's order, its key alone before its columns
     let nextLost = 0;
     const firstRow = (r: number) => {
       const past = (r + 1) * width;
-      const hasLost = nextLost < lostInOrder.length && lostInOrder[nextLost] < past;
+      const hasLost = nextLost < inOrder.length && inOrder[nextLost] < past;
       if (!hasLost) {
-        if (found.repeats >= MAX_REPEAT_WARNINGS) found.repeats += repeatedCols.length;
-        else for (const c of repeatedCols) twice(holder(r, firstCol[c]), r, c);
+        if (found.repeats >= MAX_REPEAT_WARNINGS && r !== cutRow) found.repeats += repeatedCols.length;
+        else for (const c of repeatedCols) if (isRead(r, c)) twice(holder(r, firstCol[c]), r, c);
         return;
       }
       let next = 0;
-      for (let c = 0; c <= colKeys.length; c++) {
-        if (nextLost < lostInOrder.length && lostInOrder[nextLost] === r * width + c) {
+      for (let c = 0, n = columnsOf(r); c <= n; c++) {
+        if (nextLost < inOrder.length && inOrder[nextLost] === r * width + c) {
           nextLost++;
           again(holder(r, c), r, c);
         } else if (next < repeatedCols.length && repeatedCols[next] === c) {
@@ -4699,20 +4793,32 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
         }
       }
     };
-    for (let r = top + 1; r < end; r++) {
+    for (let r = top + 1; r <= end; r++) {
       if (!keys.keyed(r)) continue;
       const first = repeated ? keys.first(r) : r;
-      if (first === r) {
-        firstRow(r);
-        continue;
-      }
-      if (single) again(holder(first, 0), r, 0);
-      for (let c = 1, n = columnsOf(r); c <= n; c++) {
-        if (firstCol[c] === c) again(holder(first, c), r, c);
-        else twice(holder(first, firstCol[c]), r, c);
+      if (first === r) firstRow(r);
+      else {
+        if (single) again(holder(first, 0), r, 0);
+        for (let c = 1, n = columnsOf(r); c <= n; c++) {
+          if (firstCol[c] === c) again(holder(first, c), r, c);
+          else twice(holder(first, firstCol[c]), r, c);
+        }
       }
       // One an earlier table's conflict has too is found there first
+      const had = rowsBefore.size ? rowsBefore.get(first) : undefined;
+      if (!had && first === r) continue;
       const at = rowPlace(first);
+      if (had) {
+        const fields = new Map<string, Field>();
+        rowFields(r, fields, c => rowField(r, c));
+        const differs = later.get(at) ? undefined : disagreement(had, fields);
+        if (differs !== undefined) {
+          rowsDiffer.set(at, { was: had.get(differs)!, is: fields.get(differs)! });
+          later.set(at, -(r + 1));
+        }
+        for (const [name, field] of fields) if (!had.has(name)) had.set(name, field);
+        continue;
+      }
       if (!later.get(at) && differing(first, r)) later.set(at, -(r + 1));
     }
     if (!later.any) return found;
@@ -4729,8 +4835,10 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
         if (!mark) return undefined;
         const r = Math.abs(mark) - 1, first = keys.first(r);
         if (mark < 0) {
-          const { held, c } = differing(first, r)!;
-          return 'Row `' + prefix + key + '` is given twice, at ' + places(held, r, c) + ', with different values, so it shows its shortcode.';
+          // Its own first row's, not one an earlier table gives as a value
+          const both = rowsDiffer.get(rowPlace(first));
+          const { held, c } = both ? { held: 0, c: 0 } : differing(first, r)!;
+          return 'Row `' + prefix + key + '` is given twice, at ' + (both ? bothPlaces(both.was, both.is) : bothPlaces(placed(Math.floor(held / width), held % width), placed(r, c))) + ', with different values, so it shows its shortcode.';
         }
         const own = keys.key(r);
         const c = key === own ? 0 : colIndex.get(key.slice(own.length + 1))!;
@@ -4739,12 +4847,12 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       // By the later row that first gave each another value, as the eager
       // reader finds them, its values' keys before its own
       *keys() {
-        for (let r = top + 1; r < end; r++) {
+        for (let r = top + 1; r <= end; r++) {
           if (!keys.keyed(r)) continue;
           const first = repeated ? keys.first(r) : r;
-          if (first === r && !lost.size) continue;
+          if (first === r && !givenBefore.size && !rowsBefore.size) continue;
           for (let c = single ? 0 : 1; c <= colKeys.length; c++) {
-            if ((first === r ? lost.has(r * width + c) : firstCol[c] === c) && later.get(holder(first, c)) === r + 1) yield keyAt(r, c);
+            if ((first === r ? givenBefore.has(r * width + c) : firstCol[c] === c) && later.get(holder(first, c)) === r + 1) yield keyAt(r, c);
           }
           if (later.get(rowPlace(first)) === -(r + 1)) yield keys.key(r);
         }
@@ -4768,7 +4876,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // key,value file's first line, where it has one
     const own = header.flatMap((_, c) => (c > 0 && grid.has(top, c) ? [c] : []));
     const data = own.length === 1 && plainValue(header[own[0]].trim()).kind === 'number';
-    const row = order.length ? keys.key(order[0]) : undefined;
+    const row = every.rows ? every.key(every.order[0]) : undefined;
     header.forEach((cell, c) => {
       const name = cell.trim();
       if (name) headers.push({ name: keyName(name), data, ...(row ? { row } : {}), ...(c === 0 ? { keys: true as const } : {}) });
@@ -4779,17 +4887,19 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // past the header where a key's first row has something there
   const fieldNamesOf = () => {
     if (!order.length) return new Set<string>();
-    const names = new Set([...colKeys, ...aliasName.filter((name, c): name is string => !!name && c !== beyond)]);
+    // Of a table cut short in its first row, those read
+    const read = (c: number) => order[0] !== cutRow || c <= cutColumns;
+    const names = new Set([...colKeys.filter((_, i) => read(i + 1)), ...aliasName.filter((name, c): name is string => !!name && c !== beyond && read(c))]);
     if (beyond >= 0 && order.some(r => filledBeyond(r))) names.add(aliasName[beyond]!);
     // A column row's fields, each keyed row's, but the column past the
     // header's, only those with something there
+    let least = 0;
     for (const c of new Set(columnRows.values())) {
-      if (c <= headerLast) {
-        for (const r of order) names.add(keys.key(r));
-        break;
-      }
-      for (const key of columnRow(c).fields.keys()) names.add(key);
+      if (c > headerLast) for (const key of columnRow(c).fields.keys()) names.add(key);
+      else if (!least || c < least) least = c;
     }
+    // The first such column's, as a row cut short gives the first alone
+    if (least) for (const r of order) if (isRead(r, least)) names.add(keys.key(r));
     return names;
   };
   // Whether one of its keys' first parts is `top` (see LazyTable.hasTop):
@@ -4809,14 +4919,18 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   const flat: FlatValues & { lazy: LazyTable } = { values: flatValues, lists: new Map(), rows: flatRows, warnings: [], cells, headers, lazy: { get columns() { return columns ??= fieldNamesOf(); }, peekRow, peekValue, marks, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), ...(aliasCol.size ? { alias: isAlias, valueKeys: () => valueKeys(false) } : {}), keysEnding: may => valueKeys(false, may), endings: () => (single ? undefined : endingsOf(colKeys)), *tops() {
     for (const r of order) yield firstPart(keys.key(r));
     for (const key of columnRows.keys()) yield firstPart(key);
-  }, hasTop, view: { grid, order, keys, key: keys.key, row: key => rowIndex.get(key), names: colKeys, firstCol, column: colIndex, fields, gives: (r, c) => c !== beyond || filledBeyond(r), single, dotted, hasTop, aliases: aliasCol.size > 0 || beyond >= 0, columnRows,
+  }, hasTop, view: { grid, order, keys, key: keys.key, row: key => rowIndex.get(key), names: colKeys, firstCol, column: colIndex, fields, gives: (r, c) => (c === beyond ? filledBeyond(r) : isRead(r, c)), ragged: cutRow >= 0, single, dotted, hasTop, aliases: aliasCol.size > 0 || beyond >= 0, columnRows,
     value: (r, c) => values.get(r * width + c) ?? grid.value(r, c) } satisfies TableView } };
-  const keyedRows = () => {
-    let n = 0;
-    for (let r = top + 1; r < grid.length; r++) if (keys.keyed(r)) n++;
-    return n;
+  const rowGiven = (key: string) => {
+    const r = rowIndex.get(key)!;
+    const fields = new Map<string, Field>();
+    rowFields(r, fields, c => rowField(r, c));
+    // Its format alias past the header, of the first of its rows to give it
+    const at = beyond >= 0 ? beyondRow(r) : -1;
+    if (at > r) fields.set(aliasName[beyond]!, rowField(at, beyond));
+    return fields;
   };
-  return { flat, repeats: repeatsOf, cellField, keyedRows, columns: colKeys.length };
+  return { flat, repeats: repeatsOf, rowGiven, cellField, cost, over };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
@@ -5151,116 +5265,24 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
   return { grid, gridRow };
 }
 
-/**
- * A sheet's table where the workbook's values run out partway (see
- * lazyWorkbook), as tableEntries stops: its first `full` keyed rows' values
- * and rows, the next keyed row's first `partial` columns', as a row cut
- * short, and none past them, a key given again past them none of its;
- * its cells, the runs of cells below them, its headers and what its every
- * row decides, as a span or a column's data, its own (see LazyTableParts),
- * as the eager reader reads them from every row before it reads values.
- * Of a key given again, as a panel's id each wave, the rows read warned of
- * as the eager reader warns of them (see LazyTableParts), a value the same as the key's first
- * row's as given twice, one that differs as showing its shortcode, and
- * the row so too, and `quiet` where none is. Its grid `grid`, its header
- * the grid row `top`. Read lazily where each value's key is its row's key
- * and a column's, so a key's row tells whether it's read: undefined, so
- * the workbook is read eagerly, where a row's key has a dot, a heading is
- * given twice, a column is a format alias's or the table is read by
- * column too, which the eager reader reads by other rules.
- */
-function cutTable(table: LazyTableParts, grid: TableGrid, top: number, full: number, partial: number): { table: LazyTableParts; quiet: boolean } | undefined {
-  const own = table.flat;
-  const split = own.lazy.split;
-  if (!split || own.lazy.alias || split.columns.size !== table.columns) return undefined;
-  const names = [...split.columns];
-  // Each key's first keyed row, of the rows read, the row cut short's
-  // only where it gives a value, and the rows read of a key given before
-  const first = new Map<string, number>();
-  let again = false;
-  let cutRow = -1;
-  // And the last row read, by which its keys given twice are told to
-  let lastRead = top;
-  for (let r = top + 1, index = 0; r < grid.length; r++) {
-    const text = grid.text(r, 0)?.trim();
-    if (!text) continue;
-    // A statistic's name, of a table read by column too, in any row
-    if (mayBeStatistic(text) && isStatistic(text)) return undefined;
-    if (index < full || index === full && partial > 0) {
-      const key = keyName(text);
-      if (first.has(key)) again = true;
-      else first.set(key, r);
-      if (index === full) cutRow = r;
-      lastRead = r;
-    }
-    index++;
-  }
-  const stop = { row: cutRow < 0 ? lastRead : cutRow, columns: cutRow < 0 ? table.columns : partial };
-  const whole = (key: string) => {
-    const r = first.get(key);
-    return r !== undefined && r !== cutRow;
-  };
-  const cutShort = (key: string) => cutRow >= 0 && first.get(key) === cutRow;
-  // The columns the row cut short gives
-  const cutColumns = new Set(names.slice(0, partial));
-  const read = (key: string) => {
-    const dot = key.indexOf('.');
-    const row = dot < 0 ? key : key.slice(0, dot);
-    return whole(row) || dot >= 0 && cutShort(row) && cutColumns.has(key.slice(dot + 1));
-  };
-  let shortRow: ValueRow | undefined;
-  const rowOf = (key: string): ValueRow | undefined => {
-    if (whole(key)) return own.rows.get(key);
-    if (!cutShort(key)) return undefined;
-    if (!shortRow) {
-      const row = own.rows.get(key)!;
-      shortRow = { ...row, fields: new Map([...row.fields].filter(([name]) => cutColumns.has(name))) };
-    }
-    return shortRow;
-  };
-  const values = new LazyMap<FlatField>(key => (read(key) ? own.values.get(key) : undefined), function* () {
-    for (const key of own.values.keys()) if (read(key)) yield key;
-  }, key => read(key) && own.values.has(key));
-  const rows = new LazyMap<ValueRow>(rowOf, function* () {
-    for (const key of own.rows.keys()) if (whole(key) || cutShort(key)) yield key;
-  }, key => (whole(key) || cutShort(key)) && own.rows.has(key));
-  const lazy: LazyTable = {
-    columns: full > 0 ? own.lazy.columns : cutColumns,
-    peekRow: (key, only) => (whole(key) ? own.lazy.peekRow?.(key, only) ?? own.rows.get(key) : rowOf(key)),
-    peekValue: key => (read(key) ? own.lazy.peekValue?.(key) : undefined),
-    split,
-    *keysEnding(may) {
-      for (const key of own.lazy.keysEnding!(may)) if (read(key)) yield key;
-    },
-    endings: own.lazy.endings,
-    marks: own.lazy.marks,
-    *tops() {
-      for (const top of own.lazy.tops()) if (whole(top) || cutShort(top)) yield top;
-    },
-  };
-  return { table: { ...table, flat: { ...own, values, rows, warnings: [], lazy }, repeats: taken => table.repeats(taken, stop) }, quiet: !again };
-}
-
-/** Whether a table would warn of nothing of its own, of no key or heading
- *  given twice */
-function quietTable(table: LazyTableParts): boolean {
-  const { repeats, differing, conflicts } = table.repeats();
-  return !repeats && !differing && !conflicts;
-}
-
 /** A workbook's keys that two or more of its sources give (see
- *  lazyWorkbook): whether a source's key is one an earlier source gives,
- *  so it's listed once, and the eager reader's warnings of each, told at
- *  each source's place among them */
+ *  sharedKeys) */
 interface SharedKeys {
-  later(source: number, key: string, row: boolean): boolean;
   /** Whether a source's keys may be another's, a value's or a row's */
   meet: boolean;
-  /** Whether an earlier source gives a row of a source's */
-  shadows(source: number): boolean;
-  /** Its conflicts, those of none of `conflicts`' keys, each message made
-   *  as it's asked for */
-  warn(source: number, counts: RepeatCounts, warnings: string[], conflicts: { has(key: string): boolean }): Map<string, () => string>;
+  /** Whether an earlier source gives a source's key, so it's listed once */
+  later(source: number, key: string, row: boolean): boolean;
+  /** The source whose value or row a key two or more give has, or undefined
+   *  of any other key */
+  winner(key: string, row: boolean): number | undefined;
+  /** Whether a source has a row whose key's row is another's */
+  loses(source: number): boolean;
+  /** Whether a key is a format alias's of one source and a value of another */
+  aliased: boolean;
+  /** A source's own keys that others give too: its values' that an earlier
+   *  one gives, with that one's field, and its rows', but a column's */
+  values(source: number): Map<string, Field>;
+  rows(source: number): readonly string[];
 }
 
 /**
@@ -5269,18 +5291,15 @@ interface SharedKeys {
  * `Trial.2` both may give `Trial.2.x`, of the first's row `2` and the
  * second's `x`, or the first sheet without its name and a sheet `Notes`
  * both may give `Notes.source.n`. A key's first source gives it, as
- * flattenTree keeps the first, and each later one is warned of where the
- * eager reader reaches it, as flattenTree warns: a value the same as the
- * first's as given twice, one that differs as showing its shortcode, and a
- * row with a field that differs as showing its shortcode. Found without
+ * flattenTree keeps the first, but a value before a format alias, and a row
+ * before a column's; and each later one is warned of where the table's own
+ * keys given twice are (see GivenBefore), as flattenTree warns of both as
+ * it reaches them. Found without
  * listing a table's keys where no first part of its keys is the rest of a
- * longer prefix's start, as row `2` is of `Trial.2.`. Undefined, so the
- * workbook is read eagerly, where a table that gives such a key warns of
- * its own, has a format alias or is read by column too, its key's row,
- * which flattenTree reads by other rules.
+ * longer prefix's start, as row `2` is of `Trial.2.`.
  */
-function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: string; quiet: () => boolean }[]): SharedKeys | undefined {
-  const none: SharedKeys = { meet: false, later: () => false, shadows: () => false, warn: () => new Map() };
+function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: string }[]): SharedKeys {
+  const none: SharedKeys = { meet: false, later: () => false, winner: () => undefined, loses: () => false, aliased: false, values: () => new Map(), rows: () => [] };
   // Of each source, the first parts of its keys that would meet a longer
   // prefix's rest, as `2` of `Trial.` beside `Trial.2.`, each with those
   // sources
@@ -5336,83 +5355,43 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
     }
   }
   if (!values.size && !rows.size) return { ...none, meet };
-  // Each source's warnings of a key an earlier one gives, in the order the
-  // eager reader reaches them: its cell's row, a row's values before the
-  // row, by column, a row's key alone before its columns'
-  const involved = new Set<number>();
-  for (const map of [values, rows]) for (const found of map.values()) for (const i of found) involved.add(i);
-  for (const i of involved) if (sources[i].flat.lazy.alias || !sources[i].quiet()) return undefined;
-  interface Told { row: number; col: number; isRow: boolean; key: string; first: number; source: number }
-  const told: Told[] = [];
-  const placeOf = (cell: string | undefined) => {
-    const at = cell && /([A-Z]+)(\d+)$/.exec(cell);
-    if (!at) return { row: -1, col: -1 };
-    let col = 0;
-    for (const letter of at[1]) col = col * 26 + letter.charCodeAt(0) - 64;
-    return { row: Number(at[2]), col };
-  };
-  const fieldOf = (i: number, key: string) => sources[i].flat.values.get(key.slice(sources[i].prefix.length))!;
-  const rowOf = (i: number, key: string) => sources[i].flat.rows.get(key.slice(sources[i].prefix.length))!;
-  for (const [map, isRow] of [[values, false], [rows, true]] as const) {
-    for (const [key, found] of map) {
-      const [first, ...later] = [...found].sort((a, b) => a - b);
-      for (const source of [first, ...later]) if (isRow && rowOf(source, key).column) return undefined;
-      for (const source of later) {
-        const { row, col } = placeOf(isRow ? rowOf(source, key).cell : fieldOf(source, key).cell);
-        told.push({ row, col, isRow, key, first, source });
-      }
-    }
+  // Each key's sources in order, and the one of them that gives it
+  const winners = { values: new Map<string, number>(), rows: new Map<string, number>() };
+  const given = sources.map(() => ({ values: new Map<string, Field>(), rows: [] as string[], loses: false }));
+  const keyIn = (i: number, key: string) => key.slice(sources[i].prefix.length);
+  let aliased = false;
+  for (const [key, found] of values) {
+    const all = [...found].sort((a, b) => a - b);
+    const plain = all.filter(i => !sources[i].flat.lazy.alias?.(keyIn(i, key)));
+    aliased ||= plain.length > 0 && plain.length < all.length;
+    const winner = plain[0] ?? all[0];
+    winners.values.set(key, winner);
+    if (plain.length < 2) continue;
+    const first = sources[winner].flat.values.get(keyIn(winner, key))!;
+    for (const i of plain.slice(1)) given[i].values.set(keyIn(i, key), first);
   }
-  told.sort((a, b) => a.source - b.source || a.row - b.row || Number(a.isRow) - Number(b.isRow) || a.col - b.col || a.key.length - b.key.length);
-  // Each row's fields given so far, by its key, as flattenTree keeps them
-  const given = new Map<string, Map<string, Field>>();
-  let next = 0;
-  const shadowed = new Set(told.filter(one => one.isRow).map(one => one.source));
+  for (const [key, found] of rows) {
+    const all = [...found].sort((a, b) => a - b);
+    const plain = all.filter(i => !sources[i].flat.lazy.view!.columnRows.has(keyIn(i, key)));
+    const winner = plain[0] ?? all[0];
+    winners.rows.set(key, winner);
+    for (const i of all) given[i].loses ||= i !== winner;
+    for (const i of plain) given[i].rows.push(keyIn(i, key));
+  }
   return {
     meet,
-    shadows: source => shadowed.has(source),
+    aliased,
+    loses: source => given[source].loses,
+    winner: (key, row) => (row ? winners.rows : winners.values).get(key),
     later: (source, key, row) => {
       const found = (row ? rows : values).get(key);
       if (!found) return false;
       for (const other of found) if (other < source) return true;
       return false;
     },
-    warn(source, counts, warnings, conflicts) {
-      const found = new Map<string, () => string>();
-      const known = (key: string) => found.has(key) || conflicts.has(key);
-      for (; next < told.length && told[next].source <= source; next++) {
-        const { key, first, isRow } = told[next];
-        const at = (a: { cell?: string; line: number }, b: { cell?: string; line: number }) => (a.cell !== undefined && b.cell !== undefined ? a.cell + ' and ' + b.cell : 'lines ' + (a.line + 1) + ' and ' + (b.line + 1));
-        if (isRow) {
-          let fields = given.get(key);
-          if (!fields) given.set(key, fields = new Map(rowOf(first, key).fields));
-          const index = rowOf(told[next].source, key).fields;
-          const differs = known(key) ? undefined : disagreement(fields, index);
-          if (differs !== undefined) {
-            const was = fields.get(differs)!, is = index.get(differs)!;
-            found.set(key, () => 'Row `' + key + '` is given twice, at ' + at(was, is) + ', with different values, so it shows its shortcode.');
-          }
-          for (const [name, field] of index) if (!fields.has(name)) fields.set(name, field);
-          continue;
-        }
-        const had = fieldOf(first, key), node = fieldOf(told[next].source, key);
-        if (sameValue(had.value, node.value)) {
-          if (++counts.repeats <= MAX_REPEAT_WARNINGS) warnings.push('Value `' + key + '` is given twice, at ' + at(had, node) + '; the first is used.');
-        } else if (!known(key)) {
-          const message = () => 'Value `' + key + '` is given twice, at ' + at(had, node) + ', as ' + shownText(had.value) + ' and ' + shownText(node.value) + ', so it shows its shortcode.';
-          found.set(key, message);
-          if (++counts.differing <= MAX_REPEAT_WARNINGS) warnings.push(message());
-        }
-      }
-      return found;
-    },
+    values: source => given[source].values,
+    rows: source => given[source].rows,
   };
-}
-
-/** A table's values past those a workbook gives, none, but its cells and
- *  headers (see cutTable) */
-function noValues(flat: FlatValues & { lazy: LazyTable }): FlatValues & { lazy: LazyTable } {
-  return { ...flat, values: new Map(), rows: new Map(), warnings: [], lazy: { columns: new Set(), *tops() {} } };
 }
 
 /**
@@ -5432,7 +5411,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
    *  table, where its header row has a cell, with the grid row of each of
    *  the sheet's rows that hold a cell (see sheetGrid), and its cells'
    *  fields of no table, by place */
-  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field>; quiet?: boolean; empty?: boolean }
+  interface Part { sheet: ValueSheetIndex; key: string; first: boolean; column: number; table?: LazyTableParts; gridRow?: Int32Array; plain?: Map<number, Field>; left?: Map<number, Field>; empty?: boolean }
   const parts: Part[] = [];
   const sheetNames = new Map<string, string>();
   // The values the sheets may still give, and whether they give more, as
@@ -5466,22 +5445,13 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     for (let i = Math.max(top, 0); i < sheet.rowNumbers.length; i++) column = Math.min(column, sheet.cols[sheet.cellStart[i]]);
     part.column = column;
     const { grid, gridRow } = sheetGrid(sheet, column);
-    const table = lazyTableParts(grid, headerRow, none ? -1 : gridRow[top]);
+    const table = lazyTableParts(grid, headerRow, none ? -1 : gridRow[top], left);
     if ('eager' in table) return table;
     part.table = table;
     part.gridRow = gridRow;
-    // Each keyed row's every column's value costs one, a blank's too
-    const cost = table.columns && table.keyedRows() * table.columns;
-    if (over) {
-      part.table = { ...table, flat: noValues(table.flat) };
-      part.empty = part.quiet = true;
-    } else if (cost > left) {
-      over = true;
-      const cut = cutTable(table, grid, none ? -1 : gridRow[top], Math.floor(left / table.columns), left % table.columns);
-      if (!cut) return { eager: 'workbook-over-budget' };
-      part.table = cut.table;
-      part.quiet = cut.quiet;
-    } else left -= cost;
+    part.empty = left === 0;
+    over ||= table.over;
+    left = Math.max(0, left - table.cost);
   }
   // The sheets that give keys, and the first, whose keys are given without
   // its name too
@@ -5512,17 +5482,14 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     }
     return found.length > 1 ? found.sort((a, b) => a.order - b.order) : found;
   };
-  // Where two sources give one key, read lazily only where the eager
-  // reader's warnings of it can be told from each source's cells (see
-  // sharedKeys)
-  const found = sharedKeys(sources.map(({ part, prefix }) => ({ flat: part.table!.flat, prefix, quiet: () => !!part.quiet || quietTable(part.table!) })));
-  if (found === undefined) return { eager: 'workbook-keys-meet' };
-  const shared: SharedKeys = found;
-  // A key's source, the first that gives it by `gives` where there are two
-  // or more, and the key within its table
+  const shared = sharedKeys(sources.map(({ part, prefix }) => ({ flat: part.table!.flat, prefix })));
+  // A key's source, that whose value or row it is where two or more give it
+  // (see sharedKeys), and the key within its table
   const sourceOf = (key: string, gives: (flat: FlatValues, key: string) => boolean): Source | undefined => {
     const found = sourcesOf(key);
-    return found.length === 1 ? found[0] : found.find(source => gives(source.part.table!.flat, key.slice(source.prefix.length)));
+    if (found.length < 2) return found[0];
+    const winner = shared.winner(key, gives === givesRow);
+    return winner === undefined ? found.find(source => gives(source.part.table!.flat, key.slice(source.prefix.length))) : sources[winner];
   };
   const route = (key: string, gives: (flat: FlatValues, key: string) => boolean): [Part, string] | undefined => {
     const source = sourceOf(key, gives);
@@ -5652,36 +5619,59 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   const counts = { repeats: 0, differing: 0 };
   const conflictLayers: Layer<string>[] = [];
   const conflicts = layered(conflictLayers);
+  // Each row two give's fields so far, by its key
+  const rowsGiven = new Map<string, Map<string, Field>>();
   sources.forEach(({ part, prefix }, i) => {
-    // A cut table with no key given again warns of nothing (see cutTable),
-    // and one that gives a key another gives, as its source, warns of that
-    // alone. A key an earlier table's conflict has, a value's of one and a
-    // row's of the other, keeps it
-    if (!part.quiet) tellRepeats(part.table!.repeats(shared.meet && conflictLayers.length ? key => conflicts.has(prefix + key) : undefined), prefix, counts, warnings, conflictLayers);
-    const found = shared.warn(i, counts, warnings, conflicts);
-    if (found.size) conflictLayers.push({ find: key => found.get(key)?.(), list: () => found.keys(), has: key => found.has(key) });
+    // A key an earlier table's conflict has, a value's of one and a row's of
+    // the other, keeps it
+    const taken = shared.meet && conflictLayers.length ? (key: string) => conflicts.has(prefix + key) : undefined;
+    const own = shared.values(i), rows = new Map<string, Map<string, Field>>();
+    for (const key of shared.rows(i)) {
+      const had = rowsGiven.get(prefix + key);
+      if (had) rows.set(key, had);
+      else rowsGiven.set(prefix + key, part.table!.rowGiven(key));
+    }
+    tellRepeats(part.table!.repeats(taken, own.size || rows.size ? { values: own, rows } : undefined), prefix, counts, warnings, conflictLayers);
   });
   if (counts.repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(counts.repeats));
   if (counts.differing > MAX_REPEAT_WARNINGS) warnings.push(moreDiffering(counts.differing));
   if (book.truncated) warnings.push(workbookTruncated());
   if (over) warnings.push(workbookOverBudget());
+  const isAlias = (key: string) => {
+    const at = route(key, givesValue);
+    return !!at && !!at[0].table!.flat.lazy.alias?.(at[1]);
+  };
+  // Its keys but its format aliases', one of which another source gives as
+  // a value where the alias is, as flattenTree sets it there
+  function* valueKeys(): Generator<string> {
+    if (!shared.aliased) yield* listed(flat => flat.lazy.valueKeys?.() ?? flat.values.keys());
+    else for (const key of values.keys()) if (!isAlias(key)) yield key;
+  }
   let columns: Set<string> | undefined;
   // Each source's table as compared with another file's, but where two give
-  // one key, or one is cut short, whose view is of every row
+  // one key
   const met: TableSource[] = [];
   if (!shared.meet) for (const { part, prefix } of sources) {
-    const { view } = part.table!.flat.lazy;
-    if (!view) break;
-    const conflicts = part.quiet ? undefined : part.table!.repeats().conflicts;
+    const view = part.table!.flat.lazy.view!;
+    const { conflicts } = part.table!.repeats();
     if (conflicts) view.conflictAt = conflicts.at;
     met.push({ prefix, view });
   }
   return { values, lists: new Map(), rows, warnings, ...(conflictLayers.length ? { conflicts } : {}), cells, headers, lazy: {
     get columns() {
-      // A source's rows' fields, but those of a row an earlier source gives
-      return columns ??= new Set(sources.flatMap(({ part, prefix }, i) => (shared.shadows(i)
-        ? [...part.table!.flat.rows].flatMap(([key, row]) => (shared.later(i, prefix + key, true) ? [] : [...row.fields.keys()]))
-        : [...part.table!.flat.lazy.columns])));
+      // A source's rows' fields, but those of a row another source gives
+      return columns ??= new Set(sources.flatMap(({ part, prefix }, i) => {
+        const { rows, lazy } = part.table!.flat;
+        if (!shared.loses(i)) return [...lazy.columns];
+        const names = new Set<string>();
+        for (const key of rows.keys()) {
+          if ((shared.winner(prefix + key, true) ?? i) !== i) continue;
+          const { fields } = lazy.view!.columnRows.has(key) ? rows.get(key)! : lazy.peekRow!(key)!;
+          for (const name of fields.keys()) names.add(name);
+          if (names.size === lazy.columns.size) break;
+        }
+        return [...names];
+      }));
     },
     ...(met.length === sources.length ? { sources: met } : {}),
     peekRow(key, only) {
@@ -5692,12 +5682,9 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
       const at = route(key, givesValue);
       return at && at[0].table!.flat.lazy.peekValue?.(at[1]);
     },
-    alias(key) {
-      const at = route(key, givesValue);
-      return !!at && !!at[0].table!.flat.lazy.alias?.(at[1]);
-    },
-    valueKeys: () => listed(flat => flat.lazy.valueKeys?.() ?? flat.values.keys()),
-    keysEnding: may => listed(flat => flat.lazy.keysEnding!(may)),
+    alias: isAlias,
+    valueKeys,
+    keysEnding: may => (shared.aliased ? valueKeys() : listed(flat => flat.lazy.keysEnding!(may))),
     endings() {
       const endings = new Set<string>();
       for (const { table } of tables) {

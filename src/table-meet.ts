@@ -128,8 +128,8 @@ interface Table { file: string; view: TableView; rows?: Int32Array }
  * TablesMet), the place, plus one, of the first cell that gives it, its
  * table's start and its row there, of the first `merged` of them; none of
  * the first table's rows where that gives the name, as it's their first. `known`: 1
- * for each row whose value the set has a conflict of. `some`: whether a
- * table's rows may lack it, so the first's givers are numbered too.
+ * for each row whose value the set has a conflict of. `some`: whether the
+ * first table's rows may lack it, so its givers are numbered too.
  */
 interface Column { owners: number[]; merged: number; some?: boolean; giver?: PlacedNumbers<Int32Array>; known?: PlacedNumbers<Uint8Array> }
 
@@ -143,6 +143,11 @@ interface Shared { c: number; name: string; alias: boolean; column: Column; from
  *  or data set's one, or of a workbook each sheet's, under its name, and its
  *  first's under none too */
 export interface TableSource { prefix: string; view: TableView }
+
+/** Whether a table's row lacks a column's field (see TableView.gives) */
+function lacks(view: TableView, r: number, { alias, c }: { alias: boolean; c: number }): boolean {
+  return (alias || view.ragged) && !view.gives(r, c);
+}
 
 /** The hash of a name's last part, past its last dot (see keyHash) */
 function tailHash(name: string): number {
@@ -386,7 +391,7 @@ export class TablesMet {
       if (first === this.tables.length || this.tables[first].file === file || asColumn && (asColumn.get(r) ?? first) < first) continue;
       let by = -1, many = false;
       for (const one of shared) {
-        if (one.alias && !view.gives(r, one.c)) continue;
+        if (lacks(view, r, one)) continue;
         const place = this.rowGiver(one, row, first, view, r);
         if (place < 0 || this.sameAs(one, place, view, r)) continue;
         if (by < 0) by = this.last;
@@ -408,18 +413,18 @@ export class TablesMet {
   private namedBy(shared: Shared[], row: number, first: number, view: TableView, r: number): number {
     const by = new Map<string, number>();
     for (const one of shared) {
-      const place = one.alias && !view.gives(r, one.c) ? -1 : this.rowGiver(one, row, first, view, r);
+      const place = lacks(view, r, one) ? -1 : this.rowGiver(one, row, first, view, r);
       if (place >= 0 && !this.sameAs(one, place, view, r)) by.set(one.name, this.last);
     }
     const all = new Set<string>();
     const key = view.key(r);
     let own = 0;
-    for (const { alias, c } of view.fields) if (!alias || view.gives(r, c)) own++;
+    for (const field of view.fields) if (!lacks(view, r, field)) own++;
     for (let i = first; i < this.tables.length && all.size <= own; i++) {
       const { file, view: theirs } = this.tables[i];
       if (i > first && file === this.tables[first].file) continue;
       const at = theirs.row(key);
-      if (at !== undefined) for (const { name, alias, c } of theirs.fields) if (!alias || theirs.gives(at, c)) all.add(name);
+      if (at !== undefined) for (const field of theirs.fields) if (!lacks(theirs, at, field)) all.add(field.name);
     }
     if (all.size <= own) for (const name of all) if (by.has(name)) return by.get(name)!;
     return by.values().next().value!;
@@ -434,6 +439,7 @@ export class TablesMet {
       const r = order[n];
       for (const one of shared) {
         const { c, column } = one;
+        if (c && lacks(view, r, one)) continue;
         const place = this.giver(column, row);
         if (place < 0) continue;
         // This table's own two values, one the same as the earlier one's
@@ -508,7 +514,7 @@ export class TablesMet {
     for (const i of one.column.owners) {
       if (i <= table || this.tables[i].file === file) continue;
       const theirs = this.tables[i].view.row(view.key(r));
-      if (theirs !== undefined && (!one.alias || this.tables[i].view.gives(theirs, this.columnOf(one, i)))) return this.starts[i] + theirs;
+      if (theirs !== undefined && !lacks(this.tables[i].view, theirs, { alias: one.alias, c: this.columnOf(one, i) })) return this.starts[i] + theirs;
     }
     return -1;
   }
@@ -523,8 +529,9 @@ export class TablesMet {
   private merge(one: Shared, numbers: number): void {
     const { name, column, alias } = one;
     const { owners } = column;
-    // An alias's column past the header is some rows' alone
-    column.some ||= alias;
+    // An alias's column past the header is some rows' alone, as is one a
+    // table's cut short before
+    column.some ||= alias || this.tables[0].view.ragged;
     const implied = owners[0] === 0 && !column.some ? this.first : 0;
     for (; column.merged < owners.length; column.merged++) {
       const at = owners[column.merged];
@@ -535,13 +542,13 @@ export class TablesMet {
         const known = column.known ??= marks();
         for (let n = 0; n < rows!.length; n++) if (view.conflictAt(view.order[n], c)) known.set(rows![n], 1);
       }
-      if (at === 0 && !alias || implied === numbers) continue;
+      if (at === 0 && !column.some || implied === numbers) continue;
       const giver = column.giver ??= givers();
       const start = this.starts[at] + 1;
-      const c = alias ? this.columnOf(one, at) : 0;
+      const field = { alias, c: alias || view.ragged ? this.columnOf(one, at) : 0 };
       for (let n = 0; n < rows!.length; n++) {
         const row = rows![n];
-        if (alias && !view.gives(view.order[n], c)) continue;
+        if (lacks(view, view.order[n], field)) continue;
         if (row >= implied && !giver.get(row)) giver.set(row, start + view.order[n]);
       }
     }
