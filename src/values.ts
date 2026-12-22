@@ -3543,6 +3543,12 @@ function keyTree(lazy: LazyTable | undefined): TapeTree | TableTree | undefined 
   return lazy.tree ?? undefined;
 }
 
+/** For a test: whether a file's keys are found beside another's by their
+ *  places, not each by its key (see Meeting) */
+export function hasPlaces(flat: FlatValues): boolean {
+  return !!keyTree(flat.lazy);
+}
+
 /** A key's part to its first dot */
 function firstPart(key: string): string {
   const dot = key.indexOf('.');

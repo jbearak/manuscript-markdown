@@ -140,6 +140,7 @@ function isDateFormat(format: string): boolean {
 
 function classifyXlsxCellKind(cell: XLSX.CellObject, display: string, sourceFormat: string | undefined): HtmlTableCellSource['kind'] {
   if (cell.t === 'b') return 'boolean';
+  if (cell.t === 's') return 'text';
 
   const activeFormat = sourceFormat && typeof cell.v === 'number'
     ? selectExcelFormatSection(sourceFormat, cell.v)
@@ -540,6 +541,18 @@ function shownText(cell: XLSX.CellObject): string {
  * text Excel shows
  */
 export function valueCell(cell: XLSX.CellObject): { display: string; value: Value; date?: boolean } {
+  // A number in General, as most are, shows as SheetJS writes it, which it
+  // has: its format's sections aren't looked for in each cell
+  if (cell.t === 'n' && cell.w && (cell.z === undefined || cell.z === 'General') && Number.isFinite(cell.v)) {
+    const text = cell.w.trim();
+    return { display: text, value: { kind: 'number', text, excel: { raw: cell.v as number, kind: 'number', ...(cell.z ? { sourceFormat: cell.z } : {}) } } };
+  }
+  return formattedCell(cell);
+}
+
+/** A cell as valueCell reads it, by its format (see
+ *  classifyXlsxCellKind) */
+export function formattedCell(cell: XLSX.CellObject): ReturnType<typeof valueCell> {
   const display = shownText(cell);
   const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
   const kind = classifyXlsxCellKind(cell, display, sourceFormat);
