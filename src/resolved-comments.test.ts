@@ -209,6 +209,10 @@ describe('Resolve or Reopen Comment', () => {
     ['whose opener ends its line', 'Before.{>>\nno|te<<}', 'Before.{x}{>>\nnote<<}'],
     ['in an HTML comment', '<!-- a{>>no|te<<} -->', '<!-- a{>>note<<} -->'],
     ['in an HTML table, which holds it as text', '<table><tr><td>{==b==}{>>no|te<<}</td></tr></table>', '<table><tr><td>{==b==}{>>note<<}</td></tr></table>'],
+    ['in a range an HTML comment hides', '<!-- {#1}wo|rd{/1} -->\n\n{#1}real{/1}\n\n{#1>>note<<}', '<!-- {#1}word{/1} -->\n\n{#1}real{/1}\n\n{#1>>note<<}'],
+    ['in one in text', 'a <!-- {#1}wo|rd{/1} --> {#1}real{/1}{#1>>note<<}', 'a <!-- {#1}word{/1} --> {#1}real{/1}{#1>>note<<}'],
+    ['on a range whose ID a hidden body has', '<!-- {#1>>old<<} -->\n\n{#1}wo|rd{/1}\n\n{#1>>real<<}', '<!-- {#1>>old<<} -->\n\n{#1}word{/1}\n\n{x}{#1>>real<<}'],
+    ['over a blank line', '{==a|==}{>>one\n\ntwo<<}{>>b<<}', '{==a==}{x}{>>one\n\ntwo<<}{>>b<<}'],
     ['in code', '`{==b==}{>>no|te<<}`', '`{==b==}{>>note<<}`'],
   ])('%s', (_, before, after) => {
     expect(toggled(before)).toBe(after);

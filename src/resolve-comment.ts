@@ -1,8 +1,10 @@
 import type * as vscode from 'vscode';
+import { computeMarkdownRegions } from './code-regions';
 import { RESOLVED_MARKER } from './critic-markup';
 import { maskFrontmatter } from './frontmatter';
-import type { CriticSpan } from './inline-syntax';
-import { codeOutsideComments, readDocumentParts } from './lsp/notes-as-text';
+import { commentEnds } from './inline-html-comments';
+import { type CriticSpan, criticSpanAt } from './inline-syntax';
+import { readDocumentParts } from './lsp/notes-as-text';
 import { isEscapedAt } from './math-delimiters';
 import { type MdRun, type MdToken, parseMd } from './md-to-docx-parse';
 
@@ -59,13 +61,28 @@ function readByExport(text: string, threads: readonly Thread[]): Thread[] {
 }
 
 /** The comment threads of the Markdown and the ranges of those with an ID,
- *  in the document and in its notes, but not those in code */
+ *  in the document and in its notes, but not those in code or an HTML comment */
 function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: string; start: number; end: number }> } {
   const spans: Array<{ span: CriticSpan; start: number; contentStart: number; end: number }> = [];
   readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
-    codeOutsideComments(source, (span, at) => spans.push({
-      span, start: offset(at), end: offset(span.end), contentStart: span.kind === 'comment' ? offset(span.contentStart) : -1,
-    }), inNote);
+    const state = { src: source, posMax: source.length };
+    let htmlEnds: Int32Array | undefined;
+    computeMarkdownRegions(source, {
+      html: 'all', inlineBlocks: 'separate', exportQuotes: inNote,
+      onInlineMarker(at, block) {
+        if (!block) return;
+        if (source[at] === '<') {
+          // An HTML comment hides the syntax in it
+          if (!source.startsWith('<!--', at) || /^<!---?>/.test(source.slice(at, at + 6))) return;
+          const close = (htmlEnds ??= commentEnds(source))[at + 4];
+          return close < 0 || close + 3 > block.end ? undefined : close + 3;
+        }
+        const span = criticSpanAt(state, at);
+        if (!span) return;
+        spans.push({ span, start: offset(at), end: offset(span.end), contentStart: span.kind === 'comment' ? offset(span.contentStart) : -1 });
+        return span.kind === 'comment' ? span.end : undefined;
+      },
+    });
   });
   spans.sort((a, b) => a.start - b.start);
   const threads: Thread[] = [];
