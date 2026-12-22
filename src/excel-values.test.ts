@@ -172,7 +172,7 @@ describe('header-row', () => {
     const read = flattenTable('Table 1\nterm,est\nage,1.2\n', ',', 1);
     expect([...read.values].map(([key, { value, line }]) => [key, value.kind === 'missing' ? null : value.text, line]))
       .toEqual([['age', '1.2', 2], ['age.est', '1.2', 2]]);
-    expect(read.cells?.get('B3')).toEqual({ value: { kind: 'number', text: '1.2' }, line: 2 });
+    expect(read.cells?.get('B3')).toEqual({ value: { kind: 'number', text: '1.2' }, line: 2, heading: 'est' });
     expect(read.cells?.get('A1')).toEqual({ value: { kind: 'string', text: 'Table 1' }, line: 0 });
   });
 
