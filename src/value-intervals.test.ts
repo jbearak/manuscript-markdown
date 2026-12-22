@@ -395,13 +395,47 @@ describe('an interval beside its estimate', () => {
     expect(show(json({ estimate: 2, extra: '1 to 3' })).text).toBeUndefined();
   });
 
-  test('an age group is a label, while a first column of limits can supply the interval', () => {
-    const groups = csv('Age group,score,limits\n18-24,20,19 to 21\n25-29,27,');
-    expect(show(groups, '18-24.score')).toEqual({ text: '20 (19 to 21)' });
-    expect(shownValue(groups, 'B3', { format: 'est-ci' }, 'cell').text).toBeUndefined();
+  test('an age group is a label even under a blank heading, while a first column of limits can supply the interval', () => {
+    for (const heading of ['Age group', '']) {
+      const groups = csv(heading + ',score,limits\n18-24,20,19 to 21\n25-29,27,');
+      expect(show(groups, '18-24.score')).toEqual({ text: '20 (19 to 21)' });
+      expect(show(groups, '25-29.score').text).toBeUndefined();
+      expect(shownValue(groups, 'B3', { format: 'est-ci' }, 'cell').text).toBeUndefined();
+      expect(shownValue(groups, 'B3', { format: 'est-ci', ci: 'left' }, 'cell')).toEqual({ text: '27 (25 to 29)' });
+    }
     for (const heading of ['Limits', '95% CI']) {
       expect(shownValue(csv(heading + ',score\n1 to 3,2'), 'B2', { format: 'est-ci' }, 'cell')).toEqual({ text: '2 (1 to 3)' });
     }
+  });
+
+  test('a missing or malformed interval cannot silently borrow the next model’s limits', () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+      [null, 'M1', 'L1', 'M2', 'L2'],
+      ['age', 2, '1 to 3', 2.5, null],
+      ['sex', 2, '1 to 3', 2.5, '3 to 1'],
+      ['wt', null, 2, '1 to 3', 2.5],
+      ['18-24', 20, '19 to 21', null, null],
+      ['25-29', 27, null, null, null],
+    ]), 'Model');
+    try {
+      for (const eager of [false, true]) {
+        readTablesEagerly(eager);
+        const set = read('r.xlsx', new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })));
+        for (const [address, key] of [['D2', 'age.M2'], ['D3', 'sex.M2'], ['C4', 'wt.L1']]) {
+          expect(show(set, key).warning).toContain('ci=');
+          expect(shownValue(set, address, { format: 'est-ci' }, 'cell').warning).toContain('ci=');
+        }
+        expect(show(set, 'age.M2', 'est-ci', { ci: 'left' })).toEqual({ text: '2.5 (1 to 3)' });
+        expect(show(set, '18-24.M1')).toEqual({ text: '20 (19 to 21)' });
+        expect(shownValue(set, 'B6', { format: 'est-ci' }, 'cell').text).toBeUndefined();
+      }
+    } finally {
+      readTablesEagerly(false);
+    }
+    const p = csv('term,score,limits,p.value\nage,0.03,0.01 to 0.05,0.02');
+    expect(show(p, 'age.score')).toEqual({ text: '0.03 (0.01 to 0.05)' });
+    expect(shownValue(p, 'B2', { format: 'est-ci' }, 'cell')).toEqual({ text: '0.03 (0.01 to 0.05)' });
   });
 
   test('preview, editor and Word use the same source and keep the shortcode on import', async () => {

@@ -212,18 +212,28 @@ type Neighbour = (origin: Candidate, side: Side) => Candidate | undefined;
 function beside(origin: Candidate | undefined, neighbour: Neighbour, side?: Side): Search {
   if (!origin?.parsed.est) return { error: 'Choose a point estimate with est=.' };
   const point = origin.parsed.est;
-  const choices: Bounds[] = [];
+  const choices: { bounds: Bounds; direction: Side }[] = [];
   for (const direction of side ? [side] : ['left', 'right'] as const) {
     const next = neighbour(origin, direction);
     if (!side && next?.field.rowLabel && !next.parsed.kind) continue;
     const bounds = next && interval(next);
-    if (bounds && !bounds.packed) choices.push(bounds);
+    if (bounds && !bounds.packed) choices.push({ bounds, direction });
     else if (side) return { error: 'No interval to the ' + side + ' of ' + origin.name + '. Use a cell containing only the limits.' };
   }
-  if (choices.length < 2) return { bounds: choices[0] };
-  const inside = choices.filter(b => b.lo.part.number <= point.number && point.number <= b.hi.part.number);
-  if (inside.length === 1) return { bounds: inside[0] };
-  return { error: 'Intervals on both sides. Choose with ci=left or ci=right.' };
+  if (side || !choices.length) return { bounds: choices[0]?.bounds };
+  const contains = (b: Bounds, p: Part) => b.lo.part.number <= p.number && p.number <= b.hi.part.number;
+  const fits = choices.length === 1 ? choices : choices.filter(c => contains(c.bounds, point));
+  if (fits.length !== 1) return { error: 'Intervals on both sides. Choose with ci=left or ci=right.' };
+  const { bounds, direction } = fits[0];
+  // In an estimate/CI/estimate/CI table the last CI may be missing.
+  // Don't silently assign the first CI to both estimates. The cell on
+  // the far side is only a check, never a source of limits.
+  const other = neighbour(bounds.lo.from, direction);
+  if (other?.parsed.est && !other.parsed.lo && !other.field.rowLabel && contains(bounds, other.parsed.est)
+      && !readsAsP(other.field.heading ?? '') && !['n', 'se', 'stderror', 'sd', 'df'].includes(other.scale)) {
+    return { error: 'The same interval also fits ' + other.name + '. If it belongs to this estimate, use ci=' + direction + '.' };
+  }
+  return { bounds };
 }
 
 function mapping(options: Mapping, row: LoadedRow | undefined, warnings: string[]): Mapping {
@@ -359,11 +369,16 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (other?.source.file === file && other?.prefix === cell.prefix) return candidate(other.key, other.field);
   };
   const neighbour: Neighbour = (origin, side) => {
-    const address = cell ? origin.name.slice(cell.prefix.length) : origin.field.address;
+    const address = origin.field.address ?? (cell && origin.name.slice(cell.prefix.length));
     if (!address || !file || prefix === undefined) return;
     const next = set.beside(file, prefix, address, side === 'left' ? -1 : 1);
-    // Row numbers in an address such as C90 aren't confidence levels.
-    if (next) return { ...candidate(next.field.intervalHeading ?? '', next.field), name: next.key };
+    if (!next) return;
+    // Only an interval heading or the limits themselves can give a level,
+    // never a row number such as C90 or a model number such as Model 90.
+    const other = candidate(next.heading ?? '', next);
+    if (!other.interval) other.level = undefined;
+    other.name = next.address;
+    return other;
   };
   const warnings = result.warnings;
   result.template = template.text;

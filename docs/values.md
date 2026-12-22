@@ -318,7 +318,9 @@ With `values: tables.xlsx`, either shortcode gives **41.4% (37.2% to 45.8%)**.
 
 To choose a side yourself, use `{{< cell B2 format=est-ci ci=right >}}` for this table. If you swap columns B and C, the estimate moves to C2. The named key stays the same and the limits are now on its left, so you can write `{{< var Weekend_visits.Autumn format=est-ci ci=left >}}`.
 
-The reader checks the cells immediately to the left and right when it has no interval from the estimate, named fields or the rows below. It skips row labels such as the age group `18–24` and results that include their own estimates. If both sides give intervals, it uses the only one that contains the estimate. If both or neither contain it, the shortcode stays visible with a warning.
+The reader checks the cells immediately to the left and right when it has no interval from the estimate, named fields or the rows below. It skips labels in the table’s first column, such as the age group `18–24`, even under a blank heading. It also skips results that include their own estimates.
+
+If both sides give intervals, the reader looks for just one that contains the estimate. If both or neither contain it, or the same interval also fits another estimate on its far side, the shortcode stays visible with a warning. Check which result the limits belong to and choose `ci=left` or `ci=right`.
 
 Use `ci=left` if the first column holds limits under a heading the reader takes for a row label. Where `ci=` already names a field called `left` or `right`, it keeps that meaning.
 

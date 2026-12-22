@@ -67,8 +67,8 @@ export interface Field {
   /** The table address behind a named value, as its own file indexes it.
    *  A CSV record can span lines, and a sheet's grid can skip blank rows. */
   address?: string;
-  /** A physical cell's interval heading, as '90% CI' or 'IQR'. */
-  intervalHeading?: string;
+  /** A physical cell's heading, as '90% CI' or 'p.value'. */
+  heading?: string;
   /** A row label such as an age group can look like an interval. */
   rowLabel?: true;
   value: Value;
@@ -109,7 +109,7 @@ export interface ValueSet {
    *  or TSV file or a workbook's first sheet, after the file's prefix,
    *  with the key as the file writes it, as `Results.B2` */
   cells: Map<string, { key: string; value: Value; source: ValueSource; field: Field; prefix: string }>;
-  beside(file: string, prefix: string, address: string, step: -1 | 1): { key: string; field: Field } | undefined;
+  beside(file: string, prefix: string, address: string, step: -1 | 1): (Field & { address: string }) | undefined;
   format: ValueFormat;
   /** Keys given twice with different values, which show their shortcode,
    *  each with its warning, as a wrong number mustn't show silently */
@@ -458,7 +458,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (column < 0) return;
     const key = address.slice(0, dot) + columnLetters(column) + match[2];
     const field = cellFiles.find(source => source.file === file && source.prefix === prefix)?.cells.get(key);
-    if (field) return { key, field };
+    if (field) return { ...field, address: key };
   }
   function entry(full: string): IndexedField | undefined {
     for (const { read, prefix, file } of loaded) {
@@ -3252,16 +3252,10 @@ function columnIndex(letters: string): number {
   return c - 1;
 }
 
-// The address alone says nothing about the interval's level or kind.
-// Retain the heading only where it describes an interval.
-function intervalHeading(text: string): string | undefined {
-  return text && fieldName(keyName(text)).interval ? text : undefined;
-}
-
-// A first column headed "Limits" can itself hold the intervals. A
-// labelled key column such as "Age group" normally holds row labels.
+// Row labels often have a blank heading, as R writes them. An interval
+// heading in the same place can name the limits themselves.
 function labelsRows(heading: string): boolean {
-  return !!heading && !intervalHeading(heading) && !/\b(?:bounds|limits)\b/i.test(heading);
+  return !fieldName(keyName(heading)).interval && !/\b(?:bounds|limits)\b/i.test(heading);
 }
 
 /**
@@ -3373,7 +3367,6 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   // Keep blank-key continuations in order, including standard errors.
   // Share these between address and key lookups. A gap ends the run.
   const previous = new Map<number, Field>();
-  const intervals = new Map([...names.keys()].map(c => [c, intervalHeading(text(start, c))]));
   const labelled = labelsRows(text(start, keyColumn));
   let lastRow = -1;
   for (const r of numbers) {
@@ -3381,7 +3374,8 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
     lastRow = r;
     for (const [c, cell] of rows.get(r)!.cells) {
       if (r > start && span.has(c)) cell.field.span = span.get(c);
-      if (r > start && intervals.get(c)) cell.field.intervalHeading = intervals.get(c);
+      const heading = r > start && text(start, c);
+      if (heading) cell.field.heading = heading;
       if (r > start && c === keyColumn && labelled) cell.field.rowLabel = true;
       const above = previous.get(c);
       if (above) above.below = cell.field;
@@ -4820,7 +4814,6 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   };
   // A cell's field by its address, the one the cells below it point to
   const cellFields = new Map<number, Field>();
-  const intervals = new Map<number, string | undefined>();
   const labelled = labelsRows(under(0));
   const hasCell = (r: number, c: number) => r < grid.length && grid.has(r, c);
   // A cell's bound past the header, where its column's heading spans two
@@ -4851,12 +4844,11 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     for (let k = nextBelow(r, c); k >= 0 && !cellFields.has(k * width + c); k = nextBelow(k, c)) run.push(k);
     const after = nextBelow(run.at(-1)!, c);
     let below = after >= 0 ? cellFields.get(after * width + c) : undefined;
-    if (!intervals.has(c)) intervals.set(c, intervalHeading(under(c)));
-    const heading = intervals.get(c);
+    const heading = under(c);
     for (let i = run.length - 1; i >= 0; i--) {
       const k = run[i];
       const field: Field = { value: valueAt(k, c), line: grid.line(k), ...grid.extra?.(k, c), ...spanOf(k, c),
-        ...(k > start && heading ? { intervalHeading: heading } : {}),
+        ...(k > start && heading ? { heading } : {}),
         ...(k > start && c === 0 && labelled ? { rowLabel: true } : {}), ...(below ? { below } : {}) };
       cellFields.set(k * width + c, field);
       below = field;
