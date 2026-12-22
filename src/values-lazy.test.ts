@@ -3669,7 +3669,13 @@ describe('an object whose names start others', () => {
     // name it hasn't; and names each the start of the next
     const wide = JSON.stringify({ x: Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['k' + i, { v: 1 }])), ...Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['x.r' + i, { v: 2 }])) });
     const chain = JSON.stringify(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['a' + '.a'.repeat(i), { v: 1 }])));
-    for (const [name, text] of Object.entries({ wide, chain })) {
+    // 48,000 records by their terms, whose array starts as many names; and
+    // a name of 600,000 dots an object of many starts, and one within it
+    const records = '{"x":' + JSON.stringify(Array.from({ length: 48_000 }, (_, i) => ({ term: i ? 't' + i : 'k5', v: 1 }))) + ',' + Array.from({ length: 48_000 }, (_, i) => '"x.r' + i + '":{"v":2}').join(',') + '}';
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => ['k' + i, { v: 1 }]));
+    const dots = JSON.stringify({ x: many, ['x.' + 'a.'.repeat(600_000) + 'b']: 2 });
+    const within = JSON.stringify({ x: { ...many, ['a.'.repeat(600_000) + 'b']: 1 }, 'x.sq': 2 });
+    for (const [name, text] of Object.entries({ wide, chain, records, dots, within })) {
       const started = performance.now();
       const read = flattenJson(text) as FlatValues;
       expect([name, read.values.has('x.k5.v') || read.values.has('a.a.v')]).toEqual([name, true]);
@@ -3678,6 +3684,23 @@ describe('an object whose names start others', () => {
       expect([name, took < (process.env.CI ? 18_000 : 3000) ? 'in time' : took]).toEqual([name, 'in time']);
     }
   }, 120_000);
+});
+
+test('an object\'s names that share a hash are each told as a start of another', () => {
+  // `costarring` and `liquid` have one hash (see keyHash)
+  for (const pair of [['costarring', 'liquid'], ['liquid', 'costarring']]) {
+    for (const start of pair) {
+      const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => ['k' + i, { v: 1 }]));
+      const object = { ...many, [pair[0]]: { v: 1 }, [pair[1]]: { v: 1 }, [start + '.v']: 2 };
+      for (const text of [JSON.stringify(object), JSON.stringify({ x: object, ['x.' + start + '.v']: 3 })]) {
+        readTablesEagerly(true);
+        const eager = snapshot(flattenJson(text) as FlatValues);
+        readTablesEagerly(false);
+        expect(snapshot(flattenJson(text) as FlatValues)).toEqual(eager);
+        expect([...eager.warnings, ...eager.conflicts].join()).toContain(start + '.v');
+      }
+    }
+  }
 });
 
 describe('a document\'s values from files of one study, JSON, YAML and CSV, their keys found beside each other\'s', () => {

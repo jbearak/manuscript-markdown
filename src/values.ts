@@ -21,7 +21,7 @@ import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
 import { READ_MISSING, READ_NUMBER, READ_OTHER, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import { samePlainText, TableFiles, type TableSource } from './table-meet';
-import { HashFilter, isPlace, keyHash, Meeting, NodeMarks, PlaceBits, ROW_OF_MANY, ROW_SAME, sameValue, treeOf, type TableTree, TapeTree } from './value-meet';
+import { HashFilter, isPlace, keyHash, Meeting, NO_HASH, NodeMarks, PlaceBits, rangeHash, ROW_OF_MANY, ROW_SAME, sameValue, treeOf, type TableTree, TapeTree } from './value-meet';
 import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
@@ -2073,6 +2073,56 @@ function jsonLeaf(tape: ValueTape, id: number): Value {
 }
 
 /**
+ * Names, each with what it names, and which of them a longer one starts
+ * with, or start with it, before a dot: told in time in the longer one's
+ * length, however many dots it has, and not in the names' number.
+ */
+class NameIndex {
+  readonly at = new Map<string, number>();
+  /** A name by its hash, one of those that share it */
+  private byHash: Map<number, string> | undefined;
+  private sorted: string[] | undefined;
+
+  /** Each of the names that `name` starts with before a dot, shortest first */
+  *startsOf(name: string): Generator<string> {
+    let dot = name.indexOf('.');
+    if (dot < 0) return;
+    if (!this.byHash) {
+      this.byHash = new Map();
+      for (const own of this.at.keys()) this.byHash.set(rangeHash(own, 0, own.length), own);
+    }
+    let hash = NO_HASH;
+    for (let k = 0; dot >= 0; dot = name.indexOf('.', dot + 1)) {
+      hash = rangeHash(name, k, dot, hash);
+      k = dot;
+      const own = this.byHash.get(hash);
+      if (own === undefined) continue;
+      if (own.length === dot && name.startsWith(own)) yield own;
+      // Another of its hash may be the start, made only to tell so
+      else if (this.at.has(name.slice(0, dot))) yield name.slice(0, dot);
+    }
+  }
+
+  /** Whether one of the names starts with `name` and a dot */
+  opens(name: string): boolean {
+    const sorted = this.sorted ??= [...this.at.keys()].sort();
+    const start = name + '.';
+    let low = 0, high = sorted.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (sorted[mid] < start) low = mid + 1;
+      else high = mid;
+    }
+    return low < sorted.length && sorted[low].startsWith(start);
+  }
+
+  /** Whether one of them is `name`, or starts with it, or it with one */
+  meets(name: string): boolean {
+    return this.at.has(name) || !this.startsOf(name).next().done || this.opens(name);
+  }
+}
+
+/**
  * A tape's names as keys' parts, and its data frames' records by their
  * terms, as flattenTree keys them; or a NotLazy thrown where two of its
  * keys could be one, which flattenTree would warn of, or keep the first
@@ -2114,12 +2164,9 @@ function tapeKeys(tape: ValueTape): TapeKeys {
           }
           return false;
         }
-        const { at, starts } = namesOf(id);
-        if (at.has(rest) || starts.has(rest)) return true;
-        for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
-          const member = at.get(rest.slice(0, dot));
-          if (member !== undefined && within(member, dot)) return true;
-        }
+        const names = namesOf(id);
+        if (names.at.has(rest) || names.opens(rest)) return true;
+        for (const start of names.startsOf(rest)) if (within(names.at.get(start)!, start.length)) return true;
         return false;
       }
       if (n === 0) return false;
@@ -2132,22 +2179,25 @@ function tapeKeys(tape: ValueTape): TapeKeys {
       const head = firstPart(rest);
       if (isPlace(head, n) && (head === rest || holds(child(id, Number(head)), rest.slice(head.length + 1)))) return true;
       // By a record's term, not told further
-      if (found) for (const term of found.keys()) if (partsMeet(term, rest)) return true;
-      return false;
+      return !!found && termNames(id, found).meets(rest);
     }
   };
-  // A large object's members by their names, and their names' starts, each
-  // to one of its dots, and an array's records' terms, each found once
-  const objectNames = new Map<number, { at: Map<string, number>; starts: Set<string> }>();
+  // A large object's members by their names, an array's records by their
+  // terms, and those terms, each found once
+  const indexes = new Map<number, NameIndex>();
   const namesOf = (id: number) => {
-    let found = objectNames.get(id);
+    let found = indexes.get(id);
     if (!found) {
-      objectNames.set(id, found = { at: new Map(), starts: new Set() });
-      for (let k = 0, n = count(id); k < n; k++) {
-        const own = key[name[child(id, k)]];
-        found.at.set(own, child(id, k));
-        for (let dot = own.indexOf('.'); dot >= 0; dot = own.indexOf('.', dot + 1)) found.starts.add(own.slice(0, dot));
-      }
+      indexes.set(id, found = new NameIndex());
+      for (let k = 0, n = count(id); k < n; k++) found.at.set(key[name[child(id, k)]], child(id, k));
+    }
+    return found;
+  };
+  const termNames = (id: number, terms: Map<string, number>) => {
+    let found = indexes.get(id);
+    if (!found) {
+      indexes.set(id, found = new NameIndex());
+      for (const [term, k] of terms) found.at.set(term, k);
     }
     return found;
   };
@@ -2192,16 +2242,15 @@ function tapeKeys(tape: ValueTape): TapeKeys {
           if (head) heads.push(a);
         }
       } else {
-        const at = new Map<string, number>();
-        names.forEach((id, k) => at.set(key[id], k));
-        if (at.size < n) throw NAMES_MEET;
+        const index = new NameIndex();
+        names.forEach((id, k) => index.at.set(key[id], k));
+        if (index.at.size < n) throw NAMES_MEET;
         const isHead = new Set<number>();
-        for (const part of at.keys()) {
-          for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) {
-            const head = at.get(part.slice(0, dot));
-            if (head === undefined) continue;
+        for (const part of index.at.keys()) {
+          for (const start of index.startsOf(part)) {
+            const head = index.at.get(start)!;
             isHead.add(head);
-            pair(head, part, dot);
+            pair(head, part, start.length);
           }
         }
         pushAll(heads, [...isHead].sort((a, b) => a - b));

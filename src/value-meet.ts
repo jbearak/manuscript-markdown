@@ -22,7 +22,7 @@ export function sameValue(a: Value, b: Value): boolean {
 }
 
 /** The hash of no characters, FNV-1a's */
-const NO_HASH = 0x811c9dc5;
+export const NO_HASH = 0x811c9dc5;
 
 /** A key's hash, FNV-1a of its characters, so a longer key's goes on from
  *  its start's */
@@ -35,8 +35,7 @@ export function keyHash(key: string): number {
 /** The hash of a text's characters `from` to `to`, as keyHash's, apart, as
  *  bounds given keyHash, which hashes a file's every name, take it a third
  *  longer */
-export function rangeHash(text: string, from: number, to: number): number {
-  let h = NO_HASH;
+export function rangeHash(text: string, from: number, to: number, h: number = NO_HASH): number {
   for (let k = from; k < to; k++) h = Math.imul(h ^ text.charCodeAt(k), 0x01000193);
   return h;
 }
