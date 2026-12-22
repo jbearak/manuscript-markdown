@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { cellObject, valueCell, valueWorkbook } from './xlsx-parser';
 import { parseCsv, scanCsv } from './csv-parser';
-import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, hasPlaces, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, hasPlaces, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setRecentTermCells, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
 
 // CI takes up to seven times as long as a laptop, past the 5 s a test has
 setDefaultTimeout(120_000);
@@ -2390,6 +2390,17 @@ const MODEL_KEYS = ['x', 'x._1_', 'x._1_.estimate', 'x._1_.std.error', 'x.estima
 const isModels = (flat: FlatValues) => !!flat.lazy?.models;
 
 describe('a table of modelsummary\'s layout', () => {
+  afterEach(() => setRecentTermCells());
+  test('of many models and a statistic of a long name keeps no name of each of each', () => {
+    const text = 'part,term,statistic,' + Array.from({ length: 2000 }, (_, m) => 'M' + m).join(',') + '\nestimates,x,' + 's'.repeat(200_000);
+    Bun.gc(true);
+    const before = process.memoryUsage().rss;
+    const read = flattenTable(text, ',') as FlatValues;
+    expect(read.lazy).toBeDefined();
+    // A few MB, where a name of each model's statistic took 400
+    expect((process.memoryUsage().rss - before) / 2 ** 20).toBeLessThan(150);
+  });
+
   test('is read lazily as the eager reader reads it, on 5000 random tables', () => {
     const next = random(20271340);
     const counts = { models: 0, one: 0, numbered: 0, dotted: 0, shadowed: 0, parens: 0, twice: 0, eager: 0 };
@@ -2399,6 +2410,8 @@ describe('a table of modelsummary\'s layout', () => {
       readTablesEagerly(true);
       const eager = flattenTable(text, ',', headerRow);
       readTablesEagerly(false);
+      // Half of them as a table of more cells than are kept is read
+      setRecentTermCells(i % 2 ? 0 : undefined);
       const lazy = flattenTable(text, ',', headerRow);
       const keys = [...MODEL_KEYS, ...[...eager.values.keys(), ...eager.rows.keys()].flatMap(key => [key, key + '.x', key.replace(/\.[^.]*$/, '')])];
       const more = (flat: FlatValues) => ({ look: lookups(flat, keys), columns: lazy.lazy && [...lazy.lazy === flat.lazy ? flat.lazy!.columns : new Set([...flat.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
@@ -2456,6 +2469,7 @@ describe('a table of modelsummary\'s layout', () => {
       readTablesEagerly(true);
       const eager = look('/p/eager' + i + '.md');
       readTablesEagerly(false);
+      setRecentTermCells(i % 2 ? 0 : undefined);
       const lazy = look('/p/lazy' + i + '.md');
       expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
       if (!models) continue;
@@ -4507,6 +4521,12 @@ describe('a document\'s values from many files that share rows and a column', ()
     })],
     ['a table and 5 JSON files of 40 ids of 4000 dots', 'csv', () => many(6, f => (f ? json : text)(rowsOf(40, r => 'a' + r % 5 + '.b'.repeat(4000) + r, ['v', 'w'], (r, c) => (c ? r * f : r))))],
     ['2 Stata matrices of 40,000 columns under two header rows', 'csv', () => many(2, f => [Array.from({ length: 40_001 }, (_, c) => (c ? 'eq' + c % 2 : '')), Array.from({ length: 40_001 }, (_, c) => (c ? 'v' + c : '')), ...['b', 'se', 'z'].map((key, r) => [key, ...Array.from({ length: 40_000 }, (_, c) => (c * 7 + r * f) % 100)])].map(row => row.join(',')).join('\n') + '\n')],
+    // Its keys one of each term in turn, each term's of 500 models
+    ['a modelsummary table of 500 models and a JSON file by model', 'csv', () => [
+      'part,term,statistic,' + Array.from({ length: 500 }, (_, m) => 'm' + m).join(',') + '\n' + Array.from({ length: 20 }, (_, t) => 'estimates,t' + t + ',estimate,' + Array.from({ length: 500 }, (_, m) => t + m).join(',')).join('\n') + '\n',
+      // Twice, as a model's value gives way to another file's unwarned of
+      ...many(2, () => JSON.stringify(Object.fromEntries(Array.from({ length: 500 }, (_, m) => Array.from({ length: 20 }, (_, t) => ['t' + t + '.m' + m, -1])).flat()))),
+    ]],
     ['4 modelsummary tables of 3000 terms', 'csv', () => many(4, f => 'part,term,statistic,(1),(2)\n' + Array.from({ length: 6000 }, (_, r) => ['estimates', 'x' + (r >> 1) + (r % 6 < 2 ? '.sq' : ''), r % 2 ? 'std.error' : 'estimate', r % 7 ? r : r + f, r].join(',')).join('\n') + '\n')],
     ['40 JSON files of 1500 rows of names <65 and >65', 'json', () => many(40, f => JSON.stringify(Object.fromEntries(Array.from({ length: 1500 }, (_, r) => ['r' + r, { '<65': r, '>65': r + 1, n: r % 7 ? r : r + f }]))))],
     ['600 small CSV files of the same rows', 'csv', () => many(600, f => text(rowsOf(100, r => 'r' + r, ['v', 'w'], (r, c) => (c && f === 599 ? -1 : r))))],

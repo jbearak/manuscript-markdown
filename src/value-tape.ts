@@ -143,27 +143,40 @@ export class TapeWriter {
     return id;
   }
 
+  /** The names of the members of the object open since `base` */
+  namesSince(base: number): Set<number> {
+    const names = new Set<number>();
+    for (let k = base; k < this.top; k++) names.add(this.name[this.stack[k]]);
+    return names;
+  }
+
   /** Adds the members of a mapping, or of each of a list of them, to the
-   *  object open since `base`, but those of a name it has, and of none of
-   *  the source after; the source, and what's left out, made leaves of
-   *  kind `none`, in no node; or false where it's no mapping */
-  merge(source: number, base: number, none: number): boolean {
+   *  object open, but those of a name `given`, which are the object's own
+   *  and each source's before, and then this one's too; the source, and
+   *  what's left out, made leaves of kind `none`, in no node; or false
+   *  where it's no mapping */
+  merge(source: number, given: Set<number>, none: number): boolean {
     if (this.size > this.most) return true;
     const at = this.first[source], n = this.children[at];
     if (this.kind[source] === TAPE_ARRAY) {
-      for (let k = 0; k < n; k++) if (this.kind[this.children[at + 1 + k]] !== TAPE_OBJECT || !this.merge(this.children[at + 1 + k], base, none)) return false;
+      for (let k = 0; k < n; k++) if (this.kind[this.children[at + 1 + k]] !== TAPE_OBJECT || !this.merge(this.children[at + 1 + k], given, none)) return false;
       this.kind[source] = none;
       return true;
     }
     if (this.kind[source] !== TAPE_OBJECT) return false;
-    const given = new Set<number>();
-    for (let k = base; k < this.top; k++) given.add(this.name[this.stack[k]]);
     this.kind[source] = none;
+    // Told as given once the source is read, so a name it gives twice is
+    // twice the object's
+    const added: number[] = [];
     for (let k = 0; k < n; k++) {
       const member = this.children[at + 1 + k];
       if (given.has(this.name[member])) this.drop(member, none);
-      else this.push(member);
+      else {
+        this.push(member);
+        added.push(this.name[member]);
+      }
     }
+    for (const name of added) given.add(name);
     return true;
   }
 

@@ -749,6 +749,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     for (;;) {
       if (s < le) {
         if (lines > 0 && s - at <= parent) return fail('multi-line-scalar');
+        // One a document's marker may start, at the file's own column
+        if (lines > 0 && s === at && (text.startsWith('---', s) || text.startsWith('...', s))) return fail('multi-line-scalar');
         if (double && joined && text.charCodeAt(s) === BACKSLASH) return fail('escape');
         joined = false;
         for (let q = s; q < le; q++) {
@@ -1037,7 +1039,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // the values of its merge keys, after its own; or -1, failed, for one
   // that's no mapping
   const mergeAll = (sources: number[], base: number): number => {
-    for (const source of sources) if (!tape.merge(source, base, Y_MISSING)) return fail('merge-key');
+    const given = tape.namesSince(base);
+    for (const source of sources) if (!tape.merge(source, given, Y_MISSING)) return fail('merge-key');
     merges += sources.length;
     return 0;
   };

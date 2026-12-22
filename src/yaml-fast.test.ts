@@ -566,6 +566,28 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
     expect(yamlTree('a: *b\nb: &b 1\n')).toStrictEqual({ error: 'Alias *b has no anchor before it at line 1' });
   }, 120_000);
 
+  test('leaves a quoted string with a line that may start a document to the package, in a flow collection too', () => {
+    for (const text of ['["a\n--- b", 1]\n', '{a: "x\n---\n y", b: 2}\n', '{a: \'x\n--- y\'}\n', '["a\n... b", 1]\n', '{a: "x\n...\n y"}\n']) {
+      expect(plainYamlTree(text)).toBeUndefined();
+      expect(packageYamlTree(text)).toHaveProperty('error');
+    }
+    // One the package reads
+    expect(packageYamlTree('["x\n---"]\n')).toHaveProperty('tree');
+    expect(plainYamlTree('["x\n---"]\n')).toBeUndefined();
+  });
+
+  test('reads a mapping that merges many in time in their number, a name one gives twice given twice', () => {
+    const many = Array.from({ length: 40_000 }, (_, k) => '<<: {k' + k + ': 1}\n').join('');
+    const listed = Array.from({ length: 20_000 }, (_, k) => 'd' + k + ': &d' + k + ' {k' + k + ': 1}\n').join('') + 'm:\n  <<: [' + Array.from({ length: 20_000 }, (_, k) => '*d' + k).join(', ') + ']\n';
+    for (const text of [many, listed]) {
+      const started = performance.now();
+      expect(plainYamlTree(text)).toHaveProperty('tree');
+      // Under 0.2 s, where each source told from every member before took 2 and 8
+      expect(performance.now() - started).toBeLessThan(process.env.CI ? 6000 : 1200);
+    }
+    for (const text of ['m:\n  <<: {a: 1}\n  <<: {a: 2, b: 3}\n  b: 4\n  <<: [{c: 5}, {c: 6, b: 7}]\n', '- &d {a: 1, b: 2}\n- {<<: [*d, *d], b: 3}\n']) expect(plainYamlTree(text)).toStrictEqual(packageYamlTree(text));
+  });
+
   test('reads tabs in comments and quotes in time in their number and the text\'s length', () => {
     const text = Array.from({ length: 200_000 }, (_, i) => 'k' + i + ': "a' + (i > 199_000 ? '\t' : ' ') + 'b"\n').join('');
     const started = performance.now();

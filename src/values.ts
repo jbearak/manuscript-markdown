@@ -4343,6 +4343,16 @@ interface LazyTableParts {
   modelsummary: boolean;
 }
 
+/** The most cells of modelsummary's terms kept as they're read for a
+ *  comparison (see withTerms), which a test sets lower */
+let recentTermCells = 250_000;
+
+/** For a test: the most of modelsummary's terms' cells kept, or, with none,
+ *  as many as are but for one */
+export function setRecentTermCells(most = 250_000): void {
+  recentTermCells = most;
+}
+
 /**
  * A table of modelsummary's layout read lazily, of its parts: its keys by
  * row and column, a part's or a row's number's, none of whose repeats is
@@ -4376,32 +4386,70 @@ function withTerms(grid: TableGrid, { flat, cellField }: LazyTableParts, top: nu
       if (kind === 'estimates') statistics.add(keyName(text(r, part + 2)));
     }
   }
-  // What a term's keys have past it: a model, and its statistics past that,
-  // or, of one model, past the term
+  // What a term's keys have past it: a model, with its statistics past
+  // that, whose keys the model starts, or, of one model, a statistic
   const models = Array.from({ length: Math.max(0, width - first) }, (_, m) => keyName(text(top, first + m)));
   const rests = new NameIndex();
-  for (const model of models) {
-    rests.at.set(model, 0);
-    for (const statistic of statistics) rests.at.set(model + '.' + statistic, 0);
-  }
+  for (const model of models) rests.at.set(model, 0);
   if (models.length === 1) for (const statistic of statistics) rests.at.set(statistic, 0);
   for (const key of index.at.keys()) for (const start of index.startsOf(key)) if (rests.meets(key.slice(start.length + 1))) return eager;
+  // The models' columns by their names, one or more each
+  const columnsOf = new NameIndex();
+  const modelColumns: number[][] = [];
+  models.forEach((model, m) => {
+    let at = columnsOf.at.get(model);
+    if (at === undefined) columnsOf.at.set(model, at = modelColumns.push([]) - 1);
+    modelColumns[at].push(first + m);
+  });
   // A term's values and rows, `keep` where a field of them is given, its
-  // cells' values then the addresses' own; else the last read alone
+  // cells' values then the addresses' own; else those read last, of no
+  // more than recentTermCells cells, as another file may give one key of
+  // each term in turn
   const kept = new Map<number, FlatValues>();
-  let last = -1, lastRead: FlatValues | undefined;
-  const read = (at: number, keep: boolean): FlatValues => {
-    const known = kept.get(at) ?? (at === last && !keep ? lastRead : undefined);
+  const recent = new Map<number, FlatValues>();
+  const cellsOf = (at: number) => terms[at].rows.length * width;
+  let recentCells = 0;
+  const cellOf = (r: number, c: number, keep: boolean): [number, TableCell] => [c, { text: grid.text(r, c)!, field: keep ? cellField(r, c) : { value: grid.value(r, c), line: grid.line(r) } }];
+  const readRows = (at: number, cells: (r: number) => [number, TableCell][]): FlatValues => {
+    const rows = new Map([top, ...terms[at].rows].map((r): [number, TableRow] => [r, { line: grid.line(r), cells: new Map(cells(r)) }]));
+    return flattenTree({ kind: 'object', entries: tableEntries(rows, top, 0, c => grid.blankName(c), { left: Infinity, over: false }) });
+  };
+  // Where all the terms' cells are too many to be kept, a term's of the
+  // models that what's past it in a key, `rest`, names alone, and of one
+  // more, as a term of one model has other keys; or undefined where it
+  // names none
+  const allRecent = (grid.length - top) * width <= recentTermCells;
+  let lastModels = '', lastRead: FlatValues | undefined;
+  const readModels = (at: number, rest: string): FlatValues | undefined => {
+    const own = columnsOf.at.get(rest);
+    const columns = own === undefined ? [] : [...modelColumns[own]];
+    for (const start of columnsOf.startsOf(rest)) pushAll(columns, modelColumns[columnsOf.at.get(start)!]);
+    if (!columns.length || columns.length === models.length) return undefined;
+    let other = first;
+    while (columns.includes(other)) other++;
+    columns.push(other);
+    columns.sort((a, b) => a - b);
+    // The last read, as a key is looked for a few times in turn
+    const name = at + ' ' + columns.join(' ');
+    if (name !== lastModels) {
+      lastRead = readRows(at, r => [...Array(first).keys(), ...columns].filter(c => c < grid.width(r)).map(c => cellOf(r, c, false)));
+      lastModels = name;
+    }
+    return lastRead;
+  };
+  const read = (at: number, keep: boolean, rest?: string): FlatValues => {
+    const known = kept.get(at) ?? (keep ? undefined : recent.get(at) ?? (rest === undefined || allRecent ? undefined : readModels(at, rest)));
     if (known) return known;
-    const rows = new Map([top, ...terms[at].rows].map((r): [number, TableRow] => [r, {
-      line: grid.line(r),
-      cells: new Map(Array.from({ length: grid.width(r) }, (_, c): [number, TableCell] => [c, { text: grid.text(r, c)!, field: keep ? cellField(r, c) : { value: grid.value(r, c), line: grid.line(r) } }])),
-    }]));
-    const found = flattenTree({ kind: 'object', entries: tableEntries(rows, top, 0, c => grid.blankName(c), { left: Infinity, over: false }) });
+    const found = readRows(at, r => Array.from({ length: grid.width(r) }, (_, c) => cellOf(r, c, keep)));
     if (keep) kept.set(at, found);
     else {
-      last = at;
-      lastRead = found;
+      recent.set(at, found);
+      recentCells += cellsOf(at);
+      for (const old of recent.keys()) {
+        if (recentCells <= recentTermCells || old === at) break;
+        recent.delete(old);
+        recentCells -= cellsOf(old);
+      }
     }
     return found;
   };
@@ -4412,8 +4460,12 @@ function withTerms(grid: TableGrid, { flat, cellField }: LazyTableParts, top: nu
     if (at !== undefined) return read(at, keep);
     // The longest term it starts with, whose key none shorter gives (see
     // above)
-    for (const start of index.startsOf(key)) at = index.at.get(start);
-    return at === undefined ? undefined : read(at, keep);
+    let length = 0;
+    for (const start of index.startsOf(key)) {
+      at = index.at.get(start);
+      length = start.length;
+    }
+    return at === undefined ? undefined : read(at, keep, key.slice(length + 1));
   };
   const fieldOf = (key: string, keep: boolean) => {
     const field = ownValues.has(key) ? undefined : termOf(key, keep)?.values.get(key);
