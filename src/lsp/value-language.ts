@@ -27,6 +27,7 @@ export interface ValueCompletionContext {
 	prefix: string;
 	option?: string;
 	key?: string;
+	est?: string;
 }
 
 // A shortcode's start to a key typed so far at the end of the text before
@@ -46,7 +47,8 @@ export function getValueCompletionContext(text: string, offset: number): ValueCo
 	if (!match) {
 		const option = /\{\{<[ \t]*(var|cell)[ \t]+([\w.-]+)(?:[ \t]+[\w.-]+=[\w.-]+)*[ \t]+(format|est|lo|hi|ci)=([\w.-]*)$/.exec(before);
 		if (!option) return undefined;
-		return { shortcode: option[1] as ValueShortcode, key: option[2], option: option[3], prefix: option[4], replaceStart: offset - option[4].length };
+		const est = /[ \t]est=([\w.-]+)/.exec(option[0])?.[1];
+		return { shortcode: option[1] as ValueShortcode, key: option[2], option: option[3], prefix: option[4], replaceStart: offset - option[4].length, ...(est ? { est } : {}) };
 	}
 	return { shortcode: match[1] as ValueShortcode, replaceStart: offset - match[2].length, prefix: match[2] };
 }
@@ -68,6 +70,15 @@ export function valueCompletions(set: ValueSet, prefix: string, shortcode: Value
 	const items: ValueCompletion[] = [];
 	const lower = prefix.toLowerCase();
 	function* suggestions(): Generator<ValueCompletion> {
+		if (context?.option === 'ci' && context.key) {
+			const row = shortcode === 'var' ? rowFor(set, context.key) : undefined;
+			for (const key of ['left', 'right']) {
+				if (!key.startsWith(prefix) || row?.fields.has(key)) continue;
+				const result = resolveValue(set, context.key, { format: 'ci', ci: key, ...(context.est ? { est: context.est } : {}) }, shortcode);
+				const part = result.parts.get('lo') ?? result.parts.get('hi');
+				if (part && result.text !== undefined) yield { key, shown: result.text, where: whereOf(part.source) };
+			}
+		}
 		if (context?.option === 'format') {
 			for (const [key, template] of set.templates) if (key.startsWith(prefix)) yield { key, shown: template.text, where: undefined };
 		} else if (shortcode === 'cell') {

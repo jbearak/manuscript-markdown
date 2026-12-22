@@ -3,7 +3,7 @@ import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import * as names from './value-names';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
-import { readValues, resolveValue, shownValue, type ValueSet } from './values';
+import { readTablesEagerly, readValues, resolveValue, shownValue, type ValueSet } from './values';
 import { parseCsv } from './csv-parser';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
@@ -280,6 +280,150 @@ describe('statistical tables', () => {
     expect(shownValue(set, 'm.table_2.b4', { format: 'est-ci', lo: 'C4', hi: 'model2.B6', digits: '3' }, 'cell').text).toBe('2.123 (1.000 to 3.000)');
     expect(shownValue(set, 'm.E4', { format: 'est' }, 'cell').text).toBeUndefined();
     expect(shownValue(set, 'm.E4', {}, 'cell').text).toBe('2025');
+  });
+});
+
+describe('an interval beside its estimate', () => {
+  test('a single address or named value finds the interval on either side in its own sheet', () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['term', 'Visit', 'limits'], ['age', 2, '0 to 4']]), 'Other');
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['term', 'Spring', 'limits', 'Autumn'],
+      ['visits', .35, '30.9% to 39.4%', null],
+      ['reading', null, '90% CI [3.5, 14.6]', 9.1],
+    ]);
+    sheet.B2.z = '0.0%';
+    XLSX.utils.book_append_sheet(book, sheet, 'Table 1');
+    const bytes = new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+    const set = read('r.xlsx', bytes, ' prefix=m\nvalue-format-result: "{est} ({level}% CI {lo} to {hi})"');
+    for (const [kind, spring, autumn] of [
+      ['cell', 'm.table_1.b2', 'm.Table_1.D3'], ['var', 'm.Table_1.visits.Spring', 'm.Table_1.reading.Autumn'],
+    ] as const) {
+      expect(shownValue(set, spring, { format: 'est-ci' }, kind)).toEqual({ text: '35.0% (30.9% to 39.4%)' });
+      expect(shownValue(set, autumn, { format: 'result' }, kind)).toEqual({ text: '9.1 (90% CI 3.5 to 14.6)' });
+      expect(shownValue(set, autumn, { format: 'ci', ci: 'left', digits: '2' }, kind)).toEqual({ text: '3.50 to 14.60' });
+      const result = resolveValue(set, spring, { format: 'est-ci', ci: 'right' }, kind);
+      expect(result.warnings).toEqual([]);
+      expect(result.parts.get('est')?.source.cell).toBe("'Table 1'!B2");
+      for (const bound of ['lo', 'hi']) expect(result.parts.get(bound)?.source.cell).toBe("'Table 1'!C2");
+    }
+  });
+
+  test('two neighbours need a choice unless only one contains the estimate', () => {
+    const set = csv('term,first,score,second\nage,1 to 3,2,0 to 4\nsex,1 to 3,8,7 to 9');
+    for (const [kind, age, sex] of [['cell', 'C2', 'C3'], ['var', 'age.score', 'sex.score']] as const) {
+      const value = (key: string, options = {}) => shownValue(set, key, { format: 'est-ci', ...options }, kind);
+      expect(value(age)).toEqual({ warning: expect.stringMatching(/ci=left.*ci=right/) });
+      expect(value(age, { ci: 'left' })).toEqual({ text: '2 (1 to 3)' });
+      expect(value(age, { ci: 'right' })).toEqual({ text: '2 (0 to 4)' });
+      expect(value(sex)).toEqual({ text: '8 (7 to 9)' });
+      expect(value(sex, { ci: 'left' }).warning).toContain('outside');
+      expect(value(age, { format: 'est', ci: 'right' })).toEqual({ text: '2' });
+      expect(shownValue(set, age, {}, kind)).toEqual({ text: '2' });
+    }
+  });
+
+  test('uses physical columns and records, including a gap in a sheet and a multiline CSV record', () => {
+    const book = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([]);
+    XLSX.utils.sheet_add_aoa(sheet, [['term', 'limits', 'score']], { origin: 'Y4' });
+    XLSX.utils.sheet_add_aoa(sheet, [['age', '1–3', 2]], { origin: 'Y90' });
+    XLSX.utils.book_append_sheet(book, sheet, 'Model 2.1');
+    const extra = ' level=89\nvalue-format-test: "{est} ({level}% CI {lo} to {hi})"';
+    try {
+      for (const eager of [false, true]) {
+        readTablesEagerly(eager);
+        const set = read('r.xlsx', new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), extra);
+        for (const [kind, key] of [['cell', 'AA90'], ['var', 'Model_2.1.age.score']] as const) {
+          expect(shownValue(set, key, { format: 'test' }, kind)).toEqual({ text: '2 (89% CI 1 to 3)' });
+          expect(resolveValue(set, key, { format: 'est-ci' }, kind).parts.get('hi')?.source.cell).toBe("'Model 2.1'!Z90");
+        }
+        const table = csv('term,score,90% CI\n"first\nrow",3,2 to 4\nage,2,1 to 3', '\nvalue-format-test: "{est} ({level}% CI {lo} to {hi})"');
+        for (const [kind, key] of [['cell', 'B3'], ['var', 'age.score']] as const) {
+          expect(shownValue(table, key, { format: 'test' }, kind)).toEqual({ text: '2 (90% CI 1 to 3)' });
+          expect(resolveValue(table, key, { format: 'ci', ci: 'right' }, kind).parts.get('lo')?.source.line).toBe(3);
+        }
+      }
+    } finally {
+      readTablesEagerly(false);
+    }
+  });
+
+  test('row estimates, explicit mappings and existing intervals keep their sources', () => {
+    const set = csv('term,estimate,limits,lo,hi\nage,2,1 to 3,0,4\nsex,2,1 to 3,,');
+    expect(show(set)).toEqual({ text: '2 (0 to 4)' });
+    expect(show(set, 'age.estimate', 'est-ci', { ci: 'right' })).toEqual({ text: '2 (1 to 3)' });
+    expect(show(set, 'sex')).toEqual({ text: '2 (1 to 3)' });
+    expect(show(set, 'sex', 'est-ci', { ci: 'left' }).text).toBeUndefined();
+    expect(show(set, 'sex', 'est-ci', { ci: 'typo' }).warning).toContain('typo');
+    expect(shownValue(set, 'B2', { format: 'est-ci', lo: 'D2', hi: 'E2' }, 'cell')).toEqual({ text: '2 (0 to 4)' });
+    expect(show(csv('term,estimate,extra\nage,2 (0 to 4),1 to 3'), 'age.estimate')).toEqual({ text: '2 (0 to 4)' });
+    expect(show(csv('term,estimate,extra\nage,2,1 to 3\n,0 to 4,'), 'age.estimate')).toEqual({ text: '2 (0 to 4)' });
+    expect(show(csv('term,estimate,extra,right\nage,2,1 to 3,0 to 4'), 'age', 'est-ci', { ci: 'right' })).toEqual({ text: '2 (0 to 4)' });
+  });
+
+  test('uses the interval heading of the requested table when the same file is listed twice', () => {
+    const files = resolver({ 'r.csv': 'term,score,95% CI\nterm,score,90% CI\nage,2,1 to 3' });
+    const set = readValues('---\nvalues:\n  - r.csv prefix=a header-row=1\n  - r.csv prefix=b header-row=2\n---\n', documentPath, files);
+    for (const [kind, key] of [['cell', 'B3'], ['var', 'age.score']] as const) {
+      expect(shownValue(set, 'a.' + key, { format: 'apa-ci' }, kind).text).toContain('95% CI');
+      expect(shownValue(set, 'b.' + key, { format: 'apa-ci' }, kind).text).toContain('90% CI');
+    }
+  });
+
+  test('directions in completions and text are relative to an explicit estimate', () => {
+    const set = csv('term,estimate,limits,adjusted,band\nage,2,1 to 3,8,6 to 9');
+    for (const [kind, key, est] of [['cell', 'B2', 'D2'], ['var', 'age', 'adjusted']] as const) {
+      const before = '{{< ' + kind + ' ' + key + ' format=est-ci est=' + est + ' ci=r';
+      const ctx = getValueCompletionContext(before, before.length)!;
+      expect(valueCompletions(set, ctx.prefix, kind, ctx).items[0]).toEqual({ key: 'right', shown: '6 to 9', where: 'r.csv:2' });
+      expect(shownValue(set, key, { format: 'est-ci', est, ci: 'right' }, kind)).toEqual({ text: '8 (6 to 9)' });
+    }
+  });
+
+  test('does not borrow another estimate’s interval or look through blanks or across files', () => {
+    const set = csv('term,score,extra,more\nage,2,9 (8 to 10),\nsex,2,,1 to 3\nbmi,2,3 to 1,');
+    for (const [i, term] of ['age', 'sex', 'bmi'].entries()) {
+      expect(show(set, term + '.score').text).toBeUndefined();
+      expect(shownValue(set, 'B' + (i + 2), { format: 'est-ci' }, 'cell').text).toBeUndefined();
+    }
+    const files = resolver({ 'one.csv': 'term,score\nage,2', 'two.csv': 'term,score,limits\nsex,2,1 to 3' });
+    const both = readValues('---\nvalues: [one.csv, two.csv]\n---\n', documentPath, files);
+    expect(shownValue(both, 'B2', { format: 'est-ci' }, 'cell').text).toBeUndefined();
+    expect(show(both, 'age.score').text).toBeUndefined();
+    expect(show(both, 'sex.score')).toEqual({ text: '2 (1 to 3)' });
+    expect(show(json({ estimate: 2, extra: '1 to 3' })).text).toBeUndefined();
+  });
+
+  test('an age group is a label, while a first column of limits can supply the interval', () => {
+    const groups = csv('Age group,score,limits\n18-24,20,19 to 21\n25-29,27,');
+    expect(show(groups, '18-24.score')).toEqual({ text: '20 (19 to 21)' });
+    expect(shownValue(groups, 'B3', { format: 'est-ci' }, 'cell').text).toBeUndefined();
+    for (const heading of ['Limits', '95% CI']) {
+      expect(shownValue(csv(heading + ',score\n1 to 3,2'), 'B2', { format: 'est-ci' }, 'cell')).toEqual({ text: '2 (1 to 3)' });
+    }
+  });
+
+  test('preview, editor and Word use the same source and keep the shortcode on import', async () => {
+    const files = resolver({ 'r.tsv': 'term\tfirst\tscore\tsecond\nage\t1 to 3\t2\t0 to 4' });
+    const src = '---\nvalues: r.tsv\n---\n\nAge {{< var age.score format=est-ci ci=left >}}.\n';
+    const set = readValues(src, documentPath, files);
+    for (const origin of ['var age.score', 'cell C2']) {
+      const before = '{{< ' + origin + ' format=est-ci ci=';
+      const context = getValueCompletionContext(before, before.length)!;
+      expect(valueCompletions(set, '', context.shortcode, context).items.slice(0, 2)).toEqual([
+        { key: 'left', shown: '1 to 3', where: 'r.tsv:2' }, { key: 'right', shown: '0 to 4', where: 'r.tsv:2' },
+      ]);
+    }
+    expect(valueHoverMarkdown(set, scanValues(src)[0])).toContain('`lo` from `B2`');
+    const preview = createMarkdownItWithPlugin('github');
+    preview.manuscriptEmbedResolver = files;
+    expect(preview.render(src, { currentDocument: documentPath })).toContain('2 (1 to 3)');
+    const { docx } = await convertMdToDocx(src, { documentPath, embedResolver: files, strictValues: true });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/ADDIN MANUSCRIPT_VALUE/g)).toHaveLength(1);
+    expect(xml).toContain('<w:t>2 (1 to 3)</w:t>');
+    expect((await convertDocx(docx)).markdown).toBe(src);
   });
 });
 
