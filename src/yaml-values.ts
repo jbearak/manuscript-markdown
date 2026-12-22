@@ -701,8 +701,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // plain scalar ends, past its text, with nextStart and lineNo set past
   // it, or 0 where none does: each more indented than `parent`, and blank
   // lines between them; or -1, failed, where one has text the package may
-  // read otherwise, as a colon before a space, a comment, or an
-  // indicator first
+  // read otherwise, as a colon before a space, or a comment
   const plainLinesBelow = (parent: number): number => {
     let at = nextStart, lines = 0, last = 0, lastLines = 0;
     while (at < text.length) {
@@ -715,7 +714,10 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       if (s < le) {
         if (s - at <= parent || text.charCodeAt(s) === HASH) break;
         const c = text.charCodeAt(s), d = text.charCodeAt(s + 1);
-        if (INDICATORS.includes(text[s]) || (c === DASH || c === QUESTION || c === COLON) && (s + 1 === le || d === SPACE)) return fail('multi-line-scalar');
+        // Text, whatever it starts with, as `"`, `&` or `- `, but a colon, or
+        // at the file's own column, as a document's marker
+        if (c === COLON && (s + 1 === le || d === SPACE)) return fail('multi-line-scalar');
+        if (s === at && (INDICATORS.includes(text[s]) || (c === DASH || c === QUESTION) && (s + 1 === le || d === SPACE) || text.startsWith('---', s) || text.startsWith('...', s))) return fail('multi-line-scalar');
         for (let j = s + 1; j < le; j++) {
           const f = text.charCodeAt(j);
           if (f === HASH && text.charCodeAt(j - 1) === SPACE || f === COLON && (j + 1 === le || text.charCodeAt(j + 1) === SPACE)) return fail('multi-line-scalar');
@@ -738,9 +740,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // nextStart and lineNo set past the line it closes on: its lines below,
   // each more indented than `parent`, and blank lines between, each of
   // its escapes one the package reads as a character or a line end, as `\`
-  // last on a line, which a blank line doesn't follow, nor an escape
-  // first on its line, and nothing after its quote but spaces and a
-  // comment; or -1, failed
+  // last on a line, which a blank line doesn't follow, and nothing after
+  // its quote but spaces and a comment; or -1, failed
   const quotedLines = (p: number, parent: number, inFlow = false): number => {
     const double = text.charCodeAt(p) === DOUBLE_QUOTE;
     // The line being read: where it starts, its first character past its
@@ -751,7 +752,6 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
         if (lines > 0 && s - at <= parent) return fail('multi-line-scalar');
         // One a document's marker may start, at the file's own column
         if (lines > 0 && s === at && (text.startsWith('---', s) || text.startsWith('...', s))) return fail('multi-line-scalar');
-        if (double && joined && text.charCodeAt(s) === BACKSLASH) return fail('escape');
         joined = false;
         for (let q = s; q < le; q++) {
           const c = text.charCodeAt(q);
@@ -932,7 +932,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       flowEnd = q;
       const d = text.charCodeAt(q);
       if (d === COMMA || d === CLOSE_BRACKET || d === CLOSE_BRACE || d === HASH) break;
-      if (INDICATORS.includes(text[q]) || (d === DASH || d === QUESTION || d === COLON) && endsAt(q + 1)) return fail('flow-collection');
+      // Text, whatever else it starts with, as plainLinesBelow's
+      if (isIndicator(q) || d === COLON && endsAt(q + 1) || q === lineStart && (INDICATORS.includes(text[q]) || (d === DASH || d === QUESTION) && endsAt(q + 1))) return fail('flow-collection');
     }
     flowKey = undefined;
     keyFrom = from;

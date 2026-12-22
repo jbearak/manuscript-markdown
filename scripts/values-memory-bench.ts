@@ -182,14 +182,35 @@ cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.
 }
 // A survey of 50k rows, an id, a score and a note, by R's write_yaml, by
 // column, one note of which starts with a space, ends in two line ends,
-// holds a line separator or is long with a colon or a tab, which R writes
-// as `|2-`, `|+`, in quotes and in single or double quotes over lines
+// holds a line separator, is long with a colon or a tab or is wrapped
+// before a quotation mark, which R writes as `|2-`, `|+`, in quotes, in
+// single or double quotes over lines and with none
 for (const [kind, note] of [['starts with a space', '- |2-\n    indented\n  reply'], ['ends in two line ends', '- |+\n  reply\n'], ['holds a line separator', '- \'see\u2028below\''],
   ['long with a colon, wrapped in quotes', '- \'Note: ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '\''],
-  ['long with a tab, wrapped in double quotes', '- "tab\\there ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '"']]) {
+  ['long with a tab, wrapped in double quotes', '- "tab\\there ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '"'],
+  ['wrapped before a quotation mark', '- Patient reported that the pain had been getting worse since the last clinic visit\n  "most days"']]) {
   const notes = Array.from({ length: 50_000 }, (_, r) => (r === 99 ? note : '- ' + ['Agreed.', 'No comment', 'Mostly fine'][r % 3]));
   const text = 'id:\n' + notes.map((_, r) => '- r' + (r + 1)).join('\n') + '\nscore:\n' + notes.map((_, r) => '- ' + (r + 1) % 7).join('\n') + '\nnote:\n' + notes.join('\n') + '\n';
   cases.push({ label: 'YAML, R\'s write_yaml of a 50k-row survey, one note ' + kind, file: write('survey-' + kind.replace(/\W+/g, '-') + '.yaml', text), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[1]'] });
+}
+// And 50k notes of 10 to 40 words, now and then a quotation mark, a dash or
+// an ampersand among them, as R's write_yaml wraps them, and as PyYAML
+// does, which escapes what's past ASCII and each line's end
+for (const [writer, quoted] of [['R\'s write_yaml', false], ['PyYAML', true]] as const) {
+  const { small } = numbers();
+  const words = ['pain', 'since', 'the', 'last', 'visit', 'reported', '"most', 'days"', '-', '&', 'worse', quoted ? 'patient\\u2019s' : 'patient’s'];
+  const note = () => {
+    const lines = ['Patient'];
+    for (let n = 10 + small() % 31; n > 0; n--) {
+      const word = words[small() % words.length].replaceAll('"', quoted ? '\\"' : '"');
+      if (lines.at(-1)!.length > 78) lines.push(word);
+      else lines[lines.length - 1] += ' ' + word;
+    }
+    return quoted ? '"' + lines.join('\\\n  \\ ') + '"' : lines.join('\n  ');
+  };
+  const rows = Array.from({ length: 50_000 }, (_, r) => r + 1);
+  const text = 'score:\n' + rows.map(r => '- ' + r % 7).join('\n') + '\nnote:\n' + rows.map(() => '- ' + note()).join('\n') + '\n';
+  cases.push({ label: 'YAML, ' + writer + ' of 50k notes of prose', file: write('prose-' + quoted + '.yaml', text), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[2]'] });
 }
 const records = tidy(80_000);
 cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
@@ -310,7 +331,8 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
 // a household's id, the same in each, and eight variables of its own,
 // listed with no prefix=, 4 to 20 of them; 20 contrasts of one experiment,
 // each of the same 22,000 genes and six statistics, no two alike; 300 sites of
-// 1,000 people each; and 12 modules of 10,000 people of each other kind. Written only where they're
+// 1,000 people each; 12 waves of 90,000 people, each its own prefix=; and
+// 12 modules of 10,000 people of each other kind. Written only where they're
 // run, as they're many
 {
   const draw = numbers();
@@ -333,14 +355,15 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     },
   };
   const readers: Record<string, string> = { csv: 'read.csv', dta: 'haven::read_dta', xlsx: 'readxl::read_excel' };
-  const sets: { label: string; kinds: string[]; counts: number[]; make: (m: number) => Module; key: (m: number) => string }[] = [
+  const sets: { label: string; kinds: string[]; counts: number[]; make: (m: number) => Module; key: (m: number) => string; prefix?: boolean }[] = [
     ...['dta', 'csv'].map(kind => ({ label: 'modules of 30,000 people, ' + (kind === 'csv' ? 'CSV' : '.dta'), kinds: [kind], counts: [4, 8, 12, 20], make: (m: number) => module(m, 30_000, pid), key: (m: number) => (kind === 'dta' ? '' : 'p') + '30000.m' + m + '_q8' })),
     { label: 'contrasts of 22,000 genes, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r)), key: () => 'ENSG100005.padj' },
     { label: 'contrasts of 22,000 genes, their ids with versions, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r) + '.' + r % 19), key: () => 'ENSG100005.5.padj' },
     { label: 'sites of 1,000 people of their own each, six measures named alike, CSV', kinds: ['csv'], counts: [300], make: m => contrast(m, 1000, r => 's' + m + '_' + r), key: m => 's' + m + '_999.padj' },
+    { label: 'waves of 90,000 people, each its own prefix=, .dta', kinds: ['dta'], counts: [12], make: m => module(m, 90_000, pid), key: m => 'w' + m + '.90000.m' + m + '_q8', prefix: true },
     ...[['xlsx'], ['json'], ['yaml'], ['json', 'xlsx']].map(kinds => ({ label: 'modules of 10,000 people, ' + kinds.join(' and ') + (kinds.length > 1 ? ' in turn' : ''), kinds, counts: [12], make: (m: number) => module(m, 10_000, pid), key: (m: number) => 'p10000.m' + m + '_q8' })),
   ];
-  for (const [i, { label, kinds, counts, make, key }] of sets.entries()) {
+  for (const [i, { label, kinds, counts, make, key, prefix }] of sets.entries()) {
     const labels = counts.map(count => count + ' ' + label);
     if (only && !labels.some(label => (label + ', knitr').includes(only))) continue;
     const files: string[] = [];
@@ -350,7 +373,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     }
     for (const [c, count] of counts.entries()) {
       const listed = files.slice(0, count);
-      runs.push([labels[c], ['bun', cli, doc('set' + i + '-' + count + '.md', '[' + listed.join(', ') + ']', 'Result {{< var ' + key(count) + ' >}}.'), '--to', 'md', '--force']]);
+      runs.push([labels[c], ['bun', cli, doc('set' + i + '-' + count + '.md', prefix ? '\n' + listed.map((file, f) => '  - ' + file + ' prefix=w' + (f + 1)).join('\n') : '[' + listed.join(', ') + ']', 'Result {{< var ' + key(count) + ' >}}.'), '--to', 'md', '--force']]);
       const reader = kinds.length === 1 ? readers[kinds[0]] : undefined;
       if (knitr && reader && (!reader.includes('::') || hasR(reader.split('::')[0]))) runs.push([labels[c] + ', knitr ' + reader, ['Rscript', '-e', 'x <- lapply(c(' + listed.map(file => '"' + file + '"').join(', ') + '), ' + reader + '); cat(knitr::knit(text = "Result `r tail(x[[' + count + ']][[7]], 1)`", quiet = TRUE))']]);
     }

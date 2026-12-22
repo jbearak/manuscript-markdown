@@ -112,6 +112,10 @@ function blockLines(r: Random, indent: number, parent: number): string[] {
   return lines;
 }
 
+/** What a plain scalar's line below its first may start with, which its
+ *  first may not, as text wrapped before a quotation mark has */
+const FIRST_ON_LINE = ['- x', '-', '? x', '?', '---', '--- x', '...', '&a', '& b', '*a', '!a', '! b', '|', '| b', '>', '> b', '|-', '%a', '@a', '`a`', '"q"', '"q', '"q" b', '\'q\'', '\'q', ', a', '[a]', '[', '] a', '{a}', '{', '}', '<<', ':x', '~', '\\'];
+
 /** A plain scalar's lines below its first, more indented than `parent`,
  *  as libyaml wraps a long string, with blank lines between now and then,
  *  and in rough text lines the package reads otherwise */
@@ -119,7 +123,7 @@ function wrapped(r: Random, parent: number): string[] {
   const lines: string[] = [];
   for (let n = 1 + r.int(3); n > 0; n--) {
     if (r.chance(0.15)) lines.push(spaces(r.int(parent + 4)));
-    const word = r.rough && r.chance(0.2) ? r.pick(['a: b', 'a #b', '- x', '#c', '[a]', 'x:', '? x', '&a', '"q"', '\'q\'']) : r.pick(['word', 'a b', 'x1', '1.5', 'é 中', 'a-b', 'a#b', 'x:y', 'trail  ', '50%', 'null']);
+    const word = r.rough && r.chance(0.2) ? r.pick(['a: b', 'a #b', '#c', 'x:', ': x', ':', '"q": x', '- x: 1']) : r.pick(['word', 'a b', 'x1', '1.5', 'é 中', 'a-b', 'a#b', 'x:y', 'trail  ', '50%', 'null', ...FIRST_ON_LINE]);
     lines.push(spaces(parent + 1 + r.int(r.rough ? 3 : 4) - (r.rough && r.chance(0.1) ? 1 : 0)) + word);
   }
   return lines;
@@ -139,14 +143,14 @@ function quotedOverLines(r: Random, parent: number): string[] {
       + (r.rough && r.chance(0.05) ? r.pick(BAD_ESCAPES) : '')
     : r.pick(['word', 'a b', 'it\'\'s', 'x: y', 'a #b', '- x', '"q"', 'é 中', 'trail  ', '  lead', '50%', '[a]', 'see\u2028it', '']);
   const quote = double ? '"' : '\'';
-  // In clean text, a line end escaped only before a line of text that
-  // doesn't start with an escape, as the package reads no other
+  // In clean text, a line end escaped only before a line of text, as the
+  // package reads no other
   const joins = (line: string) => /(^|[^\\])(\\\\)*\\$/.test(line);
   const lines = [quote + word()];
   for (let n = 1 + r.int(3); n > 0; n--) {
     if (r.chance(0.15) && (r.rough || !joins(lines.at(-1)!))) lines.push(spaces(r.int(parent + 4)));
     let next = word();
-    while (!r.rough && joins(lines.at(-1)!) && (next === '' || next.startsWith('\\') || n === 1 && joins(next))) next = word();
+    while (!r.rough && joins(lines.at(-1)!) && (next === '' || n === 1 && joins(next))) next = word();
     while (!r.rough && n === 1 && joins(next)) next = word();
     lines.push(spaces(Math.max(0, parent + 1 + r.int(3) - (r.rough && r.chance(0.1) ? 1 + r.int(2) : 0))) + next);
   }
@@ -448,7 +452,7 @@ function flowText(r: Random, depth: number, at: number): string {
   const kind = r.int(20);
   if (kind < 3 && (depth || r.rough)) return '*' + r.pick(ANCHORS);
   if (kind < 12 || depth > 3) {
-    if (r.chance(0.1)) return r.pick(['a long', 'x', '1']) + '\n' + spaces(at + 2) + r.pick(['note that', 'goes on', ...(r.rough ? ['- f', 'g: h', '#i', '[x'] : [])]);
+    if (r.chance(0.1)) return r.pick(['a long', 'x', '1']) + '\n' + spaces(at + 2) + r.pick(['note that', 'goes on', ...(r.chance(0.3) ? FIRST_ON_LINE.filter(first => !/[[\]{},]/.test(first)) : []), ...(r.rough ? ['- f', 'g: h', '#i', '[x'] : [])]);
     return props(r) + (r.chance(0.06) ? r.pick(['\'a\n' + spaces(at + 2) + 'b\'', '"a \n' + spaces(at + 2) + 'b"']) : valueText(r));
   }
   const n = r.int(4);
@@ -501,7 +505,7 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
       if (/!(?:!|expr)/.test(own_)) counts.tags++;
       if (/&\w+(?: ![^\s]+)? *(?:#.*)?\n/.test(own_)) counts.anchoredBlock++;
       if (text.includes('\t')) counts.tabs++;
-      if (/(?:a long|x|1)\n +(?:note|goes)/.test(text)) counts.folded++;
+      if (/(?:a long|x|1)\n +[^\s#:,\]}]/.test(text)) counts.folded++;
       if (top) counts.top++;
       if (/<<: [*[{]/.test(own_)) counts.merged++;
       // A mapping that has a member its merge gives too
@@ -509,9 +513,25 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
       if (/&id001/.test(own_) && /\*id001/.test(own_.slice(own_.indexOf('&id001')))) counts.redefined++;
     }
     if (process.env.COUNTS) console.log(JSON.stringify({ ...counts, cleanAll: clean, rough }));
-    const floors: typeof counts = { clean: 6200, flowMaps: 6100, overLines: 850, aliases: 4400, aliasOfMap: 2600, tags: 1500, anchoredBlock: 280, tabs: 2600, folded: 620, top: 130, redefined: 170, merged: 2600, mergedLess: 220 };
+    const floors: typeof counts = { clean: 6200, flowMaps: 6100, overLines: 850, aliases: 4400, aliasOfMap: 2600, tags: 1500, anchoredBlock: 280, tabs: 2600, folded: 6000, top: 130, redefined: 170, merged: 2600, mergedLess: 220 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
+
+  test('reads text wrapped before a quotation mark, a dash or another indicator, as yaml::write_yaml and PyYAML wrap it, without the package', () => {
+    const first = 'Patient reported that the pain had been getting worse since the last clinic visit';
+    for (const start of FIRST_ON_LINE) {
+      const texts = ['notes:\n- ' + first + '\n  ' + start + '\n- b\n', '- id: 1\n  note: ' + first + '\n    ' + start + '\n    ' + start + '\n  n: 2\n'];
+      if (!/[[\]{},]/.test(start)) texts.push('- id: 1\n  tags: [' + first + '\n      ' + start + ', b]\n');
+      for (const text of texts) {
+        expect([text, plainYamlTree(text)]).toStrictEqual([text, packageYamlTree(text)]);
+        expect(JSON.stringify(plainYamlTree(text))).toContain(JSON.stringify(first + ' ' + start).slice(1, -1));
+      }
+    }
+    // PyYAML's, of text it escapes, as a quotation mark past ASCII
+    const escaped = 'notes:\n- "It\\u2019s been worse since the last visit, which they put down to the new\\\n  \\ dose.\\n\\\n  \\tMost days"\n';
+    expect(plainYamlTree(escaped)).toStrictEqual(packageYamlTree(escaped));
+    expect(JSON.stringify(plainYamlTree(escaped))).toContain(JSON.stringify('to the new dose.\n\tMost days').slice(1, -1));
+  });
 
   test('reads what PyYAML writes of nested data and of an object used twice, without the package', () => {
     // yaml.dump(data, default_flow_style=None), its long flow mappings over
