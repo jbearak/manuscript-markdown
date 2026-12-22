@@ -33,9 +33,9 @@ function exportSpans(markdown: string): string[] {
   const spans: string[] = [];
   for (const block of tokens) {
     for (const token of block.type === 'inline' ? block.children ?? [] : []) {
-      const fields = token as Token & { criticType?: string; commentId?: string };
-      if (token.type === 'critic_markup') spans.push(EXPORT_CRITIC_KINDS[fields.criticType!]);
-      else if (token.type === 'comment_body_with_id') spans.push('comment#' + fields.commentId);
+      const fields = token as Token & { criticType?: string; commentId?: string; resolved?: boolean };
+      if (token.type === 'critic_markup') spans.push(EXPORT_CRITIC_KINDS[fields.criticType!] + (fields.resolved ? '!' : ''));
+      else if (token.type === 'comment_body_with_id') spans.push('comment#' + fields.commentId + (fields.resolved ? '!' : ''));
       else if (token.type === 'comment_range_start') spans.push('range_start#' + fields.commentId);
       else if (token.type === 'comment_range_end') spans.push('range_end#' + fields.commentId);
       else if (token.type === 'highlight_open') spans.push(highlightSpan((token as Token & { color?: string }).color));
@@ -80,7 +80,7 @@ function previewSpans(markdown: string): string[] {
             const newEmpty = children[newOpen + 1].type === 'manuscript_markdown_substitution_new_close';
             spans.push(oldEmpty === newEmpty ? 'substitution' : oldEmpty ? 'addition' : 'deletion');
           } else {
-            spans.push(kind === 'comment' && meta?.id !== undefined ? 'comment#' + meta.id
+            spans.push(kind === 'comment' ? 'comment' + (meta?.id !== undefined ? '#' + meta.id : '') + (meta?.resolved ? '!' : '')
               : kind === 'format_highlight' ? highlightSpan(/manuscript-markdown-highlight-(\S+)/.exec(children[i].attrs?.find(([name]) => name === 'class')?.[1] ?? '')?.[1])
               : kind);
           }
@@ -113,7 +113,7 @@ const CITATION_IN_LINK = 'citation_in_link';
 // export reads as math and the preview leaves to VS Code's math extension.
 const PIECES = [
   '{++', '++}', '{--', '--}', '{~~', '~>', '~~}', '{==', '==}', '==', '{>>', '<<}',
-  '{#a}', '{/a}', '{#a>>', '{#fig-a}', '{red}', '{yellow}', '{', '}', '\\',
+  '{x}', '{#a}', '{/a}', '{#a>>', '{#fig-a}', '{red}', '{yellow}', '{', '}', '\\',
   '[@k]', '[see @k, p. 2]', '[', '](u)', ']', '@fig-a', '[@fig-a]', '[^1]', '[^',
   '*', '`', '<!--', '-->', '<b>', '</b>', 'a', 'b', ' ', '\n', '\n\n', '> ', '- ', '# ',
   '{{< var x >}}', '{{< var x digits=2 >}}', '{{<', '>}}',

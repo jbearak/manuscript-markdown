@@ -88,6 +88,20 @@ th.manuscript-markdown-changed::before {
   border-bottom: 1px dotted var(--vscode-descriptionForeground);
 }
 
+/* A resolved thread: its text loses the highlight, and its point shows a check */
+.manuscript-markdown-highlight[data-comment-resolved],
+body.vscode-dark .manuscript-markdown-highlight[data-comment-resolved] {
+  background-color: transparent;
+  border-bottom: 1px dotted color-mix(in srgb, var(--vscode-descriptionForeground, currentColor) 50%, transparent);
+}
+.manuscript-markdown-comment-range[data-comment-resolved],
+body.vscode-dark .manuscript-markdown-comment-range[data-comment-resolved] {
+  border-bottom-color: color-mix(in srgb, var(--vscode-descriptionForeground, currentColor) 50%, transparent);
+}
+.manuscript-markdown-comment-indicator[data-comment-resolved]::after {
+  content: "\2713";
+}
+
 /* Citation: its text as Word shows it, its popup hidden in the page, which
    the preview script shows a copy of on hover */
 .manuscript-markdown-citation {

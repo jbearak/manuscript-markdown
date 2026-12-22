@@ -9,7 +9,7 @@ import { realpathSync } from 'fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
-import { criticSpanStarts } from './critic-markup';
+import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
 import { criticSpanAt } from './inline-syntax';
 import { tableCaptionSource } from './captions';
 import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
@@ -597,7 +597,7 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     output.push(src.slice(copied, span.contentEnd));
     copied = span.end;
     if (id && body && 'contentStart' in body) {
-      output.push('{#' + id + '>>');
+      output.push(('resolved' in body && body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>');
       copied = body.contentStart;
     }
   }

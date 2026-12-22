@@ -776,7 +776,7 @@ function exportUnits(text: string, inlineBlocks: Zone[]): Zone[] {
 	return units;
 }
 
-const movedOpener = /[ \t>]*(\{\+\+|\{--|\{~~|\{==|\{>>)/y;
+const movedOpener = /[ \t>]*(\{\+\+|\{--|\{~~|\{==|(?:\{x\})?\{>>)/y;
 
 /** Where `opener` is in `text` before the line at `lineStart`, at the end
  *  of the line before it, or of the line before that, where the line

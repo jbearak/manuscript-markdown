@@ -1,4 +1,4 @@
-import { criticCloserSearch, type CriticCloserSearch } from './critic-markup';
+import { criticCloserSearch, type CriticCloserSearch, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 import { blankCodeRegions, overlapsCodeRegion, type CodeRegion } from './code-regions';
 import { isEscapedAt } from './math-delimiters';
 import { pushAll } from './arrays';
@@ -180,7 +180,10 @@ function criticSpans(text: string, closers: CriticCloserSearch): CriticSpan[] {
         ci = closers.next(String.fromCharCode(c2, c2) + '}', contentStart);
       }
       if (ci !== -1) {
-        spans.push({ start: i, contentStart, contentEnd: ci, marker: c2 });
+        // From the {x} of a resolved comment
+        const marker = i - RESOLVED_MARKER.length;
+        const resolved = (c2 === 0x3E || c2 === 0x23) && marker >= 0 && resolvedMarkerAt(text, marker);
+        spans.push({ start: resolved ? marker : i, contentStart, contentEnd: ci, marker: c2 });
         i = ci + 3; continue;
       }
     }
@@ -258,7 +261,7 @@ export function extractHighlightRanges(text: string, defaultColor: string): Map<
   // whose opening == an odd run of backslashes escapes or that comes right
   // after a { no odd run escapes, nor any whose closing == does (see
   // combinedPattern in changes.ts)
-  const hlRe = /(?<!=)==(?<!(?<!\\)(?:\\\\)*\\==)(?<!(?<!\\)(?:\\\\)*\{==)([^}=]+)==(?<!(?<!\\)(?:\\\\)*\{==)(?![}=])(?:\{([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\})?/g;
+  const hlRe = /(?<!=)==(?<!(?<!\\)(?:\\\\)*\\==)(?<!(?<!\\)(?:\\\\)*\{==)([^}=]+)==(?<!(?<!\\)(?:\\\\)*\{==)(?![}=])(?:\{(?!x\}\{(?:#[a-zA-Z0-9_-]+)?>>)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\})?/g;
   const formatIn = (part: string, offset: number) => {
     hlRe.lastIndex = 0;
     let m;
@@ -502,6 +505,15 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
     pushAll(comments, texts);
     pushAll(commentDelimiters, delimiters);
   };
+  // Past the {x} of a resolved comment at `at`, where the comment has its
+  // closer, or `at`
+  const pastResolvedMarker = (at: number): number => {
+    if (!resolvedMarkerAt(text, at)) return at;
+    const opener = at + RESOLVED_MARKER.length;
+    if (closers.matching(text.indexOf('>>', opener) + 2) === -1) return at;
+    commentDelimiters.push({ start: at, end: opener });
+    return opener;
+  };
   const pushHighlight = (key: string, start: number, end: number) => {
     if (!highlights.has(key)) highlights.set(key, []);
     highlights.get(key)!.push({ start, end });
@@ -562,7 +574,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           const closeEnd = k + 2;
           let matchEnd = closeEnd;
           let colorId: string | undefined;
-          if (closeEnd < regionEnd && text.charCodeAt(closeEnd) === 0x7B) { // {
+          if (closeEnd < regionEnd && text.charCodeAt(closeEnd) === 0x7B && !resolvedMarkerAt(text, closeEnd)) { // {
             // Try to parse color suffix {color}
             const braceStart = closeEnd + 1;
             let b = braceStart;
@@ -627,6 +639,9 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
       const c2 = text.charCodeAt(i + 1);
       const c3 = text.charCodeAt(i + 2);
 
+      // The {x} of a resolved comment, whose opener comes next
+      const markerEnd = pastResolvedMarker(i);
+      if (markerEnd !== i) { i = markerEnd; continue; }
       if (c2 === 0x2B && c3 === 0x2B) { // {++
         const ci = closers.next('++}', i + 3);
         if (ci !== -1) {
@@ -742,6 +757,8 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           if (text.charCodeAt(k) === 0x7B && k + 2 < len && !isEscapedAt(text, k)) {
             const d2 = text.charCodeAt(k + 1);
             const d3 = text.charCodeAt(k + 2);
+            const markerEnd = pastResolvedMarker(k);
+            if (markerEnd !== k) { hasContent = true; k = markerEnd; continue; }
             if (d2 === 0x3D && d3 === 0x3D) { // {==
               const ci = closers.next('==}', k + 3);
               if (ci !== -1) {
@@ -836,7 +853,7 @@ export function extractAllDecorationRanges(text: string, defaultColor: string): 
           const closeEnd = k + 2;
           let matchEnd = closeEnd;
           let colorId: string | undefined;
-          if (closeEnd < len && text.charCodeAt(closeEnd) === 0x7B) { // {
+          if (closeEnd < len && text.charCodeAt(closeEnd) === 0x7B && !resolvedMarkerAt(text, closeEnd)) { // {
             const braceStart = closeEnd + 1;
             let b = braceStart;
             while (b < len && text.charCodeAt(b) !== 0x7D) b++; // find }

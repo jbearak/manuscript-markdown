@@ -1482,7 +1482,7 @@ function parseManuscriptMarkdown(state: StateInline, silent: boolean): boolean {
       const tokenOpen = state.push('manuscript_markdown_comment_open', 'span', 1);
       tokenOpen.attrSet('class', 'manuscript-markdown-comment');
       const commentText = commentTooltipText(restoreCriticLineBreaks(content));
-      tokenOpen.meta = span.id === undefined ? { commentText } : { id: span.id, commentText };
+      tokenOpen.meta = { ...(span.id === undefined ? {} : { id: span.id }), commentText, ...(span.resolved ? { resolved: true } : {}) };
       // Add parsed inline content to allow nested Markdown processing
       addInlineContent(state, content, inlineSourceOffset(state, span.contentStart));
       state.push('manuscript_markdown_comment_close', 'span', -1);
@@ -1542,6 +1542,12 @@ function matchingCommentClose(children: Token[], open: number): number {
   return closeIdx;
 }
 
+/** What marks the text of a resolved thread's comment on a token, a
+ *  character no text has, which goes wherever the text is copied, as to a
+ *  range's spans. The renderer writes data-comment-resolved for it, by which
+ *  the stylesheet dims what the comment is on, and a line in the tooltip. */
+const RESOLVED_COMMENT = '\uE0FE';
+
 /** The texts of the comments with no ID right after the comment_close at
  *  `close`, each right after the one before, as {#1>>note<<}{>>a<<}{>>b<<},
  *  which export reads as replies to the comment that closes there, and the
@@ -1582,7 +1588,7 @@ function associateCommentsRule(state: StateCore): void {
       if (!child.meta?.id) continue;
       const { texts, end } = repliesAfter(children, at);
       const thread = [child.meta.commentText, ...texts].filter(Boolean).join('\n');
-      if (thread) commentIdMap.set(child.meta.id, thread);
+      if (thread) commentIdMap.set(child.meta.id, child.meta.resolved ? RESOLVED_COMMENT + thread : thread);
       at = end;
     }
   }
@@ -1663,6 +1669,9 @@ function associateCommentsRule(state: StateCore): void {
           continue;
         }
 
+        // A reply's {x} marks nothing, as its thread's first comment has it
+        const shownText = children[i].meta?.resolved ? RESOLVED_COMMENT + commentText : commentText;
+
         // Right after a comment on an element, a reply to it
         if (replyTo) {
           replyTo.attrSet('data-comment', replyTo.attrGet('data-comment') + '\n' + commentText);
@@ -1684,7 +1693,7 @@ function associateCommentsRule(state: StateCore): void {
             // right after it, as export reads it (replyTo): after a space,
             // it's one of its own
             if (!openToken.attrGet('data-comment')) {
-              openToken.attrSet('data-comment', commentText);
+              openToken.attrSet('data-comment', shownText);
               replyTo = openToken;
               i = closeIdx + 1;
               continue;
@@ -1694,7 +1703,7 @@ function associateCommentsRule(state: StateCore): void {
 
         // Standalone comment — create indicator token
         const indicator = new state.Token('manuscript_markdown_comment_indicator', 'span', 0);
-        indicator.attrSet('data-comment', commentText);
+        indicator.attrSet('data-comment', shownText);
         newChildren.push(indicator);
         i = closeIdx + 1;
         continue;
@@ -3275,10 +3284,12 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   };
   // A comment's data-comment attribute, charged against the render's
   // budget; past it, the span keeps a short note in place of the text
-  const dataCommentAttr = (comment: string): string => {
+  const dataCommentAttr = (marked: string): string => {
+    const resolved = marked.startsWith(RESOLVED_COMMENT);
+    const comment = resolved ? '\u2713 Resolved\n' + marked.slice(RESOLVED_COMMENT.length) : marked;
     const shown = comment.length <= commentCharsLeft ? comment : COMMENT_NOT_SHOWN;
     commentCharsLeft -= Math.min(commentCharsLeft, comment.length);
-    return ` data-comment="${escapeHtmlAttr(shown)}"`;
+    return ` data-comment="${escapeHtmlAttr(shown)}"` + (resolved ? ' data-comment-resolved=""' : '');
   };
   // Codicon's open-preview, as VS Code's own diagrams' button has
   const OPEN_DIAGRAM_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9h-1v4H3V3h4V2H3zm6 0v1h3.3L7.15 8.15l.7.7L13 3.7V7h1V2H9z"/></svg>';

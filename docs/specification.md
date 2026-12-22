@@ -2000,7 +2000,7 @@ Five annotation operations for tracking changes. See [CriticMarkup Syntax](criti
 - Addition: `{++text++}`
 - Deletion: `{--text--}`
 - Substitution: `{~~old~>new~~}`
-- Comment: `{>>text<<}`
+- Comment: `{>>text<<}`, or `{x}{>>text<<}` for a [resolved](#resolved-comments) one
 - Highlight: `{==text==}`
 
 A backslash before an opener's `{` makes it text, as in Markdown: `\{++text++}` is the text `{++text++}` in export, the preview and the editor. So is `\{#id}`, `\{/id}` or `\{#id>>`. Two backslashes are an escaped backslash, so `\\{++text++}` is a `\` and an addition.
@@ -2162,6 +2162,22 @@ Both export to Word as the same comment and reply, and a comment can hold more t
 A comment body with an ID takes replies the same ways, `{#1>>note {>>reply<<}<<}` or `{#1>>note<<}{>>reply<<}`. A reply after a comment follows its `<<}` with no space between: after a space, it's a comment of its own. So are comments on no text one after another, as `{>>a<<}{>>b<<}`, so a reply to a comment on no text goes inside it, `{>>a {>>b<<}<<}`.
 
 DOCX import writes a comment's replies inside it, each on a line of its own, but keeps them after it for a comment that export wrote with its replies after it. The preview's tooltip shows a comment's replies on lines after its text either way, a range's too. Next Change selects a comment with the replies inside it, and the editor colors a reply's `{>>` and `<<}` as it does a comment's, and a comment's `<<}` on a line after its opener's too.
+
+#### Resolved Comments
+
+`{x}` right before a comment marks its thread resolved, as **Resolve** does in Word:
+
+```markdown
+{==Background and significance==}{x}{>>@alice | Shorten this?<<}{>>@bob | Done<<}
+
+{#1}Background and significance{/1}{x}{#1>>@alice | Shorten this?<<}
+```
+
+**Resolve or Reopen Comment**, in the **Markdown Annotations** menu, adds or removes the `{x}` of the comment at the cursor, or of the comment on the text at the cursor. With formatting between the text and its comment, as in `**{==text==}**{>>note<<}`, put the cursor in the comment. Export and import keep it both ways. The preview takes the highlight off a resolved comment's text, shows ✓ in place of 💬 for one on no text, and starts its tooltip with “✓ Resolved”.
+
+Word resolves a whole thread, so `{x}` goes before the thread's first comment. Before a reply after it, as in `{==text==}{>>note<<}{x}{>>reply<<}`, it marks nothing, and export warns of it. A `{x}` inside a comment is the comment's text.
+
+`{x}` is a marker only with a comment's `{>>` or `{#id>>` right after it, with no space between. Elsewhere, and in an equation, as in `$e^{x}{>>note<<}$`, it is text. Write `\{x}` for the text `{x}` right before a comment, as import does. Other CriticMarkup tools show the `{x}` as text.
 
 #### Configuration
 

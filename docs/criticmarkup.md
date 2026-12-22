@@ -89,6 +89,8 @@ A reply goes inside the comment it replies to, or right after a comment on text.
 
 Comments on no text one after another, as `{>>a<<}{>>b<<}`, are comments of their own, so a reply to one goes inside it: `{>>a {>>b<<}<<}`.
 
+Put `{x}` right before a comment to mark it resolved, with its replies: `{==this section==}{x}{>>Consider rephrasing<<}`. See [Resolved comments](specification.md#resolved-comments).
+
 In Preview, hover over the commented text or the 💬 indicator to read the comment and its replies. For a long thread, move the pointer into the popup and scroll there. The document stays in place.
 
 ### Highlight `{==text==}`

@@ -71,7 +71,7 @@ function stripCommentBlocks(text: string): string {
 	const closers = criticCloserSearch(text);
 	const kept: string[] = [];
 	let from = 0;
-	const openRe = /\{(?:>>|#[a-zA-Z0-9_-]+>>)/g;
+	const openRe = /(?:\{x\})?\{(?:>>|#[a-zA-Z0-9_-]+>>)/g;
 	let match: RegExpExecArray | null;
 	while ((match = openRe.exec(text)) !== null) {
 		const close = closers.matching(match.index + match[0].length);

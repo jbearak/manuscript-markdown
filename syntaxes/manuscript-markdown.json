@@ -15,6 +15,7 @@
         { "include": "#deletion" },
         { "include": "#substitution" },
         { "include": "#highlight" },
+        { "include": "#comment_resolved" },
         { "include": "#comment_with_id" },
         { "include": "#comment" },
         { "include": "#comment_range_start" },
@@ -47,6 +48,15 @@
 					"contentName": "markup.inserted"
 				}
 			]
+		},
+		"comment_resolved": {
+			"comment": "The {x} right before a comment, which marks its thread resolved",
+			"match": "(\\{)(x)(\\})(?=\\{(?:#[a-zA-Z0-9_-]++)?>>)",
+			"captures": {
+				"1": { "name": "punctuation.definition.tag.begin.manuscript-markdown" },
+				"2": { "name": "entity.name.tag.manuscript-markdown" },
+				"3": { "name": "punctuation.definition.tag.end.manuscript-markdown" }
+			}
 		},
 		"comment_with_id": {
 			"begin": "(\\{#)([a-zA-Z0-9_-]++)(>>)",
@@ -107,7 +117,7 @@
 		},
 		"colored_format_highlight": {
 			"comment": "Its text as format_highlight's",
-			"match": "(?<!\\\\)((?:\\\\\\\\)*+(?:\\\\\\{|(?<![{=])))(==((?:\\\\(?:[^}=]|(?==))|\\{(?!=)|[^}=\\\\{])++)==\\{([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\\})",
+			"match": "(?<!\\\\)((?:\\\\\\\\)*+(?:\\\\\\{|(?<![{=])))(==((?:\\\\(?:[^}=]|(?==))|\\{(?!=)|[^}=\\\\{])++)==\\{(?!x\\}\\{(?:#[a-zA-Z0-9_-]++)?>>)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\\})",
 			"captures": {
 				"1": { "name": "constant.character.escape.manuscript-markdown" },
 				"2": { "name": "markup.highlight.colored.manuscript-markdown" },

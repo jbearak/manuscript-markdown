@@ -13,7 +13,7 @@ import { type CaptionLabel, type FigureAttributes, attributeValue, citedFigureAl
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
-import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, restoreCriticLineBreaks } from './critic-markup';
+import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, resolvedMarkerAt, RESOLVED_MARKER, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import MarkdownIt from 'markdown-it';
 import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination.mjs';
@@ -180,6 +180,9 @@ export interface MdRun {
   reservedCommentId?: number; // for critic_highlight: its comment's ID, if prescanCommentIds gave it one
   footnoteLabel?: string;   // for footnote_ref: the [^label] label
   replies?: Array<{author?: string; date?: string; text: string; parentReply?: number}>; // nested replies for comment_body_with_id; parentReply: the index of the reply this one replies to
+  resolved?: true;         // critic_comment, comment_body_with_id: {x} right before it, which marks its thread resolved
+  inEquation?: true;       // critic_comment: from an inline equation, where a {x} before it is LaTeX
+  resolvedReply?: true;    // comment_body_with_id: a {x} is before a reply after it, which marks nothing
   consecutiveReplies?: true; // comment_body_with_id: its replies follow it, as in {#1>>a<<}{>>b<<}
   // Citation specific
   keys?: string[];          // citation keys for [@key1; @key2]
@@ -365,6 +368,8 @@ interface ManuscriptToken extends Token {
   author?: string;
   date?: string;
   commentText?: string;
+  resolved?: true;
+  inEquation?: true;
   replies?: Array<{ author?: string; date?: string; text: string }>;
   commentId?: string;
   color?: string;
@@ -457,6 +462,7 @@ function commentRangeRule(state: StateInline, silent: boolean): boolean {
       const rawContent = restoreCriticLineBreaks(state.src.slice(span.contentStart, span.contentEnd));
       const token = pushManuscriptToken(state, 'comment_body_with_id', '', 0);
       token.commentId = span.id;
+      token.resolved = span.resolved;
       // Check for nested replies
       const { parentText, replies } = extractReplies(rawContent);
       const parsed = parseCommentContent(parentText);
@@ -520,6 +526,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     }
 
     if (span.kind === 'comment') {
+      token.resolved = span.resolved;
       const { parentText, replies } = extractReplies(content);
       const parsed = parseCommentContent(parentText);
       token.author = parsed.author;
@@ -1152,6 +1159,7 @@ function pushCriticMathTokens(state: StateInline, parts: CriticMathPart[]): void
     if (part.type === 'comment') {
       token.markup = '{>>';
       token.criticType = 'critic_comment';
+      token.inEquation = true;
       token.content = part.content;
       const { parentText, replies } = extractReplies(part.content);
       const parsed = parseCommentContent(parentText);
@@ -1820,7 +1828,8 @@ function withoutCommentBodies(src: string): string {
     const id = /^[a-zA-Z0-9_-]+>>/.exec(src.slice(open + 2));
     const close = id ? closers.matching(open + 2 + id[0].length) : -1;
     if (close === -1) continue;
-    kept += src.slice(from, open);
+    const marker = open - RESOLVED_MARKER.length;
+    kept += src.slice(from, marker >= from && resolvedMarkerAt(src, marker) ? marker : open);
     from = close + 3;
     open = close + 1;
   }
@@ -3983,6 +3992,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           body.replies = [...(body.replies ?? []), { author: token.author, date: token.date, text: token.commentText || '' },
             ...(token.replies ?? []).map(reply => ({ ...reply, parentReply }))];
           body.consecutiveReplies = true;
+          if (token.resolved) body.resolvedReply = true;
         } else if (criticType === 'critic_comment') {
           const commentAnchorText = '';
           runs.push({
@@ -3993,6 +4003,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
             date: token.date,
             commentText: token.commentText,
             replies: token.replies,
+            ...(token.resolved ? { resolved: true } : {}),
+            ...(token.inEquation ? { inEquation: true } : {}),
             ...formatStack,
             href: currentHref
           });
@@ -4117,6 +4129,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           date: token.date,
           commentText: token.commentText,
           replies: token.replies,
+          ...(token.resolved ? { resolved: true } : {}),
         });
         break;
 
