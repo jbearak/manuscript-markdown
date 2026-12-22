@@ -22,7 +22,7 @@ import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
 import { MAX_VALUES_FILE_BYTES, rdsFilesOf, readsDependency, SCRIPT_GLOB } from './values';
-import { createRdsReader, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsRead } from './rds-values';
+import { createRdsReader, rdsAccessOf, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsRead } from './rds-values';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
@@ -162,8 +162,7 @@ const embedResolver: EmbedResolver = embedFiles.resolver;
 let rdsConverter: RdsConverter | undefined;
 let rdsDir = '';
 function rdsAccess(): RdsAccess {
-	if (!vscode.workspace.getConfiguration('manuscriptMarkdown').get<boolean>('values.readRds', false)) return 'off';
-	return vscode.workspace.isTrusted ? 'on' : 'untrusted';
+	return rdsAccessOf(vscode.workspace.getConfiguration('manuscriptMarkdown').get<unknown>('values.readRds'), vscode.workspace.isTrusted);
 }
 // What runs R loads the first time it's to run: in the bundle it's
 // out/rds.js (see esbuild.mjs)

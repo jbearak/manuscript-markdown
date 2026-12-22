@@ -17,6 +17,10 @@ import { basename } from 'path';
  *  code it holds */
 export type RdsAccess = 'on' | 'off' | 'untrusted';
 
+/** The access a setting gives, whatever settings.json has in its place: on
+ *  only for true itself, as "false" is text */
+export const rdsAccessOf = (setting: unknown, trusted: boolean): RdsAccess => (setting !== true ? 'off' : trusted ? 'on' : 'untrusted');
+
 /** An .rds file as JSON, in the file `file`, or why there's none, or none
  *  yet (`pending`) */
 export type RdsJson = { file: string } | { message: string; pending?: true };
@@ -86,11 +90,12 @@ export function createRdsReader(access: () => RdsAccess, converter: () => RdsCon
     json,
     async ready(paths, signal) {
       const stopped = new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
-      for (const path of paths) {
-        // Again where the file changed while R read it, but not forever
-        for (let tries = 0; tries < 5 && !signal?.aborted && isPending(path); tries++) {
-          await Promise.race([converter().settled(path), stopped]);
-        }
+      // Again while any is pending, as one read may change while R reads
+      // another, but not forever where one changes as fast as it's read
+      for (let tries = 0; tries < 100 && !signal?.aborted; tries++) {
+        const path = paths.find(isPending);
+        if (path === undefined) break;
+        await Promise.race([converter().settled(path), stopped]);
       }
       return !signal?.aborted;
     },

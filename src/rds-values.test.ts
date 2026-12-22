@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { createEmbedFileCache } from './embed-file-cache';
 import { createRdsConverter, findRscript, type RdsConverterOptions } from './rds-convert';
-import { createRdsReader, rdsStamp, type RdsAccess } from './rds-values';
+import { createRdsReader, rdsAccessOf, rdsStamp, type RdsAccess } from './rds-values';
 import { MAX_VALUES_FILE_BYTES, placeInFile, rdsFilesOf, readValues, resolveValue, shownValue } from './values';
 import { valueHoverMarkdown } from './lsp/value-language';
 
@@ -225,9 +225,30 @@ unix('an .rds values file', () => {
     }
     let told = 0;
     const { reader, resolver } = reading({ dir: join(dir, 'second'), onRead: () => { if (!told++) throw new Error('refresh'); } });
-    await reader.ready([model]).catch(() => undefined);
+    // Read all the same, though the preview couldn't refresh
+    expect(await reader.ready([model])).toBe(true);
+    expect(shows(resolver)).toBe('one');
     await reader.ready([other]);
     expect(shows(resolver, 'n', 'other.rds')).toBe('two');
+  });
+
+  test('is waited for again where it changes while R reads another', async () => {
+    const other = join(dir, 'other.rds');
+    fs.writeFileSync(other, 'two');
+    fake('[ "$file" = "' + other.replace(/"/g, '\\"') + '" ] && sleep 0.4\n' + WRITES);
+    const { reader, resolver } = reading();
+    const ready = reader.ready([model, other]);
+    while (runs().length < 2) await Bun.sleep(5);
+    fs.writeFileSync(model, 'changed');
+    // As a preview does, which starts its next read
+    expect(shows(resolver)).toContain('Reading');
+    expect(await ready).toBe(true);
+    expect(shows(resolver)).toBe('changed');
+  });
+
+  test('is read only where the setting is true, not some text', () => {
+    expect([true, false, undefined, 'false', 'true', 1, null].map(setting => rdsAccessOf(setting, true))).toEqual(['on', 'off', 'off', 'off', 'off', 'off', 'off']);
+    expect([true, 'true', false].map(setting => rdsAccessOf(setting, false))).toEqual(['untrusted', 'off', 'off']);
   });
 
   test('keeps nothing of a file replaced while R read it, though put back as it was', async () => {

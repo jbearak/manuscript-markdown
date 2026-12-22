@@ -46,7 +46,7 @@ tell <- function(message) {
 # An error whose message is written for the reader
 fail <- function(...) stop(structure(class = c("told", "error", "condition"), list(message = paste0(...), call = NULL)))
 has <- function(package) suppressMessages(requireNamespace(package, quietly = TRUE))
-install <- function(package) paste0("Install it in R: install.packages(\"", package, "\"). R looked in ", paste(.libPaths(), collapse = " and "), ".")
+install <- function(package) paste0("Install it in R: install.packages(\"", package, "\"). Then, in VS Code, run Developer: Reload Window. R looked in ", paste(.libPaths(), collapse = " and "), ".")
 place <- function(at) if (length(at)) paste0("Its ", paste(at, collapse = "."), " is") else "It is"
 quoted <- function(cl) paste0("\"", cl, "\"", collapse = ", ")
 

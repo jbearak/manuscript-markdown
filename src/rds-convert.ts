@@ -161,7 +161,7 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
     const set: unknown = rscript();
     const chosen = typeof set === 'string' ? set.trim() : '';
     const program = chosen || findRscript();
-    if (!program) return 'Rscript wasn\'t found. Install R from https://www.r-project.org, or set manuscriptMarkdown.values.rscriptPath to where Rscript is.';
+    if (!program) return 'Rscript wasn\'t found. Install R from https://www.r-project.org and run Developer: Reload Window, or set manuscriptMarkdown.values.rscriptPath to where Rscript is. On the command line, put it on your PATH.';
     if (chosen && !(path.isAbsolute(chosen) && isFile(chosen))) return 'manuscriptMarkdown.values.rscriptPath must be the full path of Rscript, and there\'s no file at ' + chosen + '.';
     const base = key + '-' + randomBytes(4).toString('hex');
     // Named from the folder R runs in, as R's own front end splits a
@@ -205,7 +205,8 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
       if (stop.signal.aborted) return;
       if (message !== undefined) failed.set(file, { key, message: 'Values file ' + path.basename(file) + ' wasn\'t read with R. ' + message });
       pending.delete(file);
-      onRead?.(file);
+      // A preview that can't refresh doesn't change what R read
+      try { onRead?.(file); } catch { /* not a reader's to handle */ }
     });
     pending.set(file, { key, stop, done });
     // Whatever goes wrong with one, the next is read
