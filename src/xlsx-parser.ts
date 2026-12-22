@@ -4,7 +4,7 @@
 // out/xlsx.js, required the first time a workbook is embedded, checked or
 // listed as a values file (see `lazy` in esbuild.mjs).
 import { formatNumber, formatSections, formatText, type ExcelTextOptions, type FormatSection } from './excel-number-format';
-import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
+import { MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT, TOO_MUCH_EMBED_INPUT, type HtmlTableMeta, type HtmlTableRow, type HtmlTableCell, type HtmlTableRun, type HtmlTableCellSource } from './html-table-parser';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 import type { Value } from './values';
@@ -278,6 +278,9 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
     }
   }
 
+  // Its cells' text, counted as it's made: a small workbook's one shared
+  // string can be long in each of many cells
+  let written = 0;
   const rows: HtmlTableRow[] = [];
   for (let r = range.r0; r <= range.r1; r++) {
     const cells: HtmlTableCell[] = [];
@@ -289,6 +292,8 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
       const cellAt = mergeInfo?.clippedStart ? -1 : rowCellAt(sheet, rowAt, c);
       const cell = cellAt < 0 ? undefined : cellObject(sheet.cells, cellAt);
       const text = cell?.w ?? '';
+      written += text.length;
+      if (written > MAX_DOCUMENT_EMBED_TEXT) throw new Error(TOO_MUCH_EMBED_TEXT);
       const runs: HtmlTableRun[] = [{ type: 'text', text }];
       const tableCell: HtmlTableCell = { runs };
 
@@ -704,6 +709,7 @@ function bookFormats(book: XlsxWorkbook): { formats: CellFormat[]; styles: Uint1
   });
   return { formats, styles };
 }
+
 /** A workbook's sheets as valueWorkbook reads them, each with its cells
  *  made, as the eager reader reads them (see values.ts) */
 export function valueSheets(book: ValueWorkbook): { sheets: ValueSheet[]; truncated: boolean } {

@@ -147,7 +147,11 @@ describe('a number', () => {
     expect(as('#,##0', 1234.5, { digits: 1, decimalMark: ',' })).toBe('1.234,5');
     expect(as('#,##0', 1234.5, { digits: 1, decimalMark: ',', grouping: '' })).toBe('1234,5');
     expect(as('0.00', 1234567.891, { grouping: '\u202f' })).toBe('1\u202f234\u202f567.89');
-    expect(as('# ##0', 1234567, { grouping: ',' })).toBe('1,234,567');
+    for (const blank of [' ', '\\ ', '" "']) {
+      expect(as('#' + blank + '##0', 1234567, { grouping: ',' })).toBe('1,234,567');
+      expect(as('#' + blank + '##0.0', 1234.5, { digits: 1, decimalMark: ',', grouping: '.' })).toBe('1.234,5');
+      expect(as('#' + blank + '##0', 1234.5, { grouping: ' ' })).toBe('1 235');
+    }
     expect(as('#,##0.00', 1.5, { decimalMark: ',', grouping: ',' })).toBeUndefined();
     expect(as('# ?/?', 1.5, { digits: 2 })).toBeUndefined();
     expect(as('General" x"', 1234.5, { digits: 2, grouping: ',' })).toBe('1,234.50 x');
@@ -161,6 +165,8 @@ describe('text', () => {
     expect([text('0.00', 'a'), text('@', 'a'), text('"n="@', 'a'), text('0;0;0;"t"', 'a'), text(';;;', 'a'), text('0;@" x"', 'a'), text('@@', 'a'), text('_(@_)', 'a'), text('"n="@', '')]).toEqual(['a', 'a', 'n=a', 't', '', 'a x', 'aa', ' a ', '']);
     // Of more than a cell of Excel's holds, once
     expect(text('@@', 'x'.repeat(40_000)).length).toBe(40_000);
+    expect(text('0;0;0;' + '@'.repeat(240), 'x'.repeat(32_767)).length).toBe(32_767);
+    expect(text('@@', 'ab')).toBe('abab');
   });
 
   test('is what SheetJS shows', () => {

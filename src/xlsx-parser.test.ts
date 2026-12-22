@@ -783,3 +783,28 @@ describe('readWorkbook\'s charge to a document\'s input', () => {
     expect(input.left).toBe(10_000_000 - 5000);
   });
 });
+
+describe('a small workbook with one long shared string in many cells', () => {
+  const book = (cells: number, format: string) => {
+    const sheet: XLSX.WorkSheet = { '!ref': 'A1:A' + cells };
+    for (let r = 1; r <= cells; r++) sheet['A' + r] = { t: 's', v: 'x'.repeat(32_767), z: format };
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet, 'S');
+    return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true, bookSST: true }));
+  };
+
+  it('shows it as it is where its format would write it hundreds of times', () => {
+    const table = parseXlsx(book(8, '0;0;0;' + '@'.repeat(240)));
+    expect(table.rows.map(({ cells }) => cells[0].runs[0].text.length)).toEqual(Array(8).fill(32_767));
+  });
+
+  it('is refused as its cells are made, past the characters a document\'s embeds may write', () => {
+    for (const format of ['0;0;0;' + '@'.repeat(240), '"n"@', 'General']) {
+      const data = book(20_000, format);
+      expect(data.length).toBeLessThan(400_000);
+      const start = performance.now();
+      expect(() => parseXlsx(data)).toThrow('would write more than 64 million characters');
+      expect(performance.now() - start).toBeLessThan(6000);
+    }
+  });
+});

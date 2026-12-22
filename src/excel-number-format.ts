@@ -107,7 +107,7 @@ export function formatSections(format: string): FormatSection[] {
   if (!sections) {
     sections = readSections(format.trim() ? format : 'General');
     if (known.size > 100) known.clear();
-    if (format.length < 1000) known.set(format, sections);
+    if (format.length <= 1000) known.set(format, sections);
   }
   return sections;
 }
@@ -400,8 +400,9 @@ function writeNumber(out: string[], section: FormatSection, value: number, marks
   if (groups && marks.group === undefined && marks.point === ',') group = '.';
   if (marks.group !== undefined) {
     group = marks.group;
-    // In place of a format's own groups, as the blank's in # ##0
-    for (let k = integerAt[0]; k < lastInteger; k++) if (tokens[k].text === ' ') out[k] = '';
+    // In place of a format's own groups, as the blank's in # ##0, which Excel
+    // saves as #\ ##0
+    for (let k = integerAt[0]; k < lastInteger; k++) if (tokens[k].type === 'literal' && tokens[k].value === ' ') out[k] = '';
   }
   if (integerAt.length) writeInteger(out, tokens, integerAt, integer, group);
   writeFraction(out, tokens, fractionAt, fraction);
@@ -593,9 +594,12 @@ function textSection(sections: FormatSection[]): FormatSection | undefined {
 }
 
 /** Text as the format's sections show it, a boolean's TRUE or FALSE too,
- *  and an empty one, or one longer than Excel's cells hold, as it is */
+ *  and an empty one, or one its format makes longer than Excel's cells
+ *  hold, as with hundreds of @, as it is */
 export function formatText(sections: FormatSection[], text: string): string {
   const section = textSection(sections);
-  if (!section || text === '' || text.length > MAX_TEXT && hasText(section)) return text;
+  if (!section || text === '') return text;
+  const size = section.tokens.reduce((sum, { type, value }) => sum + (type === 'text' ? text : value).length, 0);
+  if (size > MAX_TEXT && hasText(section)) return text;
   return section.tokens.map(token => (token.type === 'text' ? text : token.value)).join('');
 }
