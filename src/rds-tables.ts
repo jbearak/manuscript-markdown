@@ -25,7 +25,7 @@ type RdsTable = {
   name: string;
   /** Its place in the file's own list, from 1 */
   place?: number;
-  /** Its list has no name for it, so its name is its place */
+  /** Its list, or one that's in, has no name for it, so its name has a place */
   numbered?: true;
   /** Not a table, as a number in a list of tables isn't */
   other?: true;

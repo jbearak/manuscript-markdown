@@ -285,11 +285,13 @@ describe.skipIf(!has('jsonlite'))('R gives an .rds file\'s tables', () => {
   }, 60_000);
 
   test('numbers taken from summary() in full, and a class\'s own text in lists and for a matrix', async () => {
-    const [sum, list, matrix] = await embeds('list(sum = local({ d <- data.frame(mean = 0); d$mean <- summary(c(1234.5678, 98765.4321, 49999.8322))["Mean"]; d }), list = data.frame(x = I(list(as.roman(4:5), NA))), matrix = local({ d <- data.frame(id = 1:3); d$s <- survival::Surv(c(5, 6, 7), c(1, 0, 1)); d }))', 'sheet=sum', 'sheet=list', 'sheet=matrix');
+    const [sum, list, matrix, some] = await embeds('list(sum = local({ d <- data.frame(mean = 0); d$mean <- summary(c(1234.5678, 98765.4321, 49999.8322))["Mean"]; d }), list = data.frame(x = I(list(as.roman(4:5), NA))), matrix = local({ d <- data.frame(id = 1:3); d$s <- survival::Surv(c(5, 6, 7), c(1, 0, NA)); d }), some = data.frame(x = I(list(c(1e6, NA), NA_real_, NA_integer_, "NA"))))', 'sheet=sum', 'sheet=list', 'sheet=matrix', 'sheet=some');
     expect(grid(sum)).toEqual(['# mean', '49999.94']);
     expect(sum).toContain('data-mm-raw="49999.9440333333');
     expect(grid(list)).toEqual(['# x', 'IV, V', 'NA']);
-    expect(grid(matrix)).toEqual(['# id|s', '1|5', '2|6+', '3|7']);
+    expect(grid(matrix)).toEqual(['# id|s', '1|5', '2|6+', '3|7?']);
+    expect(grid(some)).toEqual(['# x', '1000000, NA', 'NA', 'NA', 'NA']);
+    expect(some.match(/mm-missing-value/g)).toHaveLength(2);
     if (r('if (!requireNamespace("bit64", quietly = TRUE)) q(status = 1)').status === 0) {
       expect(grid((await embeds('data.frame(x = I(list(bit64::as.integer64(-1), bit64::as.integer64(12), bit64::as.integer64(NA))))', ''))[0])).toEqual(['# x', '-1', '12', 'NA']);
     }

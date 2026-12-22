@@ -260,12 +260,13 @@ shown_as <- function(x, name) {
   }
   out <- trimws(as.character(format(x)))
   if (length(out) != length(x)) fail("Its column \"", name, "\" is of class ", quoted(classes), ", which a table can't show.")
-  out[is.na(x)] <- NA
+  # But not one that says something, as 7? of a time whose event isn't known
+  out[is.na(x) & grepl("^(<?NA|$)", out)] <- NA
   out
 }
 
 # Numbers in a cell of several, to 7 digits, but never as 1e+05
-short <- function(x) vapply(x, function(one) format(one, digits = 7, scientific = if (is.finite(one) && abs(one) >= 1e-5 && abs(one) < 1e15) FALSE else NA), "")
+short <- function(x) vapply(x, function(one) if (is.na(one) && !is.nan(one)) NA_character_ else format(one, digits = 7, scientific = if (is.finite(one) && abs(one) >= 1e-5 && abs(one) < 1e15) FALSE else NA), "")
 
 # A table's column as text, its numbers in full, and those that a label is
 # shown for, as haven reads Stata's and SPSS's, in "labels"
@@ -299,7 +300,7 @@ items_of <- function(x, name) {
   if (all(lengths(x) == 1) && all(vapply(x, function(one) is.numeric(one) && !is.object(one) || is.logical(one) && is.na(one), NA))) return(as.double(unlist(x)))
   vapply(x, function(one) {
     text <- shown_as(one, name)
-    if (is.null(text)) text <- if (inherits(one, "integer64")) digits_of(one, name) else if (is.object(one) || !is.numeric(one)) as.character(atom(one)) else short(one)
+    if (is.null(text)) text <- if (inherits(one, "integer64")) digits_of(one, name) else if (is.numeric(one)) short(unclass(one)) else as.character(atom(one))
     if (length(text) == 1 && is.na(text)) NA_character_ else paste(text, collapse = ", ")
   }, "")
 }
