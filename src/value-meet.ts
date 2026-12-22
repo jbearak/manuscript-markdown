@@ -651,8 +651,11 @@ export class TableTree implements KeyTree {
   /** Whether a name may have a dot */
   readonly dots: boolean;
   constructor(sources: readonly TableSource[]) {
+    // Of a workbook, one table alone may have a sheet's name before its
+    // keys, where the first sheet has none
+    const sheets = sources.some(({ prefix }) => prefix);
     // A place of 0 is the whole file's, as it is one table's of no name
-    let base = sources.length > 1 ? 1 : 0;
+    let base = sheets ? 1 : 0;
     const dotted: string[] = [];
     for (const { prefix, view } of sources) {
       const name = prefix.slice(0, -1);
@@ -674,7 +677,7 @@ export class TableTree implements KeyTree {
     this.text = this.parts.length === 1 ? this.last.view.grid.source?.source ?? '' : '';
     this.dotted = new DottedNames(dotted);
     this.dottedRows = sources.some(({ view }) => view.dotted);
-    this.dots = sources.length > 1 || this.dotted.any || this.dottedRows;
+    this.dots = sheets || this.dotted.any || this.dottedRows;
   }
   get conflicts(): boolean { return this.parts.some(({ view }) => !!view.conflictAt); }
   conflictAt(at: number): boolean {
@@ -729,7 +732,7 @@ export class TableTree implements KeyTree {
   opens(name: string): boolean {
     // A name that a sheet's is, or starts, before a dot, as `S.x`, which sheet
     // `S`'s row `x` is too; or a sheet named as a row of the first's
-    if (this.parts.length > 1) for (let dot = name.indexOf('.'); dot >= 0 && dot <= this.longest; dot = name.indexOf('.', dot + 1)) {
+    if (this.named.size) for (let dot = name.indexOf('.'); dot >= 0 && dot <= this.longest; dot = name.indexOf('.', dot + 1)) {
       if (this.named.has(name.slice(0, dot)) || this.named.has(name)) return true;
     }
     if (this.dotted.opens(name) || this.bare && this.named.has(name) && this.rowNamed(this.bare, name) !== NONE) return true;
