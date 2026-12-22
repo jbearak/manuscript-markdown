@@ -75,6 +75,8 @@ export interface EmbedDirective {
   range?: string;
   headers?: number;
   tablesOnly?: boolean;
+  /** Whether an Excel table keeps its cells' bold, italics and the like */
+  textFormatting?: boolean;
 }
 
 /** The most bytes an embedded file may have, which is read whole: more than
@@ -214,6 +216,8 @@ export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName:
       result.headers = Number(value);
     } else if (key === 'tables-only') {
       result.tablesOnly = value.toLowerCase() === 'true';
+    } else if (key === 'text-formatting') {
+      result.textFormatting = value.toLowerCase() !== 'false';
     }
   }
   return result;
@@ -249,7 +253,7 @@ export function withEmbedPath(comment: string, path: string): string {
  * Render HtmlTableMeta as an HTML <table> string. Its cells' text is
  * checked against `text` first, and a table with more than is left throws
  * (see MAX_DOCUMENT_EMBED_TEXT): a workbook's shared string is one string
- * in each cell's run until it's written.
+ * in each cell's run until it's written. Its formatting's tags count too.
  */
 export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): string {
   const countBreaks = embedLineBreaks();
@@ -257,7 +261,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
   if (text) {
     for (const row of meta.rows) {
       for (const cell of row.cells) {
-        for (const run of cell.runs) chars += run.text.length;
+        for (const run of cell.runs) chars += run.text.length + runTags(run).reduce((sum, tag) => sum + 2 * tag.length + 5, 0);
         chars += cell.source?.sourceFormat?.length ?? 0;
       }
     }
@@ -278,7 +282,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
       html += '<tr>';
       for (const cell of row.cells) {
         const content = renderCell(cell, countBreaks);
-        html += '<th' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</th>';
+        html += '<th' + cellAttrs(cell) + embedWhitespaceStyle(withoutRunTags(content)) + '>' + content + '</th>';
       }
       html += '</tr>';
     }
@@ -291,7 +295,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
       html += '<tr>';
       for (const cell of row.cells) {
         const content = renderCell(cell, countBreaks);
-        html += '<td' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</td>';
+        html += '<td' + cellAttrs(cell) + embedWhitespaceStyle(withoutRunTags(content)) + '>' + content + '</td>';
       }
       html += '</tr>';
     }
@@ -322,6 +326,18 @@ function renderCell(cell: HtmlTableCell, countBreaks: (text: string) => void): s
   return cell.source?.kind === 'missing' && content ? '<span class="mm-missing-value">' + content + '</span>' : content;
 }
 
+const RUN_TAGS = [['bold', 'b'], ['italic', 'i'], ['underline', 'u'], ['strikethrough', 's'], ['superscript', 'sup'], ['subscript', 'sub']] as const;
+const RUN_TAG_RE = /<\/?(?:[bius]|su[bp])>/g;
+
+/** The names of the tags a run's formatting is written in, the outer first */
+function runTags(run: HtmlTableRun): string[] {
+  if (!run.text) return [];
+  return RUN_TAGS.filter(([key]) => run[key]).map(([, tag]) => tag);
+}
+
+/** A cell's content without those tags: a < of its text is written &lt; */
+const withoutRunTags = (html: string) => html.replace(RUN_TAG_RE, '');
+
 function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): string {
   let html = '';
   for (const run of runs) {
@@ -331,7 +347,9 @@ function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): 
       html += '<br><br>';
     } else {
       countBreaks(run.text);
-      html += escapeHtml(run.text).replace(/\r\n?|\n/g, '<br>');
+      const tags = runTags(run);
+      html += tags.map(tag => '<' + tag + '>').join('') + escapeHtml(run.text).replace(/\r\n?|\n/g, '<br>')
+        + tags.reverse().map(tag => '</' + tag + '>').join('');
     }
   }
   return html;

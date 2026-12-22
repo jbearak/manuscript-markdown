@@ -909,7 +909,7 @@ function decodeHtmlTextWithOffsets(raw: string, stats?: TableNumberFormatScanSta
 }
 
 function htmlVisibleSegments(source: string, index: HtmlStructuralIndex, ownerTable: IndexedHtmlTable,
-	cell: HtmlElementRange, codeRegions: SourceRange[]): HtmlVisibleSegment[] {
+	cell: HtmlElementRange, codeRegions: SourceRange[], typedNumber: boolean): HtmlVisibleSegment[] {
 	const segments: HtmlVisibleSegment[] = [];
 	let text = '';
 	let pieces: HtmlVisiblePiece[] = [];
@@ -938,6 +938,9 @@ function htmlVisibleSegments(source: string, index: HtmlStructuralIndex, ownerTa
 		const token = index.tokens[tokenIndex];
 		if (token.end <= cell.contentStart || token.start >= cell.contentEnd) continue;
 		if (token.tag) {
+			// All of a workbook's number may be raised or lowered, with no
+			// note marker in the cell to keep out of it
+			if (typedNumber && (token.name === 'sup' || token.name === 'sub')) continue;
 			if (token.name && HTML_NUMERIC_BOUNDARIES.has(token.name)) flush();
 			if (!token.selfClosing && token.name && HTML_NUMERIC_INERT.has(token.name)) {
 				const active = inertCounts.get(token.name) ?? 0;
@@ -1184,7 +1187,7 @@ function formatSingleIndexedTable(table: IndexedHtmlTable, source: string, baseF
 		// The source type applies to the whole cell. A line break in a
 		// label or text field doesn't turn either line into a number.
 		if (cellSource && !['number', 'percent', 'scientific', 'currency'].includes(cellSource.kind)) continue;
-		const segments = htmlVisibleSegments(source, index, table, cell, codeRegions);
+		const segments = htmlVisibleSegments(source, index, table, cell, codeRegions, cellSource?.rawValue !== undefined);
 		for (let segmentIndex = segments.length - 1; segmentIndex >= 0; segmentIndex--) {
 			const segment = segments[segmentIndex];
 			const formatted = segments.length === 1 ? formatTypedCell(cellSource, segment.text, effective, warnings)
