@@ -620,7 +620,7 @@ function* rowsStarting(view: TableView, key: string): Generator<{ r: number; dot
  *  none; the place of its own top, `base`, past which its rows' and their
  *  cells' are, `width` a row's; its fields' places in a row, by name; and
  *  its columns' rows', past its rows' */
-interface TreePart { name: string; view: TableView; base: number; width: number; size: number; field: Map<string, number>; columnRows: Map<string, number> }
+interface TreePart { name: string; view: TableView; base: number; width: number; size: number; field: Map<string, number>; aliases: number[]; columnRows: Map<string, number> }
 
 /**
  * A table's rows and cells as keys' places (see KeyTree), or a workbook's
@@ -660,7 +660,7 @@ export class TableTree implements KeyTree {
       const width = view.names.length + 1 + aliases.length;
       const field = new Map<string, number>(view.column);
       aliases.forEach((alias, k) => field.set(alias.name, view.names.length + 1 + k));
-      const part: TreePart = { name, view, base, width, size: (view.grid.length + 1 + view.columnRows.size) * width, field,
+      const part: TreePart = { name, view, base, aliases: aliases.map(({ c }) => c), width, size: (view.grid.length + 1 + view.columnRows.size) * width, field,
         columnRows: new Map([...view.columnRows.keys()].map((key, k) => [key, base + (view.grid.length + 1 + k) * width])) };
       this.parts.push(part);
       base += part.size;
@@ -668,7 +668,7 @@ export class TableTree implements KeyTree {
         this.named.set(name, part);
         this.longest = Math.max(this.longest, name.length);
       } else this.bare = part;
-      for (const names of [[name], view.column.keys(), view.columnRows.keys()]) for (const one of names) if (one.includes('.')) dotted.push(one);
+      for (const names of [[name], field.keys(), view.columnRows.keys()]) for (const one of names) if (one.includes('.')) dotted.push(one);
     }
     this.last = this.parts[0];
     this.text = this.parts.length === 1 ? this.last.view.grid.source?.source ?? '' : '';
@@ -702,8 +702,8 @@ export class TableTree implements KeyTree {
   private rowOf(part: TreePart, at: number): number { return Math.floor((at - part.base) / part.width) - 1; }
   private inRow(part: TreePart, at: number): number { return (at - part.base) % part.width; }
   /** The column of a field's place in a row */
-  private columnOf({ view }: TreePart, c: number): number {
-    return c <= view.names.length ? c : view.fields.filter(({ alias }) => alias)[c - view.names.length - 1].c;
+  private columnOf({ view, aliases }: TreePart, c: number): number {
+    return c <= view.names.length ? c : aliases[c - view.names.length - 1];
   }
   private rowNamed(part: TreePart, key: string): number {
     const r = part.view.row(key);

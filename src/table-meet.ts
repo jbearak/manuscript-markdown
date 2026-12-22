@@ -441,7 +441,7 @@ export class TablesMet {
   /** A table's column of a name */
   private columnOf({ c, name, alias }: Shared, table: number): number {
     const { view } = this.tables[table];
-    return alias ? view.fields.find(field => field.alias && field.name === name)!.c : c ? view.column.get(name)! : 1;
+    return alias ? view.aliases.get(name)! : c ? view.column.get(name)! : 1;
   }
 
   /** The table a place is in, kept as `last` */

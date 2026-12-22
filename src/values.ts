@@ -3608,9 +3608,6 @@ export function readTablesEagerly(eager: boolean): void {
  *
  * - `table-modelsummary`: the header is modelsummary's part, term and
  *   statistic, whose rows tableEntries reads as a layout.
- * - `table-two-level-header`: a Stata matrix's equations over its
- *   variables in two header rows, as putexcel writes them, which
- *   tableEntries reads as a layout.
  * - `table-keys-collide`: two of its cells give one key, one of them a
  *   format alias's, as row `a` and column `x._C` and row `a.x` and the
  *   alias `_C` of a nameless interval bound's column C do, whose value
@@ -3625,7 +3622,7 @@ export function readTablesEagerly(eager: boolean): void {
  *
  * A workbook's sheet is read eagerly for a table's reason too.
  */
-export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'names-meet'
+export type EagerReason = 'table-modelsummary' | 'table-keys-collide' | 'names-meet'
   | `yaml-${YamlNotPlain}`;
 
 /** A test's record of each eager read and its reason, or none */
@@ -3843,8 +3840,8 @@ export interface TableView {
   dotted: boolean;
   /** Whether one of its keys' first parts is `top` (see LazyTable.hasTop) */
   hasTop(top: string): boolean;
-  /** Whether it has a format alias, as a nameless interval bound's */
-  aliases: boolean;
+  /** Its format aliases' columns, as a nameless interval bound's, by name */
+  aliases: Map<string, number>;
   /** Its columns' rows' keys, where it's read by column too, none of whose
    *  rows the view gives */
   columnRows: Map<string, number>;
@@ -4394,6 +4391,21 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // Each row's key and each key's first row (see RowKeys)
   const every = grid.source ? textRowKeys(grid, grid.source, top) : hashedRowKeys(grid, top);
   const { transposed } = every;
+  // A Stata matrix's equations over its variables in two header rows, as
+  // putexcel writes them: a heading given twice as written, the row below
+  // the header, `start`, with no key and every column named, and every
+  // keyed row's key a Stata statistic's, so with no dot. Its columns are
+  // named by their equations, as any table's by its headings, and each by
+  // its variable too, a format alias, but where that's a heading
+  let twoLevels = false;
+  if (transposed && repeatedCols.length && new Set(filled).size < filled.length && !grid.text(top + 1, 0)?.trim()
+    && header.every((_, c) => c === 0 || !!grid.text(top + 1, c)?.trim())) {
+    twoLevels = every.rows > 0;
+    for (const r of every.order) if (!(twoLevels &&= STATA_STATISTIC.test(grid.text(r, 0)!.trim()))) break;
+  }
+  const start = twoLevels ? top + 1 : top;
+  // The heading that names a column's variable, and an interval's
+  const under = (c: number) => (twoLevels ? grid.text(start, c) : header[c])?.trim() ?? '';
   // An interval's heading spanning two columns, its bounds', as
   // tableEntries finds one: a heading that names an interval, as `95% CI`,
   // or ends in conf, with the column after it nameless or named interval,
@@ -4402,7 +4414,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // one that isn't such a heading, as a panel's period, is a column as any
   // other
   const spans = (c: number) => {
-    const name = fieldName(keyName(header[c]?.trim() ?? ''));
+    const name = fieldName(keyName(under(c)));
     return name.interval || name.words.at(-1) === 'conf';
   };
   const hasData = (c: number) => {
@@ -4417,21 +4429,11 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // its every cell past the header has, as the eager reader's do
   const span: ('lo' | 'hi' | undefined)[] = [];
   for (let c = 2; c <= last; c++) {
-    const raw = header[c]?.trim() ?? '';
+    const raw = under(c);
     if (!span[c - 1] && spans(c - 1) && (!raw || fieldName(keyName(raw)).words.join(' ') === 'interval') && hasData(c)) {
       span[c - 1] = 'lo';
       span[c] = 'hi';
     }
-  }
-  // Not a Stata matrix's equations over its variables in two header rows,
-  // as putexcel writes them, which tableEntries reads as a layout: a
-  // heading given twice as written, the row below the header with no key
-  // and every column named, and every keyed row's key a Stata statistic's
-  if (transposed && repeatedCols.length && new Set(filled).size < filled.length && !grid.text(top + 1, 0)?.trim()
-    && header.every((_, c) => c === 0 || !!grid.text(top + 1, c)?.trim())) {
-    let stata = every.rows > 0;
-    for (const r of every.order) if (!(stata = STATA_STATISTIC.test(grid.text(r, 0)!.trim()))) break;
-    if (stata) return { eager: 'table-two-level-header' };
   }
   // The rows read, to `end`, and, where the last of them is cut short, that
   // row and its columns read
@@ -4455,20 +4457,23 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // How many of its columns a row's are read, and whether it's read of one
   const columnsOf = (r: number) => (r === cutRow ? cutColumns : colKeys.length);
   const isRead = (r: number, c: number) => r !== cutRow || c <= cutColumns;
-  // The format alias of each bound's nameless column, as `_E`, by column,
-  // but where it's a column's name: in each keyed row, beside its value
-  // by the column's number, or, past the header, `beyond`, its only value,
-  // in a row with something in it
+  // The format alias of each bound's nameless column, as `_E`, or of a
+  // column's variable, by column, but where it's a column's name: in each
+  // keyed row, beside its value by the column's number, or, past the
+  // header, `beyond`, its only value, in a row with something in it. And
+  // each alias's first column, as two equations' variables may be the same
   const aliasName: (string | undefined)[] = [];
   const aliasCol = new Map<string, number>();
-  for (let c = 2; c <= last; c++) {
-    const name = '_' + letters(c);
-    if (span[c] && !(header[c]?.trim()) && !colKeys.includes(name)) {
-      aliasName[c] = name;
-      aliasCol.set(name, c);
-    }
+  for (let c = 1; c <= last; c++) {
+    const raw = under(c);
+    if (!twoLevels && (raw || !span[c])) continue;
+    const name = raw ? keyName(raw) : span[c] ? '_' + letters(c) : keyName(grid.blankName(c));
+    if (firstOfKey.has(name)) continue;
+    aliasName[c] = name;
+    if (!aliasCol.has(name)) aliasCol.set(name, c);
   }
-  const beyond = last > headerLast && aliasName[last] ? last : -1;
+  const firstAlias = (c: number) => aliasName[c] !== undefined && aliasCol.get(aliasName[c]!) === c;
+  const beyond = last > headerLast && firstAlias(last) ? last : -1;
   const colIndex = firstOfKey;
   const rowIndex = keys;
   const single = colKeys.length === 1;
@@ -4548,7 +4553,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // cell has none
   const spanOf = (r: number, c: number): { span?: 'lo' | 'hi' } => {
     const bound = span[c];
-    return bound && r > top && hasCell(r, c) ? { span: bound } : {};
+    return bound && r > start && hasCell(r, c) ? { span: bound } : {};
   };
   // Whether a row ends the runs of cells above it: a keyed row, or one
   // above it or the header with something in its first column, as a
@@ -4629,17 +4634,21 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // The row whose cell past the header gives a key's format alias there,
   // by the key's first row, or -1
   const beyondRow = (first: number) => (repeated ? beyondByKey().rows.get(first) ?? -1 : filledBeyond(first) ? first : -1);
+  // The dot between a row's key and a format alias's name: the last, as a
+  // nameless column's has none, or the first, as a Stata matrix's rows'
+  // keys have none
+  const aliasDot = (key: string) => (twoLevels ? key.indexOf('.') : key.lastIndexOf('.'));
   // Whether a key is a format alias's: a row's key and the alias's name,
-  // after its last dot, as an alias's name has none, which no other cell's
+  // which no other cell's
   // key is (see above), but a key with a dot whose row isn't one, as row
   // `a._C`'s own or column `b._C`'s
   const isAlias = (key: string) => {
-    const dot = key.lastIndexOf('.');
+    const dot = aliasDot(key);
     return dot >= 0 && aliasCol.has(key.slice(dot + 1)) && rowIndex.get(key.slice(0, dot)) !== undefined;
   };
   // The cell a format alias's key names, as r * width + c, or -1
   const aliasOfKey = (key: string): number => {
-    const dot = key.lastIndexOf('.');
+    const dot = aliasDot(key);
     const c = dot < 0 ? undefined : aliasCol.get(key.slice(dot + 1));
     const first = c === undefined ? undefined : rowIndex.get(key.slice(0, dot));
     if (first === undefined) return -1;
@@ -4652,7 +4661,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   function* valueKeys(aliases: boolean, may?: (name: string) => boolean): Generator<string> {
     // Its columns' names, those that may be looked for, where that's asked
     const columns: number[] = [];
-    for (let c = 1; c <= colKeys.length; c++) if (firstCol[c] === c ? !may || may(colKeys[c - 1]) : aliases && aliasName[c]) columns.push(c);
+    for (let c = 1; c <= colKeys.length; c++) if (firstCol[c] === c ? !may || may(colKeys[c - 1]) : aliases && firstAlias(c)) columns.push(c);
     if (may && !single && !columns.length) return;
     const later = aliases && beyond >= 0 && repeated ? beyondByKey().later : undefined;
     const beyondName = aliases && beyond >= 0 ? '.' + aliasName[beyond] : undefined;
@@ -4664,7 +4673,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       for (const c of columns) {
         if (!isRead(r, c)) break;
         if (firstCol[c] === c && !lost.has(r * width + c)) yield key + '.' + colKeys[c - 1];
-        if (aliases && aliasName[c]) yield key + '.' + aliasName[c];
+        if (aliases && firstAlias(c)) yield key + '.' + aliasName[c];
       }
       if (beyondName && beyondRow(r) === r) yield key + beyondName;
     }
@@ -4733,12 +4742,12 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     const variables: { c: number; variable: string; equation?: string }[] = [];
     const counts = new Map<string, number>();
     for (let c = 1; c <= last; c++) {
-      const raw = header[c]?.trim() ?? '';
+      const raw = under(c);
       const name = raw || (span[c] ? '_' + letters(c) : grid.blankName(c));
-      const split = colon && raw ? name.indexOf(':') : -1;
+      const split = !twoLevels && colon && raw ? name.indexOf(':') : -1;
       const variable = split < 0 ? name : name.slice(split + 1);
       counts.set(keyName(variable), (counts.get(keyName(variable)) ?? 0) + 1);
-      variables.push({ c, variable, ...(split < 0 ? {} : { equation: name.slice(0, split) }) });
+      variables.push({ c, variable, equation: twoLevels ? header[c]?.trim() : split < 0 ? undefined : name.slice(0, split) });
     }
     for (const { c, variable, equation } of variables) {
       // One of a cell read
@@ -4748,6 +4757,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       }
     }
   }
+  const columnLine = twoLevels ? grid.line(start) : headerLine;
   const columnCache = new Map<number, ValueRow>();
   const columnRow = (c: number): ValueRow => {
     let row = columnCache.get(c);
@@ -4763,8 +4773,8 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       fields.set(key, had ? { ...had, duplicate: true } : past ? rowField(r, c) : leaf(r, c));
     }
     const first = fields.values().next().value!;
-    const cell = grid.place ? grid.place(top, c) : first.cell;
-    columnCache.set(c, row = { fields, line: headerLine, ...(cell !== undefined ? { cell } : {}), column: true });
+    const cell = grid.place ? grid.place(start, c) : first.cell;
+    columnCache.set(c, row = { fields, line: columnLine, ...(cell !== undefined ? { cell } : {}), column: true });
     return row;
   };
   // A key's first row's, r, fields, `field` making each from its column
@@ -4777,9 +4787,11 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     for (let c = 1, n = columnsOf(r); c <= n; c++) {
       const name = colKeys[c - 1];
       fields.set(name, firstCol[c] === c ? field(c, false) : { ...fields.get(name)!, duplicate: true });
-      if (aliasName[c]) fields.set(aliasName[c]!, field(c, true));
+      if (aliasName[c]) fields.set(aliasName[c]!, firstAlias(c) ? field(c, true) : { ...fields.get(aliasName[c]!)!, duplicate: true });
     }
     if (beyond >= 0 && filledBeyond(r)) fields.set(aliasName[beyond]!, field(beyond, true));
+    // One whose alias an earlier column has
+    else if (last > headerLast && aliasName[last] && !firstAlias(last) && filledBeyond(r, last)) fields.set(aliasName[last]!, { ...fields.get(aliasName[last]!)!, duplicate: true });
   };
   // A row's fields, each made, a later row of a key's too
   const fieldsOf = (r: number) => {
@@ -4828,7 +4840,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     if (r === undefined) {
       // A column's row only as one, as a comparison of rows skips it,
       // not its every keyed row's field
-      if (columnRows.has(key)) return { fields: new Map(), line: headerLine, column: true };
+      if (columnRows.has(key)) return { fields: new Map(), line: columnLine, column: true };
       return flatRows.get(key);
     }
     const kept = rowCache.get(r);
@@ -4844,7 +4856,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       for (const c of onlyColumns) {
         if (c <= colKeys.length && !isRead(r, c)) break;
         if (firstCol[c] === c && only.has(colKeys[c - 1])) fields.set(colKeys[c - 1], field(c));
-        if (aliasName[c] && (c !== beyond || filledBeyond(r))) fields.set(aliasName[c]!, field(c));
+        if (firstAlias(c) && (c !== beyond || filledBeyond(r))) fields.set(aliasName[c]!, field(c));
       }
     } else rowFields(r, fields, field);
     return { fields, line: grid.line(r) };
@@ -4960,7 +4972,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // key none of the row's, then the alias past the header, the last field
     // both rows give; or undefined where none does
     const differing = (first: number, r: number): { held: number; c: number } | undefined => {
-      for (let c = 1, n = columnsOf(r); c <= n; c++) if ((firstCol[c] === c || aliasName[c]) && !same(first, r, c)) return { held: first * width + c, c };
+      for (let c = 1, n = columnsOf(r); c <= n; c++) if ((firstCol[c] === c || firstAlias(c)) && !same(first, r, c)) return { held: first * width + c, c };
       if (beyond < 0 || !filledBeyond(r)) return undefined;
       const had = beyondRow(first);
       return had < r && !same(had, r, beyond) ? { held: had * width + beyond, c: beyond } : undefined;
@@ -5112,13 +5124,13 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   const fields: TableView['fields'] = [];
   for (let c = 1; c <= colKeys.length; c++) {
     if (firstCol[c] === c) fields.push({ name: colKeys[c - 1], c, alias: false });
-    if (aliasName[c]) fields.push({ name: aliasName[c]!, c, alias: true });
+    if (firstAlias(c)) fields.push({ name: aliasName[c]!, c, alias: true });
   }
   if (beyond >= 0) fields.push({ name: aliasName[beyond]!, c: beyond, alias: true });
   const flat: FlatValues & { lazy: LazyTable } = { values: flatValues, lists: new Map(), rows: flatRows, warnings: [], cells, headers, lazy: { get columns() { return columns ??= fieldNamesOf(); }, peekRow, peekValue, marks, ...(dotted ? {} : { split: { columns: new Set(colKeys), single } }), ...(aliasCol.size ? { alias: isAlias, valueKeys: () => valueKeys(false) } : {}), keysEnding: may => valueKeys(false, may), endings: () => (single ? undefined : endingsOf([...colKeys, ...aliasCol.keys()])), *tops() {
     for (const r of order) yield firstPart(keys.key(r));
     for (const key of columnRows.keys()) yield firstPart(key);
-  }, hasTop, view: { grid, order, keys, key: keys.key, row: key => rowIndex.get(key), names: colKeys, firstCol, column: colIndex, fields, gives: (r, c) => (c === beyond ? filledBeyond(r) : isRead(r, c)), ragged: cutRow >= 0, single, dotted, hasTop, aliases: aliasCol.size > 0 || beyond >= 0, columnRows,
+  }, hasTop, view: { grid, order, keys, key: keys.key, row: key => rowIndex.get(key), names: colKeys, firstCol, column: colIndex, fields, gives: (r, c) => (c === beyond ? filledBeyond(r) : isRead(r, c)), ragged: cutRow >= 0, single, dotted, hasTop, aliases: aliasCol, columnRows,
     value: (r, c) => values.get(r * width + c) ?? grid.value(r, c) } satisfies TableView } };
   const rowGiven = (key: string) => {
     const r = rowIndex.get(key)!;
