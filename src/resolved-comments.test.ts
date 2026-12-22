@@ -7,9 +7,10 @@ import { convertDocx } from './converter';
 import { extractAllDecorationRanges, extractHighlightRanges } from './highlight-colors';
 import { hoverText } from './lsp/comment-language';
 import { convertMdToDocx } from './md-to-docx';
-import { resolvedMarkerAt } from './critic-markup';
+import { criticSpanStarts, resolvedMarkerAt } from './critic-markup';
 import { toggleResolvedEdits } from './resolve-comment';
 import { renderWithPlugin } from './test-helpers';
+import { fastestRun } from './test-timing';
 
 async function exported(markdown: string) {
   const { docx, warnings } = await convertMdToDocx(markdown);
@@ -142,13 +143,20 @@ describe('resolved comments in the editor', () => {
     expect(hoverText('a {==b==}{x}{>>c<<} d')).toBe('a b d');
   });
 
-  test('a run of them is read in linear time', () => {
+  test('only the {x} right before the comment is a marker', () => {
     expect(resolvedMarkerAt('{x}{x}{>>a<<}', 0)).toBe(false);
     expect(resolvedMarkerAt('{x}{x}{>>a<<}', 3)).toBe(true);
   });
 });
 
 describe('Resolve or Reopen Comment', () => {
+  test('reads a long run of markers, comments and dollar signs in linear time', () => {
+    for (const piece of ['{x}', '{x}{>>a<<}', '{x}{>>', '$x ', '\\begin{equation}']) {
+      const text = piece.repeat(20_000);
+      expect(fastestRun(() => { criticSpanStarts(text); toggleResolvedEdits(text, [text.length]); })).toBeLessThan(2000);
+    }
+  }, 60_000);
+
   /** The text with the command run at each | of `marked` */
   const toggled = (marked: string): string => {
     const offsets: number[] = [];
@@ -174,6 +182,15 @@ describe('Resolve or Reopen Comment', () => {
     ['at two comments', '{==a|==}{>>b<<} {==c|==}{x}{>>d<<}', '{==a==}{x}{>>b<<} {==c==}{>>d<<}'],
     ['in a note, with CRLF', 'a[^1]\r\n\r\n[^1]: b {==c|==}{>>d<<}\r\n', 'a[^1]\r\n\r\n[^1]: b {==c==}{x}{>>d<<}\r\n'],
     ['in no comment', 'a| {==b==}{>>note<<}', 'a {==b==}{>>note<<}'],
+    ['after a text {x}', 'a{x}{x}{>>no|te<<}', 'a\\{x}{>>note<<}'],
+    ['in an equation, with an exponent', '$e^{x}{>>no|te<<}$', '$e^{x}{>>note<<}$'],
+    ['in an equation', '$y{>>no|te<<}$', '$y{>>note<<}$'],
+    ['in a display equation', '$$\ne^{x}{>>no|te<<}\n$$', '$$\ne^{x}{>>note<<}\n$$'],
+    ['in an environment', '\\begin{equation}\ne^{x}{>>no|te<<}\n\\end{equation}', '\\begin{equation}\ne^{x}{>>note<<}\n\\end{equation}'],
+    ['after an equation', '$a$ {==b|==}{>>note<<} $c$', '$a$ {==b==}{x}{>>note<<} $c$'],
+    ['between comments with dollar signs', 'a{>>$x<<} {==b|==}{>>y$<<}', 'a{>>$x<<} {==b==}{x}{>>y$<<}'],
+    ['between dollar signs in two paragraphs', 'a $x\n\n{==b|==}{>>c<<} y$', 'a $x\n\n{==b==}{x}{>>c<<} y$'],
+    ['in an HTML comment', '<!-- a{>>no|te<<} -->', '<!-- a{>>note<<} -->'],
     ['in code', '`{==b==}{>>no|te<<}`', '`{==b==}{>>note<<}`'],
   ])('%s', (_, before, after) => {
     expect(toggled(before)).toBe(after);
