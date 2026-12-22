@@ -181,8 +181,8 @@ export function scanCsv(content: string, delimiter: string, options: {
     if (cells === capacity) {
       // As many as the text will have at the cells it's had so far, and a
       // few more, not twice as many, whose arrays outgrown are kept till
-      // they're collected
-      capacity = Math.max(Math.ceil(capacity * 1.25), Math.min(Math.ceil(cells * (content.length / Math.max(start, 1)) * 1.02), capacity * 64, limit + widest));
+      // they're collected; by its end, as a quoted cell's start is negative
+      capacity = Math.max(Math.ceil(capacity * 1.25), Math.min(Math.ceil(cells * (content.length / Math.max(end, 1)) * 1.02), capacity * 64, limit + widest));
       const moreStarts = new Int32Array(capacity);
       moreStarts.set(starts);
       starts = moreStarts;

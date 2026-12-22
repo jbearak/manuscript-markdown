@@ -63,7 +63,9 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
       - name: Tests
-        run: bun test
+        # A test's default 5 s is about what several dozen take here, up to
+        # seven times a laptop's time, so one or another ran out now and then
+        run: bun test --timeout 60000
 
   vscode-extension:
     name: VS Code extension
