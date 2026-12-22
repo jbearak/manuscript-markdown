@@ -639,14 +639,15 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     let nearTrees = ownTree ? near.map(i => keyTree(rowFiles[i].lazy)) : [];
     const meeting = ownTree && nearTrees.every(tree => !!tree)
       ? new Meeting(ownTree, file.prefix ?? '', near.map((i, k) => ({ tree: nearTrees[k]!, prefix: rowFiles[i].prefix.slice(0, -1), file: rowFiles[i].file })), near.length > 1 ? name => endingsGiven.among(name, near, before) : undefined, file.prefix ? undefined : allTops.hashes) : undefined;
-    // Whether the set may have a conflict of a key both files give
-    const conflicted = crossed || nearTrees.some(tree => tree?.conflicts);
+    // Those of them that have conflicts of their own, the only ones where no
+    // two files so far give a key differently (see crossed)
+    const conflicted = nearTrees.flatMap((tree, k) => (tree?.conflicts ? [k] : []));
     // Whether the set has one of the key met, kept by the place of the first
     // file's that gives it, so it's looked for once
     const isKnown = (meeting: Meeting) => {
       const { known } = rowFiles[near[meeting.first]];
       if (known?.has(meeting.slot)) return true;
-      if (!conflicted || !set.conflicts.has(meeting.key)) return false;
+      if (crossed ? !set.conflicts.has(meeting.key) : !conflicted.some(k => meeting.conflictsIn(k))) return false;
       keepKnown(meeting);
       return true;
     };
@@ -2084,15 +2085,77 @@ function tapeKeys(tape: ValueTape): TapeKeys {
     while (kind[id] === TAPE_ARRAY && count(id) === 1) id = child(id, 0);
     return kind[id] > TAPE_ARRAY;
   };
+  // Whether a node has one, itself or below it, whose key past its own is
+  // `rest`, or starts so before a dot, which a longer name of the object
+  // it's a member of gives, as `x.1` beside an `x` of a field `1`, but not
+  // `age.sq` beside an `age` of an estimate and its error
+  const holds = (id: number, rest: string): boolean => {
+    for (;;) {
+      if (kind[id] > TAPE_ARRAY) return false;
+      const n = count(id);
+      if (kind[id] === TAPE_OBJECT) {
+        const within = (member: number, length: number) => holds(member, rest.slice(length + 1));
+        if (n <= 16) {
+          for (let k = 0; k < n; k++) {
+            const own = key[name[child(id, k)]];
+            if (startsName(own, rest) || startsName(rest, own) && within(child(id, k), own.length)) return true;
+          }
+          return false;
+        }
+        const { at, starts } = namesOf(id);
+        if (at.has(rest) || starts.has(rest)) return true;
+        for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
+          const member = at.get(rest.slice(0, dot));
+          if (member !== undefined && within(member, dot)) return true;
+        }
+        return false;
+      }
+      if (n === 0) return false;
+      const found = termsOf(id);
+      if (n === 1) {
+        if (found && (partsMeet('0', rest) || partsMeet(found.keys().next().value!, rest))) return true;
+        id = child(id, 0);
+        continue;
+      }
+      const head = firstPart(rest);
+      if (isPlace(head, n) && (head === rest || holds(child(id, Number(head)), rest.slice(head.length + 1)))) return true;
+      // By a record's term, not told further
+      if (found) for (const term of found.keys()) if (partsMeet(term, rest)) return true;
+      return false;
+    }
+  };
+  // A large object's members by their names, and their names' starts, each
+  // to one of its dots, and an array's records' terms, each found once
+  const objectNames = new Map<number, { at: Map<string, number>; starts: Set<string> }>();
+  const namesOf = (id: number) => {
+    let found = objectNames.get(id);
+    if (!found) {
+      objectNames.set(id, found = { at: new Map(), starts: new Set() });
+      for (let k = 0, n = count(id); k < n; k++) {
+        const own = key[name[child(id, k)]];
+        found.at.set(own, child(id, k));
+        for (let dot = own.indexOf('.'); dot >= 0; dot = own.indexOf('.', dot + 1)) found.starts.add(own.slice(0, dot));
+      }
+    }
+    return found;
+  };
+  const termsFound = new Map<number, Map<string, number> | undefined>();
+  const termsOf = (id: number) => {
+    if (!termsFound.has(id)) termsFound.set(id, recordTerms(id));
+    return termsFound.get(id);
+  };
   // The names of the object checked last, which a record's are the same
-  // as, and its members, by place, whose names another's starts with
+  // as, and its members, by place, whose names another's starts with, each
+  // with what that has past it, of no more than MOST_LONGER
   let lastNames: number[] = [];
   let lastHeads: number[] = [];
+  let lastLonger: { head: number; rest: string }[] = [];
+  const MOST_LONGER = 200_000;
   // Two names of one object give one key where they're the same, or where
   // one starts with the other before a dot, as `x` and `x.1`, and the
-  // shorter's member gives keys past its own, as an object does, which may
-  // be the longer's; not where it's a leaf, as R's make.unique names a
-  // data frame's column given twice
+  // shorter's member gives one the longer's does past its own (see holds);
+  // not where it's a leaf, as R's make.unique names a data frame's column
+  // given twice
   const checkObject = (id: number) => {
     const n = count(id);
     if (n < 2) return;
@@ -2102,13 +2165,17 @@ function tapeKeys(tape: ValueTape): TapeKeys {
     if (!same) {
       const names = Array.from({ length: n }, (_, k) => name[children[base + k]]);
       const heads: number[] = [];
+      const longer: { head: number; rest: string }[] = [];
+      const pair = (head: number, part: string, length: number) => { if (longer.length <= MOST_LONGER) longer.push({ head, rest: part.slice(length + 1) }); };
       if (n <= 16) {
         for (let a = 0; a < n; a++) {
           let head = false;
           for (let b = 0; b < n; b++) {
-            const shorter = key[names[a]], longer = key[names[b]];
-            if (a !== b && shorter === longer) throw NAMES_MEET;
-            head ||= longer.length > shorter.length && startsName(longer, shorter);
+            const shorter = key[names[a]], other = key[names[b]];
+            if (a !== b && shorter === other) throw NAMES_MEET;
+            if (other.length <= shorter.length || !startsName(other, shorter)) continue;
+            head = true;
+            pair(a, other, shorter.length);
           }
           if (head) heads.push(a);
         }
@@ -2120,15 +2187,20 @@ function tapeKeys(tape: ValueTape): TapeKeys {
         for (const part of at.keys()) {
           for (let dot = part.indexOf('.'); dot >= 0; dot = part.indexOf('.', dot + 1)) {
             const head = at.get(part.slice(0, dot));
-            if (head !== undefined) isHead.add(head);
+            if (head === undefined) continue;
+            isHead.add(head);
+            pair(head, part, dot);
           }
         }
         pushAll(heads, [...isHead].sort((a, b) => a - b));
       }
       lastNames = names;
       lastHeads = heads;
+      lastLonger = longer;
     }
-    for (const k of lastHeads) if (!givesOne(children[base + k])) throw NAMES_MEET;
+    if (lastHeads.every(k => givesOne(children[base + k]))) return;
+    if (lastLonger.length > MOST_LONGER) throw NAMES_MEET;
+    for (const { head, rest } of lastLonger) if (holds(children[base + head], rest)) throw NAMES_MEET;
   };
   // An array's records' terms, as recordKeyField finds them: the first
   // field of RECORD_KEY_FIELDS each record has as text, each a name, and
@@ -2158,7 +2230,7 @@ function tapeKeys(tape: ValueTape): TapeKeys {
   const checkArray = (id: number) => {
     const n = count(id);
     if (n === 0) return;
-    const found = recordTerms(id);
+    const found = termsOf(id);
     if (!found) return;
     if (n === 1) {
       const term = found.keys().next().value!;
@@ -3442,8 +3514,8 @@ export function readTablesEagerly(eager: boolean): void {
  * - `json-not-scanned`: the text isn't JSON, nests deeper than
  *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
  *   jsonTree gives its error or reads it.
- * - `names-meet`: two names of one object give one key, or could, as `a b`
- *   and `a_b`, or `conf` and `conf.low` where `conf` is an object.
+ * - `names-meet`: two names of one object give one key, as `a b` and
+ *   `a_b`, or `conf.low` and `conf` where that's an object with a `low`.
  * - `terms-meet`: a record's term starts with another's or a place's, as
  *   `x` and `x.y`, or `1.5`, and the rest meets a field's name of the
  *   record there, as `1.foreign` beside a second record's `foreign`.
@@ -3610,6 +3682,9 @@ export interface TableGrid {
    *  excel.raw, as a .dta file's, told without making the value (see
    *  sameCell) */
   number?(r: number, c: number): number | undefined;
+  /** Its number where that's shown in General, as a sheet's most are, whose
+   *  text is mostly told by it (see generalShows) */
+  general?(r: number, c: number): number | undefined;
   /** Whether a cell's value is plainValue's of its text in `source`,
    *  trimmed, as written, as a CSV's cell with no quote and not Excel's
    *  ="..." (see sameCell) */
@@ -5236,6 +5311,7 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
     plain[styles[i]] ??= code === undefined || PLAIN_NUMBER_FORMAT.test(code);
     return plain[styles[i]] ? values[i] : undefined;
   };
+  const isGeneral = formats.map(({ code }) => code === undefined || code === 'General');
   const letters = (c: number) => columnLetters(c + key);
   const grid: TableGrid = {
     length,
@@ -5270,6 +5346,10 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
       const i = at(r, c);
       return i < 0 ? undefined : numberOf(i);
     },
+    general(r, c) {
+      const i = at(r, c);
+      return i >= 0 && isGeneral[styles[i]] ? numberOf(i) : undefined;
+    },
     line: () => -1,
     extra(r, c) {
       const i = at(r, c);
@@ -5285,8 +5365,8 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
 /** A workbook's keys that two or more of its sources give (see
  *  sharedKeys) */
 interface SharedKeys {
-  /** Whether a source's keys may be another's, a value's or a row's */
-  meet: boolean;
+  /** Whether two sources give one key, a value's or a row's of either */
+  any: boolean;
   /** Whether an earlier source gives a source's key, so it's listed once */
   later(source: number, key: string, row: boolean): boolean;
   /** The source whose value or row a key two or more give has, or undefined
@@ -5316,7 +5396,7 @@ interface SharedKeys {
  * longer prefix's start, as row `2` is of `Trial.2.`.
  */
 function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: string }[]): SharedKeys {
-  const none: SharedKeys = { meet: false, later: () => false, winner: () => undefined, loses: () => false, aliased: false, values: () => new Map(), rows: () => [] };
+  const none: SharedKeys = { any: false, later: () => false, winner: () => undefined, loses: () => false, aliased: false, values: () => new Map(), rows: () => [] };
   // Of each source, the first parts of its keys that would meet a longer
   // prefix's rest, as `2` of `Trial.` beside `Trial.2.`, each with those
   // sources
@@ -5337,7 +5417,7 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
     const found = map.get(key) ?? new Set<number>();
     map.set(key, found.add(i).add(j));
   };
-  let meet = false;
+  let any = false;
   for (const [i, tops] of needs) {
     const { flat, prefix } = sources[i];
     // By their rest, which a key's start up to one of its dots is, so a key
@@ -5355,7 +5435,6 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
       if (!tops.size) break;
     }
     if (!met.size) continue;
-    meet = true;
     // None of a key's dots past the longest rest's, as a key may have
     // thousands
     let longest = 0;
@@ -5365,13 +5444,16 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
         for (let dot = key.indexOf('.'); dot >= 0 && dot < longest; dot = key.indexOf('.', dot + 1)) {
           for (const j of met.get(key.slice(0, dot + 1)) ?? []) {
             const other = sources[j].flat;
-            if (row ? other.rows.has(key.slice(dot + 1)) : other.values.has(key.slice(dot + 1))) add(map, prefix + key, i, j);
+            const rest = key.slice(dot + 1);
+            const same = row ? other.rows.has(rest) : other.values.has(rest);
+            if (same) add(map, prefix + key, i, j);
+            any ||= same || (row ? other.values.has(rest) : other.rows.has(rest));
           }
         }
       }
     }
   }
-  if (!values.size && !rows.size) return { ...none, meet };
+  if (!values.size && !rows.size) return { ...none, any };
   // Each key's sources in order, and the one of them that gives it
   const winners = { values: new Map<string, number>(), rows: new Map<string, number>() };
   const given = sources.map(() => ({ values: new Map<string, Field>(), rows: [] as string[], loses: false }));
@@ -5396,7 +5478,7 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
     for (const i of plain) given[i].rows.push(keyIn(i, key));
   }
   return {
-    meet,
+    any,
     aliased,
     loses: source => given[source].loses,
     winner: (key, row) => (row ? winners.rows : winners.values).get(key),
@@ -5640,7 +5722,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   sources.forEach(({ part, prefix }, i) => {
     // A key an earlier table's conflict has, a value's of one and a row's of
     // the other, keeps it
-    const taken = shared.meet && conflictLayers.length ? (key: string) => conflicts.has(prefix + key) : undefined;
+    const taken = shared.any && conflictLayers.length ? (key: string) => conflicts.has(prefix + key) : undefined;
     const own = shared.values(i), rows = new Map<string, Map<string, Field>>();
     for (const key of shared.rows(i)) {
       const had = rowsGiven.get(prefix + key);
@@ -5667,7 +5749,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   // Each source's table as compared with another file's, but where two give
   // one key
   const met: TableSource[] = [];
-  if (!shared.meet) for (const { part, prefix } of sources) {
+  if (!shared.any) for (const { part, prefix } of sources) {
     const view = part.table!.flat.lazy.view!;
     const { conflicts } = part.table!.repeats();
     if (conflicts) view.conflictAt = conflicts.at;

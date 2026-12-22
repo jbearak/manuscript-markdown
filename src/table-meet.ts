@@ -4,7 +4,7 @@
 // household's id, compared each person's row with every earlier module's
 // whole row, each number of it formatted, though only the id could differ
 // (see TablesMet). values.ts warns of what's found, and marks its conflicts.
-import { HashSet, isAsciiSpace, rangeHash, rowTailHash, sameValue } from './value-meet';
+import { generalShows, HashSet, isAsciiSpace, rangeHash, rowTailHash, sameValue } from './value-meet';
 import type { TableGrid, TableView } from './values';
 
 type TextCells = NonNullable<TableGrid['source']>;
@@ -43,6 +43,12 @@ export function sameCell(a: TableView, ra: number, ca: number, b: TableView, rb:
     const same = samePlainText(a.grid.source, ra, ca, b.grid.source, rb, cb);
     if (same !== undefined) return same;
   }
+  // An Excel number beside a CSV's, mostly told with neither made
+  const [sheet, rs, cs, text, rt, ct] = a.grid.general ? [a, ra, ca, b, rb, cb] as const : [b, rb, cb, a, ra, ca] as const;
+  const { source } = text.grid;
+  const shown = source && text.grid.plain?.(rt, ct) ? sheet.grid.general?.(rs, cs) : undefined;
+  const same = shown === undefined ? undefined : generalShows(shown, source!.source, source!.start(rt, ct), source!.end(rt, ct));
+  if (same !== undefined) return same;
   return sameValue(a.value(ra, ca), b.value(rb, cb));
 }
 

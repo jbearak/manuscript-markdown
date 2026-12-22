@@ -83,8 +83,8 @@ export interface KeyTree {
    *  `hint`, the name's place among its fellows, where it's most likely,
    *  and `hash`, its keyHash, made once for each file */
   step(at: number, part: string, hint: number, hash: number): number;
-  /** Whether a name has a dot, and whether one starts with `part` and a
-   *  dot, wherever it is */
+  /** Whether a name may have a dot, and whether one starts with `part` and a
+   *  dot, wherever it is, or `part` is two places' */
   readonly dots: boolean;
   opens(part: string): boolean;
   /** Whether a name in `at` is `part`'s start before one of its dots */
@@ -118,8 +118,28 @@ export interface KeyTree {
    *  file has, whichever way the key was found, or NONE where it's not told
    *  apart, as a node's in records of records, each found by its term */
   slot(at: number): number;
-  /** Whether it gives some key twice, differently, itself */
+  /** Whether it gives some key twice, differently, itself, and whether a
+   *  place's is one */
   readonly conflicts: boolean;
+  conflictAt(at: number): boolean;
+  /** A leaf's number where it's shown in Excel's General (see
+   *  generalShows) */
+  general(leaf: number): number | undefined;
+}
+
+/** Whether a number, shown in Excel's General, shows text's characters
+ *  `from` to `to`, a plain cell's or scalar's or a number's, where that's
+ *  told without the text General gives, else undefined. Not where those
+ *  aren't a number, or one not within a ten-thousandth of it, as General
+ *  rounds to no fewer than five digits, but one below 0.0001, which SheetJS
+ *  may write in two, as -9.95e-10; and so where they're the number as
+ *  String writes it in up to nine characters, which General writes so too */
+export function generalShows(shown: number, text: string, from: number, to: number): boolean | undefined {
+  const size = Math.abs(shown);
+  if (size < 1e-4) return undefined;
+  const own = text.slice(from, to), number = Number(own);
+  if (number === shown) return own.length <= 9 && String(shown) === own || undefined;
+  return Math.abs(number - shown) <= 1e-4 * size ? undefined : false;
 }
 
 /** Whether two leaves give the same value, as sameValue tells, by their
@@ -127,7 +147,17 @@ export interface KeyTree {
 function sameLeaf(a: KeyTree, x: number, b: KeyTree, y: number): boolean {
   const ra = a.reads(x), from = a.from, to = a.to;
   const rb = b.reads(y);
-  if (ra === READ_OTHER || rb === READ_OTHER) return sameValue(a.value(x), b.value(y));
+  if (ra === READ_OTHER || rb === READ_OTHER) {
+    // An Excel number beside a text's, mostly told with neither made
+    const shown = ra === rb ? undefined : ra === READ_OTHER ? a.general(x) : b.general(y);
+    if (shown !== undefined) {
+      const other = ra === READ_OTHER ? rb : ra;
+      if (other === READ_MISSING || other === READ_STRING) return false;
+      const same = ra === READ_OTHER ? generalShows(shown, b.text, b.from, b.to) : generalShows(shown, a.text, from, to);
+      if (same !== undefined) return same;
+    }
+    return sameValue(a.value(x), b.value(y));
+  }
   if (ra === READ_MISSING || rb === READ_MISSING) {
     if (ra === rb) return true;
     if (ra <= READ_STRING && rb <= READ_STRING) return false;
@@ -206,6 +236,8 @@ const FEW_NAMES = 16;
 export class TapeTree implements KeyTree {
   readonly text: string;
   readonly conflicts = false;
+  conflictAt(): boolean { return false; }
+  general(): undefined { return undefined; }
   from = 0;
   to = 0;
   private dotted: DottedNames | undefined;
@@ -484,7 +516,10 @@ export class TableTree implements KeyTree {
   /** Its names with a dot, but its rows' keys, the hashes of whose starts
    *  to each of their dots are `rowStarts` */
   private readonly dotted: DottedNames;
+  private readonly dottedRows: boolean;
   private rowStarts: HashSet | undefined;
+  /** Whether a name may have a dot */
+  readonly dots: boolean;
   constructor(sources: readonly TableSource[]) {
     // A place of 0 is the whole file's, as it is one table's of no name
     let base = sources.length > 1 ? 1 : 0;
@@ -508,8 +543,18 @@ export class TableTree implements KeyTree {
     this.last = this.parts[0];
     this.text = this.parts.length === 1 ? this.last.view.grid.source?.source ?? '' : '';
     this.dotted = new DottedNames(dotted);
+    this.dottedRows = sources.some(({ view }) => view.dotted);
+    this.dots = sources.length > 1 || this.dotted.any || this.dottedRows;
   }
   get conflicts(): boolean { return this.parts.some(({ view }) => !!view.conflictAt); }
+  conflictAt(at: number): boolean {
+    const part = this.part(at), r = this.rowOf(part, at), c = this.inRow(part, at);
+    return r >= 0 && r < part.view.grid.length && c <= part.view.names.length && !!part.view.conflictAt?.(r, c);
+  }
+  general(leaf: number): number | undefined {
+    const part = this.part(leaf), { grid } = part.view;
+    return grid.general?.(this.rowOf(part, leaf), this.columnOf(part, this.inRow(part, leaf)));
+  }
   private part(at: number): TreePart {
     const { last } = this;
     if (at >= last.base && at < last.base + last.size) return last;
@@ -551,8 +596,9 @@ export class TableTree implements KeyTree {
     return this.inRow(part, at) || r >= part.view.grid.length ? NONE : this.inRowOf(part, r, name);
   }
   opens(name: string): boolean {
-    if (this.dotted.opens(name)) return true;
-    if (!this.parts.some(({ view }) => view.dotted)) return false;
+    // A sheet named as a row of the first's too, each of whose keys starts so
+    if (this.dotted.opens(name) || this.bare && this.named.has(name) && this.rowNamed(this.bare, name) !== NONE) return true;
+    if (!this.dottedRows) return false;
     if (!this.rowStarts) {
       this.rowStarts = new HashSet();
       for (const view of new Set(this.parts.map(({ view }) => view))) {
@@ -573,7 +619,6 @@ export class TableTree implements KeyTree {
     }
     return this.rowStarts.has(keyHash(name) || 1);
   }
-  get dots(): boolean { return this.dotted.any || this.parts.some(({ view }) => view.dotted); }
   starts(at: number, name: string): boolean {
     if (at === ROOT) {
       if (this.bare && !rowsStarting(this.bare.view, name).next().done) return true;
@@ -795,6 +840,12 @@ export class Meeting {
     let files = this.giving.get(name);
     if (!files) this.giving.set(name, files = this.among(name));
     return files;
+  }
+
+  /** Whether an earlier file gives the key met twice, differently, itself */
+  conflictsIn(i: number): boolean {
+    const at = this.met(i);
+    return at !== NONE && this.earlier[i].tree.conflictAt(at);
   }
 
   /** The slot of the first's place of the key met (see KeyTree.slot) */
