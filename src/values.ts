@@ -4682,6 +4682,12 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     }
     if (beyond >= 0 && filledBeyond(r)) fields.set(aliasName[beyond]!, field(beyond, true));
   };
+  // A row's fields, each made, a later row of a key's too
+  const fieldsOf = (r: number) => {
+    const fields = new Map<string, Field>();
+    rowFields(r, fields, c => rowField(r, c));
+    return fields;
+  };
   const rowCache = new Map<number, ValueRow>();
   // A key's first row, which gives a row only where the header names a
   // column past the keys', as the eager reader gives none of no fields
@@ -4837,7 +4843,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Whether the cell `held` and row r's of column c give the same value
     const sameAs = (held: number, r: number, c: number) => {
       const hr = Math.floor(held / width), hc = held % width || 1;
-      return hc === c && !before.has(held) ? same(hr, r, c) : sameValue(heldValue(held), grid.value(r, c));
+      return hc === c && !(before.size && before.has(held)) ? same(hr, r, c) : sameValue(heldValue(held), grid.value(r, c));
     };
     // A later cell's value of a key, row r's of column c, 0 its key alone,
     // compared with the cell `held` that gave it first
@@ -4883,6 +4889,17 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
         }
       }
     };
+    // A row r of a key whose row an earlier table gives, `had` its fields so
+    // far, by its place; apart, as tell is
+    const rowAgain = (had: Map<string, Field>, at: number, r: number) => {
+      const fields = fieldsOf(r);
+      const differs = later.get(at) ? undefined : disagreement(had, fields);
+      if (differs !== undefined) {
+        rowsDiffer.set(at, { was: had.get(differs)!, is: fields.get(differs)! });
+        later.set(at, -(r + 1));
+      }
+      for (const [name, field] of fields) if (!had.has(name)) had.set(name, field);
+    };
     for (let r = top + 1; r <= end; r++) {
       if (!keys.keyed(r)) continue;
       const first = repeated ? keys.first(r) : r;
@@ -4899,14 +4916,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
       if (!had && first === r) continue;
       const at = rowPlace(first);
       if (had) {
-        const fields = new Map<string, Field>();
-        rowFields(r, fields, c => rowField(r, c));
-        const differs = later.get(at) ? undefined : disagreement(had, fields);
-        if (differs !== undefined) {
-          rowsDiffer.set(at, { was: had.get(differs)!, is: fields.get(differs)! });
-          later.set(at, -(r + 1));
-        }
-        for (const [name, field] of fields) if (!had.has(name)) had.set(name, field);
+        rowAgain(had, at, r);
         continue;
       }
       if (!later.get(at) && differing(first, r)) later.set(at, -(r + 1));
@@ -5013,8 +5023,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     value: (r, c) => values.get(r * width + c) ?? grid.value(r, c) } satisfies TableView } };
   const rowGiven = (key: string) => {
     const r = rowIndex.get(key)!;
-    const fields = new Map<string, Field>();
-    rowFields(r, fields, c => rowField(r, c));
+    const fields = fieldsOf(r);
     // Its format alias past the header, of the first of its rows to give it
     const at = beyond >= 0 ? beyondRow(r) : -1;
     if (at > r) fields.set(aliasName[beyond]!, rowField(at, beyond));
