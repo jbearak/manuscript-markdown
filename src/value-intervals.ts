@@ -203,6 +203,41 @@ function below(field: Field, key: string): Search {
   return { error };
 }
 
+type Side = 'left' | 'right';
+type Neighbour = (origin: Candidate, side: Side) => Candidate | undefined;
+
+// A neighbouring result with its own estimate isn't this estimate's
+// interval. When a table alternates estimates and intervals, only one
+// of the two intervals may contain the point.
+function beside(origin: Candidate | undefined, neighbour: Neighbour, side?: Side): Search {
+  if (!origin?.parsed.est) return { error: 'Choose a point estimate with est=.' };
+  const point = origin.parsed.est;
+  const choices: { bounds: Bounds; direction: Side }[] = [];
+  for (const direction of side ? [side] : ['left', 'right'] as const) {
+    const next = neighbour(origin, direction);
+    if (!side && next?.field.rowLabel && !next.parsed.kind) continue;
+    const bounds = next && interval(next);
+    if (bounds && !bounds.packed) choices.push({ bounds, direction });
+    else if (side) return { error: 'No interval to the ' + side + ' of ' + origin.name + '. Use a cell containing only the limits.' };
+  }
+  if (side || !choices.length) return { bounds: choices[0]?.bounds };
+  const contains = (b: Bounds, p: Part) => b.lo.part.number <= p.number && p.number <= b.hi.part.number;
+  const fits = choices.length === 1 ? choices : choices.filter(c => contains(c.bounds, point));
+  if (fits.length !== 1) return { error: 'Intervals on both sides. Choose with ci=left or ci=right.' };
+  const { bounds, direction } = fits[0];
+  // In an estimate/CI/estimate/CI table the last CI may be missing.
+  // Don't silently assign the first CI to both estimates. The cell on
+  // the far side is only a check, never a source of limits. It can
+  // be the first model in column A even if the table uses A as keys.
+  const other = neighbour(bounds.lo.from, direction);
+  const rowId = other?.field.rowLabel && /^(?:id|identifier|key)$/.test(other.words.at(-1) ?? '');
+  if (other?.parsed.est && !rowId && !other.parsed.lo && contains(bounds, other.parsed.est)
+      && !readsAsP(other.field.heading ?? '') && !['n', 'se', 'stderr', 'stderror', 'sd', 'df', 'sig', 't', 'z'].includes(other.scale)) {
+    return { error: 'The same interval also fits ' + other.name + '. If it belongs to this estimate, use ci=' + direction + '.' };
+  }
+  return { bounds };
+}
+
 function mapping(options: Mapping, row: LoadedRow | undefined, warnings: string[]): Mapping {
   const defaults = row?.defaults;
   const has = (name?: string) => name && row?.fields.has(name);
@@ -235,7 +270,7 @@ function mappedBounds(map: Mapping, lookup: (name: string) => Candidate | undefi
 }
 
 function findParts(analysis: Analysis | undefined, own: Candidate | undefined, sibling: boolean, map: Mapping,
-  lookup: (name: string) => Candidate | undefined, needEst: boolean, needBounds: boolean) {
+  lookup: (name: string) => Candidate | undefined, neighbour: Neighbour, needEst: boolean, needBounds: boolean) {
   const errors: Partial<Record<Role, string>> = {};
   const parts: Partial<Record<Role, Located>> = {};
   if (!needEst && !needBounds) return { parts, errors };
@@ -249,7 +284,9 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
   // A packed estimate owns its interval. Only a plain estimate borrows
   // siblings. For a row, separate fields precede the packed fallback.
   const explicit = map.ci || map.lo;
-  const search = explicit ? mappedBounds(map, lookup)
+  // A field literally named left or right keeps its existing meaning.
+  const side = (map.ci === 'left' || map.ci === 'right') && !analysis?.byName.has(map.ci) ? map.ci : undefined;
+  const search = side ? {} : explicit ? mappedBounds(map, lookup)
     : sibling && own?.parsed.lo ? { bounds: interval(own) } : analysis ? findBounds(analysis, scale) : {};
   let { bounds, error } = search;
   // Even if only one bound is printed, both must be usable. Neither
@@ -284,7 +321,9 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
     chosen ??= chooseEstimate(estimates, bounds) ?? (isBound ? undefined : own);
   }
   const selected = typeof chosen === 'object' ? chosen : undefined;
-  if (!bounds && !explicit && !search.ambiguous && !search.bounds) {
+  if (side) {
+    ({ bounds, error } = beside(selected, neighbour, side));
+  } else if (!bounds && !explicit && !search.ambiguous && !search.bounds) {
     bounds = (selected && interval(selected)) ?? (own && interval(own));
     // Below the estimate chosen, as a multi-column row has no shorthand
     const origin = selected ?? own;
@@ -294,6 +333,9 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
       const next = below(origin.field, origin.name);
       bounds = next.bounds;
       error ??= next.error;
+    }
+    if (needBounds && !bounds && !error && selected?.parsed.est) {
+      ({ bounds, error } = beside(selected, neighbour));
     }
   }
   if (selected?.parsed.est) parts.est = { part: selected.parsed.est, from: selected };
@@ -316,10 +358,11 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   const row = shortcode === 'var' ? rowFor(set, key, entry) : undefined;
   const sibling = !!row && row !== set.rows.get(key);
   const file = row?.file ?? cell?.source.file ?? entry?.file;
+  const prefix = row?.prefix ?? cell?.prefix ?? entry?.prefix;
   const ownField = cell?.field ?? entry?.field;
   const placeholders = new Set(template.tokens.flatMap(token => 'name' in token ? [token.name] : []));
   const needEst = placeholders.has('est'), needBounds = placeholders.has('lo') || placeholders.has('hi');
-  const own = (needEst || needBounds) && ownField ? candidate(sibling ? entry!.name! : key, ownField) : undefined;
+  const own = (needEst || needBounds) && ownField ? candidate(sibling ? entry!.name! : cell?.key ?? key, ownField) : undefined;
   const analysis = row && (needEst || needBounds) ? analyze(row) : undefined;
   const lookup = (name: string) => {
     if (!cell) return analysis?.byName.get(name);
@@ -327,10 +370,22 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     const other = set.cells.get((prefix + name).toLowerCase());
     if (other?.source.file === file && other?.prefix === cell.prefix) return candidate(other.key, other.field);
   };
+  const neighbour: Neighbour = (origin, side) => {
+    const address = origin.field.address ?? (cell && origin.name.slice(cell.prefix.length));
+    if (!address || !file || prefix === undefined) return;
+    const next = set.beside(file, prefix, address, side === 'left' ? -1 : 1);
+    if (!next) return;
+    // Only an interval heading or the limits themselves can give a level,
+    // never a row number such as C90 or a model number such as Model 90.
+    const other = candidate(next.heading ?? '', next);
+    if (!other.interval) other.level = undefined;
+    other.name = next.address;
+    return other;
+  };
   const warnings = result.warnings;
   result.template = template.text;
   const map = mapping(options, row, warnings);
-  const { parts, errors, bounds } = findParts(analysis, own, sibling, map, lookup, needEst, needBounds);
+  const { parts, errors, bounds } = findParts(analysis, own, sibling, map, lookup, neighbour, needEst, needBounds);
   const format: ValueFormat = { ...set.format, ...styleOfOptions(options).style };
   const digits = options.digits;
   if (digits === 'source') delete format.digits;
@@ -349,7 +404,8 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   for (const role of ['est', 'lo', 'hi', 'ci'] as const) {
     const name = options[role];
     if (!name || (role === 'lo' || role === 'hi') && !(options.lo && options.hi)) continue;
-    if ((role === 'est' ? needEst : needBounds) && map[role] === name) continue;
+    // A direction that found its interval is valid even in format=est.
+    if ((role === 'est' ? needEst : needBounds || bounds) && map[role] === name) continue;
     if (!(cell ? lookup(name) : row?.fields.has(name))) fail('No field or cell for ' + role + '=' + name + '.');
   }
   for (const name of placeholders) {
@@ -357,7 +413,8 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     // {level}: the interval's confidence level, never a row's field of the
     // name, as a study's `level` column, which conf.level gives instead
     if (name === 'level') {
-      const level = confidenceLevel(options.level, row, row?.level ?? (cell ? set.levels?.get(levelKey(cell.prefix, cell.source.file)) : undefined), bounds?.level);
+      const fileLevel = row?.level ?? ((cell || entry?.field.address) && prefix !== undefined && file ? set.levels?.get(levelKey(prefix, file)) : undefined);
+      const level = confidenceLevel(options.level, row, fileLevel, bounds?.level);
       if (typeof level === 'string') { fail(level); continue; }
       if (level.warning && !warnings.includes(key + ': ' + level.warning)) warnings.push(key + ': ' + level.warning);
       displays.set('level', () => ({ text: String(level.level) }));

@@ -64,6 +64,13 @@ export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string; 
 export interface Field {
   line: number;
   cell?: string;
+  /** The table address behind a named value, as its own file indexes it.
+   *  A CSV record can span lines, and a sheet's grid can skip blank rows. */
+  address?: string;
+  /** A physical cell's heading, as '90% CI' or 'p.value'. */
+  heading?: string;
+  /** A row label such as an age group can look like an interval. */
+  rowLabel?: true;
   value: Value;
   date?: boolean;
   list?: Field[];
@@ -85,8 +92,8 @@ export interface ValueRow {
   column?: boolean;
 }
 /** `level`: its file's level=, the confidence level its interval has */
-export interface LoadedRow extends ValueRow { file: string; defaults: Mapping; level?: string }
-interface IndexedField { field: Field; file: string; parent?: string; name?: string }
+export interface LoadedRow extends ValueRow { file: string; prefix: string; defaults: Mapping; level?: string }
+interface IndexedField { field: Field; file: string; prefix: string; parent?: string; name?: string }
 export interface ValueIssue { line: number; message: string; fix?: string }
 
 export interface ValueSet {
@@ -102,6 +109,7 @@ export interface ValueSet {
    *  or TSV file or a workbook's first sheet, after the file's prefix,
    *  with the key as the file writes it, as `Results.B2` */
   cells: Map<string, { key: string; value: Value; source: ValueSource; field: Field; prefix: string }>;
+  beside(file: string, prefix: string, address: string, step: -1 | 1): (Field & { address: string }) | undefined;
   format: ValueFormat;
   /** Keys given twice with different values, which show their shortcode,
    *  each with its warning, as a wrong number mustn't show silently */
@@ -440,6 +448,18 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Each file's cells by address, in order, from which set.cells is built
   // the first time it's read, as a large table's are seldom all used
   const cellFiles: CellFile[] = [];
+  // Look in the estimate's own table. The combined index may give the
+  // address to a different file, even when the estimate's key is unique.
+  function beside(file: string, prefix: string, address: string, step: -1 | 1) {
+    const dot = address.lastIndexOf('.') + 1;
+    const match = /^([A-Z]+)([1-9]\d*)$/.exec(address.slice(dot));
+    if (!match) return;
+    const column = columnIndex(match[1]) + step;
+    if (column < 0) return;
+    const key = address.slice(0, dot) + columnLetters(column) + match[2];
+    const field = cellFiles.find(source => source.file === file && source.prefix === prefix)?.cells.get(key);
+    if (field) return { ...field, address: key };
+  }
   function entry(full: string): IndexedField | undefined {
     for (const { read, prefix, file } of loaded) {
       if (!full.startsWith(prefix)) continue;
@@ -447,7 +467,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       // A two-item list is available only where no plain leaf won the
       // flattened key, regardless of which member was visited first.
       const field = read.values.get(key) ?? read.lists.get(key);
-      if (field) return { field, file, parent: field.parent && prefix + field.parent, name: field.name };
+      if (field) return { field, file, prefix, parent: field.parent && prefix + field.parent, name: field.name };
       if (read.rows.has(key)) return;
     }
   }
@@ -466,7 +486,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Whether a file so far gives a row or value an earlier one does with
   // another value
   let crossed = false;
-  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], rdsWaits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), beside, conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], rdsWaits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
@@ -717,7 +737,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
             else if (set.entry(full)) { set.shadowedRows.set(full, file.path); hidden.add(full); }
           } else if (!set.shadowedRows.has(full)) {
             if (set.entry(full)) set.shadowedRows.set(full, file.path);
-            else set.rows.set(full, { ...read.rows.get(key)!, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+            else set.rows.set(full, { ...read.rows.get(key)!, file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
           }
           continue;
         }
@@ -763,7 +783,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       if (earlier || set.shadowedRows.has(full)) continue;
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
-      else set.rows.set(full, { ...row, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+      else set.rows.set(full, { ...row, file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
     }
     if (read.lazy) {
       const lazyRows = read.rows;
@@ -776,7 +796,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
           if (!row) {
             const found = lazyRows.get(key);
             if (!found) return undefined;
-            wrapped.set(key, row = { ...found, file: absolute, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+            wrapped.set(key, row = { ...found, file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
           }
           return row;
         },
@@ -3226,6 +3246,18 @@ export function columnLetters(column: number): string {
   return letters;
 }
 
+function columnIndex(letters: string): number {
+  let c = 0;
+  for (const letter of letters) c = c * 26 + letter.charCodeAt(0) - 64;
+  return c - 1;
+}
+
+// Row labels often have a blank heading, as R writes them. An interval
+// heading in the same place can name the limits themselves.
+function labelsRows(heading: string): boolean {
+  return !fieldName(keyName(heading)).interval && !/\b(?:bounds|limits)\b/i.test(heading);
+}
+
 /**
  * A table's values by row and column, from its rows by number, from 0: the
  * row `headerRow`, or its first past any title (see detectedHeader), names
@@ -3258,8 +3290,9 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   }
   const text = (r: number, c: number) => rows.get(r)?.cells.get(c)?.text.trim() ?? '';
   const place = (r: number, c: number) => ({ line: rows.get(r)!.line, cell: sheet === undefined ? undefined : sheetCell(sheet, r, c) });
+  const prefix = sheet === undefined ? '' : keyName(sheet) + '.';
   const leaf = (r: number, c: number): Extract<ValueTree, { kind: 'leaf' }> => ({
-    kind: 'leaf', ...place(r, c), ...(rows.get(r)!.cells.get(c)?.field ?? { value: { kind: 'missing' } }),
+    kind: 'leaf', address: prefix + columnLetters(c) + (r + 1), ...place(r, c), ...(rows.get(r)!.cells.get(c)?.field ?? { value: { kind: 'missing' } }),
   });
   const columns = [...names.keys()].filter(c => c > keyColumn).sort((a, b) => a - b);
   const originalLast = columns.at(-1) ?? keyColumn;
@@ -3334,12 +3367,16 @@ function tableEntries(rows: Map<number, TableRow>, headerRow: number | undefined
   // Keep blank-key continuations in order, including standard errors.
   // Share these between address and key lookups. A gap ends the run.
   const previous = new Map<number, Field>();
+  const labelled = labelsRows(text(start, keyColumn));
   let lastRow = -1;
   for (const r of numbers) {
     if (lastRow !== r - 1 || text(r, keyColumn)) previous.clear();
     lastRow = r;
     for (const [c, cell] of rows.get(r)!.cells) {
       if (r > start && span.has(c)) cell.field.span = span.get(c);
+      const heading = r > start && text(start, c);
+      if (heading) cell.field.heading = heading;
+      if (r > start && c === keyColumn && labelled) cell.field.rowLabel = true;
       const above = previous.get(c);
       if (above) above.below = cell.field;
       previous.set(c, cell.field);
@@ -3845,6 +3882,8 @@ export interface TableGrid {
    *  is named, `_E`, where they aren't columnLetters(c)'s, as a sheet's
    *  table's that starts right of column A (see sheetGrid) */
   letters?(c: number): string;
+  /** A sheet's address in its workbook, translated from the grid. */
+  address?(r: number, c: number): string;
   /** Whether a row has no cell at all, as a sheet's blank row, which ends
    *  the runs of cells above it, as the eager reader's gap between rows does */
   gap?(r: number): boolean;
@@ -4302,9 +4341,7 @@ function cellsOnly(grid: TableGrid): FlatValues & { lazy: LazyTable } {
 function cellAt(address: string, grid: TableGrid): number {
   const match = /^([A-Z]+)([1-9]\d*)$/.exec(address);
   if (!match) return -1;
-  let c = 0;
-  for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
-  c--;
+  const c = columnIndex(match[1]);
   const r = Number(match[2]) - 1 + grid.firstCellRow;
   return r < grid.firstCellRow || r >= grid.length || !grid.has(r, c) ? -1 : r * grid.stride + c;
 }
@@ -4777,6 +4814,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   };
   // A cell's field by its address, the one the cells below it point to
   const cellFields = new Map<number, Field>();
+  const labelled = labelsRows(under(0));
   const hasCell = (r: number, c: number) => r < grid.length && grid.has(r, c);
   // A cell's bound past the header, where its column's heading spans two
   // (see span), as a field has it, or nothing, as a row that lacks the
@@ -4806,9 +4844,12 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     for (let k = nextBelow(r, c); k >= 0 && !cellFields.has(k * width + c); k = nextBelow(k, c)) run.push(k);
     const after = nextBelow(run.at(-1)!, c);
     let below = after >= 0 ? cellFields.get(after * width + c) : undefined;
+    const heading = under(c);
     for (let i = run.length - 1; i >= 0; i--) {
       const k = run[i];
-      const field: Field = { value: valueAt(k, c), line: grid.line(k), ...grid.extra?.(k, c), ...spanOf(k, c), ...(below ? { below } : {}) };
+      const field: Field = { value: valueAt(k, c), line: grid.line(k), ...grid.extra?.(k, c), ...spanOf(k, c),
+        ...(k > start && heading ? { heading } : {}),
+        ...(k > start && c === 0 && labelled ? { rowLabel: true } : {}), ...(below ? { below } : {}) };
       cellFields.set(k * width + c, field);
       below = field;
     }
@@ -4824,7 +4865,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   const leaf = (r: number, c: number): FlatField => {
     const at = r * width + c;
     let field = leaves.get(at);
-    if (!field) leaves.set(at, field = { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), ...spanOf(r, c), ...belowOf(r, c), parent: keys.key(r), name: colKeys[c - 1] });
+    if (!field) leaves.set(at, field = { ...rowField(r, c), parent: keys.key(r), name: colKeys[c - 1] });
     return field;
   };
   // A format alias's field, its own object, as the eager reader's is a
@@ -4838,7 +4879,8 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   };
   // A row's field of a column, its value's and its cell's below it
   function rowField(r: number, c: number): Field {
-    return { value: valueAt(r, c), line: grid.line(r), ...grid.extra?.(r, c), ...spanOf(r, c), ...belowOf(r, c) };
+    const address = grid.address?.(r, c) ?? columnLetters(c) + (r - grid.firstCellRow + 1);
+    return { value: valueAt(r, c), line: grid.line(r), address, ...grid.extra?.(r, c), ...spanOf(r, c), ...belowOf(r, c) };
   }
   // Whether a row has something in the column past the header, which one
   // cut short isn't read to
@@ -5661,10 +5703,12 @@ function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; grid
   };
   const isGeneral = formats.map(({ code }) => code === undefined || code === 'General');
   const letters = (c: number) => columnLetters(c + key);
+  const prefix = keyName(sheet.name) + '.';
   const grid: TableGrid = {
     length,
     blankName: letters,
     letters,
+    address: (r, c) => prefix + letters(c) + (sheetRow(r) + 1),
     stride,
     width(r) {
       const i = rowOf(r);
@@ -6024,11 +6068,10 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     const part = dot < 0 ? firstSheet : byKey.get(key.slice(0, dot));
     const match = part && /^([A-Z]+)([1-9]\d*)$/.exec(key.slice(dot + 1));
     if (!match) return undefined;
-    let c = 0;
-    for (const letter of match[1]) c = c * 26 + letter.charCodeAt(0) - 64;
+    const c = columnIndex(match[1]);
     const row = parser.sheetRowAt(part!.sheet, Number(match[2]) - 1);
-    const i = parser.rowCellAt(part!.sheet, row, c - 1);
-    return i < 0 ? undefined : fieldOf(part!, row, c - 1, i);
+    const i = parser.rowCellAt(part!.sheet, row, c);
+    return i < 0 ? undefined : fieldOf(part!, row, c, i);
   }, function* () {
     for (const part of parts) {
       const { sheet } = part;

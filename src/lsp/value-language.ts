@@ -27,6 +27,7 @@ export interface ValueCompletionContext {
 	prefix: string;
 	option?: string;
 	key?: string;
+	est?: string;
 }
 
 // A shortcode's start to a key typed so far at the end of the text before
@@ -34,7 +35,7 @@ export interface ValueCompletionContext {
 // _ . -) and the spaces or tabs between
 const VALUE_COMPLETION_RE = /\{\{<[ \t]*(var|cell)[ \t]+([A-Za-z0-9_.-]*)$/;
 
-/** The most characters before the cursor read for a completion's context,
+/** The most characters on either side of the cursor read for a completion's context,
  *  as a key and the shortcode's start before it are on its line */
 const MAX_CONTEXT = 400;
 
@@ -46,7 +47,11 @@ export function getValueCompletionContext(text: string, offset: number): ValueCo
 	if (!match) {
 		const option = /\{\{<[ \t]*(var|cell)[ \t]+([\w.-]+)(?:[ \t]+[\w.-]+=[\w.-]+)*[ \t]+(format|est|lo|hi|ci)=([\w.-]*)$/.exec(before);
 		if (!option) return undefined;
-		return { shortcode: option[1] as ValueShortcode, key: option[2], option: option[3], prefix: option[4], replaceStart: offset - option[4].length };
+		// A direction is relative to est= even when it follows ci=. Read
+		// only the rest of this value and the options immediately after it.
+		const after = option[3] === 'ci' ? /^[\w.-]*(?:[ \t]+[\w.-]+=[\w.-]+)*/.exec(text.slice(offset, offset + MAX_CONTEXT))![0] : '';
+		const est = /[ \t]est=([\w.-]+)/.exec(option[0] + after)?.[1];
+		return { shortcode: option[1] as ValueShortcode, key: option[2], option: option[3], prefix: option[4], replaceStart: offset - option[4].length, ...(est ? { est } : {}) };
 	}
 	return { shortcode: match[1] as ValueShortcode, replaceStart: offset - match[2].length, prefix: match[2] };
 }
@@ -68,6 +73,15 @@ export function valueCompletions(set: ValueSet, prefix: string, shortcode: Value
 	const items: ValueCompletion[] = [];
 	const lower = prefix.toLowerCase();
 	function* suggestions(): Generator<ValueCompletion> {
+		if (context?.option === 'ci' && context.key) {
+			const row = shortcode === 'var' ? rowFor(set, context.key) : undefined;
+			for (const key of ['left', 'right']) {
+				if (!key.startsWith(prefix) || row?.fields.has(key)) continue;
+				const result = resolveValue(set, context.key, { format: 'ci', ci: key, ...(context.est ? { est: context.est } : {}) }, shortcode);
+				const part = result.parts.get('lo') ?? result.parts.get('hi');
+				if (part && result.text !== undefined) yield { key, shown: result.text, where: whereOf(part.source) };
+			}
+		}
 		if (context?.option === 'format') {
 			for (const [key, template] of set.templates) if (key.startsWith(prefix)) yield { key, shown: template.text, where: undefined };
 		} else if (shortcode === 'cell') {

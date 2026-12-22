@@ -300,6 +300,30 @@ Use the exact field keys, so `95% CI` becomes `95__CI`. Use `lo=` and `hi=` toge
 - **Stata tables**. Use `esttab using x.csv, ci` with the default quoting and model labels. Write `{{< var age._1_ format=est-ci >}}` for model (1). The reader looks down the same column through blank-key rows for one interval, skipping a standard error. This also works with `etable`. In CSV and TSV values files, `="…"` keeps commas inside the cell and supplies the text between the quotes.
 - **Excel**. For the Analysis ToolPak regression output, set `header-row=17` if row 17 names the coefficient columns. Or use `{{< cell Table_2.B2 format=est-ci lo=C2 hi=D2 >}}`. A bare address uses the same sheet. `hi=Table_3.D2` uses another sheet in the same file. The file's prefix applies to both. Cell shortcodes use their own mappings and only the three part placeholders.
 
+### An interval beside the estimate
+
+If the estimate and its confidence interval occupy neighbouring cells, point to the estimate and add `format=est-ci`. For example, suppose the first sheet of `tables.xlsx` looks like this.
+
+|   | A | B | C |
+| --- | --- | ---: | --- |
+| 1 | Measure | Autumn | Limits |
+| 2 | Weekend visits | 41.4% | 37.2% to 45.8% |
+
+With `values: tables.xlsx`, either shortcode gives **41.4% (37.2% to 45.8%)**.
+
+```markdown
+{{< cell B2 format=est-ci >}}
+{{< var Weekend_visits.Autumn format=est-ci >}}
+```
+
+To choose a side yourself, use `{{< cell B2 format=est-ci ci=right >}}` for this table. If you swap columns B and C, the estimate moves to C2. The named key stays the same and the limits are now on its left, so you can write `{{< var Weekend_visits.Autumn format=est-ci ci=left >}}`.
+
+The reader checks the cells immediately to the left and right when it has no interval from the estimate, named fields or the rows below. It skips labels in the table’s first column, such as the age group `18–24`, even under a blank heading. It also skips results that include their own estimates.
+
+If both sides give intervals, the reader looks for just one that contains the estimate. If both or neither contain it, or the same interval also fits another estimate on its far side, the shortcode stays visible with a warning. A number under `ID` or `Subject ID` in the first column identifies the row. Under a blank heading it could be another estimate. Check which result the limits belong to and choose `ci=left` or `ci=right`.
+
+Use `ci=left` if the first column holds limits under a heading the reader takes for a row label. Where `ci=` already names a field called `left` or `right`, it keeps that meaning.
+
 ### Intervals in text
 
 `0.9 to 1.5`, `0.9–1.5`, `(0.9, 1.5)`, `[0.9,1.5]`, `1.2 (95% CI 0.9–1.5)` and `41 (35–50)` all work. Without `format=`, a packed cell shows as written. With a format, each number is rounded separately and keeps its sign, percent sign and significance stars. Stars after a closing bracket go with the estimate. A date or time in Excel cannot supply a part.
