@@ -52,6 +52,11 @@ describe.skipIf(!has('jsonlite'))('R reads an .rds file', () => {
     expect(shownValue(set, 'c.low', {}).text).toBeUndefined();
   });
 
+  test('with an infinite number in a table() as text, of one variable or two', async () => {
+    const set = await values('g <- factor(c("a", "b", "a"), levels = c("a", "b", "c")); list(one = 1 / table(g), two = 1 / table(g, h = c("x", "x", "y")))');
+    expect(all(set)).toEqual({ 'one.a': '0.5', 'one.b': '1', 'one.c': 'Inf', 'two.a.x': '1', 'two.a.y': '1', 'two.b.x': '1', 'two.b.y': 'Inf', 'two.c.x': 'Inf', 'two.c.y': 'Inf' });
+  });
+
   test('with a time difference in full, and no spaces before it', async () => {
     expect(all(await values('list(d = as.difftime(c(1.23456789, 10), units = "hours"))'))).toEqual({ 'd.0': '1.23456789 hours', 'd.1': '10.00000000 hours' });
   });

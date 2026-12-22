@@ -101,7 +101,7 @@ vector_of <- function(x) {
 # A table()'s counts by their categories, a dimension at a time
 counts <- function(x) {
   if (length(dim(x)) < 2) {
-    out <- as.list(as.vector(x))
+    out <- cells(x)
     names(out) <- names(x)
   } else {
     out <- lapply(asplit(x, 1), counts)
