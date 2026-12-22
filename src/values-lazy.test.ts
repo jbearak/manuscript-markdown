@@ -4066,6 +4066,20 @@ describe('a document\'s values from files of different kinds, whose ids have dot
   }, 120_000);
 });
 
+test('a workbook\'s first sheet\'s row beside another sheet, whose name and row start with it, is met by each of their keys', () => {
+  // Row `S.x` of the first, and sheet `S`'s row `x.b`, of `S.x.b.v`
+  const book = workbookOf('{"T":[["id","c"],["S.x",1]],"S":[["id","v","w"],["x.b",2,3]]}');
+  const files: Record<string, Uint8Array> = { '/p/a.xlsx': book, '/p/b.json': new TextEncoder().encode('{"S.x":{"b":{"v":9},"c":1}}') };
+  const read = (eager: boolean) => {
+    readTablesEagerly(eager);
+    return orderedSnapshot(readValues('---\nvalues: [a.xlsx, b.json]\n---\n', '/p/' + eager + '.md', { resolveRelative: (_, relative) => '/p/' + relative, readFile: file => files[file]?.slice() ?? null }), ['S.x', 'S.x.b', 'S.x.b.v']);
+  };
+  const eager = read(true), lazy = read(false);
+  expect(lazy).toEqual(eager);
+  expect(hasPlaces(flattenWorkbook(book) as FlatValues)).toBe(true);
+  expect(lazy.conflicts.map(([key]) => key)).toEqual(['S.x.b', 'S.x.b.v']);
+});
+
 describe('a document\'s values from many files that share rows and a column', () => {
   const rowsOf = (n: number, id: (r: number) => string | number, names: string[], cell: (r: number, c: number) => number) => [['id', ...names], ...Array.from({ length: n }, (_, r) => [id(r), ...names.map((_, c) => cell(r, c))])];
   const text = (rows: (string | number)[][]) => rows.map(row => row.join(',')).join('\n') + '\n';
