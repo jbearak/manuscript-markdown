@@ -72,6 +72,27 @@ const belows = (field: { below?: { value: { kind: string; text?: string }; span?
   return out.join('|');
 };
 
+/** Every conflict, in order, as a Map's reads give them, which a lazy
+ *  table's are made to: its entries, once the lookups of each and of
+ *  `keys`, its size and its other lists are found to agree with them */
+function conflictsOf(conflicts: Map<string, string> | undefined, keys: string[]): [string, string][] {
+  const entries = [...(conflicts ?? [])];
+  if (!conflicts) return entries;
+  const byKey = new Map(entries);
+  expect(byKey.size).toBe(entries.length);
+  expect(conflicts.size).toBe(entries.length);
+  expect([...conflicts.keys()]).toEqual([...byKey.keys()]);
+  expect([...conflicts.values()]).toEqual([...byKey.values()]);
+  const each: [string, string][] = [];
+  conflicts.forEach((message, key) => each.push([key, message]));
+  expect(each).toEqual(entries);
+  // Keys near one it has too, as its row's, or with more after it
+  for (const key of new Set([...byKey.keys(), ...keys, '', '.', ...[...byKey.keys()].flatMap(key => [key + '.x', key.replace(/\.[^.]*$/, ''), key.slice(1), 'x.' + key])])) {
+    expect([key, conflicts.get(key), conflicts.has(key)]).toEqual([key, byKey.get(key), byKey.has(key)]);
+  }
+  return entries;
+}
+
 function snapshot(flat: FlatValues) {
   return {
     // In their order too, which completions list
@@ -83,7 +104,7 @@ function snapshot(flat: FlatValues) {
     lists: [...flat.lists.keys()].sort(),
     headers: (flat.headers ?? []).map(header => JSON.stringify(header)).sort(),
     warnings: flat.warnings,
-    conflicts: [...(flat.conflicts ?? [])].sort(),
+    conflicts: conflictsOf(flat.conflicts, [...flat.values.keys(), ...flat.rows.keys()]),
   };
 }
 
@@ -127,7 +148,7 @@ function setSnapshot(set: ValueSet, keys: string[]) {
     rows: [...set.rows.entries()].map(([key, row]) => [key, row.file, row.line, [...row.fields].map(([name, field]) => [name, shown(field.value)])]).sort(),
     cells: [...set.cells.entries()].map(([key, cell]) => [key, cell.key, shown(cell.value), JSON.stringify(cell.source)]).sort(),
     warnings: set.warnings,
-    conflicts: [...set.conflicts].sort(),
+    conflicts: conflictsOf(set.conflicts, [...set.values.keys(), ...set.rows.keys(), ...keys]),
     shadowed: [...set.shadowedRows].sort(),
     resolved: keys.map(key => [key, JSON.stringify(resolveValue(set, key, {})), JSON.stringify(resolveValue(set, key, { format: 'est-ci' })), JSON.stringify(resolveValue(set, key, {}, 'cell'))]),
   };
@@ -1068,7 +1089,6 @@ function someOf(next: () => number, pool: string[]): string[] {
 function orderedSnapshot(set: ValueSet, keys: string[]) {
   return {
     ...setSnapshot(set, keys),
-    conflicts: [...set.conflicts],
     shadowed: [...set.shadowedRows],
     sourceOrder: [...set.sources.keys()],
     rowFields: [...set.rows.entries()].map(([key, row]) => [key, row.file, row.line, row.cell ?? '', !!row.column, row.level ?? '', JSON.stringify(row.defaults), [...row.fields].map(([name, field]) => [name, shown(field.value), field.line])]),
@@ -1146,6 +1166,15 @@ describe('a document\'s values from files that give the same rows', () => {
     { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[b.csv, a.csv, c.csv]', key: 'c1', conflict: false },
     // Last, which isn't compared with the rows before it
     { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,1\n' }, order: '[a.csv, c.csv, b.csv]', key: 'c1', conflict: false },
+    // First, a later file's row of its key differing from the file's
+    // between them, which isn't the row the set keeps
+    { files: { 'a.csv': 'id,y\nc1,1\n', 'b.csv': 'id,c1\nb,5\nx,9\n', 'c.csv': 'id,x,y\nc1,2,3\n' }, order: '[b.csv, a.csv, c.csv]', key: 'c1', conflict: false },
+    // A column's row whose key an earlier file gives as a value, which
+    // shadows it
+    { files: { 'a.csv': 'id,c,d\nk,1,2\n', 'b.csv': 'id,k.c\nb,5\nx,9\n' }, order: '[a.csv, b.csv]', key: 'k.c', conflict: false },
+    // One file listed twice, its columns named by another row, whose row
+    // differs from its own, which isn't compared
+    { files: { 'a.csv': 'id,x,y\nk,y,x\np,1,2\n' }, order: '[a.csv, a.csv header-row=2]', key: 'p', conflict: false },
     // A one-column table's row's key with a dot gives a key a later
     // table's row and column give too, its columns' names apart
     { files: { 'x.csv': 'id,v\nk1.c0,5\nk2,1\n', 'y.csv': 'id,c0,c1\nk1,6,7\n' }, order: '[x.csv, y.csv]', key: 'k1.c0', conflict: true },
@@ -3075,6 +3104,234 @@ function workbookOf(json: string): Uint8Array {
   for (const [name, rows] of Object.entries(JSON.parse(json) as Record<string, (string | number | null)[][]>)) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
   return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
 }
+
+// Panels, whose ids are given again each wave, and waves of panels, whose
+// conflicts the lazy readers keep as places (see TableRepeats and
+// ConflictMarks), against the eager reader's Map of messages.
+
+/** A panel's rows of cells, its first its headings: each of a few ids
+ *  given up to four times, in any order, its values the same or not, its
+ *  keys with dots, some another's key and a heading, now and then; its
+ *  headings one or more, given twice, or an interval's over two columns */
+function panelRows(next: () => number, dotted: boolean, layouts = true): string[][] {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const names = next() < 0.2 ? [pick(['c1', 'c2'])] : someOf(next, dotted ? ['c1', 'c2', 'c1.c2', 'c2.c1'] : ['c1', 'c2', 'c3', 'c4']);
+  if (layouts && next() < 0.12) names.push(names[0]);
+  const spanned = layouts && next() < 0.15;
+  if (spanned) names.push('95% CI', ...(next() < 0.5 ? [''] : []));
+  const ids = someOf(next, dotted ? ['p', 'p.c1', 'p.c1.c2', 'c1', 'c2'] : ['p1', 'p2', 'p3', 'p4']);
+  const rows: string[][] = [];
+  // Its first column the same in each wave, or, but for its last cell, all
+  const steady = next() < 0.3 ? next() < 0.5 ? 1 : names.length : 0;
+  for (const id of ids) {
+    for (let wave = 1 + Math.floor(next() * 4); wave > 0; wave--) {
+      const row = [id, ...names.map((_, c) => (c < steady ? '1' : pick(['1', '1', '1', '2', '3', 'abc', ''])))];
+      // A cell past the heading, the interval's upper bound
+      if (spanned && names.at(-1) !== '') row.push(pick(['', '4', '5']));
+      rows.splice(Math.floor(next() * (rows.length + 1)), 0, row);
+    }
+  }
+  return [['id', ...names], ...rows];
+}
+
+const csvOfRows = (rows: string[][]) => rows.map(row => row.join(',')).join('\n') + '\n';
+
+/** A panel as a data set, its headings Stata's names, its columns numbers
+ *  or text */
+function panelDta(next: () => number, rows: string[][]): Uint8Array {
+  const names = rows[0].map((name, c) => (c ? 'v' + c : 'id'));
+  return writeDta({
+    variables: names.map((name, c) => {
+      const cells = rows.slice(1).map(row => row[c] ?? '');
+      return c && next() < 0.6 ? { name, values: cells.map(cell => (cell === '' || cell === 'abc' ? null : Number(cell))), format: '%9.2f' } : { name, values: cells };
+    }),
+    timestamp: '01 Jan 2026 00:00',
+  });
+}
+
+/** Sheets of panels as a workbook, a cell that reads as a number one, in
+ *  General or a format of its own */
+function panelBook(next: () => number, sheets: [string, string[][]][]): Uint8Array {
+  const book = XLSX.utils.book_new();
+  for (const [name, rows] of sheets) {
+    const cells = rows.map((row, r) => row.map((cell): XLSX.CellObject | null => {
+      if (cell === '') return null;
+      if (r === 0 || !/^\d+$/.test(cell)) return { t: 's', v: cell };
+      const kind = next();
+      // Two numbers one format shows alike, or a date, or its text
+      if (kind < 0.15) return { t: 'n', v: Number(cell) + 0.001, z: '0.00' };
+      if (kind < 0.22) return { t: 'n', v: Number(cell), z: 'yyyy' };
+      // An identifier, two numbers of which show one text
+      if (kind < 0.36) return { t: 'n', v: Number(cell) / 10, z: '00' };
+      if (kind < 0.42) return { t: 's', v: cell };
+      return { t: 'n', v: Number(cell), ...(kind < 0.54 ? { z: '0' } : {}) };
+    }));
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells as never), name);
+  }
+  return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+}
+
+describe('a panel\'s conflicts, kept as places', () => {
+  afterEach(() => setWorkbookValues());
+
+  /** A conflict's kinds, counted by its messages */
+  const isRow = ([, message]: [string, string]) => message.startsWith('Row ');
+
+  test('of one table are the eager reader\'s, in order, on 8000 random panels, CSV and .dta', () => {
+    const next = random(20270301);
+    const counts = { values: 0, rows: 0, third: 0, single: 0, dotted: 0, rowIsValue: 0, beyond: 0, headings: 0, none: 0, dta: 0 };
+    for (let i = 0; i < 8000; i++) {
+      const dotted = next() < 0.4;
+      const dta = !dotted && next() < 0.3;
+      const rows = panelRows(next, dotted, !dta);
+      const bytes = dta ? panelDta(next, rows) : undefined;
+      const read = () => (bytes ? flattenDta(bytes) : flattenTable(csvOfRows(rows), ',')) as FlatValues;
+      readTablesEagerly(true);
+      const eager = read();
+      readTablesEagerly(false);
+      const lazy = read();
+      expect({ rows, ...snapshot(lazy) }).toEqual({ rows, ...snapshot(eager) });
+      if (!lazy.lazy) continue;
+      const conflicts = [...(lazy.conflicts ?? [])];
+      if (!conflicts.length) { counts.none++; continue; }
+      if (dta) counts.dta++;
+      if (conflicts.some(one => !isRow(one))) counts.values++;
+      if (conflicts.some(isRow)) counts.rows++;
+      if (rows[0].length === 2) counts.single++;
+      if (conflicts.some(([key]) => /^p\.c1/.test(key))) counts.dotted++;
+      // A row's key that is another row's column's too, with a conflict
+      if (dotted && rows[0].length > 2 && conflicts.some(([key]) => lazy.rows.has(key) && lazy.values.has(key))) counts.rowIsValue++;
+      if (new Set(rows[0]).size < rows[0].length) counts.headings++;
+      // A row that conflicts though none of its columns does, by its bound
+      // past the header
+      if (conflicts.some(([key, message]) => isRow([key, message]) && !conflicts.some(([other]) => other.startsWith(key + '.')))) counts.beyond++;
+      // Of a value, a row later than its key's second
+      const lines = conflicts.map(([key, message]) => [key.split('.')[0], / at lines (\d+) and (\d+)/.exec(message)] as const).filter(([, at]) => at);
+      if (!dotted && lines.some(([key, at]) => rows.slice(Number(at![1]), Number(at![2]) - 1).some(row => row[0] === key))) counts.third++;
+    }
+    expect(counts.values).toBeGreaterThan(4000);
+    expect(counts.rows).toBeGreaterThan(2800);
+    expect(counts.third).toBeGreaterThan(600);
+    expect(counts.single).toBeGreaterThan(1200);
+    expect(counts.dotted).toBeGreaterThan(1200);
+    expect(counts.rowIsValue).toBeGreaterThan(350);
+    expect(counts.beyond).toBeGreaterThan(30);
+    expect(counts.headings).toBeGreaterThan(350);
+    expect(counts.none).toBeGreaterThan(1500);
+    expect(counts.dta).toBeGreaterThan(600);
+  }, 120_000);
+
+  test('of a workbook are the eager reader\'s, its sheets\' keys apart or another\'s, cut short or not, on 4000 random workbooks', () => {
+    const next = random(20270302);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { lazy: 0, both: 0, cut: 0, taken: 0, dotted: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const dotted = next() < 0.6;
+      const names = pick(dotted ? [['p', 'p.c1'], ['S', 'p'], ['S', 'p'], ['q', 'p', 'p.c1']] : [['S'], ['S', 'T'], ['p1', 'S']]);
+      const sheets = names.map(name => [name, panelRows(next, dotted, next() < 0.3)] as [string, string[][]]);
+      setWorkbookValues(next() < 0.35 ? Math.floor(next() * 30) : undefined);
+      const { eager, lazy } = bothWorkbooks(panelBook(next, sheets), undefined);
+      expectSameWorkbook(eager, lazy, names, undefined);
+      if (!lazy.lazy || !lazy.conflicts) continue;
+      counts.lazy++;
+      const conflicts = [...lazy.conflicts];
+      // The first sheet's, under its name and without
+      if (conflicts.some(([key]) => key.startsWith(names[0] + '.') && lazy.conflicts!.has(key.slice(names[0].length + 1)))) counts.both++;
+      if (lazy.warnings.some(warning => warning.includes('values by row and column'))) counts.cut++;
+      if (dotted) counts.dotted++;
+      // A key a sheet's value has and another's row, both given twice
+      // there, whose conflict is the first's
+      if (conflicts.some(([key, message]) => {
+        const sheet = /, at (\S+)!/.exec(message)?.[1];
+        return names.some(name => name !== sheet && key.startsWith(name + '.') && sheets.find(([other]) => other === name)![1].filter(row => row[0] === key.slice(name.length + 1)).length > 1);
+      })) counts.taken++;
+    }
+    expect(counts.lazy).toBeGreaterThan(1500);
+    expect(counts.both).toBeGreaterThan(1400);
+    expect(counts.cut).toBeGreaterThan(140);
+    expect(counts.dotted).toBeGreaterThan(600);
+    expect(counts.taken).toBeGreaterThan(30);
+  }, 240_000);
+
+  test('of a document\'s files are the eager reader\'s, a file\'s own beside those it has with an earlier one, on 4500 random sets', () => {
+    const next = random(20270303);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { own: 0, ownBeside: 0, differ: 0, rows: 0, three: 0, prefixed: 0, book: 0, dta: 0, json: 0, byCells: 0, secondRow: 0 };
+    for (let i = 0; i < 4500; i++) {
+      const dotted = next() < 0.3;
+      const files: Record<string, Uint8Array> = {};
+      const listed: string[] = [];
+      const kinds: string[] = [];
+      const n = next() < 0.35 ? 3 : 2;
+      // One prefix for each file, or each its own
+      const shared = next() < 0.7 ? pick(['', '', ' prefix=m', ' prefix=a.b']) : undefined;
+      for (let f = 0; f < n; f++) {
+        const kind = pick(['csv', 'csv', 'csv', 'dta', 'xlsx', 'json'] as const);
+        let rows = panelRows(next, dotted, kind === 'csv' && next() < 0.3);
+        // No id again, in some, whose values only an earlier file's differ from
+        if (next() < 0.4) rows = rows.filter((row, r) => rows.findIndex(other => other[0] === row[0]) === r);
+        const bytes = kind === 'dta' ? panelDta(next, rows) : kind === 'xlsx' ? panelBook(next, [['S', rows]])
+          : new TextEncoder().encode(kind === 'csv' ? csvOfRows(rows) : JSON.stringify(Object.fromEntries(rows.slice(1).map(row => [row[0], Object.fromEntries(rows[0].slice(1).map((name, c) => [name || '_', row[c + 1] ?? '']))]))));
+        files['/p/w' + f + '.' + kind] = bytes;
+        kinds.push(kind);
+        listed.push('w' + f + '.' + kind + (shared ?? pick(['', ' prefix=m', ' prefix=p', ' prefix=p.c1'])));
+      }
+      const markdown = '---\nvalues: [' + listed.join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => files[file]?.slice() ?? null };
+      const keys = ['p1', 'p1.c1', 'm.p2', 'm.p2.c2', 'p.c1', 'p.c1.c2', 'a.b.p1.c1', 'a.b.p.c1', 'S.p1.c1', 'p2.v1'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
+      expect({ listed, ...lazy }).toEqual({ listed, ...eager });
+      const messages = lazy.conflicts.map(([, message]) => message);
+      if (messages.some(message => message.includes('given twice'))) counts.own++;
+      const beside = messages.some(message => message.includes(', and the earlier '));
+      if (beside) counts.ownBeside++;
+      const differ = messages.some(message => /^Value .* but .* so it shows/.test(message));
+      if (differ) counts.differ++;
+      if (messages.some(message => message.includes('` is given by '))) counts.rows++;
+      if (messages.some(message => message.includes('` is given by /p/w1'))) counts.secondRow++;
+      if (!beside && !differ) continue;
+      if (n === 3) counts.three++;
+      if (listed.every(entry => entry.includes('prefix='))) counts.prefixed++;
+      if (kinds.at(-1) === 'xlsx') counts.book++;
+      if (kinds.at(-1) === 'dta') counts.dta++;
+      if (kinds.at(-1) === 'json') counts.json++;
+      if (!dotted && shared !== undefined && kinds.every(kind => kind === 'csv')) counts.byCells++;
+    }
+    expect(counts.own).toBeGreaterThan(2000);
+    expect(counts.ownBeside).toBeGreaterThan(400);
+    expect(counts.differ).toBeGreaterThan(750);
+    expect(counts.rows).toBeGreaterThan(700);
+    expect(counts.three).toBeGreaterThan(500);
+    expect(counts.prefixed).toBeGreaterThan(500);
+    expect(counts.book).toBeGreaterThan(180);
+    expect(counts.dta).toBeGreaterThan(100);
+    expect(counts.json).toBeGreaterThan(180);
+    expect(counts.byCells).toBeGreaterThan(110);
+    expect(counts.secondRow).toBeGreaterThan(110);
+  }, 240_000);
+
+  test('of a value and a row of one key, in one table and in two of a workbook\'s, are the first found', () => {
+    const table = ['id,b,c', 'a,1,1', 'a.b,1,1', 'a.b,2,1', 'a,2,1'].map(line => line.split(','));
+    const both = (read: () => FlatValues) => {
+      readTablesEagerly(true);
+      const eager = read();
+      readTablesEagerly(false);
+      const lazy = read();
+      expect(lazy.lazy).toBeDefined();
+      expect(snapshot(lazy)).toEqual(snapshot(eager));
+      return [...lazy.conflicts!];
+    };
+    const one = both(() => flattenTable(csvOfRows(table), ','));
+    expect(one.filter(([key]) => key === 'a.b').map(([, message]) => message.slice(0, 11))).toEqual(['Row `a.b` i']);
+    // The first sheet's value `a.b` without its name, and sheet a's row b
+    const bytes = panelBook(() => 0.9, [['S', [['id', 'b', 'c'], ['a', '1', '1'], ['a', '2', '1']]], ['a', [['id', 'c', 'd'], ['b', '1', '1'], ['b', '2', '1']]]]);
+    const two = both(() => flattenWorkbook(bytes.slice()) as FlatValues);
+    expect(two.filter(([key]) => key === 'a.b').map(([, message]) => message.slice(0, 13))).toEqual(['Value `a.b` i']);
+  });
+});
 
 describe('a values file read eagerly', () => {
   test.each(EAGER_REASONS)('for %s, as of %j, is told why', (reason, text, read) => {
