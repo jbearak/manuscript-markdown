@@ -479,7 +479,7 @@ For a single table, use the `data-orientation` attribute or a comment directive:
 Embed tables from external files using an HTML comment directive:
 
 ```markdown
-<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [tables-only=true] -->
+<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] -->
 ```
 
 File paths are resolved relative to the markdown file. Values support optional single or double quotes for paths with spaces.
@@ -489,6 +489,7 @@ File paths are resolved relative to the markdown file. Values support optional s
 | `sheet` | .xlsx | First sheet | Sheet name or 1-based index |
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
 | `headers` | .csv, .tsv, .xlsx | `1` | Number of header rows |
+| `text-formatting` | .xlsx | `true` | Keep bold, italics and other text formatting from Excel |
 | `tables-only` | .md | `false` | Include only the tables and their formatting directives |
 
 Table embeds support `.csv`, `.tsv`, `.xlsx`, `.dta`, and `.md`. Table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`) placed before the embed comment apply to the resulting table, just as with inline tables.

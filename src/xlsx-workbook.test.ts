@@ -849,6 +849,9 @@ describe('an embed\'s fonts', () => {
     const cell = '<row r="1"><c r="A1" t="s"><v>0</v></c></row>';
     expect(runs(book(cell, '<si><r><t>a_x0041_</t></r><r><rPr><b/></rPr><t>b</t></r></si>'))).toEqual([[{ type: 'text', text: 'aA' }, { type: 'text', text: 'b', bold: true }]]);
     expect(runs(book(cell, '<si><r><t>a_x00</t></r><r><rPr><b/></rPr><t>41_</t></r></si>'))).toEqual([[{ type: 'text', text: 'aA' }]]);
+    // An emoji's two halves
+    expect(runs(book(cell, '<si><r><rPr><b/></rPr><t>_xD83D_</t></r><r><t>_xDE00_</t></r></si>'))).toEqual([[{ type: 'text', text: '\u{1F600}' }]]);
+    expect(runs(book(cell, '<si><r><rPr><b/></rPr><t>_xD83D__xDE00_</t></r><r><t>b</t></r></si>'))).toEqual([[{ type: 'text', text: '\u{1F600}', bold: true }, { type: 'text', text: 'b' }]]);
   });
 
   test('are left out with text-formatting=false', () => {
@@ -870,5 +873,12 @@ describe('an embed\'s fonts', () => {
     expect(html()).not.toContain('pre-wrap');
     expect(formatTableNumbers(html(), { digits: 2 }).output).toContain('><b>1.26</b></td>');
     expect(html(' text-formatting=false')).toContain('>Mean nab</th>');
+  });
+
+  test.each(['superscript', 'subscript'])('let table-digits round a number all in %s', align => {
+    const data = book('<row r="1"><c r="A1"><v>1.23456</v></c></row>', '', '<fonts><font><vertAlign val="' + align + '"/></font></fonts><cellXfs><xf fontId="0"/></cellXfs>');
+    const html = preprocessEmbeds('<!-- embed: a.xlsx -->', { readFile: () => data, resolveRelative: (_, path) => path }, '/d.md');
+    const tag = align.slice(0, 3);
+    expect(formatTableNumbers(html, { digits: 2 }).output).toContain('<' + tag + '>1.23</' + tag + '>');
   });
 });

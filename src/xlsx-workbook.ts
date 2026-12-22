@@ -265,14 +265,15 @@ function stringItem(cursor: XmlCursor, element: string, runs?: number[]): string
   const shown = xstring(text);
   if (runs && shown !== text) {
     // Where each run ends in the text as it's shown, unless a character
-    // written _xHHHH_, or a CR LF, is in two of them
-    let from = 0, joined = '';
+    // written _xHHHH_, or as two of those, or a CR LF, is in two of them
+    let from = 0, joined = '', split = false;
     for (let i = 0; i < runs.length; i += 2) {
       joined += xstring(text.slice(from, runs[i]));
       from = runs[i];
       runs[i] = joined.length;
+      split ||= shown.codePointAt(joined.length - 1)! > 0xffff;
     }
-    if (joined !== shown) runs.length = 0;
+    if (split || joined !== shown) runs.length = 0;
   }
   if (runs?.length === 2 && runs[1] === FONT.cell) runs.length = 0;
   return shown;
