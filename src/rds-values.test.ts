@@ -203,6 +203,50 @@ unix('an .rds values file', () => {
     for (const file of files) expect(reader.json(file)).toHaveProperty('file');
   });
 
+  test('reads the next file whatever is set in place of Rscript\'s path, or goes wrong after the last', async () => {
+    fake(WRITES);
+    const other = join(dir, 'other.rds');
+    fs.writeFileSync(other, 'two');
+    let set: unknown = 7;
+    const kept = process.env.PATH;
+    try {
+      // Where a path that's no text is none, the first on PATH is run
+      process.env.PATH = dir + ':' + kept;
+      const { reader, resolver, reset } = reading({ rscript: () => set as string });
+      await reader.ready([model]);
+      expect(shows(resolver)).not.toContain('Reading');
+      set = rscript;
+      reset();
+      await reader.ready([model]);
+      expect(shows(resolver)).toBe('one');
+    } finally {
+      process.env.PATH = kept;
+    }
+    let told = 0;
+    const { reader, resolver } = reading({ dir: join(dir, 'second'), onRead: () => { if (!told++) throw new Error('refresh'); } });
+    await reader.ready([model]).catch(() => undefined);
+    await reader.ready([other]);
+    expect(shows(resolver, 'n', 'other.rds')).toBe('two');
+  });
+
+  test('keeps nothing of a file replaced while R read it, though put back as it was', async () => {
+    fake('sleep 0.3\n' + WRITES);
+    const { atimeMs, mtimeMs } = fs.statSync(model);
+    // To the millisecond, as utimes sets it
+    const as = [Math.floor(atimeMs) / 1000, Math.floor(mtimeMs) / 1000] as const;
+    fs.utimesSync(model, ...as);
+    const one = converter();
+    expect(one.json(model)).toMatchObject({ pending: true });
+    fs.writeFileSync(model, 'three');
+    await one.settled(model);
+    fs.writeFileSync(model, 'one');
+    fs.utimesSync(model, ...as);
+    expect(one.json(model)).toMatchObject({ pending: true });
+    await one.settled(model);
+    const read = one.json(model);
+    expect(read && 'file' in read && fs.readFileSync(read.file, 'utf8')).toBe('{"n":"one"}');
+  });
+
   test('gives Rscript any path whole, and after its own options', async () => {
     fake(WRITES);
     const { reader } = reading();

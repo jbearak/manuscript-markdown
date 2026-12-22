@@ -9,7 +9,8 @@
 // docs/values.md, but that:
 // - a named vector is an object by its names, not an array, and so is a
 //   table() by its categories, which jsonlite stops at;
-// - a missing value is null, never the text "NA";
+// - a missing value is null, never the text "NA", and an infinite one
+//   is "Inf" in a data frame too, whose cell jsonlite leaves out;
 // - an object jsonlite stops at, as a model, is the data frame
 //   broom::tidy() gives of it;
 // - a function, environment, call or formula is left out.
@@ -61,7 +62,7 @@ atom <- function(x) {
   if (is.factor(x)) x <- as.character(x)
   else if (inherits(x, "difftime")) {
     if (inherits(x, "hms")) has("hms")
-    text <- format(x)
+    text <- trimws(format(x, digits = 15))
     text[is.na(x)] <- NA
     x <- text
   } else if (is.complex(x)) x <- as.character(x)
@@ -69,20 +70,31 @@ atom <- function(x) {
   x
 }
 
-# A vector as an object by its names, or one with an infinite number, which
-# is text, as jsonlite writes it
+# Whether it has an infinite number, which is written as text, "Inf", as
+# jsonlite writes it but where NA is null
+infinite <- function(x) is.numeric(x) && !inherits(x, "integer64") && any(is.infinite(x))
+cells <- function(x) lapply(as.vector(x), function(one) if (is.infinite(one)) as.character(one) else one)
+# A matrix of such numbers as a list of its rows
+rows <- function(x) {
+  d <- dim(x)
+  if (length(d) < 2) return(cells(x))
+  flat <- matrix(as.vector(x), d[1])
+  lapply(seq_len(d[1]), function(i) rows(array(flat[i, ], d[-1])))
+}
+
+# A vector as an object by its names
 vector_of <- function(x) {
   x <- atom(x)
   named <- !is.null(names(x)) && any(nzchar(names(x)), na.rm = TRUE)
-  if (!is.null(dim(x)) || !named && !(is.numeric(x) && any(is.infinite(x)))) return(x)
+  if (!named || !is.null(dim(x))) return(if (infinite(x)) rows(x) else x)
   cl <- if (inherits(x, "integer64")) class(x)
   out <- lapply(seq_along(x), function(i) {
     one <- x[i]
     names(one) <- NULL
     if (!is.null(cl)) class(one) <- cl
-    if (is.numeric(one) && is.infinite(one)) as.character(one) else one
+    if (infinite(one)) as.character(one) else one
   })
-  if (named) names(out) <- names(x)
+  names(out) <- names(x)
   out
 }
 
@@ -106,7 +118,10 @@ frame <- function(x, at) {
     here <- c(at, names(x)[i])
     if (is.data.frame(column)) frame(column, here)
     else if (is.list(column) && !inherits(column, "POSIXlt")) lapply(unclass(column), plain, at = here)
-    else atom(column)
+    else {
+      column <- atom(column)
+      if (infinite(column)) rows(column) else column
+    }
   })
   attributes(out) <- c(keep, class = "data.frame")
   out

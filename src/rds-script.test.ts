@@ -46,6 +46,16 @@ function recipe(code: string): ValueSet {
 }
 
 describe.skipIf(!has('jsonlite'))('R reads an .rds file', () => {
+  test('with an infinite number in a data frame as text, and a missing one as missing', async () => {
+    const set = await values('data.frame(term = c("a", "b", "c"), low = c(-Inf, 0.1, NA), high = c(1/3, Inf, 2))');
+    expect(['a.low', 'a.high', 'b.low', 'b.high', 'c.high'].map(key => shownValue(set, key, {}).text)).toEqual(['-Inf', '0.333333333333333', '0.1', 'Inf', '2']);
+    expect(shownValue(set, 'c.low', {}).text).toBeUndefined();
+  });
+
+  test('with a time difference in full, and no spaces before it', async () => {
+    expect(all(await values('list(d = as.difftime(c(1.23456789, 10), units = "hours"))'))).toEqual({ 'd.0': '1.23456789 hours', 'd.1': '10.00000000 hours' });
+  });
+
   for (const [what, code] of [
     ['a data frame', 'data.frame(term = c("age", "sex"), estimate = c(1/3, -2.5e-20), n = 1:2)'],
     ['a data frame with row names', 'mtcars[1:3, 1:4]'],
@@ -53,6 +63,7 @@ describe.skipIf(!has('jsonlite'))('R reads an .rds file', () => {
     ['a nested list', 'list(age = list(estimate = 41.237, ci = c(39.8, 42.61)), n = 1250L, who = "é", none = NULL, list(1, 2))'],
     ['a matrix', 'matrix(c(1.5, 2, 3, 4), 2, dimnames = list(c("a", "b"), c("x", "y")))'],
     ['a time and a factor', 'list(at = as.POSIXct("2024-01-02 03:04:05", tz = "UTC"), g = factor("control"), inf = c(1, Inf))'],
+    ['a matrix with an infinite number', 'list(m = matrix(c(1.5, Inf, -Inf, 4), 2), one = matrix(c(Inf, 2)), three = array(c(Inf, 2:8), c(2, 2, 2)))'],
   ]) {
     test('as the recipe writes ' + what, async () => {
       const ours = all(await values(code));
@@ -118,6 +129,12 @@ describe.skipIf(!has('jsonlite', 'broom'))('broom::tidy() reads', () => {
   test('a t test, as one row', async () => {
     const set = await same('t.test(extra ~ group, sleep)');
     expect(shownValue(set, 'p.value', { digits: '3' }).text).toBe('0.079');
+  }, 60_000);
+
+  test('a one-sided test, its open bound as an infinite one, and at the test\'s own level', async () => {
+    const set = await values('list(t = t.test(1:10, alternative = "less", conf.level = 0.9))');
+    expect(shownValue(set, 't.conf.low', {}).text).toBe('-Inf');
+    expect(shownValue(set, 't.conf.high', { digits: '3' }).text).toBe('6.824');
   }, 60_000);
 
   test('models in a list, beside other values', async () => {

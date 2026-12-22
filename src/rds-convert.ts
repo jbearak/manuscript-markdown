@@ -157,7 +157,9 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
 
   /** Reads `file` into the folder: why it couldn't, or undefined */
   async function convert(file: string, key: string, signal: AbortSignal): Promise<string | undefined> {
-    const chosen = rscript().trim();
+    // Whatever settings.json has in its place
+    const set: unknown = rscript();
+    const chosen = typeof set === 'string' ? set.trim() : '';
     const program = chosen || findRscript();
     if (!program) return 'Rscript wasn\'t found. Install R from https://www.r-project.org, or set manuscriptMarkdown.values.rscriptPath to where Rscript is.';
     if (chosen && !(path.isAbsolute(chosen) && isFile(chosen))) return 'manuscriptMarkdown.values.rscriptPath must be the full path of Rscript, and there\'s no file at ' + chosen + '.';
@@ -177,6 +179,8 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
       if (code !== 0) return 'Rscript stopped' + (code === null ? '' : ' with status ' + code) + (stderr.trim() ? ': ' + stderr.trim().replace(/\s+/g, ' ') : '.');
       if (!isFile(written)) return 'Rscript ended without writing its values.';
       if (fs.statSync(written).size > maxBytes) return 'Its values are more than the ' + maxBytes / 1_048_576 + ' MB a values file can be, as JSON.';
+      // Of a version since replaced: json() asks for the new one
+      if (keyOf(file) !== key) return undefined;
       // Unless another window has just written the same
       try { fs.renameSync(written, keptAt(key)); } catch (error) { if (!isFile(keptAt(key))) throw error; }
       prune(dir);
@@ -204,7 +208,8 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
       onRead?.(file);
     });
     pending.set(file, { key, stop, done });
-    last = done;
+    // Whatever goes wrong with one, the next is read
+    last = done.catch(() => undefined);
   }
 
   return {

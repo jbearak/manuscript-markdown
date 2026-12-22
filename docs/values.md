@@ -74,7 +74,7 @@ jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.
 jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
 ```
 
-Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. This is off until you turn it on, as opening an `.rds` file can run code it holds. Turn it on only for files you trust.
+Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. This is off until you turn it on, as opening an `.rds` file can run code it holds. Turn it on only for files you trust. A workspace's own settings can turn it on too, once you trust that workspace.
 
 1. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
 2. In VS Code, turn on the setting `manuscriptMarkdown.values.readRds`. On the command line, add `--read-rds`.
@@ -89,9 +89,10 @@ The keys are those of the JSON above, with these differences.
 | A `table()` | Its categories, as `female`, or `female.yes` for a table of two variables |
 | A model or test, as from `lm`, `glm`, `coxph` or `t.test`, alone or in a list | Those of `broom::tidy(model, conf.int = TRUE)`, so `list(m1 = m)` gives `m1.wt.estimate` |
 | `NA` | The key, as missing, so its shortcode shows, with a warning |
+| `Inf`, as a one-sided test's bound | The text `Inf` or `-Inf` |
 | A function, environment, call or formula | None |
 
-A model from another package needs that package installed too, as its own methods give its standard errors. Mixed and Bayesian models, as from `lme4` or `brms`, also need `broom.mixed`. An object `broom` has no method for, as a plot, gives a warning that names it, and none of the file's values are read, so save the list without it. An interval's level isn't in `broom`'s columns; these are 95%.
+A model from another package needs that package installed too, as its own methods give its standard errors. Mixed and Bayesian models, as from `lme4` or `brms`, also need `broom.mixed`. An object `broom` has no method for, as a plot, gives a warning that names it, and none of the file's values are read, so save the list without it. An interval's level isn't in `broom`'s columns. A model's are 95%, and a test's are of the level it was run with, as `t.test(conf.level = 0.9)`.
 
 If R isn't found, set `manuscriptMarkdown.values.rscriptPath` to the full path of `Rscript`, as `/usr/local/bin/Rscript`. R uses your own library, not a project's `renv` library, as your `.Rprofile` and the project's don't run. R is stopped after 60 seconds. If it can't read a file, the warning says why, and it tries again when the file or a setting changes.
 
