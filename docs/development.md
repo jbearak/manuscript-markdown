@@ -6,7 +6,7 @@ This guide covers building, testing, and contributing to Manuscript Markdown.
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) - Package manager, test runner, and standalone CLI runtime
+- [Bun](https://bun.sh) 1.5 or later - Package manager, test runner, and standalone CLI runtime
 - [Node.js 24 LTS](https://nodejs.org/en/about/previous-releases) - Used by CI and release builds to run esbuild and package the extension
 
 ### Setup and Build

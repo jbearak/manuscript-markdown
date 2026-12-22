@@ -7565,7 +7565,7 @@ describe('Characters XML can\'t hold', () => {
     ['U+F8FF', '\uF8FF'],
     ['U+FB01, a ligature', '\uFB01'],
   ])('removes U+FFFE after %s, which Bun 1.3.9\'s regular expressions read with it as one character XML holds', async (_name, before) => {
-    // Under Bun 1.3.9, which CI and the CLI's builds run, the pass read the
+    // Under Bun 1.3.9, which CI and the CLI's builds ran, the pass read the
     // two as one character past U+FFFF, so U+FFFE stayed, and Word couldn't
     // read the part
     const { docx, warnings } = await convertMdToDocx('a' + before + '\uFFFEb \uFFFE c');
@@ -7726,7 +7726,7 @@ describe('Comments a paragraph reads inline', () => {
     ['alone, a line each', '<br>\n'.repeat(800000), 800000],
     ['after a comment', '<!-- c -->' + ' <br>'.repeat(800000) + '\n', 1600001],
   ])('reads a block of more line breaks than Bun 1.3.9 matched in one regex, %s', (_name, md, runs) => {
-    // Bun 1.3.9, which CI tests and builds the CLI with, found no match of
+    // Bun 1.3.9, which CI tested and built the CLI with, found no match of
     // /^(?:<br\s*\/?>\s*)+$/i, nor of the one for breaks after comments, past
     // some 700,000 breaks, so export read them as text. It reads each break
     // in turn.

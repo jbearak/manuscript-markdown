@@ -105,6 +105,36 @@ interface CslNode {
 interface CiteprocNamespace {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
   parseXml(xml: string): CslNode;
+  XmlJSON: { prototype: { getNodesByName: NodesByName } };
+}
+
+/** citeproc's search of a style, or a part of one, for its elements of a
+ *  name, and of a `name` attribute */
+type NodesByName = (root: CslNode, name: string, nameAttribute?: string, found?: CslNode[]) => CslNode[];
+
+/**
+ * citeproc's search, with a style's macros by name kept from the first
+ * search for one. It looks each up at every call of it, going through all
+ * of the style, which was over half the time an export with citations took.
+ * Once it has looked one up, it replaces only `date` elements in their
+ * parents, never a macro or its name.
+ */
+export function indexedMacros(search: NodesByName): NodesByName {
+  const macros = new WeakMap<CslNode, Map<unknown, CslNode[]>>();
+  return function (this: unknown, root, name, nameAttribute, found) {
+    if (name !== 'macro' || !nameAttribute || found || !root) return search.call(this, root, name, nameAttribute, found);
+    let byName = macros.get(root);
+    if (!byName) {
+      byName = new Map();
+      for (const macro of search.call(this, root, name)) {
+        const same = byName.get(macro.attrs?.name);
+        if (same) same.push(macro);
+        else byName.set(macro.attrs?.name, [macro]);
+      }
+      macros.set(root, byName);
+    }
+    return [...byName.get(nameAttribute) ?? []];
+  };
 }
 
 // citeproc, a CommonJS module exporting the CSL namespace, loaded the first
@@ -116,6 +146,8 @@ function csl(): CiteprocNamespace | undefined {
   if (CSL === undefined) {
     try {
       CSL = require('citeproc') as CiteprocNamespace;
+      const reader = CSL.XmlJSON.prototype;
+      reader.getNodesByName = indexedMacros(reader.getNodesByName);
     } catch {
       CSL = null;
     }

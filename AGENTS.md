@@ -28,6 +28,7 @@ Per-module invariants live as comments in the corresponding source files.
 
 - Bun is the sole package manager — there is no `package-lock.json`.
 - Extension is bundled with esbuild (`esbuild.mjs`), not tsc. `src/extension.ts` → `out/extension.js` and `src/lsp/server.ts` → `out/server.js`, plus the lazy bundles above (`mermaid`, `pdf`, `xlsx`, `dta`, `yaml`, `rds`, `citeproc`, `fontkit`), each built on its own without code splitting. All runtime dependencies are inlined; `vsce package` runs with `--no-dependencies`, and `.vscodeignore` keeps every `out/*.js` in the package.
+- The CLI's binaries are compiled to machine code by `bun build --compile --aot` (`scripts/build-binary.ts`), which can't build for another platform, so the release and CI workflows build and try each on its own runner. Some things work otherwise there than under Bun: built-in objects are read-only, `.env` and `bunfig.toml` aren't read, and files are read from the binary only where they're embedded (`generate_native_entry`). `bun test --aot` runs the tests so compiled.
 - tsc is still used for type-checking (`bun run typecheck`) via `tsconfig.json`, but does not emit.
 - Static assets (CSL styles/locales) are copied to `out/` by the `copy-csl` script.
 

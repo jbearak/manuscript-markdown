@@ -21,7 +21,47 @@ permissions:
   contents: read
 
 jobs:
+  binaries:
+    name: Binary (${{ matrix.os }})
+    strategy:
+      matrix:
+        # Each platform's own, as Bun compiles to machine code only for the
+        # one it runs on
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Setup
+        uses: ./.github/actions/setup
+
+      - name: Build binary
+        run: bun run build:binary
+
+      - name: Try binary
+        shell: bash
+        run: |
+          for binary in bin/manuscript-markdown-*; do
+            "$binary" sample.md --output trial.docx
+            "$binary" trial.docx --output trial
+            "$binary" sample.md --output trial.pdf
+            test -s trial.md && test -s trial.pdf
+          done
+
+      - name: Upload binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: binary-${{ matrix.os }}
+          if-no-files-found: error
+          # As long as a failed run can be run again
+          retention-days: 30
+          path: bin/manuscript-markdown-*
+
   build:
+    needs: binaries
     runs-on: ubuntu-latest
 
     steps:
@@ -35,8 +75,18 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Build binaries
-        run: bun run build:binary
+      - name: Download binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: bin
+          merge-multiple: true
+
+      - name: Check that every binary is there
+        run: |
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 windows-x64.exe; do
+            test -s "bin/manuscript-markdown-$platform" || { echo "ERROR: no binary for $platform"; exit 1; }
+          done
 
       - name: Build VS Code extension
         run: bun run package

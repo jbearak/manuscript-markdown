@@ -51,12 +51,13 @@ echo ""
 
 # Step 3b: Build CLI binary
 echo "Building CLI binary..."
-if bun build src/cli.ts --compile --outfile dist/manuscript-markdown; then
+if bun run build:binary; then
   echo -e "${GREEN}✓ CLI binary built${NC}"
   
   # Install CLI to ~/bin
   mkdir -p ~/bin
-  cp dist/manuscript-markdown ~/bin/manuscript-markdown
+  BINARY=$(bun -e 'import { detect_platform } from "./scripts/build-binary"; console.log(detect_platform().binary_name)')
+  cp "bin/$BINARY" ~/bin/manuscript-markdown
   chmod +x ~/bin/manuscript-markdown
   echo -e "${GREEN}✓ CLI installed to ~/bin/manuscript-markdown${NC}"
 else

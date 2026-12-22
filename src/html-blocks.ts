@@ -25,7 +25,7 @@ export function commentsEnd(text: string, start = 0): number {
 }
 
 // A <br>, and the whitespace between two, read one at a time: a regex of all
-// of them, as /^(?:<br\s*\/?>\s*)+$/i, failed in Bun 1.3.9, which builds the
+// of them, as /^(?:<br\s*\/?>\s*)+$/i, failed in Bun 1.3.9, which built the
 // CLI, past some 700,000 breaks, and so read them as text
 const BREAK_AT = /<br\s*\/?>/iy;
 const WHITESPACE_AT = /\s*/y;
