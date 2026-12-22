@@ -10,7 +10,8 @@
  *   bun scripts/excel-format-parity.ts [--soffice <path>]
  * Needs LibreOffice (soffice; or MANUSCRIPT_MARKDOWN_SOFFICE). Exits 1
  * where SheetJS and LibreOffice agree against us, which is when we're
- * wrong. LibreOffice's General shows more digits than Excel's 11
+ * wrong, but for the minus of a condition's section (see DIFFERENCES).
+ * LibreOffice's General shows more digits than Excel's 11
  * characters, so it says nothing of those.
  */
 import * as XLSX from '@e965/xlsx';
@@ -48,7 +49,7 @@ function libreOffice(): string[] {
     writeFileSync(file, XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Uint8Array);
     // Comma, quote, UTF-8, from row 1, in English (United States), cells as shown
     const run = spawnSync(soffice, ['-env:UserInstallation=' + pathToFileURL(join(dir, 'profile')).href, '--headless', '--norestore',
-      '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,true,false', '--outdir', dir, file], { encoding: 'utf8', timeout: 120_000 });
+      '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,true,true', '--outdir', dir, file], { encoding: 'utf8', timeout: 120_000 });
     if (run.status !== 0) throw new Error(soffice + ' didn\'t run (' + (run.error?.message ?? run.signal ?? 'exit ' + run.status) + '). ' + run.stderr);
     return parseCsv(readFileSync(join(dir, 'formats.csv'), 'utf8'), ',').map(row => row[1] ?? '');
   } finally {
@@ -74,8 +75,9 @@ cases.forEach(([format, value], i) => {
     agree++;
     return;
   }
-  if (sheetJs === libre) against++;
-  console.log((sheetJs === libre ? 'WRONG ' : '      ') + JSON.stringify({ format, value, own, sheetJs, libreOffice: libre }));
+  const settled = formatSections(format)[0].condition && own === '-' + sheetJs;
+  if (sheetJs === libre && !settled) against++;
+  console.log((sheetJs === libre && !settled ? 'WRONG ' : '      ') + JSON.stringify({ format, value, own, sheetJs, libreOffice: libre }));
 });
 console.log(agree + ' of ' + cases.length + ' as LibreOffice shows them; ' + against + ' where it and SheetJS agree against ours.');
 process.exitCode = against ? 1 : 0;

@@ -133,6 +133,8 @@ function readSections(code: string): FormatSection[] {
   return sections;
 }
 
+const GENERAL = readSections('General')[0];
+
 const hasText = (section: FormatSection) => section.tokens.some(({ type }) => type === 'text');
 
 /** How many of the sections are for numbers: the last of up to four is for
@@ -379,16 +381,14 @@ function writeNumber(out: string[], section: FormatSection, value: number, marks
   let shown: ReturnType<typeof rounded>;
   if (exponentAt >= 0) {
     const decimal = scaled();
-    // With a # among the places before the point, the exponent is a multiple
-    // of how many there are, as 12.3E+3 in ##0.0E+0; or else the mantissa has
-    // as many digits, as 12.3E+3 in 00.0E+0
+    // The exponent is a multiple of how many places there are before the
+    // point, as 12.3E+3 in ##0.0E+0, and 01.2E+4 in 00.0E+0
     const count = Math.max(1, integerAt.length);
-    const step = integerAt.some(k => tokens[k].text !== '0') ? count : 1;
-    let exponent = !decimal.digits ? 0 : step > 1 ? Math.floor((decimal.point - 1) / step) * step : decimal.point - count;
+    let exponent = decimal.digits ? Math.floor((decimal.point - 1) / count) * count : 0;
     const mantissa = () => rounded({ digits: decimal.digits, point: decimal.point - exponent }, fractionAt.length);
     shown = mantissa();
     if (shown.integer.length > count) {
-      exponent += step;
+      exponent += count;
       shown = mantissa();
     }
     if (!decimal.digits) shown.integer = '0';
@@ -516,12 +516,26 @@ function writeDate(out: string[], { tokens }: FormatSection, value: number, date
   return true;
 }
 
+/** Whether a second section, where conditions pick them, is for negative
+ *  numbers alone: by its own, as in [>0]"▲"0;[<0]"▼"0;0, or by the
+ *  first's, as in [>=0]0;0 */
+function forNegatives([first, second]: FormatSection[]): boolean {
+  if (second.condition) {
+    const { is, limit } = second.condition;
+    return is === '<' ? limit <= 0 : (is === '<=' || is === '=') && limit < 0;
+  }
+  return !!first.condition && /^>=?$/.test(first.condition.is) && first.condition.limit <= 0;
+}
+
 /** Whether a negative number shows in the section without its minus, which
  *  the section writes as it wants, as (2.50): the second, for negative
  *  ones, or, where conditions pick them, one with a - or ( of its own
- *  before the number */
+ *  before the number. In any other its minus shows, as Apache POI's tests
+ *  and numfmt have Excel show -5 in [>=1000]#,##0;0.0, where SheetJS and
+ *  LibreOffice show 5.0, another number */
 function writesOwnMinus(sections: FormatSection[], index: number): boolean {
   if (!sections.some(({ condition }) => condition)) return index === 1;
+  if (index === 1 && forNegatives(sections)) return true;
   for (const { type, value } of sections[index].tokens) {
     if (type === 'place' || type === 'general') return false;
     if (type === 'literal' && /[-(]/.test(value)) return sections.length > 1;
@@ -545,6 +559,8 @@ export function formatNumber(sections: FormatSection[], value: number, date1904 
   if (!options && sections.length === 1 && sections[0].tokens.length === 1 && sections[0].tokens[0].type === 'general') return value < 0 ? '-' + general(-value) : general(value);
   const index = sectionIndex(sections, value);
   let section = sections[index];
+  // A format for text alone, as "n="@, shows a number as General does
+  if (hasText(section)) section = GENERAL;
   const digits = options?.digits;
   const fraction = fractionOf(section);
   if (digits !== undefined && !section.isDate) {
@@ -565,8 +581,7 @@ export function formatNumber(sections: FormatSection[], value: number, date1904 
   let shows = false;
   if (fraction) shows = writeFractionOf(out, tokens, fraction, size, marks);
   else if (tokens.some(({ type }) => type === 'place')) shows = writeNumber(out, section, size, marks);
-  // An @ of a format for text shows a number as General does
-  tokens.forEach(({ type }, k) => { if (type === 'general' || type === 'text') out[k] = (minus ? '-' : '') + generalText(size, marks); });
+  tokens.forEach(({ type }, k) => { if (type === 'general') out[k] = (minus ? '-' : '') + generalText(size, marks); });
   return (minus && shows ? '-' : '') + out.join('');
 }
 

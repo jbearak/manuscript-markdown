@@ -40,11 +40,11 @@ export const DIFFERENCES: [why: string, cases: [format: string, value: number, o
   ['General shows 11 digits before the point rounded, not cut, and an exponent of three digits after four decimals, as Excel\'s limits page has 2.2251E-308', [
     ['General', 97489219973.79512, '97489219974', '97489219973'], ['General', 1.7976931348623157e308, '1.7977E+308', '1.79769E+308'], ['General', 2.2250738585072014e-308, '2.2251E-308', '2.22507E-308'],
   ]],
-  ['General keeps the text beside it, and an @ alone in a format shows a number as General does', [
-    ['General" x"', 5, '5 x', '5'], ['"n="@', 5, 'n=5', '5'], ['"n="@', -5, 'n=-5', '-5'],
+  ['General keeps the text beside it', [
+    ['General" x"', 5, '5 x', '5'],
   ]],
-  ['A mantissa has the digits its places give it', [
-    ['0E+00', 12345, '1E+04', '1.2E+04'], ['00.0E+0', 12345, '12.3E+3', '1.2E+4'], ['0E-0', 12345, '1E4', '1.2E4'], ['#.#E+0', 100, '1.E+2', '1.0E+2'], ['##0.0E+0', 9993502, '10.0E+6', '1.0E+7'],
+  ['An exponent is a multiple of how many places are before the point, and the mantissa has the digits its places give it', [
+    ['0E+00', 12345, '1E+04', '1.2E+04'], ['00.0E+0', 12345, '01.2E+4', '1.2E+4'], ['00.0E+0', 1234, '12.3E+2', '1.2E+3'], ['000.0E+0', 0.05, '050.0E-3', '5.0E-2'], ['0E-0', 12345, '1E4', '1.2E4'], ['#.#E+0', 100, '1.E+2', '1.0E+2'], ['##0.0E+0', 9993502, '10.0E+6', '1.0E+7'],
   ]],
   ['Literal text between places takes none of the number\'s digits, or its minus', [
     ['000-00-0000', -5, '-000-00-0005', '000-00-0005'], ['000-00-0000', 123456789012, '123456-78-9012', '456-78-9012'], ['(000) 000-0000', -5, '-(000) 000-0005', '-(00) 000-0005'],
@@ -58,7 +58,10 @@ export const DIFFERENCES: [why: string, cases: [format: string, value: number, o
   ['A second section with an exponent shows only the minus it writes', [
     ['0;-$0.00E+00', -5, '-$5.00E+00', '-$-5.00E+00'],
   ]],
-  ['A condition\'s section shows a negative number\'s minus', [
+  // LibreOffice too leaves out the minus of these. Apache POI's tests of how
+  // Excel shows a number (TestCellFormat.java, [>=100]0.00;0.000 of -10) and
+  // numfmt have it, and without it they show another number
+  ['A condition\'s section shows a negative number\'s minus, but a second for negative ones alone', [
     ['[>=1000]#,##0;0.0', -5, '-5.0', '5.0'], ['[>=1000000]0.0,,"M";[>=1000]0.0,"K";0', -5, '-5', '5'],
   ]],
   ['A # shows no 0 before the point of a negative number either', [
