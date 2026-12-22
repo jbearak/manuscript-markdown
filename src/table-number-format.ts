@@ -1,4 +1,5 @@
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
+import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
 import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
@@ -196,51 +197,14 @@ export function stripExcelFormatLiterals(sourceFormat: string): string {
 	return sourceFormat.replace(/"[^"]*"/g, '').replace(/\\./g, '').replace(/[_*]./g, '').replace(/\[(?!\$)[^\]]+\]/gi, '');
 }
 
-function splitExcelFormatSections(sourceFormat: string): string[] {
-	const sections: string[] = [];
-	let current = '';
-	let quote = false;
-	let bracket = false;
-	let escaped = false;
-	for (const char of sourceFormat) {
-		if (escaped) { current += char; escaped = false; continue; }
-		if (char === '\\') { current += char; escaped = true; continue; }
-		if (char === '"' && !bracket) { quote = !quote; current += char; continue; }
-		if (char === '[' && !quote) bracket = true;
-		if (char === ']' && !quote) bracket = false;
-		if (char === ';' && !quote && !bracket) { sections.push(current); current = ''; continue; }
-		current += char;
-	}
-	sections.push(current);
-	return sections;
-}
-
+/** The section of an Excel number format that shows a number, as it's written */
 export function selectExcelFormatSection(sourceFormat: string, value: number): string {
-	const sections = splitExcelFormatSections(sourceFormat);
-	const conditional = sections.map(section => ({
-		section,
-		match: section.match(/\[(<=|>=|<>|=|<|>)(-?(?:\d+(?:\.\d*)?|\.\d+))\]/),
-	}));
-	if (conditional.some(item => item.match)) {
-		for (const item of conditional) {
-			if (!item.match) continue;
-			const threshold = Number(item.match[2]);
-			const matches = item.match[1] === '<' ? value < threshold
-				: item.match[1] === '<=' ? value <= threshold
-					: item.match[1] === '>' ? value > threshold
-						: item.match[1] === '>=' ? value >= threshold
-							: item.match[1] === '<>' ? value !== threshold : value === threshold;
-			if (matches) return item.section;
-		}
-		return conditional.find(item => !item.match)?.section ?? sections[0] ?? '';
-	}
-	if (value < 0 && sections.length >= 2) return sections[1];
-	if (value === 0 && sections.length >= 3) return sections[2];
-	return sections[0] ?? '';
+	const sections = formatSections(sourceFormat);
+	return sections[sectionIndex(sections, value)].code;
 }
 
 function hasExcelNegativeSection(sourceFormat: string): boolean {
-	return splitExcelFormatSections(sourceFormat).length >= 2;
+	return formatSections(sourceFormat).length >= 2;
 }
 
 export function isCurrencySourceFormat(sourceFormat: string, value = 1): boolean {
