@@ -5,7 +5,9 @@
 // wraps the text in its own markup. Where a shortcode starts and ends is
 // read in inline-syntax.ts (valueSpanAt), as other inline syntax is.
 //
-// It reads JSON, YAML, CSV, TSV and Excel workbooks. A file's keys are its
+// It reads JSON, YAML, CSV, TSV, Excel workbooks and Stata data sets, and
+// an .rds file as the JSON R writes of it, where the user lets R run (see
+// rds-values.ts). A file's keys are its
 // nested objects' names joined with dots, as {"m1": {"age": 1.2}} gives
 // `m1.age`, and a table's row keys and column names, as `age.estimate`,
 // before which a workbook's sheet's name, as `Results.age.estimate`, or
@@ -26,6 +28,7 @@ import { KeysTwice } from './value-twice';
 import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
+import { isRds, rdsBlocked } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
@@ -114,6 +117,9 @@ export interface ValueSet {
   /** The values files listed that couldn't be read, as written: not
    *  found, too large, on another machine, or not valid */
   unread: string[];
+  /** Why each .rds file listed gives no values, or none yet, and the
+   *  prefix its keys would have, which a key no file gives is warned with */
+  rdsWaits: { prefix: string; message: string }[];
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -246,9 +252,27 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
 }
 
 /** A values file's bytes as readValues read them, null where it couldn't
- *  be read, or TOO_LARGE where the read refused it */
+ *  be read, TOO_LARGE where the read refused it, or an .rds file's message
+ *  where R gives no JSON of it */
 const TOO_LARGE = Symbol('too large');
-type ValueFileRead = Uint8Array | null | typeof TOO_LARGE;
+type ValueFileRead = Uint8Array | null | string | typeof TOO_LARGE;
+
+function readListed(resolver: EmbedResolver, absolute: string): ValueFileRead {
+  try {
+    if (!isRds(absolute)) return resolver.readFile(absolute, maxBytesOf(absolute));
+    const json = resolver.rdsJson ? resolver.rdsJson(absolute) : rdsBlocked('off', absolute);
+    return !json ? null : 'file' in json ? resolver.readFile(json.file, MAX_VALUES_FILE_BYTES) : json.message;
+  } catch {
+    return TOO_LARGE;
+  }
+}
+
+/** The .rds files `markdown`'s frontmatter lists, resolved, which export
+ *  waits for R to read (see RdsReader) */
+export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative'>): string[] {
+  return valueFilesOf(markdown).map(file => resolver.resolveRelative(documentPath, file.path))
+    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && all.indexOf(file) === i);
+}
 
 /** The last set read, by its frontmatter, document and files' bytes, which
  *  a cached file's read gives again unchanged, so the preview and the
@@ -263,7 +287,11 @@ function sameBytes(a: Uint8Array, b: Uint8Array | null): boolean {
   return true;
 }
 
-let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; paths: string[]; bytes: (Uint8Array | null)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
+function sameRead(a: Uint8Array | null | string, b: Uint8Array | null | string): boolean {
+  return a === b || a instanceof Uint8Array && b instanceof Uint8Array && sameBytes(a, b);
+}
+
+let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; paths: string[]; bytes: (Uint8Array | null | string)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
  *  `resolver` relative to `documentPath`. Of two files, or two places in
@@ -281,7 +309,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   // Quarto's _variables.yml, looked for only where a var shortcode may use
   // it, as most documents have none
   if (!files.length && documentPath && resolver && !listsValues(markdown) && uses) files = quartoVariables(documentPath, resolver);
-  let bytes: (Uint8Array | null)[] | undefined;
+  let bytes: (Uint8Array | null | string)[] | undefined;
   // Each file's bytes, or that it was too large, which the reader uses
   // rather than read any file again
   let reads: ValueFileRead[] | undefined;
@@ -290,15 +318,10 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   if (documentPath && resolver) {
     reads = files.map(file => {
       const absolute = resolver.resolveRelative(documentPath, file.path);
-      if (isForeignNetworkPath(absolute, documentPath)) return null;
-      try {
-        return resolver.readFile(absolute, maxBytesOf(absolute));
-      } catch {
-        return TOO_LARGE;
-      }
+      return isForeignNetworkPath(absolute, documentPath) ? null : readListed(resolver, absolute);
     });
     // Kept only where every file was read, or not there
-    if (!reads.includes(TOO_LARGE)) bytes = reads as (Uint8Array | null)[];
+    if (!reads.includes(TOO_LARGE)) bytes = reads as (Uint8Array | null | string)[];
     try {
       // And the time of each file with a from=, which the stale check
       // compares with them, as a file written again with the same bytes
@@ -316,7 +339,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   const paths = files.map(file => file.path);
   if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
     && lastRead.paths.length === paths.length && lastRead.paths.every((path, i) => path === paths[i])
-    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => (b === null ? bytes![i] === null : sameBytes(b, bytes![i])))
+    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => sameRead(b, bytes![i]))
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
     // A stale file may since be committed, which changes no time, so
     // it's read again after as long as git's answers are kept
@@ -443,7 +466,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Whether a file so far gives a row or value an earlier one does with
   // another value
   let crossed = false;
-  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], rdsWaits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
@@ -518,7 +541,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     const reader = valueReaderFor(file.path);
     if (!reader) {
       set.unread.push(file.path);
-      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx) or Stata (.dta), by its extension, so it wasn\'t read.');
+      set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx), Stata (.dta) or R (.rds), by its extension, so it wasn\'t read.');
       continue;
     }
     // A table's row of column names, from 1, where it isn't its first
@@ -538,15 +561,17 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       set.warnings.push('Values file ' + file.path + ' is on another machine, so it wasn\'t read.');
       continue;
     }
-    let bytes: Uint8Array | null;
-    try {
-      // The bytes readValues read already
-      const got = prefetched ? prefetched[index] : resolver.readFile(absolute, maxBytesOf(absolute));
-      if (got === TOO_LARGE) throw new Error('too large');
-      bytes = got;
-    } catch {
+    // The bytes readValues read already
+    const bytes = prefetched ? prefetched[index] : readListed(resolver, absolute);
+    if (bytes === TOO_LARGE) {
       set.unread.push(file.path);
       set.warnings.push('Values file ' + file.path + ' is larger than ' + maxBytesOf(absolute) / 1_048_576 + ' MB, so it wasn\'t read.');
+      continue;
+    }
+    if (typeof bytes === 'string') {
+      set.unread.push(file.path);
+      set.warnings.push(bytes);
+      set.rdsWaits.push({ prefix: file.prefix ? file.prefix + '.' : '', message: bytes });
       continue;
     }
     if (!bytes) {
@@ -1054,6 +1079,8 @@ function valueReaderFor(path: string): ValueReader | undefined {
   if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', table: true, read: (bytes, headerRow) => cachedTable(bytes, '\t', headerRow) };
   if (extension === 'xlsx') return { name: 'Excel', table: true, read: flattenWorkbook };
   if (extension === 'dta') return { name: 'Stata', table: true, read: flattenDta };
+  // As the JSON R wrote of it (see readListed)
+  if (extension === 'rds') return { name: 'JSON from R', read: bytes => flattenJson(decoded(bytes)) };
   return undefined;
 }
 
@@ -2772,7 +2799,10 @@ function resolveWithoutHints(set: ValueSet | undefined, key: string, options: Re
     if (later) result.warnings.push(later + ' also has a row named `' + key + '`. Give one file a prefix= to use that row.');
   } else if (!valueOf(set, key, shortcode)) {
     result.missing = true;
-    result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.' + (shortcode === 'var' && set ? missingHint(set, key) : ''));
+    // Perhaps in an .rds file R hasn't read
+    const waits = shortcode === 'var' && set?.rdsWaits.filter(wait => key.startsWith(wait.prefix)).map(wait => wait.message);
+    if (waits && waits.length) result.warnings.push([...new Set(waits)].join(' '));
+    else result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.' + (shortcode === 'var' && set ? missingHint(set, key) : ''));
   } else {
     const shown = shownValueText(set, key, options, shortcode);
     result.text = shown.text;
@@ -2951,6 +2981,12 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  *  or a cell's, by its address, without regard to case */
 export function valueOf(set: ValueSet | undefined, key: string, shortcode: ValueShortcode = 'var'): Value | undefined {
   return shortcode === 'cell' ? set?.cells.get(key.toLowerCase())?.value : set?.values.get(key);
+}
+
+/** A value's place in its file, after the file's name: its cell, its
+ *  line, or none for an .rds file, whose lines are those of R's JSON */
+export function placeInFile(source: ValueSource): string {
+  return source.cell ? ', ' + source.cell : isRds(source.file) ? '' : ':' + (source.line + 1);
 }
 
 /** Where the shortcode `shortcode` of key `key` gets its value in `set` */

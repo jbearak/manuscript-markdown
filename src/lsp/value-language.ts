@@ -8,7 +8,7 @@
 // suggest policy (auto-suggest.ts) loads with the extension and asks it on
 // each keystroke.
 import { frontmatterRange } from '../frontmatter';
-import { resolveValue, rowExample, valueFilesOf, type ValueSet, type ValueSource } from '../values';
+import { placeInFile, resolveValue, rowExample, valueFilesOf, type ValueSet, type ValueSource } from '../values';
 import { rowFor } from '../value-intervals';
 import type { ValueShortcode } from '../inline-syntax';
 import type { ValueUsage } from './crossref-language';
@@ -125,7 +125,7 @@ export function valueCompletions(set: ValueSet, prefix: string, shortcode: Value
 }
 
 function whereOf(source?: ValueSource): string | undefined {
-	return source && fileName(source.file) + (source.cell ? ', ' + source.cell : ':' + (source.line + 1));
+	return source && fileName(source.file) + placeInFile(source);
 }
 
 function fileName(path: string): string {

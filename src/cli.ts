@@ -178,6 +178,8 @@ export interface CliOptions {
   licenses?: boolean;
   /** Stop, writing nothing, at any value's warning (see strictValues) */
   strict?: boolean;
+  /** Run R to read .rds values files (see rds-values.ts) */
+  readRds?: boolean;
   /** A .docx whose values to check against the Markdown's files (--check) */
   checkPath?: string;
 }
@@ -224,6 +226,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.licenses = true;
     } else if (arg === '--strict') {
       options.strict = true;
+    } else if (arg === '--read-rds') {
+      options.readRds = true;
     } else if (arg === '--check') {
       options.checkPath = requireValue('--check');
       // Not an empty name, as an unset shell variable gives, which would export
@@ -350,6 +354,7 @@ Options:
   --force                         Overwrite outputs, replacing symlinks with files
   --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/MD)
   --check <docx>                  Check that a .docx's values match what the values files give now (MD)
+  --read-rds                      Read .rds values files by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, or md with values filled in (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
@@ -440,11 +445,32 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
   };
 }
 
+/** fileResolver, for the values of `markdown`, at `mdPath`, with the .rds
+ *  files it lists read by R, where --read-rds lets it, before it returns */
+async function valuesResolver(options: CliOptions, markdown: string, mdPath: string): Promise<import('./embed-preprocess').EmbedResolver> {
+  const resolver = fileResolver();
+  if (!options.readRds) return resolver;
+  const { MAX_VALUES_FILE_BYTES, rdsFilesOf } = await import('./values');
+  const files = rdsFilesOf(markdown, mdPath, resolver);
+  if (!files.length) return resolver;
+  const { createRdsReader, readingRds } = await import('./rds-values');
+  const { createRdsConverter } = await import('./rds-convert');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manuscript-rds-'));
+  process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+  const converter = createRdsConverter({ dir, maxBytes: MAX_VALUES_FILE_BYTES });
+  const reader = createRdsReader(() => 'on', () => converter);
+  for (const file of files) {
+    if (fs.existsSync(file)) console.error(readingRds(file).message);
+    await reader.ready([file]);
+  }
+  return { ...resolver, rdsJson: reader.json };
+}
+
 /** The warning, if any, that `docx`'s values differ from what the files
  *  `markdown`, at `mdPath`, lists give now (see staleValues) */
-async function staleWarning(docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number; stale?: import('./value-staleness').StaleValue[] }> {
+async function staleWarning(options: CliOptions, docx: Uint8Array, markdown: string, mdPath: string, name: string): Promise<{ warning?: string; checked: number; stale?: import('./value-staleness').StaleValue[] }> {
   const { checkDocxValues } = await import('./value-staleness');
-  return checkDocxValues(docx, markdown, mdPath, fileResolver(), name);
+  return checkDocxValues(docx, markdown, mdPath, await valuesResolver(options, markdown, mdPath), name);
 }
 
 /** The warnings of `markdown`'s values, each where it is (see
@@ -463,7 +489,7 @@ async function runCheckValues(options: CliOptions) {
   if (!fs.existsSync(docxPath)) throw new Error('File not found: ' + docxPath);
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
-  const { warning, checked, stale } = await staleWarning(docx, markdown, options.inputPath, path.basename(docxPath));
+  const { warning, checked, stale } = await staleWarning(options, docx, markdown, options.inputPath, path.basename(docxPath));
   // Each value that differs on its own line, where its shortcode is, as
   // other warnings are, or the .docx's name where a section gives it
   // By the shortcodes the text reads, not one in code or an example
@@ -499,7 +525,7 @@ async function runResolvedMarkdown(options: CliOptions) {
   assertNoMdToDocxConflict(outPath, options.force);
   const { readValues } = await import('./values');
   const { resolvedMarkdown } = await import('./value-resolve');
-  const set = readValues(markdown, options.inputPath, fileResolver());
+  const set = readValues(markdown, options.inputPath, await valuesResolver(options, markdown, options.inputPath));
   const result = resolvedMarkdown(markdown, set);
   const { locatedValueWarnings } = await import('./value-resolve');
   const problems = locatedValueWarnings(markdown, set, options.inputPath).map(warning => warning.located);
@@ -562,7 +588,7 @@ async function runDocxToMd(options: CliOptions) {
     console.error(`Warning: ${warning}`);
   }
   // Values the coauthor's copy shows that the analysis has since changed
-  const { warning } = await staleWarning(data, result.markdown, mdPath, path.basename(options.inputPath));
+  const { warning } = await staleWarning(options, data, result.markdown, mdPath, path.basename(options.inputPath));
   if (warning) console.error(`Warning: ${warning}`);
 }
 
@@ -700,7 +726,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const authorName = resolveAuthor(options.authorName);
 
-  const embedResolver = fileResolver();
+  const embedResolver = await valuesResolver(options, markdown, options.inputPath);
   // Its values' warnings, each where it is, which --strict stops at before
   // export writes anything
   const located = await locatedWarnings(markdown, options.inputPath, embedResolver);

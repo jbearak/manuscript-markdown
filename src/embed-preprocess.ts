@@ -18,6 +18,7 @@ import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
+import type { RdsJson } from './rds-values';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true });
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -94,6 +95,10 @@ export interface EmbedResolver {
   /** When git last committed the file, in milliseconds, where it's tracked
    *  and unchanged since, its time `modified` (see git-times.ts) */
   committedTime?(absolutePath: string, modified: number): number | undefined;
+  /** An .rds values file as JSON, which R writes, or why there's none (see
+   *  rds-values.ts); undefined where the file isn't there. Without this, R
+   *  is off. */
+  rdsJson?(absolutePath: string): RdsJson | undefined;
 }
 
 export interface EmbedOptions {
