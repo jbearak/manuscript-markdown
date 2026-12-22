@@ -2341,6 +2341,117 @@ describe('a table read by column too', () => {
 /** Row keys with dots, as Stata's factor terms, among those a row and a
  *  column of another give, as `a.b` beside row `a` and column `b.c`, and
  *  a format alias's, as `a._C` */
+/** A table of modelsummary's layout: its rows numbered or not, one model or
+ *  more, named as terms and statistics are now and then, its terms given in
+ *  runs or apart, some twice, or as another's start, its goodness of fit
+ *  among them, and rows it doesn't write */
+function modelsTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const wild = next() < 0.25;
+  const numbered = next() < 0.25;
+  const models = Array.from({ length: pick([0, 1, 1, 2, 2, 3]) }, (_, m) => (wild ? pick(['(1)', 'm', 'm', 'estimate', 'term', '95% CI', '', 'a.b']) : pick(['(' + (m + 1) + ')', 'OLS' + m, 'm' + m])));
+  const terms = someOf(next, wild ? ['x', 'x.m', 'x.estimate', 'x.(1)', '(Intercept)', 'a:b', 'a b', 'estimates', 'gof', '1', 'm', ''] : ['x', 'x.sq', 'age', '(Intercept)', 'factor(cyl)6', 'a:b', '1', 'gof']);
+  const statistics = pick([['estimate'], ['estimate', 'std.error'], ['estimate', 'conf.low', 'conf.high'], ['std.error', 'estimate'], ['estimate', '']]);
+  const value = () => pick(['1', '0.25', '-2.5', '(0.03)', '(1.5)', '', '***', '1.2***', '("a")', '2019-01-02', '(a)']);
+  const rows = terms.flatMap(term => statistics.filter(() => next() < 0.95).map(statistic => ['estimates', term, statistic]));
+  if (next() < 0.1) rows.sort(() => next() - 0.5);
+  if (next() < 0.15 && rows.length) rows.push(pick(rows));
+  for (const term of someOf(next, ['Num.Obs.', 'R2', 'AIC', ...(wild ? ['x', 'R2 '] : [])])) if (next() < 0.7) rows.push(['gof', term, '']);
+  if (wild && next() < 0.3) rows.push(pick([['', 'x', 'estimate'], ['notes', 'x', ''], ['']]));
+  const lines = [[...(numbered ? [''] : []), 'part', 'term', 'statistic', ...models], ...rows.map((row, r) => [...(numbered ? [String(r + 1)] : []), ...row, ...(row.length < 3 ? [] : models.map(value)), ...(next() < 0.02 ? ['9'] : [])])];
+  if (next() < 0.1) lines.unshift(['Table 1']);
+  return lines.map(row => row.join(',')).join('\n') + '\n';
+}
+
+const MODEL_KEYS = ['x', 'x._1_', 'x._1_.estimate', 'x._1_.std.error', 'x.estimate', 'x.m', 'x.m.estimate', 'x.sq', 'x.sq.m0', 'R2', 'R2._1_', 'Num.Obs_', 'Num.Obs_._1_', 'estimates.term', 'estimates', 'gof._1_', '1', '1.term', '_Intercept_', 'a_b', 'x.OLS1', 'm.x._1_', 'age.std.error'];
+
+/** Whether the lazy reader read modelsummary's layout */
+const isModels = (flat: FlatValues) => !!flat.lazy?.models;
+
+describe('a table of modelsummary\'s layout', () => {
+  test('is read lazily as the eager reader reads it, on 5000 random tables', () => {
+    const next = random(20271340);
+    const counts = { models: 0, one: 0, numbered: 0, dotted: 0, shadowed: 0, parens: 0, twice: 0, eager: 0 };
+    for (let i = 0; i < 5000; i++) {
+      const text = modelsTable(next);
+      const headerRow = next() < 0.2 ? Math.floor(next() * 2) : undefined;
+      readTablesEagerly(true);
+      const eager = flattenTable(text, ',', headerRow);
+      readTablesEagerly(false);
+      const lazy = flattenTable(text, ',', headerRow);
+      const keys = [...MODEL_KEYS, ...[...eager.values.keys(), ...eager.rows.keys()].flatMap(key => [key, key + '.x', key.replace(/\.[^.]*$/, '')])];
+      const more = (flat: FlatValues) => ({ look: lookups(flat, keys), columns: lazy.lazy && [...lazy.lazy === flat.lazy ? flat.lazy!.columns : new Set([...flat.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      expect({ text, headerRow, ...snapshot(lazy), ...more(lazy) }).toEqual({ text, headerRow, ...snapshot(eager), ...more(eager) });
+      if (!lazy.lazy) counts.eager++;
+      if (!isModels(lazy)) continue;
+      counts.models++;
+      const names = [...lazy.lazy!.models!.keys()];
+      // One object each, and a cell's value its key's too
+      for (const key of names) expect(lazy.values.get(key)).toBe(lazy.values.get(key));
+      if (names.some(key => !key.includes('.'))) counts.one++;
+      if (/^(?:Table 1\n)?,part/.test(text)) counts.numbered++;
+      if (names.some(key => key.startsWith('x.sq.'))) counts.dotted++;
+      if (/estimates,(?:gof|1),/.test(text)) counts.shadowed++;
+      if ([...lazy.values].some(([key, field]) => field.alias && /\((?:0\.03|1\.5)\)/.test(text) && key.includes('std.error') && field.value.kind === 'number')) counts.parens++;
+      if ([...lazy.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate))) counts.twice++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { models: 3500, one: 1100, numbered: 850, dotted: 1100, shadowed: 2500, parens: 900, twice: 480, eager: 450 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  test('gives a cell\'s value one object, by its address and its keys, as the eager reader does', () => {
+    for (const eager of [true, false]) {
+      readTablesEagerly(eager);
+      const read = flattenTable('part,term,statistic,m,n\nestimates,x,estimate,1,2\nestimates,x,std.error,(0.1),3\n', ',');
+      expect(!read.lazy).toBe(eager);
+      const value = read.cells!.get('D2')!.value;
+      expect([read.values.get('x.m')!.value, read.values.get('x.m.estimate')!.value, read.rows.get('x')!.fields.get('m')!.value].every(own => own === value)).toBe(true);
+      expect(read.values.get('x.m.std.error')!.value).toEqual({ kind: 'number', text: '0.1' });
+    }
+  });
+
+  test('beside other files is the eager reader\'s, on 2500 random sets', () => {
+    const next = random(20271341);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { sets: 0, two: 0, differ: 0, rows: 0, shadowed: 0, given: 0, late: 0 };
+    for (let i = 0; i < 2500; i++) {
+      const files: Record<string, string> = {};
+      const listed: string[] = [];
+      let was = '', models = 0;
+      for (let f = 0, n = 2 + Math.floor(next() * 2); f < n; f++) {
+        const kind = pick(['models', 'models', 'csv', 'json']);
+        const text = kind === 'json' ? JSON.stringify(pick([{ x: { '(1)': 1, estimate: 2 }, R2: 0.5 }, { x: 3, 'x.(1)': 4, estimates: { term: 'x' } }, { 'x.sq': { m0: 1, OLS1: { estimate: 2 } } }, { x: { m0: { estimate: 5 }, '(1)': { estimate: 1, 'std.error': 0.03 } } }]))
+          : kind === 'csv' ? 'id,(1),m0,estimate\n' + ['x', 'x.sq', 'R2', 'age', 'estimates'].filter(() => next() < 0.6).map(id => id + ',1,' + pick(['1', '2']) + ',0.25\n').join('')
+          : was && next() < 0.5 ? was.replace(/\b1\b(?=[,\n])/g, digit => (next() < 0.4 ? '7' : digit)) : modelsTable(next);
+        if (kind === 'models') was = text;
+        const name = 'f' + f + (kind === 'json' ? '.json' : '.csv');
+        if (kind === 'models' && isModels(flattenTable(text, ','))) models++;
+        files['/p/' + name] = text;
+        listed.push(name + (next() < 0.2 ? ' prefix=' + pick(['x', 'm']) : ''));
+      }
+      const read = studyDocument(files, listed);
+      const look = (path: string) => { const set = read(path); return { ...orderedSnapshot(set, MODEL_KEYS), entries: entryLookups(set, [...set.values.keys(), ...MODEL_KEYS]) }; };
+      readTablesEagerly(true);
+      const eager = look('/p/eager' + i + '.md');
+      readTablesEagerly(false);
+      const lazy = look('/p/lazy' + i + '.md');
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      if (!models) continue;
+      counts.sets++;
+      if (models > 1) counts.two++;
+      if (lazy.conflicts.some(([, message]) => /^Value .* but /.test(message))) counts.differ++;
+      if (lazy.conflicts.some(([, message]) => /^Row .* is given by /.test(message))) counts.rows++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (lazy.warnings.some(warning => / is already given by /.test(warning))) counts.given++;
+      if (lazy.entries.some(([key, , value, , , entry]) => key === 'x._1_' && Array.isArray(entry) && entry[2] === '' && value === 'number:1')) counts.late++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { sets: 1600, two: 620, differ: 450, rows: 650, shadowed: 200, given: 500, late: 430 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+});
+
 /** A Stata matrix, as putexcel writes one: equations over their variables in
  *  two header rows, some of each given twice, a variable a heading, an
  *  interval's over two columns, or not quite one, its rows statistics' */
@@ -3406,7 +3517,7 @@ describe('a document\'s values from lazy workbooks', () => {
  * (see values-memory-bench.ts for each one's memory beside R's).
  */
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
-  ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
+  ['table-modelsummary', 'part,term,statistic,m\nestimates,x,estimate,1\nestimates,x.m,estimate,2\n', text => flattenTable(text, ',')],
   ['table-keys-collide', 'term,95% CI,,x._C\na,1,2,3\na.x,4,5,6\n', text => flattenTable(text, ',')],
   ['names-meet', '{' + Array.from({ length: 400 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', flattenJson],
   ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],

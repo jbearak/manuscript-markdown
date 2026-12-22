@@ -452,7 +452,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   for (const issue of set.issues) set.warnings.push(issue.message);
   readValueFormat(markdown, set);
   if (files.length === 0 || !documentPath || !resolver) return set;
-  const models = new Map<string, IndexedField>();
+  // The modelsummary terms' values each file adds after every file's own, as
+  // a term may fill only a key none of them gives
+  const later: (() => void)[] = [];
   // Each row's fields from every file that gives it, as the eager readers
   // find conflicts, which the lazy ones find from the files' own rows
   // (see rowConflict)
@@ -842,6 +844,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     });
     // Those by key, of a lazy file only those a name of an earlier one's may
     // end
+    const models: [string, Field][] = [];
     for (const key of !read.lazy ? read.values.keys() : !earlierFiles || byCells || meeting ? [] : read.lazy.keysEnding?.(name => endingsGiven.of(name, before).length > 0) ?? read.values.keys()) {
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
@@ -851,7 +854,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       const entry = peeked ? undefined : read.values.get(key)!;
       if (entry?.alias === 'format') continue;
       if (entry?.alias === 'model') {
-        if (!models.has(full)) models.set(full, { field: entry, file: absolute });
+        models.push([full, entry]);
         continue;
       }
       const value = peeked ?? entry!.value;
@@ -871,6 +874,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       addValue(full, entry!, absolute);
     }
+    if (models.length) later.push(() => { for (const [full, field] of models) if (!set.values.has(full)) addValue(full, field, absolute); });
     // What was as large as the earlier files are many let go, as what the set
     // keeps of this file, its conflicts' messages, holds what's named here
     near = [];
@@ -896,7 +900,16 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       // found by get() where it's compared, and skipped, as an eager
       // file's is
       layers.values.push({ find: full => own(full)?.value, list, has, ...(peekValue ? { peek: (full: string) => full.startsWith(prefix) ? peekValue(full.slice(prefix.length)) : undefined } : {}) });
-      layers.sources.push({ find: full => { const field = own(full); return field && { file: absolute, line: field.line, ...(field.cell ? { cell: field.cell } : {}) }; }, list, has });
+      const sourceOf = (field: Field | undefined): ValueSource | undefined => field && { file: absolute, line: field.line, ...(field.cell ? { cell: field.cell } : {}) };
+      layers.sources.push({ find: full => sourceOf(own(full)), list, has });
+      const { models } = read.lazy;
+      if (models) later.push(() => {
+        const model = (full: string) => (full.startsWith(prefix) ? models.get(full.slice(prefix.length)) : undefined);
+        function* list() { for (const key of models!.keys()) yield prefix + key; }
+        const has = (full: string) => full.startsWith(prefix) && models.has(full.slice(prefix.length));
+        layers.values.push({ find: full => model(full)?.value, list, has });
+        layers.sources.push({ find: full => sourceOf(model(full)), list, has });
+      });
     }
     // Its keys and rows given twice with different values, which conflict
     // whichever file gives the key, as one of its two values differs from
@@ -932,11 +945,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       cellFiles.push(mine);
     }
   }
-  // A modelsummary term may fill a free key only after every ordinary
-  // value has had its turn, including values in later files.
-  for (const [key, { field, file }] of models) {
-    if (!set.values.has(key)) addValue(key, field, file);
-  }
+  for (const add of later) add();
   return set;
 }
 
@@ -3606,8 +3615,9 @@ export function readTablesEagerly(eager: boolean): void {
  * value made as tableEntries or flattenTree makes it, at about 1.5 KB a
  * cell, where R's own reader takes about a tenth of that:
  *
- * - `table-modelsummary`: the header is modelsummary's part, term and
- *   statistic, whose rows tableEntries reads as a layout.
+ * - `table-modelsummary`: a table of modelsummary's layout, its header
+ *   part, term and statistic, of a workbook, or two of whose terms may give
+ *   one key, as `x` and `x._1_` (see withTerms).
  * - `table-keys-collide`: two of its cells give one key, one of them a
  *   format alias's, as row `a` and column `x._C` and row `a.x` and the
  *   alias `_C` of a nameless interval bound's column C do, whose value
@@ -3656,6 +3666,9 @@ export interface LazyTable {
   /** Its values' keys but its format aliases', in its order, where it has
    *  any */
   valueKeys?(): Iterable<string>;
+  /** Its modelsummary terms' own values, `age._1_`, by their keys, which are
+   *  a set's only where no file gives them otherwise */
+  models?: Map<string, FlatField>;
   /** Those keys, but those of a column or member whose name `may` tells
    *  none that's looked for ends in */
   keysEnding?(may: (name: string) => boolean): Iterable<string>;
@@ -4326,13 +4339,139 @@ interface LazyTableParts {
   cellField(r: number, c: number): Field;
   cost: number;
   over: boolean;
+  /** Whether its headings are modelsummary's, whose terms its keys here
+   *  aren't (see withTerms) */
+  modelsummary: boolean;
+}
+
+/**
+ * A table of modelsummary's layout read lazily, of its parts: its keys by
+ * row and column, a part's or a row's number's, none of whose repeats is
+ * warned of, and its terms' and goodness of fit's, `age._1_` and
+ * `age._1_.std.error`, each term's read by tableEntries and flattenTree
+ * from its own rows alone, as it's asked for; or why not, where two terms
+ * may give one key, as `x` and `x._1_`.
+ */
+function withTerms(grid: TableGrid, { flat, cellField }: LazyTableParts, top: number): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
+  const eager = { eager: 'table-modelsummary' } as const;
+  const { values: ownValues, rows: ownRows, lazy: own } = flat;
+  const view = own.view!;
+  const text = (r: number, c: number) => grid.text(r, c)?.trim() ?? '';
+  const part = text(top, 0) ? 0 : 1, first = part + 3, width = grid.width(top);
+  if (view.columnRows.size || view.aliases.size) return eager;
+  // Each term, the goodness of fit's before the estimates', as they're
+  // given, its rows, and its key's place among them
+  const terms: { text: string; rows: number[] }[] = [];
+  const index = new NameIndex();
+  const statistics = new Set<string>();
+  for (const kind of width > first ? ['gof', 'estimates'] : []) {
+    const from = terms.length;
+    for (let r = top + 1; r < grid.length; r++) {
+      const term = text(r, part) === kind ? text(r, part + 1) : '';
+      if (!term) continue;
+      const key = keyName(term);
+      let at = index.at.get(key);
+      if (at === undefined) index.at.set(key, at = terms.push({ text: term, rows: [] }) - 1);
+      else if (at < from || terms[at].text !== term) return eager;
+      terms[at].rows.push(r);
+      if (kind === 'estimates') statistics.add(keyName(text(r, part + 2)));
+    }
+  }
+  // What a term's keys have past it: a model, and its statistics past that,
+  // or, of one model, past the term
+  const models = Array.from({ length: Math.max(0, width - first) }, (_, m) => keyName(text(top, first + m)));
+  const rests = new NameIndex();
+  for (const model of models) {
+    rests.at.set(model, 0);
+    for (const statistic of statistics) rests.at.set(model + '.' + statistic, 0);
+  }
+  if (models.length === 1) for (const statistic of statistics) rests.at.set(statistic, 0);
+  for (const key of index.at.keys()) for (const start of index.startsOf(key)) if (rests.meets(key.slice(start.length + 1))) return eager;
+  // A term's values and rows, `keep` where a field of them is given, its
+  // cells' values then the addresses' own; else the last read alone
+  const kept = new Map<number, FlatValues>();
+  let last = -1, lastRead: FlatValues | undefined;
+  const read = (at: number, keep: boolean): FlatValues => {
+    const known = kept.get(at) ?? (at === last && !keep ? lastRead : undefined);
+    if (known) return known;
+    const rows = new Map([top, ...terms[at].rows].map((r): [number, TableRow] => [r, {
+      line: grid.line(r),
+      cells: new Map(Array.from({ length: grid.width(r) }, (_, c): [number, TableCell] => [c, { text: grid.text(r, c)!, field: keep ? cellField(r, c) : { value: grid.value(r, c), line: grid.line(r) } }])),
+    }]));
+    const found = flattenTree({ kind: 'object', entries: tableEntries(rows, top, 0, c => grid.blankName(c), { left: Infinity, over: false }) });
+    if (keep) kept.set(at, found);
+    else {
+      last = at;
+      lastRead = found;
+    }
+    return found;
+  };
+  // A term's field or row of a key that none of the table's own rows and
+  // columns gives
+  const termOf = (key: string, keep: boolean): FlatValues | undefined => {
+    let at = index.at.get(key);
+    if (at !== undefined) return read(at, keep);
+    // The longest term it starts with, whose key none shorter gives (see
+    // above)
+    for (const start of index.startsOf(key)) at = index.at.get(start);
+    return at === undefined ? undefined : read(at, keep);
+  };
+  const fieldOf = (key: string, keep: boolean) => {
+    const field = ownValues.has(key) ? undefined : termOf(key, keep)?.values.get(key);
+    return field?.alias ? field : undefined;
+  };
+  const rowOf = (key: string, keep: boolean) => termOf(key, keep)?.rows.get(key);
+  function* termKeys(alias?: 'model'): Generator<string> {
+    for (let at = 0; at < terms.length; at++) for (const [key, field] of read(at, false).values) if ((alias ? field.alias === alias : field.alias) && !ownValues.has(key)) yield key;
+  }
+  const rows = new LazyMap<ValueRow>(key => ownRows.get(key) ?? rowOf(key, true), function* () {
+    yield* ownRows.keys();
+    for (let at = 0; at < terms.length; at++) for (const key of read(at, false).rows.keys()) if (!ownRows.has(key)) yield key;
+  }, key => ownRows.has(key) || rowOf(key, false) !== undefined);
+  const values = new LazyMap<FlatField>(key => ownValues.get(key) ?? fieldOf(key, true), function* () {
+    yield* ownValues.keys();
+    yield* termKeys();
+  }, key => ownValues.has(key) || fieldOf(key, false) !== undefined);
+  // Its rows' fields' names, a model's or a statistic's only where a term's
+  // row has it, most in the first's
+  let columns: Set<string> | undefined;
+  const fieldNamesOf = () => {
+    const names = new Set(own.columns);
+    const others = new Set([...models, ...statistics].filter(name => !names.has(name)));
+    for (let at = 0; at < terms.length && others.size; at++) {
+      for (const [key, row] of read(at, false).rows) if (!ownRows.has(key)) for (const name of row.fields.keys()) if (others.delete(name)) names.add(name);
+    }
+    return names;
+  };
+  const model = (key: string, keep: boolean) => {
+    const field = fieldOf(key, keep);
+    return field?.alias === 'model' ? field : undefined;
+  };
+  return {
+    ...flat, values, rows,
+    lazy: {
+      get columns() { return columns ??= fieldNamesOf(); },
+      peekRow: (key, only) => (ownRows.has(key) ? own.peekRow!(key, only) : rowOf(key, false)),
+      peekValue: own.peekValue,
+      alias: key => fieldOf(key, false) !== undefined,
+      valueKeys: () => ownValues.keys(),
+      keysEnding: own.keysEnding,
+      endings: () => { const found = own.endings!(); return found && endingsOf([...found, ...models, ...statistics]); },
+      *tops() {
+        yield* own.tops();
+        for (const key of index.at.keys()) yield firstPart(key);
+      },
+      models: new LazyMap<FlatField>(key => model(key, true), () => termKeys('model'), key => model(key, false) !== undefined),
+    },
+  };
 }
 
 function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   const top = headerRow === NO_HEADER ? -1 : headerRow ?? foundHeader(grid);
   if (grid.length <= top) return cellsOnly(grid);
-  const parts = lazyTableParts(grid, headerRow, top);
+  const parts = lazyTableParts(grid, headerRow, top, Infinity, true);
   if ('eager' in parts) return parts;
+  if (parts.modelsummary) return withTerms(grid, parts, top);
   const counts = { repeats: 0, differing: 0 };
   const { warnings } = parts.flat;
   const conflicts: Layer<string>[] = [];
@@ -4357,7 +4496,7 @@ function lazyTable(grid: TableGrid, headerRow: number | undefined): (FlatValues 
  * and what its every row decides, as a span or whether it's read by column
  * too, are its own, as the eager reader reads those from every row first.
  */
-function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: number, most = Infinity): LazyTableParts | { eager: EagerReason } {
+function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: number, most = Infinity, layout = false): LazyTableParts | { eager: EagerReason } {
   // The header's row, and the rows above it, as a report's title; or, of
   // header-row=none, NO_HEADER, a row above the first, of which every
   // column, as wide as the widest row, is nameless, as tableEntries adds
@@ -4386,8 +4525,9 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // name a column row of a table read by column too twice (see columnRows)
   const filled = header.slice(1).map(cell => cell.trim()).filter(Boolean);
   const colon = filled.length > 0 && filled.every(name => name.includes(':'));
-  if (['part', 'term', 'statistic'].every((label, i) => (header[i]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
-  if (['part', 'term', 'statistic'].every((label, i) => (header[i + 1]?.trim() ?? '') === label)) return { eager: 'table-modelsummary' };
+  const part = header[0]?.trim() ? 0 : 1;
+  const modelsummary = ['part', 'term', 'statistic'].every((label, i) => header[part + i]?.trim() === label);
+  if (modelsummary && !layout) return { eager: 'table-modelsummary' };
   // Each row's key and each key's first row (see RowKeys)
   const every = grid.source ? textRowKeys(grid, grid.source, top) : hashedRowKeys(grid, top);
   const { transposed } = every;
@@ -5140,7 +5280,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     if (at > r) fields.set(aliasName[beyond]!, rowField(at, beyond));
     return fields;
   };
-  return { flat, repeats: repeatsOf, rowGiven, cellField, cost, over };
+  return { flat, repeats: repeatsOf, rowGiven, cellField, cost, over, modelsummary };
 }
 
 export function flattenTable(text: string, delimiter: ',' | '\t', headerRow?: number): FlatValues {
