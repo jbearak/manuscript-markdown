@@ -145,7 +145,8 @@ unix('an .rds values file', () => {
     await reader.ready([model]);
     expect(shows(resolver)).toBe('Values file model.rds wasn\'t read with R. Rscript stopped with status 1: cannot allocate');
     fake('exit 0');
-    fs.writeFileSync(model, 'two');
+    // Of another size, as its time may be the same, to a file system's tick
+    fs.writeFileSync(model, 'changed');
     await reader.ready([model]);
     expect(shows(resolver)).toContain('without writing its values');
   });
