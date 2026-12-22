@@ -359,7 +359,7 @@ export function plainYamlTree(text: string): YamlRead | undefined {
  * or tag of a key or of no value, or an alias of no anchor or as a key, or
  * a tag that's not a name; a double-quoted scalar with an escape the package doesn't
  * read as a character, or, over lines, a line end escaped before a blank
- * line or an escape; a quoted scalar whose line below isn't more indented
+ * line; a quoted scalar whose line below isn't more indented
  * than its key or dash, or a
  * plain one whose line below has what the package may read otherwise, as
  * `a: b`; a `?` key, a merge, `<<`, of what's no mapping or has an anchor
