@@ -2097,7 +2097,8 @@ class NameIndex {
       k = dot;
       const own = this.byHash.get(hash);
       if (own === undefined) continue;
-      if (own.length === dot && name.startsWith(own)) yield own;
+      // A slice compared, as V8's startsWith takes ten times as long
+      if (own.length === dot && name.slice(0, dot) === own) yield own;
       // Another of its hash may be the start, made only to tell so
       else if (this.at.has(name.slice(0, dot))) yield name.slice(0, dot);
     }
