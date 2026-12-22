@@ -205,7 +205,8 @@ async function rdsFilesRead(markdown: string, documentPath: string): Promise<boo
 	}, (_, token) => {
 		const stop = new AbortController();
 		token.onCancellationRequested(() => stop.abort());
-		return rdsReader.ready(waiting, stop.signal);
+		// All of them, as one read already may be saved while R reads another
+		return rdsReader.ready(files, stop.signal);
 	});
 }
 function getConfiguredPreviewMarkup(): PreviewMarkup {

@@ -237,6 +237,8 @@ unix('an .rds values file', () => {
     fs.writeFileSync(other, 'two');
     fake('[ "$file" = "' + other.replace(/"/g, '\\"') + '" ] && sleep 0.4\n' + WRITES);
     const { reader, resolver } = reading();
+    // Read before, as by the preview
+    await reader.ready([model]);
     const ready = reader.ready([model, other]);
     while (runs().length < 2) await Bun.sleep(5);
     fs.writeFileSync(model, 'changed');
