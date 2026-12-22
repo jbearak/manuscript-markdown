@@ -57,25 +57,34 @@ function sameKey(a: TableView, ra: number, b: TableView, rb: number): boolean {
   return a.key(ra) === b.key(rb);
 }
 
-/** A page of PlacedNumbers, 1024 rows' */
-const PAGE_BITS = 10, PAGE_MASK = (1 << PAGE_BITS) - 1;
+/** A page of PlacedNumbers, 128 rows' */
+const PAGE_BITS = 7, PAGE_MASK = (1 << PAGE_BITS) - 1;
 
 /** A number for each of some rows, by the rows' numbers (see TablesMet), 0
  *  for the rest: in pages, made for the rows that have one, so a column
  *  that two of a hundred files give takes those files' rows', and a file
  *  of rows that none before it has copies none of theirs */
 class PlacedNumbers<T extends Int32Array | Uint8Array> {
-  private readonly pages: (T | undefined)[] = [];
-  constructor(private readonly page: (length: number) => T) {}
+  private readonly pages = new Map<number, T>();
+  /** The page looked in last, as most rows are next to the last one, and
+   *  its place, or -1 */
+  private at = -1;
+  private page: T | undefined;
+  constructor(private readonly make: (length: number) => T) {}
+  private to(at: number): void {
+    this.at = at;
+    this.page = this.pages.get(at);
+  }
   get(row: number): number {
-    const page = this.pages[row >>> PAGE_BITS];
-    return page ? page[row & PAGE_MASK] : 0;
+    const at = row >>> PAGE_BITS;
+    if (at !== this.at) this.to(at);
+    return this.page ? this.page[row & PAGE_MASK] : 0;
   }
   set(row: number, value: number): void {
     const at = row >>> PAGE_BITS;
-    // No holes, which are slower to look in
-    while (this.pages.length <= at) this.pages.push(undefined);
-    (this.pages[at] ??= this.page(1 << PAGE_BITS))[row & PAGE_MASK] = value;
+    if (at !== this.at) this.to(at);
+    if (!this.page) this.pages.set(at, this.page = this.make(1 << PAGE_BITS));
+    this.page[row & PAGE_MASK] = value;
   }
 }
 const givers = () => new PlacedNumbers(length => new Int32Array(length));
