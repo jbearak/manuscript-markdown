@@ -245,6 +245,7 @@ describe.skipIf(!has('jsonlite'))('R gives an .rds file\'s tables', () => {
   test('by a name of digits before a place, where an earlier table has no name', async () => {
     const [html] = await embeds('list(data.frame(x = "unnamed"), `1` = data.frame(x = "named"))', 'sheet=1');
     expect(grid(html)).toEqual(['# x', 'named']);
+    expect(grid((await embeds('list(list(o = data.frame(x = 1)), `1` = list(o = data.frame(x = 2)))', 'sheet=1.o'))[0])).toEqual(['# x', '2']);
   }, 60_000);
 
   test('with row names, but not those R numbers', async () => {
@@ -280,6 +281,17 @@ describe.skipIf(!has('jsonlite'))('R gives an .rds file\'s tables', () => {
     expect(grid(mixed)).toEqual(['# a', '100000, 0.3333333', 'a']);
     if (r('for (p in c("lubridate", "zoo")) if (!requireNamespace(p, quietly = TRUE)) q(status = 1)').status === 0) {
       expect(grid((await embeds('data.frame(p = lubridate::hms("01:02:03"), m = zoo::as.yearmon("2020-02"))', ''))[0])).toEqual(['# p|m', '1H 2M 3S|Feb 2020']);
+    }
+  }, 60_000);
+
+  test('numbers taken from summary() in full, and a class\'s own text in lists and for a matrix', async () => {
+    const [sum, list, matrix] = await embeds('list(sum = local({ d <- data.frame(mean = 0); d$mean <- summary(c(1234.5678, 98765.4321, 49999.8322))["Mean"]; d }), list = data.frame(x = I(list(as.roman(4:5), NA))), matrix = local({ d <- data.frame(id = 1:3); d$s <- survival::Surv(c(5, 6, 7), c(1, 0, 1)); d }))', 'sheet=sum', 'sheet=list', 'sheet=matrix');
+    expect(grid(sum)).toEqual(['# mean', '49999.94']);
+    expect(sum).toContain('data-mm-raw="49999.9440333333');
+    expect(grid(list)).toEqual(['# x', 'IV, V', 'NA']);
+    expect(grid(matrix)).toEqual(['# id|s', '1|5', '2|6+', '3|7']);
+    if (r('if (!requireNamespace("bit64", quietly = TRUE)) q(status = 1)').status === 0) {
+      expect(grid((await embeds('data.frame(x = I(list(bit64::as.integer64(-1), bit64::as.integer64(12), bit64::as.integer64(NA))))', ''))[0])).toEqual(['# x', '-1', '12', 'NA']);
     }
   }, 60_000);
 

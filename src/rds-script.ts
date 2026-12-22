@@ -239,7 +239,7 @@ digits_of <- function(x, name) {
 }
 
 # Classes whose numbers or text are shown as those of a column with none
-plain_classes <- c("AsIs", "integer", "double", "numeric", "character", "logical", "list", "factor", "ordered", "table", "noquote", "labelled", "haven_labelled", "haven_labelled_spss", "vctrs_vctr", "vctrs_list_of", "integer64", "Date", "IDate", "POSIXct", "POSIXlt", "POSIXt", "difftime", "hms")
+plain_classes <- c("AsIs", "integer", "double", "numeric", "character", "logical", "list", "factor", "ordered", "table", "noquote", "summaryDefault", "labelled", "haven_labelled", "haven_labelled_spss", "vctrs_vctr", "vctrs_list_of", "integer64", "Date", "IDate", "POSIXct", "POSIXlt", "POSIXt", "difftime", "hms")
 # The text its class shows a column as, where it has a format() of its own,
 # as a month's of zoo's or a period's of lubridate's, whose numbers alone say
 # something else, or NULL. The package that has it is loaded first.
@@ -251,7 +251,11 @@ shown_as <- function(x, name) {
     if (!has(from)) fail("Its column \"", name, "\" is of class ", quoted(classes), ", from the ", from, " package, and R doesn't have it. ", install(from))
   } else {
     known <- function() any(vapply(classes, function(one) !is.null(utils::getS3method("format", one, optional = TRUE)), NA))
-    if (!known()) for (package in packages_of(classes, "format")[["names"]]) has(package)
+    if (!known()) {
+      asked <- paste(c("format", classes), collapse = " ")
+      if (is.null(looked[[asked]])) looked[[asked]] <<- packages_of(classes, "format")
+      for (package in looked[[asked]][["names"]]) has(package)
+    }
     if (!known()) return(if (inherits(x, "numeric_version")) as.character(x))
   }
   out <- trimws(as.character(format(x)))
@@ -291,9 +295,13 @@ column_of <- function(x, name) {
 # A list's items as a column: numbers where each is one, else their text
 items_of <- function(x, name) {
   x <- lapply(unclass(x), function(one) if (length(one)) one else NA)
-  if (!all(vapply(x, function(one) is.atomic(one) && !isS4(one), NA))) fail("Its column \"", name, "\" holds data frames, lists or other objects, which a table can't show.")
+  if (!all(vapply(x, is.atomic, NA))) fail("Its column \"", name, "\" holds data frames, lists or other objects, which a table can't show.")
   if (all(lengths(x) == 1) && all(vapply(x, function(one) is.numeric(one) && !is.object(one) || is.logical(one) && is.na(one), NA))) return(as.double(unlist(x)))
-  vapply(x, function(one) if (length(one) == 1 && is.na(one)) NA_character_ else paste(if (inherits(one, "integer64")) digits_of(one, name) else if (is.object(one) || !is.numeric(one)) as.character(atom(one)) else short(one), collapse = ", "), "")
+  vapply(x, function(one) {
+    text <- shown_as(one, name)
+    if (is.null(text)) text <- if (inherits(one, "integer64")) digits_of(one, name) else if (is.object(one) || !is.numeric(one)) as.character(atom(one)) else short(one)
+    if (length(text) == 1 && is.na(text)) NA_character_ else paste(text, collapse = ", ")
+  }, "")
 }
 
 # The columns, each its name and its vector, of a data frame or a matrix, and
@@ -307,13 +315,16 @@ columns_of <- function(x, within = NULL) {
   if (is.data.frame(x)) return(unlist(lapply(seq_along(x), function(i) {
     one <- .subset2(x, i)
     name <- named(names(x)[i], i)
-    if (is.data.frame(one) || length(dim(one)) >= 2) columns_of(one, name) else list(list(name = name, x = one))
+    if (!is.data.frame(one) && length(dim(one)) < 2) return(list(list(name = name, x = one)))
+    # One text a row, as survival shows its times, whose format() needs them whole
+    whole <- if (!is.data.frame(one)) tryCatch(shown_as(one, name), error = function(e) NULL)
+    if (length(whole) == nrow(one) && !is.null(whole)) list(list(name = name, x = whole)) else columns_of(one, name)
   }), recursive = FALSE))
   n <- nrow(x)
   all <- if (is.factor(x)) as.character(x) else as.vector(unclass(x))
   lapply(seq_len(ncol(x)), function(j) {
     one <- all[(j - 1) * n + seq_len(n)]
-    if (!inherits(x, "table") && !is.factor(x)) oldClass(one) <- oldClass(x)
+    if (!inherits(x, "table") && !is.factor(x) && !length(setdiff(oldClass(x), plain_classes))) oldClass(one) <- oldClass(x)
     list(name = named(colnames(x)[j], j), x = one)
   })
 }
@@ -340,7 +351,14 @@ table_of <- function(x) {
   if (!length(columns)) fail("It has no columns.")
   size <- n * (length(columns) + !is.null(rows))
   if (size > most_cells) fail("It has ", format(size, big.mark = ",", scientific = FALSE), " cells, and an embedded table can have up to ", format(most_cells, big.mark = ",", scientific = FALSE), ". Save only the rows and columns the paper shows.")
-  columns <- lapply(columns, function(one) column_of(if (is.list(one$x) && !inherits(one$x, "POSIXlt") && !length(setdiff(oldClass(one$x), plain_classes))) items_of(one$x, one$name) else one$x, one$name))
+  columns <- lapply(columns, function(one) {
+    x <- one$x
+    if (is.list(x) && !inherits(x, "POSIXlt")) {
+      shown <- shown_as(x, one$name)
+      x <- if (is.null(shown)) items_of(x, one$name) else shown
+    }
+    column_of(x, one$name)
+  })
   if (!is.null(rows)) columns <- c(list(column_of(rows, corner)), columns)
   list(header = jsonlite::unbox(head), rows = jsonlite::unbox(n), columns = columns)
 }
@@ -352,7 +370,7 @@ retry <- FALSE
 # keys are, and its place in the file's own list, from 1
 tables_of <- function(x) {
   found <- list()
-  # "numbered" says that a list has no name for it, only its place
+  # "numbered" says that a list has no name for it, or a list it's in, only its place
   add <- function(at, place, numbered, make, other = FALSE) {
     # Named by whoever asks for it, so its message doesn't
     made <- tryCatch(make(), told = function(e) list(error = jsonlite::unbox(conditionMessage(e))), error = function(e) list(error = jsonlite::unbox(paste0("R stopped: ", conditionMessage(e), "."))))
@@ -367,7 +385,7 @@ tables_of <- function(x) {
       for (i in seq_along(x)) {
         name <- names(x)[i]
         none <- is.null(name) || is.na(name) || !nzchar(name)
-        walk(.subset2(x, i), c(at, if (none) i else name), i, none)
+        walk(.subset2(x, i), c(at, if (none) i else name), i, numbered || none)
       }
       return(invisible())
     }
