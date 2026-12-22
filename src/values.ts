@@ -3435,19 +3435,11 @@ export function readTablesEagerly(eager: boolean): void {
  *   record's fields' names.
  * - `yaml-…`: a YAML text outside the subset plainYamlTape reads (see
  *   YamlNotPlain), which the `yaml` package reads.
- * - `workbook-keys-meet`: a key of the first sheet, which is given without
- *   the sheet's name too, is a sheet's key too, as row `Model.x`'s beside a
- *   sheet `Model`'s row `x`, or two sheets' names start alike, as `A` and
- *   `A.b`, so two cells could give one key.
- * - `workbook-over-budget`: its sheets give more than MAX_TABLE_VALUES
- *   values by row and column, of which tableEntries reads the first, and
- *   the table it stops in has a key with a dot, a format alias or a
- *   heading given twice, or is read by column too (see cutTable).
  *
  * A workbook's sheet is read eagerly for a table's reason too.
  */
 export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
-  | `yaml-${YamlNotPlain}` | 'workbook-keys-meet' | 'workbook-over-budget';
+  | `yaml-${YamlNotPlain}`;
 
 /** A test's record of each eager read and its reason, or none */
 let eagerReads: ((reason: EagerReason) => void) | undefined;
@@ -5398,11 +5390,10 @@ function sharedKeys(sources: { flat: FlatValues & { lazy: LazyTable }; prefix: s
  * A workbook's values (see flattenWorkbook), each sheet's table read
  * lazily (see lazyTable), its cells kept as the .xlsx reader read them (see
  * valueWorkbook), a few bytes a cell beside them; or why it's read
- * eagerly (see EagerReason): a sheet's table that isn't plain, a key of
- * the first sheet without its name that a sheet gives too, or two sheets'
- * names that start alike, which could give one key twice, or more values
- * than MAX_TABLE_VALUES, of which the eager reader reads the first, where
- * the table it stops in can't be cut lazily (see cutTable).
+ * eagerly (see EagerReason): a sheet's table that isn't plain. Of more
+ * values than MAX_TABLE_VALUES, the first are read, as the eager reader's
+ * are, the table that has the last cut short there (see lazyTableParts),
+ * and of a key two sheets give, the first's (see sharedKeys).
  */
 function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
   const parser = xlsxParser();
@@ -5416,7 +5407,7 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
   const sheetNames = new Map<string, string>();
   // The values the sheets may still give, and whether they give more, as
   // the eager reader stops partway through a row, its sheet's table cut
-  // there (see cutTable) and the later sheets' giving none
+  // there (see lazyTableParts) and the later sheets' giving none
   let left = workbookValues;
   let over = false;
   for (const [index, sheet] of book.sheets.entries()) {
