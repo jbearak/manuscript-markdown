@@ -182,7 +182,7 @@ describe('readValues', () => {
     expect(set.warnings).toEqual([
       'Values file gone.json couldn\'t be read.',
       'Values file bad.json isn\'t valid JSON: Expected a string at line 1',
-      'Values file t.txt isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx) or Stata (.dta), by its extension, so it wasn\'t read.',
+      'Values file t.txt isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx), Stata (.dta) or R (.rds), by its extension, so it wasn\'t read.',
     ]);
   });
 });

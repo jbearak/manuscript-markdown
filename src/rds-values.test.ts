@@ -21,7 +21,7 @@ let paper: string;
 let model: string;
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(join(tmpdir(), 'rds values \'"-'));
+  dir = fs.mkdtempSync(join(tmpdir(), process.platform === 'win32' ? 'rds values-' : 'rds values \'"-'));
   cache = join(dir, 'cache folder');
   rscript = join(dir, 'Rscript');
   log = join(dir, 'log');

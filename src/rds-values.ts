@@ -49,7 +49,7 @@ export function rdsBlocked(access: 'off' | 'untrusted', path: string): { message
   const inR = (text: string) => JSON.stringify(text);
   const recipe = 'jsonlite::write_json(readRDS(' + inR(name) + '), ' + inR(name.replace(/\.rds$/i, '.json')) + ', digits = NA, auto_unbox = TRUE)';
   return { message: access === 'untrusted'
-    ? 'Values file ' + name + ' wasn\'t read: only R can read it, and R doesn\'t run in a workspace you don\'t trust. Or write it as JSON in R: ' + recipe
+    ? 'Values file ' + name + ' wasn\'t read: only R can read it, and R doesn\'t run in a workspace you don\'t trust. Trust the workspace, or write it as JSON in R: ' + recipe
     : 'Values file ' + name + ' wasn\'t read: only R can read it, and running R is off. Turn on manuscriptMarkdown.values.readRds in VS Code\'s settings, or give the command line --read-rds. Or write it as JSON in R: ' + recipe };
 }
 

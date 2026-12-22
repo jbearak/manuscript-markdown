@@ -184,7 +184,10 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
     } catch (error) {
       return (error as Error).message;
     } finally {
-      for (const name of [script, base + '.tmp']) fs.rmSync(path.join(dir, name), { force: true });
+      for (const name of [script, base + '.tmp']) {
+        // Windows' R may hold it a moment after it's stopped; prune takes it later
+        try { fs.rmSync(path.join(dir, name), { force: true }); } catch { /* still open */ }
+      }
     }
   }
 

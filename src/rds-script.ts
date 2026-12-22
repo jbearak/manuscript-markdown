@@ -165,6 +165,8 @@ packages_of <- function(cl) {
   }
   list(names = unique(found), known = known)
 }
+# As a list of models asks for the same classes over and over
+looked <- list()
 
 # The classes, of the models people save most, that broom.mixed reads
 mixed_models <- c("merMod", "lmerMod", "glmerMod", "nlmerMod", "lmerModLmerTest", "lme", "nlme", "glmmTMB", "brmsfit", "stanreg", "stanfit", "MCMCglmm")
@@ -183,7 +185,9 @@ tidied <- function(x, at) {
   classes <- if (isS4(x)) methods::is(x) else cl
   theirs <- classes[!vapply(classes, own, NA)]
   if (length(theirs)) {
-    packages <- packages_of(theirs)
+    asked <- paste(theirs, collapse = " ")
+    if (is.null(looked[[asked]])) looked[[asked]] <<- packages_of(theirs)
+    packages <- looked[[asked]]
     for (package in packages[["names"]]) has(package)
     known <- known || packages[["known"]]
   }
