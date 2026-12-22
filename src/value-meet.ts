@@ -1,0 +1,750 @@
+// Where a values file gives the keys earlier ones do, found without a key
+// made for each: two JSON files of 100,000 rows' four columns share 400,000
+// values' keys, each of which took a string and a look from each file's
+// top. Instead a file's nodes, or a table's rows and columns, are gone
+// through in its keys' order beside each earlier file's place of the same
+// key (see Meeting), one name's step from its parent's. values.ts warns of
+// what's found, and marks its conflicts.
+import { TAPE_ARRAY, TAPE_OBJECT, READ_MISSING, READ_NUMBER, READ_OTHER, READ_PLAIN_CSV, READ_QUOTED, READ_STRING, type ValueTape } from './value-tape';
+import type { TableView, Value } from './values';
+
+/** Whether two values are the same: of one kind, with the same text */
+export function sameValue(a: Value, b: Value): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'missing') return true;
+  // Two cells a format shows alike, as 0.12341 and 0.12449 as 0.12, differ
+  // where a style or digits= reads their numbers
+  const x = a.kind === 'number' ? a.excel?.raw : undefined;
+  const y = b.kind === 'number' ? b.excel?.raw : undefined;
+  if (x !== undefined && y !== undefined) return x === y;
+  return a.text === (b as { text: string }).text;
+}
+
+/** The hash of no characters, FNV-1a's */
+const NO_HASH = 0x811c9dc5;
+
+/** A key's hash, FNV-1a of its characters, so a longer key's goes on from
+ *  its start's */
+export function keyHash(key: string): number {
+  let h = NO_HASH;
+  for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
+  return h;
+}
+
+/** Keys' hashes, a bit each, by which a key none has is mostly told so,
+ *  and one of them always told as one that may be, in 256 KB */
+export class HashFilter {
+  private readonly bits = new Int32Array(1 << 16);
+  add(hash: number): void { this.bits[hash >>> 5 & 0xffff] |= 1 << (hash & 31); }
+  has(hash: number): boolean { return (this.bits[hash >>> 5 & 0xffff] & 1 << (hash & 31)) !== 0; }
+}
+
+/** Whether a character is a space, tab or line end of ASCII's, which
+ *  trim() takes from a cell's text */
+export function isAsciiSpace(code: number): boolean {
+  return code === 32 || code >= 9 && code <= 13;
+}
+
+/** No place: the file gives neither the key nor one that starts with it
+ *  and a dot */
+const NONE = -1;
+/** The file's prefix= starts with the key and a dot, or no name has been
+ *  read yet, so its first name is still to come */
+const ABOVE = -2;
+/** The key may be read as a file's names in more than one way, as `a.b.c`
+ *  as `a` and `b.c` or `a.b` and `c`, so its place, and that of each key
+ *  that starts with it, is looked for by the whole key */
+const BY_KEY = -3;
+/** A file's whole value, the place of none of its keys */
+const ROOT = 0;
+
+/**
+ * A file's keys as a tree's places, each a number, of which ROOT is the
+ * whole file: a JSON or YAML file's nodes (TapeTree), or a table's rows and
+ * cells (TableTree). No two of its places have one key. A value's or a
+ * field's place is told apart as its `leaf`.
+ */
+export interface KeyTree {
+  /** The place of the name `part` in `at`, the whole of one name, or NONE;
+   *  `hint`, the name's place among its fellows, where it's most likely,
+   *  and `hash`, its keyHash, made once for each file */
+  step(at: number, part: string, hint: number, hash: number): number;
+  /** Whether a name has a dot, and whether one starts with `part` and a
+   *  dot, wherever it is */
+  readonly dots: boolean;
+  opens(part: string): boolean;
+  /** Whether a name in `at` is `part`'s start before one of its dots */
+  starts(at: number, part: string): boolean;
+  /** The place of a whole key, or NONE */
+  find(key: string): number;
+  /** The leaf of a value's key's place, or NONE */
+  leaf(at: number): number;
+  /** Whether a place's key is a row's, or a list of two's */
+  isRow(at: number): boolean;
+  isList(at: number): boolean;
+  /** A row's field of a name: its leaf, or its list, or NONE */
+  field(at: number, name: string, hint: number): number;
+  /** A row's names, in order, how many and each one's name and field */
+  names(at: number): number;
+  nameAt(at: number, k: number): string;
+  fieldAt(at: number, k: number): number;
+  /** A list of two's leaf, or NONE where a field isn't a list */
+  item(field: number, k: number): number;
+  value(leaf: number): Value;
+  /** How a leaf's value is read of its text (see READ_OTHER), which `from`
+   *  and `to` then bound in `text` */
+  reads(leaf: number): number;
+  readonly text: string;
+  from: number;
+  to: number;
+  /** Whether it gives some key twice, differently, itself */
+  readonly conflicts: boolean;
+}
+
+/** Whether two leaves give the same value, as sameValue tells, by their
+ *  texts in place where those tell, with neither value made */
+function sameLeaf(a: KeyTree, x: number, b: KeyTree, y: number): boolean {
+  const ra = a.reads(x), from = a.from, to = a.to;
+  const rb = b.reads(y);
+  if (ra === READ_OTHER || rb === READ_OTHER) return sameValue(a.value(x), b.value(y));
+  if (ra === READ_MISSING || rb === READ_MISSING) {
+    if (ra === rb) return true;
+    if (ra <= READ_STRING && rb <= READ_STRING) return false;
+    return sameValue(a.value(x), b.value(y));
+  }
+  // A number is its text, and a string is, neither the other; a plain
+  // scalar or cell is a number where its text is one as JSON writes it
+  if (ra !== rb && ra <= READ_STRING && rb <= READ_STRING) return false;
+  let same = to - from === b.to - b.from;
+  const s = a.text, t = b.text, shift = b.from - from;
+  for (let k = from; same && k < to; k++) same = s.charCodeAt(k) === t.charCodeAt(k + shift);
+  if (ra === rb ? same || ra <= READ_STRING : ra === READ_NUMBER || rb === READ_NUMBER) return same;
+  // Two plain scalars that differ may both be missing, as `null` and `~`
+  return sameValue(a.value(x), b.value(y));
+}
+
+/** Whether two fields are the same, a list of two by each of its values */
+function sameField(a: KeyTree, x: number, b: KeyTree, y: number): boolean {
+  const listed = a.item(x, 0) !== NONE;
+  if (listed !== (b.item(y, 0) !== NONE)) return false;
+  if (!listed) return sameLeaf(a, x, b, y);
+  return sameLeaf(a, a.item(x, 0), b, b.item(y, 0)) && sameLeaf(a, a.item(x, 1), b, b.item(y, 1));
+}
+
+/** Each name with a dot, sorted, in which those that start with a name and
+ *  a dot are together */
+class DottedNames {
+  private readonly sorted: string[];
+  constructor(names: string[]) { this.sorted = names.sort(); }
+  get any(): boolean { return this.sorted.length > 0; }
+  opens(part: string): boolean {
+    const { sorted } = this;
+    const head = part + '.';
+    let low = 0, high = sorted.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (sorted[mid] < head) low = mid + 1;
+      else high = mid;
+    }
+    return low < sorted.length && sorted[low].startsWith(head);
+  }
+}
+
+/** Whether `head` is `part`'s start before a dot */
+function startsPart(part: string, head: string): boolean {
+  return part.length > head.length && part.charCodeAt(head.length) === 46 && part.startsWith(head);
+}
+
+/** Whether `head` is an array's place, as `3`, of an array of `count` */
+export function isPlace(head: string, count: number): boolean {
+  return placeOf(head) < count;
+}
+
+/** The place in an array a key's part names, as `3`, or Infinity */
+function placeOf(part: string): number {
+  const n = part.length;
+  if (!n || n > 1 && part.charCodeAt(0) === 48) return Infinity;
+  let place = 0;
+  for (let k = 0; k < n; k++) {
+    const digit = part.charCodeAt(k) - 48;
+    if (digit < 0 || digit > 9) return Infinity;
+    place = place * 10 + digit;
+  }
+  return place;
+}
+
+/** The names an object may have before they're found by their hashes */
+const FEW_NAMES = 16;
+
+/**
+ * A JSON or YAML file's nodes as keys' places (see KeyTree and lazyValues):
+ * a node's twice its id, plus one where a record's term gave its key, whose
+ * own records aren't keyed by theirs. A node in arrays of one item has the
+ * array's key, whose place is the array's till a step past it.
+ */
+export class TapeTree implements KeyTree {
+  readonly text: string;
+  readonly conflicts = false;
+  from = 0;
+  to = 0;
+  private dotted: DottedNames | undefined;
+  private most = -1;
+  /** A large object's members' slots by their names' hashes, by the object,
+   *  made the first time one is looked for past its hint: of each slot, a
+   *  member's place among them plus one, or 0, then its name's hash, so a
+   *  name it lacks is told without a look at another, as many files' are */
+  private readonly slots = new Map<number, Int32Array>();
+
+  /** `part`: each of the tape's names as a key's part, and `terms`, each
+   *  array's records' terms (see TapeKeys); `locate`, a key's node, found
+   *  from the top */
+  constructor(readonly tape: ValueTape, readonly part: string[], readonly terms: Map<number, Map<string, number>>, private readonly locate: (key: string) => { id: number; variant: number } | undefined) {
+    this.text = tape.text;
+  }
+
+  count(id: number): number { return this.tape.children[this.tape.first[id]]; }
+  child(id: number, k: number): number { return this.tape.children[this.tape.first[id] + 1 + k]; }
+  /** Past a one-item array, as jsonlite writes a number without auto_unbox */
+  unwrapped(id: number): number {
+    while (this.tape.kind[id] === TAPE_ARRAY && this.count(id) === 1) id = this.child(id, 0);
+    return id;
+  }
+  isLeafNode(id: number): boolean { return this.tape.kind[id] > TAPE_ARRAY; }
+  isListNode(id: number): boolean {
+    return this.tape.kind[id] === TAPE_ARRAY && this.count(id) === 2 && this.isLeafNode(this.child(id, 0)) && this.isLeafNode(this.child(id, 1));
+  }
+  /** Whether an object has a field: a member that's a value or a list of two */
+  hasField(id: number): boolean {
+    for (let k = 0, n = this.count(id); k < n; k++) if (this.fieldNode(this.child(id, k)) !== NONE) return true;
+    return false;
+  }
+  /** A member's field: its leaf or list of two, past arrays of one item */
+  private fieldNode(member: number): number {
+    const id = this.unwrapped(member);
+    return this.isLeafNode(id) || this.isListNode(id) ? id : NONE;
+  }
+
+  /** An object's member of a name, or NONE: `hint`, its place among them
+   *  where it's likely, or -1, and `hash`, its name's, where it's known */
+  member(id: number, name: string, hint: number, hash?: number): number {
+    const { part } = this, names = this.tape.name;
+    const n = this.count(id), base = this.tape.first[id] + 1, children = this.tape.children;
+    if (hint >= 0 && hint < n && part[names[children[base + hint]]] === name) return children[base + hint];
+    if (n <= FEW_NAMES) {
+      for (let k = 0; k < n; k++) if (part[names[children[base + k]]] === name) return children[base + k];
+      return NONE;
+    }
+    return this.hashed(id, hash ?? keyHash(name), name, name.length);
+  }
+
+  /** A large object's member of the name of `part`'s first `length`
+   *  characters, whose hash is `hash`, or NONE */
+  private hashed(id: number, hash: number, part: string, length: number): number {
+    const names = this.tape.name, children = this.tape.children;
+    const n = this.count(id), base = this.tape.first[id] + 1;
+    let slots = this.slots.get(id);
+    if (!slots) {
+      let size = 32;
+      while (size < 2 * n) size *= 2;
+      slots = new Int32Array(2 * size);
+      for (let k = 0; k < n; k++) {
+        const own = keyHash(this.part[names[children[base + k]]]);
+        let slot = own & (size - 1);
+        while (slots[2 * slot]) slot = (slot + 1) & (size - 1);
+        slots[2 * slot] = k + 1;
+        slots[2 * slot + 1] = own;
+      }
+      this.slots.set(id, slots);
+    }
+    const mask = slots.length / 2 - 1;
+    for (let slot = hash & mask; slots[2 * slot]; slot = (slot + 1) & mask) {
+      if (slots[2 * slot + 1] !== hash) continue;
+      const member = children[base + slots[2 * slot] - 1];
+      const name = this.part[names[member]];
+      if (name.length === length && part.startsWith(name)) return member;
+    }
+    return NONE;
+  }
+
+  /** An object's members, each of whose names is `part`'s start before one
+   *  of its dots, in no more than its length, as one may have thousands */
+  *starting(id: number, part: string): Generator<number> {
+    const n = this.count(id);
+    if (n <= FEW_NAMES) {
+      for (let k = 0; k < n; k++) if (startsPart(part, this.part[this.tape.name[this.child(id, k)]])) yield this.child(id, k);
+      return;
+    }
+    let hash: number = NO_HASH;
+    for (let k = 0; k < part.length; k++) {
+      const c = part.charCodeAt(k);
+      const member = c === 46 ? this.hashed(id, hash, part, k) : NONE;
+      if (member !== NONE) yield member;
+      hash = Math.imul(hash ^ c, 0x01000193);
+    }
+  }
+
+  // As locateFrom in values.ts tries each start of the rest of a key
+  starts(at: number, part: string): boolean {
+    const { kind } = this.tape;
+    for (let id = at >> 1; ;) {
+      if (kind[id] === TAPE_OBJECT) return !this.starting(id, part).next().done;
+      if (kind[id] !== TAPE_ARRAY) return false;
+      const n = this.count(id);
+      const terms = at & 1 ? undefined : this.terms.get(id);
+      if (n !== 1) {
+        if (isPlace(part.slice(0, part.indexOf('.')), n)) return true;
+        for (let dot = terms ? part.indexOf('.') : -1; dot >= 0 && dot <= this.longest; dot = part.indexOf('.', dot + 1)) if (terms!.has(part.slice(0, dot))) return true;
+        return false;
+      }
+      if (terms && (startsPart(part, '0') || startsPart(part, terms.keys().next().value!))) return true;
+      id = this.child(id, 0);
+    }
+  }
+
+  // As locateFrom in values.ts finds the rest of a key, where that's one name
+  step(at: number, part: string, hint: number, hash: number): number {
+    const { kind } = this.tape;
+    const named = at & 1;
+    for (let id = at >> 1; ;) {
+      const k = kind[id];
+      if (k === TAPE_OBJECT) {
+        const member = this.member(id, part, hint, hash);
+        return member === NONE ? NONE : member * 2 + named;
+      }
+      if (k !== TAPE_ARRAY) return NONE;
+      const n = this.count(id);
+      const terms = named ? undefined : this.terms.get(id);
+      if (n === 1) {
+        id = this.child(id, 0);
+        if (terms && (part === '0' || terms.has(part))) return id * 2 + 1;
+        continue;
+      }
+      const place = placeOf(part);
+      if (place < n) return this.child(id, place) * 2 + named;
+      const record = terms?.get(part);
+      return record === undefined ? NONE : this.child(id, record) * 2 + 1;
+    }
+  }
+
+  opens(part: string): boolean { return this.dottedNames().opens(part); }
+  get dots(): boolean { return this.dottedNames().any; }
+  private dottedNames(): DottedNames {
+    if (!this.dotted) {
+      const dotted: string[] = [];
+      for (const name of this.part) if (name.includes('.')) dotted.push(name);
+      for (const terms of this.terms.values()) for (const term of terms.keys()) if (term.includes('.')) dotted.push(term);
+      this.dotted = new DottedNames(dotted);
+    }
+    return this.dotted;
+  }
+  /** Its longest term's length, past which none starts a longer key */
+  private get longest(): number {
+    if (this.most < 0) {
+      this.most = 0;
+      for (const terms of this.terms.values()) for (const term of terms.keys()) this.most = Math.max(this.most, term.length);
+    }
+    return this.most;
+  }
+
+  find(key: string): number {
+    const at = this.locate(key);
+    return at ? at.id * 2 + (at.variant ? 1 : 0) : NONE;
+  }
+  leaf(at: number): number {
+    const id = this.unwrapped(at >> 1);
+    return this.isLeafNode(id) ? id : NONE;
+  }
+  isRow(at: number): boolean {
+    const id = this.unwrapped(at >> 1);
+    return this.tape.kind[id] === TAPE_OBJECT && this.hasField(id);
+  }
+  isList(at: number): boolean { return this.isListNode(this.unwrapped(at >> 1)); }
+  field(at: number, name: string, hint: number): number {
+    const member = this.member(this.unwrapped(at >> 1), name, hint);
+    return member === NONE ? NONE : this.fieldNode(member);
+  }
+  names(at: number): number { return this.count(this.unwrapped(at >> 1)); }
+  nameAt(at: number, k: number): string { return this.part[this.tape.name[this.child(this.unwrapped(at >> 1), k)]]; }
+  fieldAt(at: number, k: number): number { return this.fieldNode(this.child(this.unwrapped(at >> 1), k)); }
+  item(field: number, k: number): number { return this.isLeafNode(field) ? NONE : this.child(field, k); }
+  value(leaf: number): Value { return this.tape.value(leaf); }
+  reads(leaf: number): number {
+    const reads = this.tape.reads[this.tape.kind[leaf]];
+    const quote = reads === READ_QUOTED ? 1 : 0;
+    this.from = this.tape.start[leaf] + quote;
+    this.to = this.tape.first[leaf] - quote;
+    return quote ? READ_STRING : reads;
+  }
+}
+
+/** A table's rows and cells as keys' places (see KeyTree), where none of
+ *  its rows' keys has a dot: a row r's (r + 1) * width, and its column c's
+ *  c past that, which is its value's leaf too */
+export class TableTree implements KeyTree {
+  readonly text: string;
+  from = 0;
+  to = 0;
+  private readonly width: number;
+  private readonly dotted: DottedNames;
+  constructor(readonly view: TableView) {
+    this.text = view.grid.source?.source ?? '';
+    this.width = view.names.length + 1;
+    this.dotted = new DottedNames([...view.column.keys()].filter(name => name.includes('.')));
+  }
+  get conflicts(): boolean { return !!this.view.conflictAt; }
+  place(r: number, c: number): number { return (r + 1) * this.width + c; }
+  private row(at: number): number { return Math.floor(at / this.width) - 1; }
+  step(at: number, part: string): number {
+    if (at === ROOT) {
+      const r = this.view.row(part);
+      return r === undefined ? NONE : this.place(r, 0);
+    }
+    if (at % this.width) return NONE;
+    const c = this.view.column.get(part);
+    return c === undefined ? NONE : at + c;
+  }
+  opens(part: string): boolean { return this.dotted.opens(part); }
+  get dots(): boolean { return this.dotted.any; }
+  starts(at: number, part: string): boolean {
+    // Nothing is below a column's cell, whose name another starts with
+    return at === ROOT && this.view.row(part.slice(0, part.indexOf('.'))) !== undefined;
+  }
+  find(key: string): number {
+    const dot = key.indexOf('.');
+    const row = this.step(ROOT, dot < 0 ? key : key.slice(0, dot));
+    return dot < 0 || row === NONE ? row : this.step(row, key.slice(dot + 1));
+  }
+  leaf(at: number): number { return at % this.width ? at : this.view.single ? at + 1 : NONE; }
+  isRow(at: number): boolean { return at % this.width === 0; }
+  isList(): boolean { return false; }
+  field(at: number, name: string): number {
+    const c = this.view.column.get(name);
+    return c === undefined ? NONE : at + c;
+  }
+  names(): number { return this.view.fields.length; }
+  nameAt(_at: number, k: number): string { return this.view.names[this.view.fields[k] - 1]; }
+  fieldAt(at: number, k: number): number { return at + this.view.fields[k]; }
+  item(): number { return NONE; }
+  value(leaf: number): Value { return this.view.value(this.row(leaf), leaf % this.width); }
+  reads(leaf: number): number {
+    const { grid } = this.view, cells = grid.source;
+    const r = this.row(leaf), c = leaf % this.width;
+    if (!cells || !grid.plain?.(r, c)) return READ_OTHER;
+    const { text } = this;
+    let from = cells.start(r, c), to = cells.end(r, c);
+    while (from < to && isAsciiSpace(text.charCodeAt(from))) from++;
+    while (to > from && isAsciiSpace(text.charCodeAt(to - 1))) to--;
+    if (from === to) return READ_MISSING;
+    // A character past ASCII may be a space trim() takes
+    if (text.charCodeAt(from) > 127 || text.charCodeAt(to - 1) > 127) return READ_OTHER;
+    this.from = from;
+    this.to = to;
+    return READ_PLAIN_CSV;
+  }
+}
+
+/** An earlier file's keys, and its prefix=, '' for none */
+export interface Earlier { tree: KeyTree; prefix: string }
+
+/**
+ * The keys of a file, `mine`, that earlier files give too, in its keys'
+ * order. Each name of a key it reads is a depth, at which an earlier file's
+ * place is found from its place at the depth above, only as it's asked for,
+ * and kept till the next name there, so a file listed after many finds a
+ * value in the first that gives it without a look in the rest.
+ *
+ * A name's step is by the whole name (see KeyTree.step): as no two of a
+ * file's places have one key, a place found so holds every key that starts
+ * with the name and a dot, unless another name starts so (`opens`), or, of
+ * a place not found, a name is the start of this one before a dot. Then
+ * the keys from there are each looked for whole.
+ */
+export class Meeting {
+  /** The first earlier file that gives the key met, or, of a row, that
+   *  gives it as one, or NONE */
+  first = NONE;
+  /** Whether the value met is the same as the first's */
+  same = false;
+  /** Where the file's own key is: a node, and how its key names it (see
+   *  NodeMarks), or a table's row and column */
+  id = 0;
+  variant = 0;
+  private readonly count: number;
+  /** The names of the key read, and of each its index in `mine`'s names,
+   *  or -1, its place among its fellows, and whether it's a value's last */
+  private readonly path: string[] = [];
+  private readonly nameId: number[] = [0];
+  private readonly hint: number[] = [0];
+  private readonly last: boolean[] = [false];
+  private readonly hash: number[] = [0];
+  /** By depth, each earlier file's place, and the name it was found for, of
+   *  the count of names read */
+  private readonly places: Float64Array[];
+  private readonly found: Float64Array[];
+  private readonly serial: number[] = [0];
+  private read = 0;
+  /** The key met, made as it's asked for */
+  private made: string | undefined;
+  /** By earlier file, whether each of `mine`'s names opens a longer one of
+   *  its: 0 not told yet, 1 no, 2 yes */
+  private readonly opening: (Uint8Array | undefined)[] = [];
+  /** The row met's place in the first earlier file that gives it as one,
+   *  and in `mine` */
+  private firstPlace = NONE;
+  private place = 0;
+  /** By later file, its place of the row met, NONE where it gives none,
+   *  as they're looked for, once a row and not once a field */
+  private laterPlaces: number[] | undefined;
+
+  constructor(private readonly mine: TapeTree | TableTree, private readonly prefix: string, private readonly earlier: Earlier[]) {
+    this.count = earlier.length;
+    this.places = [Float64Array.from(earlier, ({ tree, prefix: theirs }) => {
+      const at = theirs ? ABOVE : ROOT;
+      return prefix ? this.next(tree, theirs, at, prefix, -1, keyHash(prefix), false, tree.opens(prefix)) : at;
+    })];
+    this.found = [new Float64Array(this.count)];
+  }
+
+  /** The key met, its prefix with it */
+  get key(): string {
+    return this.made ??= (this.prefix ? this.prefix + '.' : '') + this.path.join('.');
+  }
+
+  private next(tree: KeyTree, prefix: string, at: number, part: string, hint: number, hash: number, last: boolean, opens: boolean): number {
+    if (at < ROOT) {
+      if (at !== ABOVE) return at;
+      // A value of that key, ROOT's, is none the file gives
+      if (part === prefix) return ROOT;
+      return prefix.startsWith(part + '.') || part.startsWith(prefix + '.') ? BY_KEY : NONE;
+    }
+    if (!last && opens) return BY_KEY;
+    const to = tree.step(at, part, hint, hash);
+    return to === NONE && part.includes('.') && tree.starts(at, part) ? BY_KEY : to;
+  }
+  /** An earlier file's place at a depth, or NONE or BY_KEY */
+  private placeAt(depth: number, i: number): number {
+    const places = this.places[depth];
+    if (this.found[depth][i] === this.serial[depth]) return places[i];
+    this.found[depth][i] = this.serial[depth];
+    const at = this.placeAt(depth - 1, i);
+    if (at === NONE || at === BY_KEY) return places[i] = at;
+    const { tree, prefix } = this.earlier[i];
+    const part = this.path[depth - 1], last = this.last[depth];
+    return places[i] = this.next(tree, prefix, at, part, this.hint[depth], this.hash[depth], last, !last && at !== ABOVE && tree.dots && this.isOpen(i, part, this.nameId[depth]));
+  }
+
+  private isOpen(i: number, part: string, name: number): boolean {
+    const { tree } = this.earlier[i];
+    if (name < 0) return tree.opens(part);
+    const opening = this.opening[i] ??= new Uint8Array(this.mine instanceof TapeTree ? this.mine.part.length : 0);
+    if (!opening[name]) opening[name] = tree.opens(part) ? 2 : 1;
+    return opening[name] === 2;
+  }
+
+  /** An earlier file's place of the key met, looked for whole where it must
+   *  be, or NONE where it gives none */
+  private met(i: number): number {
+    const at = this.placeAt(this.path.length, i);
+    if (at > ROOT) return at;
+    if (at !== BY_KEY) return NONE;
+    const { tree, prefix } = this.earlier[i];
+    if (!prefix) return tree.find(this.key);
+    return this.key.startsWith(prefix + '.') ? tree.find(this.key.slice(prefix.length + 1)) : NONE;
+  }
+
+  /** Down to a name, and whether an earlier file may give a key there */
+  private down(part: string, name: number, hint: number, last: boolean): boolean {
+    this.path.push(part);
+    const depth = this.path.length;
+    if (depth === this.places.length) {
+      this.places.push(new Float64Array(this.count));
+      this.found.push(new Float64Array(this.count));
+    }
+    this.nameId[depth] = name;
+    this.hint[depth] = hint;
+    this.last[depth] = last;
+    this.hash[depth] = keyHash(part);
+    this.serial[depth] = ++this.read;
+    if (last) return true;
+    for (let i = 0; i < this.count; i++) if (this.placeAt(depth, i) !== NONE) return true;
+    return false;
+  }
+
+  /** Each of the file's values an earlier file gives, `first` that file and
+   *  `same` whether it gives it alike. `met` is given this, so what holds
+   *  it need not hold a Meeting too, which is as large as there are files */
+  values(met: (meeting: Meeting) => void): void { this.walk(false, () => met(this)); }
+
+  /** Each of the file's rows whose key an earlier file gives, `first` the
+   *  first that gives it as a row, or NONE where none does */
+  rows(met: (meeting: Meeting) => void): void { this.walk(true, () => met(this)); }
+
+  private walk(rows: boolean, met: () => void): void {
+    const { mine } = this;
+    if (mine instanceof TapeTree) {
+      this.node(mine, 0, 0, 0, rows, met);
+      return;
+    }
+    const { view } = mine;
+    for (const r of view.order) {
+      if (this.down(view.key(r), -1, -1, false)) {
+        if (rows) this.row(mine.place(r, 0), r, 0, met);
+        else {
+          if (view.single) this.value(mine.place(r, 1), r, 0, met);
+          for (let c = 1; c <= view.names.length; c++) {
+            if (view.firstCol[c] !== c) continue;
+            this.down(view.names[c - 1], -1, c - 1, true);
+            this.value(mine.place(r, c), r, c, met);
+            this.path.pop();
+          }
+        }
+      }
+      this.path.pop();
+    }
+  }
+
+  /** A node's keys, as lazyValues' walk gives them: by a record's term
+   *  (`variant`, see NodeMarks) or not, past `above` arrays keyed by them */
+  private node(mine: TapeTree, id: number, variant: number, above: number, rows: boolean, met: () => void): void {
+    const { tape, part, terms } = mine;
+    if (mine.isLeafNode(id)) {
+      if (!rows && this.path.length) this.value(id, id, variant, met);
+      return;
+    }
+    const n = mine.count(id);
+    if (tape.kind[id] === TAPE_OBJECT) {
+      for (let k = 0; k < n; k++) {
+        const child = mine.child(id, k), name = tape.name[child];
+        this.child(mine, child, part[name], name, k, variant, above, rows, met);
+      }
+      if (rows && this.path.length && mine.hasField(id)) this.row(id * 2, id, variant, met);
+      return;
+    }
+    const byTerm = variant ? undefined : terms.get(id);
+    const past = above + (byTerm ? 1 : 0);
+    const named = 1 + 2 * above;
+    if (n === 1) {
+      const record = mine.child(id, 0);
+      this.node(mine, record, variant, past, rows, met);
+      if (byTerm) {
+        this.child(mine, record, '0', -1, 0, named, past, rows, met);
+        this.child(mine, record, byTerm.keys().next().value!, -1, 0, named + 1, past, rows, met);
+      }
+      return;
+    }
+    for (let k = 0; k < n; k++) this.child(mine, mine.child(id, k), String(k), -1, k, variant, past, rows, met);
+    if (byTerm) for (const [term, k] of byTerm) this.child(mine, mine.child(id, k), term, -1, k, named, past, rows, met);
+  }
+
+  /** The keys of a node's child, past its name, the `k`th */
+  private child(mine: TapeTree, id: number, name: string, nameId: number, k: number, variant: number, above: number, rows: boolean, met: () => void): void {
+    const last = mine.isLeafNode(mine.unwrapped(id));
+    // A value gives no row
+    if (rows && last) return;
+    if (this.down(name, nameId, k, last)) this.node(mine, id, variant, above, rows, met);
+    this.path.pop();
+  }
+
+  private value(leaf: number, id: number, variant: number, met: () => void): void {
+    this.made = undefined;
+    for (let i = 0; i < this.count; i++) {
+      const at = this.met(i);
+      if (at === NONE) continue;
+      const { tree } = this.earlier[i];
+      const theirs = tree.leaf(at);
+      if (theirs === NONE) continue;
+      this.first = i;
+      this.id = id;
+      this.variant = variant;
+      this.same = sameLeaf(tree, theirs, this.mine, leaf);
+      met();
+      return;
+    }
+  }
+
+  private row(place: number, id: number, variant: number, met: () => void): void {
+    this.made = undefined;
+    this.first = NONE;
+    let given = false;
+    for (let i = 0; i < this.count && this.first === NONE; i++) {
+      const at = this.met(i);
+      if (at === NONE) continue;
+      const { tree } = this.earlier[i];
+      if (tree.isRow(at)) {
+        this.first = i;
+        this.firstPlace = at;
+      } else given ||= tree.leaf(at) !== NONE || tree.isList(at);
+    }
+    if (!given && this.first === NONE) return;
+    this.id = id;
+    this.variant = variant;
+    this.place = place;
+    met();
+  }
+
+  /**
+   * Whether the row met has a field that differs from the first earlier
+   * file's that gives it: 'first' where that's the first that gives the
+   * row, whichever field, and 'some' where it may be a later one, or none
+   * where that's a file listed twice (see rowConflict in values.ts). Later
+   * ones are looked in only for a field the first's row hasn't.
+   */
+  rowDiffers(): 'first' | 'some' | undefined {
+    const { mine, place, first } = this;
+    let differs = false, all = true;
+    this.laterPlaces = undefined;
+    for (let k = 0, n = mine.names(place); k < n; k++) {
+      const own = mine.fieldAt(place, k);
+      if (own === NONE) continue;
+      const name = mine.nameAt(place, k);
+      const { tree } = this.earlier[first];
+      const theirs = tree.field(this.firstPlace, name, k);
+      if (theirs !== NONE) differs ||= !sameField(tree, theirs, mine, own);
+      else {
+        all = false;
+        differs ||= this.laterDiffers(name, k, own);
+      }
+      if (differs && !all) return 'some';
+    }
+    return differs ? 'first' : undefined;
+  }
+
+  /** Whether the first file after the first to give the row met a field of
+   *  a name gives another value than `mine`'s */
+  private laterDiffers(name: string, hint: number, own: number): boolean {
+    const places = this.laterPlaces ??= [];
+    for (let i = this.first + 1, n = 0; i < this.count; i++, n++) {
+      const { tree } = this.earlier[i];
+      if (n === places.length) {
+        const at = this.met(i);
+        places.push(at !== NONE && tree.isRow(at) ? at : NONE);
+      }
+      const theirs = places[n] === NONE ? NONE : tree.field(places[n], name, hint);
+      if (theirs !== NONE) return !sameField(tree, theirs, this.mine, own);
+    }
+    return false;
+  }
+}
+
+/**
+ * A number for some of a JSON or YAML file's keys (see KeyMarks), by their
+ * nodes and how each key names its node: 0 where none of its names is a
+ * record's term, else 1 or 2 more than twice the arrays keyed by terms
+ * above that record's, the 2 where the array is of one record, whose keys
+ * are by its place, `0`, and its term both. In pages, so a few keys take
+ * little and all of them four bytes each.
+ */
+export class NodeMarks {
+  private readonly pages = new Map<number, Int32Array>();
+  constructor(private readonly size: number) {}
+  get(id: number, variant: number): number {
+    const at = variant * this.size + id;
+    return this.pages.get(Math.floor(at / 256))?.[at % 256] ?? 0;
+  }
+  set(id: number, variant: number, mark: number): void {
+    const at = variant * this.size + id, page = Math.floor(at / 256);
+    let marks = this.pages.get(page);
+    if (!marks) this.pages.set(page, marks = new Int32Array(256));
+    marks[at % 256] = mark;
+  }
+}

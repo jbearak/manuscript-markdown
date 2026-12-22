@@ -3333,6 +3333,277 @@ describe('a panel\'s conflicts, kept as places', () => {
   });
 });
 
+// A set of two to four files of one study, each its tree with some of it
+// changed, in JSON, YAML or CSV, whose keys are found beside each other's
+// (see Meeting in value-meet.ts), against the eager reader
+
+/** A values tree: an object's members, an array's items, or a leaf */
+type StudyNode = { map: [string, StudyNode][] } | { seq: StudyNode[] } | { leaf: string };
+
+/** Values as JSON writes them, of which YAML writes some otherwise */
+const STUDY_VALUES = ['1', '2', '1.0', '-0.5', '"s"', '"1"', '"t\\"q"', '"a b"', '""', 'null', 'true', '"true"', '"null"', '".5"', '"\u00a01"'];
+/** Names, some of which split as others do, or read as them */
+const STUDY_NAMES = ['est', 'std', 'error', 'std.error', 'conf', 'low', 'conf.low', 'conf.low.x', 'x y', 'x_y', 'm', 'm1', '0', '1', '01', 'n', 'n.1'];
+
+function studyTree(next: () => number): StudyNode {
+  const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+  const leaf = (): StudyNode => ({ leaf: pick(STUDY_VALUES) });
+  const names = (n: number, pool = STUDY_NAMES) => {
+    const out: string[] = [];
+    while (out.length < n) {
+      const name = pick(pool);
+      if (!out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+  // A row's fields: values, numbers in arrays, lists of two, or more below
+  const field = (depth: number): StudyNode => {
+    const r = next();
+    if (r < 0.7) return leaf();
+    if (r < 0.78) return { seq: [leaf()] };
+    if (r < 0.88) return { seq: [leaf(), leaf()] };
+    if (r < 0.92) return { seq: [leaf(), leaf(), leaf()] };
+    return depth > 2 ? leaf() : next() < 0.7 ? records(depth + 1) : { map: names(1 + Math.floor(next() * 3)).map(name => [name, field(depth + 1)]) };
+  };
+  const row = (columns: string[], depth: number): StudyNode => ({ map: columns.filter(() => next() < 0.95).map(name => [name, field(depth)]) });
+  // A data frame's records, keyed by their terms too where they've any
+  const records = (depth: number): StudyNode => {
+    const columns = names(1 + Math.floor(next() * 3)), term = pick(['term', '_row', 'id']);
+    return { seq: Array.from({ length: pick([1, 1, 2, 3, 4]) }, (_, i) => {
+      const record = row(columns, depth) as { map: [string, StudyNode][] };
+      return { map: [[term, { leaf: '"' + pick(['k', 'k', 'k', 'std.']) + i + pick(['', '', '', '.low']) + '"' }] as [string, StudyNode], ...record.map] };
+    }) };
+  };
+  const wide = next() < 0.15;
+  const columns = names(1 + Math.floor(next() * 4)), n = wide ? 18 + Math.floor(next() * 6) : 1 + Math.floor(next() * 4);
+  const r = next();
+  // By row, a named list; records; or by column
+  if (r < 0.45) return { map: Array.from({ length: n }, (_, i): [string, StudyNode] => [(next() < 0.1 ? 'k.' : 'k') + i, row(columns, 1)]) };
+  if (r < 0.75) return records(1);
+  if (r < 0.9) return { map: columns.map(name => [name, { seq: Array.from({ length: n }, leaf) }]) };
+  return { map: names(1 + Math.floor(next() * 5)).map(name => [name, field(0)]) };
+}
+
+/** Another file's tree of the same study: some of its values changed, its
+ *  members left out, moved, put in an array of one, or another's in its
+ *  place, a name with a dot split there or joined, or its records a named
+ *  list by their terms */
+function studyWave(next: () => number, node: StudyNode, much: number): StudyNode {
+  if ('leaf' in node) return next() < much ? { leaf: STUDY_VALUES[Math.floor(next() * STUDY_VALUES.length)] } : next() < much / 3 ? { seq: [node] } : node;
+  if ('seq' in node && node.seq.length && next() < much) {
+    const terms = node.seq.map(item => ('map' in item && item.map.length && 'leaf' in item.map[0][1] ? item.map[0][1].leaf.replaceAll('"', '') : ''));
+    if (terms.every(term => term.startsWith('k') || term.startsWith('std'))) return { map: node.seq.map((item, i) => [terms[i], studyWave(next, item, much)]) };
+  }
+  if ('seq' in node) return { seq: node.seq.filter(() => next() > much / 8).map(item => studyWave(next, item, much)) };
+  const map: [string, StudyNode][] = [];
+  for (const [name, member] of node.map) {
+    if (next() < much / 3) continue;
+    const other = studyWave(next, next() < much / 6 ? node.map[Math.floor(next() * node.map.length)][1] : member, much);
+    const dot = name.indexOf('.');
+    if (dot > 0 && next() < much) map.push([name.slice(0, dot), { map: [[name.slice(dot + 1), other]] }]);
+    else if ('map' in other && other.map.length === 1 && next() < much) map.push([name + '.' + other.map[0][0], other.map[0][1]]);
+    else map.push([name, other]);
+  }
+  if (next() < much / 2) map.reverse();
+  if (next() < much / 4) map.push([STUDY_NAMES[Math.floor(next() * STUDY_NAMES.length)], { leaf: '7' }]);
+  return { map };
+}
+
+function studyJson(node: StudyNode): string {
+  if ('leaf' in node) return node.leaf;
+  return 'seq' in node ? '[' + node.seq.map(studyJson).join(',') + ']' : '{' + node.map.map(([name, member]) => JSON.stringify(name) + ':' + studyJson(member)).join(',') + '}';
+}
+
+function studyYaml(next: () => number, node: StudyNode, indent = ''): string {
+  const scalar = (text: string) => {
+    if (text === 'null') return ['null', '~', '', 'NULL'][Math.floor(next() * 4)];
+    // A string plain where it stays one, in quotes of either kind, or none
+    return text.startsWith('"') && next() < 0.5 && /^"[^"\\]*"$/.test(text) ? (/^"[a-z]/.test(text) && next() < 0.5 ? text.slice(1, -1) : '\'' + text.slice(1, -1) + '\'') : text;
+  };
+  if ('leaf' in node) return ' ' + scalar(node.leaf) + '\n';
+  const items = 'seq' in node ? node.seq : node.map;
+  if (!items.length) return 'seq' in node ? ' []\n' : ' {}\n';
+  const lines = 'seq' in node ? node.seq.map(item => '-' + studyYaml(next, item, indent + '  ')) : node.map.map(([name, member]) => '"' + name + '":' + studyYaml(next, member, indent + '  '));
+  return '\n' + lines.map(line => indent + line).join('');
+}
+
+/** A tree of rows and their fields as a CSV, its values as cells, now and
+ *  then with spaces, a row or a heading given again, or a row of a
+ *  statistic's name, or, `spans`, a heading over an interval's two columns;
+ *  or undefined where it's none */
+function studyCsv(next: () => number, node: StudyNode, spans: boolean): string | undefined {
+  if (!('map' in node) || !node.map.length || node.map.some(([, member]) => !('map' in member))) return undefined;
+  const columns = [...new Set(node.map.flatMap(([, member]) => (member as { map: [string, StudyNode][] }).map.map(([name]) => name)))];
+  if (!columns.length) return undefined;
+  const cell = (member: StudyNode | undefined) => (next() < 0.1 ? ['\u00a0', ' '][Math.floor(next() * 2)] : '') + (member && 'leaf' in member && member.leaf !== 'null' ? member.leaf.replace(/^"([^"\\]*)"$/, '$1').replaceAll('\\"', '""') : '');
+  const rows = node.map.map(([name, member]) => [name, ...columns.map(column => cell((member as { map: [string, StudyNode][] }).map.find(([own]) => own === column)?.[1]))]);
+  const header = ['id', ...columns];
+  const extra = next();
+  if (extra < 0.15) rows.push(rows[0].map((text, c) => (c && next() < 0.5 ? '9' : text)));
+  else if (extra < 0.2) { header.push(header[1]); for (const row of rows) row.push('8'); }
+  else if (extra < 0.23) rows[0][0] = 'se';
+  if (spans) { header.push('95% CI', ''); for (const row of rows) row.push('1', next() < 0.5 ? '2' : '3'); }
+  return [header, ...rows].map(row => row.join(',') + '\n').join('');
+}
+
+/** A random set's files, in order, each with its prefix= */
+function studySet(next: () => number): { files: Record<string, string>; listed: string[] } {
+  const pick = <T,>(list: T[]) => list[Math.floor(next() * list.length)];
+  const base = studyTree(next), much = pick([0, 0.05, 0.2, 0.5]);
+  const spans = next() < 0.1, first = next() < 0.5;
+  const files: Record<string, string> = {};
+  const listed: string[] = [];
+  const prefix = next() < 0.6 ? '' : pick(['m', 'm1', 'm.x', 'k0', 'k', 'conf']);
+  // A file's keys under its prefix, or named so in it
+  const under = (tree: StudyNode): StudyNode => prefix.split('.').reduceRight<StudyNode>((node, name) => ({ map: [[name, node]] }), tree);
+  for (let f = 0, n = next() < 0.03 ? 11 : pick([2, 2, 2, 3, 3, 4]); f < n; f++) {
+    const wave = f || first ? studyWave(next, base, much) : base;
+    const named = prefix && next() < 0.35;
+    const tree = named ? under(wave) : wave;
+    const csv = next() < 0.45 ? studyCsv(next, tree, spans) : undefined;
+    const yaml = !csv && next() < 0.4;
+    const name = 'f' + f + (csv ? '.csv' : yaml ? '.yaml' : '.json');
+    files['/p/' + name] = csv ?? (yaml ? studyYaml(next, tree) : studyJson(tree));
+    listed.push(name + (prefix && !named && next() < 0.9 ? ' prefix=' + prefix : ''));
+  }
+  // One of them listed twice, now and then, in one place or two
+  if (next() < 0.05) listed.push(next() < 0.5 ? pick(listed) : pick(listed).split(' ')[0] + ' prefix=k0');
+  return { files, listed };
+}
+
+function studyDocument(files: Record<string, string>, listed: string[]) {
+  const markdown = '---\nvalues: [' + listed.join(', ') + ']\n---\n';
+  const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null) };
+  return (path: string) => readValues(markdown, path, resolver);
+}
+
+describe('a document\'s values from files of one study, JSON, YAML and CSV, their keys found beside each other\'s', () => {
+  test.each([1, 2, 3, 4])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 3000 random sets (seed %d)', seed => {
+    const next = random(20261223 + seed);
+    const counts = { met: 0, three: 0, tableFirst: 0, tableLater: 0, yamlJson: 0, given: 0, differ: 0, rows: 0, laterGives: 0, shadowed: 0, terms: 0, nestedTerms: 0, lists: 0, split: 0, prefixes: 0, named: 0, wide: 0, missing: 0, many: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const { files, listed } = studySet(next);
+      const read = studyDocument(files, listed);
+      readTablesEagerly(false);
+      // Each read lazily, its keys as places, so found so
+      const kinds = listed.map(line => {
+        const text = files['/p/' + line.split(' ')[0]];
+        const flat = line.includes('.csv') ? flattenTable(text, ',') : line.includes('.yaml') ? flattenYaml(text) : flattenJson(text);
+        if ('error' in flat) throw new Error(flat.error);
+        return { places: !!flat.lazy?.tree || !!flat.lazy?.view && !flat.lazy.view.aliases && !flat.lazy.view.columnRows.size, wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
+      });
+      const set = read('/p/lazy' + i + '.md');
+      const keys = [...set.values.keys()].slice(0, 6).concat(['k0', 'k1.est', 'm.k0.est', 'm1', 'conf.low', 'std', '0', '0.est']);
+      const lazy = orderedSnapshot(set, keys);
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(read('/p/eager' + i + '.md'), keys);
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      if (!kinds.every(kind => kind.places) || kinds.every(kind => kind.table)) continue;
+      const given = lazy.warnings.some(warning => / is already given by /.test(warning));
+      const differ = lazy.conflicts.filter(([, message]) => /^Value .* but .* so it shows/.test(message));
+      const rows = lazy.conflicts.filter(([, message]) => /^Row .* is given by /.test(message));
+      if (!given && !differ.length && !lazy.shadowed.length) continue;
+      const both = [...differ, ...rows].map(([key]) => key);
+      counts.met++;
+      if (listed.length > 2) counts.three++;
+      if (kinds[0].table) counts.tableFirst++;
+      if (kinds.at(-1)!.table) counts.tableLater++;
+      if (kinds.some(kind => kind.yaml) && kinds.some(kind => !kind.yaml && !kind.table)) counts.yamlJson++;
+      if (given) counts.given++;
+      if (differ.length) counts.differ++;
+      if (rows.length) counts.rows++;
+      if (rows.some(([, message]) => !message.includes('given by /p/f0'))) counts.laterGives++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (both.some(key => /(?:^|\.)k\d\./.test(key)) && Object.values(files).some(text => /"?(?:term|_row)"?:/.test(text))) counts.terms++;
+      if (both.some(key => /k\d\..*(?:^|\.)k\d\./.test(key))) counts.nestedTerms++;
+      if (rows.some(([key]) => set.rows.get(key) && [...set.rows.get(key)!.fields.values()].some(field => field.list))) counts.lists++;
+      if (Object.values(files).some(text => /conf\.low/.test(text)) && Object.values(files).some(text => /"conf"/.test(text)) && both.some(key => key.includes('conf.low'))) counts.split++;
+      if (listed.every(line => line.includes(' prefix='))) counts.prefixes++;
+      if (listed.some(line => line.includes(' prefix=')) && listed.some(line => !line.includes(' prefix='))) counts.named++;
+      if (kinds.filter(kind => kind.wide).length > 1) counts.wide++;
+      if (listed.length > 9) counts.many++;
+      if (/(?:null|~)/.test(Object.values(files).join(''))) counts.missing++;
+    }
+    // Enough of each kind to test them at all
+    const floors: typeof counts = { met: 1500, three: 800, tableFirst: 170, tableLater: 160, yamlJson: 750, given: 1400, differ: 900, rows: 600, laterGives: 50, shadowed: 50, terms: 170, nestedTerms: 8, lists: 160, split: 70, prefixes: 120, named: 350, wide: 30, missing: 800, many: 25 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  // Documents the random ones seldom are, each with what its warnings or
+  // conflicts have
+  const wideOf = (more: string) => '{' + Array.from({ length: 20 }, (_, i) => '"n' + i + '":{"v":1}').join(',') + ',' + more + '}';
+  test.each<[string, [string, string][], string]>([
+    ['a file listed again with a prefix, whose own rows differ', [['a.json', '{"k0":{"v":1},"m":{"k0":{"v":2}}}'], ['a.json prefix=m', '']], 'Value `m.k0.v` is `2`'],
+    ['a file listed twice, a third\'s row giving a field only the second\'s does', [['a.json', '{"k0":{"v":1,"w":5},"m":{"k0":{"v":2}}}'], ['a.json prefix=m', ''], ['b.json prefix=m', '{"k0":{"w":6}}']], 'Value `m.k0.w` is `5`'],
+    ['a row whose later field another file gives', [['a.json', '{"k0":{"v":1}}'], ['b.json', '{"k0":{"w":1}}'], ['c.json', '{"k0":{"v":1,"w":2}}']], 'Row `k0` is given by /p/b.json and c.json'],
+    ['a row both of whose fields differ, of two files', [['a.json', '{"k0":{"v":1}}'], ['b.json', '{"k0":{"w":1}}'], ['c.json', '{"k0":{"w":2,"v":2}}']], 'Row `k0` is given by'],
+    ['a record\'s term in the one record of another list', [['a.json', '[{"term":"k0","x":[{"term":"k1","y":1}]}]'], ['b.json', '[{"term":"k0","x":[{"term":"k1","y":2}]}]']], 'Value `x.k1.y` is `1`'],
+    ['a row beside a table\'s nameless bound\'s', [['a.csv', 'id,v,95% CI,\nk0,1,2,3\n'], ['b.json', '{"k0":{"v":1,"_D":4}}']], 'Row `k0` is given by'],
+    ['true and "true", and 1 and "1"', [['a.json', '{"k0":{"v":true,"w":1}}'], ['b.json', '{"k0":{"v":"true","w":"1"}}']], 'Value `k0.w` is `1`'],
+    ['names of one hash, in objects of many', [['a.json', wideOf('"costarring":{"v":1},"declinate":{"v":1}')], ['b.json', wideOf('"liquid":{"v":2},"declinate":{"v":3}')]], 'Value `declinate.v` is `1`'],
+    ['a row an earlier value shadows, given again', [['a.json', '{"k0":1}'], ['b.json', '{"k0":{"v":1}}'], ['c.json', '{"k0":{"v":2}}']], 'Value `k0.v` is `1`'],
+    ['a name with a dot beside a list\'s place', [['a.json', '{"x":[{"v":1},{"v":2}]}'], ['b.json', '{"x":{"1.v":3}}']], 'Value `x.1.v` is `2`'],
+    ['a name with a dot beside a record\'s term', [['a.json', '{"x":[{"term":"k1","v":1},{"term":"k2","v":1}]}'], ['b.json', '{"x":{"k2.v":2}}']], 'Value `x.k2.v` is `1`'],
+    ['a name with a dot beside the one record\'s term', [['a.json', '{"x":[{"term":"k1","v":1}]}'], ['b.json', '{"x":{"k1.v":2}}']], 'Value `x.k1.v` is `1`'],
+    ['a name with a dot beside the one record\'s place', [['a.json', '{"x":[{"term":"k1","v":1}]}'], ['b.json', '{"x":{"0.v":2}}']], 'Value `x.0.v` is `1`'],
+    ['the one record of a file by its place', [['a.json', '[{"term":"k1","v":1}]'], ['b.json', '{"0":{"v":2}}']], 'Value `0.v` is `1`'],
+    ['a list, and a row, of one key', [['a.json', '{"k0":[1,2]}'], ['b.json', '{"k0":{"0":1,"1":3}}']], 'Value `k0.1` is `2`'],
+    ['a name with a dot that\'s two of another\'s, below a prefix', [['a.json prefix=m.x', '{"conf":{"low":1}}'], ['b.json', '{"m":{"x":{"conf.low":2}}}']], 'Value `m.x.conf.low` is `1`'],
+  ])('agree on %s', (_, listing, has) => {
+    const files = Object.fromEntries(listing.filter(([, text]) => text).map(([name, text]) => ['/p/' + name.split(' ')[0], text]));
+    const read = studyDocument(files, listing.map(([name]) => name));
+    const keys = ['k0', 'k0.v', 'k0.w', 'm.k0', 'x.k1.y', 'costarring.v', 'liquid.v'];
+    readTablesEagerly(true);
+    const eager = orderedSnapshot(read('/p/eager.md'), keys);
+    readTablesEagerly(false);
+    const lazy = orderedSnapshot(read('/p/lazy.md'), keys);
+    expect(lazy).toEqual(eager);
+    expect([...lazy.warnings, ...lazy.conflicts.map(([, message]) => message)].join('\n')).toContain(has);
+  });
+
+  test('is read in time in its files\' number and its names\' lengths', () => {
+    const name = (i: number, f: number) => 'a' + i + '.' + 'b.'.repeat(4000) + i + 'f' + f;
+    const long = Array.from({ length: 2 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [name(i % 7, f) + i, { v: 1 }]))));
+    // 1000 files of the same rows, the last's values changed, and 400 of
+    // rows apart
+    const same = Array.from({ length: 1000 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['k' + i, { v: i, w: f < 999 ? 1 : 2 }]))));
+    const apart = Array.from({ length: 400 }, (_, f) => JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['k' + f + '_' + i, { v: i }]))));
+    // A row of 200,000 fields, none in the first file's, and the second's of
+    // as many that are rows of their own
+    const many = (letter: string, value: string) => Array.from({ length: 200_000 }, (_, i) => '"' + letter + i + '":' + value).join(',');
+    const wide = ['{"r":{"a":1}}', '{"r":{' + many('x', '{}') + ',"z":1}}', '{"r":{' + many('y', '1') + '}}'];
+    for (const [name, texts] of Object.entries({ long, same, apart, wide })) {
+      const files = Object.fromEntries(texts.map((text, f) => ['/p/' + name + f + '.json', text]));
+      const start = performance.now();
+      const set = studyDocument(files, texts.map((_, f) => name + f + '.json'))('/p/' + name + '.md');
+      // Under 0.3 s, where a look in each file for each key takes 9 for `same`
+      expect([name, performance.now() - start < 6000]).toEqual([name, true]);
+      expect(set.conflicts.has('k3.w')).toBe(name === 'same');
+    }
+  }, 120_000);
+
+  test('keeps nothing of each of its files for each other once read', () => {
+    // 1000 files of one name nested 60 deep, 370 KB, and 200 tables of the
+    // same 1000 ids
+    const nested = Array.from({ length: 1000 }, (_, f) => '{"a":'.repeat(60) + '{"m' + f + '":1}' + '}'.repeat(60));
+    const tables = Array.from({ length: 200 }, (_, f) => 'id,v\n' + Array.from({ length: 1000 }, (_, i) => 'r' + i + ',' + f).join('\n') + '\n');
+    const held = () => {
+      Bun.gc(true);
+      const { heapUsed, external } = process.memoryUsage();
+      return (heapUsed + external) / 2 ** 20;
+    };
+    // MB: 8 and 29, where a table of each file by each other held 611 and 107
+    for (const [ending, texts, most] of [['json', nested, 60], ['csv', tables, 60]] as const) {
+      const files = Object.fromEntries(texts.map((text, f) => ['/p/kept' + f + '.' + ending, text]));
+      const read = studyDocument(files, texts.map((_, f) => 'kept' + f + '.' + ending));
+      const before = held();
+      const set = read('/p/kept.' + ending + '.md');
+      const kept = held() - before;
+      expect([ending, set.files.length, kept < most ? 'little' : kept]).toEqual([ending, texts.length, 'little']);
+    }
+  }, 120_000);
+});
+
 describe('a values file read eagerly', () => {
   test.each(EAGER_REASONS)('for %s, as of %j, is told why', (reason, text, read) => {
     const reasons: EagerReason[] = [];

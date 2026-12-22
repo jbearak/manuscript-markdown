@@ -19,7 +19,8 @@ import { numberPart } from './value-cell';
 import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
 import { pushAll } from './arrays';
 import { yamlScalar } from './yaml-scalar';
-import { TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
+import { READ_MISSING, READ_NUMBER, READ_OTHER, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
+import { HashFilter, isAsciiSpace, isPlace, keyHash, Meeting, NodeMarks, sameValue, TableTree, TapeTree } from './value-meet';
 import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
@@ -459,7 +460,10 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Whether a file read so far gives a key of a first part (see
   // LazyTable), each file asked, as a lazy table tells it of its rows'
   // keys without a string each
-  const earlierTops: ((top: string) => boolean)[] = [];
+  const earlierTops: { has(top: string, hash: number): boolean; all(): Iterable<string> }[] = [];
+  // Past a few files, those parts' hashes, of the first `hashed` of them,
+  // by which most of a later file's are told none's without each asked
+  let topHashes: HashFilter | undefined, hashed = 0;
   const addValue = (key: string, field: Field, file: string) => {
     set.values.set(key, field.value);
     set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
@@ -575,11 +579,25 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // gone through only where there's an earlier file or a later one
     const lazy = read.lazy;
     const ownTops = lazy && (() => file.prefix ? [firstPart(file.prefix)] : lazy.tops());
-    let meets = !!loaded.length;
-    if (ownTops && meets) {
-      meets = false;
-      for (const top of ownTops()) if (earlierTops.some(has => has(top))) { meets = true; break; }
+    // Those earlier files, by their places in rowFiles
+    let near: number[] = [];
+    if (ownTops && loaded.length) {
+      const rest = [...earlierTops.keys()];
+      if (rest.length >= FILTERED_FILES) {
+        topHashes ??= new HashFilter();
+        for (; hashed < rest.length; hashed++) for (const top of earlierTops[hashed].all()) topHashes.add(keyHash(top));
+      }
+      for (const top of ownTops()) {
+        const hash = keyHash(top);
+        if (topHashes && !topHashes.has(hash)) continue;
+        for (let k = rest.length - 1; k >= 0; k--) {
+          if (earlierTops[rest[k]].has(top, hash)) near.push(rest.splice(k, 1)[0]);
+        }
+        if (!rest.length) break;
+      }
+      near.sort((a, b) => a - b);
     }
+    const meets = lazy ? near.length > 0 : !!loaded.length;
     const rowMarks = new ConflictMarks(read, true);
     const givenBy = (full: string, by: string) => 'Row `' + full + '` is given by ' + by + ' and ' + file.path + ' with different values, so it shows its shortcode. Give one file a prefix=.';
     if (lazyTables) conflictLayers.push(rowMarks.layer(prefix, (full, by) => givenBy(full, set.files[by - 1])));
@@ -588,7 +606,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // alias, none of whose rows' keys has a dot, as two waves of one
     // study's ids are, compared by row and column, each row looked for once
     // in each earlier table, for its row here and its values below
-    const { view, met } = meets ? meetingRows(rowFiles, mine) : {};
+    const { view, met: rowsMet } = meets ? meetingRows(rowFiles, mine) : {};
+    let met = rowsMet;
     const columns = !!view && rowFiles.some(other => other.lazy!.view!.columnRows.size);
     const columnGives = (key: string) => rowFiles.some(other => other.lazy!.view!.columnRows.has(key));
     // No function made in these loops, or a function whose variables it
@@ -606,7 +625,28 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         if (by !== undefined) rowMarks.set(key, set.files.indexOf(by) + 1);
       } else if (first.file !== absolute && viewsDisagree(first.lazy!.view!, met![i][n], view, r)) rowMarks.setCell(r, 0, set.files.indexOf(first.file) + 1);
     }
-    for (const key of read.lazy && !meets ? [] : view ? view.columnRows.keys() : read.rows.keys()) {
+    // Else, where each file that may give one of its keys has its keys as
+    // places, by those (see Meeting), its rows here and its values below;
+    // but a row an earlier file gives as a value or list, by its key
+    const ownTree = meets && !view ? keyTree(lazy) : undefined;
+    let nearTrees = ownTree ? near.map(i => keyTree(rowFiles[i].lazy)) : [];
+    const meeting = ownTree && nearTrees.every(tree => !!tree)
+      ? new Meeting(ownTree, file.prefix ?? '', near.map((i, k) => ({ tree: nearTrees[k]!, prefix: rowFiles[i].prefix.slice(0, -1) }))) : undefined;
+    // Whether the set may have a conflict of a key both files give
+    const conflicted = crossed || nearTrees.some(tree => tree?.conflicts);
+    const metAsValues: string[] = [];
+    meeting?.rows(meeting => {
+      if (meeting.first < 0 || set.shadowedRows.size && set.shadowedRows.has(meeting.key)) {
+        metAsValues.push(meeting.key.slice(prefix.length));
+        return;
+      }
+      const first = rowFiles[near[meeting.first]];
+      const differs = first.file === absolute ? undefined : meeting.rowDiffers();
+      if (!differs || conflicted && set.conflicts.has(meeting.key)) return;
+      const by = differs === 'first' ? first.file : rowConflict(rowFiles, mine, meeting.key);
+      if (by !== undefined) rowMarks.setCell(meeting.id, meeting.variant, set.files.indexOf(by) + 1);
+    });
+    for (const key of read.lazy && !meets ? [] : view ? view.columnRows.keys() : meeting ? metAsValues : read.rows.keys()) {
       const full = fullKey(key);
       if (lazyTables) {
         // No row of an earlier file made to tell whether there's one
@@ -688,8 +728,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (index < files.length - 1) {
       if (lazy && file.prefix) {
         const own = firstPart(file.prefix);
-        earlierTops.push(top => top === own);
-      } else if (lazy?.hasTop) earlierTops.push(top => lazy.hasTop!(top));
+        earlierTops.push({ has: top => top === own, all: () => [own] });
+      } else if (lazy?.hasTop) earlierTops.push({ has: (top, hash) => lazy.hasTop!(top, hash), all: () => lazy.tops() });
       else {
         // Made once, of a lazy file that lists them, the first time a later
         // file's are looked for, or of an eager file's keys
@@ -701,7 +741,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
           return set;
         };
         if (!lazy) own = made();
-        earlierTops.push(top => (own ??= made()).has(top));
+        earlierTops.push({ has: top => (own ??= made()).has(top), all: () => own ??= made() });
       }
     }
     // Its values an earlier file gives alike, of which the first
@@ -766,7 +806,22 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         }
       }
     }
-    for (const key of read.lazy && (!earlierFiles || byCells) ? [] : read.values.keys()) {
+    meeting?.values(meeting => {
+      const { id, variant, same } = meeting;
+      // This file's own two values, as above; a one-column table's row's
+      // key alone, its row's too, may have its row's conflict
+      const twice = !!lazy!.view?.conflictAt?.(id, variant);
+      const known = (!same || twice) && (conflicted || !!lazy!.view && variant === 0) && set.conflicts.has(meeting.key);
+      if (same && (!twice || known)) {
+        if (++given <= MAX_REPEAT_WARNINGS) set.warnings.push('Value `' + meeting.key + '` in ' + file.path + ' is already given by ' + rowFiles[near[meeting.first]].file + ', which is used.');
+        return;
+      }
+      if (known) return;
+      const mark = twice ? OWN : DIFFERS;
+      valueMarks.setCell(id, variant, mark);
+      if (++differ <= MAX_REPEAT_WARNINGS) set.warnings.push(messageOf(meeting.key, mark));
+    });
+    for (const key of read.lazy && (!earlierFiles || byCells || meeting) ? [] : read.values.keys()) {
       const full = fullKey(key);
       if (read.lazy && !set.values.has(full)) continue;
       // A lazy file's value, and the earlier file's, made for the
@@ -795,6 +850,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       addValue(full, entry!, absolute);
     }
+    // What was as large as the earlier files are many let go, as what the set
+    // keeps of this file, its conflicts' messages, holds what's named here
+    near = [];
+    nearTrees = [];
+    met = undefined;
     if (differ > MAX_REPEAT_WARNINGS) set.warnings.push((differ - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' differ from an earlier file\'s, so each shows its shortcode. Give one file a prefix= to keep both.');
     if (given > MAX_REPEAT_WARNINGS) set.warnings.push((given - MAX_REPEAT_WARNINGS) + ' more values in ' + file.path + ' are already given by an earlier file, which is used. Give one file a prefix= to keep both.');
     if (read.lazy) {
@@ -1349,8 +1409,9 @@ class CellMarks {
 }
 
 /** A number for some of a file's keys, each 0 but where it's set: a lazy
- *  table's by its cells' places (see CellMarks), `setCell` a row's
- *  column's, without its key */
+ *  table's by its cells' places (see CellMarks), or a JSON or YAML file's
+ *  by its nodes' (see NodeMarks), `setCell` a row's column's, or a node's
+ *  and how its key names it, without its key */
 interface KeyMarks { get(key: string): number | undefined; set(key: string, mark: number): void; setCell?(r: number, c: number, mark: number): void }
 
 /**
@@ -1383,6 +1444,10 @@ class ConflictMarks {
     };
   }
 }
+
+/** The files past which a later one's keys' first parts are looked for in
+ *  all of theirs at once first (see HashFilter) */
+const FILTERED_FILES = 8;
 
 /** A values file's rows, after its prefix, by which a later file's rows
  *  are compared with it, and, where it's read lazily, its reader, which
@@ -1554,18 +1619,6 @@ function sameField(a: Field, b: Field): boolean {
   return sameValue(a.value, b.value);
 }
 
-/** Whether two values are the same: of one kind, with the same text */
-function sameValue(a: Value, b: Value): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === 'missing') return true;
-  // Two cells a format shows alike, as 0.12341 and 0.12449 as 0.12, differ
-  // where a style or digits= reads their numbers
-  const x = a.kind === 'number' ? a.excel?.raw : undefined;
-  const y = b.kind === 'number' ? b.excel?.raw : undefined;
-  if (x !== undefined && y !== undefined) return x === y;
-  return a.text === (b as { text: string }).text;
-}
-
 /** A value's text for a warning, as `1.2`, or `empty` */
 function shownText(value: Value): string {
   return value.kind === 'missing' ? 'empty' : '`' + (value.text.length > 40 ? value.text.slice(0, 40) + '…' : value.text) + '`';
@@ -1698,8 +1751,13 @@ function jsonTree(text: string): ValueTree | { error: string } {
   }
 }
 
-/** A JSON leaf's kind, as scanJson records it, each after TAPE_ARRAY */
-const J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6;
+/** A JSON leaf's kind, as scanJson records it, each after TAPE_ARRAY: a
+ *  string with no escape or with one, apart. A leaf's `first` is where it
+ *  ends */
+const J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6, J_ESCAPED = 7;
+
+/** How each kind's text is read, by the kind (see READ_OTHER) */
+const JSON_READS = [READ_OTHER, READ_OTHER, READ_QUOTED, READ_NUMBER, READ_STRING, READ_STRING, READ_MISSING, READ_OTHER];
 
 /** What scanJson and tapeKeys throw where lazyValues doesn't read a text,
  *  which jsonTree or the YAML reader, and flattenTree, then read, with
@@ -1733,11 +1791,6 @@ function startsName(rest: string, head: string): boolean {
  *  part, or one the other's start before a dot, as `conf` and `conf.low` */
 function partsMeet(a: string, b: string): boolean {
   return a.length <= b.length ? startsName(b, a) : startsName(a, b);
-}
-
-/** Whether `head` is an array's place, as `3`, of an array of `count` */
-function isPlace(head: string, count: number): boolean {
-  return /^(?:0|[1-9]\d*)$/.test(head) && Number(head) < count;
 }
 
 /** A JSON string's text, from its opening quote at `open`, which
@@ -1884,7 +1937,8 @@ function scanJson(text: string): ValueTape {
     }
     if (c === 34) {
       const id = tape.node(J_STRING, at, line);
-      string();
+      if (string()) tape.kind[id] = J_ESCAPED;
+      tape.first[id] = at;
       return id;
     }
     if (c === 45 || isDigit(c)) {
@@ -1897,7 +1951,7 @@ function scanJson(text: string): ValueTape {
     }
     for (const [word, k] of [['true', J_TRUE], ['false', J_FALSE], ['null', J_NULL]] as const) {
       if (text.startsWith(word, at)) {
-        const id = tape.node(k, at, line);
+        const id = tape.leaf(k, at, at + word.length, line);
         at += word.length;
         return id;
       }
@@ -1907,14 +1961,15 @@ function scanJson(text: string): ValueTape {
   value(0);
   space();
   if (at < length) throw NOT_LAZY;
-  return tape.finish(jsonLeaf);
+  return tape.finish(jsonLeaf, JSON_READS);
 }
 
 /** A leaf's value, of a tape scanJson wrote: a number with its text as
  *  written, true and false as text, and null missing */
 function jsonLeaf(tape: ValueTape, id: number): Value {
   const k = tape.kind[id];
-  if (k === J_STRING) return { kind: 'string', text: jsonString(tape.text, tape.start[id]) };
+  if (k === J_STRING) return { kind: 'string', text: tape.text.slice(tape.start[id] + 1, tape.first[id] - 1) };
+  if (k === J_ESCAPED) return { kind: 'string', text: jsonString(tape.text, tape.start[id]) };
   if (k === J_NUMBER) return { kind: 'number', text: tape.text.slice(tape.start[id], tape.first[id]) };
   if (k === J_NULL) return { kind: 'missing' };
   return { kind: 'string', text: k === J_TRUE ? 'true' : 'false' };
@@ -2091,26 +2146,17 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     if (error instanceof NotLazy) return { eager: error.reason };
     throw error;
   }
-  const { kind, line, name, first, children } = tape;
+  const { kind, line, name } = tape;
   const { key: part, terms } = keys;
-  const count = (id: number) => children[first[id]];
-  const child = (id: number, k: number) => children[first[id] + 1 + k];
+  // Its nodes, as an earlier or later file's keys are found beside its
+  const tree = new TapeTree(tape, part, terms, key => locate(key));
+  const count = (id: number) => tree.count(id);
+  const child = (id: number, k: number) => tree.child(id, k);
   const join = (key: string, next: string) => key ? key + '.' + next : next;
-  const isLeaf = (id: number) => kind[id] > TAPE_ARRAY;
-  // Past a one-item array, as jsonlite writes a number without auto_unbox
-  const unwrapped = (id: number) => {
-    while (kind[id] === TAPE_ARRAY && count(id) === 1) id = child(id, 0);
-    return id;
-  };
-  const isList = (id: number) => kind[id] === TAPE_ARRAY && count(id) === 2 && isLeaf(child(id, 0)) && isLeaf(child(id, 1));
-  // Whether an object has a field: a member that's a value or a list of two
-  const hasField = (id: number) => {
-    for (let k = 0; k < count(id); k++) {
-      const member = unwrapped(child(id, k));
-      if (isLeaf(member) || isList(member)) return true;
-    }
-    return false;
-  };
+  const isLeaf = (id: number) => tree.isLeafNode(id);
+  const unwrapped = (id: number) => tree.unwrapped(id);
+  const isList = (id: number) => tree.isListNode(id);
+  const hasField = (id: number) => tree.hasField(id);
   // Each leaf's field, with the parent and name of its own place, which
   // the rows that hold it share, as flattenTree's leaf is one object
   const fields = new Map<number, FlatField>();
@@ -2133,21 +2179,20 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     if (!isList(inner)) return undefined;
     return { line: line[child(inner, 0)], value: { kind: 'missing' }, list: [fieldAt(child(inner, 0)), fieldAt(child(inner, 1))] };
   };
-  // A large object's members by name, made the first time one is looked for
-  const byName = new Map<number, Map<string, number>>();
-  /** A node lazyValues finds by its key (see locateFrom) */
-  interface Place { id: number; key: string; parent?: string; ownParent?: string; member?: string; own: string; named: boolean }
+  /** A node lazyValues finds by its key (see locateFrom): `variant`, how
+   *  its key names it, 0 where no record's term did (see NodeMarks) */
+  interface Place { id: number; key: string; parent?: string; ownParent?: string; member?: string; own: string; variant: number }
   // Each of `names`, an object's members' or an array's terms, that `rest`
   // starts with, itself first, then by length, of which only one gives
   // the key, as no two of their keys are the same (see tapeKeys), as a
   // term `1.foreign` beside a record's place `1`, or a field `x.1` beside
   // a field `x`
-  const headsIn = (names: Map<string, unknown>, rest: string): string[] => {
+  const headsIn = (terms: Map<string, number>, rest: string): string[] => {
     const out: string[] = [];
-    if (names.has(rest)) out.push(rest);
+    if (terms.has(rest)) out.push(rest);
     for (let dot = rest.indexOf('.'); dot >= 0; dot = rest.indexOf('.', dot + 1)) {
       const head = rest.slice(0, dot);
-      if (names.has(head)) out.push(head);
+      if (terms.has(head)) out.push(head);
     }
     return out;
   };
@@ -2158,42 +2203,39 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
       for (let k = 0; k < n; k++) if (startsName(rest, part[name[child(id, k)]])) out.push(child(id, k));
       return out;
     }
-    let names = byName.get(id);
-    if (!names) {
-      names = new Map();
-      for (let k = 0; k < n; k++) names.set(part[name[child(id, k)]], child(id, k));
-      byName.set(id, names);
-    }
-    return headsIn(names, rest).map(head => names.get(head)!);
+    const whole = tree.member(id, rest, -1);
+    return whole >= 0 ? [whole, ...tree.starting(id, rest)] : [...tree.starting(id, rest)];
   };
   /**
    * The node at `rest` from node `id`, at key `key`, as flattenTree visits
    * it: with the key's parent and the member's name there, and those of
    * its own place, `own`, which a record's term doesn't give, whether a
-   * record's term gave it (`named`). Where a key's part may be two names,
+   * record's term gave it (`variant`, past `above` arrays keyed by them).
+   * Where a key's part may be two names,
    * as a term `1.foreign` or a place `1` and a field `foreign`, each is
    * tried, of which only one gives the key.
    */
-  const locateFrom = (id: number, rest: string, key: string, own: string, named: boolean, parent?: string, ownParent?: string, member?: string): Place | undefined => {
+  const locateFrom = (id: number, rest: string, key: string, own: string, variant: number, above: number, parent?: string, ownParent?: string, member?: string): Place | undefined => {
     const past = (by: string) => (rest.length === by.length ? '' : rest.slice(by.length + 1));
     for (;;) {
       const k = kind[id];
       if (k === TAPE_ARRAY && count(id) === 1) {
         const record = child(id, 0);
-        const alias = !named && rest ? terms.get(id) : undefined;
+        const alias = !variant && rest ? terms.get(id) : undefined;
         const term = alias?.keys().next().value;
         const by = term === undefined ? undefined : startsName(rest, '0') ? '0' : startsName(rest, term) ? term : undefined;
         // A one-record array's record by its place and term, whose own
         // place is the array's
-        if (by !== undefined) return locateFrom(record, past(by), join(key, by), own, true);
+        if (by !== undefined) return locateFrom(record, past(by), join(key, by), own, 1 + 2 * above + (by === '0' ? 0 : 1), above + 1);
+        if (alias) above++;
         id = record;
         continue;
       }
-      if (!rest) return { id, key, parent, ownParent, member, own, named };
+      if (!rest) return { id, key, parent, ownParent, member, own, variant };
       if (k === TAPE_OBJECT) {
         for (const next of membersOf(id, rest)) {
           const m = part[name[next]];
-          const found = locateFrom(next, past(m), join(key, m), join(own, m), named, key || undefined, own || undefined, m);
+          const found = locateFrom(next, past(m), join(key, m), join(own, m), variant, above, key || undefined, own || undefined, m);
           if (found) return found;
         }
         return undefined;
@@ -2201,16 +2243,16 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
       if (k !== TAPE_ARRAY) return undefined;
       const dot = rest.indexOf('.');
       const head = dot < 0 ? rest : rest.slice(0, dot);
+      // A data frame's record by its place, or its term
+      const alias = variant ? undefined : terms.get(id);
       if (isPlace(head, count(id))) {
-        const found = locateFrom(child(id, Number(head)), past(head), join(key, head), join(own, head), named);
+        const found = locateFrom(child(id, Number(head)), past(head), join(key, head), join(own, head), variant, above + (alias ? 1 : 0));
         if (found) return found;
       }
-      // A data frame's record by its term
-      const alias = named ? undefined : terms.get(id);
       if (!alias) return undefined;
       for (const term of headsIn(alias, rest)) {
         const place = alias.get(term)!;
-        const found = locateFrom(child(id, place), past(term), join(key, term), join(own, String(place)), true);
+        const found = locateFrom(child(id, place), past(term), join(key, term), join(own, String(place)), 1 + 2 * above, above + 1);
         if (found) return found;
       }
       return undefined;
@@ -2218,7 +2260,7 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
   };
   const locate = (full: string) => {
     if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
-    return locateFrom(0, full, '', '', false);
+    return locateFrom(0, full, '', '', 0, 0);
   };
   // A record's leaf by its term, a copy whose parent is the term's, as
   // flattenTree copies it
@@ -2227,7 +2269,7 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     const place = locate(key);
     if (!place || !isLeaf(place.id)) return undefined;
     const own = fieldAt(place.id, place.ownParent, place.member);
-    if (!place.named || !place.parent) return own;
+    if (!place.variant || !place.parent) return own;
     let copy = copies.get(key);
     if (!copy) copies.set(key, copy = { ...own, parent: place.parent, name: place.member });
     return copy;
@@ -2255,6 +2297,40 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     const place = locate(key);
     return !!place && kind[place.id] === TAPE_OBJECT && hasField(place.id);
   });
+  // A value's and a row's, made for one comparison and not kept
+  const peekValue = (key: string): Value | undefined => {
+    const place = locate(key);
+    return place && isLeaf(place.id) ? fields.get(place.id)?.value ?? tape.value(place.id) : undefined;
+  };
+  const peekRow = (key: string): ValueRow | undefined => {
+    const kept = rowCache.get(key);
+    if (kept) return kept;
+    const place = locate(key);
+    if (!place || kind[place.id] !== TAPE_OBJECT) return undefined;
+    const peek = (id: number): Field => ({ value: tape.value(id), line: line[id] });
+    const index = new Map<string, Field>();
+    for (let k = 0; k < count(place.id); k++) {
+      const inner = unwrapped(child(place.id, k));
+      const field = isLeaf(inner) ? peek(inner) : isList(inner) ? { line: 0, value: { kind: 'missing' as const }, list: [peek(child(inner, 0)), peek(child(inner, 1))] } : undefined;
+      if (field) index.set(part[name[child(place.id, k)]], field);
+    }
+    return index.size ? { fields: index, line: line[place.id] } : undefined;
+  };
+  // Its keys' marks, by their nodes (see NodeMarks)
+  const marks = (): KeyMarks => {
+    const nodes = new NodeMarks(tape.size);
+    return {
+      get(key) {
+        const place = locate(key);
+        return place ? nodes.get(place.id, place.variant) : 0;
+      },
+      set(key, mark) {
+        const place = locate(key)!;
+        nodes.set(place.id, place.variant, mark);
+      },
+      setCell: (id, variant, mark) => nodes.set(id, variant, mark),
+    };
+  };
   const listCache = new Map<string, FlatField>();
   const lists = new LazyMap<FlatField>(key => {
     let list = listCache.get(key);
@@ -2290,6 +2366,21 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     for (let k = 0; k < n; k++) yield* walk(child(id, k), join(key, String(k)), named, of);
     if (alias) for (const [term, k] of alias) yield* walk(child(id, k), join(key, term), true, of);
   }
+  // The first parts of its first names that have a dot, made once
+  let firstParts: Set<string> | undefined;
+  const dottedTops = () => {
+    if (!firstParts) {
+      firstParts = new Set();
+      for (let id = 0; !isLeaf(id); id = child(id, 0)) {
+        const n = count(id);
+        const object = kind[id] === TAPE_OBJECT;
+        if (object) for (let k = 0; k < n; k++) if (part[name[child(id, k)]].includes('.')) firstParts.add(firstPart(part[name[child(id, k)]]));
+        for (const term of terms.get(id)?.keys() ?? []) if (term.includes('.')) firstParts.add(firstPart(term));
+        if (object || n !== 1) break;
+      }
+    }
+    return firstParts;
+  };
   // Its rows' fields' names, for a values file line's defaults: every
   // object's but the top level's, unless a one-record array's term keys it
   let columns: Set<string> | undefined;
@@ -2310,28 +2401,39 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
       return columns;
     },
     // As walk keys them: an object's members, a one-record array's record's
-    // keys with its place and term, a longer one's places and terms
-    tops() {
-      const out = new Set<string>();
-      const from = (id: number): void => {
-        if (isLeaf(id)) return;
+    // keys with its place and term, a longer one's places and terms, each
+    // once or more
+    *tops() {
+      for (let id = 0; !isLeaf(id); id = child(id, 0)) {
         const n = count(id);
         if (kind[id] === TAPE_OBJECT) {
-          for (let k = 0; k < n; k++) out.add(firstPart(part[name[child(id, k)]]));
+          for (let k = 0; k < n; k++) yield firstPart(part[name[child(id, k)]]);
           return;
         }
+        if (n !== 1) for (let k = 0; k < n; k++) yield String(k);
         const alias = terms.get(id);
-        if (n === 1) {
-          from(child(id, 0));
-          if (alias) { out.add('0'); out.add(firstPart(alias.keys().next().value!)); }
-          return;
+        if (alias) {
+          if (n === 1) yield '0';
+          for (const term of alias.keys()) yield firstPart(term);
         }
-        for (let k = 0; k < n; k++) out.add(String(k));
-        if (alias) for (const term of alias.keys()) out.add(firstPart(term));
-      };
-      from(0);
-      return out;
+        if (n !== 1) return;
+      }
     },
+    hasTop(top, hash) {
+      for (let id = 0; !isLeaf(id); id = child(id, 0)) {
+        const n = count(id);
+        if (kind[id] === TAPE_OBJECT) return tree.member(id, top, -1, hash) >= 0 || dottedTops().has(top);
+        const alias = terms.get(id);
+        if (n === 1 ? !!alias && top === '0' : isPlace(top, n)) return true;
+        if (alias && (alias.has(top) || dottedTops().has(top))) return true;
+        if (n !== 1) return false;
+      }
+      return false;
+    },
+    peekValue,
+    peekRow,
+    marks,
+    tree,
   };
   return { values, lists, rows, warnings: [], lazy };
 }
@@ -3287,13 +3389,27 @@ export interface LazyTable {
    *  without the keys themselves */
   tops(): Iterable<string>;
   /** Whether one of its keys' first parts is `top`, told without listing
-   *  them, as a table's rows' keys are many, where the reader can tell */
-  hasTop?(top: string): boolean;
+   *  them, as a table's rows' keys are many, where the reader can tell;
+   *  `hash`, its keyHash, made once for the files it's looked for in */
+  hasTop?(top: string, hash: number): boolean;
   /** A table's rows and columns, where none of its rows' keys has a dot */
   view?: TableView;
+  /** Its keys as places, by which a file's keys are found beside
+   *  another's (see Meeting), a table's made as it's first asked for (see
+   *  keyTree) */
+  tree?: TapeTree | TableTree;
   /** Numbers for its rows' keys (`rows`), or its values', kept by their
-   *  cells' places, none set yet */
+   *  cells' or nodes' places, none set yet */
   marks?(rows: boolean): KeyMarks;
+}
+
+/** A file's keys as places (see KeyTree), or undefined where it has none:
+ *  a workbook, or a table one of whose rows' keys has a dot, that has a
+ *  format alias or that's read by column too */
+function keyTree(lazy: LazyTable | undefined): TapeTree | TableTree | undefined {
+  const view = lazy?.view;
+  if (view && !lazy.tree && !view.aliases && view.names.length && !view.columnRows.size) lazy.tree = new TableTree(view);
+  return lazy?.tree;
 }
 
 /** A key's part to its first dot */
@@ -3383,12 +3499,6 @@ interface TableGrid {
   place?(r: number, c: number): string;
 }
 
-/** Whether a character is a space, tab or line end of ASCII's, which
- *  trim() takes from a cell's text */
-function isAsciiSpace(code: number): boolean {
-  return code === 32 || code >= 9 && code <= 13;
-}
-
 /** Whether two CSV cells whose values are plainValue's of their texts as
  *  written (see TableGrid.plain) give the same value: their texts trimmed
  *  the same, compared in place; or undefined where either starts or ends
@@ -3413,7 +3523,7 @@ function samePlainText(a: Pick<CsvCells, 'source' | 'start' | 'end'>, ra: number
  * and rows are compared with an earlier one's by row and column, without
  * a key or a value made for each (see sameCell)
  */
-interface TableView {
+export interface TableView {
   grid: TableGrid;
   /** Each key's first row, in order */
   order: Int32Array;
@@ -3555,13 +3665,6 @@ function endsInTrend(text: string, start: number, end: number): boolean {
     }
   }
   return matched === 5;
-}
-
-/** A key's hash, FNV-1a of its characters */
-function keyHash(key: string): number {
-  let h = 0x811c9dc5;
-  for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
-  return h;
 }
 
 /** An integer's digits, last first, as wholeHash reads them */
