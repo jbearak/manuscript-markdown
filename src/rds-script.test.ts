@@ -29,8 +29,9 @@ function save(code: string): string {
 }
 const read = (name: string, resolver = createEmbedFileCache().resolver): ValueSet => readValues('---\nvalues: ' + name + '\n---\n', join(dir, 'paper.md'), resolver);
 /** The values R gives of the object `code` makes */
-async function values(code: string): Promise<ValueSet> {
-  const name = save(code);
+const values = (code: string): Promise<ValueSet> => converted(save(code));
+/** The values R gives of a file that's saved already */
+async function converted(name: string): Promise<ValueSet> {
   const converter = createRdsConverter({ dir: join(dir, 'cache'), maxBytes: MAX_VALUES_FILE_BYTES });
   const reader = createRdsReader(() => 'on', () => converter);
   await reader.ready([join(dir, name)]);
@@ -110,12 +111,17 @@ describe.skipIf(!has('jsonlite'))('R reads an .rds file', () => {
   test('runs no .Rprofile, the user\'s or the computer\'s', async () => {
     const mark = join(dir, 'profile ran');
     const profile = join(dir, 'Rprofile');
-    fs.writeFileSync(profile, 'file.create(' + JSON.stringify(mark) + ')');
+    // R doesn't run a last line with no line ending
+    fs.writeFileSync(profile, 'file.create(' + JSON.stringify(mark) + ')\n');
+    // Saved first, as the R that saves it runs profiles
+    const name = save('list(a = 1)');
     const kept = { user: process.env.R_PROFILE_USER, site: process.env.R_PROFILE };
     try {
       process.env.R_PROFILE_USER = process.env.R_PROFILE = profile;
-      expect(all(await values('list(a = 1)'))).toEqual({ a: '1' });
+      expect(all(await converted(name))).toEqual({ a: '1' });
       expect(fs.existsSync(mark)).toBe(false);
+      r('1');
+      expect(fs.existsSync(mark)).toBe(true);
     } finally {
       for (const [name, value] of [['R_PROFILE_USER', kept.user], ['R_PROFILE', kept.site]] as const) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;
