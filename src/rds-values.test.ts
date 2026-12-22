@@ -180,7 +180,7 @@ unix('an .rds values file', () => {
   });
 
   test('stops R, telling no one, when it\'s turned off', async () => {
-    fake('echo $$ > "' + join(dir, 'pid').replace(/"/g, '\\"') + '"; exec sleep 20');
+    fake('sh -c "echo \\$PPID" > "' + join(dir, 'pid').replace(/"/g, '\\"') + '"; exec sleep 20');
     const done: string[] = [];
     const { reader, reset } = reading({ onRead: file => done.push(file) });
     reader.json(model);
