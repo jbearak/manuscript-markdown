@@ -68,7 +68,7 @@ describe('flattenYaml', () => {
 
   test('stops at aliases that stand for too many values, and at deep nesting', () => {
     const bomb = 'a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n' + Array.from({ length: 8 }, (_, i) => String.fromCharCode(98 + i) + ': &' + String.fromCharCode(98 + i) + ' [' + Array(10).fill('*' + String.fromCharCode(97 + i)).join(', ') + ']').join('\n') + '\n';
-    expect(flattenYaml(bomb)).toEqual({ error: 'More than 1000000 values, counting each use of an alias' });
+    expect(flattenYaml(bomb)).toEqual({ error: 'More than 1000000 values, or lists and mappings, counting each use of an alias' });
     expect(flattenYaml('x: ' + '['.repeat(300) + '1' + ']'.repeat(300) + '\n')).toEqual({ error: 'Nested more than 256 deep' });
   });
 
@@ -98,7 +98,7 @@ describe('flattenYaml', () => {
   test('resolves many aliases in linear time', () => {
     const time = (n: number) => { const text = 'x: &x 1\nlist:\n' + ' - *x\n'.repeat(n); return fastestRun(() => flattenYaml(text)); };
     expect(growthOverSixteenfold(time, 200)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 
   test('gives each value its line, for go to definition', () => {
     expect(yaml('\n# c\na:\n  b: 1\n').values.get('a.b')!.line).toBe(3);
@@ -141,7 +141,7 @@ describe('flattenTable', () => {
     expect(shownValue(huge, 'x499998.v', {})).toEqual({ text: '499998' });
     expect(shownValue(huge, 'x499999.v', {}).text).toBeUndefined();
     // A million cells, which a CI runner reads in several seconds
-  }, 30_000);
+  }, 120_000);
 
   test('warns of a row key given twice', () => {
     expect(flattenTable('k,v\na,1\na,1\n', ',').warnings).toEqual(['Value `a` is given twice, at lines 2 and 3; the first is used.', 'Value `a.v` is given twice, at lines 2 and 3; the first is used.']);
@@ -190,7 +190,7 @@ describe('number settings', () => {
   test('groups many digits in linear time', () => {
     const time = (n: number) => { const text = '7'.repeat(n); return fastestRun(() => formattedNumber(text, { grouping: ',' })); };
     expect(growthOverSixteenfold(time, 2000)).toBeLessThan(GROWTH_LIMIT);
-  }, 30000);
+  }, 120_000);
 
   test.each([['value-digit-grouping: period'], ['value-digit-grouping: valueOf'], ['value-decimal-mark: toString']])('warns of %s, which numbers can\'t show', setting => {
     const set = readValues('---\n' + setting + '\n---\n', DOC, memoryResolver({}));

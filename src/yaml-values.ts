@@ -25,10 +25,16 @@ import type { Value, ValueTree } from './values';
 export const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 export const MAX_VALUE_DEPTH = 256;
 
-/** The most nodes a file's tree may have, aliases counted each time they're
- *  used, past which reading stops, as aliases to aliases can stand for more
- *  nodes than any file holds */
+/** The most values a file's tree may have, its leaves, as a table's, and
+ *  the most lists and mappings, aliases counted each time they're used,
+ *  past either of which reading stops, as aliases to aliases can stand for
+ *  more nodes than any file holds; so R's yaml::write_yaml of a data frame
+ *  of a million values reads, by column, its two lists, or by row, its
+ *  records' mappings */
 export const MAX_YAML_NODES = 1_000_000;
+
+/** The error past MAX_YAML_NODES */
+const TOO_MANY_NODES = 'More than ' + MAX_YAML_NODES + ' values, or lists and mappings, counting each use of an alias';
 
 type YamlRead = { tree: ValueTree; warnings: string[] } | { error: string };
 
@@ -75,9 +81,10 @@ export function packageYamlTree(text: string): YamlRead {
     if (lo === 0) throw new Error('Alias *' + alias.source + ' has no anchor before it at line ' + (lineOf(at) + 1));
     return list[lo - 1].node;
   };
-  let nodes = 0;
+  // Its leaves and its lists and mappings, an alias's each time it's used
+  let leaves = 0, containers = 0;
   const visit = (node: unknown, depth: number, keyLine = 0): ValueTree => {
-    if (++nodes > MAX_YAML_NODES) throw new Error('More than ' + MAX_YAML_NODES + ' values, counting each use of an alias');
+    if (!isAlias(node) && (isMap(node) || isSeq(node) ? ++containers : ++leaves) > MAX_YAML_NODES) throw new Error(TOO_MANY_NODES);
     if (depth > MAX_VALUE_DEPTH) throw new Error('Nested more than ' + MAX_VALUE_DEPTH + ' deep');
     if (isAlias(node)) return visit(resolve(node), depth + 1, keyLine);
     // A value's line, or its key's where it has none, as `n:`
@@ -141,14 +148,16 @@ function scalarValue(text: string, type: string | undefined): Value {
 }
 
 // Characters plainYamlTree leaves to the package: tabs, control characters,
-// the byte order mark, line separators YAML 1.1 reads as breaks, and a
-// carriage return that doesn't end a line
+// the byte order mark and a carriage return that doesn't end a line; but
+// not U+2028 and U+2029, which YAML 1.1 read as breaks, and which the
+// package reads as any other character, as R's yaml::write_yaml writes
+// them in quotes
 // eslint-disable-next-line no-control-regex
-const NOT_PLAIN_RE = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]|\r(?!\n)/;
+const NOT_PLAIN_RE = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f\ufeff\ufffe\uffff]|\r(?!\n)/;
 // Characters that start a scalar or key as something other than plain text
 // (`-`, `?` and `:` only before a space or the line's end)
 const INDICATORS = ',[]{}#&*!|>\'"%@`';
-const SPACE = 32, HASH = 35, COLON = 58, DASH = 45, QUOTE = 39, DOUBLE_QUOTE = 34, BACKSLASH = 92, PIPE = 124, GREATER = 62, COMMA = 44, QUESTION = 63;
+const SPACE = 32, HASH = 35, COLON = 58, DASH = 45, PLUS = 43, QUOTE = 39, DOUBLE_QUOTE = 34, BACKSLASH = 92, PIPE = 124, GREATER = 62, COMMA = 44, QUESTION = 63;
 const OPEN_BRACKET = 91, CLOSE_BRACKET = 93, OPEN_BRACE = 123, CLOSE_BRACE = 125;
 
 /** The characters each one-character escape of a double-quoted scalar
@@ -194,6 +203,16 @@ function doubleQuoted(text: string, from: number, to: number): string {
   return out;
 }
 
+/** A line's text past the spaces at its start and, where `end`, before
+ *  those at its end, found from the ends, as a pattern for the last tries
+ *  each space of a long run within the line, and each run's rest again */
+function pastSpaces(line: string, end = true): string {
+  let a = 0, b = line.length;
+  while (a < b && line[a] === ' ') a++;
+  if (end) while (b > a && line[b - 1] === ' ') b--;
+  return line.slice(a, b);
+}
+
 /** A plain scalar's text over lines, from `from` to `to` (see
  *  plainLinesBelow): its lines' texts, past their spaces, each two lines
  *  with no blank line between joined by a space and those with blank
@@ -201,7 +220,7 @@ function doubleQuoted(text: string, from: number, to: number): string {
 function plainLines(text: string, from: number, to: number): string {
   let out = '', gap = 0;
   for (const raw of text.slice(from, to).split('\n')) {
-    const line = raw.replace(/\r$/, '').replace(/^ +| +$/g, '');
+    const line = pastSpaces(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
     if (line === '') {
       gap++;
       continue;
@@ -212,13 +231,75 @@ function plainLines(text: string, from: number, to: number): string {
   return out;
 }
 
+/** The text of a single-quoted scalar over lines, from its opening quote
+ *  at `from` to past its closing one at `to`, as YAML folds it: its lines'
+ *  spaces at their ends and starts taken, but the first's start and the
+ *  last's end, each two lines with no blank line between joined by a
+ *  space and those with blank lines between by a line end each, and each
+ *  '' one ' */
+function singleLines(text: string, from: number, to: number): string {
+  const lines = text.slice(from + 1, to - 1).split('\n').map(line => (line.endsWith('\r') ? line.slice(0, -1) : line));
+  let end = lines[0].length;
+  while (end && lines[0][end - 1] === ' ') end--;
+  let out = lines[0].slice(0, end), gap = 0;
+  for (let i = 1; i < lines.length; i++) {
+    const last = i === lines.length - 1;
+    const line = pastSpaces(lines[i], !last);
+    if (line === '' && !last) {
+      gap++;
+      continue;
+    }
+    out += (gap ? '\n'.repeat(gap) : ' ') + line;
+    gap = 0;
+  }
+  return out.replaceAll('\'\'', '\'');
+}
+
+/** The text of a double-quoted scalar over lines, from its opening quote
+ *  at `from` to past its closing one at `to`, as YAML folds it, as
+ *  singleLines does, but a line that ends in `\`, whose line end is
+ *  escaped, joined to the next as it is, its spaces before the `\` kept,
+ *  and the next's at its start taken, and an escaped space kept; each
+ *  escape read as doubleQuoted reads it */
+function doubleLines(text: string, from: number, to: number): string {
+  const lines = text.slice(from + 1, to - 1).split('\n').map(line => (line.endsWith('\r') ? line.slice(0, -1) : line));
+  let out = '', gap = 0, joined = false;
+  for (let i = 0; i < lines.length; i++) {
+    const last = i === lines.length - 1;
+    let line = i ? lines[i].replace(/^ +/, '') : lines[i];
+    // Where its text ends, past its last escape or character but a space,
+    // and whether its line end is escaped
+    let end = 0, escaped = false;
+    for (let k = 0; k < line.length; k++) {
+      if (line[k] === '\\') {
+        if (k + 1 === line.length) { escaped = true; break; }
+        k += escapeWidth(line, k + 1);
+        end = k + 1;
+      } else if (line[k] !== ' ') end = k + 1;
+    }
+    if (escaped) line = line.slice(0, -1);
+    else if (!last) line = line.slice(0, end);
+    if (i === 0) out = line;
+    // A line of `\` alone isn't blank, its line end escaped
+    else if (line === '' && !last && !joined && !escaped) {
+      gap++;
+      continue;
+    } else out += (joined ? '' : gap ? '\n'.repeat(gap) : ' ') + line;
+    joined = escaped;
+    gap = 0;
+  }
+  return doubleQuoted('"' + out + '"', 0, out.length + 2);
+}
+
 /** A block scalar's text, from its header at `from` to past its last line
- *  that isn't blank at `to` (see blockScalar): its lines past their
- *  indentation, a blank line's empty, joined by line ends, or, folded
- *  (`>`), each two lines with no blank line between joined by a space and
- *  those with blank lines between by a line end each; with a line end
- *  after the last, but where its header has `-` */
-function blockText(text: string, from: number, to: number): string {
+ *  that isn't blank at `to`, or past the blank lines after it where its
+ *  header has `+` (see blockScalar): its lines past their indentation, its
+ *  first that isn't blank's or `indent` where the header gives it, a blank
+ *  line's empty, joined by line ends, or, folded (`>`), each two lines
+ *  with no blank line between joined by a space and those with blank
+ *  lines between by a line end each; with a line end after the last, but
+ *  where its header has `-` */
+function blockText(text: string, from: number, to: number, indent?: number): string {
   if (to === from + 1) return '';
   // Its last line's end, which the file's last line may not have, as the
   // package reads one there all the same
@@ -227,8 +308,10 @@ function blockText(text: string, from: number, to: number): string {
   const lines = (ends ? body.slice(0, -1) : body).split('\n').map(line => (line.endsWith('\r') ? line.slice(0, -1) : line));
   // Of spaces only, as blockScalar reads a blank line, not U+00A0
   const blank = (line: string) => /^ *$/.test(line);
-  const indent = lines.find(line => !blank(line))!.search(/[^ ]/);
-  const content = lines.map(line => (blank(line) ? '' : line.slice(indent)));
+  // Of none but blank lines, kept, a line end each
+  if (lines.every(blank)) return '\n'.repeat(body.split('\n').length - 1);
+  const width = indent ?? lines.find(line => !blank(line))!.search(/[^ ]/);
+  const content = lines.map(line => (blank(line) ? '' : line.slice(width)));
   let out: string;
   if (text[from] === '|') {
     out = content.join('\n');
@@ -245,7 +328,9 @@ function blockText(text: string, from: number, to: number): string {
       gap = 0;
     }
   }
-  return text[from + 1] === '-' ? out : out + '\n';
+  // Its header's chomping indicator, after its indentation's or before
+  const strip = text[from + 1] === '-' || text[from + 2] === '-' && /[1-9]/.test(text[from + 1]);
+  return strip ? out : out + '\n';
 }
 
 /**
@@ -262,11 +347,15 @@ export function plainYamlTree(text: string): YamlRead | undefined {
 /**
  * Why plainYamlTape leaves a text to the package: a tab or control
  * character; a flow collection other than a sequence on one line or `{}`,
- * as `{a: 1}`; a block scalar that keeps its trailing lines (`|+`), gives
- * its indentation, or is folded with a line more indented; an anchor,
+ * as `{a: 1}`; a folded block scalar that keeps its trailing lines (`>+`)
+ * or gives its indentation, or one folded with a line more indented, or a
+ * literal one that keeps lines that end the file with no line end; an anchor,
  * alias or tag; a double-quoted scalar with an escape the package doesn't
- * read as a character; a quoted scalar over lines, or a plain one whose
- * line below has what the package may read otherwise, as `a: b`; a `?` or `<<` key, or one longer than
+ * read as a character, or, over lines, a line end escaped before a blank
+ * line or an escape; a quoted scalar whose line below isn't more indented
+ * than its key or dash, or a
+ * plain one whose line below has what the package may read otherwise, as
+ * `a: b`; a `?` or `<<` key, or one longer than
  * 1000 characters; a second document or `---` with more on its line;
  * nothing but comments; deeper than MAX_VALUE_DEPTH; or anything else,
  * as YAML the package reads as an error.
@@ -277,8 +366,8 @@ export type YamlNotPlain = 'tab-or-control' | 'flow-collection' | 'block-scalar'
 /** A plain YAML leaf's kind, as plainYamlTape records it: a plain scalar,
  *  one in single or double quotes, or none, as `n:` has, one in double
  *  quotes with an escape, a block scalar, literal or folded, and a plain
- *  scalar over lines */
-const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5, Y_ESCAPED = 6, Y_LITERAL = 7, Y_FOLDED = 8, Y_PLAIN_LINES = 9;
+ *  scalar over lines, and one in single or double quotes over lines */
+const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5, Y_ESCAPED = 6, Y_LITERAL = 7, Y_FOLDED = 8, Y_PLAIN_LINES = 9, Y_SINGLE_LINES = 10, Y_DOUBLE_LINES = 11;
 
 /**
  * The nodes of a YAML text of plain data, as packageYamlTree reads its
@@ -286,10 +375,12 @@ const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5, Y_ESCAPED = 6, Y_L
  * sequences, compact (`- key: value`) and at their key's own column
  * (`key:\n- 1`, as R writes them), keys and scalars on one line, plain, in
  * single quotes or in double quotes, with escapes, as `\n`, plain ones
- * over lines (see plainLinesBelow), block scalars (`|`, `>`, `|-` and
- * `>-`, see blockScalar), flow sequences on one line and `{}` (see flow),
+ * over lines (see plainLinesBelow), quoted ones over lines (see
+ * quotedLines), block scalars (`|`, `>`, `|-` and
+ * `>-`, and literal ones that keep their trailing lines or give their
+ * indentation, as `|+` and `|2-`, see blockScalar), flow sequences on one line and `{}` (see flow),
  * comments, and one `---` first. Undefined for anything else, as a flow
- * mapping, an anchor, alias or tag, a quoted scalar over lines, a `?` or `<<` key, a tab, a scalar or empty file, past
+ * mapping, an anchor, alias or tag, a `?` or `<<` key, a tab, a scalar or empty file, past
  * MAX_VALUE_DEPTH, or YAML the package would read as an error, with why
  * to `notPlain`. A leaf's `first` is where it ends, past its
  * closing quote; a mapping's line is its key's, its dash's, or 0 at the
@@ -305,8 +396,11 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // of it, -1 past the last line and -2 at a document marker
   let lineStart = 0, lineEnd = 0, lineNo = -1, nextStart = 0, col = -1;
   let failed = false;
-  // Its nodes up to the most a file may have, past which it's an error
-  const tape = new TapeWriter(text, MAX_YAML_NODES);
+  // Its nodes up to the most a file may have, its leaves and its lists and
+  // mappings, past which it's an error
+  const tape = new TapeWriter(text, 2 * MAX_YAML_NODES);
+  // The indentation of each block scalar whose header gives it, by its leaf
+  const indents = new Map<number, number>();
   // Why it isn't plain, the first reason found
   let reason: YamlNotPlain | undefined;
   const fail = (why: YamlNotPlain): -1 => {
@@ -439,6 +533,13 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     let kind: number, end: number;
     // Its first line's, which lines below it don't change
     const line = lineNo;
+    if ((c === QUOTE || c === DOUBLE_QUOTE) && !quoted(p)) {
+      const close = quotedLines(p, parent);
+      if (close < 0) return -1;
+      const id = tape.leaf(c === QUOTE ? Y_SINGLE_LINES : Y_DOUBLE_LINES, p, close, line);
+      advance();
+      return id;
+    }
     if (c === QUOTE || c === DOUBLE_QUOTE) {
       const read = quoted(p);
       if (!read) {
@@ -511,29 +612,93 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     lineNo += lastLines;
     return last;
   };
+  // Where a quoted scalar that starts at `p` and doesn't close on its
+  // line closes, past its quote, as R's yaml::write_yaml wraps a long
+  // string in quotes, as one with a colon or a tab, past 80 columns, with
+  // nextStart and lineNo set past the line it closes on: its lines below,
+  // each more indented than `parent`, and blank lines between, each of
+  // its escapes one the package reads as a character or a line end, as `\`
+  // last on a line, which a blank line doesn't follow, nor an escape
+  // first on its line, and nothing after its quote but spaces and a
+  // comment; or -1, failed
+  const quotedLines = (p: number, parent: number): number => {
+    const double = text.charCodeAt(p) === DOUBLE_QUOTE;
+    // The line being read: where it starts, its first character past its
+    // spaces, and where it ends, from the quote's line, past the quote
+    let at = lineStart, s = p + 1, le = lineEnd, e = nextStart - 1, lines = 0, joined = false;
+    for (;;) {
+      if (s < le) {
+        if (lines > 0 && s - at <= parent) return fail('multi-line-scalar');
+        if (double && joined && text.charCodeAt(s) === BACKSLASH) return fail('escape');
+        joined = false;
+        for (let q = s; q < le; q++) {
+          const c = text.charCodeAt(q);
+          if (double && c === BACKSLASH) {
+            if (q + 1 === le) { joined = true; break; }
+            const width = escapeWidth(text, q + 1);
+            if (width < 0 || q + 1 + width > le) return fail('escape');
+            q += width;
+            continue;
+          }
+          if (c !== (double ? DOUBLE_QUOTE : QUOTE)) continue;
+          if (!double && q + 1 < le && text.charCodeAt(q + 1) === QUOTE) { q++; continue; }
+          // Nothing after it but spaces and a comment
+          let k = q + 1;
+          while (k < le && text.charCodeAt(k) === SPACE) k++;
+          if (k < le && !(text.charCodeAt(k) === HASH && k > q + 1)) return fail('other');
+          for (let n = 0; n < lines; n++) nextStart = text.indexOf('\n', nextStart) + 1 || text.length + 1;
+          lineNo += lines;
+          return q + 1;
+        }
+      } else if (joined) return fail('escape');
+      // The next line
+      at = e + 1;
+      if (at >= text.length) return fail('multi-line-scalar');
+      e = text.indexOf('\n', at);
+      if (e < 0) e = text.length;
+      le = e > at && text.charCodeAt(e - 1) === 13 ? e - 1 : e;
+      s = at;
+      while (s < le && text.charCodeAt(s) === SPACE) s++;
+      lines++;
+    }
+  };
   const missing = (line: number, depth: number): number => (depth > MAX_VALUE_DEPTH ? fail('too-deep') : tape.leaf(Y_MISSING, 0, 0, line));
 
   // A block scalar, `|` or `>` at `p`, and `-` after it or nothing, as R's
   // yaml::write_yaml writes a string over lines: its lines below, more
   // indented than `parent` and as indented as its first that isn't blank,
+  // or, where its header gives the indentation, as a string whose first
+  // line starts with a space has it, `|2-`, `parent` and that many more,
   // as a leaf from its header to its last such line's end (see
-  // blockText), and moves past them. Fails where it keeps its trailing
-  // lines (`+`), gives its indentation, has no line, has a blank line more
-  // indented than its own, or is folded with a line more indented, all
-  // rare, which the package reads. One of
+  // blockText), or, where it keeps its trailing lines, as a string that
+  // ends in two line ends has it, `|+`, past the blank lines after it, and
+  // moves past them. Fails where it's folded and keeps its trailing lines
+  // or gives its indentation, has a blank line more indented than its
+  // own, is folded with a line more indented, or keeps lines that end the
+  // file with no line end, all rare, which the package reads. One of
   // blank lines only is the empty text, its leaf's end past its header's
-  // first character.
+  // first character, but where it keeps them, a line end each.
   const blockScalar = (p: number, parent: number): number => {
     const folded = text.charCodeAt(p) === GREATER;
     let q = p + 1;
-    if (text.charCodeAt(q) === DASH) q++;
+    // Its chomping and indentation indicators, in either order
+    let chomp = 0, given = 0;
+    for (let k = 0; k < 2; k++) {
+      const c = text.charCodeAt(q);
+      if (!chomp && (c === DASH || c === PLUS)) chomp = c;
+      else if (!given && c >= 49 && c <= 57) given = c - 48;
+      else break;
+      q++;
+    }
+    const keep = chomp === PLUS;
+    if (folded && (keep || given)) return fail('block-scalar');
     if (q < lineEnd && text.charCodeAt(q) !== SPACE) return fail('block-scalar');
     if (!endsLine(q)) return fail('block-scalar');
     const header = lineNo;
     // Its lines: where the next starts, how many were read, its
     // indentation, the widest blank line before its first that isn't, and
     // where its last line that isn't blank ends, past its line end
-    let at = nextStart, lines = 0, indent = -1, leading = 0, end = -1;
+    let at = nextStart, lines = 0, indent = given ? parent + given : -1, leading = 0, end = -1;
     while (at < text.length) {
       let e = text.indexOf('\n', at);
       if (e < 0) e = text.length;
@@ -559,8 +724,14 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       lines++;
       at = e + 1;
     }
-    // None but blank lines, as the empty text
-    const id = tape.leaf(folded ? Y_FOLDED : Y_LITERAL, p, end < 0 ? p + 1 : end, header);
+    // Kept lines that end the file with no line end, which the package
+    // reads by rules of its own
+    if (keep && at >= text.length && !text.endsWith('\n')) return fail('block-scalar');
+    // To the end of its last line that isn't blank, or of the last line it
+    // read where it keeps its trailing lines; or, of none but blank lines,
+    // the empty text, but where it keeps them, a line end each
+    const id = tape.leaf(folded ? Y_FOLDED : Y_LITERAL, p, keep ? Math.min(at, text.length) : end < 0 ? p + 1 : end, header);
+    if (given) indents.set(id, indent);
     nextStart = Math.min(at, text.length + 1);
     lineNo += lines;
     advance();
@@ -707,20 +878,22 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     notPlain?.(reason ?? (col === -2 ? 'documents' : 'other'));
     return undefined;
   }
-  if (tape.size > MAX_YAML_NODES) return { error: 'More than ' + MAX_YAML_NODES + ' values, counting each use of an alias' };
-  return tape.finish(plainLeaf);
+  if (tape.size - tape.containers > MAX_YAML_NODES || tape.containers > MAX_YAML_NODES) return { error: TOO_MANY_NODES };
+  return tape.finish((written, id) => plainLeaf(written, id, indents.get(id)));
 }
 
 /** A leaf's value, of a tape plainYamlTape wrote */
-function plainLeaf(tape: ValueTape, id: number): Value {
+function plainLeaf(tape: ValueTape, id: number, indent?: number): Value {
   const from = tape.start[id], to = tape.first[id];
   switch (tape.kind[id]) {
     case Y_PLAIN: return scalarValue(tape.text.slice(from, to), 'PLAIN');
     case Y_SINGLE: return { kind: 'string', text: tape.text.slice(from + 1, to - 1).replaceAll('\'\'', '\'') };
     case Y_DOUBLE: return { kind: 'string', text: tape.text.slice(from + 1, to - 1) };
     case Y_ESCAPED: return { kind: 'string', text: doubleQuoted(tape.text, from, to) };
-    case Y_LITERAL: case Y_FOLDED: return { kind: 'string', text: blockText(tape.text, from, to) };
+    case Y_LITERAL: case Y_FOLDED: return { kind: 'string', text: blockText(tape.text, from, to, indent) };
     case Y_PLAIN_LINES: return scalarValue(plainLines(tape.text, from, to), 'PLAIN');
+    case Y_SINGLE_LINES: return { kind: 'string', text: singleLines(tape.text, from, to) };
+    case Y_DOUBLE_LINES: return { kind: 'string', text: doubleLines(tape.text, from, to) };
     default: return { kind: 'missing' };
   }
 }

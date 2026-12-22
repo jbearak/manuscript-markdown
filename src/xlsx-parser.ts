@@ -31,26 +31,39 @@ const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
  *  ten times what one embed writes (MAX_EMBED_CELLS). */
 export const MAX_XLSX_INFLATED = 32 * 1024 * 1024;
 
+/** Most bytes a values file's workbook may inflate to, past an embed's
+ *  MAX_XLSX_INFLATED, as its cells are kept in arrays once SheetJS reads
+ *  them and its tables read lazily (see valueWorkbook), where an embed's
+ *  range is made a table: two sheets of 200,000 rows of an id and a
+ *  number, as openxlsx writes them, inflate to 45 MiB and take 683 MB to
+ *  read, where readxl takes 508 MB; 48 MiB of 1.66 million cells as
+ *  SheetJS writes them, each with its address, 672 MB, where readxl takes
+ *  901; and 48 MiB of the shortest cells, `<c><v>1</v></c>`, 3.1 million,
+ *  1503 MB, where readxl takes 1270 (at 32 MiB, 706 and 861), as SheetJS
+ *  reads every cell before any is dropped past MAX_VALUE_WORKBOOK_CELLS */
+export const MAX_VALUE_XLSX_INFLATED = 48 * 1024 * 1024;
+
 /** XLSX.read, on a workbook from a document, once its archive (if it is
- *  one, as SheetJS's own test for one reads it) is within MAX_XLSX_INFLATED,
- *  and within `input`'s bytes, which it is charged: its own, before it's
- *  checked, and as many more as it inflates to, which is what its read
- *  costs. Past `input`, all of `input` is spent, as checking it inflated
- *  that much; past MAX_XLSX_INFLATED, what checking it inflated, so a
- *  workbook too large to read leaves later embeds what they had */
-export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }): XLSX.WorkBook {
+ *  one, as SheetJS's own test for one reads it) is within `most` bytes,
+ *  MAX_XLSX_INFLATED unless it's said, and within `input`'s bytes, which
+ *  it is charged: its own, before it's checked, and as many more as it
+ *  inflates to, which is what its read costs. Past `input`, all of
+ *  `input` is spent, as checking it inflated that much; past `most`, what
+ *  checking it inflated, so a workbook too large to read leaves later
+ *  embeds what they had */
+export function readWorkbook(data: Uint8Array, options: XLSX.ParsingOptions, input?: { left: number }, most = MAX_XLSX_INFLATED): XLSX.WorkBook {
   const raw = data.byteLength;
   if (input) {
     if (raw > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
     input.left -= raw;
   }
   if (data[0] === 0x50 && data[1] === 0x4b && data[2] < 0x09 && data[3] < 0x09) {
-    const limit = input ? Math.min(MAX_XLSX_INFLATED, input.left + raw) : MAX_XLSX_INFLATED;
+    const limit = input ? Math.min(most, input.left + raw) : most;
     let size: number;
     try {
       size = checkZipWithinBudgetSync(data, limit);
     } catch (e) {
-      if (input && e instanceof Error && e.message.includes('too large once decompressed') && limit < MAX_XLSX_INFLATED) {
+      if (input && e instanceof Error && e.message.includes('too large once decompressed') && limit < most) {
         input.left = 0;
         throw new Error(TOO_MUCH_EMBED_INPUT, { cause: e });
       }
@@ -362,13 +375,14 @@ export interface ValueSheetCell { r: number; c: number; display: string; value: 
 export interface ValueSheet { name: string; cells: ValueSheetCell[] }
 
 /**
- * A sheet's cells that hold something, as valueWorkbook keeps them: the
- * cells SheetJS made, in row then column order, by their places, so a
- * cell's text and value are made only as they're asked for (see
- * valueCell), a few bytes a cell beside SheetJS's own. Only its rows that
- * hold a cell are kept, so a sheet of a cell at A1 and one at A1048576
- * takes two rows, not 1048576; a row's place among them, from 0, isn't
- * its row in the sheet, which `rowNumbers` gives (see sheetRowAt).
+ * A sheet's cells that hold something, as valueWorkbook keeps them: what
+ * valueCell reads of the cells SheetJS made, kept in arrays, about 20
+ * bytes a cell and its text, not SheetJS's objects, of about 100, in row
+ * then column order, by their places, so a cell's text and value are made
+ * only as they're asked for (see cellObject). Only its rows that hold a
+ * cell are kept, so a sheet of a cell at A1 and one at A1048576 takes two
+ * rows, not 1048576; a row's place among them, from 0, isn't its row in
+ * the sheet, which `rowNumbers` gives (see sheetRowAt).
  */
 export interface ValueSheetIndex {
   name: string;
@@ -380,7 +394,46 @@ export interface ValueSheetIndex {
   cellStart: Int32Array;
   /** Each cell's column, from 0 */
   cols: Int32Array;
-  cells: XLSX.CellObject[];
+  cells: ValueSheetCells;
+}
+
+/** A sheet's cells' t, v, w and z, as SheetJS gives them, by their places */
+export interface ValueSheetCells {
+  /** Each cell's t, its type, as a character's code */
+  types: Uint8Array;
+  /** What each cell's v is: a number, a boolean, a string the same as its
+   *  w, another string, or none (see VALUE_IS) */
+  kinds: Uint8Array;
+  /** Each cell's v, a number's, a boolean's as 1 or 0 */
+  numbers: Float64Array;
+  /** Each cell's w, the text Excel shows */
+  texts: (string | undefined)[];
+  /** Each cell's v, a string other than its w, by its place */
+  strings: Map<number, string>;
+  /** Each cell's z, its number format, by its place in `formats`, plus 1,
+   *  0 of none */
+  formats: Int32Array;
+  /** The workbook's formats */
+  formatList: string[];
+}
+
+/** What a cell's v is (see ValueSheetCells) */
+const VALUE_IS = { number: 0, boolean: 1, text: 2, string: 3, none: 4 } as const;
+
+/** A sheet's cell by its place among its cells, as SheetJS made it, its
+ *  t, v, w and z, which valueCell reads */
+export function cellObject(cells: ValueSheetCells, i: number): XLSX.CellObject {
+  const cell = { t: String.fromCharCode(cells.types[i]) } as XLSX.CellObject;
+  switch (cells.kinds[i]) {
+    case VALUE_IS.number: cell.v = cells.numbers[i]; break;
+    case VALUE_IS.boolean: cell.v = cells.numbers[i] === 1; break;
+    case VALUE_IS.text: cell.v = cells.texts[i]; break;
+    case VALUE_IS.string: cell.v = cells.strings.get(i); break;
+  }
+  const text = cells.texts[i];
+  if (text !== undefined) cell.w = text;
+  if (cells.formats[i]) cell.z = cells.formatList[cells.formats[i] - 1];
+  return cell;
 }
 
 /** A workbook read as a values file: its sheets' cells that hold
@@ -464,22 +517,45 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   // A workbook is a zip archive, without which SheetJS would read text as
   // a sheet of its own
   if (!(data[0] === 0x50 && data[1] === 0x4b)) throw new Error('It isn\'t an .xlsx workbook.');
-  const wb = readWorkbook(data, { cellNF: true, cellDates: false, dense: true });
+  const wb = readWorkbook(data, { cellNF: true, cellDates: false, dense: true }, undefined, MAX_VALUE_XLSX_INFLATED);
   const sheets: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
   let truncated = false;
+  // The workbook's formats, each kept once, by its place plus 1
+  const formatList: string[] = [];
+  const formatPlace = new Map<string, number>();
   for (const name of wb.SheetNames) {
     const data = (wb.Sheets[name] as { '!data'?: (XLSX.CellObject | null | undefined)[][] } | undefined)?.['!data'] ?? [];
-    const rowNumbers: number[] = [];
-    const cellStart: number[] = [];
-    const cols: number[] = [];
-    const cells: XLSX.CellObject[] = [];
-    // Its rows that are there, in order, as a far cell leaves the rest
-    // holes, which a count to its length would visit each of
-    read: for (const at in data) {
+    // SheetJS's cells of each sheet, once copied, for the collector, not
+    // kept with the workbook while the next sheet's are copied
+    delete wb.Sheets[name];
+    // Its rows that hold anything, found once, only those there gone
+    // through, as a row far down leaves the rest of a million holes, and
+    // as many cells as they hold, blank ones too
+    const held: number[] = [];
+    let most = 0;
+    for (const at in data) {
       const r = Number(at);
       const row = data[r];
       if (!row) continue;
+      held.push(r);
+      most += row.length;
+    }
+    // No more than are kept, as a row's length counts the holes before a
+    // cell far to its right
+    most = Math.min(most, left);
+    const rowNumbers: number[] = [];
+    const cellStart: number[] = [];
+    const cols = new Int32Array(most);
+    const types = new Uint8Array(most);
+    const kinds = new Uint8Array(most);
+    const numbers = new Float64Array(most);
+    const texts: (string | undefined)[] = [];
+    const strings = new Map<number, string>();
+    const formats = new Int32Array(most);
+    let n = 0;
+    read: for (const r of held) {
+      const row = data[r];
       for (let c = 0; c < row.length; c++) {
         const cell = row[c];
         if (!cell || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
@@ -489,14 +565,40 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
         left--;
         if (rowNumbers.at(-1) !== r) {
           rowNumbers.push(r);
-          cellStart.push(cells.length);
+          cellStart.push(n);
         }
-        cols.push(c);
-        cells.push(cell);
+        cols[n] = c;
+        types[n] = cell.t.charCodeAt(0);
+        const v = cell.v;
+        if (typeof v === 'number') {
+          kinds[n] = VALUE_IS.number;
+          numbers[n] = v;
+        } else if (typeof v === 'boolean') {
+          kinds[n] = VALUE_IS.boolean;
+          numbers[n] = v ? 1 : 0;
+        } else if (typeof v === 'string') {
+          kinds[n] = v === cell.w ? VALUE_IS.text : VALUE_IS.string;
+          if (v !== cell.w) strings.set(n, v);
+        } else kinds[n] = VALUE_IS.none;
+        texts.push(cell.w);
+        if (typeof cell.z === 'string') {
+          let place = formatPlace.get(cell.z);
+          if (place === undefined) {
+            formatList.push(cell.z);
+            formatPlace.set(cell.z, place = formatList.length);
+          }
+          formats[n] = place;
+        }
+        n++;
       }
     }
-    cellStart.push(cells.length);
-    sheets.push({ name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: Int32Array.from(cols), cells });
+    cellStart.push(n);
+    // Where cells were skipped, as blank, only the cells kept
+    const fit = <T extends Uint8Array | Int32Array | Float64Array>(array: T): T => (n < most ? array.slice(0, n) as T : array);
+    sheets.push({
+      name, rowNumbers: Int32Array.from(rowNumbers), cellStart: Int32Array.from(cellStart), cols: fit(cols),
+      cells: { types: fit(types), kinds: fit(kinds), numbers: fit(numbers), texts, strings, formats: fit(formats), formatList },
+    });
     if (truncated) break;
   }
   return { sheets, truncated };
@@ -509,7 +611,7 @@ export function valueSheets(book: ValueWorkbook): { sheets: ValueSheet[]; trunca
     const cells: ValueSheetCell[] = [];
     for (let i = 0; i < sheet.rowNumbers.length; i++) {
       const r = sheet.rowNumbers[i];
-      for (let k = sheet.cellStart[i]; k < sheet.cellStart[i + 1]; k++) cells.push({ r, c: sheet.cols[k], ...valueCell(sheet.cells[k]) });
+      for (let k = sheet.cellStart[i]; k < sheet.cellStart[i + 1]; k++) cells.push({ r, c: sheet.cols[k], ...valueCell(cellObject(sheet.cells, k)) });
     }
     return { name: sheet.name, cells };
   });

@@ -163,6 +163,31 @@ cases.push({ label: 'CSV microdata, 1M cells, repeated keys', file: csv('micro.c
 }
 cases.push({ label: '.dta, 1M cells', file: dta('plain.dta', table(99_999, 'own', true)), key: 'r99998.c8', reader: ['haven::read_dta', 'haven', 'tail(x$c8, 1)'], docx: true });
 cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.dta', table(99_999, 'groups', true)), key: 'f.c8', reader: ['haven::read_dta', 'haven', 'x$c8[1]'] });
+// R's yaml::write_yaml of a data frame of an id and a score, a million
+// values, as many as a file may have: by column, its default, and by row,
+// half a million records, whose read R takes minutes over, so it's shown
+// beside only the first; and one row more, past the limit, which isn't read
+{
+  const frame = (rows: number, byColumn: boolean) => {
+    const ids = Array.from({ length: rows }, (_, r) => 'p' + (r + 1));
+    if (byColumn) return 'id:\n' + ids.map(id => '- ' + id).join('\n') + '\nscore:\n' + ids.map((_, r) => '- ' + (r + 1) % 100 + '.0').join('\n') + '\n';
+    return ids.map((id, r) => '- id: ' + id + '\n  score: ' + (r + 1) % 100 + '.0').join('\n') + '\n';
+  };
+  cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values, by column', file: write('frame-columns.yaml', frame(500_000, true)), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[1]'] });
+  cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values, by row', file: write('frame-rows.yaml', frame(500_000, false)), key: '1.score' });
+  cases.push({ label: 'YAML, R\'s write_yaml of a data frame of 1M values and one row more, by column, not read', file: write('frame-past.yaml', frame(500_001, true)), key: 'score.1' });
+}
+// A survey of 50k rows, an id, a score and a note, by R's write_yaml, by
+// column, one note of which starts with a space, ends in two line ends,
+// holds a line separator or is long with a colon or a tab, which R writes
+// as `|2-`, `|+`, in quotes and in single or double quotes over lines
+for (const [kind, note] of [['starts with a space', '- |2-\n    indented\n  reply'], ['ends in two line ends', '- |+\n  reply\n'], ['holds a line separator', '- \'see\u2028below\''],
+  ['long with a colon, wrapped in quotes', '- \'Note: ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '\''],
+  ['long with a tab, wrapped in double quotes', '- "tab\\there ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '"']]) {
+  const notes = Array.from({ length: 50_000 }, (_, r) => (r === 99 ? note : '- ' + ['Agreed.', 'No comment', 'Mostly fine'][r % 3]));
+  const text = 'id:\n' + notes.map((_, r) => '- r' + (r + 1)).join('\n') + '\nscore:\n' + notes.map((_, r) => '- ' + (r + 1) % 7).join('\n') + '\nnote:\n' + notes.join('\n') + '\n';
+  cases.push({ label: 'YAML, R\'s write_yaml of a 50k-row survey, one note ' + kind, file: write('survey-' + kind.replace(/\W+/g, '-') + '.yaml', text), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[1]'] });
+}
 const records = tidy(80_000);
 cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
 cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.slice(0, 60_000)), key: 'x59999.estimate', reader: ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'], docx: true });
@@ -186,6 +211,27 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
   runs.push(['CSV, two tables of 1M cells, shared ids, columns apart', ['bun', cli, doc('shared.md', '[' + files.join(', ') + ']', 'Result {{< var r99998.d9 >}}.'), '--to', 'md', '--force']]);
   if (knitr) runs.push(['CSV, two tables of 1M cells, shared ids, columns apart, knitr read.csv', ['Rscript', '-e', 'x <- lapply(c("' + files.join('", "') + '"), read.csv); cat(knitr::knit(text = "Result `r tail(x[[2]]$d9, 1)`", quiet = TRUE))']]);
   runs.push(['CSV, two identical tables of 1M cells', ['bun', cli, doc('twice.md', '[' + files[0] + ', ' + csv('baseline-copy.csv', first) + ']', 'Result {{< var r99998.c8 >}}.'), '--to', 'md', '--force']]);
+}
+// Two waves of one study, 100k ids and nine measures each, eight of them
+// named alike, as a baseline's and a follow-up's: listed together, their
+// values the same or a seventh of them changed, or the second with
+// prefix=w2, as CSV and as data sets
+{
+  const ids = Array.from({ length: 100_000 }, (_, r) => 'p' + (r + 1));
+  const names = ['X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7', 'X8'];
+  const wave = (last: string, changed: boolean) => ({ names: ['id', ...names, last], keys: ids, columns: [...names, last].map((_, c) => ids.map((_, r) => (r + 1) % 100 + (changed && c < 3 && r % 7 === 6 ? 1 : 0))) });
+  const asDta = (name: string, data: ReturnType<typeof wave>) => write(name, writeDta({ variables: [{ name: 'id', values: data.keys }, ...data.columns.map((values, c) => ({ name: data.names[c + 1], values, format: '%10.0g' }))], timestamp: '01 Jan 2026 00:00' }));
+  for (const kind of ['csv', 'dta'] as const) {
+    const [pre, post, changed] = kind === 'csv'
+      ? [csv('pre.csv', wave('pre', false)), csv('post.csv', wave('post', false)), csv('post-changed.csv', wave('post', true))]
+      : [asDta('pre.dta', wave('pre', false)), asDta('post.dta', wave('post', false)), asDta('post-changed.dta', wave('post', true))];
+    const label = (kind === 'csv' ? 'CSV' : '.dta') + ', two waves of 100k ids, eight measures named alike';
+    const reader = kind === 'csv' ? 'read.csv' : 'haven::read_dta';
+    for (const [suffix, second, listed, key] of [['', post, post, 'p99999.post'], [', a seventh of three changed', changed, changed, 'p99999.post'], [', the second prefix=w2', post, post + ' prefix=w2', 'w2.p99999.post']]) {
+      runs.push([label + suffix, ['bun', cli, doc('waves-' + kind + suffix.replace(/\W+/g, '-') + '.md', '[' + pre + ', ' + listed + ']', 'Result {{< var ' + key + ' >}}.'), '--to', 'md', '--force']]);
+      if (knitr) runs.push([label + suffix + ', knitr ' + reader, ['Rscript', '-e', 'x <- lapply(c("' + pre + '", "' + second + '"), ' + reader + '); cat(knitr::knit(text = "Result `r tail(x[[2]]$post, 1)`", quiet = TRUE))']]);
+    }
+  }
 }
 // A narrow table, an id and one value, of 500k rows, as a lookup of each
 // participant's score
@@ -290,6 +336,26 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     for (let r = 0; r < 499_999; r++) lines.push((r % 1000 === 1 ? 'r' + (r - 1) + '.value' : 'r' + r) + ',' + draw.real());
     cases.push({ label: 'table-keys-collide: CSV, 500k rows of two columns, keys as r0 and r0.value', file: csvOf('collide.csv', lines), key: 'r499998', reader: readCsv });
   }
+  // A long table of 500k rows, a measure's name and its value, as
+  // tidyr::pivot_longer writes each participant's, its measures bp,
+  // bp.mean and weight given again for each: a key and one it starts,
+  // each given again, as CSV and as a data set
+  {
+    const measures = ['bp', 'bp.mean', 'weight'];
+    const lines = ['measure,mean'];
+    for (let r = 0; r < 499_999; r++) lines.push(measures[r % 3] + ',' + (r + 1));
+    cases.push({ label: 'table-keys-collide: CSV, 500k rows of a long table\'s measures bp, bp.mean and weight, each given again', file: csvOf('long-measures.csv', lines), key: 'weight', reader: ['read.csv', 'utils', 'tail(x$mean, 1)'] });
+    const values = Array.from({ length: 499_999 }, (_, r) => r + 1);
+    cases.push({ label: 'table-keys-collide: .dta, 500k rows of a long table\'s measures bp, bp.mean and weight, each given again', file: write('long-measures.dta', writeDta({ variables: [{ name: 'measure', values: values.map(r => measures[(r - 1) % 3]) }, { name: 'mean', values }], timestamp: '01 Jan 2026 00:00' })), key: 'weight', reader: ['haven::read_dta', 'haven', 'tail(x$mean, 1)'] });
+  }
+  // Paired summaries of 100k rows, keys age and age.baseline among them,
+  // headings mean, baseline.mean, sd and n given twice, as R's write.csv
+  // of two summaries bound by column writes them
+  {
+    const lines = ['id,mean,baseline.mean,sd,n,mean,baseline.mean,sd,n,p'];
+    for (let r = 0; r < 99_999; r++) lines.push([r === 0 ? 'age' : r === 1 ? 'age.baseline' : 'p' + (r + 1), ...Array.from({ length: 9 }, () => (r + 1) % 100)].join(','));
+    cases.push({ label: 'table-keys-collide: CSV, 1M cells of paired summaries, keys age and age.baseline, headings given twice', file: csvOf('paired.csv', lines), key: 'p99999.p', reader: ['read.csv', 'utils', 'tail(x$p, 1)'] });
+  }
   // JSON of broom::tidy()'s 80k terms, cut short, so it isn't JSON
   {
     const text = JSON.stringify(tidy(80_000));
@@ -353,12 +419,48 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     // A first sheet's row named as the second sheet is, of none of its keys
     cases.push({ label: 'xlsx: Excel, 720k cells, a row Notes beside a sheet Notes', file: workbook('notes.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'note'], ['source', 'survey']]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
     // And one that gives a key of the sheet's, as row Notes.source's c0
-    // and sheet Notes' row source's
-    cases.push({ label: 'workbook-keys-meet: Excel, 720k cells, a row Notes.source beside a sheet Notes\'s row source', file: workbook('meet.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
-    // 1,000 rows under 1,001 headings, a million values of few cells
+    // and sheet Notes' row source's, read lazily, the first's value kept;
+    // and read eagerly where the first sheet gives its row twice, which it
+    // warns of itself
+    cases.push({ label: 'xlsx: Excel, 720k cells, a row Notes.source beside a sheet Notes\'s row source', file: workbook('meet.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
+    cases.push({ label: 'workbook-keys-meet: Excel, 720k cells, a row Notes.source given twice beside a sheet Notes\'s row source', file: workbook('meet-twice.xlsx', [['Results', [...aoa.slice(0, -2), ['Notes.source', ...aoa.at(-2)!.slice(1)], ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71997.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 3)[1]'] });
+    // 1,000 rows under 1,001 headings, a million values of few cells, the
+    // last row's first value the millionth
     const wide: (string | number | null)[][] = [['term', ...Array.from({ length: 1001 }, (_, c) => 'c' + c)]];
     for (let r = 0; r < 1000; r++) wide.push(['r' + r, draw.real()]);
-    cases.push({ label: 'workbook-over-budget: Excel, 1,000 rows under 1,001 headings', file: workbook('wide.xlsx', [['Results', wide]]), key: 'r999.c0', reader: ['readxl::read_excel', 'readxl', 'tail(x$c0, 1)'] });
+    cases.push({ label: 'xlsx: Excel, 1,000 rows under 1,001 headings, past 1,000,000 values', file: workbook('wide.xlsx', [['Results', wide]]), key: 'r999.c0', reader: ['readxl::read_excel', 'readxl', 'tail(x$c0, 1)'] });
+    // Sheets an id and a two-digit score a row, as openxlsx::write.xlsx
+    // writes a list of data frames: Trial and Trial.2, whose names start
+    // alike, and ten of 25,000 rows, Site1 to Site10, each read lazily
+    const scores = (rows: number) => [['id', 'score'], ...Array.from({ length: rows }, (_, r) => ['p' + (r + 1), (r + 1) % 100])];
+    const eachSheet = (pick: string): [string, string, string] => ['(function(f) lapply(readxl::excel_sheets(f), function(s) readxl::read_excel(f, sheet = s)))', 'readxl', pick];
+    const eachLabel = 'readxl::read_excel of each sheet';
+    cases.push({ label: 'xlsx: Excel, sheets Trial and Trial.2 of 25,000 rows each, names that start alike', file: workbook('trial.xlsx', [['Trial', scores(25_000)], ['Trial.2', scores(25_000)]]), key: 'Trial.2.p25000.score', reader: eachSheet('x[[2]]$score[25000]'), readerLabel: eachLabel });
+    cases.push({ label: 'xlsx: Excel, ten sheets of 25,000 rows each', file: workbook('sites.xlsx', Array.from({ length: 10 }, (_, s) => ['Site' + (s + 1), scores(25_000)] as [string, (string | number | null)[][]])), key: 'Site10.p25000.score', reader: eachSheet('x[[10]]$score[25000]'), readerLabel: eachLabel });
+    // Two sheets of 200,000 rows, past what an embed may inflate to, 32 MiB,
+    // within a values file's 48
+    cases.push({ label: 'xlsx: Excel, two sheets of 200,000 rows each, over 32 MiB decompressed', file: workbook('two-sheets.xlsx', [['A', scores(200_000)], ['B', scores(200_000)]]), key: 'B.p200000.score', reader: eachSheet('x[[2]]$score[200000]'), readerLabel: eachLabel });
+    // 11,000 rows of an id and 100 columns, X1 the row's number and the
+    // rest 91% blank, as R's matrix of NA and 1 to 9 is, 1.1 million values
+    // of 200,000 cells, read to the millionth, partway through a row; read
+    // so too where an id is given twice, which the eager reader warns of
+    // only where it's read, and eagerly where an id has a dot
+    const sparseRows = (last: string) => {
+      const rows: (string | number | null)[][] = [['id', ...Array.from({ length: 100 }, (_, c) => 'X' + (c + 1))]];
+      for (let r = 0; r < 11_000; r++) rows.push([r === 10_999 ? last : 'p' + (r + 1), r + 1, ...Array.from({ length: 99 }, () => (draw.small() < 91 ? null : 1 + draw.small() % 9))]);
+      return rows;
+    };
+    cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values', file: workbook('blank.xlsx', [['Sheet1', sparseRows('p11000')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values, an id given twice', file: workbook('blank-twice.xlsx', [['Sheet1', sparseRows('p1')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    cases.push({ label: 'workbook-over-budget: Excel, 11,000 rows under 101 headings, most cells blank, an id with a dot', file: workbook('blank-dot.xlsx', [['Sheet1', sparseRows('p1.a')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    // A panel, as openxlsx writes a data frame of each id's two waves: an
+    // id, the wave and 50 numbers of three decimals a row, as round(x, 3)
+    // gives, 10,000 ids, 1,020,000 values, each
+    // id's second wave's values differing from its first's, so each shows
+    // its shortcode, as a key given twice differently does
+    const panel: (string | number | null)[][] = [['id', 'wave', ...Array.from({ length: 50 }, (_, c) => 'x.' + (c + 1))]];
+    for (let r = 0; r < 20_000; r++) panel.push([1 + (r >> 1), 1 + (r & 1), ...Array.from({ length: 50 }, () => Math.round(draw.real() * 1000) / 1000)]);
+    cases.push({ label: 'xlsx: Excel, a panel of 10,000 ids in two waves, 1,020,000 values', file: workbook('panel.xlsx', [['Sheet1', panel]]), key: '9000.wave', reader: ['readxl::read_excel', 'readxl', 'x$wave[17999]'] });
     // 100 sheets of 4 cells each, two in row 1 and two in row 1048576, as
     // the reader keeps only rows with a cell, not each row to the last;
     // written in rows 1 and 2, then row 2 moved in each sheet's XML, as
