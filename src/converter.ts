@@ -30,7 +30,7 @@ import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
-import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
+import { criticPayloadRanges, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
@@ -11444,6 +11444,9 @@ function lastVisibleChar(markdown: string, accepted: boolean, from = 0, to = mar
     const last = lastVisibleChar(markdown, accepted, visibleFrom, visibleTo, hidden);
     if (last) return last;
     end = start;
+    // A resolved comment's {x}, which shows nothing
+    const resolved = start - RESOLVED_MARKER.length;
+    if (closer[1] === '<<' && resolved >= from && resolvedMarkerAt(markdown, resolved)) end = resolved;
   }
   return '';
 }

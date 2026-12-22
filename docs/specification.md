@@ -2173,7 +2173,7 @@ DOCX import writes a comment's replies inside it, each on a line of its own, but
 {#1}Background and significance{/1}{x}{#1>>@alice | Shorten this?<<}
 ```
 
-**Resolve or Reopen Comment**, in the **Markdown Annotations** menu, adds or removes the `{x}` of the comment at the cursor, or of the comment on the text at the cursor. Export and import keep it both ways. The preview takes the highlight off a resolved comment's text, shows ✓ in place of 💬 for one on no text, and starts its tooltip with “✓ Resolved”.
+**Resolve or Reopen Comment**, in the **Markdown Annotations** menu, adds or removes the `{x}` of the comment at the cursor, or of the comment on the text at the cursor. With formatting between the text and its comment, as in `**{==text==}**{>>note<<}`, put the cursor in the comment. Export and import keep it both ways. The preview takes the highlight off a resolved comment's text, shows ✓ in place of 💬 for one on no text, and starts its tooltip with “✓ Resolved”.
 
 Word resolves a whole thread, so `{x}` goes before the thread's first comment. Before a reply after it, as in `{==text==}{>>note<<}{x}{>>reply<<}`, it marks nothing, and export warns of it. A `{x}` inside a comment is the comment's text.
 

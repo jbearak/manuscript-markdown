@@ -62,7 +62,7 @@ To reply, put a second comment immediately after the comment on the selected tex
 {==south garden==}{>>Check the site name.<<}{>>Confirmed against the field notes.<<}
 ```
 
-When a discussion is settled, put the cursor in the comment or its highlighted text and choose **Markdown Annotations → Resolve or Reopen Comment**. This adds `{x}` before the comment, and Word shows the thread as resolved. Choose the command again to reopen it.
+When a discussion is settled, put the cursor in the comment or its highlighted text and choose **Markdown Annotations → Resolve or Reopen Comment**. This adds `{x}` before the comment, and Word shows the thread as resolved. Choose the command again to reopen it. With formatting between the text and its comment, as in `**{==south garden==}**{>>Check<<}`, put the cursor in the comment.
 
 ```markdown
 {==south garden==}{x}{>>Check the site name.<<}{>>Confirmed against the field notes.<<}

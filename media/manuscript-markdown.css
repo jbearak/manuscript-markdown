@@ -88,18 +88,17 @@ th.manuscript-markdown-changed::before {
   border-bottom: 1px dotted var(--vscode-descriptionForeground);
 }
 
-/* A resolved thread, by the first line of its text (RESOLVED_COMMENT in the
-   plugin): its text loses the highlight, and its point shows a check */
-.manuscript-markdown-highlight[data-comment^="\2713  Resolved\A "],
-body.vscode-dark .manuscript-markdown-highlight[data-comment^="\2713  Resolved\A "] {
+/* A resolved thread: its text loses the highlight, and its point shows a check */
+.manuscript-markdown-highlight[data-comment-resolved],
+body.vscode-dark .manuscript-markdown-highlight[data-comment-resolved] {
   background-color: transparent;
   border-bottom: 1px dotted color-mix(in srgb, var(--vscode-descriptionForeground, currentColor) 50%, transparent);
 }
-.manuscript-markdown-comment-range[data-comment^="\2713  Resolved\A "],
-body.vscode-dark .manuscript-markdown-comment-range[data-comment^="\2713  Resolved\A "] {
+.manuscript-markdown-comment-range[data-comment-resolved],
+body.vscode-dark .manuscript-markdown-comment-range[data-comment-resolved] {
   border-bottom-color: color-mix(in srgb, var(--vscode-descriptionForeground, currentColor) 50%, transparent);
 }
-.manuscript-markdown-comment-indicator[data-comment^="\2713  Resolved\A "]::after {
+.manuscript-markdown-comment-indicator[data-comment-resolved]::after {
   content: "\2713";
 }
 

@@ -50,7 +50,6 @@ function readByExport(text: string, threads: readonly Thread[]): Thread[] {
   const visit = (tokens: readonly MdToken[]) => {
     for (const token of tokens) {
       visitRuns(token.runs);
-      visitRuns(token.tableCaption?.runs);
       for (const row of token.rows ?? []) for (const cell of row.cells) visitRuns(cell.runs);
     }
   };
@@ -63,7 +62,7 @@ function readByExport(text: string, threads: readonly Thread[]): Thread[] {
 /** The comment threads of the Markdown and the ranges of those with an ID,
  *  in the document and in its notes, but not those in code or an HTML comment */
 function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: string; start: number; end: number }> } {
-  const spans: Array<{ span: CriticSpan; start: number; contentStart: number; end: number }> = [];
+  const spans: Array<{ span: CriticSpan; start: number; contentStart: number; end: number; blockEnd: number }> = [];
   readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
     const state = { src: source, posMax: source.length };
     let htmlEnds: Int32Array | undefined;
@@ -79,7 +78,7 @@ function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: strin
         }
         const span = criticSpanAt(state, at);
         if (!span) return;
-        spans.push({ span, start: offset(at), end: offset(span.end), contentStart: span.kind === 'comment' ? offset(span.contentStart) : -1 });
+        spans.push({ span, start: offset(at), end: offset(span.end), contentStart: span.kind === 'comment' ? offset(span.contentStart) : -1, blockEnd: offset(block.end) });
         return span.kind === 'comment' ? span.end : undefined;
       },
     });
@@ -87,18 +86,18 @@ function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: strin
   spans.sort((a, b) => a.start - b.start);
   const threads: Thread[] = [];
   const ranges: Array<{ id: string; start: number; end: number }> = [];
-  const open = new Map<string, number>();
+  const open = new Map<string, { start: number; blockEnd: number }>();
   // The spans a comment can go on, by their end
   const anchors = new Map<number, { start: number; kind: string }>();
   // The last thread, while a comment right after it is its reply, as export
   // reads one after a highlight's comment or an ID's body
   let replyTo: Thread | undefined;
-  for (const { span, start, contentStart, end } of spans) {
+  for (const { span, start, contentStart, end, blockEnd } of spans) {
     if (span.kind === 'range_start') {
-      if (!open.has(span.id)) open.set(span.id, start);
+      if (!open.has(span.id)) open.set(span.id, { start, blockEnd });
     } else if (span.kind === 'range_end') {
       const from = open.get(span.id);
-      if (from !== undefined) ranges.push({ id: span.id, start: from, end });
+      if (from !== undefined) ranges.push({ id: span.id, start: from.start, end });
       open.delete(span.id);
     } else if (span.kind !== 'comment') {
       anchors.set(end, { start, kind: span.kind });
@@ -111,6 +110,8 @@ function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: strin
       replyTo = span.id !== undefined || anchor?.kind === 'highlight' ? thread : undefined;
     }
   }
+  // One with no end ends with its paragraph, as in export
+  for (const [id, { start, blockEnd }] of open) ranges.push({ id, start, end: blockEnd });
   return { threads, ranges };
 }
 

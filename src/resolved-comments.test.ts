@@ -82,6 +82,20 @@ describe('resolved comments in Word', () => {
     expect(warnings).toEqual([expect.stringContaining('before a reply')]);
   });
 
+  test('after an image it is no attribute of it', async () => {
+    const { done, text } = await exported('![i](missing.png){x}{>>@Al | note<<} c');
+    expect(done).toBe('1');
+    expect(text).not.toContain('{x}');
+  });
+
+  test('before a citation it adds no space', async () => {
+    const bib = '@article{k, title={T}, author={Doe, Jane}, year={2020}}';
+    for (const text of ['A {x}{>>note<<}[@k] b', '{x}{>>note<<}[@k] b']) {
+      const { docx } = await convertMdToDocx('---\ncsl: apa\n---\n\n' + text, { bibtex: bib });
+      expect((await convertDocx(docx)).markdown).toContain(text);
+    }
+  });
+
   test('text {x} stays text', async () => {
     for (const markdown of ['a {x} b', 'f{x}', 'a \\{x}{>>@Al | note<<} b', 'a {==b{x}==}{>>@Al | note<<}', '{x} {>>@Al | note<<}', 'a{x}{++b++}']) {
       const { text, done } = await exported(markdown);
@@ -115,9 +129,12 @@ describe('resolved comments in the preview', () => {
     expect(html).not.toContain('{x}');
   });
 
-  test('the stylesheet knows a resolved one by its first line', () => {
+  test('the stylesheet knows a resolved one by its state', () => {
     const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'manuscript-markdown.css'), 'utf8');
-    expect(css).toContain('[data-comment^="\\2713  Resolved\\A "]');
+    expect(css).toContain('.manuscript-markdown-highlight[data-comment-resolved]');
+    expect(renderWithPlugin('{==a==}{x}{>>b<<}')).toContain('data-comment="\u2713 Resolved\nb" data-comment-resolved=""');
+    // Not one whose own text says so
+    expect(renderWithPlugin('{==a==}{>>\u2713 Resolved\nb<<}')).not.toContain('data-comment-resolved');
   });
 });
 
@@ -213,8 +230,12 @@ describe('Resolve or Reopen Comment', () => {
     ['in one in text', 'a <!-- {#1}wo|rd{/1} --> {#1}real{/1}{#1>>note<<}', 'a <!-- {#1}word{/1} --> {#1}real{/1}{#1>>note<<}'],
     ['on a range whose ID a hidden body has', '<!-- {#1>>old<<} -->\n\n{#1}wo|rd{/1}\n\n{#1>>real<<}', '<!-- {#1>>old<<} -->\n\n{#1}word{/1}\n\n{x}{#1>>real<<}'],
     ['over a blank line', '{==a|==}{>>one\n\ntwo<<}{>>b<<}', '{==a==}{x}{>>one\n\ntwo<<}{>>b<<}'],
+    ['in a table\'s caption, which export writes as text', '$C\n\n: Rates{>>no|te<<} {#tbl-a}', '$C\n\n: Rates{>>note<<} {#tbl-a}'],
+    ['in a range with no end', '{#a}wo|rd\n\n{#a>>note<<}', '{#a}word\n\n{x}{#a>>note<<}'],
+    ['past a range with no end', '{#a}word\n\nmo|re\n\n{#a>>note<<}', '{#a}word\n\nmore\n\n{#a>>note<<}'],
     ['in code', '`{==b==}{>>no|te<<}`', '`{==b==}{>>note<<}`'],
   ])('%s', (_, before, after) => {
-    expect(toggled(before)).toBe(after);
+    const table = '<table><tr><td>a</td></tr></table>';
+    expect(toggled(before.replace('$C', table))).toBe(after.replace('$C', table));
   });
 });
