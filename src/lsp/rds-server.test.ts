@@ -45,6 +45,11 @@ test('asks for an .rds file only once R is on, and shows its values once it\'s t
   await until(() => !!problems?.some(message => message.includes('running R is off')));
   expect(wanted).toEqual([]);
 
+  // Where the user hasn't said, the extension is told of it, to ask them
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: { readRds: 'ask' } });
+  await until(() => !!problems?.some(message => message.includes('VS Code asks before it runs R')) && wanted.length > 0);
+  wanted.length = 0;
+
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: { readRds: 'on' } });
   await until(() => !!problems?.every(message => message === 'Reading model.rds with R…') && wanted.length > 0);
   expect(new Set(wanted)).toEqual(new Set([model]));

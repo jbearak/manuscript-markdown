@@ -97,6 +97,32 @@ describe.skipIf(!has('jsonlite'))('R reads an .rds file', () => {
     expect(converter.json(join(dir, 'text.rds'))).toMatchObject({ message: expect.stringContaining('R can\'t open it as an .rds file') });
   }, 60_000);
 
+  test('opens nothing with an R that runs a saved promise\'s code, and says to update it', async () => {
+    const { RDS_SCRIPT } = await import('./rds-script');
+    // As an R before 4.4.0, whose unserialize gives the promise back
+    const script = join(dir, 'unpatched.R');
+    fs.writeFileSync(script, 'unserialize <- function(x) x\nreadRDS <- function(...) stop("opened it")\n' + RDS_SCRIPT);
+    const run = spawnSync(rscript!, ['--no-init-file', script, join(dir, save('1')), join(dir, 'out'), '1e6']);
+    expect(run.status).toBe(3);
+    expect(fs.readFileSync(join(dir, 'out'), 'utf8')).toMatch(/^Your R, [\d.]+, can run code hidden in an \.rds file just by opening it \(CVE-2024-27322\), so it wasn't used\. Update R to 4\.4\.0 or later\.$/);
+  }, 60_000);
+
+  test('runs no .Rprofile, the user\'s or the computer\'s', async () => {
+    const mark = join(dir, 'profile ran');
+    const profile = join(dir, 'Rprofile');
+    fs.writeFileSync(profile, 'file.create(' + JSON.stringify(mark) + ')');
+    const kept = { user: process.env.R_PROFILE_USER, site: process.env.R_PROFILE };
+    try {
+      process.env.R_PROFILE_USER = process.env.R_PROFILE = profile;
+      expect(all(await values('list(a = 1)'))).toEqual({ a: '1' });
+      expect(fs.existsSync(mark)).toBe(false);
+    } finally {
+      for (const [name, value] of [['R_PROFILE_USER', kept.user], ['R_PROFILE', kept.site]] as const) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+  }, 60_000);
+
   test('says that broom, or jsonlite, isn\'t installed', async () => {
     // A copy of the script that finds neither, as R would without them
     const { RDS_SCRIPT } = await import('./rds-script');
