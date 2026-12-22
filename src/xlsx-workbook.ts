@@ -25,6 +25,11 @@ export interface XlsxWorkbook {
   strings: string[];
   /** Each cell style's number format, by a cell's `style` */
   formats: string[];
+  /** Each cell style's font (see FONT), and the runs of each shared string
+   *  that has them, by its place (see SheetCells' `runs`): of a workbook
+   *  opened for its fonts, else none */
+  fonts: number[];
+  runs: Map<number, number[]>;
   /** Whether its dates count from 1904, not 1900 */
   date1904: boolean;
   /** The names it defines, in its order, read each time it's called */
@@ -38,6 +43,10 @@ export interface DefinedName { name: string; ref: string; sheet?: number }
 /** Merged cells: their first and last rows and columns, from 0 */
 export interface CellRange { r0: number; c0: number; r1: number; c1: number }
 
+/** What a font is, a bit each. A string's run without properties of its own
+ *  has its cell's font (`cell`); one with them has only those */
+export const FONT = { bold: 1, italic: 2, underline: 4, strikethrough: 8, superscript: 16, subscript: 32, cell: 64 } as const;
+
 const NO_BYTES = Buffer.alloc(0);
 const WORKBOOK_TYPE = /(?:sheet|template|addin)(?:\.macroEnabled)?\.main\+xml$/i;
 const STRINGS_TYPE = /sharedStrings\+xml$/i;
@@ -45,8 +54,8 @@ const STYLES_TYPE = /spreadsheetml\.styles\+xml$/i;
 
 /** The workbook in a zip archive, its parts inflated to at most `most`
  *  bytes in all; undefined of an archive with no workbook in XML, as an
- *  .xlsb's is, or an .ods file's */
-export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | undefined {
+ *  .xlsb's is, or an .ods file's. Its fonts are read only if `withFonts` */
+export function openWorkbook(data: Uint8Array, most: number, withFonts = false): XlsxWorkbook | undefined {
   const pack = new XlsxPackage(data, most);
   const types = partTypes(pack);
   const partOf = (type: RegExp) => [...types].find(([name, is]) => type.test(is) && pack.has(name))?.[0];
@@ -76,18 +85,19 @@ export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | und
   const related = pack.relationships(part!);
   const stringsPart = partOf(STRINGS_TYPE) ?? relatedPart(related, 'sharedStrings');
   const stylesPart = partOf(STYLES_TYPE) ?? relatedPart(related, 'styles');
-  const strings = stringsPart === undefined ? [] : sharedStrings(pack.read(stringsPart));
+  const runs = new Map<number, number[]>();
+  const strings = stringsPart === undefined ? [] : sharedStrings(pack.read(stringsPart), withFonts ? runs : undefined);
   // As many as the workbook lists, as a reader may add cells' own past them
   const shared = strings.length;
-  const formats = stylesPart === undefined ? [] : styleFormats(pack.read(stylesPart));
+  const { formats, fonts } = cellStyles(stylesPart === undefined ? undefined : pack.read(stylesPart), withFonts);
   const sheets = listed.map(({ name, id }, i): XlsxSheet => {
     const relationship = related.get(id);
     // By its place where it names no part, as SheetJS reads it
     const target = relationship?.target ?? 'xl/worksheets/sheet' + (i + 1) + '.xml';
     const isSheet = !relationship?.type || /\/worksheet$/.test(relationship.type);
-    return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, shared, formats.length, date1904) };
+    return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, shared, formats.length, date1904, withFonts) };
   });
-  return { sheets, strings, formats, date1904, names: () => definedNames(xml) };
+  return { sheets, strings, formats, fonts, runs, date1904, names: () => definedNames(xml) };
 }
 
 function definedNames(xml: Buffer): DefinedName[] {
@@ -157,15 +167,19 @@ const BUILTIN_FORMATS = new Map<number, string>([
  *  would be in every cell in it. It's General, as Table Viewer has it */
 const MAX_FORMAT = 1000;
 
-/** Each cell style's number format, General where it names none there is */
-function styleFormats(xml: Buffer | undefined): string[] {
-  const formats: string[] = [];
-  if (!xml) return formats;
+/** Each cell style's number format, General where it names none there is,
+ *  and, if `withFonts`, its font */
+function cellStyles(xml: Buffer | undefined, withFonts: boolean): { formats: string[]; fonts: number[] } {
+  const formats: string[] = [], fonts: number[] = [];
+  if (!xml) return { formats, fonts };
+  const listed: number[] = [];
+  let inFonts = false;
   const own = new Map<number, string>();
   const cursor = new XmlCursor(xml);
   let inCells = false;
   while (cursor.next()) {
     if (cursor.is('cellXfs')) inCells = !cursor.closing && !cursor.empty;
+    else if (cursor.is('fonts')) inFonts = !cursor.closing && !cursor.empty;
     else if (cursor.closing) continue;
     else if (cursor.is('numFmt')) {
       let id = NaN, code: string | undefined;
@@ -177,37 +191,92 @@ function styleFormats(xml: Buffer | undefined): string[] {
       // decimal point, as SheetJS reads it. 0 is General whatever it's given
       if (id > 0 && code !== undefined && !inCells) own.set(id, code === 'd.m' ? 'd\\.m' : code.length > MAX_FORMAT ? 'General' : code);
     } else if (inCells && cursor.is('xf')) {
-      const id = parseInt(cursor.attribute('numFmtId') ?? '0', 10);
+      let id = 0, font = 0;
+      while (cursor.nextAttribute()) {
+        if (cursor.attributeIs('numFmtId')) id = parseInt(cursor.value(), 10);
+        else if (cursor.attributeIs('fontId')) font = parseInt(cursor.value(), 10);
+      }
       formats.push(own.get(id) ?? BUILTIN_FORMATS.get(id) ?? 'General');
-    }
+      if (withFonts) fonts.push(listed[font] ?? 0);
+    } else if (withFonts && inFonts && cursor.is('font')) listed.push(fontOf(cursor, 'font'));
   }
-  return formats;
+  return { formats, fonts };
 }
 
-/** The text of each of the shared strings */
-function sharedStrings(xml: Buffer | undefined): string[] {
+/** The font (see FONT) whose properties are in `element`, whose start tag
+ *  `cursor` is at, to its end tag */
+function fontOf(cursor: XmlCursor, element: string): number {
+  let font = 0;
+  if (cursor.empty) return font;
+  const set = (bits: number, on: boolean) => { font = on ? font | bits : font & ~bits; };
+  while (cursor.next() && !(cursor.closing && cursor.is(element))) {
+    if (cursor.closing) continue;
+    const bit = cursor.is('b') ? FONT.bold : cursor.is('i') ? FONT.italic : cursor.is('u') ? FONT.underline : cursor.is('strike') ? FONT.strikethrough : 0;
+    if (bit) {
+      const value = cursor.attribute('val');
+      set(bit, value !== '0' && value !== 'false' && !(bit === FONT.underline && value === 'none'));
+    } else if (cursor.is('vertAlign')) {
+      const value = cursor.attribute('val');
+      set(FONT.superscript, value === 'superscript');
+      set(FONT.subscript, value === 'subscript');
+    }
+  }
+  return font;
+}
+
+/** The text of each of the shared strings, and, in `runs`, the runs of each
+ *  that has them */
+function sharedStrings(xml: Buffer | undefined, runs?: Map<number, number[]>): string[] {
   const strings: string[] = [];
   if (!xml) return strings;
   const cursor = new XmlCursor(xml);
-  while (cursor.next()) if (!cursor.closing && cursor.is('si')) strings.push(stringItem(cursor, 'si'));
+  let own: number[] | undefined = runs && [];
+  while (cursor.next()) {
+    if (cursor.closing || !cursor.is('si')) continue;
+    strings.push(stringItem(cursor, 'si', own));
+    if (!own?.length) continue;
+    runs!.set(strings.length - 1, own);
+    own = [];
+  }
   return strings;
 }
 
 /** The text of a string, plain or in runs, without its phonetic guide, to
- *  the end tag of `element`, whose start tag `cursor` is at */
-function stringItem(cursor: XmlCursor, element: string): string {
+ *  the end tag of `element`, whose start tag `cursor` is at; and its runs,
+ *  where they give it a font, added to `runs` (see SheetCells' `runs`) */
+function stringItem(cursor: XmlCursor, element: string, runs?: number[]): string {
   if (cursor.empty) return '';
   let text = '';
+  let font: number = FONT.cell;
   let plain = false, phonetic = false;
   for (let first = true; cursor.next() && !(cursor.closing && cursor.is(element)); first = false) {
     if (cursor.is('rPh')) phonetic = !cursor.closing && !cursor.empty;
     else if (!cursor.closing && cursor.is('t') && !phonetic && !plain) {
       cursor.readText();
-      text += cursor.value();
+      const added = cursor.value();
+      text += added;
       plain = first;
-    }
+      if (!runs || !added) continue;
+      if (runs.length && runs[runs.length - 1] === font) runs[runs.length - 2] = text.length;
+      else runs.push(text.length, font);
+    } else if (runs && !cursor.closing && cursor.is('r')) font = FONT.cell;
+    else if (runs && !cursor.closing && cursor.is('rPr')) font = fontOf(cursor, 'rPr');
   }
-  return xstring(text);
+  const shown = xstring(text);
+  if (runs && shown !== text) {
+    // Where each run ends in the text as it's shown, unless a character
+    // written _xHHHH_, or as two of those, or a CR LF, is in two of them
+    let from = 0, joined = '', split = false;
+    for (let i = 0; i < runs.length; i += 2) {
+      joined += xstring(text.slice(from, runs[i]));
+      from = runs[i];
+      runs[i] = joined.length;
+      split ||= shown.codePointAt(joined.length - 1)! > 0xffff;
+    }
+    if (split || joined !== shown) runs.length = 0;
+  }
+  if (runs?.length === 2 && runs[1] === FONT.cell) runs.length = 0;
+  return shown;
 }
 
 const LETTER_A = 0x41, DOLLAR = 0x24;
@@ -233,6 +302,9 @@ export class SheetCells {
   value = 0;
   /** Its string, where it has its own, or an error's name, as #N/A */
   text: string | undefined;
+  /** The runs of `text`, where they give it a font: each one's end in it,
+   *  and then its font (see FONT), in turn */
+  runs: number[] | undefined;
   /** Its style's place in the workbook's `formats`, or -1 */
   style = -1;
   /** The most cells there can be, of the shortest, <c t=b>,
@@ -249,7 +321,7 @@ export class SheetCells {
   private refRow = -1;
   private refCol = -1;
 
-  constructor(xml: Buffer, private readonly strings: number, private readonly styles: number, private readonly date1904: boolean) {
+  constructor(xml: Buffer, private readonly strings: number, private readonly styles: number, private readonly date1904: boolean, private readonly withFonts = false) {
     this.cursor = new XmlCursor(xml);
     this.most = Math.ceil(xml.length / 7);
   }
@@ -301,7 +373,7 @@ export class SheetCells {
     this.refRow = this.rowAt;
     this.refCol = this.colAt + 1;
     this.style = -1;
-    this.text = undefined;
+    this.text = this.runs = undefined;
     let type = '';
     while (cursor.nextAttribute()) {
       if (cursor.attributeIs('r')) this.readReference();
@@ -322,8 +394,10 @@ export class SheetCells {
           cursor.readText();
           held = !cursor.blank && this.readValue(type);
         } else if (cursor.is('is')) {
-          const text = stringItem(cursor, 'is');
+          const runs: number[] | undefined = this.withFonts ? [] : undefined;
+          const text = stringItem(cursor, 'is', runs);
           if (type !== 'inlineStr') continue;
+          this.runs = runs?.length ? runs : undefined;
           this.type = CELL.string;
           this.text = text;
           held = true;

@@ -29,7 +29,7 @@ Preview the manuscript. Look for two columns and two gardens. Change `24` in the
 `include:` and `embed:` are interchangeable. For a Markdown file, add `tables-only=true` to extract its tables. Both spellings otherwise [include the whole section](specification.md#including-markdown-files).
 
 ```markdown
-<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [tables-only=true] -->
+<!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] -->
 ```
 
 File paths are resolved relative to the markdown file containing the directive. All values (including the file path) support optional single or double quotes to allow spaces:
@@ -47,13 +47,14 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `sheet` | .xlsx | First sheet | Sheet name or 1-based index |
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
 | `headers` | .csv, .tsv, .xlsx, .dta | `1` (.csv/.tsv/.xlsx) or variable names (.dta) | Number of header rows. For .dta files, replaces variable names. |
+| `text-formatting` | .xlsx | `true` | Keep bold, italics and other text formatting from Excel. `false` embeds plain text. |
 | `tables-only` | .md | `false` | Extract just the tables and their formatting directives. |
 
 ## File Types
 
 | Format | What is embedded |
 |--------|------------------|
-| `.xlsx` | A worksheet, cell range, or named range; merged cells are preserved |
+| `.xlsx` | A worksheet, cell range, or named range; merged cells and text formatting are preserved |
 | `.csv` | Comma-separated rows, with configurable header rows |
 | `.tsv` | Tab-separated rows, with configurable header rows |
 | `.md` with `tables-only=true` | Pipe, Pandoc grid, and HTML tables from another Markdown file |
@@ -84,6 +85,7 @@ Embed a sheet (or part of a sheet) from an Excel workbook:
 - **Range** accepts a cell reference like `A1:D10` or a named range. A name defined on the selected sheet takes precedence over a workbook-wide name. Names local to other sheets do not apply. Column letters can be lowercase, and either corner can come first. For example, `d10:a1` selects the same cells as `A1:D10`. If omitted, the bounding rectangle of all non-empty cells is used.
 - **Merged cells** keep their `colspan` and `rowspan` within the selected range. If the top-left cell of a merge falls outside the range, the selected part stays blank so the remaining columns line up.
 - **Number formats**: displayed values and Excel number-format semantics are preserved.
+- **Text formatting**: bold, italics, underline, strikethrough, superscript and subscript are kept, for a whole cell or for part of its text, as an italic *p* in a heading. Fonts, sizes, colors and formatting that comes from an Excel table style or conditional formatting are not. Add `text-formatting=false` to embed the text without any of it. Header rows are bold either way.
 - A workbook can be up to 96 MB once decompressed. One with a password, or in Excel’s older `.xls` format or another under an `.xlsx` name, isn’t read; save it as `.xlsx` in Excel.
 
 ### Markdown

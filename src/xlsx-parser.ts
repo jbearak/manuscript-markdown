@@ -8,12 +8,13 @@ import { MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_TEXT, TOO_MUCH
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { isCurrencySourceFormat, selectExcelFormatSection, stripExcelFormatLiterals } from './table-number-format';
 import type { Value } from './values';
-import { CELL, cellRange, MAX_XLSX_COL, MAX_XLSX_ROW, openWorkbook, type CellRange, type SheetCells, type XlsxWorkbook } from './xlsx-workbook';
+import { CELL, cellRange, FONT, MAX_XLSX_COL, MAX_XLSX_ROW, openWorkbook, type CellRange, type SheetCells, type XlsxWorkbook } from './xlsx-workbook';
 
 export interface XlsxParseOptions {
   sheet?: string;   // sheet name or 1-based index
   range?: string;   // cell range (A1:F20) or named range
   headers?: number; // number of header rows (default 1)
+  textFormatting?: boolean; // whether cells keep their bold, italics and the like (default true)
   /** The bytes a document's embeds may still read, charged as readWorkbook does */
   input?: { left: number };
 }
@@ -37,8 +38,9 @@ export const MAX_XLSX_INFLATED = 96 * 1024 * 1024;
  *  it's checked, and as many more as all its parts inflate to, whichever
  *  are read. Past `input`, all of `input` is spent, as checking it inflated
  *  that much; past MAX_XLSX_INFLATED, what checking it inflated, so a
- *  workbook too large to read leaves later embeds what they had */
-export function readWorkbook(data: Uint8Array, input?: { left: number }): XlsxWorkbook {
+ *  workbook too large to read leaves later embeds what they had. Its fonts
+ *  are read only if `withFonts` */
+export function readWorkbook(data: Uint8Array, input?: { left: number }, withFonts = false): XlsxWorkbook {
   const raw = data.byteLength;
   if (input) {
     if (raw > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
@@ -63,7 +65,7 @@ export function readWorkbook(data: Uint8Array, input?: { left: number }): XlsxWo
     if (more > input.left) { input.left = 0; throw new Error(TOO_MUCH_EMBED_INPUT); }
     input.left -= more;
   }
-  const book = openWorkbook(data, MAX_XLSX_INFLATED);
+  const book = openWorkbook(data, MAX_XLSX_INFLATED, withFonts);
   if (!book) throw notWorkbook(data);
   return book;
 }
@@ -210,10 +212,10 @@ interface EmbedSheet extends ValueSheetIndex { merges: CellRange[] }
  * directive names it. Each directive still chooses its own sheet,
  * named range (in that sheet's scope), header rows and merge boundaries. */
 export function openXlsx(data: Uint8Array, input?: { left: number }) {
-  const book = readWorkbook(data, input);
+  const book = readWorkbook(data, input, true);
   const index = workbookNames(book);
   const { formats, styles } = bookFormats(book);
-  const store = new SheetStore(formats, book.strings, true);
+  const store = new SheetStore(formats, book.strings, book);
   const read = new Map<number, EmbedSheet>();
   const sheetAt = (i: number) => {
     let sheet = read.get(i);
@@ -224,10 +226,35 @@ export function openXlsx(data: Uint8Array, input?: { left: number }) {
     }
     return sheet;
   };
-  return (options?: Omit<XlsxParseOptions, 'input'>) => workbookTable(index, sheetAt, options);
+  return (options?: Omit<XlsxParseOptions, 'input'>) => workbookTable(index, sheetAt, book.runs, options);
 }
 
-function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: number) => EmbedSheet, options?: XlsxParseOptions): HtmlTableMeta {
+/** What a cell's run beyond its first counts as, in characters, toward
+ *  MAX_DOCUMENT_EMBED_TEXT: a string of many short runs, in many cells, is
+ *  one string, but an object for each run in each */
+const RUN_TEXT = 32;
+
+/** A cell's text as runs, each in its font: the cell's own, or, of a string
+ *  with `runs` (see SheetCells), each run's */
+function styledRuns(text: string, font: number, runs?: number[]): HtmlTableRun[] {
+  const run = (text: string, font: number): HtmlTableRun => ({
+    type: 'text', text,
+    ...(font & FONT.bold ? { bold: true } : {}),
+    ...(font & FONT.italic ? { italic: true } : {}),
+    ...(font & FONT.underline ? { underline: true } : {}),
+    ...(font & FONT.strikethrough ? { strikethrough: true } : {}),
+    ...(font & FONT.superscript ? { superscript: true } : {}),
+    ...(font & FONT.subscript ? { subscript: true } : {}),
+  });
+  if (!runs) return [run(text, font)];
+  const styled: HtmlTableRun[] = [];
+  for (let i = 0, from = 0; i < runs.length; from = runs[i], i += 2) {
+    styled.push(run(text.slice(from, runs[i]), runs[i + 1] === FONT.cell ? font : runs[i + 1]));
+  }
+  return styled;
+}
+
+function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: number) => EmbedSheet, stringRuns: Map<number, number[]>, options?: XlsxParseOptions): HtmlTableMeta {
   const headerCount = options?.headers ?? 1;
   if (!index.sheetCount) throw new Error('The workbook has no sheets');
   // A named range may be on another sheet than the one it's looked up from
@@ -293,8 +320,12 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
       const cell = cellAt < 0 ? undefined : cellObject(sheet.cells, cellAt);
       const text = cell?.w ?? '';
       written += text.length;
+      const styled = cell && options?.textFormatting !== false;
+      // Not where its format adds text to a string's own
+      const own = styled && cell.t === 's' && text === cell.v ? stringRuns.get(sheet.cells.values[cellAt]) : undefined;
+      if (own) written += (own.length / 2 - 1) * RUN_TEXT;
       if (written > MAX_DOCUMENT_EMBED_TEXT) throw new Error(TOO_MUCH_EMBED_TEXT);
-      const runs: HtmlTableRun[] = [{ type: 'text', text }];
+      const runs = styledRuns(text, styled ? sheet.cells.fonts![cellAt] : 0, own);
       const tableCell: HtmlTableCell = { runs };
 
       if (cell) {
@@ -401,6 +432,8 @@ export interface ValueSheetCells {
   values: Float64Array;
   /** Each cell's number format's place in `formats` */
   styles: Uint16Array;
+  /** Each cell's font (see FONT), of an embed's */
+  fonts?: Uint8Array;
   /** The workbook's strings, shared by its sheets */
   strings: string[];
   /** The workbook's number formats, each once */
@@ -546,7 +579,9 @@ export function formattedCell(cell: SheetCell): ReturnType<typeof valueCell> {
 
 /** A sheet's cells as they're read, in any order, to be kept by row, then
  *  column, the last of two at one place, without those that show nothing,
- *  unless it keeps `blanks`, as an embed does, whose range they're in.
+ *  unless it's for an embed, whose range they're in, and which has their
+ *  fonts too, from `embedded`, to whose runs those of cells' own strings
+ *  are added.
  *  Its arrays, as long as a sheet's XML could have cells, are used again
  *  for each of a workbook's sheets, whose own are made as long as theirs */
 class SheetStore {
@@ -555,6 +590,7 @@ class SheetStore {
   private types = new Uint8Array(0);
   private values = new Float64Array(0);
   private styles = new Uint16Array(0);
+  private fonts = new Uint8Array(0);
   /** How many are kept, those a later one takes the place of too */
   private n = 0;
   private most = 0;
@@ -569,9 +605,9 @@ class SheetStore {
 
   private readonly none: Omit<ValueSheetIndex, 'name'>;
 
-  constructor(private readonly formats: CellFormat[], private readonly strings: string[], private readonly blanks = false) {
-    const { types, values, styles, cols } = this;
-    this.none = { rowNumbers: new Int32Array(0), cellStart: new Int32Array(1), cols, cells: { types, values, styles, strings, formats } };
+  constructor(private readonly formats: CellFormat[], private readonly strings: string[], private readonly embedded?: Pick<XlsxWorkbook, 'fonts' | 'runs'>) {
+    const { types, values, styles, fonts, cols } = this;
+    this.none = { rowNumbers: new Int32Array(0), cellStart: new Int32Array(1), cols, cells: { types, values, styles, fonts, strings, formats } };
   }
 
   /** For a sheet of `size` cells, at most, of which `most` are kept; or
@@ -586,6 +622,7 @@ class SheetStore {
       this.types = new Uint8Array(size);
       this.values = new Float64Array(size);
       this.styles = new Uint16Array(size);
+      if (this.embedded) this.fonts = new Uint8Array(size);
     }
     this.n = 0;
     this.most = most;
@@ -594,14 +631,15 @@ class SheetStore {
     this.full = false;
   }
 
-  add(row: number, col: number, type: number, value: number, text: string | undefined, style: number): void {
+  /** Adds a cell, whose format's place is `format` and whose style's `style` */
+  add({ row, col, type, value, text, runs, style }: SheetCells, format: number): void {
     const at = row * (MAX_XLSX_COL + 1) + col;
     const past = at > this.last;
     if (past) this.last = at;
     else this.inOrder = false;
     const ofText = type === CELL.string || type === CELL.error;
     const string = ofText ? text ?? this.strings[value] : undefined;
-    const blank = !this.blanks && this.formats[style].isBlank(type, value, string);
+    const blank = !this.embedded && this.formats[format].isBlank(type, value, string);
     // A blank one takes the place of another there, as nothing
     if (blank && past) return;
     if (this.n === this.most) {
@@ -612,9 +650,14 @@ class SheetStore {
     this.rows[n] = row;
     this.cols[n] = col;
     this.types[n] = blank ? 0 : type;
-    if (ofText && text !== undefined && !blank) value = this.strings.push(text) - 1;
+    if (ofText && text !== undefined && !blank) {
+      value = this.strings.push(text) - 1;
+      if (runs) this.embedded?.runs.set(value, runs);
+    }
     this.values[n] = value;
-    this.styles[n] = style;
+    this.styles[n] = format;
+    // One that names no style has the first
+    if (this.embedded) this.fonts[n] = this.embedded.fonts[Math.max(0, style)] ?? 0;
     this.n++;
   }
 
@@ -639,7 +682,7 @@ class SheetStore {
     cellStart[held] = n;
     return {
       name, rowNumbers, cellStart, cols: this.cols.slice(0, n),
-      cells: { types: this.types.slice(0, n), values: this.values.slice(0, n), styles: this.styles.slice(0, n), strings: this.strings, formats: this.formats },
+      cells: { types: this.types.slice(0, n), values: this.values.slice(0, n), styles: this.styles.slice(0, n), ...(this.embedded ? { fonts: this.fonts.slice(0, n) } : {}), strings: this.strings, formats: this.formats },
     };
   }
 
@@ -658,6 +701,7 @@ class SheetStore {
     this.types = by(types);
     this.values = by(values);
     this.styles = by(styles);
+    if (this.embedded) this.fonts = by(this.fonts);
     this.n = kept.length;
   }
 }
@@ -692,7 +736,7 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
  *  format its place in `styles`; and gives them, past the last */
 function readCells(store: SheetStore, cells: SheetCells, styles: Uint16Array, most: number, again = false): SheetCells {
   store.start(cells.most, most, again);
-  while (cells.next()) store.add(cells.row, cells.col, cells.type, cells.value, cells.text, cells.style < 0 ? 0 : styles[cells.style]);
+  while (cells.next()) store.add(cells, cells.style < 0 ? 0 : styles[cells.style]);
   return cells;
 }
 
