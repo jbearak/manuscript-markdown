@@ -1,0 +1,381 @@
+// A workbook's sheets, number formats, strings and cells, read from its
+// parts, adapted from Table Viewer
+// (https://github.com/jbearak/table-viewer, GPL-3.0), src/parse-xlsx.ts and
+// src/xlsx-rich-text.ts. A cell reads as SheetJS reads it, but where
+// SheetJS misreads valid XML (see xlsx-workbook.test.ts, which compares the
+// two and lists where they differ). What a cell's number shows as is left
+// to its caller, which has its format.
+import { XlsxPackage } from './xlsx-package';
+import { XmlCursor, xstring } from './xlsx-xml';
+
+/** The last row and column, from 0, an .xlsx sheet can have: 1048576, XFD */
+export const MAX_XLSX_ROW = 1048575, MAX_XLSX_COL = 16383;
+
+export interface XlsxSheet {
+  name: string;
+  /** Its cells, its part inflated as this is called, and not kept once
+   *  they're read; `again`, right after, to read them from the first */
+  cells: (again?: boolean) => SheetCells;
+}
+
+export interface XlsxWorkbook {
+  /** In the workbook's order, hidden ones too; a chart's sheet has no cells */
+  sheets: XlsxSheet[];
+  /** The shared strings, which cells give by their place (see SheetCells) */
+  strings: string[];
+  /** Each cell style's number format, by a cell's `style` */
+  formats: string[];
+  /** Whether its dates count from 1904, not 1900 */
+  date1904: boolean;
+}
+
+const NO_BYTES = Buffer.alloc(0);
+const WORKBOOK_TYPE = /(?:sheet|template|addin)(?:\.macroEnabled)?\.main\+xml$/i;
+const STRINGS_TYPE = /sharedStrings\+xml$/i;
+const STYLES_TYPE = /spreadsheetml\.styles\+xml$/i;
+
+/** The workbook in a zip archive, its parts inflated to at most `most`
+ *  bytes in all; undefined of an archive with no workbook in XML, as an
+ *  .xlsb's is, or an .ods file's */
+export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | undefined {
+  const pack = new XlsxPackage(data, most);
+  const types = partTypes(pack);
+  const partOf = (type: RegExp) => [...types].find(([name, is]) => type.test(is) && pack.has(name))?.[0];
+  const part = partOf(WORKBOOK_TYPE)
+    ?? (pack.has('xl/workbook.xml') ? 'xl/workbook.xml' : undefined)
+    ?? relatedPart(pack.relationships(''), 'officeDocument');
+  const xml = part !== undefined && !part.endsWith('.bin') ? pack.read(part) : undefined;
+  if (!xml) return undefined;
+  const cursor = new XmlCursor(xml);
+  const listed: { name: string; id: string }[] = [];
+  let date1904 = false;
+  while (cursor.next()) {
+    if (cursor.closing) continue;
+    if (cursor.is('workbookPr')) {
+      // Not where it has none, as Excel's own x15:workbookPr, after it
+      const from1904 = cursor.attribute('date1904');
+      if (from1904 !== undefined) date1904 = isTrue(from1904);
+    } else if (cursor.is('sheet')) {
+      let name = '', id = '';
+      while (cursor.nextAttribute()) {
+        if (cursor.attributeIs('name')) name = xstring(cursor.value());
+        else if (cursor.attributeIs('id', true)) id = cursor.value();
+      }
+      listed.push({ name, id });
+    }
+  }
+  const related = pack.relationships(part!);
+  const stringsPart = partOf(STRINGS_TYPE) ?? relatedPart(related, 'sharedStrings');
+  const stylesPart = partOf(STYLES_TYPE) ?? relatedPart(related, 'styles');
+  const strings = stringsPart === undefined ? [] : sharedStrings(pack.read(stringsPart));
+  const formats = stylesPart === undefined ? [] : styleFormats(pack.read(stylesPart));
+  const sheets = listed.map(({ name, id }, i): XlsxSheet => {
+    const relationship = related.get(id);
+    // By its place where it names no part, as SheetJS reads it
+    const target = relationship?.target ?? 'xl/worksheets/sheet' + (i + 1) + '.xml';
+    const isSheet = !relationship?.type || /\/worksheet$/.test(relationship.type);
+    return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, strings.length, formats.length, date1904) };
+  });
+  return { sheets, strings, formats, date1904 };
+}
+
+/** Each part [Content_Types].xml gives a type of its own, with it */
+function partTypes(pack: XlsxPackage): Map<string, string> {
+  const types = new Map<string, string>();
+  const xml = pack.read('[Content_Types].xml');
+  if (!xml) return types;
+  const cursor = new XmlCursor(xml);
+  while (cursor.next()) {
+    if (cursor.closing || !cursor.is('Override')) continue;
+    let name = '', type = '';
+    while (cursor.nextAttribute()) {
+      if (cursor.attributeIs('PartName')) name = cursor.value();
+      else if (cursor.attributeIs('ContentType')) type = cursor.value();
+    }
+    // Without its leading /, as relationships' targets are
+    name = name.replace(/^\//, '');
+    if (!types.has(name)) types.set(name, type);
+  }
+  return types;
+}
+
+/** The part of a relationship whose type ends in `type`, in transitional or
+ *  strict OOXML */
+const relatedPart = (related: ReturnType<XlsxPackage['relationships']>, type: string) => [...related.values()].find(is => is.type.endsWith('/' + type))?.target;
+
+const isTrue = (value: string | undefined) => value === '1' || value === 'true';
+
+/** The number formats Excel has without their being in the workbook, by
+ *  their ids, as SheetJS writes them for the US: those it lists, and those
+ *  it takes others for */
+const BUILTIN_FORMATS = new Map<number, string>([
+  [0, 'General'], [1, '0'], [2, '0.00'], [3, '#,##0'], [4, '#,##0.00'],
+  [5, '"$"#,##0_);\\("$"#,##0\\)'], [6, '"$"#,##0_);[Red]\\("$"#,##0\\)'], [7, '"$"#,##0.00_);\\("$"#,##0.00\\)'], [8, '"$"#,##0.00_);[Red]\\("$"#,##0.00\\)'],
+  [9, '0%'], [10, '0.00%'], [11, '0.00E+00'], [12, '# ?/?'], [13, '# ??/??'],
+  [14, 'm/d/yy'], [15, 'd-mmm-yy'], [16, 'd-mmm'], [17, 'mmm-yy'], [18, 'h:mm AM/PM'], [19, 'h:mm:ss AM/PM'], [20, 'h:mm'], [21, 'h:mm:ss'], [22, 'm/d/yy h:mm'],
+  [27, 'm/d/yy'], [28, 'm/d/yy'], [29, 'm/d/yy'], [30, 'm/d/yy'], [31, 'm/d/yy'], [32, 'h:mm:ss'], [33, 'h:mm:ss'], [34, 'h:mm:ss'], [35, 'h:mm:ss'], [36, 'm/d/yy'],
+  [37, '#,##0 ;(#,##0)'], [38, '#,##0 ;[Red](#,##0)'], [39, '#,##0.00;(#,##0.00)'], [40, '#,##0.00;[Red](#,##0.00)'],
+  [41, '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)'], [42, '_("$"* #,##0_);_("$"* (#,##0);_("$"* "-"_);_(@_)'],
+  [43, '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)'], [44, '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)'],
+  [45, 'mm:ss'], [46, '[h]:mm:ss'], [47, 'mmss.0'], [48, '##0.0E+0'], [49, '@'],
+  [50, 'm/d/yy'], [51, 'm/d/yy'], [52, 'm/d/yy'], [53, 'm/d/yy'], [54, 'm/d/yy'], [55, 'm/d/yy'], [56, '"上午/下午 "hh"時"mm"分"ss"秒 "'], [57, 'm/d/yy'], [58, 'm/d/yy'],
+  [59, '0'], [60, '0.00'], [61, '#,##0'], [62, '#,##0.00'],
+  [63, '"$"#,##0_);\\("$"#,##0\\)'], [64, '"$"#,##0_);[Red]\\("$"#,##0\\)'], [65, '"$"#,##0.00_);\\("$"#,##0.00\\)'], [66, '"$"#,##0.00_);[Red]\\("$"#,##0.00\\)'],
+  [67, '0%'], [68, '0.00%'], [69, '# ?/?'], [70, '# ??/??'], [71, 'm/d/yy'], [72, 'm/d/yy'], [73, 'd-mmm-yy'], [74, 'd-mmm'], [75, 'mmm-yy'],
+  [76, 'h:mm'], [77, 'h:mm:ss'], [78, 'm/d/yy h:mm'], [79, 'mm:ss'], [80, '[h]:mm:ss'], [81, 'mmss.0'],
+]);
+
+/** Each cell style's number format, General where it names none there is */
+function styleFormats(xml: Buffer | undefined): string[] {
+  const formats: string[] = [];
+  if (!xml) return formats;
+  const own = new Map<number, string>();
+  const cursor = new XmlCursor(xml);
+  let inCells = false;
+  while (cursor.next()) {
+    if (cursor.is('cellXfs')) inCells = !cursor.closing && !cursor.empty;
+    else if (cursor.closing) continue;
+    else if (cursor.is('numFmt')) {
+      let id = NaN, code: string | undefined;
+      while (cursor.nextAttribute()) {
+        if (cursor.attributeIs('numFmtId')) id = parseInt(cursor.value(), 10);
+        else if (cursor.attributeIs('formatCode')) code = xstring(cursor.value());
+      }
+      // A format some exports from Google Sheets have, whose . isn't a
+      // decimal point, as SheetJS reads it. 0 is General whatever it's given
+      if (id > 0 && code !== undefined && !inCells) own.set(id, code === 'd.m' ? 'd\\.m' : code);
+    } else if (inCells && cursor.is('xf')) {
+      const id = parseInt(cursor.attribute('numFmtId') ?? '0', 10);
+      formats.push(own.get(id) ?? BUILTIN_FORMATS.get(id) ?? 'General');
+    }
+  }
+  return formats;
+}
+
+/** The text of each of the shared strings */
+function sharedStrings(xml: Buffer | undefined): string[] {
+  const strings: string[] = [];
+  if (!xml) return strings;
+  const cursor = new XmlCursor(xml);
+  while (cursor.next()) if (!cursor.closing && cursor.is('si')) strings.push(stringItem(cursor, 'si'));
+  return strings;
+}
+
+/** The text of a string, plain or in runs, without its phonetic guide, to
+ *  the end tag of `element`, whose start tag `cursor` is at */
+function stringItem(cursor: XmlCursor, element: string): string {
+  if (cursor.empty) return '';
+  let text = '';
+  let plain = false, phonetic = false;
+  for (let first = true; cursor.next() && !(cursor.closing && cursor.is(element)); first = false) {
+    if (cursor.is('rPh')) phonetic = !cursor.closing && !cursor.empty;
+    else if (!cursor.closing && cursor.is('t') && !phonetic && !plain) {
+      cursor.readText();
+      text += cursor.value();
+      plain = first;
+    }
+  }
+  return xstring(text);
+}
+
+const LETTER_A = 0x41, DOLLAR = 0x24;
+
+/** What a cell holds: a number, a string, a boolean, or an error */
+export const CELL = { number: 0x6e, string: 0x73, boolean: 0x62, error: 0x65 } as const;
+
+/**
+ * A sheet's cells that hold a value, moved through in the sheet's order,
+ * which is by row, then column, but for a sheet out of order, or with a
+ * cell given twice. A formula without the value it last gave holds none,
+ * and a boolean without one is false, as SheetJS reads them. A cell of a
+ * string the workbook hasn't, or at no place a sheet has, isn't given.
+ */
+export class SheetCells {
+  /** The cell's row and column, from 0 */
+  row = -1;
+  col = -1;
+  /** What it holds (see CELL) */
+  type: number = CELL.number;
+  /** Its number, a boolean's as 1 or 0, or its string's place among the
+   *  workbook's, where `text` is undefined */
+  value = 0;
+  /** Its string, where it has its own, or an error's name, as #N/A */
+  text: string | undefined;
+  /** Its style's place in the workbook's `formats`, or -1 */
+  style = -1;
+  /** The most cells there can be, of the shortest, <c t="b"/> */
+  readonly most: number;
+  private readonly cursor: XmlCursor;
+  private inData = false;
+  /** Whether the cursor is at a tag that's yet to be read */
+  private pending = false;
+  /** The last row and cell's place, which one with no reference is after */
+  private rowAt = -1;
+  private colAt = -1;
+  /** Where the reference last read is */
+  private refRow = -1;
+  private refCol = -1;
+
+  constructor(xml: Buffer, private readonly strings: number, private readonly styles: number, private readonly date1904: boolean) {
+    this.cursor = new XmlCursor(xml);
+    this.most = Math.ceil(xml.length / 10);
+  }
+
+  /** To the next cell, false past the last */
+  next(): boolean {
+    const { cursor } = this;
+    while (this.pending || cursor.next()) {
+      this.pending = false;
+      if (cursor.closing) {
+        if (this.inData && cursor.is('sheetData')) break;
+      } else if (!this.inData) {
+        if (cursor.is('sheetData')) {
+          this.inData = true;
+          if (cursor.empty) break;
+        }
+      } else if (cursor.is('c')) {
+        if (this.readCell()) return true;
+      } else if (cursor.is('row')) {
+        this.rowAt++;
+        this.colAt = -1;
+        while (cursor.nextAttribute()) {
+          if (!cursor.attributeIs('r')) continue;
+          const row = Math.trunc(cursor.number());
+          if (!Number.isNaN(row)) this.rowAt = row - 1;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Reads the cell whose tag the cursor is at, to its end tag; whether it
+   *  holds a value */
+  private readCell(): boolean {
+    const { cursor } = this;
+    this.refRow = this.rowAt;
+    this.refCol = this.colAt + 1;
+    this.style = -1;
+    this.text = undefined;
+    let type = '';
+    while (cursor.nextAttribute()) {
+      if (cursor.attributeIs('r')) this.readReference();
+      else if (cursor.attributeIs('s')) {
+        const style = cursor.number();
+        this.style = style >= 0 && style < this.styles ? Math.floor(style) : -1;
+      } else if (cursor.attributeIs('t')) type = this.typeOf();
+    }
+    this.row = this.refRow;
+    this.col = this.colAt = this.refCol;
+    let held = false;
+    if (!cursor.empty) {
+      while (cursor.next()) {
+        if (cursor.closing) {
+          if (cursor.is('c')) break;
+        } else if (cursor.is('v')) {
+          if (held || type === 'inlineStr') continue;
+          cursor.readText();
+          held = !cursor.blank && this.readValue(type);
+        } else if (cursor.is('is')) {
+          const text = stringItem(cursor, 'is');
+          if (type !== 'inlineStr') continue;
+          this.type = CELL.string;
+          this.text = text;
+          held = true;
+        }
+        // A cell that isn't closed ends where the next, or its row, does
+        if (!cursor.closing && (cursor.is('c') || cursor.is('row')) || cursor.closing && (cursor.is('row') || cursor.is('sheetData'))) {
+          this.pending = true;
+          break;
+        }
+      }
+    }
+    // One of a type that holds no number, with no value, is false or an empty
+    // string, which takes the place of a cell given before it
+    if (!held && type && type !== 'n' && type !== 's' && type !== 'd') {
+      this.type = type === 'b' ? CELL.boolean : CELL.string;
+      this.value = 0;
+      if (type !== 'b') this.text = '';
+      held = true;
+    }
+    return held && this.row >= 0 && this.row <= MAX_XLSX_ROW && this.col >= 0 && this.col <= MAX_XLSX_COL;
+  }
+
+  /** The type in the attribute the cursor is at, as a string of its own,
+   *  so none is made for each cell */
+  private typeOf(): string {
+    const { cursor } = this;
+    if (cursor.valueIs('s')) return 's';
+    if (cursor.valueIs('n')) return 'n';
+    if (cursor.valueIs('str')) return 'str';
+    return cursor.value();
+  }
+
+  /** Reads the text of the cursor's v, not blank, as a cell's of `type`;
+   *  whether it's a value */
+  private readValue(type: string): boolean {
+    const { cursor } = this;
+    switch (type) {
+      case '': case 'n':
+        this.type = CELL.number;
+        this.value = cursor.number();
+        return true;
+      case 's':
+        this.type = CELL.string;
+        this.value = Math.trunc(cursor.number());
+        return this.value >= 0 && this.value < this.strings;
+      case 'b':
+        this.type = CELL.boolean;
+        this.value = isTrue(cursor.value()) ? 1 : 0;
+        return true;
+      case 'd':
+        this.type = CELL.number;
+        this.value = dateSerial(xstring(cursor.value()), this.date1904);
+        return true;
+      default:
+        this.type = type === 'e' ? CELL.error : CELL.string;
+        this.text = xstring(cursor.value());
+        return true;
+    }
+  }
+
+  /** Reads the reference in the attribute the cursor is at, as B12, to
+   *  refRow and refCol, a row or column it hasn't as -1 */
+  private readReference(): void {
+    const { cursor } = this;
+    if (cursor.asWritten) this.readReferenceIn(cursor.bytes, cursor.valueStart, cursor.valueEnd);
+    else this.readReferenceIn(Buffer.from(cursor.value()));
+  }
+
+  private readReferenceIn(bytes: Buffer, from = 0, to = bytes.length): void {
+    let row = 0, col = 0;
+    for (let i = from; i < to; i++) {
+      const c = bytes[i];
+      const letter = (c & ~0x20) - LETTER_A;
+      if (letter >= 0 && letter < 26 && row === 0) col = Math.min(col * 26 + letter + 1, MAX_XLSX_COL + 2);
+      else if (c >= 0x30 && c <= 0x39) row = Math.min(row * 10 + c - 0x30, MAX_XLSX_ROW + 2);
+      else if (c !== DOLLAR) {
+        row = col = 0;
+        break;
+      }
+    }
+    this.refRow = row - 1;
+    this.refCol = col - 1;
+  }
+}
+
+/** A date in ISO 8601, as a cell of type d has it, as the number of days
+ *  Excel gives it, as SheetJS reads it: a time alone on day 0, and a date
+ *  before March 1900 a day less, for Excel's February 29 of that year */
+function dateSerial(text: string, date1904: boolean): number {
+  const time = /^(\d+):(\d+)(:\d+)?(\.\d+)?$/.exec(text);
+  const date = /^(\d+)-(\d+)-(\d+)(?:[T ](\d+):(\d+)(:\d+)?(\.\d+)?)?$/.exec(text);
+  const ms = (fraction: string | undefined) => (fraction ? parseInt((fraction + '000').slice(1, 4), 10) : 0);
+  const seconds = (part: string | undefined) => (part ? parseInt(part.slice(1), 10) : 0);
+  let at: number;
+  if (time) at = (date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 31)) + ((Number(time[1]) * 60 + Number(time[2])) * 60 + seconds(time[3])) * 1000 + ms(time[4]);
+  else if (date) at = Date.UTC(Number(date[1]), Number(date[2]) - 1, Number(date[3]), Number(date[4] ?? 0), Number(date[5] ?? 0), seconds(date[6]), ms(date[7]));
+  else at = new Date(text).getTime();
+  const days = (at - Date.UTC(1899, 11, 30)) / 86400000;
+  if (date1904) return days - 1462 < -1402 ? days - 1463 : days - 1462;
+  return days < 60 ? days - 1 : days;
+}

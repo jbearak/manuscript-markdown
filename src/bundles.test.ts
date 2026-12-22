@@ -48,7 +48,7 @@ const pkg = (name: string, f: string) => f.includes('node_modules/' + name + '/'
 const LAZY: Record<string, (f: string) => boolean> = {
   'out/mermaid.js': f => f.startsWith('src/mermaid/') && !EAGER.includes(f),
   'out/pdf.js': f => f === 'src/pdf-export.ts' || f.startsWith('src/pdf/') || pkg('pdf-lib', f),
-  'out/xlsx.js': f => f === 'src/xlsx-parser.ts' || pkg('@e965/xlsx', f),
+  'out/xlsx.js': f => /^src\/xlsx-\w+\.ts$/.test(f) || pkg('@e965/xlsx', f),
   'out/dta.js': f => f === 'src/dta-parser.ts' || pkg('@jbearak/dta-parser', f),
   'out/yaml.js': f => f === 'src/yaml-values.ts' || pkg('yaml', f),
   'out/citeproc.js': f => pkg('citeproc', f),

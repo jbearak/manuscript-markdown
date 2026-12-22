@@ -677,11 +677,13 @@ describe('parseXlsx size limits', () => {
 });
 
 describe('a values file\'s workbook', () => {
-  // A workbook of one cell and a part of `size` bytes beside it, which its
-  // archive inflates to, as two sheets of 200,000 rows inflate to 45 MiB
-  const padded = async (size: number) => {
+  // A workbook of four cells, `name` padded with `size` bytes
+  const padded = async (size: number, name = 'xl/worksheets/sheet1.xml') => {
     const zip = await JSZip.loadAsync(buildXlsx([['key', 'value'], ['x', '1']]));
-    zip.file('xl/pad.bin', new Uint8Array(size).fill(32));
+    const part = await zip.file(name)?.async('uint8array') ?? new Uint8Array();
+    const data = new Uint8Array(part.length + size).fill(32);
+    data.set(part);
+    zip.file(name, data);
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
   };
 
@@ -692,9 +694,11 @@ describe('a values file\'s workbook', () => {
     expect(valueWorkbook(data).sheets[0].cols.length).toBe(4);
   }, 120_000);
 
-  it('is refused past it', async () => {
+  it('is refused past it, counting only the parts that are read', async () => {
     const data = await padded(MAX_VALUE_XLSX_INFLATED + 1);
     expect(() => valueWorkbook(data)).toThrow(/too large/);
+    const picture = await padded(MAX_VALUE_XLSX_INFLATED + 1, 'xl/media/image1.png');
+    expect(valueWorkbook(picture).sheets[0].cols.length).toBe(4);
   }, 120_000);
 });
 

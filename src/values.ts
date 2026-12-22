@@ -4817,7 +4817,7 @@ function sheetHeader(sheet: ValueSheetIndex): number {
  * of the sheet, of which a cell at A1048576 would make a million. A grid
  * row's cells' places are its row's in the sheet, and `gridRow` gives the
  * grid row of each row that holds a cell, by its place among them (see
- * sheetRowAt). Each cell's text and value made from SheetJS's cell as
+ * sheetRowAt). Each cell's text and value made from the cell the reader keeps as
  * they're asked for (see valueCell).
  */
 function sheetGrid(sheet: ValueSheetIndex, key: number): { grid: TableGrid; gridRow: Int32Array } {
@@ -5162,7 +5162,7 @@ function noValues(flat: FlatValues & { lazy: LazyTable }): FlatValues & { lazy: 
 
 /**
  * A workbook's values (see flattenWorkbook), each sheet's table read
- * lazily (see lazyTable), its cells kept as SheetJS read them (see
+ * lazily (see lazyTable), its cells kept as the .xlsx reader read them (see
  * valueWorkbook), a few bytes a cell beside them; or why it's read
  * eagerly (see EagerReason): a sheet's table that isn't plain, a key of
  * the first sheet without its name that a sheet gives too, or two sheets'
@@ -5242,13 +5242,16 @@ function lazyWorkbook(book: ValueWorkbook, headerRow: number | undefined): (Flat
     if (part === bare) sources.push({ part, prefix: '', order: sources.length });
   }
   const bySheet = new Map(sources.filter(source => source.prefix).map(source => [source.prefix.slice(0, -1), source]));
+  // None of a key's dots past the longest name's, as a key may have thousands
+  let longestName = 0;
+  for (const name of bySheet.keys()) longestName = Math.max(longestName, name.length);
   const bareSource = sources.find(source => !source.prefix);
   // The sources of a key, in order: the first sheet's, without its name,
   // and each sheet's whose name and a dot start it, as sheets `A` and
   // `A.b` both may give `A.b.c`
   const sourcesOf = (key: string): Source[] => {
     const found = bareSource ? [bareSource] : [];
-    for (let dot = key.indexOf('.'); dot > 0; dot = key.indexOf('.', dot + 1)) {
+    for (let dot = key.indexOf('.'); dot > 0 && dot <= longestName; dot = key.indexOf('.', dot + 1)) {
       const source = bySheet.get(key.slice(0, dot));
       if (source) found.push(source);
     }
