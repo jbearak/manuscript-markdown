@@ -486,9 +486,9 @@ File paths are resolved relative to the markdown file. Values support optional s
 
 | Param | Applies to | Default | Description |
 |-------|-----------|---------|-------------|
-| `sheet` | .xlsx | First sheet | Sheet name or 1-based index |
+| `sheet` | .xlsx, .rds | First sheet or table | Sheet name or 1-based index. For .rds files, a table's name or place in its list |
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
-| `headers` | .csv, .tsv, .xlsx | `1` | Number of header rows |
+| `headers` | .csv, .tsv, .xlsx, .dta, .rds | `1`, or the names of a .dta or .rds file's columns | Number of header rows |
 | `tables-only` | .md | `false` | Include only the tables and their formatting directives |
 
 Table embeds support `.csv`, `.tsv`, `.xlsx`, `.dta`, `.rds`, and `.md`. Table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`) placed before the embed comment apply to the resulting table, just as with inline tables.

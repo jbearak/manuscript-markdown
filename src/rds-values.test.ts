@@ -182,6 +182,23 @@ unix('an .rds values file', () => {
     expect([json('values'), json('tables')]).toEqual([{ part: 'values', cells: '100000' }, { part: 'tables', cells: '100000' }]);
   });
 
+  test('is read again in another session where a table had an error a package may mend', async () => {
+    fake(WRITES + '; exit 4');
+    const tables = [{ path: model, part: 'tables' as const }];
+    const first = reading();
+    await first.reader.ready(tables);
+    expect(first.reader.json(model, 'tables')).toHaveProperty('file');
+    await first.reader.ready(tables);
+    expect(runs()).toHaveLength(1);
+    fake(WRITES);
+    const second = reading();
+    await second.reader.ready(tables);
+    expect(second.reader.json(model, 'tables')).toHaveProperty('file');
+    expect(runs()).toHaveLength(2);
+    await reading().reader.ready(tables);
+    expect(runs()).toHaveLength(2);
+  });
+
   test('stops R at the time limit', async () => {
     fake('exec sleep 20');
     const { reader, resolver } = reading({ timeLimitMs: 300 });

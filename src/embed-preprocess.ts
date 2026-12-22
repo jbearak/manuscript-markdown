@@ -841,7 +841,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
   // that runs out of space partway through inflation.
-  const cached = ext === '.xlsx' || ext === '.rds' ? workbooks.get(absolutePath) : undefined;
+  const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(absolutePath) : undefined;
+  const cached = kept && kept.bytes <= input.left ? kept : undefined;
   let data: Uint8Array | CachedWorkbook | null;
   // R's JSON of its tables is read in its place
   let file = absolutePath;
@@ -852,7 +853,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     file = json.file;
   }
   try {
-    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined);
+    data = cached ?? resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');

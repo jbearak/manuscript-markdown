@@ -242,6 +242,11 @@ describe.skipIf(!has('jsonlite'))('R gives an .rds file\'s tables', () => {
     expect(got[9]).toContain('of class &quot;plot thing&quot;');
   }, 60_000);
 
+  test('by a name of digits before a place, where an earlier table has no name', async () => {
+    const [html] = await embeds('list(data.frame(x = "unnamed"), `1` = data.frame(x = "named"))', 'sheet=1');
+    expect(grid(html)).toEqual(['# x', 'named']);
+  }, 60_000);
+
   test('with row names, but not those R numbers', async () => {
     expect(grid((await embeds('mtcars[1:2, 1:2]', ''))[0])).toEqual(['# |mpg|cyl', 'Mazda RX4|21|6', 'Mazda RX4 Wag|21|6']);
     expect(grid((await embeds('d <- data.frame(a = 3:1); d[order(d$a), , drop = FALSE]', ''))[0])).toEqual(['# a', '1', '2', '3']);
@@ -255,6 +260,27 @@ describe.skipIf(!has('jsonlite'))('R gives an .rds file\'s tables', () => {
     expect(grid(two)).toEqual(['# g|f|m', 'a|0|1', 'b|1|0']);
     expect(grid(nested).slice(0, 2)).toEqual(['# cyl|mpg.mean|mpg.n', '4|26.66364|11']);
     expect(grid(listed)).toEqual(['# a|b', '1, 2|1', 'x|2.5', 'NA|NA']);
+  }, 60_000);
+
+  test('and what looks like less: categories 1 and 2, 64-bit integers in a list, and factors in a matrix, but no array', async () => {
+    const [freq, factor, array] = await embeds('list(freq = table(group = c(1, 2, 2)), factor = local({ m <- factor(c("yes", "no", "yes", "no")); dim(m) <- c(2, 2); m }), array = local({ d <- data.frame(id = 1:2); d$arr <- array(1:8, c(2, 2, 2)); d }))', 'sheet=freq', 'sheet=factor', 'sheet=array');
+    expect(grid(freq)).toEqual(['# group|Freq', '1|1', '2|2']);
+    expect(grid(factor)).toEqual(['yes|yes', 'no|no']);
+    expect(array).toContain('Its column &quot;arr&quot; is an array of 3 dimensions');
+    if (r('if (!requireNamespace("bit64", quietly = TRUE)) q(status = 1)').status === 0) {
+      expect(grid((await embeds('data.frame(x = I(list(bit64::as.integer64("9007199254740993"))))', ''))[0])).toEqual(['# x', '9007199254740993']);
+    }
+  }, 60_000);
+
+  test('a column of a class of its own as R shows it, and its numbers as numbers where it has none', async () => {
+    const [own, plain, mixed] = await embeds('list(own = data.frame(r = as.roman(c(4, NA)), v = I(numeric_version(c("1.2.3", "2")))), plain = data.frame(x = structure(c(round(-0.3), 1.5), class = "unheard of")), mixed = data.frame(a = I(list(c(100000, 1/3), "a"))))', 'sheet=own', 'sheet=plain', 'sheet=mixed');
+    expect(grid(own)).toEqual(['# r|v', 'IV|1.2.3', 'NA|2']);
+    expect(grid(plain)).toEqual(['# x', '0', '1.5']);
+    expect(plain).toContain('data-mm-raw="1.5"');
+    expect(grid(mixed)).toEqual(['# a', '100000, 0.3333333', 'a']);
+    if (r('for (p in c("lubridate", "zoo")) if (!requireNamespace(p, quietly = TRUE)) q(status = 1)').status === 0) {
+      expect(grid((await embeds('data.frame(p = lubridate::hms("01:02:03"), m = zoo::as.yearmon("2020-02"))', ''))[0])).toEqual(['# p|m', '1H 2M 3S|Feb 2020']);
+    }
   }, 60_000);
 
   test('labelled numbers by their labels', async () => {
@@ -277,5 +303,10 @@ describe.skipIf(!has('jsonlite'))('R gives an .rds file\'s tables', () => {
     const rows = grid((await embeds('list(m = lm(mpg ~ wt, mtcars))', 'sheet=m'))[0]);
     expect(rows[0]).toBe('# term|estimate|std.error|statistic|p.value|conf.low|conf.high');
     expect(rows[2]).toStartWith('wt|-5.344472|0.559101|');
+    // An infinite number leaves the others in its column numbers
+    const [test] = await embeds('t.test(mtcars$mpg, alternative = "greater")', '');
+    expect(grid(test)[1]).toContain('|Inf|');
+    const [fit] = await embeds('fit <- survival::survfit(survival::Surv(1:4, rep(1, 4)) ~ 1); fit', '');
+    expect(fit).toContain('data-mm-raw="0.288675134594812');
   }, 60_000);
 });

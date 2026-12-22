@@ -25,6 +25,8 @@ type RdsTable = {
   name: string;
   /** Its place in the file's own list, from 1 */
   place?: number;
+  /** Its list has no name for it, so its name is its place */
+  numbered?: true;
   /** Not a table, as a number in a list of tables isn't */
   other?: true;
 } & ({ error: string } | { header: boolean; rows: number; columns: RdsColumn[] });
@@ -36,11 +38,12 @@ const text = (shown: string): HtmlTableCell => ({
 });
 
 function numberCell(written: string): HtmlTableCell {
-  const value = Number(written);
+  // Nor -0, as round(-0.3) is
+  const value = Number(written) + 0;
   if (!Number.isFinite(value)) return written === 'NaN' ? missing('NaN') : text(written);
   // A 64-bit integer may have more digits than a number holds
   const whole = /^-?\d+$/.test(written);
-  const shown = whole ? written : String(Math.abs(value) >= 1e7 ? Math.round(value) : Number(value.toPrecision(7)));
+  const shown = whole ? written.replace(/^-0$/, '0') : String(Math.abs(value) >= 1e7 ? Math.round(value) : Number(value.toPrecision(7)));
   return {
     runs: [{ type: 'text', text: shown }],
     source: { kind: /e/.test(shown) ? 'scientific' : 'number', display: shown, ...(whole && !Number.isSafeInteger(value) ? {} : { rawValue: value }) },
@@ -57,7 +60,7 @@ function cellAt({ type, values, labels }: RdsColumn, row: number): HtmlTableCell
   return type === 'number' ? numberCell(value) : text(value);
 }
 
-/** The table `sheet` names: by its name, then by its place in the list, as
+/** The table `sheet` names: by the name its list gives it, then by its place in the list, as
  *  a list split by year has names that are numbers, then by its name in any
  *  case. The first where it isn't given. */
 function named(tables: RdsTable[], sheet: string | undefined): RdsTable {
@@ -66,8 +69,9 @@ function named(tables: RdsTable[], sheet: string | undefined): RdsTable {
     if (!real.length) throw new Error('it holds no data frame, matrix or model');
     return real[0];
   }
-  const found = tables.find(table => table.name === sheet)
+  const found = tables.find(table => table.name === sheet && !table.numbered)
     ?? (/^\d+$/.test(sheet) ? tables.find(table => table.place === Number(sheet)) : undefined)
+    ?? tables.find(table => table.name === sheet)
     ?? tables.find(table => table.name.toLowerCase() === sheet.toLowerCase());
   if (found) return found;
   const names = real.map(table => table.name).filter(Boolean);

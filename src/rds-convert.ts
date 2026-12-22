@@ -151,6 +151,10 @@ function prune(dir: string): void {
 export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitMs = TIME_LIMIT_MS, maxBytes, maxCells }: RdsConverterOptions): RdsConverter {
   // Each file's last failure, by its part (see idOf) and the version of it that failed
   const failed = new Map<string, { key: string; message: string }>();
+  // Those kept that hold a table's error a package may mend (see
+  // rds-script.ts), which another session, or reset(), reads again
+  const partial = new Map<string, string>();
+  const partialAt = (key: string) => path.join(dir, key + '.partial.json');
   // The files R is reading, or will
   const pending = new Map<string, { key: string; stop: AbortController; done: Promise<void> }>();
   let last: Promise<void> = Promise.resolve();
@@ -179,17 +183,19 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(dir, script), RDS_SCRIPT);
       const { code, stderr, stopped } = await run(program, ['--no-save', '--no-restore', '--no-init-file', '--no-site-file', script, file, written, String(maxBytes), part, String(maxCells)], dir, timeLimitMs, signal);
-      if (stopped === 'time') return 'R was stopped after ' + timeLimitMs / 1000 + ' seconds. Save only what the text needs, as broom::tidy() of a large model.';
+      if (stopped === 'time') return 'R was stopped after ' + timeLimitMs / 1000 + ' seconds. Save only what the ' + (part === 'values' ? 'text needs' : 'paper shows') + ', as broom::tidy() of a large model.';
       if (stopped) return undefined;
       // The script's own message
       if (code === 3) return startOf(written) || 'R stopped.';
-      if (code !== 0) return 'Rscript stopped' + (code === null ? '' : ' with status ' + code) + (stderr.trim() ? ': ' + stderr.trim().replace(/\s+/g, ' ') : '.');
+      if (code !== 0 && code !== 4) return 'Rscript stopped' + (code === null ? '' : ' with status ' + code) + (stderr.trim() ? ': ' + stderr.trim().replace(/\s+/g, ' ') : '.');
       if (!isFile(written)) return 'Rscript ended without writing its ' + part + '.';
       if (fs.statSync(written).size > maxBytes) return 'Its ' + part + ' are more than the ' + maxBytes / 1_048_576 + ' MB ' + (part === 'values' ? 'a values file' : 'they') + ' can be, as JSON.';
       // Of a version since replaced: json() asks for the new one
       if (keyOf(file, part) !== key) return undefined;
+      const kept = code === 4 ? partialAt(key) : keptAt(key);
       // Unless another window has just written the same
-      try { fs.renameSync(written, keptAt(key)); } catch (error) { if (!isFile(keptAt(key))) throw error; }
+      try { fs.renameSync(written, kept); } catch (error) { if (!isFile(kept)) throw error; }
+      if (code === 4) partial.set(idOf(file, part), key);
       prune(dir);
       return undefined;
     } catch (error) {
@@ -226,11 +232,12 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
       const id = idOf(file, part);
       const key = keyOf(file, part);
       if (!key) return undefined;
+      const at = partial.get(id) === key ? partialAt(key) : keptAt(key);
       try {
-        const kept = fs.statSync(keptAt(key));
+        const kept = fs.statSync(at);
         // Used, so not among the oldest
-        if (Date.now() - kept.mtimeMs > RECENT_MS / 2) fs.utimesSync(keptAt(key), new Date(), new Date());
-        return { file: keptAt(key) };
+        if (Date.now() - kept.mtimeMs > RECENT_MS / 2) fs.utimesSync(at, new Date(), new Date());
+        return { file: at };
       } catch { /* not read yet */ }
       const failure = failed.get(id);
       if (failure?.key === key) return { message: failure.message };
@@ -242,6 +249,7 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
       for (const { stop } of pending.values()) stop.abort();
       pending.clear();
       failed.clear();
+      partial.clear();
     },
   };
 }
