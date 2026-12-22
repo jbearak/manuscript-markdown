@@ -320,7 +320,7 @@ To choose a side yourself, use `{{< cell B2 format=est-ci ci=right >}}` for this
 
 The reader checks the cells immediately to the left and right when it has no interval from the estimate, named fields or the rows below. It skips labels in the table’s first column, such as the age group `18–24`, even under a blank heading. It also skips results that include their own estimates.
 
-If both sides give intervals, the reader looks for just one that contains the estimate. If both or neither contain it, or the same interval also fits another estimate on its far side, the shortcode stays visible with a warning. Check which result the limits belong to and choose `ci=left` or `ci=right`.
+If both sides give intervals, the reader looks for just one that contains the estimate. If both or neither contain it, or the same interval also fits another estimate on its far side, the shortcode stays visible with a warning. A number under `ID` or `Subject ID` in the first column identifies the row. Under a blank heading it could be another estimate. Check which result the limits belong to and choose `ci=left` or `ci=right`.
 
 Use `ci=left` if the first column holds limits under a heading the reader takes for a row label. Where `ci=` already names a field called `left` or `right`, it keeps that meaning.
 

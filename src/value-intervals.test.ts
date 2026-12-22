@@ -374,9 +374,16 @@ describe('an interval beside its estimate', () => {
   test('directions in completions and text are relative to an explicit estimate', () => {
     const set = csv('term,estimate,limits,adjusted,band\nage,2,1 to 3,8,6 to 9');
     for (const [kind, key, est] of [['cell', 'B2', 'D2'], ['var', 'age', 'adjusted']] as const) {
-      const before = '{{< ' + kind + ' ' + key + ' format=est-ci est=' + est + ' ci=r';
-      const ctx = getValueCompletionContext(before, before.length)!;
-      expect(valueCompletions(set, ctx.prefix, kind, ctx).items[0]).toEqual({ key: 'right', shown: '6 to 9', where: 'r.csv:2' });
+      const right = (options: string) => {
+        const text = '{{< ' + kind + ' ' + key + ' format=est-ci ' + options;
+        const ctx = getValueCompletionContext(text.replace('|', ''), text.indexOf('|'))!;
+        return valueCompletions(set, ctx.prefix, kind, ctx).items.find(item => item.key === 'right')?.shown;
+      };
+      expect(right('est=' + est + ' ci=r|')).toBe('6 to 9');
+      expect(right('ci=| est=' + est + ' >}}')).toBe('6 to 9');
+      expect(right('ci=r|ight digits=1\test=' + est + ' >}}')).toBe('6 to 9');
+      expect(right('ci=| >}} {{< ' + kind + ' ' + key + ' est=' + est + ' >}}')).toBe('1 to 3');
+      expect(right('ci=|\n est=' + est)).toBe('1 to 3');
       expect(shownValue(set, key, { format: 'est-ci', est, ci: 'right' }, kind)).toEqual({ text: '8 (6 to 9)' });
     }
   });
@@ -445,6 +452,15 @@ describe('an interval beside its estimate', () => {
     expect(shownValue(set, 'C2', { format: 'est-ci' }, 'cell').warning).toContain('also fits A2');
     expect(show(set, '2.M2').warning).toContain('also fits A2');
     expect(show(set, '2.M2', 'est-ci', { ci: 'left' })).toEqual({ text: '2.5 (1 to 3)' });
+  });
+
+  test('an explicit row ID is not a competing estimate, but an unlabelled number could be', () => {
+    for (const key of ['id', 'Subject ID', 'key', 'Identifier']) {
+      const set = csv(key + ',limits,score\n2,1 to 3,2.5');
+      expect(shownValue(set, 'C2', { format: 'est-ci' }, 'cell')).toEqual({ text: '2.5 (1 to 3)' });
+      expect(show(set, '2.score')).toEqual({ text: '2.5 (1 to 3)' });
+    }
+    expect(show(csv(',limits,score\n2,1 to 3,2.5'), '2.score').warning).toContain('also fits A2');
   });
 
   test('preview, editor and Word use the same source and keep the shortcode on import', async () => {

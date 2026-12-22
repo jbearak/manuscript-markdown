@@ -230,7 +230,8 @@ function beside(origin: Candidate | undefined, neighbour: Neighbour, side?: Side
   // the far side is only a check, never a source of limits. It can
   // be the first model in column A even if the table uses A as keys.
   const other = neighbour(bounds.lo.from, direction);
-  if (other?.parsed.est && !other.parsed.lo && contains(bounds, other.parsed.est)
+  const rowId = other?.field.rowLabel && /^(?:id|identifier|key)$/.test(other.words.at(-1) ?? '');
+  if (other?.parsed.est && !rowId && !other.parsed.lo && contains(bounds, other.parsed.est)
       && !readsAsP(other.field.heading ?? '') && !['n', 'se', 'stderr', 'stderror', 'sd', 'df', 'sig', 't', 'z'].includes(other.scale)) {
     return { error: 'The same interval also fits ' + other.name + '. If it belongs to this estimate, use ci=' + direction + '.' };
   }

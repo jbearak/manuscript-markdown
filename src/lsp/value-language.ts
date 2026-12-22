@@ -35,7 +35,7 @@ export interface ValueCompletionContext {
 // _ . -) and the spaces or tabs between
 const VALUE_COMPLETION_RE = /\{\{<[ \t]*(var|cell)[ \t]+([A-Za-z0-9_.-]*)$/;
 
-/** The most characters before the cursor read for a completion's context,
+/** The most characters on either side of the cursor read for a completion's context,
  *  as a key and the shortcode's start before it are on its line */
 const MAX_CONTEXT = 400;
 
@@ -47,7 +47,10 @@ export function getValueCompletionContext(text: string, offset: number): ValueCo
 	if (!match) {
 		const option = /\{\{<[ \t]*(var|cell)[ \t]+([\w.-]+)(?:[ \t]+[\w.-]+=[\w.-]+)*[ \t]+(format|est|lo|hi|ci)=([\w.-]*)$/.exec(before);
 		if (!option) return undefined;
-		const est = /[ \t]est=([\w.-]+)/.exec(option[0])?.[1];
+		// A direction is relative to est= even when it follows ci=. Read
+		// only the rest of this value and the options immediately after it.
+		const after = option[3] === 'ci' ? /^[\w.-]*(?:[ \t]+[\w.-]+=[\w.-]+)*/.exec(text.slice(offset, offset + MAX_CONTEXT))![0] : '';
+		const est = /[ \t]est=([\w.-]+)/.exec(option[0] + after)?.[1];
 		return { shortcode: option[1] as ValueShortcode, key: option[2], option: option[3], prefix: option[4], replaceStart: offset - option[4].length, ...(est ? { est } : {}) };
 	}
 	return { shortcode: match[1] as ValueShortcode, replaceStart: offset - match[2].length, prefix: match[2] };
