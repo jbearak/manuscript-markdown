@@ -1858,15 +1858,8 @@ const J_STRING = 2, J_NUMBER = 3, J_TRUE = 4, J_FALSE = 5, J_NULL = 6, J_ESCAPED
 /** How each kind's text is read, by the kind (see READ_OTHER) */
 const JSON_READS = [READ_OTHER, READ_OTHER, READ_QUOTED, READ_NUMBER, READ_STRING, READ_STRING, READ_MISSING, READ_OTHER];
 
-/** What scanJson and tapeKeys throw where lazyValues doesn't read a text,
- *  which jsonTree or the YAML reader, and flattenTree, then read, with
- *  jsonTree's error where it has one: why, as a test is told (see
- *  EagerReason) */
-class NotLazy {
-  constructor(readonly reason: EagerReason) {}
-}
-const NOT_LAZY = new NotLazy('json-not-scanned');
-const NAMES_MEET = new NotLazy('names-meet');
+/** What scanJson throws where a text isn't JSON, with jsonTree's error */
+class NotJson extends Error {}
 
 /** A JSON string's escapes but \u, as jsonTree reads them */
 const JSON_ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
@@ -1951,8 +1944,7 @@ function jsonNumberEnd(text: string, at: number): number {
 
 /**
  * The nodes of a JSON text, as jsonTree reads them, which lazyValues finds
- * keys in; or NOT_LAZY thrown where jsonTree would stop with an error, or
- * a number is longer than jsonTree reads. Allocates no object for a leaf:
+ * keys in; or a NotJson thrown, with jsonTree's error. Allocates no object for a leaf:
  * a name is checked against the name in its place in the object before,
  * as a data frame's records repeat them (see TapeWriter.nameOf).
  */
@@ -1961,6 +1953,7 @@ function scanJson(text: string): ValueTape {
   let at = 0;
   let line = 0;
   const tape = new TapeWriter(text);
+  const fail = (what: string): never => { throw new NotJson(what + ' at line ' + (line + 1)); };
   const space = () => {
     while (at < length) {
       const c = text.charCodeAt(at);
@@ -1974,33 +1967,33 @@ function scanJson(text: string): ValueTape {
     at++;
     let escaped = false;
     for (;;) {
-      if (at >= length) throw NOT_LAZY;
+      if (at >= length) fail('Unclosed string');
       const c = text.charCodeAt(at);
       if (c === 34) break;
-      if (c === 10) throw NOT_LAZY;
+      if (c === 10) fail('Unclosed string');
       if (c !== 92) { at++; continue; }
       escaped = true;
       const e = text.charCodeAt(at + 1);
       if (e === 117) {
-        for (let k = 2; k < 6; k++) if (!isHex(text.charCodeAt(at + k))) throw NOT_LAZY;
+        for (let k = 2; k < 6; k++) if (!isHex(text.charCodeAt(at + k))) fail('Bad escape');
         at += 6;
       } else if (e === 34 || e === 92 || e === 47 || e === 98 || e === 102 || e === 110 || e === 114 || e === 116) {
         at += 2;
       } else {
-        throw NOT_LAZY;
+        fail('Bad escape');
       }
     }
     at++;
     return escaped;
   };
   const memberName = (depth: number, place: number): number => {
-    if (text.charCodeAt(at) !== 34) throw NOT_LAZY;
+    if (text.charCodeAt(at) !== 34) fail('Expected a string');
     const open = at;
     const escaped = string();
     return tape.nameOf(depth, place, open + 1, at - 1, escaped ? jsonString(text, open) : undefined);
   };
   const value = (depth: number): number => {
-    if (depth > MAX_VALUE_DEPTH) throw NOT_LAZY;
+    if (depth > MAX_VALUE_DEPTH) fail('Nested more than ' + MAX_VALUE_DEPTH + ' deep');
     space();
     const c = text.charCodeAt(at);
     if (c === 123 || c === 91) {
@@ -2017,7 +2010,7 @@ function scanJson(text: string): ValueTape {
             space();
             member = memberName(depth, tape.top - base);
             space();
-            if (text.charCodeAt(at) !== 58) throw NOT_LAZY;
+            if (text.charCodeAt(at) !== 58) fail('Expected :');
             at++;
           }
           const item = value(depth + 1);
@@ -2027,7 +2020,7 @@ function scanJson(text: string): ValueTape {
           const next = text.charCodeAt(at);
           if (next === 44) { at++; continue; }
           if (next === end) break;
-          throw NOT_LAZY;
+          fail(object ? 'Expected , or }' : 'Expected , or ]');
         }
       }
       at++;
@@ -2041,9 +2034,10 @@ function scanJson(text: string): ValueTape {
       return id;
     }
     if (c === 45 || isDigit(c)) {
-      const end = jsonNumberEnd(text, at);
+      let end = jsonNumberEnd(text, at);
       // jsonTree reads 400 characters of a number, and stops at the rest
-      if (end < 0 || end - at > 400) throw NOT_LAZY;
+      if (end - at > 400) end = at + jsonNumberEnd(text.slice(at, at + 400), 0);
+      if (end < 0) fail('Unexpected ' + JSON.stringify(text[at]));
       const id = tape.leaf(J_NUMBER, at, end, line);
       at = end;
       return id;
@@ -2055,11 +2049,11 @@ function scanJson(text: string): ValueTape {
         return id;
       }
     }
-    throw NOT_LAZY;
+    return fail('Unexpected ' + (at < length ? JSON.stringify(text[at]) : 'end of file'));
   };
   value(0);
   space();
-  if (at < length) throw NOT_LAZY;
+  if (at < length) fail('Unexpected text after the value');
   return tape.finish(jsonLeaf, JSON_READS);
 }
 
@@ -2339,16 +2333,13 @@ function tapeKeys(tape: ValueTape): TapeKeys {
   return { key, terms, meet };
 }
 
-/** A JSON text's values read lazily (see lazyValues), or undefined where
- *  two of its keys could be one, or jsonTree reads it: where it isn't valid
- *  JSON, or nests deeper than MAX_VALUE_DEPTH, for jsonTree's error, or a
- *  number is longer than jsonTree reads */
-function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
+/** A JSON text's values read lazily (see lazyValues), or why it isn't JSON */
+function lazyJson(text: string): ReturnType<typeof lazyValues> | { error: string } {
   let tape: ValueTape;
   try {
     tape = scanJson(text);
   } catch (error) {
-    if (error instanceof NotLazy) return { eager: error.reason };
+    if (error instanceof NotJson) return { error: error.message };
     throw error;
   }
   return lazyValues(tape);
@@ -2357,9 +2348,9 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | { eager: E
 /**
  * A JSON or plain YAML file's values, as flattenTree gives them of its
  * tree, found only as they're asked for, from its nodes (see ValueTape),
- * which hold it in a few bytes a value; or undefined where two of its keys
- * could be one (see tapeKeys), which flattenTree reads, with its warnings.
- * Where no key is given twice, flattenTree's values are each leaf by its
+ * which hold it in a few bytes a value; or why not (see KeysTwice.tooMany).
+ * A key two of its places give is told by flattenTree's rules (see
+ * KeysTwice), where two could (see tapeKeys). Where no key is given twice, flattenTree's values are each leaf by its
  * path, its rows each object's fields and its lists each array of two, by
  * their paths, and a data frame's records by their terms too, in the
  * order it visits them, with no warning. flattenTree reads a YAML file's
@@ -2395,7 +2386,7 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
   // Its keys two of its places give, where two could, by which a key is
   // looked for then, as more than one name may start it
   const twice = meet ? new KeysTwice(tree, peekFields, disagreement, MAX_REPEAT_WARNINGS) : undefined;
-  if (twice?.tooMany) return { eager: NAMES_MEET.reason };
+  if (twice?.tooMany) return { eager: 'names-meet' };
   tree.twice = twice;
   // Each leaf's field, with the parent and name of its own place, which
   // the rows that hold it share, as flattenTree's leaf is one object
@@ -3626,9 +3617,6 @@ export function readTablesEagerly(eager: boolean): void {
  *   the eager reader passes over silently for the other's, before it or
  *   after: a heading no writer names so (see lazyTable for the others,
  *   read lazily).
- * - `json-not-scanned`: the text isn't JSON, nests deeper than
- *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
- *   jsonTree gives its error or reads it.
  * - `names-meet`: many of one object's members have one name, each an
  *   object some of whose names are given twice, so each such key is looked
  *   for in all of them (see KeysTwice for the rest, read lazily).
@@ -3637,7 +3625,7 @@ export function readTablesEagerly(eager: boolean): void {
  *
  * A workbook's sheet is read eagerly for a table's reason too.
  */
-export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet'
+export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'names-meet'
   | `yaml-${YamlNotPlain}`;
 
 /** A test's record of each eager read and its reason, or none */

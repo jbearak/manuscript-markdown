@@ -302,7 +302,7 @@ export class TapeTree implements KeyTree {
   member(id: number, name: string, hint: number, hash?: number): number {
     const { part } = this, names = this.tape.name;
     const n = this.count(id), base = this.tape.first[id] + 1, children = this.tape.children;
-    if (hint >= 0 && hint < n && !this.twice && part[names[children[base + hint]]] === name) return children[base + hint];
+    if (hint >= 0 && hint < n && part[names[children[base + hint]]] === name) return children[base + hint];
     if (n <= FEW_NAMES) {
       for (let k = 0; k < n; k++) if (part[names[children[base + k]]] === name) return children[base + k];
       return NONE;

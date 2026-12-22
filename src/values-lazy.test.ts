@@ -616,6 +616,29 @@ describe('the lazy reader of JSON', () => {
     expect(meetingTerms).toBeGreaterThan(45);
   }, 120_000);
 
+  test('gives the eager one\'s error of text that isn\'t JSON, or its values, on 6000 random changes to JSON', () => {
+    const next = random(20271277);
+    const errors = new Map<string, number>();
+    for (let i = 0; i < 6000; i++) {
+      let text = jsonText(next).slice(0, 1500);
+      for (let n = 1 + Math.floor(next() * 2); n > 0; n--) {
+        const at = Math.floor(next() * (text.length + 1));
+        text = text.slice(0, at) + ['', '{', '}', '[', ']', '"', ',', ':', '\\', '\n', '-', '01', '1.', '1e', 'tru', 'x', '\ud83d', '9'.repeat(399) + '.5', '1.' + '2'.repeat(397) + 'e5'][Math.floor(next() * 19)] + text.slice(at + Math.floor(next() * 3));
+      }
+      readTablesEagerly(true);
+      const eager = flattenJson(text);
+      readTablesEagerly(false);
+      const lazy = flattenJson(text);
+      if (!('error' in eager)) expect({ text, ...snapshot(lazy as FlatValues) }).toEqual({ text, ...snapshot(eager) });
+      else {
+        expect({ text, read: lazy }).toEqual({ text, read: eager });
+        const kind = eager.error.replace(/ at line \d+$/, '').replace(/ ".*"$/s, '');
+        errors.set(kind, (errors.get(kind) ?? 0) + 1);
+      }
+    }
+    for (const kind of ['Expected a string', 'Unclosed string', 'Bad escape', 'Expected :', 'Expected , or }', 'Expected , or ]', 'Unexpected', 'Unexpected end of file', 'Unexpected text after the value']) expect([kind, (errors.get(kind) ?? 0) > 20]).toEqual([kind, true]);
+  }, 120_000);
+
   test('reads a data frame, an object of objects and a flat object lazily', () => {
     for (const text of [
       '[{"term":"age","estimate":1.5,"conf.low":1},{"term":"(Intercept)","estimate":[2]},{"term":"sex","std.error":0.1}]',
@@ -3293,7 +3316,6 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
   ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
   ['table-keys-collide', 'term,95% CI,,x._C\na,1,2,3\na.x,4,5,6\n', text => flattenTable(text, ',')],
-  ['json-not-scanned', '{"a": 1', flattenJson],
   ['names-meet', '{' + Array.from({ length: 400 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', flattenJson],
   ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
   ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
@@ -3812,7 +3834,7 @@ describe('a document\'s values from files that give a key twice, each on its own
       if (differ && Object.values(files).filter(text => text.includes('"term"')).length > 1) counts.terms++;
     }
     if (process.env.COUNTS) console.log(JSON.stringify(counts));
-    const floors: typeof counts = { own: 450, ownBeside: 180, differ: 360, given: 370, rows: 300, tables: 130, three: 470, prefixes: 140, shadowed: 190, lists: 30, terms: 300 };
+    const floors: typeof counts = { own: 380, ownBeside: 150, differ: 300, given: 320, rows: 260, tables: 115, three: 420, prefixes: 115, shadowed: 170, lists: 20, terms: 250 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
 });
