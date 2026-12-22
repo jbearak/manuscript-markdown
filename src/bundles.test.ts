@@ -48,7 +48,7 @@ const pkg = (name: string, f: string) => f.includes('node_modules/' + name + '/'
 const LAZY: Record<string, (f: string) => boolean> = {
   'out/mermaid.js': f => f.startsWith('src/mermaid/') && !EAGER.includes(f),
   'out/pdf.js': f => f === 'src/pdf-export.ts' || f.startsWith('src/pdf/') || pkg('pdf-lib', f),
-  'out/xlsx.js': f => /^src\/xlsx-\w+\.ts$/.test(f) || pkg('@e965/xlsx', f),
+  'out/xlsx.js': f => /^src\/xlsx-\w+\.ts$/.test(f),
   'out/dta.js': f => f === 'src/dta-parser.ts' || pkg('@jbearak/dta-parser', f),
   'out/yaml.js': f => f === 'src/yaml-values.ts' || pkg('yaml', f),
   'out/rds.js': f => f === 'src/rds-convert.ts' || f === 'src/rds-script.ts',
@@ -79,8 +79,8 @@ describe('bundles', () => {
         expect(stray, out + ' holds what ' + lazy + ' does').toEqual([]);
       }
     }
-    // SheetJS's ES module, which doesn't load its codepage tables
-    expect((await inputs('out/xlsx.js')).some(f => f.endsWith('node_modules/@e965/xlsx/xlsx.mjs'))).toBe(true);
+    // SheetJS, which tests write workbooks with, is in none
+    for (const [out, files] of all) expect(files.filter(f => /@e965\/|\bxlsx\.m?js$/.test(f)), out).toEqual([]);
     expect((await inputs('out/mermaid.js')).filter(f => f.includes('markdown-it'))).toEqual([]);
     for (const f of RENDERER) expect(await inputs('out/mermaid.js')).toContain(f);
   }, 60000);

@@ -84,6 +84,7 @@ Embed a sheet (or part of a sheet) from an Excel workbook:
 - **Range** accepts a cell reference like `A1:D10` or a named range. A name defined on the selected sheet takes precedence over a workbook-wide name. Names local to other sheets do not apply. Column letters can be lowercase, and either corner can come first. For example, `d10:a1` selects the same cells as `A1:D10`. If omitted, the bounding rectangle of all non-empty cells is used.
 - **Merged cells** keep their `colspan` and `rowspan` within the selected range. If the top-left cell of a merge falls outside the range, the selected part stays blank so the remaining columns line up.
 - **Number formats**: displayed values and Excel number-format semantics are preserved.
+- A workbook can be up to 96 MB once decompressed. One with a password, or in Excel’s older `.xls` format or another under an `.xlsx` name, isn’t read; save it as `.xlsx` in Excel.
 
 ### Markdown
 
