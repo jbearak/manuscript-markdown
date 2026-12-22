@@ -64,7 +64,7 @@ jobs:
         run: bun run typecheck
 
   tests:
-    name: Tests (${{ matrix.share }}/10)
+    name: Tests (${{ matrix.share }}/${{ strategy.job-total }})
     needs: changes
     if: needs.changes.outputs.source == 'true'
     strategy:
@@ -78,7 +78,7 @@ jobs:
       - name: Setup
         uses: ./.github/actions/setup
       - name: Tests
-        run: bun scripts/test-shard.ts ${{ matrix.share }}/10
+        run: bun scripts/test-shard.ts ${{ matrix.share }}/${{ strategy.job-total }}
 
   vscode-extension:
     name: VS Code extension
