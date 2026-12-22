@@ -140,6 +140,7 @@ function isDateFormat(format: string): boolean {
 
 function classifyXlsxCellKind(cell: XLSX.CellObject, display: string, sourceFormat: string | undefined): HtmlTableCellSource['kind'] {
   if (cell.t === 'b') return 'boolean';
+  if (cell.t === 's') return 'text';
 
   const activeFormat = sourceFormat && typeof cell.v === 'number'
     ? selectExcelFormatSection(sourceFormat, cell.v)
@@ -540,6 +541,19 @@ function shownText(cell: XLSX.CellObject): string {
  * text Excel shows
  */
 export function valueCell(cell: XLSX.CellObject): { display: string; value: Value; date?: boolean } {
+  // A number in General, as most are, shows as SheetJS writes it, which it
+  // has: its format's sections aren't looked for in each cell. Not one of no
+  // format, whose text SheetJS may have written in another
+  if (cell.t === 'n' && cell.w && cell.z === 'General' && Number.isFinite(cell.v)) {
+    const text = cell.w.trim();
+    return { display: text, value: { kind: 'number', text, excel: { raw: cell.v as number, kind: 'number', sourceFormat: cell.z } } };
+  }
+  return formattedCell(cell);
+}
+
+/** A cell as valueCell reads it, by its format (see
+ *  classifyXlsxCellKind) */
+export function formattedCell(cell: XLSX.CellObject): ReturnType<typeof valueCell> {
   const display = shownText(cell);
   const sourceFormat = typeof cell.z === 'string' ? cell.z : undefined;
   const kind = classifyXlsxCellKind(cell, display, sourceFormat);
@@ -570,6 +584,8 @@ class SheetStore {
   /** How many are kept, those a later one takes the place of too */
   private n = 0;
   private most = 0;
+  /** How many strings there were before the sheet's own */
+  private stringsBefore = 0;
   /** The furthest one's place in the sheet, row * 16384 + column */
   private last = -1;
   /** Whether each came after those before it in the sheet */
@@ -584,8 +600,11 @@ class SheetStore {
     this.none = { rowNumbers: new Int32Array(0), cellStart: new Int32Array(1), cols, cells: { types, values, styles, strings, formats } };
   }
 
-  /** For a sheet of `size` cells, at most, of which `most` are kept */
-  start(size: number, most: number): void {
+  /** For a sheet of `size` cells, at most, of which `most` are kept; or
+   *  the same sheet `again`, whose strings kept before are let go */
+  start(size: number, most: number, again = false): void {
+    if (again) this.strings.length = this.stringsBefore;
+    else this.stringsBefore = this.strings.length;
     size = Math.min(size, most);
     if (size > this.rows.length) {
       this.rows = new Int32Array(size);
@@ -607,15 +626,15 @@ class SheetStore {
     const past = at > this.last;
     if (past) this.last = at;
     else this.inOrder = false;
-    if (this.n === this.most) {
-      this.full = true;
-      return;
-    }
     const ofText = type === CELL.string || type === CELL.error;
     const string = ofText ? text ?? this.strings[value] : undefined;
     const blank = shown === undefined ? this.formats[style].isBlank(type, value, string) : !shown.trim();
     // A blank one takes the place of another there, as nothing
     if (blank && past) return;
+    if (this.n === this.most) {
+      this.full = true;
+      return;
+    }
     const { n } = this;
     this.rows[n] = row;
     this.cols[n] = col;
@@ -691,7 +710,7 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
     name: sheet.name,
     read(most, again) {
       const cells = sheet.cells(again);
-      store.start(cells.most, most);
+      store.start(cells.most, most, again);
       while (cells.next()) store.add(cells.row, cells.col, cells.type, cells.value, cells.text, cells.style < 0 ? 0 : styles[cells.style]);
     },
   })));

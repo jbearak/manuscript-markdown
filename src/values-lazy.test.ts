@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { cellObject, valueCell, valueWorkbook } from './xlsx-parser';
 import { parseCsv, scanCsv } from './csv-parser';
-import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
+import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, hasPlaces, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setRecentTermCells, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
 
 // CI takes up to seven times as long as a laptop, past the 5 s a test has
 setDefaultTimeout(120_000);
@@ -30,6 +30,16 @@ function random(seed: number) {
     state = (state * 1664525 + 1013904223) >>> 0;
     return state / 2 ** 32;
   };
+}
+
+/** Puts `list` in a random order: not by sort(), whose calls of its
+ *  comparison, and so the numbers drawn, are each platform's own */
+function shuffle<T>(list: T[], next: () => number): T[] {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
 }
 
 const KEYS = ['age', 'sex', 'wt', 'hp', 'x', 'y', 'a.b', 'estimate', 'b', '(Intercept)', 'group 1', 'r1', 'r2', 'r3', 'n', ''];
@@ -560,7 +570,9 @@ function jsonSnapshot(flat: FlatValues | { error: string }, probes: string[]) {
     ...snapshot(flat),
     listOrder: [...flat.lists.keys()],
     listFields: [...flat.lists.entries()].map(([key, list]) => [key, field(list)]),
-    rowFields: [...flat.rows.entries()].map(([key, row]) => [key, [...row.fields].map(([name, f]) => [name, field(f),
+    // But the parent of one given twice in its row, a copy which nothing
+    // reads the parent of
+    rowFields: [...flat.rows.entries()].map(([key, row]) => [key, [...row.fields].map(([name, f]) => [name, field((f as { duplicate?: true }).duplicate ? { value: f.value, line: f.line, list: f.list } : f),
       // One object with the value of its key, as flattenTree's leaf is
       flat.values.get(key + '.' + name) === f, flat.values.get(key + '.' + name)?.value === f.value])]),
     same: [...flat.values.keys()].every(key => flat.values.get(key) === flat.values.get(key)),
@@ -614,6 +626,29 @@ describe('the lazy reader of JSON', () => {
     expect(meetingTerms).toBeGreaterThan(45);
   }, 120_000);
 
+  test('gives the eager one\'s error of text that isn\'t JSON, or its values, on 6000 random changes to JSON', () => {
+    const next = random(20271277);
+    const errors = new Map<string, number>();
+    for (let i = 0; i < 6000; i++) {
+      let text = jsonText(next).slice(0, 1500);
+      for (let n = 1 + Math.floor(next() * 2); n > 0; n--) {
+        const at = Math.floor(next() * (text.length + 1));
+        text = text.slice(0, at) + ['', '{', '}', '[', ']', '"', ',', ':', '\\', '\n', '-', '01', '1.', '1e', 'tru', 'x', '\ud83d', '9'.repeat(399) + '.5', '1.' + '2'.repeat(397) + 'e5'][Math.floor(next() * 19)] + text.slice(at + Math.floor(next() * 3));
+      }
+      readTablesEagerly(true);
+      const eager = flattenJson(text);
+      readTablesEagerly(false);
+      const lazy = flattenJson(text);
+      if (!('error' in eager)) expect({ text, ...snapshot(lazy as FlatValues) }).toEqual({ text, ...snapshot(eager) });
+      else {
+        expect({ text, read: lazy }).toEqual({ text, read: eager });
+        const kind = eager.error.replace(/ at line \d+$/, '').replace(/ ".*"$/s, '');
+        errors.set(kind, (errors.get(kind) ?? 0) + 1);
+      }
+    }
+    for (const kind of ['Expected a string', 'Unclosed string', 'Bad escape', 'Expected :', 'Expected , or }', 'Expected , or ]', 'Unexpected', 'Unexpected end of file', 'Unexpected text after the value']) expect([kind, (errors.get(kind) ?? 0) > 20]).toEqual([kind, true]);
+  }, 120_000);
+
   test('reads a data frame, an object of objects and a flat object lazily', () => {
     for (const text of [
       '[{"term":"age","estimate":1.5,"conf.low":1},{"term":"(Intercept)","estimate":[2]},{"term":"sex","std.error":0.1}]',
@@ -623,18 +658,16 @@ describe('the lazy reader of JSON', () => {
       const read = flattenJson(text);
       expect('lazy' in read && read.lazy).toBeTruthy();
     }
-    // Names that give one key, which flattenTree warns of
-    expect('lazy' in (flattenJson('{"conf.low":1,"conf":{"low":2}}') as FlatValues)).toBe(false);
   });
 
-  test('reads names that give one key eagerly, in an object of more than 16 members too', () => {
+  test('reads names that give one key lazily, in an object of more than 16 members too', () => {
     const many = (extra: string) => '{' + Array.from({ length: 20 }, (_, i) => '"x' + i + '":{"estimate":' + i + '}').join(',') + extra + '}';
     for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"1.x","x":1},{"term":"b","x":2}]']) {
       readTablesEagerly(true);
       const eager = flattenJson(text);
       readTablesEagerly(false);
       const read = flattenJson(text);
-      expect('lazy' in read).toBe(false);
+      expect('lazy' in read).toBe(true);
       const probes = probesOf(eager, random(1));
       expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
     }
@@ -665,6 +698,86 @@ describe('the lazy reader of JSON', () => {
     expect(read.rows.get('0')!.fields.get('estimate')).toBe(byPlace);
     expect(read.rows.get('age')!.fields.get('estimate')).toBe(byPlace);
   });
+});
+
+/** JSON text most of whose names, terms and places give a key twice or
+ *  more, a member's of one object given twice too: `depth`, how deep */
+function twiceText(next: () => number, depth = 0): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const leaf = () => pick(['1', '1', '2', '"a"', 'null', '1.0']);
+  const names = ['a', 'a', 'b', 'a.b', 'b.a', '<6', '>6', '_6', '0', '1', '1.a', 'a.1'];
+  const r = next();
+  if (depth > 4 || depth && r < 0.35) return leaf();
+  if (depth && r < 0.45) return '[' + (next() < 0.5 ? leaf() : twiceText(next, depth + 1)) + ']';
+  if (depth && r < 0.55) return '[' + leaf() + ',' + leaf() + ']';
+  if (depth && r < 0.6) return '[' + Array.from({ length: Math.floor(next() * 4) }, () => twiceText(next, depth + 1)).join(',') + ']';
+  const object = (first: string[] = []) => {
+    const members = Array.from({ length: next() < 0.04 ? 17 + Math.floor(next() * 5) : Math.floor(next() * 4) }, () => '"' + pick(names) + '":' + twiceText(next, depth + 1));
+    return '{' + (next() < 0.8 ? [...first, ...members] : [...members, ...first]).join(',') + '}';
+  };
+  if (r < 0.8) {
+    // Records by their terms, each its own, but one that's another's start,
+    // a place or a field's name
+    const terms = shuffle(['a', 'b', 'a.b', '0.a', '1.a', 'b.a', '<6', 'x', 'a.1'], next);
+    return '[' + terms.slice(0, pick([1, 1, 2, 2, 3])).map(term => object(['"term":"' + term + '"'])).join(',') + ']';
+  }
+  return object();
+}
+
+/** An object as JSON of `names`, each given `value` */
+const jsonOf = (names: string[], value: (i: number) => string) => '{' + names.map((name, i) => JSON.stringify(name) + ':' + value(i)).join(',') + '}';
+
+describe('the lazy reader of JSON that gives a key twice', () => {
+  test.each([1, 2, 3])('agrees with the eager one in every value, row, list, warning and conflict, on 2000 random texts (seed %d)', seed => {
+    const next = random(20271221 + seed);
+    const counts = { lazy: 0, repeats: 0, differs: 0, rows: 0, named: 0, lists: 0, many: 0, wide: 0, twiceInOne: 0 };
+    for (let i = 0; i < 2000; i++) {
+      const text = twiceText(next);
+      const read = () => (i % 4 ? flattenJson(text) : flattenYaml(text)) as FlatValues;
+      readTablesEagerly(true);
+      const eager = read();
+      readTablesEagerly(false);
+      const lazy = read();
+      const probes = probesOf(eager, next);
+      const theirs = jsonSnapshot(eager, probes);
+      expect({ text, ...jsonSnapshot(lazy, probes), same: sameObjects(lazy) }).toEqual({ text, ...theirs, same: sameObjects(eager) });
+      // Each field of a column its rows give, for a values line's defaults
+      if (!lazy.lazy) continue;
+      expect({ text, columns: [...lazy.lazy.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      counts.lazy++;
+      if (lazy.warnings.some(warning => warning.includes('the first is used'))) counts.repeats++;
+      const conflicts = [...(lazy.conflicts ?? [])];
+      if (conflicts.some(([, message]) => message.startsWith('Value '))) counts.differs++;
+      if (conflicts.some(([, message]) => message.startsWith('Row '))) counts.rows++;
+      // A record whose term gives keys, some of which the file's own beat
+      if (/"term":"a"/.test(text) && !lazy.rows.has('a')) counts.named++;
+      if (lazy.lists.size && conflicts.length) counts.lists++;
+      if (lazy.warnings.length > 5) counts.many++;
+      if ([...lazy.rows.values()].some(row => row.fields.size > 6)) counts.wide++;
+      if ([...lazy.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate))) counts.twiceInOne++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { lazy: 1990, repeats: 380, differs: 420, rows: 170, named: 330, lists: 360, many: 220, wide: 200, twiceInOne: 450 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  // Six times as long on CI, whose machines are about that much slower
+  const within = (ms: number) => (process.env.CI ? 6 * ms : ms);
+  test.each<[string, string, string]>([
+    ['100,000 rows of ages <65 and >65', jsonOf(Array.from({ length: 100_000 }, (_, i) => 'r' + i), i => '{"<65":' + i + ',">65":2}'), 'r5._65'],
+    ['20,000 records of ids G1 and G1.1 with fields 1 and 2', '[' + Array.from({ length: 20_000 }, (_, i) => '{"term":"G' + (i >> 1) + (i % 2 ? '.1' : '') + '","1":1,"2":2}').join(',') + ']', 'G5.1'],
+    ['100,000 names that are all one key', jsonOf(Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x4e00 + i % 20_000)), i => '{"n":' + i + '}'), '_.n'],
+    ['20,000 objects of one name, each of names of its own given twice', '{' + Array.from({ length: 20_000 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', 'a.k5'],
+    ['a term of 300,000 dots beside a record it starts with', '[{"term":"a","b":1},{"term":"a.b","c":1},{"term":"' + 'a.'.repeat(300_000) + 'b","v":1}]', 'a.b'],
+    ['one name nested 200 deep, and with its start', '{"a":'.repeat(200) + '{"a.a":1,"a":{"a":2}}' + '}'.repeat(200), 'a' + '.a'.repeat(201)],
+  ])('is read in time in its length: %s', (_, text, key) => {
+    const start = performance.now();
+    const read = flattenJson(text) as FlatValues;
+    expect(read.values.has(key) || read.rows.has(key)).toBe(true);
+    // Each under 0.3 s, where a look among all of a name for each takes minutes
+    const took = performance.now() - start;
+    expect(took < within(2500) ? 'in time' : took).toBe('in time');
+  }, 120_000);
 });
 
 /** A document's values from JSON, CSV and both, with each file's options */
@@ -874,7 +987,7 @@ describe('the lazy reader of YAML', () => {
     expect(escapes).toBeGreaterThan(40);
   }, 120_000);
 
-  test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet eagerly', () => {
+  test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet', () => {
     for (const text of [
       '- term: age\n  estimate: 1.5\n  conf.low: 1\n- term: (Intercept)\n  estimate:\n  - 2\n- term: sex\n  std.error: 0.1\n',
       'm1:\n  age:\n  - 1.2\n  n: 3\nm2:\n- term: a\n  estimate: 1.5\n- term: b\n',
@@ -888,7 +1001,7 @@ describe('the lazy reader of YAML', () => {
       const eager = flattenYaml(text);
       readTablesEagerly(false);
       const read = flattenYaml(text);
-      expect('lazy' in read).toBe(false);
+      expect('lazy' in read).toBe(true);
       expect(jsonSnapshot(read, [])).toEqual(jsonSnapshot(eager, []));
     }
   });
@@ -904,6 +1017,27 @@ describe('the lazy reader of YAML', () => {
     expect(read.rows.get('0')!.fields.get('estimate')).toBe(byPlace);
     expect(read.rows.get('age')!.fields.get('estimate')).toBe(byPlace);
   });
+
+  test('of aliases and merge keys agrees with the eager one, its rows\' fields\' names too, on 3000 random texts', () => {
+    const next = random(20271350);
+    let merged = 0, conflicts = 0;
+    for (let i = 0; i < 3000; i++) {
+      const object = () => twiceText(next, 5).startsWith('[') ? '{a: 1}' : jsonOf(['a', 'b', 'x', 'term'].filter(() => next() < 0.6), () => twiceText(next, 3));
+      const merge = () => ['<<: *one', '<<: [*one, *two]', '<<: *two', '<<: {q: ' + twiceText(next, 3) + ', a: {own: 1, below: {under: 1}}}', 'k: *one'][Math.floor(next() * 5)];
+      const text = 'd1: &one ' + object() + '\nd2: &two ' + object() + '\nm:\n  ' + merge() + '\n  a: ' + twiceText(next, 4) + '\nn: {b: *two, ' + merge() + '}\n' + (next() < 0.5 ? 'm.a: 2\n' : '');
+      readTablesEagerly(true);
+      const eager = flattenYaml(text) as FlatValues;
+      readTablesEagerly(false);
+      const lazy = flattenYaml(text) as FlatValues;
+      const probes = probesOf(eager, next);
+      expect({ text, ...jsonSnapshot(lazy, probes) }).toEqual({ text, ...jsonSnapshot(eager, probes) });
+      expect({ text, columns: [...lazy.lazy!.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      if (text.includes('<<')) merged++;
+      if (lazy.conflicts) conflicts++;
+    }
+    expect(merged).toBeGreaterThan(2500);
+    expect(conflicts).toBeGreaterThan(300);
+  }, 120_000);
 
   test('reads a file of too many values as the eager reader does, with its error', () => {
     const sameShown = (a: { value: unknown; line: number }, b: { value: unknown; line: number }) => a.line === b.line && JSON.stringify(a.value) === JSON.stringify(b.value);
@@ -1294,7 +1428,7 @@ describe('a document\'s values from waves of one study, compared by row and colu
         const read = name.endsWith('.json') ? flattenJson(bytes as string) : name.endsWith('.dta') ? flattenDta(bytes as Uint8Array) : flattenTable(bytes as string, ',');
         return { read: 'error' in read ? undefined : read, prefix: prefix ?? '' };
       });
-      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.dotted && !read.lazy.view.aliases && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
+      const byCells = reads.every(({ read, prefix }) => read?.lazy?.view && !read.lazy.view.dotted && !read.lazy.view.aliases.size && prefix === reads[0].prefix) && !reads.at(-1)!.read!.conflicts?.size;
       const given = lazy.warnings.some(warning => / is already given by /.test(warning));
       const differs = lazy.conflicts.some(([, message]) => /^Value .* but .* so it shows/.test(message));
       if (!byCells) {
@@ -1838,17 +1972,16 @@ describe('a table whose headings are given twice', () => {
   });
 
   test.each([
-    // A Stata matrix's statistics, its columns' headings given twice
-    ['parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n', true],
-    // putexcel's equation over its variable, in two header rows, which
-    // tableEntries reads as a layout
-    ['parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', false],
-  ])('%j, read by column too, is read lazily: %p, as the eager reader reads it', (text: string, lazy: boolean) => {
+    // A Stata matrix's statistics, its columns' headings given twice, and
+    // putexcel's equation over its variable, in two header rows
+    'parm,x,x,y\nb,1,2,3\nse,0.1,0.2,0.3\n',
+    'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n',
+  ])('%j, read by column too, is read lazily as the eager reader reads it', (text: string) => {
     readTablesEagerly(true);
     const eager = flattenTable(text, ',');
     readTablesEagerly(false);
     const read = flattenTable(text, ',');
-    expect(!!read.lazy).toBe(lazy);
+    expect(read.lazy).toBeDefined();
     expect(snapshot(read)).toEqual(snapshot(eager));
   });
 });
@@ -2216,20 +2349,18 @@ describe('a table read by column too', () => {
         const probes = [...eager.values.keys(), ...eager.rows.keys(), 'x', 'y', 'eq1.x', 'eq2.x', 'eq2.x_y', '_C', '_D', '_E', '_F', 'b', '95__CI'];
         expect({ text, headerRow, ...snapshot(read), sizes: [read.values.size, read.rows.size] }).toEqual({ text, headerRow, ...snapshot(eager), sizes: [eager.values.size, eager.rows.size] });
         expect({ text, headerRow, lookups: lookups(read, probes) }).toEqual({ text, headerRow, lookups: lookups(eager, probes) });
-        if (!read.lazy) {
-          if ([...eager.rows.values()].some(row => row.column) && text.split('\n')[1]?.startsWith(',')) counts.twoLevels++;
-          continue;
-        }
+        if (!read.lazy) continue;
         expect({ text, headerRow, columns: [...read.lazy.columns].sort() }).toEqual({ text, headerRow, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
         counts.lazy++;
         if (![...read.rows.values()].some(row => row.column)) continue;
         counts.columnRows++;
+        if (isMatrix(read)) counts.twoLevels++;
         if (headingsRepeat(text)) counts.repeated++;
         if (hasSpan(read)) counts.spanned++;
         if ([...read.rows.keys()].some(key => /^eq\d\./.test(key) && read.rows.get(key)!.column)) counts.colon++;
       }
     }
-    // Enough of each kind read lazily, and putexcel's eagerly, to test them
+    // Enough of each kind, putexcel's among them, to test them
     expect(counts.columnRows).toBeGreaterThan(2500);
     expect(counts.repeated).toBeGreaterThan(800);
     expect(counts.spanned).toBeGreaterThan(800);
@@ -2241,6 +2372,241 @@ describe('a table read by column too', () => {
 /** Row keys with dots, as Stata's factor terms, among those a row and a
  *  column of another give, as `a.b` beside row `a` and column `b.c`, and
  *  a format alias's, as `a._C` */
+/** A table of modelsummary's layout: its rows numbered or not, one model or
+ *  more, named as terms and statistics are now and then, its terms given in
+ *  runs or apart, some twice, or as another's start, its goodness of fit
+ *  among them, and rows it doesn't write */
+function modelsTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const wild = next() < 0.25;
+  const numbered = next() < 0.25;
+  const models = Array.from({ length: pick([0, 1, 1, 2, 2, 3, 4, 5]) }, (_, m) => (wild ? pick(['(1)', 'm', 'm', 'estimate', 'term', '95% CI', '', '', 'a.b', '2']) : pick(['(' + (m + 1) + ')', 'OLS' + m, 'm' + m])));
+  const terms = someOf(next, wild ? ['x', 'x.m', 'x.estimate', 'x.(1)', '(Intercept)', 'a:b', 'a b', 'estimates', 'gof', '1', 'm', ''] : ['x', 'x.sq', 'age', '(Intercept)', 'factor(cyl)6', 'a:b', '1', 'gof']);
+  const statistics = pick([['estimate'], ['estimate', 'std.error'], ['estimate', 'conf.low', 'conf.high'], ['std.error', 'estimate'], ['estimate', '']]);
+  const value = () => pick(['1', '0.25', '-2.5', '(0.03)', '(1.5)', '', '***', '1.2***', '("a")', '2019-01-02', '(a)']);
+  const rows = terms.flatMap(term => statistics.filter(() => next() < 0.95).map(statistic => ['estimates', term, statistic]));
+  if (next() < 0.1) shuffle(rows, next);
+  if (next() < 0.15 && rows.length) rows.push(pick(rows));
+  for (const term of someOf(next, ['Num.Obs.', 'R2', 'AIC', ...(wild ? ['x', 'R2 '] : [])])) if (next() < 0.7) rows.push(['gof', term, '']);
+  if (wild && next() < 0.3) rows.push(pick([['', 'x', 'estimate'], ['notes', 'x', ''], ['']]));
+  const lines = [[...(numbered ? [''] : []), 'part', 'term', 'statistic', ...models], ...rows.map((row, r) => [...(numbered ? [String(r + 1)] : []), ...row, ...(row.length < 3 ? [] : models.map(value)), ...(next() < 0.02 ? ['9'] : [])])];
+  if (next() < 0.1) lines.unshift(['Table 1']);
+  return lines.map(row => row.join(',')).join('\n') + '\n';
+}
+
+const MODEL_KEYS = ['x', 'x._', 'x._.estimate', 'x._1_', 'x._1_.estimate', 'x._1_.std.error', 'x.estimate', 'x.m', 'x.m.estimate', 'x.sq', 'x.sq.m0', 'R2', 'R2._1_', 'Num.Obs_', 'Num.Obs_._1_', 'estimates.term', 'estimates', 'gof._1_', '1', '1.term', '_Intercept_', 'a_b', 'x.OLS1', 'm.x._1_', 'age.std.error'];
+
+/** Whether the lazy reader read modelsummary's layout */
+const isModels = (flat: FlatValues) => !!flat.lazy?.models;
+
+describe('a table of modelsummary\'s layout', () => {
+  afterEach(() => setRecentTermCells());
+  test('of many models and a statistic of a long name keeps no name of each of each', () => {
+    const text = 'part,term,statistic,' + Array.from({ length: 2000 }, (_, m) => 'M' + m).join(',') + '\nestimates,x,' + 's'.repeat(200_000);
+    Bun.gc(true);
+    const before = process.memoryUsage().rss;
+    const read = flattenTable(text, ',') as FlatValues;
+    expect(read.lazy).toBeDefined();
+    // A few MB, where a name of each model's statistic took 400
+    expect((process.memoryUsage().rss - before) / 2 ** 20).toBeLessThan(150);
+  });
+
+  test('of a nameless model past others gives its value, not theirs left out, and of many of one name in time', () => {
+    setRecentTermCells(0);
+    const big = 'part,term,statistic,a,b,c,\n' + Array.from({ length: 20 }, (_, t) => 'estimates,t' + t + ',estimate,1,2,3,' + t).join('\n') + '\n';
+    const set = studyDocument({ '/p/big.csv': big, '/p/small.csv': 'part,term,statistic,,a\nestimates,t7,estimate,7,1\n' }, ['big.csv', 'small.csv'])('/p/nameless.md');
+    expect(set.conflicts.has('t7._')).toBe(false);
+    expect(resolveValue(set, 't7._', {}).text).toBe('7');
+    setRecentTermCells();
+    const many = flattenTable('part,term,statistic,' + 'm,'.repeat(80_000) + 'z\nestimates,x,estimate,1\n' + 'gof,y,,1\n'.repeat(12), ',') as FlatValues;
+    const start = performance.now();
+    expect(many.values.has('x.m')).toBe(true);
+    // Under 0.1 s, where each column looked for among those before took 2.5
+    expect(performance.now() - start).toBeLessThan(process.env.CI ? 6000 : 1000);
+  });
+
+  test('is read lazily as the eager reader reads it, on 5000 random tables', () => {
+    const next = random(20271340);
+    const counts = { models: 0, one: 0, numbered: 0, dotted: 0, shadowed: 0, parens: 0, twice: 0, eager: 0 };
+    for (let i = 0; i < 5000; i++) {
+      const text = modelsTable(next);
+      const headerRow = next() < 0.2 ? Math.floor(next() * 2) : undefined;
+      readTablesEagerly(true);
+      const eager = flattenTable(text, ',', headerRow);
+      readTablesEagerly(false);
+      // Half of them as a table of more cells than are kept is read
+      setRecentTermCells(i % 2 ? 0 : undefined);
+      const lazy = flattenTable(text, ',', headerRow);
+      const keys = [...MODEL_KEYS, ...[...eager.values.keys(), ...eager.rows.keys()].flatMap(key => [key, key + '.x', key.replace(/\.[^.]*$/, '')])];
+      const more = (flat: FlatValues) => ({ look: lookups(flat, keys), columns: lazy.lazy && [...lazy.lazy === flat.lazy ? flat.lazy!.columns : new Set([...flat.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      expect({ text, headerRow, ...snapshot(lazy), ...more(lazy) }).toEqual({ text, headerRow, ...snapshot(eager), ...more(eager) });
+      if (!lazy.lazy) counts.eager++;
+      if (!isModels(lazy)) continue;
+      counts.models++;
+      const names = [...lazy.lazy!.models!.keys()];
+      // One object each, and a cell's value its key's too
+      for (const key of names) expect(lazy.values.get(key)).toBe(lazy.values.get(key));
+      if (names.some(key => !key.includes('.'))) counts.one++;
+      if (/^(?:Table 1\n)?,part/.test(text)) counts.numbered++;
+      if (names.some(key => key.startsWith('x.sq.'))) counts.dotted++;
+      if (/estimates,(?:gof|1),/.test(text)) counts.shadowed++;
+      if ([...lazy.values].some(([key, field]) => field.alias && /\((?:0\.03|1\.5)\)/.test(text) && key.includes('std.error') && field.value.kind === 'number')) counts.parens++;
+      if ([...lazy.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate))) counts.twice++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { models: 3500, one: 900, numbered: 850, dotted: 1100, shadowed: 2500, parens: 900, twice: 480, eager: 450 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  test('gives a cell\'s value one object, by its address and its keys, as the eager reader does', () => {
+    for (const eager of [true, false]) {
+      readTablesEagerly(eager);
+      const read = flattenTable('part,term,statistic,m,n\nestimates,x,estimate,1,2\nestimates,x,std.error,(0.1),3\n', ',');
+      expect(!read.lazy).toBe(eager);
+      const value = read.cells!.get('D2')!.value;
+      expect([read.values.get('x.m')!.value, read.values.get('x.m.estimate')!.value, read.rows.get('x')!.fields.get('m')!.value].every(own => own === value)).toBe(true);
+      expect(read.values.get('x.m.std.error')!.value).toEqual({ kind: 'number', text: '0.1' });
+    }
+  });
+
+  test('beside other files is the eager reader\'s, on 2500 random sets', () => {
+    const next = random(20271341);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { sets: 0, two: 0, differ: 0, rows: 0, shadowed: 0, given: 0, late: 0 };
+    for (let i = 0; i < 2500; i++) {
+      const files: Record<string, string> = {};
+      const listed: string[] = [];
+      let was = '', models = 0;
+      for (let f = 0, n = 2 + Math.floor(next() * 2); f < n; f++) {
+        const kind = pick(['models', 'models', 'csv', 'json']);
+        const text = kind === 'json' ? JSON.stringify(pick([{ x: { '(1)': 1, estimate: 2 }, R2: 0.5 }, { x: 3, 'x.(1)': 4, estimates: { term: 'x' } }, { 'x.sq': { m0: 1, OLS1: { estimate: 2 } } }, { x: { m0: { estimate: 5 }, '(1)': { estimate: 1, 'std.error': 0.03 } } }]))
+          : kind === 'csv' ? 'id,(1),m0,estimate\n' + ['x', 'x.sq', 'R2', 'age', 'estimates'].filter(() => next() < 0.6).map(id => id + ',1,' + pick(['1', '2']) + ',0.25\n').join('')
+          : was && next() < 0.5 ? was.replace(/\b1\b(?=[,\n])/g, digit => (next() < 0.4 ? '7' : digit)) : modelsTable(next);
+        if (kind === 'models') was = text;
+        const name = 'f' + f + (kind === 'json' ? '.json' : '.csv');
+        if (kind === 'models' && isModels(flattenTable(text, ','))) models++;
+        files['/p/' + name] = text;
+        listed.push(name + (next() < 0.2 ? ' prefix=' + pick(['x', 'm']) : ''));
+      }
+      const read = studyDocument(files, listed);
+      const look = (path: string) => { const set = read(path); return { ...orderedSnapshot(set, MODEL_KEYS), entries: entryLookups(set, [...set.values.keys(), ...MODEL_KEYS]) }; };
+      readTablesEagerly(true);
+      const eager = look('/p/eager' + i + '.md');
+      readTablesEagerly(false);
+      setRecentTermCells(i % 2 ? 0 : undefined);
+      const lazy = look('/p/lazy' + i + '.md');
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      if (!models) continue;
+      counts.sets++;
+      if (models > 1) counts.two++;
+      if (lazy.conflicts.some(([, message]) => /^Value .* but /.test(message))) counts.differ++;
+      if (lazy.conflicts.some(([, message]) => /^Row .* is given by /.test(message))) counts.rows++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (lazy.warnings.some(warning => / is already given by /.test(warning))) counts.given++;
+      if (lazy.entries.some(([key, , value, , , entry]) => key === 'x._1_' && Array.isArray(entry) && entry[2] === '' && value === 'number:1')) counts.late++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { sets: 1600, two: 620, differ: 450, rows: 650, shadowed: 200, given: 500, late: 430 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+});
+
+/** A Stata matrix, as putexcel writes one: equations over their variables in
+ *  two header rows, some of each given twice, a variable a heading, an
+ *  interval's over two columns, or not quite one, its rows statistics' */
+function matrixTable(next: () => number): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const columns = 2 + Math.floor(next() * 6);
+  const colons = next() < 0.1;
+  const equations = Array.from({ length: columns }, () => pick(colons ? ['m:1', 'm:1', 'm:2'] : ['eq1', 'eq1', 'eq2', 'eq2', 'x', '1.foreign', 'a b', next() < 0.1 ? '' : 'eq1']));
+  const variables = Array.from({ length: columns }, () => pick(['x', 'x', 'y', '1.foreign', '2.foreign', '_cons', 'eq1', 'a b', 'a_b', 'c:d', '95% CI', 'interval', 'conf', next() < 0.05 ? '' : 'z']));
+  // A column past the headings, now and then with a variable's name
+  const past = next() < 0.25;
+  if (past && next() < 0.5) variables[columns - 1] = '95% CI';
+  const value = () => pick(['1', '0.5', '-2.25', '.', '', '3', 'abc']);
+  const keys = ['b', 'se', 'z', 'pvalue', 'll', 'ul', 'df', 'B', 't', next() < 0.05 ? 'n' : 'crit'];
+  const rows = Array.from({ length: 1 + Math.floor(next() * 5) }, () => [next() < 0.1 ? '' : pick(keys), ...Array.from({ length: columns + (past ? 1 : next() < 0.05 ? -1 : 0) }, value)]);
+  const lines = [[pick(['', '', 'parm']), ...equations], [next() < 0.04 ? 'k' : '', ...variables, ...(past && next() < 0.5 ? [pick(['', 'x', 'y', 'w'])] : [])], ...rows];
+  if (next() < 0.1) lines.unshift(['Table 1']);
+  return lines.map(row => row.join(',')).join('\n') + '\n';
+}
+
+/** Whether the lazy reader read two header rows */
+const isMatrix = (flat: FlatValues) => !!flat.lazy?.valueKeys && [...flat.values].some(([, field]) => field.alias === 'format' && !/^_[A-Z]+$/.test(field.name!));
+
+const MATRIX_KEYS = ['b.x', 'b.y', 'b.1.foreign', 'se.1.foreign', 'b.eq1', 'eq1.x', 'eq1.1.foreign', 'x', 'y', 'b', 'se', 'b._C', 'b.a_b', 'b.c_d', 'll._D', 'b.1', 'eq2._cons'];
+
+describe('a Stata matrix\'s equations and variables in two header rows', () => {
+  test('are read lazily as the eager reader reads them, on 5000 random tables', () => {
+    const next = random(20271330);
+    const counts = { matrix: 0, repeated: 0, sameVariable: 0, heading: 0, beyond: 0, columnRows: 0, conflicts: 0 };
+    for (let i = 0; i < 5000; i++) {
+      const text = matrixTable(next);
+      const headerRow = next() < 0.2 ? Math.floor(next() * 3) : undefined;
+      readTablesEagerly(true);
+      const eager = flattenTable(text, ',', headerRow);
+      readTablesEagerly(false);
+      const lazy = flattenTable(text, ',', headerRow);
+      const keys = [...MATRIX_KEYS, ...eager.values.keys()];
+      expect({ text, headerRow, ...snapshot(lazy), look: lookups(lazy, keys), columns: lazy.lazy && [...lazy.lazy.columns].sort() }).toEqual({ text, headerRow, ...snapshot(eager), look: lookups(eager, keys), columns: lazy.lazy && [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      if (!isMatrix(lazy)) continue;
+      counts.matrix++;
+      if (lazy.warnings.some(warning => warning.includes('given twice'))) counts.repeated++;
+      const names = [...lazy.values].filter(([, field]) => field.alias).map(([, field]) => field.name!);
+      if ([...lazy.rows.values()].some(row => [...row.fields].some(([name, field]) => field.duplicate && names.includes(name)))) counts.sameVariable++;
+      if (/^(?:Table 1\n)?[^\n]*\bx\b[^\n]*\n[^\n]*\bx\b/.test(text)) counts.heading++;
+      if ([...lazy.cells!.values()].some(field => field.span)) counts.beyond++;
+      if ([...lazy.rows].some(([key, row]) => row.column && key.includes('.'))) counts.columnRows++;
+      if (lazy.conflicts) counts.conflicts++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { matrix: 2700, repeated: 2700, sameVariable: 1300, heading: 550, beyond: 350, columnRows: 2700, conflicts: 700 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  test('in a workbook and beside other files are the eager reader\'s, on 1500 random sets', () => {
+    const next = random(20271331);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { sets: 0, differ: 0, rows: 0, books: 0, shadowed: 0 };
+    for (let i = 0; i < 1500; i++) {
+      const files: Record<string, Uint8Array> = {};
+      const listed: string[] = [];
+      let was = '', matrices = 0;
+      for (let f = 0, n = 1 + Math.floor(next() * 3); f < n; f++) {
+        const kind = pick(['csv', 'csv', 'xlsx', 'json']);
+        const text = was && next() < 0.5 ? was.replace(/\b[13]\b(?=[,\n])/g, digit => (next() < 0.3 ? '7' : digit)) : matrixTable(next);
+        if (kind !== 'json') was = text;
+        const rows = text.trimEnd().split('\n').map(line => line.split(','));
+        const bytes = kind === 'csv' ? new TextEncoder().encode(text) : kind === 'json'
+          ? new TextEncoder().encode(JSON.stringify(pick([{ b: { x: 1, y: 2, '1': { foreign: 3 } }, eq1: { x: { b: 1 } } }, { 'b.x': 1, 'se.1.foreign': 2 }, { b: { eq1: 1, '1.foreign': 0.5 } }, { b: { '1': { foreign: { v: 1 } } }, se: { x: { v: 1 }, '1': 2 } }])))
+          : panelBook(next, next() < 0.7 ? [['S', rows]] : [['S', rows], [pick(['b', 'T']), matrixTable(next).trimEnd().split('\n').map(line => line.split(','))]]);
+        const flat = (kind === 'csv' ? flattenTable(text, ',') : kind === 'xlsx' ? flattenWorkbook(bytes.slice()) : { values: new Map() }) as FlatValues;
+        if (flat.lazy && isMatrix(flat)) matrices++;
+        if (kind === 'xlsx' && flat.lazy && isMatrix(flat)) counts.books++;
+        files['/p/f' + f + '.' + kind] = bytes;
+        listed.push('f' + f + '.' + kind + (next() < 0.2 ? ' prefix=' + pick(['b', 'eq1', 'm']) : ''));
+      }
+      const markdown = '---\nvalues: [' + listed.join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => files[file]?.slice() ?? null };
+      const keys = [...MATRIX_KEYS, 'S.b.x', 'm.b.x', 'b.b.x'];
+      const read = (path: string) => { const set = readValues(markdown, path, resolver); return { ...orderedSnapshot(set, keys), entries: entryLookups(set, keys) }; };
+      readTablesEagerly(true);
+      const eager = read('/p/eager' + i + '.md');
+      readTablesEagerly(false);
+      const lazy = read('/p/lazy' + i + '.md');
+      expect({ markdown, files: Object.values(files).map(bytes => new TextDecoder().decode(bytes).slice(0, 2000)), ...lazy }).toEqual({ markdown, files: Object.values(files).map(bytes => new TextDecoder().decode(bytes).slice(0, 2000)), ...eager });
+      if (!matrices) continue;
+      counts.sets++;
+      if (lazy.conflicts.some(([, message]) => /^Value .* but /.test(message))) counts.differ++;
+      if (lazy.conflicts.some(([, message]) => /^Row .* is given by /.test(message))) counts.rows++;
+      if (lazy.shadowed.length) counts.shadowed++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { sets: 900, differ: 230, rows: 230, books: 480, shadowed: 15 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+});
+
 const DOTTED_KEYS = ['1.foreign', '2.foreign', '1', 'foreign', 'a', 'a.b', 'a.b.c', 'b', 'a._C', 'a._D', 'a._E', 'x', 'x.std', 'std', '0.v1', '', 'a.b'];
 /** Headings with dots, as broom's, and those a dotted key meets */
 const DOTTED_NAMES = ['estimate', 'std.error', 'std', 'error', 'p.value', 'conf.low', 'b', 'c', 'b.c', 'foreign.estimate', 'error.x', '_C', 'b._C', 'b._D', 'b._E', '', 'n'];
@@ -2758,6 +3124,142 @@ describe('the lazy reader of a workbook of more values than are read', () => {
   }, 240_000);
 });
 
+/** Sheets named as others' starts and rows, whose keys and headings give one
+ *  key in more ways than one: keys with a dot, given again, a statistic's
+ *  name, which makes the table one read by column too, or a heading's;
+ *  headings with a dot, given twice, or an interval's over two columns, the
+ *  second's a format alias; `across`, most of one sheet's keys another's */
+function meetingSheets(next: () => number, across = false): Record<string, (string | number | null)[][]> {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const sheets: Record<string, (string | number | null)[][]> = {};
+  if (across) {
+    const [first, ...others] = pick([['S', 'S.2'], ['S.2', 'S'], ['M', 'S', 'S.2'], ['M', 'S.2', 'S'], ['M', 'a'], ['S', 'S.2', 'S.2.a']]);
+    for (const name of [first, ...others]) {
+      const start = name === 'M' ? pick(['S.2.', 'S.2.', 'a.']) : name === 'S' ? '2.' : '';
+      const names = next() < 0.2 ? ['c'] : [...(next() < 0.25 ? ['95% CI', ''] : []), ...['c', 'b.c', 'n', '2.a', 'S.2.a', 'a'].filter(() => next() < 0.3)];
+      if (names.length > 1 && next() < 0.2) names.push(pick(names));
+      const keys = Array.from({ length: Math.floor(next() * 6) }, () => (next() < 0.8 ? start : '') + pick(['a', 'a', 'a.b', 'b', 'c', '_C', 'a._C', '2']));
+      if (next() < 0.35) keys.splice(Math.floor(next() * keys.length), 0, 'se');
+      const width = names.length + (next() < 0.2 ? 1 : 0);
+      sheets[name] = [['id', ...names], ...keys.map(key => [key, ...Array.from({ length: width }, () => pick([1, 2, 2, 'abc', null]))])];
+    }
+    return sheets;
+  }
+  for (let n = 1 + Math.floor(next() * 3); n > 0; n--) {
+    const names: string[] = ['c', 'b.c', 'n', 'a.b', 'x'].filter(() => next() < 0.35);
+    if (next() < 0.25) names.splice(Math.floor(next() * (names.length + 1)), 0, '95% CI', '');
+    if (names.length && next() < 0.25) names.push(pick(names));
+    if (next() < 0.12) names.push('95% CI');
+    const keys = ['a', 'a.b', 'a.b.c', 'c', 'S.a', '2.a', '2', 'S.2.a', 'p.1', '2.a.b', '2._C'].filter(() => next() < 0.3);
+    if (next() < 0.3) keys.splice(Math.floor(next() * keys.length), 0, pick(['b', 'se', 'S.se']));
+    for (let again = Math.floor(next() * 3); again > 0 && keys.length; again--) keys.splice(Math.floor(next() * (keys.length + 1)), 0, pick(keys));
+    const width = names.length + (next() < 0.3 ? 1 : 0);
+    sheets[pick(['S', 'S.2', 'S.2.a', 'M', 'p', 'a'])] = [['id', ...names], ...keys.map(key => [key, ...Array.from({ length: width }, () => pick([1, 2, 2, 'abc', null]))])];
+  }
+  return sheets;
+}
+
+describe('a workbook\'s values, cut at every place', () => {
+  afterEach(() => setWorkbookValues());
+  test.each([1, 2, 3])('are the eager reader\'s, whatever its keys and headings, on 900 random workbooks (seed %d)', seed => {
+    const next = random(20271000 + seed);
+    const counts = { cut: 0, whole: 0, dotted: 0, headings: 0, aliases: 0, columns: 0, sheets: 0, partway: 0, across: 0, acrossTwice: 0, columnMeets: 0, rowAfterColumn: 0 };
+    for (let i = 0; i < 900; i++) {
+      const sheets = meetingSheets(next);
+      const bytes = workbookOf(JSON.stringify(sheets));
+      const all = Object.values(sheets);
+      const total = all.reduce((n, rows) => n + (rows.length - 1) * (rows[0].length - 1), 0);
+      for (let most = 0; most <= Math.min(total, 60); most++) {
+        // Past a few places, every third, as most are alike
+        if (most > 12 && most < total - 1 && (most + i) % 3) continue;
+        setWorkbookValues(most);
+        const { eager, lazy } = bothWorkbooks(bytes, undefined);
+        expect({ sheets, most, ...snapshot(lazy) }).toEqual({ sheets, most, ...snapshot(eager) });
+        if (most % 4 === 0) expectSameWorkbook(eager, lazy, Object.keys(sheets), undefined);
+        if (!lazy.lazy) continue;
+        // A key two sheets give, or a sheet that has more of its own beside it
+        const told = [...lazy.warnings, ...(lazy.conflicts ?? new Map()).values()].map(warning => /given twice, at (\S+)!\S+ and (\S+)!/.exec(warning)).filter(at => !!at);
+        const across = told.some(at => at[1] !== at[2]);
+        if (across) counts.across++;
+        if (across && told.some(at => at[1] === at[2])) counts.acrossTwice++;
+        const rows = [...lazy.rows.values()];
+        if (rows.some(row => row.column) && across) counts.columnMeets++;
+        if (most >= total) { counts.whole++; continue; }
+        counts.cut++;
+        // The sheet it's cut in
+        let left = most, at = 0;
+        const costOf = (rows: unknown[][]) => (rows.length - 1) * (rows[0].length - 1);
+        while (costOf(all[at]) <= left) left -= costOf(all[at++]);
+        const [names, ...cells] = all[at] as string[][];
+        const width = names.length - 1, read = cells.slice(0, Math.floor(left / width)).map(row => row[0]);
+        if (left % width) counts.partway++;
+        if (read.some(key => key.includes('.'))) counts.dotted++;
+        if (new Set(names.filter(Boolean)).size < names.filter(Boolean).length) counts.headings++;
+        if (lazy.lazy.alias && [...lazy.values.keys()].some(key => lazy.lazy!.alias!(key))) counts.aliases++;
+        if (rows.some(row => row.column)) counts.columns++;
+        if (at > 0) counts.sheets++;
+        // A column's row, of a name that a row past the cut has
+        if (rows.some(row => row.column) && cells.slice(read.length + (left % width ? 1 : 0)).some(row => names.includes(row[0]) && !read.includes(row[0]))) counts.rowAfterColumn++;
+      }
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { cut: 9000, whole: 700, dotted: 5500, headings: 2700, aliases: 3000, columns: 2000, sheets: 2700, partway: 5500, across: 110, acrossTwice: 100, columnMeets: 45, rowAfterColumn: 180 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 240_000);
+});
+
+describe('a workbook two of whose sheets give one key, however each does', () => {
+  afterEach(() => setWorkbookValues());
+  test.each([1, 2, 3])('is read as the eager reader reads it, on 4000 random workbooks, some cut short (seed %d)', seed => {
+    const next = random(20271100 + seed);
+    const counts = { values: 0, rows: 0, own: 0, three: 0, cut: 0, columnBefore: 0, columnAfter: 0, aliases: 0, aliasFirst: 0, differ: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const sheets = meetingSheets(next, true);
+      const bytes = workbookOf(JSON.stringify(sheets));
+      const total = Object.values(sheets).reduce((n, rows) => n + (rows.length - 1) * (rows[0].length - 1), 0);
+      setWorkbookValues(next() < 0.3 ? Math.floor(next() * total) : undefined);
+      const { eager, lazy } = bothWorkbooks(bytes, undefined);
+      expect({ sheets, ...snapshot(lazy) }).toEqual({ sheets, ...snapshot(eager) });
+      expectSameWorkbook(eager, lazy, Object.keys(sheets), undefined);
+      if (!lazy.lazy) continue;
+      const list = [...lazy.lazy.valueKeys!()];
+      expect({ sheets, list }).toEqual({ sheets, list: [...eager.values].filter(([, field]) => field.alias !== 'format').map(([key]) => key) });
+      const told = [...lazy.warnings, ...(lazy.conflicts ?? new Map()).values()].map(warning => /^(Value|Row) `([^`]*)` is given twice, at (\S+)!\S+ and (\S+)!/.exec(warning)).filter(at => !!at);
+      const across = told.filter(at => at[3] !== at[4]);
+      if (across.some(at => at[1] === 'Value')) counts.values++;
+      if (across.some(at => at[1] === 'Row')) counts.rows++;
+      if (across.some(at => lazy.conflicts?.has(at[2]))) counts.differ++;
+      // A key that a sheet gives twice itself, and another too
+      const both = across.filter(at => told.some(other => other[2] === at[2] && other[3] === other[4]));
+      if (both.length) counts.own++;
+      if (new Set(across.map(at => at[1] + at[2] + at[4])).size > new Set(across.map(at => at[1] + at[2])).size) counts.three++;
+      if (across.length && lazy.warnings.some(warning => warning.includes('values by row and column'))) counts.cut++;
+      // Where a sheet's column has a row's key of another's, before it or
+      // after, and a format alias a value's key
+      const names = Object.keys(sheets), read = names.map(name => {
+        const flat = flattenWorkbook(workbookOf(JSON.stringify({ [name]: sheets[name] }))) as FlatValues;
+        return flat;
+      });
+      const kinds = new Map<string, string>();
+      for (const [n, flat] of read.entries()) for (const [key, row] of flat.rows) {
+        if (!key.startsWith(keyName(names[n]) + '.') && n) continue;
+        kinds.set(key, (kinds.get(key) ?? '') + (row.column ? 'c' : 'r'));
+      }
+      const met = [...kinds].filter(([, kind]) => kind.includes('c') && kind.includes('r'));
+      if (met.some(([, kind]) => kind[0] === 'c')) counts.columnBefore++;
+      if (met.some(([, kind]) => kind[0] === 'r')) counts.columnAfter++;
+      const fields = new Map<string, string>();
+      for (const [n, flat] of read.entries()) for (const [key, field] of flat.values) if (!n || key.startsWith(keyName(names[n]) + '.')) fields.set(key, (fields.get(key) ?? '') + (field.alias ? 'a' : 'v'));
+      const aliased = [...fields].filter(([, kind]) => kind.length > 1 && kind.includes('a'));
+      if (aliased.length) counts.aliases++;
+      if (aliased.some(([, kind]) => /^a+v/.test(kind))) counts.aliasFirst++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { values: 550, rows: 250, own: 100, three: 8, cut: 50, columnBefore: 110, columnAfter: 200, aliases: 95, aliasFirst: 25, differ: 450 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 240_000);
+});
+
 describe('a workbook\'s cells, as the values reader keeps them', () => {
   test('give what SheetJS\'s own cells give, on 300 random workbooks of numbers in formats, dates, text, booleans and errors', () => {
     const next = random(20270205);
@@ -3066,45 +3568,31 @@ describe('a document\'s values from lazy workbooks', () => {
 
 /**
  * The reasons a values file may still be read eagerly (see EagerReason),
- * each with a file that is, and why it's left so: a layout tableEntries
- * reads, which a research file of a million cells doesn't have, keys that
- * give one key twice, which the eager reader warns of, text that isn't
- * JSON or YAML, which gives an error, YAML the package reads, as anchors,
- * tags, tabs and flow mappings, which R's yaml::write_yaml doesn't write,
- * and workbooks a cell or a key of which could be another's, or of more
- * values than are read (see values-memory-bench.ts for each one's memory
- * beside R's).
+ * each with a file that is, and why it's left so: a table whose terms or
+ * cells may give one key by rules the lazy reader doesn't have, which no
+ * writer names so; an object of many members of one name, whose keys would
+ * each be looked for in all of them; and YAML the package gives an error
+ * for, or that no writer of data writes, as a `?` key.
  */
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
-  ['table-modelsummary', 'part,term,statistic,(1)\nestimates,x,estimate,1\nestimates,x,std.error,(0.1)\n', text => flattenTable(text, ',')],
-  ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
+  ['table-modelsummary', 'part,term,statistic,m\nestimates,x,estimate,1\nestimates,x.m,estimate,2\n', text => flattenTable(text, ',')],
   ['table-keys-collide', 'term,95% CI,,x._C\na,1,2,3\na.x,4,5,6\n', text => flattenTable(text, ',')],
-  ['json-not-scanned', '{"a": 1', flattenJson],
-  ['names-meet', '{"a b": 1, "a_b": 2}', flattenJson],
-  ['terms-meet', '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', flattenJson],
-  ['one-record-term-meets', '[{"term":"0.x","x":1}]', flattenJson],
+  ['names-meet', '{' + Array.from({ length: 400 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', flattenJson],
   ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
-  ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
+  ['yaml-flow-collection', 'a: [b: 1]\n', flattenYaml],
   ['yaml-block-scalar', 'a: >+\n  x\n\nb: 1\n', flattenYaml],
-  ['yaml-anchor', 'a: &x 1\nb: 2\n', flattenYaml],
+  ['yaml-anchor', 'a: &x\nb: 2\n', flattenYaml],
   ['yaml-alias', 'a: 1\nb: *x\n', flattenYaml],
-  ['yaml-tag', 'a: !!str 1\n', flattenYaml],
+  ['yaml-tag', 'a: !<x> 1\n', flattenYaml],
   ['yaml-escape', 'a: "x\\qy"\n', flattenYaml],
   ['yaml-multi-line-scalar', 'a: "x\ny"\n', flattenYaml],
   ['yaml-complex-key', '? a\n: 1\n', flattenYaml],
-  ['yaml-merge-key', '<<: {a: 1}\n', flattenYaml],
+  ['yaml-merge-key', '<<: 1\n', flattenYaml],
   ['yaml-long-key', 'a' + 'x'.repeat(1001) + ': 1\n', flattenYaml],
   ['yaml-documents', 'a: 1\n---\nb: 2\n', flattenYaml],
   ['yaml-empty', '# nothing\n', flattenYaml],
   ['yaml-too-deep', Array.from({ length: 258 }, (_, i) => ' '.repeat(i) + 'k:').join('\n') + ' 1\n', flattenYaml],
   ['yaml-other', 'a: b: c\n', flattenYaml],
-  // A first sheet's row `Model.x`, given twice, which it warns of itself,
-  // and sheet `Model`'s row `x`, as the eager reader warns of each where it
-  // reaches it
-  ['workbook-keys-meet', '{"Results":[["term","n"],["Model.x",1],["Model.x",1]],"Model":[["term","n"],["x",2]]}', text => flattenWorkbook(workbookOf(text))],
-  // Its values cut partway through a table one of whose keys has a dot,
-  // which could be another row's and column's
-  ['workbook-over-budget', '{"Wide":[["term",' + Array.from({ length: 1001 }, (_, c) => '"c' + c + '"').join(',') + '],' + Array.from({ length: 1000 }, (_, r) => '["r' + (r ? r : '0.a') + '",1]').join(',') + ']}', text => flattenWorkbook(workbookOf(text))],
 ];
 
 /** A workbook of sheets given as JSON, each its rows of cells, by name */
@@ -3486,6 +3974,132 @@ function studyDocument(files: Record<string, string>, listed: string[]) {
   return (path: string) => readValues(markdown, path, resolver);
 }
 
+/** An object some of whose names start others before a dot, as `x` and
+ *  `x.y`, whose members may give one key, by a field, an object's of its
+ *  own, a list's place or a record's term, or not */
+function startingNames(next: () => number, depth = 0): unknown {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  if (depth > 2 || next() < 0.15 * depth) return pick([1, 2, 'a', null]);
+  const names = ['x', 'x.y', 'x.y.z', 'x.1', 'x.0', 'y', 'z', 'y.z', '1', 'a', 'x.a', ...(next() < 0.05 ? ['x y', 'x_y'] : [])];
+  const object = () => Object.fromEntries(names.filter(() => next() < 0.28).map(name => [name, startingNames(next, depth + 1)]));
+  const kind = next();
+  if (depth && kind < 0.2) return Array.from({ length: 1 + Math.floor(next() * 3) }, () => startingNames(next, depth + 1));
+  if (depth && kind < 0.35) return ['a', 'y', 'q'].slice(0, 1 + Math.floor(next() * 3)).map(term => ({ term, ...object() }));
+  const own = object();
+  // Past the names looked for one by one
+  if (next() < 0.15) for (let k = 0; k < 17; k++) own['w' + k] = 1;
+  return own;
+}
+
+describe('an object whose names start others', () => {
+  test('is read as the eager reader reads it, whether or not one gives another\'s key, on 12,000 random JSON and YAML files', () => {
+    const next = random(20271300);
+    const counts = { objects: 0, lists: 0, wide: 0 };
+    for (let i = 0; i < 12_000; i++) {
+      const tree = startingNames(next);
+      const text = JSON.stringify(tree);
+      const read = next() < 0.7 ? () => flattenJson(text) : () => flattenYaml(text);
+      readTablesEagerly(true);
+      const eager = read() as FlatValues;
+      readTablesEagerly(false);
+      const lazy = read() as FlatValues;
+      expect({ text, ...snapshot(lazy) }).toEqual({ text, ...snapshot(eager) });
+      if (!lazy.lazy) continue;
+      // A name that's an object's, or a list's, and starts another
+      const top = tree as Record<string, unknown>;
+      const heads = Object.keys(top).filter(name => top[name] && typeof top[name] === 'object' && Object.keys(top).some(other => other.startsWith(name + '.')));
+      if (heads.length) counts.objects++;
+      if (heads.some(name => Array.isArray(top[name]))) counts.lists++;
+      if (heads.length && Object.keys(top).length > 16) counts.wide++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { objects: 2300, lists: 850, wide: 330 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  test('is read in time in their number and lengths', () => {
+    // An object of 30,000 rows that starts 30,000 others, each `x.` and a
+    // name it hasn't; and names each the start of the next
+    const wide = JSON.stringify({ x: Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['k' + i, { v: 1 }])), ...Object.fromEntries(Array.from({ length: 30_000 }, (_, i) => ['x.r' + i, { v: 2 }])) });
+    const chain = JSON.stringify(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['a' + '.a'.repeat(i), { v: 1 }])));
+    // 48,000 records by their terms, whose array starts as many names; and
+    // a name of 600,000 dots an object of many starts, and one within it
+    const records = '{"x":' + JSON.stringify(Array.from({ length: 48_000 }, (_, i) => ({ term: i ? 't' + i : 'k5', v: 1 }))) + ',' + Array.from({ length: 48_000 }, (_, i) => '"x.r' + i + '":{"v":2}').join(',') + '}';
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => ['k' + i, { v: 1 }]));
+    const dots = JSON.stringify({ x: many, ['x.' + 'a.'.repeat(600_000) + 'b']: 2 });
+    const within = JSON.stringify({ x: { ...many, ['a.'.repeat(600_000) + 'b']: 1 }, 'x.sq': 2 });
+    for (const [name, text] of Object.entries({ wide, chain, records, dots, within })) {
+      const started = performance.now();
+      const read = flattenJson(text) as FlatValues;
+      expect([name, read.values.has('x.k5.v') || read.values.has('a.a.v')]).toEqual([name, true]);
+      // Each under 0.4 s, where each name looked for in each takes 20
+      const took = performance.now() - started;
+      expect([name, took < (process.env.CI ? 18_000 : 3000) ? 'in time' : took]).toEqual([name, 'in time']);
+    }
+  }, 120_000);
+});
+
+test('an object\'s names that share a hash are each told as a start of another', () => {
+  // `costarring` and `liquid` have one hash (see keyHash)
+  for (const pair of [['costarring', 'liquid'], ['liquid', 'costarring']]) {
+    for (const start of pair) {
+      const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => ['k' + i, { v: 1 }]));
+      const object = { ...many, [pair[0]]: { v: 1 }, [pair[1]]: { v: 1 }, [start + '.v']: 2 };
+      for (const text of [JSON.stringify(object), JSON.stringify({ x: object, ['x.' + start + '.v']: 3 })]) {
+        readTablesEagerly(true);
+        const eager = snapshot(flattenJson(text) as FlatValues);
+        readTablesEagerly(false);
+        expect(snapshot(flattenJson(text) as FlatValues)).toEqual(eager);
+        expect([...eager.warnings, ...eager.conflicts].join()).toContain(start + '.v');
+      }
+    }
+  }
+});
+
+describe('a document\'s values from files that give a key twice, each on its own', () => {
+  test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 1200 random sets (seed %d)', seed => {
+    const next = random(20271250 + seed);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { own: 0, ownBeside: 0, differ: 0, given: 0, rows: 0, tables: 0, three: 0, prefixes: 0, shadowed: 0, lists: 0, terms: 0 };
+    for (let i = 0; i < 1200; i++) {
+      const files: Record<string, string> = {};
+      const listed: string[] = [];
+      let was = '';
+      for (let f = 0, n = pick([2, 2, 2, 3, 4]); f < n; f++) {
+        // Of the file before's keys, some values changed, or a table's
+        const text = was && next() < 0.45 ? was.replace(/\b[12]\b(?=[,}\]])/g, digit => (next() < 0.3 ? '3' : digit)) : twiceText(next, next() < 0.3 ? 1 : 0);
+        const csv = next() < 0.2;
+        const name = 'f' + f + (csv ? '.csv' : '.json');
+        files['/p/' + name] = csv ? 'id,' + pick(['a,b', 'a,_6', 'b', '1,a.b', 'a,a']) + '\n' + ['a', 'b', 'a.b', '1', '0', '_6'].filter(() => next() < 0.6).map(id => id + ',1,' + pick(['1', '2']) + '\n').join('') : was = text;
+        listed.push(name + (next() < 0.25 ? ' prefix=' + pick(['a', 'b', 'a.b', '_6', '0']) : ''));
+      }
+      const read = studyDocument(files, listed);
+      const keys = ['a', 'b', 'a.b', '_6', '0', '1.a', 'a.0', 'a.a', 'a._6', 'a.1.a'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(read('/p/eager' + i + '.md'), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(read('/p/lazy' + i + '.md'), keys);
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      const own = lazy.warnings.some(warning => / is given twice, at .*; the first is used/.test(warning));
+      const differ = lazy.conflicts.some(([, message]) => /^Value .* but .* so it shows/.test(message));
+      if (own) counts.own++;
+      if (own && differ) counts.ownBeside++;
+      if (differ) counts.differ++;
+      if (lazy.warnings.some(warning => / is already given by /.test(warning))) counts.given++;
+      if (lazy.conflicts.some(([, message]) => /^Row .* is given by /.test(message))) counts.rows++;
+      if (differ && listed.some(line => line.includes('.csv'))) counts.tables++;
+      if (listed.length > 2) counts.three++;
+      if (differ && listed.some(line => line.includes('prefix='))) counts.prefixes++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (/ in f\d\.json, and the earlier /.test(lazy.conflicts.map(([, message]) => message).join())) counts.lists++;
+      if (differ && Object.values(files).filter(text => text.includes('"term"')).length > 1) counts.terms++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { own: 380, ownBeside: 150, differ: 300, given: 320, rows: 260, tables: 115, three: 420, prefixes: 115, shadowed: 170, lists: 20, terms: 250 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+});
+
 describe('a document\'s values from files of one study, JSON, YAML and CSV, their keys found beside each other\'s', () => {
   test.each([1, 2, 3, 4])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 3000 random sets (seed %d)', seed => {
     const next = random(20261223 + seed);
@@ -3499,7 +4113,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
         const text = files['/p/' + line.split(' ')[0]];
         const flat = line.includes('.csv') ? flattenTable(text, ',') : line.includes('.yaml') ? flattenYaml(text) : flattenJson(text);
         if ('error' in flat) throw new Error(flat.error);
-        return { places: !!flat.lazy?.tree || !!flat.lazy?.view && !flat.lazy.view.dotted && !flat.lazy.view.aliases && !flat.lazy.view.columnRows.size, wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
+        return { places: hasPlaces(flat), wide: !!flat.lazy?.tree && [...flat.rows.keys()].length > 16, table: line.includes('.csv'), yaml: line.includes('.yaml') };
       });
       const set = read('/p/lazy' + i + '.md');
       const keys = [...set.values.keys()].slice(0, 6).concat(['k0', 'k1.est', 'm.k0.est', 'm1', 'conf.low', 'std', '0', '0.est']);
@@ -3547,6 +4161,10 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
     ['a row whose later field another file gives', [['a.json', '{"k0":{"v":1}}'], ['b.json', '{"k0":{"w":1}}'], ['c.json', '{"k0":{"v":1,"w":2}}']], 'Row `k0` is given by /p/b.json and c.json'],
     ['a row both of whose fields differ, of two files', [['a.json', '{"k0":{"v":1}}'], ['b.json', '{"k0":{"w":1}}'], ['c.json', '{"k0":{"w":2,"v":2}}']], 'Row `k0` is given by'],
     ['a record\'s term in the one record of another list', [['a.json', '[{"term":"k0","x":[{"term":"k1","y":1}]}]'], ['b.json', '[{"term":"k0","x":[{"term":"k1","y":2}]}]']], 'Value `x.k1.y` is `1`'],
+    ['a row beside a table\'s column\'s row, whose fields are compared with none', [['a.json', '{"hh":{"v":1},"a":{"v":1}}'], ['b.csv', 'id,w,hh\nse,1,2\na,3,4\n'], ['c.json', '{"hh":{"w":5},"a":{"w":9}}']], 'Value `a.w` is `3`'],
+    ['a row of a nameless bound\'s key', [['a.csv', 'id,v,95% CI,\nk0.1,1,2,3\n'], ['b.json', '{"k0.1":{"v":2,"_D":{"x":1}}}']], 'Value `k0.1.v` is `1`'],
+    ['a row whose key another\'s, and a heading\'s start, give too', [['a.csv', 'id,v,foreign.est\n1,2,3\n1.foreign,4,5\n'], ['b.json', '{"1.foreign":{"est":1,"w":1}}']], 'Value `1.foreign.est` is `3`'],
+    ['a row of a variable\'s name two equations have, split at its dot', [['a.csv', ',eq1,eq1,eq2\n,1.foreign,y,1.foreign\nb,1,2,3\n'], ['b.json', '{"b":{"1":{"foreign":{"v":1}}}}']], 'Value `b.eq1` is given twice'],
     ['a row beside a table\'s nameless bound\'s', [['a.csv', 'id,v,95% CI,\nk0,1,2,3\n'], ['b.json', '{"k0":{"v":1,"_D":4}}']], 'Row `k0` is given by'],
     ['true and "true", and 1 and "1"', [['a.json', '{"k0":{"v":true,"w":1}}'], ['b.json', '{"k0":{"v":"true","w":"1"}}']], 'Value `k0.w` is `1`'],
     ['names of one hash, in objects of many', [['a.json', wideOf('"costarring":{"v":1},"declinate":{"v":1}')], ['b.json', wideOf('"liquid":{"v":2},"declinate":{"v":3}')]], 'Value `declinate.v` is `1`'],
@@ -3561,7 +4179,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
   ])('agree on %s', (_, listing, has) => {
     const files = Object.fromEntries(listing.filter(([, text]) => text).map(([name, text]) => ['/p/' + name.split(' ')[0], text]));
     const read = studyDocument(files, listing.map(([name]) => name));
-    const keys = ['k0', 'k0.v', 'k0.w', 'm.k0', 'x.k1.y', 'costarring.v', 'liquid.v'];
+    const keys = ['b.1.foreign', 'k0', 'k0.v', 'k0.w', 'm.k0', 'x.k1.y', 'costarring.v', 'liquid.v'];
     readTablesEagerly(true);
     const eager = orderedSnapshot(read('/p/eager.md'), keys);
     readTablesEagerly(false);
@@ -3618,7 +4236,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
  *  own, its cells mostly its study's own values, some changed */
 interface ModuleOf { rows: string[][]; kind: 'csv' | 'dta' | 'json' | 'yaml' | 'xlsx' }
 
-function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint8Array {
+function moduleFile(next: () => number, { rows, kind }: ModuleOf, cover = false): string | Uint8Array {
   const quoted = (text: string) => (/^\d+$/.test(text) ? text : JSON.stringify(text));
   const objects = () => rows.slice(1).map(row => [row[0], rows[0].slice(1).flatMap((name, c) => (row[c + 1] ? [[name || '_', quoted(row[c + 1])]] : []))] as const);
   if (kind === 'csv') return csvOfRows(rows);
@@ -3634,6 +4252,7 @@ function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint
   });
   if (kind === 'xlsx') {
     const book = XLSX.utils.book_new();
+    if (cover) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([]), 'Cover');
     const cells = rows.map((row, r) => row.map((cell): XLSX.CellObject | null => (cell === '' ? null : r && /^\d+$/.test(cell) ? { t: 'n', v: Number(cell), ...(next() < 0.2 ? { z: '0.00' } : {}) } : { t: 's', v: cell })));
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells as never), 'S');
     // A second sheet, now and then named as a row of the first's
@@ -3647,10 +4266,12 @@ function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint
   return objects().map(([id, fields]) => '"' + id + '":' + (fields.length ? '\n' + fields.map(([name, value]) => '  "' + name + '": ' + value + '\n').join('') : ' {}\n')).join('');
 }
 
-/** A random set of 3 to 6 modules, now and then 10 */
-function moduleSet(next: () => number) {
+/** A random set of 3 to 6 modules, now and then 10; with `cover`, each
+ *  workbook's first sheet empty, so its keys are only after a sheet's name,
+ *  as most other files' are too */
+function moduleSet(next: () => number, cover = false) {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
-  const dots = next() < 0.35, only = next() < 0.6 ? pick(['csv', 'csv', 'dta', 'xlsx', 'json', 'yaml'] as const) : undefined;
+  const dots = next() < 0.35, only = !cover && next() < 0.6 ? pick(['csv', 'csv', 'dta', 'xlsx', 'json', 'yaml'] as const) : undefined;
   // Whether each is a table, read by row and column whichever it is
   const tables = next() < 0.5;
   const ids = dots ? ['p1', 'p1.1', 'p1.2', 'q.1', 'p2'] : next() < 0.3 ? ['1', '2', '30', '4', '5'] : ['p1', 'p2', 'p3', 'p4', 'p5'];
@@ -3685,8 +4306,12 @@ function moduleSet(next: () => number) {
     if (next() < 0.04) own.push('hh');
     const rows = [['id', ...names], ...own.map(id => [id, ...names.map((name, c) => (next() < changed ? pick(['7', '8', 'abc', '']) : String((ids.indexOf(id) + 2) * (shared.indexOf(name) + 3) + (shared.includes(name) ? 0 : c))))])];
     const name = 'f' + f + '.' + kind;
-    files['/p/' + name] = moduleFile(next, { rows, kind });
+    files['/p/' + name] = moduleFile(next, { rows, kind }, cover);
     kinds.push(kind);
+    if (cover) {
+      listed.push(name + (kind === 'xlsx' || next() < 0.2 ? '' : ' prefix=S'));
+      continue;
+    }
     listed.push(name + (next() < 0.06 ? pick(['', ' prefix=m', ' prefix=S']) : prefix));
   }
   // A file listed again, in any place, now and then with its columns named
@@ -3696,6 +4321,33 @@ function moduleSet(next: () => number) {
 }
 
 describe('a document\'s values from several modules of one study, some of whose columns are shared', () => {
+  test.each([1, 2, 3])('agree with the eager reader\'s where the workbooks\' first sheets are empty, on 700 random sets (seed %d)', seed => {
+    const next = random(20271600 + seed);
+    const counts = { given: 0, differ: 0, rows: 0, lazy: 0 };
+    for (let i = 0; i < 700; i++) {
+      const { files, listed, kinds } = moduleSet(next, true);
+      if (!kinds.includes('xlsx') || kinds.every(kind => kind === 'xlsx')) continue;
+      const read = (as: string) => readValues('---\nvalues: [' + listed.join(', ') + ']\n---\n', '/p/cover' + as + i + '.md', { resolveRelative: (_, relative) => '/p/' + relative, readFile: file => {
+        const bytes = files[file];
+        return bytes === undefined ? null : typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes.slice();
+      } });
+      const keys = ['S.p1', 'S.p1.hh', 'S.p1.1.hh', 'S.1.hh', 'S.q.1.est', 'p1.hh', 'T.p1.hh', 'S', 'S.hh'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(read('eager'), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(read('lazy'), keys);
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      const messages = lazy.conflicts.map(([, message]) => message);
+      if (lazy.warnings.some(warning => / is already given by /.test(warning))) counts.given++;
+      if (messages.some(message => /^Value .* but .* so it shows/.test(message))) counts.differ++;
+      if (messages.some(message => /^Row .* is given by /.test(message))) counts.rows++;
+      counts.lazy++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { given: 200, differ: 200, rows: 100, lazy: 300 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
   test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 2500 random sets (seed %d)', seed => {
     const next = random(20270900 + seed);
     const counts = { csv: 0, dta: 0, json: 0, yaml: 0, xlsx: 0, mixed: 0, tables: 0, dots: 0, spans: 0, twice: 0, many: 0, given: 0, differ: 0, rows: 0, laterGives: 0, own: 0, columns: 0, shadowed: 0, prefixed: 0, alone: 0 };
@@ -3745,6 +4397,144 @@ describe('a document\'s values from several modules of one study, some of whose 
   }, 120_000);
 });
 
+/** A random set of 2 to 5 files of different kinds, of the same few ids,
+ *  most with a dot, some of which start others or end in a heading, as
+ *  `p1.1.hh`: JSON and YAML files keyed by the id, the id's parts nested, or
+ *  each value's whole key; tables of one sheet or more, with an interval's
+ *  heading over two columns, a statistic's name for an id, an id given twice
+ *  or none; some workbooks cut short */
+function mixedSet(next: () => number) {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const plain = next() < 0.2, tricky = next() < 0.25;
+  const ids = plain ? ['p1', 'p2', 'p3', '4'] : ['p1.1', 'p1.2', 'q.1', 'p2.10', '1.foreign', '2.5', ...(tricky ? ['p1', 'p1.1.hh', 'hh', 'S.p1.1', 'q', '1', 'x', 'x.2'] : [])];
+  const columns = ['hh', 'est', 'se.x', 'conf.low', ...(tricky ? ['1', '1.hh', 'low', '_C', 'foreign.hh', 'foreign', '1.foreign.hh'] : [])];
+  const spans = next() < 0.3, statistics = next() < 0.2;
+  const changed = pick([0, 0.1, 0.4]);
+  const prefix = next() < 0.75 ? '' : pick([' prefix=m', ' prefix=p1', ' prefix=S']);
+  const files: Record<string, string | Uint8Array> = {}, listed: string[] = [], kinds: string[] = [];
+  const cell = (id: string, name: string) => (next() < changed ? pick(['7', 'abc', '']) : String((ids.indexOf(id) + 2) * (columns.indexOf(name) + 3)));
+  const rowsOf = (table: boolean) => {
+    const names = columns.filter(() => next() < 0.55);
+    if (!names.length) names.push('hh');
+    if (table && spans && next() < 0.7) names.splice(next() < 0.7 ? 0 : names.length, 0, '95% CI', '');
+    const own = ids.filter(() => next() < 0.7);
+    if (table && statistics && next() < 0.6) own.splice(Math.floor(next() * own.length), 0, 'se');
+    if (table && own.length && next() < 0.12) own.push(pick(own));
+    if (table && next() < 0.08) own.push('hh', 'est');
+    return [['id', ...names], ...own.map(id => [id, ...names.map(name => cell(id, name))])];
+  };
+  const n = pick([2, 2, 3, 3, 4, 5]);
+  for (let f = 0; f < n; f++) {
+    const kind = f === 0 ? pick(['csv', 'xlsx', 'json', 'yaml'] as const) : pick(['csv', 'xlsx', 'xlsx', 'json', 'yaml'] as const);
+    const rows = rowsOf(kind === 'csv' || kind === 'xlsx');
+    let bytes: string | Uint8Array;
+    if (kind === 'json' || kind === 'yaml') {
+      const shape = next();
+      const object: Record<string, unknown> = {};
+      const under = (parts: string[], value: unknown) => {
+        let at = object;
+        for (const part of parts.slice(0, -1)) at = (at[part] && typeof at[part] === 'object' ? at[part] : at[part] = {}) as Record<string, unknown>;
+        if (!at[parts.at(-1)!]) at[parts.at(-1)!] = value;
+      };
+      for (const [id, ...values] of rows.slice(1)) {
+        for (const [c, text] of values.entries()) {
+          const name = rows[0][c + 1], value = /^\d+$/.test(text) ? Number(text) : text || null;
+          under(shape < 0.5 ? [id, name] : shape < 0.65 ? [id + '.' + name] : shape < 0.85 ? [...id.split('.'), name] : ['S', id, name], value);
+        }
+      }
+      if (next() < 0.05) object[pick(ids)] = 5;
+      bytes = kind === 'json' ? next() < 0.15 ? JSON.stringify(rows.slice(1).map(([id, ...values]) => ({ term: id, ...Object.fromEntries(values.map((text, c) => [rows[0][c + 1], text])) }))) : JSON.stringify(object) : yamlOf(object, '');
+    } else if (kind === 'csv') bytes = csvOfRows(rows);
+    else {
+      const sheets: Record<string, (string | number | null)[][]> = {};
+      const names = pick([['S'], ['S'], ['T', 'S'], ['S', 'S.x'], ['p1', 'S'], ['T', 'q']]);
+      for (const [s, name] of names.entries()) sheets[name] = (s ? rowsOf(true) : rows).map(row => row.map(text => (text === '' ? null : /^\d+$/.test(text) ? Number(text) : text)));
+      bytes = workbookOf(JSON.stringify(sheets));
+    }
+    const name = 'f' + f + '.' + kind;
+    files['/p/' + name] = bytes;
+    kinds.push(kind);
+    listed.push(name + (next() < 0.1 ? pick([' prefix=T', ' prefix=S', '']) : prefix));
+  }
+  if (next() < 0.05) listed.push(pick(listed));
+  return { files, listed, kinds, most: next() < 0.12 ? 1 + Math.floor(next() * 25) : undefined };
+}
+
+/** An object as a YAML file, its names and text in quotes */
+function yamlOf(object: Record<string, unknown>, indent: string): string {
+  return Object.entries(object).map(([name, value]) => indent + JSON.stringify(name) + ':' + (value && typeof value === 'object' ? '\n' + yamlOf(value as Record<string, unknown>, indent + '  ') : ' ' + JSON.stringify(value) + '\n')).join('') || (indent ? '' : '{}\n');
+}
+
+describe('a document\'s values from files of different kinds, whose ids have dots', () => {
+  afterEach(() => setWorkbookValues());
+  test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 3000 random sets (seed %d)', seed => {
+    const next = random(20271200 + seed);
+    const counts = { met: 0, csv: 0, book: 0, sheets: 0, sheetPrefixed: 0, dotted: 0, columns: 0, aliases: 0, twice: 0, cut: 0, tablesApart: 0, given: 0, differ: 0, rows: 0, laterGives: 0, shadowed: 0 };
+    for (let i = 0; i < 3000; i++) {
+      const { files, listed, kinds, most } = mixedSet(next);
+      setWorkbookValues(most);
+      const markdown = '---\nvalues: [' + listed.join(', ') + ']\n---\n';
+      const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => {
+        const bytes = files[file];
+        return bytes === undefined ? null : typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes.slice();
+      } };
+      const keys = ['p1.1', 'p1.1.hh', '1.foreign.hh', 'S.x.hh', 'p1', 'p1.hh', 'S.p1.1.hh', 'q.1.est', '1.foreign.conf.low', 'm.p2.10.hh', 'se', 'hh', 'hh.p1.1', 'p1.1._C', 'T.q.1'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(readValues(markdown, '/p/eager' + i + '.md', resolver), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(readValues(markdown, '/p/lazy' + i + '.md', resolver), keys);
+      expect({ files, listed, most, ...lazy }).toEqual({ files, listed, most, ...eager });
+      const tables = kinds.filter(kind => kind === 'csv' || kind === 'xlsx').length;
+      if (!tables || tables === kinds.length) continue;
+      const messages = lazy.conflicts.map(([, message]) => message);
+      const given = lazy.warnings.some(warning => / is already given by /.test(warning));
+      const differ = messages.some(message => /^Value .* but .* so it shows/.test(message));
+      const rows = messages.filter(message => /^Row .* is given by /.test(message));
+      if (!given && !differ && !rows.length && !lazy.shadowed.length) continue;
+      const flats = kinds.map((kind, f) => {
+        const bytes = files['/p/f' + f + '.' + kind];
+        return (kind === 'xlsx' ? flattenWorkbook(bytes as Uint8Array) : kind === 'csv' ? flattenTable(bytes as string, ',') : kind === 'json' ? flattenJson(bytes as string) : flattenYaml(bytes as string)) as FlatValues;
+      });
+      if (!flats.every(hasPlaces)) continue;
+      // Found by places, if any of its files may give another kind's keys
+      counts.met++;
+      const views = flats.map(({ lazy }) => lazy!.sources?.map(({ view }) => view) ?? (lazy!.view ? [lazy!.view] : []));
+      if (kinds.includes('csv')) counts.csv++;
+      if (kinds.includes('xlsx')) counts.book++;
+      if (views.some(own => own.length > 2)) counts.sheets++;
+      if (lazy.conflicts.some(([key]) => /^[ST]\./.test(key))) counts.sheetPrefixed++;
+      if (views.flat().some(view => view.dotted)) counts.dotted++;
+      if (views.flat().some(view => view.columnRows.size)) counts.columns++;
+      if (views.flat().some(view => view.aliases)) counts.aliases++;
+      if (views.flat().some(view => view.keys.repeated)) counts.twice++;
+      if (lazy.warnings.some(warning => warning.includes('values by row and column'))) counts.cut++;
+      if (tables > 1 && kinds.length > 3) counts.tablesApart++;
+      if (given) counts.given++;
+      if (differ) counts.differ++;
+      if (rows.length) counts.rows++;
+      if (rows.some(message => !message.includes('given by /p/' + listed[0].split(' ')[0]))) counts.laterGives++;
+      if (lazy.shadowed.length) counts.shadowed++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { met: 750, csv: 430, book: 530, sheets: 310, sheetPrefixed: 145, dotted: 530, columns: 195, aliases: 170, twice: 175, cut: 40, tablesApart: 250, given: 700, differ: 450, rows: 410, laterGives: 195, shadowed: 15 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+});
+
+test('a workbook\'s first sheet\'s row beside another sheet, whose name and row start with it, is met by each of their keys', () => {
+  // Row `S.x` of the first, and sheet `S`'s row `x.b`, of `S.x.b.v`
+  const book = workbookOf('{"T":[["id","c"],["S.x",1]],"S":[["id","v","w"],["x.b",2,3]]}');
+  const files: Record<string, Uint8Array> = { '/p/a.xlsx': book, '/p/b.json': new TextEncoder().encode('{"S.x":{"b":{"v":9},"c":1}}') };
+  const read = (eager: boolean) => {
+    readTablesEagerly(eager);
+    return orderedSnapshot(readValues('---\nvalues: [a.xlsx, b.json]\n---\n', '/p/' + eager + '.md', { resolveRelative: (_, relative) => '/p/' + relative, readFile: file => files[file]?.slice() ?? null }), ['S.x', 'S.x.b', 'S.x.b.v']);
+  };
+  const eager = read(true), lazy = read(false);
+  expect(lazy).toEqual(eager);
+  expect(hasPlaces(flattenWorkbook(book) as FlatValues)).toBe(true);
+  expect(lazy.conflicts.map(([key]) => key)).toEqual(['S.x.b', 'S.x.b.v']);
+});
+
 describe('a document\'s values from many files that share rows and a column', () => {
   const rowsOf = (n: number, id: (r: number) => string | number, names: string[], cell: (r: number, c: number) => number) => [['id', ...names], ...Array.from({ length: n }, (_, r) => [id(r), ...names.map((_, c) => cell(r, c))])];
   const text = (rows: (string | number)[][]) => rows.map(row => row.join(',')).join('\n') + '\n';
@@ -3776,17 +4566,38 @@ describe('a document\'s values from many files that share rows and a column', ()
     ['40 JSON modules of 5000 people', 'json', () => many(40, f => json(module(f, 5000)))],
     ['24 modules, JSON and a table read by column in turn', 'csv', () => many(24, f => (f % 2 ? text(module(f, 5000, r => (r ? r : 'se'))) : json(module(f, 5000, r => r || 'se'))))],
     ['300,000 rows whose ids have dots, then 100 files of columns of their own', 'csv', () => many(101, f => (f ? text(rowsOf(5, r => 's.' + r, own(f, 50).concat('hh'), (r, c) => r * c)) : 'id,hh\n' + Array.from({ length: 300_000 }, (_, r) => 's.' + r + ',' + r % 7).join('\n') + '\n'))],
+    ['3 CSV files, 3 JSON files and 3 workbooks of 8000 genes whose ids have dots, keyed by them in each', 'csv', () => many(9, f => {
+      const rows = contrast(f, 8000, r => 'ENSG' + r + '.' + r % 9);
+      return f < 3 ? text(rows) : f < 6 ? json(rows) : xlsx(rows);
+    })],
+    ['60 JSON files and tables in turn, of 1500 ids of their own, whose ids have dots', 'csv', () => many(60, f => (f % 2 ? text : json)(contrast(f, 1500, r => 's' + (f >> 1) + '.' + r)))],
+    ['a workbook of 300 sheets, a row named as each, then 5 JSON files of their keys', 'xlsx', () => many(6, f => {
+      if (f) return JSON.stringify(Object.fromEntries(Array.from({ length: 300 }, (_, s) => ['S' + s, { ['p.' + f]: { v: s, w: 1 }, 'p.1': { v: s } }])));
+      const book = XLSX.utils.book_new();
+      for (let s = 0; s < 300; s++) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['id', 'v', 'w'], ...(s ? [1, 2, 3, 4].map(r => ['p.' + r, r, s]) : Array.from({ length: 300 }, (_, r) => ['S' + r, r, r]))]), 'S' + s);
+      return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+    })],
+    ['a table and 5 JSON files of 40 ids of 4000 dots', 'csv', () => many(6, f => (f ? json : text)(rowsOf(40, r => 'a' + r % 5 + '.b'.repeat(4000) + r, ['v', 'w'], (r, c) => (c ? r * f : r))))],
+    ['2 Stata matrices of 40,000 columns under two header rows', 'csv', () => many(2, f => [Array.from({ length: 40_001 }, (_, c) => (c ? 'eq' + c % 2 : '')), Array.from({ length: 40_001 }, (_, c) => (c ? 'v' + c : '')), ...['b', 'se', 'z'].map((key, r) => [key, ...Array.from({ length: 40_000 }, (_, c) => (c * 7 + r * f) % 100)])].map(row => row.join(',')).join('\n') + '\n')],
+    // Its keys one of each term in turn, each term's of 500 models
+    ['a modelsummary table of 500 models and a JSON file by model', 'csv', () => [
+      'part,term,statistic,' + Array.from({ length: 500 }, (_, m) => 'm' + m).join(',') + '\n' + Array.from({ length: 20 }, (_, t) => 'estimates,t' + t + ',estimate,' + Array.from({ length: 500 }, (_, m) => t + m).join(',')).join('\n') + '\n',
+      // Twice, as a model's value gives way to another file's unwarned of
+      ...many(2, () => JSON.stringify(Object.fromEntries(Array.from({ length: 500 }, (_, m) => Array.from({ length: 20 }, (_, t) => ['t' + t + '.m' + m, -1])).flat()))),
+    ]],
+    ['4 modelsummary tables of 3000 terms', 'csv', () => many(4, f => 'part,term,statistic,(1),(2)\n' + Array.from({ length: 6000 }, (_, r) => ['estimates', 'x' + (r >> 1) + (r % 6 < 2 ? '.sq' : ''), r % 2 ? 'std.error' : 'estimate', r % 7 ? r : r + f, r].join(',')).join('\n') + '\n')],
+    ['40 JSON files of 1500 rows of names <65 and >65', 'json', () => many(40, f => JSON.stringify(Object.fromEntries(Array.from({ length: 1500 }, (_, r) => ['r' + r, { '<65': r, '>65': r + 1, n: r % 7 ? r : r + f }]))))],
     ['600 small CSV files of the same rows', 'csv', () => many(600, f => text(rowsOf(100, r => 'r' + r, ['v', 'w'], (r, c) => (c && f === 599 ? -1 : r))))],
   ])('is read in time in their number: %s', (_, ending, make) => {
     const texts = make();
-    const names = texts.map((text, f) => 'f' + f + '.' + (typeof text === 'string' && text.startsWith('{') ? 'json' : ending));
+    const names = texts.map((text, f) => 'f' + f + '.' + (typeof text !== 'string' ? (ending === 'dta' ? ending : 'xlsx') : text.startsWith('{') ? 'json' : ending));
     const files = Object.fromEntries(texts.map((text, f) => ['/p/' + names[f], typeof text === 'string' ? new TextEncoder().encode(text) : text]));
     const resolver = { resolveRelative: (_: string, relative: string) => '/p/' + relative, readFile: (file: string) => files[file] ?? null };
     const start = performance.now();
     const set = readValues('---\nvalues: [' + names.join(', ') + ']\n---\n', '/p/many.md', resolver);
     const took = performance.now() - start;
     expect(set.unread).toEqual([]);
-    expect(set.warnings.length).toBeGreaterThan(20);
+    expect(set.warnings.length + set.conflicts.size).toBeGreaterThan(20);
     expect(took < within(1500) ? 'in time' : took).toBe('in time');
   }, 120_000);
 

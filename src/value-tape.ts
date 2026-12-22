@@ -118,6 +118,77 @@ export class TapeWriter {
     this.top = base;
   }
 
+  /** A copy of a node and all below it, no deeper than `depth` below it,
+   *  as an alias's is of its anchor's, each leaf of which `copied` is told,
+   *  or -1 where it's deeper; none past the nodes it keeps, which it stops
+   *  counting too */
+  copy(from: number, depth: number, copied: (from: number, to: number) => void): number {
+    if (depth < 0) return -1;
+    if (this.size >= this.most) return this.node(this.kind[from], 0, 0);
+    const kind = this.kind[from];
+    const id = this.node(kind, this.start[from], this.line[from]);
+    this.name[id] = this.name[from];
+    if (kind !== TAPE_OBJECT && kind !== TAPE_ARRAY) {
+      this.first[id] = this.first[from];
+      copied(from, id);
+      return id;
+    }
+    const base = this.top, at = this.first[from];
+    for (let k = 0, n = this.children[at]; k < n; k++) {
+      const child = this.copy(this.children[at + 1 + k], depth - 1, copied);
+      if (child < 0) return -1;
+      this.push(child);
+    }
+    this.close(id, base);
+    return id;
+  }
+
+  /** The names of the members of the object open since `base` */
+  namesSince(base: number): Set<number> {
+    const names = new Set<number>();
+    for (let k = base; k < this.top; k++) names.add(this.name[this.stack[k]]);
+    return names;
+  }
+
+  /** Adds the members of a mapping, or of each of a list of them, to the
+   *  object open, but those of a name `given`, which are the object's own
+   *  and each source's before, and then this one's too; the source, and
+   *  what's left out, made leaves of kind `none`, in no node; or false
+   *  where it's no mapping */
+  merge(source: number, given: Set<number>, none: number): boolean {
+    if (this.size > this.most) return true;
+    const at = this.first[source], n = this.children[at];
+    if (this.kind[source] === TAPE_ARRAY) {
+      for (let k = 0; k < n; k++) if (this.kind[this.children[at + 1 + k]] !== TAPE_OBJECT || !this.merge(this.children[at + 1 + k], given, none)) return false;
+      this.kind[source] = none;
+      return true;
+    }
+    if (this.kind[source] !== TAPE_OBJECT) return false;
+    this.kind[source] = none;
+    // Told as given once the source is read, so a name it gives twice is
+    // twice the object's
+    const added: number[] = [];
+    for (let k = 0; k < n; k++) {
+      const member = this.children[at + 1 + k];
+      if (given.has(this.name[member])) this.drop(member, none);
+      else {
+        this.push(member);
+        added.push(this.name[member]);
+      }
+    }
+    for (const name of added) given.add(name);
+    return true;
+  }
+
+  /** Makes a node and all below it leaves of kind `none` */
+  private drop(id: number, none: number): void {
+    if (this.kind[id] === TAPE_OBJECT || this.kind[id] === TAPE_ARRAY) for (let k = 0, at = this.first[id]; k < this.children[at]; k++) this.drop(this.children[at + 1 + k], none);
+    this.kind[id] = none;
+  }
+
+  /** An object's line, where it's one it keeps */
+  setLine(id: number, line: number): void { if (id < this.kind.length && this.kind[id] === TAPE_OBJECT) this.line[id] = line; }
+
   /** The index of the name written from `from` to `to`, at `place` among an
    *  object's members at `depth`, which reads as `reads` where that isn't
    *  as written, as a name with an escape or in quotes */

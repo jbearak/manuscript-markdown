@@ -4,7 +4,8 @@
 // esbuild.mjs), which values.ts requires the first time a document lists a
 // YAML file, so the extension and the language server start without it.
 //
-// Plain data, as R's yaml::write_yaml writes a data frame, is read line by
+// Data as R's yaml::write_yaml and PyYAML write it, and as people do, block
+// and flow, with anchors, aliases, merge keys and tags, is read line by
 // line without the package (plainYamlTape), as the package's document of a
 // large file takes several times the memory of the tree, into its nodes (see
 // value-tape.ts), which values.ts finds keys in lazily, or makes the tree
@@ -17,7 +18,7 @@
 // and anything else, or anything quoted or in a block, is text, so `no`
 // stays `no`, as YAML 1.1 would read as false.
 import { isAlias, isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, visit as visitYaml, type Alias, type Node } from 'yaml';
-import { READ_MISSING, READ_OTHER, READ_PLAIN_YAML, READ_QUOTED, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
+import { READ_MISSING, READ_OTHER, READ_PLAIN_YAML, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import type { Value, ValueTree } from './values';
 
 // As values.ts's of their names, held here so this bundle holds none of
@@ -147,18 +148,23 @@ function scalarValue(text: string, type: string | undefined): Value {
   return JSON_NUMBER_RE.test(text) ? { kind: 'number', text } : { kind: 'string', text };
 }
 
-// Characters plainYamlTree leaves to the package: tabs, control characters,
+// Characters plainYamlTree leaves to the package: control characters,
 // the byte order mark and a carriage return that doesn't end a line; but
 // not U+2028 and U+2029, which YAML 1.1 read as breaks, and which the
 // package reads as any other character, as R's yaml::write_yaml writes
 // them in quotes
 // eslint-disable-next-line no-control-regex
-const NOT_PLAIN_RE = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f\ufeff\ufffe\uffff]|\r(?!\n)/;
+const NOT_PLAIN_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufeff\ufffe\uffff]|\r(?!\n)/;
 // Characters that start a scalar or key as something other than plain text
 // (`-`, `?` and `:` only before a space or the line's end)
 const INDICATORS = ',[]{}#&*!|>\'"%@`';
 const SPACE = 32, HASH = 35, COLON = 58, DASH = 45, PLUS = 43, QUOTE = 39, DOUBLE_QUOTE = 34, BACKSLASH = 92, PIPE = 124, GREATER = 62, COMMA = 44, QUESTION = 63;
 const OPEN_BRACKET = 91, CLOSE_BRACKET = 93, OPEN_BRACE = 123, CLOSE_BRACE = 125;
+const AND = 38, STAR = 42, BANG = 33;
+// An anchor, alias or tag as PyYAML, R and Quarto write them, `&id001`,
+// `*id001`, `!expr`, `!!str` or `!!python/tuple`, from where it starts
+const ANCHOR_RE = /[&*]([A-Za-z0-9_-]+)(?=[ \r\n,\]}]|$)/y;
+const TAG_RE = /!!?[A-Za-z][A-Za-z0-9_/:.-]*(?=[ \r\n]|$)/y;
 
 /** The characters each one-character escape of a double-quoted scalar
  *  stands for, as the package reads them */
@@ -345,17 +351,19 @@ export function plainYamlTree(text: string): YamlRead | undefined {
 }
 
 /**
- * Why plainYamlTape leaves a text to the package: a tab or control
- * character; a flow collection other than a sequence on one line or `{}`,
- * as `{a: 1}`; a folded block scalar that keeps its trailing lines (`>+`)
+ * Why plainYamlTape leaves a text to the package: a control character, or
+ * a tab but in a comment or a string in quotes on one line; a flow collection with an item with no text, a mapping within
+ * a sequence with no braces, as `[a: 1]`, or a key over lines; a folded block scalar that keeps its trailing lines (`>+`)
  * or gives its indentation, or one folded with a line more indented, or a
- * literal one that keeps lines that end the file with no line end; an anchor,
- * alias or tag; a double-quoted scalar with an escape the package doesn't
+ * literal one that keeps lines that end the file with no line end; an anchor
+ * or tag of a key or of no value, or an alias of no anchor or as a key, or
+ * a tag that's not a name; a double-quoted scalar with an escape the package doesn't
  * read as a character, or, over lines, a line end escaped before a blank
- * line or an escape; a quoted scalar whose line below isn't more indented
+ * line; a quoted scalar whose line below isn't more indented
  * than its key or dash, or a
  * plain one whose line below has what the package may read otherwise, as
- * `a: b`; a `?` or `<<` key, or one longer than
+ * `a: b`; a `?` key, a merge, `<<`, of what's no mapping or has an anchor
+ * in it, or in an anchor's node an alias uses, or a key longer than
  * 1000 characters; a second document or `---` with more on its line;
  * nothing but comments; deeper than MAX_VALUE_DEPTH; or anything else,
  * as YAML the package reads as an error.
@@ -366,11 +374,12 @@ export type YamlNotPlain = 'tab-or-control' | 'flow-collection' | 'block-scalar'
 /** A plain YAML leaf's kind, as plainYamlTape records it: a plain scalar,
  *  one in single or double quotes, or none, as `n:` has, one in double
  *  quotes with an escape, a block scalar, literal or folded, and a plain
- *  scalar over lines, and one in single or double quotes over lines */
-const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5, Y_ESCAPED = 6, Y_LITERAL = 7, Y_FOLDED = 8, Y_PLAIN_LINES = 9, Y_SINGLE_LINES = 10, Y_DOUBLE_LINES = 11;
+ *  scalar over lines, one in single or double quotes over lines, and a
+ *  plain one with a tag, which is its text */
+const Y_PLAIN = 2, Y_SINGLE = 3, Y_DOUBLE = 4, Y_MISSING = 5, Y_ESCAPED = 6, Y_LITERAL = 7, Y_FOLDED = 8, Y_PLAIN_LINES = 9, Y_SINGLE_LINES = 10, Y_DOUBLE_LINES = 11, Y_TAGGED = 12;
 
 /** How each kind's text is read, by the kind (see READ_OTHER) */
-const YAML_READS = Array.from({ length: Y_DOUBLE_LINES + 1 }, (_, kind) => (kind === Y_PLAIN ? READ_PLAIN_YAML : kind === Y_DOUBLE ? READ_QUOTED : kind === Y_MISSING ? READ_MISSING : READ_OTHER));
+const YAML_READS = Array.from({ length: Y_TAGGED + 1 }, (_, kind) => (kind === Y_TAGGED ? READ_STRING : kind === Y_PLAIN ? READ_PLAIN_YAML : kind === Y_DOUBLE ? READ_QUOTED : kind === Y_MISSING ? READ_MISSING : READ_OTHER));
 
 /**
  * The nodes of a YAML text of plain data, as packageYamlTree reads its
@@ -381,9 +390,10 @@ const YAML_READS = Array.from({ length: Y_DOUBLE_LINES + 1 }, (_, kind) => (kind
  * over lines (see plainLinesBelow), quoted ones over lines (see
  * quotedLines), block scalars (`|`, `>`, `|-` and
  * `>-`, and literal ones that keep their trailing lines or give their
- * indentation, as `|+` and `|2-`, see blockScalar), flow sequences on one line and `{}` (see flow),
- * comments, and one `---` first. Undefined for anything else, as a flow
- * mapping, an anchor, alias or tag, a `?` or `<<` key, a tab, a scalar or empty file, past
+ * indentation, as `|+` and `|2-`, see blockScalar), flow collections, over
+ * lines too (see flow), anchors, whose nodes an alias has a copy of, and
+ * tags, comments, and one `---` first. Undefined for anything else, as a
+ * `?` key, a merge within an anchor's node an alias uses, a tab but in a comment or quotes, a scalar or empty file, past
  * MAX_VALUE_DEPTH, or YAML the package would read as an error, with why
  * to `notPlain`. A leaf's `first` is where it ends, past its
  * closing quote; a mapping's line is its key's, its dash's, or 0 at the
@@ -399,6 +409,27 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // of it, -1 past the last line and -2 at a document marker
   let lineStart = 0, lineEnd = 0, lineNo = -1, nextStart = 0, col = -1;
   let failed = false;
+  // Its tabs, and those read, in comments and strings in quotes on one line,
+  // by their places, a bit each: elsewhere a tab may be a space, which only
+  // the package tells
+  let tabs = 0, tabsRead = 0;
+  for (let at = text.indexOf('\t'); at >= 0; at = text.indexOf('\t', at + 1)) tabs++;
+  const tabRead = new Uint8Array(tabs ? (text.length >> 3) + 1 : 0);
+  const readTabs = (from: number, to: number): void => {
+    if (!tabs) return;
+    for (let at = from; at < to; at++) {
+      if (text.charCodeAt(at) !== 9 || tabRead[at >> 3] & 1 << (at & 7)) continue;
+      tabRead[at >> 3] |= 1 << (at & 7);
+      tabsRead++;
+    }
+  };
+  // Whether a comment starts at `p`, or the line ends there
+  const isRest = (p: number): boolean => {
+    if (p === lineEnd) return true;
+    if (text.charCodeAt(p) !== HASH) return false;
+    readTabs(p, lineEnd);
+    return true;
+  };
   // Its nodes up to the most a file may have, its leaves and its lists and
   // mappings, past which it's an error
   const tape = new TapeWriter(text, 2 * MAX_YAML_NODES);
@@ -411,6 +442,13 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     failed = true;
     return -1;
   };
+  // Each anchor's node, the last of its name, -1 till it's read, and the
+  // most aliases within aliases in it, each of which the package counts as
+  // one deeper; `nested`, those so far of the innermost anchor being read;
+  // and how many merge keys the file had by its start, then those in it
+  const anchors = new Map<string, { id: number; nested: number; merges: number }>();
+  let merges = 0, anchored = 0;
+  let nested = 0;
   // Why a scalar or key can't start at `p`, by its first character
   const startReason = (p: number): YamlNotPlain => {
     const c = text[p];
@@ -429,7 +467,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       lineEnd = end > lineStart && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
       let p = lineStart;
       while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
-      if (p === lineEnd || text.charCodeAt(p) === HASH) continue;
+      if (isRest(p)) continue;
       col = p - lineStart;
       // A document marker, `---` or `...`, which only the first line may be
       if (col === 0 && (text.startsWith('---', p) || text.startsWith('...', p)) && (p + 3 === lineEnd || text.charCodeAt(p + 3) === SPACE)) col = -2;
@@ -456,6 +494,7 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       let escaped = false;
       for (let q = p + 1; q < lineEnd; q++) {
         const c = text.charCodeAt(q);
+        if (c === DOUBLE_QUOTE) readTabs(p, q);
         if (c === DOUBLE_QUOTE) return escaped ? { text: doubleQuoted(text, p, q + 1), end: q + 1, escaped: true } : { text: text.slice(p + 1, q), end: q + 1 };
         if (c !== BACKSLASH) continue;
         const width = escapeWidth(text, q + 1);
@@ -471,7 +510,10 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       const close = text.indexOf('\'', from);
       if (close < 0 || close >= lineEnd) return undefined;
       value += text.slice(from, close);
-      if (text.charCodeAt(close + 1) !== QUOTE || close + 1 >= lineEnd) return { text: value, end: close + 1 };
+      if (text.charCodeAt(close + 1) !== QUOTE || close + 1 >= lineEnd) {
+        readTabs(p, close);
+        return { text: value, end: close + 1 };
+      }
       value += '\'';
       from = close + 2;
     }
@@ -502,7 +544,6 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
         let end = j;
         while (text.charCodeAt(end - 1) === SPACE) end--;
         if (j - p > 1000) return fail('long-key');
-        if (end - p === 2 && text.startsWith('<<', p)) return fail('merge-key');
         keyFrom = p;
         keyTo = end;
         keyText = undefined;
@@ -516,18 +557,19 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   const endsLine = (q: number): boolean => {
     const from = q;
     while (q < lineEnd && text.charCodeAt(q) === SPACE) q++;
-    return q === lineEnd || text.charCodeAt(q) === HASH && q > from;
+    return (q === lineEnd || q > from) && isRest(q);
   };
   // A scalar that starts at `p`, in a mapping whose keys or a sequence
   // whose dashes are at column `parent`, and ends the line, or a block
-  // scalar's lines below it, as a leaf, or a flow collection on the line
-  // (see flow), and moves past it
-  const scalar = (p: number, depth: number, parent: number): number => {
+  // scalar's lines below it, as a leaf, or a flow collection (see flow),
+  // whose row, or an alias's, is at `line`, and moves past it; `tagged`,
+  // whether it has a tag, by which a plain scalar is its text
+  const scalar = (p: number, depth: number, parent: number, rowLine: number, member: boolean, tagged = false): number => {
     if (depth > MAX_VALUE_DEPTH) return fail('too-deep');
     const c = text.charCodeAt(p);
     if (c === PIPE || c === GREATER) return blockScalar(p, parent);
     if (c === OPEN_BRACKET || c === OPEN_BRACE) {
-      const id = flow(p, depth);
+      const id = flow(p, depth, rowLine, parent, 1);
       if (id < 0) return -1;
       if (!endsLine(flowEnd)) return fail('flow-collection');
       advance();
@@ -553,16 +595,23 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       kind = c === QUOTE ? Y_SINGLE : read.escaped ? Y_ESCAPED : Y_DOUBLE;
       end = read.end;
     } else {
+      if (c === STAR) {
+        const id = aliased(p, depth, rowLine);
+        if (id < 0 || !endsLine(ANCHOR_RE.lastIndex)) return fail('alias');
+        advance();
+        return id;
+      }
+      if (c === AND || c === BANG) return withProps(p, depth, parent, rowLine, member);
       if (!plainStart(p)) return fail(startReason(p));
       end = lineEnd;
       let commented = false;
       for (let j = p + 1; j < lineEnd; j++) {
         const d = text.charCodeAt(j);
-        if (d === HASH && text.charCodeAt(j - 1) === SPACE) { end = j; commented = true; break; }
+        if (d === HASH && text.charCodeAt(j - 1) === SPACE) { readTabs(j, lineEnd); end = j; commented = true; break; }
         if (d === COLON && (j + 1 === lineEnd || text.charCodeAt(j + 1) === SPACE)) return fail('other');
       }
       while (text.charCodeAt(end - 1) === SPACE) end--;
-      kind = Y_PLAIN;
+      kind = tagged ? Y_TAGGED : Y_PLAIN;
       // Its lines below, more indented than `parent`, as libyaml, R's
       // yaml::write_yaml's and Python's yaml.dump's, wraps a long string
       // past 80 columns, but where a comment ends its first: to the end of
@@ -580,12 +629,79 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     advance();
     return id;
   };
+  // The position past an anchor and a tag that start at `p`, in either
+  // order, and spaces after them, setting `anchor` and `tag`, or -1
+  let anchor: ReturnType<typeof anchors.get>, tag = false;
+  const pastProps = (p: number): number => {
+    anchor = undefined;
+    tag = false;
+    for (;;) {
+      const c = text.charCodeAt(p);
+      if (c !== AND && c !== BANG) return p;
+      const re = c === AND ? ANCHOR_RE : TAG_RE;
+      re.lastIndex = p;
+      const found = re.exec(text);
+      if (!found || (c === AND ? anchor : tag)) return fail(c === AND ? 'anchor' : 'tag');
+      // One's from where it starts, so an alias to it within it is known
+      if (c === AND) {
+        anchors.set(found[1], anchor = { id: -1, nested, merges });
+        nested = 0;
+        anchored++;
+      }
+      else tag = true;
+      p = re.lastIndex;
+      while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
+    }
+  };
+  // A value with an anchor or a tag that starts at `p`: on its line, or a
+  // block below it, a mapping member's a sequence at its key's column too
+  const withProps = (p: number, depth: number, parent: number, rowLine: number, member: boolean): number => {
+    const from = p;
+    p = pastProps(p);
+    if (p < 0) return -1;
+    const own = anchor;
+    let id: number;
+    if (isRest(p)) {
+      advance();
+      if (col > parent) id = block(depth, member ? rowLine : lineNo, parent);
+      else if (member && col === parent && isItem(lineStart + col)) id = sequence(depth);
+      else return fail(startReason(from));
+    } else if (text.charCodeAt(p) === STAR) {
+      return fail(startReason(from));
+    } else {
+      id = scalar(p, depth, parent, rowLine, member, tag);
+    }
+    named(own, id);
+    return id;
+  };
+  // An anchor's node, read
+  const named = (own: typeof anchor, id: number): void => {
+    if (!own) return;
+    own.id = id;
+    own.merges = merges - own.merges;
+    [own.nested, nested] = [nested, Math.max(nested, own.nested)];
+  };
+  // A copy of the node of the alias that starts at `p`, at `line` where
+  // it's a mapping, one deeper than the alias, as the package reads it; or
+  // -1, failed, where no anchor before it, or one it's within, has its name
+  const aliased = (p: number, depth: number, rowLine: number): number => {
+    ANCHOR_RE.lastIndex = p;
+    const name = ANCHOR_RE.exec(text)?.[1];
+    const from = name === undefined ? undefined : anchors.get(name);
+    if (!from || from.id < 0) return fail('alias');
+    // The package counts what a merge leaves out each time it's used
+    if (from.merges) return fail('merge-key');
+    const id = tape.copy(from.id, MAX_VALUE_DEPTH - depth - 1 - from.nested, (was, is) => { if (indents.has(was)) indents.set(is, indents.get(was)!); });
+    if (id < 0) return fail('too-deep');
+    nested = Math.max(nested, from.nested + 1);
+    tape.setLine(id, rowLine);
+    return id;
+  };
   // Where the last of the lines below the current one that continue a
   // plain scalar ends, past its text, with nextStart and lineNo set past
   // it, or 0 where none does: each more indented than `parent`, and blank
   // lines between them; or -1, failed, where one has text the package may
-  // read otherwise, as a colon before a space, a comment, or an
-  // indicator first
+  // read otherwise, as a colon before a space, or a comment
   const plainLinesBelow = (parent: number): number => {
     let at = nextStart, lines = 0, last = 0, lastLines = 0;
     while (at < text.length) {
@@ -598,7 +714,10 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       if (s < le) {
         if (s - at <= parent || text.charCodeAt(s) === HASH) break;
         const c = text.charCodeAt(s), d = text.charCodeAt(s + 1);
-        if (INDICATORS.includes(text[s]) || (c === DASH || c === QUESTION || c === COLON) && (s + 1 === le || d === SPACE)) return fail('multi-line-scalar');
+        // Text, whatever it starts with, as `"`, `&` or `- `, but a colon, or
+        // at the file's own column, as a document's marker
+        if (c === COLON && (s + 1 === le || d === SPACE)) return fail('multi-line-scalar');
+        if (s === at && (INDICATORS.includes(text[s]) || (c === DASH || c === QUESTION) && (s + 1 === le || d === SPACE) || text.startsWith('---', s) || text.startsWith('...', s))) return fail('multi-line-scalar');
         for (let j = s + 1; j < le; j++) {
           const f = text.charCodeAt(j);
           if (f === HASH && text.charCodeAt(j - 1) === SPACE || f === COLON && (j + 1 === le || text.charCodeAt(j + 1) === SPACE)) return fail('multi-line-scalar');
@@ -621,10 +740,9 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
   // nextStart and lineNo set past the line it closes on: its lines below,
   // each more indented than `parent`, and blank lines between, each of
   // its escapes one the package reads as a character or a line end, as `\`
-  // last on a line, which a blank line doesn't follow, nor an escape
-  // first on its line, and nothing after its quote but spaces and a
-  // comment; or -1, failed
-  const quotedLines = (p: number, parent: number): number => {
+  // last on a line, which a blank line doesn't follow, and nothing after
+  // its quote but spaces and a comment; or -1, failed
+  const quotedLines = (p: number, parent: number, inFlow = false): number => {
     const double = text.charCodeAt(p) === DOUBLE_QUOTE;
     // The line being read: where it starts, its first character past its
     // spaces, and where it ends, from the quote's line, past the quote
@@ -632,7 +750,8 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     for (;;) {
       if (s < le) {
         if (lines > 0 && s - at <= parent) return fail('multi-line-scalar');
-        if (double && joined && text.charCodeAt(s) === BACKSLASH) return fail('escape');
+        // One a document's marker may start, at the file's own column
+        if (lines > 0 && s === at && (text.startsWith('---', s) || text.startsWith('...', s))) return fail('multi-line-scalar');
         joined = false;
         for (let q = s; q < le; q++) {
           const c = text.charCodeAt(q);
@@ -645,11 +764,15 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
           }
           if (c !== (double ? DOUBLE_QUOTE : QUOTE)) continue;
           if (!double && q + 1 < le && text.charCodeAt(q + 1) === QUOTE) { q++; continue; }
-          // Nothing after it but spaces and a comment
+          // Nothing after it but spaces and a comment, but in a flow
+          // collection
           let k = q + 1;
           while (k < le && text.charCodeAt(k) === SPACE) k++;
-          if (k < le && !(text.charCodeAt(k) === HASH && k > q + 1)) return fail('other');
-          for (let n = 0; n < lines; n++) nextStart = text.indexOf('\n', nextStart) + 1 || text.length + 1;
+          if (!inFlow && k < le && !(text.charCodeAt(k) === HASH && k > q + 1)) return fail('other');
+          // To the line it closes on
+          lineStart = at;
+          lineEnd = le;
+          nextStart = e + 1;
           lineNo += lines;
           return q + 1;
         }
@@ -741,76 +864,195 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     return id;
   };
 
-  // A flow collection that starts at `p`, on its line, as a leaf's list:
-  // a sequence, as `[1, 2]`, of scalars and sequences, or an empty
-  // mapping, `{}`, setting flowEnd past its close; or fails, for anything
-  // else, as a mapping with something in it, an item over two lines, a
-  // comma with nothing after it, or a plain item with a colon
+  // Past spaces, comments and line ends in a flow collection, from `q`, to
+  // a character, on a line more indented than `parent`, but the outermost
+  // collection's close, which may be at its column; or -1, failed
+  const flowSpace = (q: number, parent: number, level: number): number => {
+    for (;;) {
+      while (q < lineEnd && text.charCodeAt(q) === SPACE) q++;
+      if (q < lineEnd && !(text.charCodeAt(q) === HASH && text.charCodeAt(q - 1) === SPACE)) return q;
+      readTabs(q, lineEnd);
+      q = flowLine(parent, level);
+      if (q < 0) return -1;
+    }
+  };
+  // To the next line, of a flow collection, and its first character past
+  // its spaces, its end where it's blank; or -1, failed
+  const flowLine = (parent: number, level: number): number => {
+    if (nextStart > text.length) return fail('flow-collection');
+    lineStart = nextStart;
+    lineNo++;
+    let end = text.indexOf('\n', lineStart);
+    if (end < 0) end = text.length;
+    nextStart = end + 1;
+    lineEnd = end > lineStart && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    let q = lineStart;
+    while (q < lineEnd && text.charCodeAt(q) === SPACE) q++;
+    const c = text.charCodeAt(q), width = q - lineStart;
+    if (q === lineEnd || c === HASH || width > parent && !(width === 0 && (text.startsWith('---', q) || text.startsWith('...', q)))) return q;
+    return width === parent && level === 1 && (c === CLOSE_BRACKET || c === CLOSE_BRACE) ? q : fail('flow-collection');
+  };
+  // The scalar that starts at `q` in a flow collection, setting `flowEnd`
+  // past it, plain ones to a comma, bracket, brace, colon or comment, and
+  // over lines, as PyYAML wraps a long one; or -1, failed. `flowKey`: its
+  // text where it's a key and on one line
   let flowEnd = 0;
-  const flow = (p: number, depth: number): number => {
+  let flowKey: string | undefined;
+  const flowScalar = (q: number, parent: number, level: number, tagged: boolean, key: boolean): number => {
+    const c = text.charCodeAt(q), line = lineNo;
+    if (c === QUOTE || c === DOUBLE_QUOTE) {
+      const read = quoted(q);
+      if (!read) {
+        const close = key ? fail('flow-collection') : quotedLines(q, parent, true);
+        if (close < 0) return -1;
+        flowEnd = close;
+        return tape.leaf(c === QUOTE ? Y_SINGLE_LINES : Y_DOUBLE_LINES, q, close, line);
+      }
+      flowEnd = read.end;
+      flowKey = read.text;
+      return key ? 0 : tape.leaf(c === QUOTE ? Y_SINGLE : read.escaped ? Y_ESCAPED : Y_DOUBLE, q, read.end, line);
+    }
+    const from = q;
+    const isIndicator = (at: number) => { const d = text.charCodeAt(at); return d === COMMA || d === OPEN_BRACKET || d === CLOSE_BRACKET || d === OPEN_BRACE || d === CLOSE_BRACE; };
+    const endsAt = (at: number) => at >= lineEnd || text.charCodeAt(at) === SPACE || isIndicator(at);
+    if (INDICATORS.includes(text[q]) || (c === DASH || c === QUESTION || c === COLON) && endsAt(q + 1)) return fail('flow-collection');
+    let to = q;
+    for (;;) {
+      while (q < lineEnd) {
+        const d = text.charCodeAt(q);
+        if (isIndicator(q) || d === COLON && endsAt(q + 1) || d === HASH && text.charCodeAt(q - 1) === SPACE) break;
+        if (d !== SPACE) to = q + 1;
+        q++;
+      }
+      flowEnd = q;
+      if (q < lineEnd || key) break;
+      // Its next line, but where that ends it
+      q = flowLine(parent, level);
+      if (q < 0) return -1;
+      flowEnd = q;
+      const d = text.charCodeAt(q);
+      if (d === COMMA || d === CLOSE_BRACKET || d === CLOSE_BRACE || d === HASH) break;
+      // Text, whatever else it starts with, as plainLinesBelow's
+      if (isIndicator(q) || d === COLON && endsAt(q + 1) || q === lineStart && (INDICATORS.includes(text[q]) || (d === DASH || d === QUESTION) && endsAt(q + 1))) return fail('flow-collection');
+    }
+    flowKey = undefined;
+    keyFrom = from;
+    keyTo = to;
+    return key ? 0 : tape.leaf(lineNo > line && to > text.indexOf('\n', from) ? Y_PLAIN_LINES : tagged ? Y_TAGGED : Y_PLAIN, from, to, line);
+  };
+  // A value in a flow collection, `depth` deep, that starts at `q`, past any
+  // anchor and tag, a mapping's row at `line`, setting `flowEnd` past it
+  const flowValue = (q: number, depth: number, line: number, parent: number, level: number): number => {
     if (depth > MAX_VALUE_DEPTH) return fail('too-deep');
-    let q = p + 1;
-    const skip = () => { while (q < lineEnd && text.charCodeAt(q) === SPACE) q++; };
-    skip();
-    if (text.charCodeAt(p) === OPEN_BRACE) {
-      if (text.charCodeAt(q) !== CLOSE_BRACE) return fail('flow-collection');
-      const id = tape.node(TAPE_OBJECT, p, lineNo);
-      tape.close(id, tape.top);
-      flowEnd = q + 1;
+    const c = text.charCodeAt(q);
+    if (c === STAR) {
+      const id = aliased(q, depth, line);
+      flowEnd = ANCHOR_RE.lastIndex;
       return id;
     }
-    const id = tape.node(TAPE_ARRAY, p, lineNo);
-    const base = tape.top;
-    if (text.charCodeAt(q) !== CLOSE_BRACKET) {
-      for (;;) {
-        const c = text.charCodeAt(q);
-        let item: number;
-        if (c === OPEN_BRACKET || c === OPEN_BRACE) {
-          item = flow(q, depth + 1);
-          if (item < 0) return -1;
-          q = flowEnd;
-        } else if (depth + 1 > MAX_VALUE_DEPTH) {
-          // A scalar item one deeper than its list, as the package counts it
-          return fail('too-deep');
-        } else if (c === QUOTE || c === DOUBLE_QUOTE) {
-          const read = quoted(q);
-          if (!read) return fail('flow-collection');
-          item = tape.leaf(c === QUOTE ? Y_SINGLE : read.escaped ? Y_ESCAPED : Y_DOUBLE, q, read.end, lineNo);
-          q = read.end;
-        } else {
-          // A plain item, to the comma or close after it, which has no
-          // colon, nor a flow indicator or comment in it
-          const from = q;
-          const d = text.charCodeAt(q + 1);
-          if (q >= lineEnd || INDICATORS.includes(text[q]) || (c === DASH || c === QUESTION) && (d === SPACE || d === COMMA || d === CLOSE_BRACKET || q + 1 >= lineEnd)) return fail('flow-collection');
-          while (q < lineEnd) {
-            const e = text.charCodeAt(q);
-            if (e === COMMA || e === CLOSE_BRACKET) break;
-            if (e === COLON || e === OPEN_BRACKET || e === OPEN_BRACE || e === CLOSE_BRACE || e === HASH && text.charCodeAt(q - 1) === SPACE) return fail('flow-collection');
-            q++;
-          }
-          let to = q;
-          while (text.charCodeAt(to - 1) === SPACE) to--;
-          item = tape.leaf(Y_PLAIN, from, to, lineNo);
-        }
-        tape.push(item);
-        skip();
-        const sep = text.charCodeAt(q);
-        if (sep === CLOSE_BRACKET) break;
-        if (sep !== COMMA) return fail('flow-collection');
-        q++;
-        skip();
-        if (q >= lineEnd || text.charCodeAt(q) === CLOSE_BRACKET || text.charCodeAt(q) === COMMA) return fail('flow-collection');
-      }
+    let own: typeof anchor, tagged = false;
+    if (c === AND || c === BANG) {
+      const at = q;
+      q = pastProps(q);
+      if (q < 0) return -1;
+      own = anchor;
+      tagged = tag;
+      if (q === lineEnd) return fail(startReason(at));
     }
+    const d = text.charCodeAt(q);
+    const id = d === OPEN_BRACKET || d === OPEN_BRACE ? flow(q, depth, line, parent, level + 1) : flowScalar(q, parent, level, tagged, false);
+    named(own, id);
+    return id;
+  };
+  // A flow collection that starts at `p`, the `level`th in another, in a
+  // block at column `parent`: a sequence, as `[1, 2]`, or a mapping, as
+  // `{a: 1, b: 2}`, its row at `rowLine`, on one line or over lines, as
+  // PyYAML writes the innermost of a tree's, setting flowEnd past its
+  // close; or -1, failed, for what this file's head says
+  const flow = (p: number, depth: number, rowLine: number, parent: number, level: number): number => {
+    if (depth > MAX_VALUE_DEPTH) return fail('too-deep');
+    const mapping = text.charCodeAt(p) === OPEN_BRACE, close = mapping ? CLOSE_BRACE : CLOSE_BRACKET;
+    const id = tape.node(mapping ? TAPE_OBJECT : TAPE_ARRAY, p, mapping ? rowLine : lineNo);
+    const base = tape.top;
+    let sources: number[] | undefined;
+    let q = p + 1;
+    for (;;) {
+      q = flowSpace(q, parent, level);
+      if (q < 0) return -1;
+      if (text.charCodeAt(q) === close) break;
+      let item: number;
+      if (mapping) {
+        const line = lineNo;
+        const quote = text.charCodeAt(q) === QUOTE || text.charCodeAt(q) === DOUBLE_QUOTE;
+        if (flowScalar(q, parent, level, false, true) < 0) return -1;
+        if (flowEnd - q > 1000) return fail('long-key');
+        if (quote) { keyFrom = q; keyTo = flowEnd; }
+        const merged = isMerge(), were = anchored;
+        const name = merged ? -1 : tape.nameOf(depth, tape.top - base, keyFrom, keyTo, flowKey);
+        const past = flowSpace(flowEnd, parent, level);
+        if (past < 0) return -1;
+        const c = text.charCodeAt(past);
+        if (c === COLON) {
+          // Before a space, but right after a quote
+          const next = text.charCodeAt(past + 1);
+          if (!(quote && past === flowEnd) && !(past + 1 >= lineEnd || next === SPACE || next === COMMA || next === CLOSE_BRACE)) return fail('flow-collection');
+          const colonLine = lineNo;
+          q = flowSpace(past + 1, parent, level);
+          if (q < 0) return -1;
+          const d = text.charCodeAt(q);
+          if (d === COMMA || d === CLOSE_BRACE) {
+            item = missing(colonLine, depth + 1);
+            flowEnd = q;
+          } else item = flowValue(q, depth + 1, line, parent, level);
+        } else {
+          item = missing(line, depth + 1);
+          flowEnd = past;
+        }
+        if (item < 0) return -1;
+        if (merged && anchored > were) return fail('merge-key');
+        if (merged) (sources ??= []).push(item);
+        else {
+          tape.name[item] = name;
+          tape.push(item);
+        }
+      } else {
+        item = flowValue(q, depth + 1, lineNo, parent, level);
+        if (item < 0) return -1;
+        tape.push(item);
+      }
+      q = flowSpace(flowEnd, parent, level);
+      if (q < 0) return -1;
+      const sep = text.charCodeAt(q);
+      if (sep === close) break;
+      if (sep !== COMMA) return fail('flow-collection');
+      q++;
+    }
+    if (sources && mergeAll(sources, base) < 0) return -1;
     tape.close(id, base);
     flowEnd = q + 1;
     return id;
   };
 
-  // The block that starts at the current line's column: a sequence, or a
-  // mapping at `line`
-  const block = (depth: number, line: number): number => (isItem(lineStart + col) ? sequence(depth) : mapping(depth, line));
+  // Whether the key keyAt or flowScalar found is `<<`, whose mapping's, or
+  // list of mappings', members are its mapping's too, but those it has
+  const isMerge = (): boolean => keyTo - keyFrom === 2 && text.startsWith('<<', keyFrom);
+  // The members of the mapping open since `base`, with those of `sources`,
+  // the values of its merge keys, after its own; or -1, failed, for one
+  // that's no mapping
+  const mergeAll = (sources: number[], base: number): number => {
+    const given = tape.namesSince(base);
+    for (const source of sources) if (!tape.merge(source, given, Y_MISSING)) return fail('merge-key');
+    merges += sources.length;
+    return 0;
+  };
+
+  // The block that starts at the current line's column, in one at column
+  // `parent`: a sequence, or a mapping, or a flow one, at `line`
+  const block = (depth: number, line: number, parent: number): number => {
+    const p = lineStart + col, c = text.charCodeAt(p);
+    if (c === OPEN_BRACKET || c === OPEN_BRACE) return scalar(p, depth, parent, line, false);
+    return isItem(p) ? sequence(depth) : mapping(depth, line);
+  };
 
   // The sequence whose items' dashes are at the current column
   const sequence = (depth: number): number => {
@@ -823,13 +1065,13 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
       let p = lineStart + at + 1;
       while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
       let item: number;
-      if (p === lineEnd || text.charCodeAt(p) === HASH) {
+      if (isRest(p)) {
         advance();
-        item = col > at ? block(depth + 1, lineNo) : missing(dashLine, depth + 1);
+        item = col > at ? block(depth + 1, lineNo, at) : missing(dashLine, depth + 1);
       } else {
         // On the dash's line: a sequence, a mapping or a scalar
         col = p - lineStart;
-        item = isItem(p) ? sequence(depth + 1) : keyAt(p) >= 0 ? mapping(depth + 1, lineNo) : failed ? -1 : scalar(p, depth + 1, at);
+        item = isItem(p) ? sequence(depth + 1) : keyAt(p) >= 0 ? mapping(depth + 1, lineNo) : failed ? -1 : scalar(p, depth + 1, at, lineNo, false);
       }
       if (item < 0) return -1;
       tape.push(item);
@@ -845,26 +1087,34 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     const at = col;
     const id = tape.node(TAPE_OBJECT, lineStart + at, line);
     const base = tape.top;
+    let sources: number[] | undefined;
     while (col === at) {
       const after = keyAt(lineStart + at);
       if (after < 0) return fail(startReason(lineStart + at));
-      const name = tape.nameOf(depth, tape.top - base, keyFrom, keyTo, keyText);
+      const merged = isMerge(), were = anchored;
+      const name = merged ? -1 : tape.nameOf(depth, tape.top - base, keyFrom, keyTo, keyText);
       const keyLine = lineNo;
       let p = after;
       while (p < lineEnd && text.charCodeAt(p) === SPACE) p++;
       let value: number;
-      if (p === lineEnd || text.charCodeAt(p) === HASH) {
+      if (isRest(p)) {
         advance();
         // A block under the key, or a sequence at its column
-        value = col > at ? block(depth + 1, keyLine) : col === at && isItem(lineStart + at) ? sequence(depth + 1) : missing(keyLine, depth + 1);
+        value = col > at ? block(depth + 1, keyLine, at) : col === at && isItem(lineStart + at) ? sequence(depth + 1) : missing(keyLine, depth + 1);
       } else {
-        value = isItem(p) ? fail('other') : scalar(p, depth + 1, at);
+        value = isItem(p) ? fail('other') : scalar(p, depth + 1, at, keyLine, true);
       }
       if (value < 0) return -1;
-      tape.name[value] = name;
-      tape.push(value);
+      // Not one with an anchor in it, whose node a merge takes apart
+      if (merged && anchored > were) return fail('merge-key');
+      if (merged) (sources ??= []).push(value);
+      else {
+        tape.name[value] = name;
+        tape.push(value);
+      }
     }
     if (col > at) return fail('multi-line-scalar');
+    if (sources && mergeAll(sources, base) < 0) return -1;
     tape.close(id, base);
     return id;
   };
@@ -876,9 +1126,9 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     notPlain?.('empty');
     return undefined;
   }
-  const top = block(0, 0);
-  if (top < 0 || failed || col !== -1) {
-    notPlain?.(reason ?? (col === -2 ? 'documents' : 'other'));
+  const top = block(0, 0, -1);
+  if (top < 0 || failed || col !== -1 || tabsRead < tabs) {
+    notPlain?.(tabs && tabsRead < tabs ? 'tab-or-control' : reason ?? (col === -2 ? 'documents' : 'other'));
     return undefined;
   }
   if (tape.size - tape.containers > MAX_YAML_NODES || tape.containers > MAX_YAML_NODES) return { error: TOO_MANY_NODES };
@@ -897,6 +1147,7 @@ function plainLeaf(tape: ValueTape, id: number, indent?: number): Value {
   const from = tape.start[id], to = tape.first[id];
   switch (tape.kind[id]) {
     case Y_PLAIN: return scalarValue(tape.text.slice(from, to), 'PLAIN');
+    case Y_TAGGED: return { kind: 'string', text: tape.text.slice(from, to) };
     case Y_SINGLE: return { kind: 'string', text: tape.text.slice(from + 1, to - 1).replaceAll('\'\'', '\'') };
     case Y_DOUBLE: return { kind: 'string', text: tape.text.slice(from + 1, to - 1) };
     case Y_ESCAPED: return { kind: 'string', text: doubleQuoted(tape.text, from, to) };

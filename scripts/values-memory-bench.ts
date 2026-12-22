@@ -182,14 +182,35 @@ cases.push({ label: '.dta microdata, 1M cells, repeated keys', file: dta('micro.
 }
 // A survey of 50k rows, an id, a score and a note, by R's write_yaml, by
 // column, one note of which starts with a space, ends in two line ends,
-// holds a line separator or is long with a colon or a tab, which R writes
-// as `|2-`, `|+`, in quotes and in single or double quotes over lines
+// holds a line separator, is long with a colon or a tab or is wrapped
+// before a quotation mark, which R writes as `|2-`, `|+`, in quotes, in
+// single or double quotes over lines and with none
 for (const [kind, note] of [['starts with a space', '- |2-\n    indented\n  reply'], ['ends in two line ends', '- |+\n  reply\n'], ['holds a line separator', '- \'see\u2028below\''],
   ['long with a colon, wrapped in quotes', '- \'Note: ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '\''],
-  ['long with a tab, wrapped in double quotes', '- "tab\\there ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '"']]) {
+  ['long with a tab, wrapped in double quotes', '- "tab\\there ' + Array.from({ length: 14 }, () => 'word').join(' ') + '\n  ' + Array.from({ length: 16 }, () => 'word').join(' ') + '"'],
+  ['wrapped before a quotation mark', '- Patient reported that the pain had been getting worse since the last clinic visit\n  "most days"']]) {
   const notes = Array.from({ length: 50_000 }, (_, r) => (r === 99 ? note : '- ' + ['Agreed.', 'No comment', 'Mostly fine'][r % 3]));
   const text = 'id:\n' + notes.map((_, r) => '- r' + (r + 1)).join('\n') + '\nscore:\n' + notes.map((_, r) => '- ' + (r + 1) % 7).join('\n') + '\nnote:\n' + notes.join('\n') + '\n';
   cases.push({ label: 'YAML, R\'s write_yaml of a 50k-row survey, one note ' + kind, file: write('survey-' + kind.replace(/\W+/g, '-') + '.yaml', text), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[1]'] });
+}
+// And 50k notes of 10 to 40 words, now and then a quotation mark, a dash or
+// an ampersand among them, as R's write_yaml wraps them, and as PyYAML
+// does, which escapes what's past ASCII and each line's end
+for (const [writer, quoted] of [['R\'s write_yaml', false], ['PyYAML', true]] as const) {
+  const { small } = numbers();
+  const words = ['pain', 'since', 'the', 'last', 'visit', 'reported', '"most', 'days"', '-', '&', 'worse', quoted ? 'patient\\u2019s' : 'patient’s'];
+  const note = () => {
+    const lines = ['Patient'];
+    for (let n = 10 + small() % 31; n > 0; n--) {
+      const word = words[small() % words.length].replaceAll('"', quoted ? '\\"' : '"');
+      if (lines.at(-1)!.length > 78) lines.push(word);
+      else lines[lines.length - 1] += ' ' + word;
+    }
+    return quoted ? '"' + lines.join('\\\n  \\ ') + '"' : lines.join('\n  ');
+  };
+  const rows = Array.from({ length: 50_000 }, (_, r) => r + 1);
+  const text = 'score:\n' + rows.map(r => '- ' + r % 7).join('\n') + '\nnote:\n' + rows.map(() => '- ' + note()).join('\n') + '\n';
+  cases.push({ label: 'YAML, ' + writer + ' of 50k notes of prose', file: write('prose-' + quoted + '.yaml', text), key: 'score.1', reader: ['yaml::read_yaml', 'yaml', 'x$score[2]'] });
 }
 const records = tidy(80_000);
 cases.push({ label: 'JSON, broom::tidy() of 80k terms', file: write('tidy.json', JSON.stringify(records)), key: 'x79999.estimate', reader: ['jsonlite::fromJSON', 'jsonlite', 'tail(x$estimate, 1)'], docx: true });
@@ -310,7 +331,8 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
 // a household's id, the same in each, and eight variables of its own,
 // listed with no prefix=, 4 to 20 of them; 20 contrasts of one experiment,
 // each of the same 22,000 genes and six statistics, no two alike; 300 sites of
-// 1,000 people each; and 12 modules of 10,000 people of each other kind. Written only where they're
+// 1,000 people each; 12 waves of 90,000 people, each its own prefix=; and
+// 12 modules of 10,000 people of each other kind. Written only where they're
 // run, as they're many
 {
   const draw = numbers();
@@ -333,16 +355,17 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     },
   };
   const readers: Record<string, string> = { csv: 'read.csv', dta: 'haven::read_dta', xlsx: 'readxl::read_excel' };
-  const sets: { label: string; kinds: string[]; counts: number[]; make: (m: number) => Module; key: (m: number) => string }[] = [
+  const sets: { label: string; kinds: string[]; counts: number[]; make: (m: number) => Module; key: (m: number) => string; prefix?: boolean }[] = [
     ...['dta', 'csv'].map(kind => ({ label: 'modules of 30,000 people, ' + (kind === 'csv' ? 'CSV' : '.dta'), kinds: [kind], counts: [4, 8, 12, 20], make: (m: number) => module(m, 30_000, pid), key: (m: number) => (kind === 'dta' ? '' : 'p') + '30000.m' + m + '_q8' })),
     { label: 'contrasts of 22,000 genes, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r)), key: () => 'ENSG100005.padj' },
     { label: 'contrasts of 22,000 genes, their ids with versions, CSV', kinds: ['csv'], counts: [20], make: m => contrast(m, 22_000, r => 'ENSG' + (100_000 + r) + '.' + r % 19), key: () => 'ENSG100005.5.padj' },
     { label: 'sites of 1,000 people of their own each, six measures named alike, CSV', kinds: ['csv'], counts: [300], make: m => contrast(m, 1000, r => 's' + m + '_' + r), key: m => 's' + m + '_999.padj' },
+    { label: 'waves of 90,000 people, each its own prefix=, .dta', kinds: ['dta'], counts: [12], make: m => module(m, 90_000, pid), key: m => 'w' + m + '.90000.m' + m + '_q8', prefix: true },
     ...[['xlsx'], ['json'], ['yaml'], ['json', 'xlsx']].map(kinds => ({ label: 'modules of 10,000 people, ' + kinds.join(' and ') + (kinds.length > 1 ? ' in turn' : ''), kinds, counts: [12], make: (m: number) => module(m, 10_000, pid), key: (m: number) => 'p10000.m' + m + '_q8' })),
   ];
-  for (const [i, { label, kinds, counts, make, key }] of sets.entries()) {
+  for (const [i, { label, kinds, counts, make, key, prefix }] of sets.entries()) {
     const labels = counts.map(count => count + ' ' + label);
-    if (only && !labels.some(label => (label + ', knitr').includes(only))) continue;
+    if (only && !labels.some(label => (label + ', knitr ' + (kinds.length === 1 ? readers[kinds[0]] ?? '' : '')).includes(only))) continue;
     const files: string[] = [];
     for (let m = 1; m <= Math.max(...counts); m++) {
       const kind = kinds[m % kinds.length];
@@ -350,11 +373,34 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     }
     for (const [c, count] of counts.entries()) {
       const listed = files.slice(0, count);
-      runs.push([labels[c], ['bun', cli, doc('set' + i + '-' + count + '.md', '[' + listed.join(', ') + ']', 'Result {{< var ' + key(count) + ' >}}.'), '--to', 'md', '--force']]);
+      runs.push([labels[c], ['bun', cli, doc('set' + i + '-' + count + '.md', prefix ? '\n' + listed.map((file, f) => '  - ' + file + ' prefix=w' + (f + 1)).join('\n') : '[' + listed.join(', ') + ']', 'Result {{< var ' + key(count) + ' >}}.'), '--to', 'md', '--force']]);
       const reader = kinds.length === 1 ? readers[kinds[0]] : undefined;
       if (knitr && reader && (!reader.includes('::') || hasR(reader.split('::')[0]))) runs.push([labels[c] + ', knitr ' + reader, ['Rscript', '-e', 'x <- lapply(c(' + listed.map(file => '"' + file + '"').join(', ') + '), ' + reader + '); cat(knitr::knit(text = "Result `r tail(x[[' + count + ']][[7]], 1)`", quiet = TRUE))']]);
     }
   }
+}
+// Contrasts of 20,000 genes, their ids with versions: three CSV files,
+// three JSON files and three workbooks listed together, the JSON files'
+// records keyed by their places, as write_json(d) writes a data frame, or
+// by the genes' ids, as the tables' are
+for (const keyed of [false, true]) {
+  const label = '3 CSV, 3 JSON and 3 .xlsx files of 20,000 versioned genes' + (keyed ? ', all keyed by gene' : '');
+  if (only && !(label + ', knitr').includes(only)) continue;
+  const XLSX = await import('@e965/xlsx');
+  const draw = numbers();
+  const names = ['gene', 'log2FoldChange', 'lfcSE', 'padj'];
+  const files = ['csv', 'json', 'xlsx'].flatMap(kind => [1, 2, 3].map(m => {
+    const rows = Array.from({ length: 20_000 }, (_, r): (string | number)[] => ['ENSG' + String(r + 1).padStart(11, '0') + '.' + (1 + r % 15), draw.real(), Math.abs(draw.real()) / 10, Math.abs(draw.real()) / 10]);
+    const name = 'genes' + (keyed ? '-keyed' : '') + m + '.' + kind;
+    if (kind === 'csv') return write(name, [names, ...rows].map(row => row.join(',')).join('\n') + '\n');
+    if (kind === 'json') return write(name, JSON.stringify(keyed ? Object.fromEntries(rows.map(([id, ...own]) => [id, Object.fromEntries(own.map((value, c) => [names[c + 1], value]))])) : rows.map(row => Object.fromEntries(row.map((value, c) => [names[c], value])))));
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([names, ...rows]), 'Sheet1');
+    return write(name, new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true })));
+  }));
+  runs.push([label, ['bun', cli, doc('genes' + (keyed ? '-keyed' : '') + '.md', '[' + files.join(', ') + ']', 'Result {{< var ENSG00000000005.5.padj >}}.'), '--to', 'md', '--force']]);
+  const lapply = (kind: string, reader: string) => 'lapply(c(' + files.filter(file => file.endsWith(kind)).map(file => '"' + file + '"').join(', ') + '), ' + reader + ')';
+  if (knitr && hasR('readxl') && hasR('jsonlite')) runs.push([label + ', knitr of each reader', ['Rscript', '-e', 'x <- c(' + [lapply('.csv', 'read.csv'), lapply('.json', 'jsonlite::fromJSON'), lapply('.xlsx', 'readxl::read_excel')].join(', ') + '); cat(knitr::knit(text = "Result `r x[[1]]$padj[5]`", quiet = TRUE))']]);
 }
 // A narrow table, an id and one value, of 500k rows, as a lookup of each
 // participant's score
@@ -409,8 +455,12 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     for (let r = 0; r < 99_999; r++) lines.push(['r' + r, ...Array.from({ length: 9 }, draw.real)].join(','));
     cases.push({ label: 'table-colon-headings: CSV, 1M cells, eq:var headings', file: csvOf('colon.csv', lines), key: 'r99998.eq2_c8', reader: readCsv });
   }
-  // modelsummary's CSV of five models, 62k terms' estimates and errors
+  // modelsummary's CSV of ten models, 1,000 terms' estimates and errors, as
+  // of fixed effects shown, and of five, 62k terms'
   {
+    const own = ['part,term,statistic,' + Array.from({ length: 10 }, (_, m) => '(' + (m + 1) + ')').join(',')];
+    for (let t = 0; t < 1000; t++) for (const statistic of ['estimate', 'std.error']) own.push(['estimates', 'x' + t, statistic, ...Array.from({ length: 10 }, () => (statistic === 'estimate' ? draw.real().toFixed(3) : '(' + Math.abs(draw.real()).toFixed(3) + ')'))].join(','));
+    cases.push({ label: 'table-modelsummary: CSV, 1,000 terms of ten models', file: csvOf('modelsummary-small.csv', own), key: 'x999._10_', reader: readCsv });
     const lines = ['part,term,statistic,(1),(2),(3),(4),(5)'];
     for (let t = 0; t < 62_499; t++) {
       lines.push(['estimates', 'x' + t, 'estimate', ...Array.from({ length: 5 }, draw.real)].join(','));
@@ -484,6 +534,15 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     const text = JSON.stringify(tidy(80_000));
     cases.push({ label: 'json-not-scanned: JSON, 16 MB, cut short', file: write('cut.json', text.slice(0, -2)), key: 'x0.estimate', reader: ['(function(f) tryCatch(jsonlite::fromJSON(f), error = function(e) list()))', 'jsonlite', 'length(x)'], readerLabel: 'jsonlite::fromJSON' });
   }
+  // 140k rows of ages <65 and >65, each `_65`, so a key given twice, and
+  // 100k records of ids G1 and G1.1 beside names 1 and 2, so G1.1 is a
+  // record's and a value's key
+  {
+    const ages = Object.fromEntries(Array.from({ length: 140_000 }, (_, r) => ['r' + r, { '<65': draw.real(), '>65': draw.real(), '18-64': draw.real(), n: draw.small() }]));
+    cases.push({ label: 'names-meet: JSON, 140k rows of names <65 and >65', file: write('names-twice.json', JSON.stringify(ages)), key: 'r139999.n', reader: ['jsonlite::fromJSON', 'jsonlite', 'length(x)'] });
+    const versions = Array.from({ length: 100_000 }, (_, r) => ({ term: 'G' + (r >> 1) + (r % 2 ? '.1' : ''), 1: draw.real(), 2: draw.real(), 3: draw.real(), n: draw.real() }));
+    cases.push({ label: 'terms-meet: JSON, 100k records of ids G1 and G1.1 with fields 1 and 2', file: write('terms-twice.json', JSON.stringify(versions)), key: 'G49999.n', reader: ['jsonlite::fromJSON', 'jsonlite', 'length(x$n)'] });
+  }
   // A data frame of 80k rows with columns x and x.1, as R's make.unique
   // names a name given twice, written by jsonlite
   {
@@ -508,6 +567,24 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
       return base.slice(0, at) + '\n' + insert + base.slice(at);
     };
     const yamlReader: [string, string, string] = ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'];
+    // Each record a flow mapping, over lines past 80 columns, as PyYAML's
+    // default_flow_style=None writes them, or with an alias to its model's
+    // mapping, as PyYAML writes one object used in many
+    const each = Object.entries(tidy(60_000)).map(([, record]) => Object.entries(record).map(([name, value]) => name + ': ' + value));
+    cases.push({ label: 'yaml-flow-collection: YAML, 60k records, each a flow mapping', file: write('flow.yaml', each.map(pairs => {
+      let line = '- {';
+      const lines: string[] = [];
+      for (const [i, pair] of pairs.entries()) {
+        const text = pair + (i < pairs.length - 1 ? ',' : '}');
+        if (i && line.length + 1 + text.length > 80) { lines.push(line); line = '  ' + text; }
+        else line += (i ? ' ' : '') + text;
+      }
+      return lines.concat(line).join('\n');
+    }).join('\n') + '\n'), key: 'x59999.estimate', reader: yamlReader });
+    cases.push({ label: 'yaml-alias: YAML, 55k records, each with an alias to its model\'s mapping', file: write('alias.yaml', each.slice(0, 55_000).map((pairs, r) => {
+      const id = 'id' + String(1 + Math.floor(r / 100)).padStart(3, '0');
+      return '- ' + pairs.join('\n  ') + '\n  model: ' + (r % 100 ? '*' + id : '&' + id + '\n    formula: y ~ x\n    n: 100');
+    }).join('\n') + '\n'), key: 'x54999.estimate', reader: yamlReader });
     for (const [reason, insert] of [
       ['yaml-block-scalar', '  note: |\n    Estimated by OLS.\n    Robust errors.'],
       ['yaml-flow-collection', '  ci: [-1.5, 2.25]'],
@@ -543,10 +620,10 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     cases.push({ label: 'xlsx: Excel, 720k cells, a row Notes beside a sheet Notes', file: workbook('notes.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'note'], ['source', 'survey']]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
     // And one that gives a key of the sheet's, as row Notes.source's c0
     // and sheet Notes' row source's, read lazily, the first's value kept;
-    // and read eagerly where the first sheet gives its row twice, which it
-    // warns of itself
+    // and so where the first sheet gives its row twice, which it warns of
+    // itself
     cases.push({ label: 'xlsx: Excel, 720k cells, a row Notes.source beside a sheet Notes\'s row source', file: workbook('meet.xlsx', [['Results', [...aoa.slice(0, -1), ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71998.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 2)[1]'] });
-    cases.push({ label: 'workbook-keys-meet: Excel, 720k cells, a row Notes.source given twice beside a sheet Notes\'s row source', file: workbook('meet-twice.xlsx', [['Results', [...aoa.slice(0, -2), ['Notes.source', ...aoa.at(-2)!.slice(1)], ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71997.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 3)[1]'] });
+    cases.push({ label: 'xlsx: Excel, 720k cells, a row Notes.source given twice beside a sheet Notes\'s row source', file: workbook('meet-twice.xlsx', [['Results', [...aoa.slice(0, -2), ['Notes.source', ...aoa.at(-2)!.slice(1)], ['Notes.source', ...aoa.at(-1)!.slice(1)]]], ['Notes', [['term', 'c0'], ['source', 1]]]]), key: 'r71997.c8', reader: ['readxl::read_excel', 'readxl', 'tail(x$c8, 3)[1]'] });
     // 1,000 rows under 1,001 headings, a million values of few cells, the
     // last row's first value the millionth
     const wide: (string | number | null)[][] = [['term', ...Array.from({ length: 1001 }, (_, c) => 'c' + c)]];
@@ -567,7 +644,7 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     // rest 91% blank, as R's matrix of NA and 1 to 9 is, 1.1 million values
     // of 200,000 cells, read to the millionth, partway through a row; read
     // so too where an id is given twice, which the eager reader warns of
-    // only where it's read, and eagerly where an id has a dot
+    // only where it's read, and where one has a dot
     const sparseRows = (last: string) => {
       const rows: (string | number | null)[][] = [['id', ...Array.from({ length: 100 }, (_, c) => 'X' + (c + 1))]];
       for (let r = 0; r < 11_000; r++) rows.push([r === 10_999 ? last : 'p' + (r + 1), r + 1, ...Array.from({ length: 99 }, () => (draw.small() < 91 ? null : 1 + draw.small() % 9))]);
@@ -575,7 +652,22 @@ cases.push({ label: 'YAML, the same records', file: yaml('tidy.yaml', records.sl
     };
     cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values', file: workbook('blank.xlsx', [['Sheet1', sparseRows('p11000')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
     cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values, an id given twice', file: workbook('blank-twice.xlsx', [['Sheet1', sparseRows('p1')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
-    cases.push({ label: 'workbook-over-budget: Excel, 11,000 rows under 101 headings, most cells blank, an id with a dot', file: workbook('blank-dot.xlsx', [['Sheet1', sparseRows('p1.a')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    cases.push({ label: 'xlsx: Excel, 11,000 rows under 101 headings, most cells blank, past 1,000,000 values, an id with a dot', file: workbook('blank-dot.xlsx', [['Sheet1', sparseRows('p1.a')]]), key: 'p9000.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[9000]'] });
+    // A survey of 12,000 people at 20 sites, each `site01.00001`, asked 100
+    // questions, each a tenth of them, 1.2 million values of 120,000 cells
+    const survey: (string | number | null)[][] = [['id', ...Array.from({ length: 100 }, (_, c) => 'X' + (c + 1))]];
+    for (let r = 0; r < 12_000; r++) survey.push(['site' + String(1 + Math.floor(r / 600)).padStart(2, '0') + '.' + String(r + 1).padStart(5, '0'), ...Array.from({ length: 100 }, (_, c) => (Math.floor(c / 10) === r % 10 ? 1 + draw.small() % 5 : null))]);
+    cases.push({ label: 'xlsx: Excel, a survey of 12,000 people, ids site.person, 100 questions, 90% blank', file: workbook('survey.xlsx', [['Sheet1', survey]]), key: 'site01.00001.X1', reader: ['readxl::read_excel', 'readxl', 'x$X1[1]'] });
+    // DESeq2's results of 60,000 genes, their ids with versions, a gene of no
+    // counts' all missing but its mean, in three contrasts, a sheet each, and
+    // in four side by side, 1.08 and 1.44 million values of six digits, each
+    // file within the 16 MB a values file may have
+    const statistics = ['baseMean', 'log2FoldChange', 'lfcSE', 'stat', 'pvalue', 'padj'];
+    const genes = Array.from({ length: 60_000 }, (_, r) => ({ id: 'ENSG' + String(r + 1).padStart(11, '0') + '.' + (1 + r % 15), none: draw.small() < 40, low: draw.small() < 30 }));
+    const results = ({ none, low }: (typeof genes)[number]) => statistics.map((_, c) => (none ? (c ? null : 0) : low && c === 5 ? null : Number(draw.real().toPrecision(6))));
+    const deseq = [['gene_id', ...statistics] as (string | number | null)[]];
+    cases.push({ label: 'xlsx: Excel, DESeq2 results of 60,000 versioned genes, 3 contrasts, a sheet each', file: workbook('contrasts.xlsx', ['A', 'B', 'C'].map(name => [name, deseq.concat(genes.map(gene => [gene.id, ...results(gene)]))])), key: 'B.ENSG00000000005.5.baseMean', reader: eachSheet('x[[2]]$baseMean[5]'), readerLabel: eachLabel });
+    cases.push({ label: 'xlsx: Excel, DESeq2 results of 60,000 versioned genes, 4 contrasts side by side', file: workbook('contrasts-wide.xlsx', [['Sheet1', [['gene_id', ...['A', 'B', 'C', 'D'].flatMap(name => statistics.map(statistic => statistic + '_' + name))], ...genes.map(gene => [gene.id, ...results(gene), ...results(gene), ...results(gene), ...results(gene)])]]]), key: 'ENSG00000000005.5.baseMean_B', reader: ['readxl::read_excel', 'readxl', 'x$baseMean_B[5]'] });
     // A panel, as openxlsx writes a data frame of each id's two waves: an
     // id, the wave and 50 numbers of three decimals a row, as round(x, 3)
     // gives, 10,000 ids, 1,020,000 values, each
