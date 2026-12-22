@@ -327,12 +327,24 @@ function nearestFraction(value: number, most: number): [numerator: number, denom
   }
 }
 
+/** How many `fixed`ths a number has past its whole `units`, a half rounded
+ *  up on the number's decimal digits, as 1.15 has 2 tenths past 1 */
+function fixedNumerator(value: number, units: number, fixed: number): number {
+  // As many eighths of 1e308 in ?/8 are past the most a number can be
+  if (value >= 1e15) return Math.round(Math.min(Number.MAX_VALUE, (value - units) * fixed));
+  // Multiplied exactly, so it's rounded once
+  const { digits, point } = decimalOf(value);
+  const unit = 10n ** BigInt(Math.max(0, digits.length - point));
+  const scaled = BigInt(digits) * 10n ** BigInt(Math.max(0, point - digits.length)) * BigInt(fixed);
+  const past = (2n * scaled + unit) / (2n * unit) - BigInt(units) * BigInt(fixed);
+  return Math.min(Number.MAX_VALUE, Number(past));
+}
+
 function writeFractionOf(out: string[], tokens: FormatToken[], places: FractionPlaces, value: number, marks: Marks): boolean {
   const { whole, numerator, slash, denominator, fixed } = places;
   const mixed = whole.length > 0;
   let units = mixed ? Math.floor(value) : 0;
-  // As many eighths of 1e308 in ?/8 are past the most a number can be
-  const [n, d] = fixed ? [Math.round(Math.min(Number.MAX_VALUE, (value - units) * fixed)), fixed] : nearestFraction(value - units, 10 ** Math.min(denominator.length, 7) - 1);
+  const [n, d] = fixed ? [fixedNumerator(value, units, fixed), fixed] : nearestFraction(value - units, 10 ** Math.min(denominator.length, 7) - 1);
   const none = mixed && (n === 0 || n === d);
   if (none && n) units++;
   if (mixed) writeInteger(out, tokens, whole, units || none ? wholeDigits(units) : '', marks.group ?? '');
@@ -592,7 +604,11 @@ export function formatNumber(sections: FormatSection[], value: number, date1904 
   }
   const { tokens } = section;
   const out = tokens.map(token => token.value);
-  if (section.isDate) return writeDate(out, section, value, date1904) ? out.join('') : '';
+  if (section.isDate) {
+    if (!writeDate(out, section, value, date1904)) return '';
+    tokens.forEach(({ type }, k) => { if (type === 'general') out[k] = general(value); });
+    return out.join('');
+  }
   const marks: Marks = { point: options?.decimalMark ?? '.', group: options?.grouping };
   if (marks.group && marks.group === marks.point && (tokens.some(({ type }) => type === 'point') || tokens.some(({ type }) => type === 'general') && general(Math.abs(value)).includes('.'))) return undefined;
   const size = Math.abs(value);
