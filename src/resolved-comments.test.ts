@@ -150,8 +150,16 @@ describe('resolved comments in the editor', () => {
 });
 
 describe('Resolve or Reopen Comment', () => {
+  test.each([
+    ['a pipe table', '| Cost ($) | {==Price==}{>>@Al \\| note<<} ($) |\n| --- | --- |\n| a | b |'],
+    ['a grid table', '+----------+--------------------+\n| Cost ($) | {==P==}{>>note<<}  |\n+==========+====================+\n| a        | b ($)              |\n+----------+--------------------+'],
+  ])('in %s, between dollar signs', (_, markdown) => {
+    const at = markdown.indexOf('{>>');
+    expect(toggleResolvedEdits(markdown, [markdown.indexOf('note')])).toEqual([{ start: at, end: at, text: '{x}' }]);
+  });
+
   test('reads a long run of markers, comments and dollar signs in linear time', () => {
-    for (const piece of ['{x}', '{x}{>>a<<}', '{x}{>>', '$x ', '\\begin{equation}']) {
+    for (const piece of ['{x}', '{x}{>>a<<}', '{x}{>>', '$x ']) {
       const text = piece.repeat(20_000);
       expect(fastestRun(() => { criticSpanStarts(text); toggleResolvedEdits(text, [text.length]); })).toBeLessThan(2000);
     }
@@ -190,7 +198,17 @@ describe('Resolve or Reopen Comment', () => {
     ['after an equation', '$a$ {==b|==}{>>note<<} $c$', '$a$ {==b==}{x}{>>note<<} $c$'],
     ['between comments with dollar signs', 'a{>>$x<<} {==b|==}{>>y$<<}', 'a{>>$x<<} {==b==}{x}{>>y$<<}'],
     ['between dollar signs in two paragraphs', 'a $x\n\n{==b|==}{>>c<<} y$', 'a $x\n\n{==b==}{x}{>>c<<} y$'],
+    ['in a list, between dollar signs', '- Cost ($)\n- {==Price==}{>>no|te<<} ($)', '- Cost ($)\n- {==Price==}{x}{>>note<<} ($)'],
+    ['under a heading, between dollar signs', '# Cost ($)\n{==Price==}{>>no|te<<} ($)', '# Cost ($)\n{==Price==}{x}{>>note<<} ($)'],
+    ['on text with a dollar sign', '{==US $ amounts==}{>>no|te<<} (in $)', '{==US $ amounts==}{x}{>>note<<} (in $)'],
+    ['after a link with a dollar sign', '[a](http://e/$x) {>>no|te<<} y$', '[a](http://e/$x) {x}{>>note<<} y$'],
+    ['in an indented HTML comment', '  <!-- a{>>no|te<<} -->', '  <!-- a{>>note<<} -->'],
+    ['in an HTML comment in text', 'a <!-- a{>>no|te<<} -->', 'a <!-- a{>>note<<} -->'],
+    ['with no text of its own', 'a{>>|<<}', 'a{x}{>><<}'],
+    ['in a change', '{++a {==b|==}{>>note<<}++}', '{++a {==b==}{x}{>>note<<}++}'],
+    ['whose opener ends its line', 'Before.{>>\nno|te<<}', 'Before.{x}{>>\nnote<<}'],
     ['in an HTML comment', '<!-- a{>>no|te<<} -->', '<!-- a{>>note<<} -->'],
+    ['in an HTML table, which holds it as text', '<table><tr><td>{==b==}{>>no|te<<}</td></tr></table>', '<table><tr><td>{==b==}{>>note<<}</td></tr></table>'],
     ['in code', '`{==b==}{>>no|te<<}`', '`{==b==}{>>note<<}`'],
   ])('%s', (_, before, after) => {
     expect(toggled(before)).toBe(after);

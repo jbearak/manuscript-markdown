@@ -1,58 +1,71 @@
 import type * as vscode from 'vscode';
-import { type CodeRegion, computeMarkdownRegions, isInsideCodeRegion, mergeRegions } from './code-regions';
 import { RESOLVED_MARKER } from './critic-markup';
 import { maskFrontmatter } from './frontmatter';
 import type { CriticSpan } from './inline-syntax';
-import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { codeOutsideComments, readDocumentParts } from './lsp/notes-as-text';
-import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
+import { isEscapedAt } from './math-delimiters';
+import { type MdRun, type MdToken, parseMd } from './md-to-docx-parse';
 
 /** A comment with its replies. `start` is its opener's offset, or its {x}'s
- *  where it's resolved, and `end` is past its last reply. `anchor` is where
+ *  where it's resolved, `contentStart` its text's, and `end` is past its last reply. `anchor` is where
  *  the highlight or change right before it starts, or `start` for none. */
-interface Thread { id?: string; resolved: boolean; anchor: number; start: number; end: number }
+interface Thread { id?: string; resolved: boolean; anchor: number; start: number; contentStart: number; end: number }
 
-interface Found { span: CriticSpan; at: number }
-
-/** `found`, in order, but for the spans in an equation, where a {x} is
- *  LaTeX, or in an HTML comment. A dollar sign in a comment or in code opens
- *  no equation, and inline math ends in its paragraph. */
-function outsideEquations(source: string, found: Found[], code: readonly CodeRegion[], inNote: boolean): Found[] {
-  const html = computeMarkdownRegions(source, { html: 'all', inlineHtml: true, exportQuotes: inNote });
-  const inert = mergeRegions([...code, ...[...html.htmlRegions, ...html.inlineHtmlRegions].filter(({ start }) => source.startsWith('<!--', start))]);
-  const opener = /\$|\\begin\{([a-zA-Z]+\*?)\}/g;
-  const equationAt = (match: RegExpExecArray): number | undefined => {
-    if (isInsideCodeRegion(match.index, inert)) return undefined;
-    if (match[1] !== undefined) {
-      const close = DISPLAY_MATH_ENVIRONMENTS.has(match[1]) ? source.indexOf('\\end{' + match[1] + '}', opener.lastIndex) : -1;
-      return close === -1 ? undefined : close;
+/** Whether export reads each of `threads` as a comment, and not as an
+ *  equation's, where a {x} is LaTeX, or as raw HTML's text. A character no
+ *  text has takes the place of the first of each one's text, so a grid
+ *  table's lines keep their widths, and the comments of export's parse are
+ *  searched for it. */
+function readByExport(text: string, threads: readonly Thread[]): Thread[] {
+  if (threads.length === 0) return [];
+  const probes = new Map<string, Thread>();
+  let code = 0xE800;
+  let probed = '';
+  let from = 0;
+  for (const thread of [...threads].sort((a, b) => a.start - b.start)) {
+    while (code < 0xF8FF && text.includes(String.fromCharCode(code))) code++;
+    if (code >= 0xF8FF) break;
+    const probe = String.fromCharCode(code++);
+    probes.set(probe, thread);
+    probed += text.slice(from, thread.contentStart) + probe;
+    from = thread.contentStart + (/[\w@]/.test(text[thread.contentStart]) ? 1 : 0);
+  }
+  probed += text.slice(from);
+  const read = new Set<Thread>();
+  const visitRuns = (runs: readonly MdRun[] | undefined) => {
+    for (const run of runs ?? []) {
+      if (run.type === 'critic_comment' && !run.inEquation || run.type === 'comment_body_with_id') {
+        for (const character of (run.author ?? '') + (run.commentText ?? '')) {
+          const thread = probes.get(character);
+          if (thread) read.add(thread);
+        }
+      }
+      visitRuns(run.innerRuns);
+      visitRuns(run.oldRuns);
+      visitRuns(run.newRuns);
     }
-    const math = findDollarMathAt(source, match.index, DOCX_DOLLAR_MATH_OPTIONS);
-    return math?.kind === 'math' && (math.delimiterLength === 2 || !/\n[ \t>]*\r?\n/.test(source.slice(match.index, math.end))) ? math.end : undefined;
   };
-  // Where the text is read to, and the next opener from there
-  let pos = 0;
-  let next = opener.exec(source);
-  return found.filter(({ span, at }) => {
-    while (next && next.index < at) {
-      if (next.index >= pos) pos = equationAt(next) ?? pos;
-      opener.lastIndex = Math.max(opener.lastIndex, pos);
-      next = opener.exec(source);
+  const visit = (tokens: readonly MdToken[]) => {
+    for (const token of tokens) {
+      visitRuns(token.runs);
+      visitRuns(token.tableCaption?.runs);
+      for (const row of token.rows ?? []) for (const cell of row.cells) visitRuns(cell.runs);
     }
-    if (at < pos || isInsideCodeRegion(at, inert)) return false;
-    if (span.kind === 'comment') pos = span.end;
-    return true;
+  };
+  readDocumentParts(maskFrontmatter(probed), (source, _, inNote) => {
+    if ([...probes.keys()].some(probe => source.includes(probe))) visit(parseMd(source, undefined, false, undefined, undefined, undefined, inNote));
   });
+  return threads.filter(thread => read.has(thread));
 }
 
 /** The comment threads of the Markdown and the ranges of those with an ID,
- *  in the document and in its notes, but not those in code or an equation */
+ *  in the document and in its notes, but not those in code */
 function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: string; start: number; end: number }> } {
-  const spans: Array<{ span: CriticSpan; start: number; end: number }> = [];
+  const spans: Array<{ span: CriticSpan; start: number; contentStart: number; end: number }> = [];
   readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
-    const found: Found[] = [];
-    const code = codeOutsideComments(source, (span, at) => found.push({ span, at }), inNote);
-    for (const { span, at } of outsideEquations(source, found, code, inNote)) spans.push({ span, start: offset(at), end: offset(span.end) });
+    codeOutsideComments(source, (span, at) => spans.push({
+      span, start: offset(at), end: offset(span.end), contentStart: span.kind === 'comment' ? offset(span.contentStart) : -1,
+    }), inNote);
   });
   spans.sort((a, b) => a.start - b.start);
   const threads: Thread[] = [];
@@ -63,7 +76,7 @@ function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: strin
   // The last thread, while a comment right after it is its reply, as export
   // reads one after a highlight's comment or an ID's body
   let replyTo: Thread | undefined;
-  for (const { span, start, end } of spans) {
+  for (const { span, start, contentStart, end } of spans) {
     if (span.kind === 'range_start') {
       if (!open.has(span.id)) open.set(span.id, start);
     } else if (span.kind === 'range_end') {
@@ -76,7 +89,7 @@ function threadsOf(text: string): { threads: Thread[]; ranges: Array<{ id: strin
       replyTo.end = end;
     } else {
       const anchor = span.id === undefined ? anchors.get(start) : undefined;
-      const thread: Thread = { id: span.id, resolved: !!span.resolved, anchor: anchor?.start ?? start, start, end };
+      const thread: Thread = { id: span.id, resolved: !!span.resolved, anchor: anchor?.start ?? start, start, contentStart, end };
       threads.push(thread);
       replyTo = span.id !== undefined || anchor?.kind === 'highlight' ? thread : undefined;
     }
@@ -105,7 +118,7 @@ export function toggleResolvedEdits(text: string, offsets: readonly number[]): A
     return best?.thread;
   };
   const chosen = new Set(offsets.map(at).filter(thread => thread !== undefined));
-  return [...chosen].map(({ start, resolved }) => {
+  return readByExport(text, [...chosen]).map(({ start, resolved }) => {
     if (!resolved) return { start, end: start, text: RESOLVED_MARKER };
     // Text {x} before the marker taken out would become one
     const end = start + RESOLVED_MARKER.length;
