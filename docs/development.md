@@ -32,7 +32,7 @@ bunx vsce package
 
 - **Language**: TypeScript (ES2022 target)
 - **Package manager**: Bun (auto-loads `.env` files, no separate dotenv setup needed)
-- **Testing**: Bun test runner with fast-check for property-based testing
+- **Testing**: Bun test runner with fast-check for property-based testing. CI splits the tests over ten runners with `scripts/test-shard.ts`, so a new test file needs no setup; `bun scripts/test-shard.ts 3/10` runs a share here
 - **Extension build**: esbuild targets Node.js 22, the runtime in [VS Code 1.103.2](https://code.visualstudio.com/updates/v1_103#_electron-37-update). VSCE packages the extension.
 
 ## Word Dirty-Flag Investigation
