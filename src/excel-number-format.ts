@@ -309,7 +309,8 @@ function fractionOf({ tokens, isDate }: FormatSection): FractionPlaces | undefin
   for (; isPlace(to) || digits && /^[1-9]$/.test(tokens[to]?.text ?? ''); to++) denominator.push(to);
   if (!numerator.length || !denominator.length) return undefined;
   const whole = tokens.flatMap((_, k) => (k <= from && isPlace(k) ? [k] : []));
-  return { whole, numerator, slash, denominator, ...(digits ? { fixed: Number(denominator.map(k => tokens[k].text).join('').replace(/[#?]/g, '')) } : {}) };
+  // One of hundreds of digits, more than Excel's formats hold, is finite too
+  return { whole, numerator, slash, denominator, ...(digits ? { fixed: Math.min(Number.MAX_VALUE, Number(denominator.map(k => tokens[k].text).join('').replace(/[#?]/g, ''))) } : {}) };
 }
 
 /** The fraction nearest a number, from 0, by its continued fraction, whose

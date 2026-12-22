@@ -180,8 +180,8 @@ describe('text', () => {
 
 test('the largest and smallest numbers show in any format', () => {
   const fractions = ['# ?/?', '?/?', '# ?/8', '?/8', '?/100', '# ???/???', '0 0/0', '#/#'].flatMap(format => [format, format + '%', format + '%%', format + ',', format + ',,']);
-  for (const format of [...fractions, ...NUMBER_FORMATS.map(([format]) => format), ...DATE_FORMATS]) {
-    for (const size of [Number.MAX_VALUE, 1e308, 9.99999999999999e307, 1e307, 1e21, 2.2250738585072014e-308, Number.MIN_VALUE]) {
+  for (const format of [...fractions, '?/' + '9'.repeat(309), '# ?/' + '9'.repeat(309), ...NUMBER_FORMATS.map(([format]) => format), ...DATE_FORMATS]) {
+    for (const size of [Number.MAX_VALUE, 1e308, 9.99999999999999e307, 1e307, 1e21, 2.2250738585072014e-308, Number.MIN_VALUE, 0]) {
       for (const value of [size, -size]) {
         const start = performance.now();
         const text = shown(format, value);
