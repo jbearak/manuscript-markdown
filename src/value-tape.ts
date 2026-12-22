@@ -118,6 +118,34 @@ export class TapeWriter {
     this.top = base;
   }
 
+  /** A copy of a node and all below it, no deeper than `depth` below it,
+   *  as an alias's is of its anchor's, each leaf of which `copied` is told,
+   *  or -1 where it's deeper; none past the nodes it keeps, which it stops
+   *  counting too */
+  copy(from: number, depth: number, copied: (from: number, to: number) => void): number {
+    if (depth < 0) return -1;
+    if (this.size >= this.most) return this.node(this.kind[from], 0, 0);
+    const kind = this.kind[from];
+    const id = this.node(kind, this.start[from], this.line[from]);
+    this.name[id] = this.name[from];
+    if (kind !== TAPE_OBJECT && kind !== TAPE_ARRAY) {
+      this.first[id] = this.first[from];
+      copied(from, id);
+      return id;
+    }
+    const base = this.top, at = this.first[from];
+    for (let k = 0, n = this.children[at]; k < n; k++) {
+      const child = this.copy(this.children[at + 1 + k], depth - 1, copied);
+      if (child < 0) return -1;
+      this.push(child);
+    }
+    this.close(id, base);
+    return id;
+  }
+
+  /** An object's line, where it's one it keeps */
+  setLine(id: number, line: number): void { if (id < this.kind.length && this.kind[id] === TAPE_OBJECT) this.line[id] = line; }
+
   /** The index of the name written from `from` to `to`, at `place` among an
    *  object's members at `depth`, which reads as `reads` where that isn't
    *  as written, as a name with an escape or in quotes */

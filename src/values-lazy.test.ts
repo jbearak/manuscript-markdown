@@ -747,7 +747,7 @@ describe('the lazy reader of JSON that gives a key twice', () => {
       if ([...lazy.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate))) counts.twiceInOne++;
     }
     if (process.env.COUNTS) console.log(JSON.stringify(counts));
-    const floors: typeof counts = { lazy: 1450, repeats: 280, differs: 420, rows: 170, named: 330, lists: 360, many: 220, wide: 200, twiceInOne: 450 };
+    const floors: typeof counts = { lazy: 1990, repeats: 380, differs: 420, rows: 170, named: 330, lists: 360, many: 220, wide: 200, twiceInOne: 450 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
 
@@ -977,7 +977,7 @@ describe('the lazy reader of YAML', () => {
     expect(escapes).toBeGreaterThan(40);
   }, 120_000);
 
-  test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet eagerly', () => {
+  test('reads a data frame, an object of objects and a flat mapping lazily, and keys that meet', () => {
     for (const text of [
       '- term: age\n  estimate: 1.5\n  conf.low: 1\n- term: (Intercept)\n  estimate:\n  - 2\n- term: sex\n  std.error: 0.1\n',
       'm1:\n  age:\n  - 1.2\n  n: 3\nm2:\n- term: a\n  estimate: 1.5\n- term: b\n',
@@ -991,7 +991,7 @@ describe('the lazy reader of YAML', () => {
       const eager = flattenYaml(text);
       readTablesEagerly(false);
       const read = flattenYaml(text);
-      expect('lazy' in read).toBe(false);
+      expect('lazy' in read).toBe(true);
       expect(jsonSnapshot(read, [])).toEqual(jsonSnapshot(eager, []));
     }
   });
@@ -3318,11 +3318,11 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-keys-collide', 'term,95% CI,,x._C\na,1,2,3\na.x,4,5,6\n', text => flattenTable(text, ',')],
   ['names-meet', '{' + Array.from({ length: 400 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', flattenJson],
   ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
-  ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
+  ['yaml-flow-collection', 'a: [b: 1]\n', flattenYaml],
   ['yaml-block-scalar', 'a: >+\n  x\n\nb: 1\n', flattenYaml],
-  ['yaml-anchor', 'a: &x 1\nb: 2\n', flattenYaml],
+  ['yaml-anchor', 'a: &x\nb: 2\n', flattenYaml],
   ['yaml-alias', 'a: 1\nb: *x\n', flattenYaml],
-  ['yaml-tag', 'a: !!str 1\n', flattenYaml],
+  ['yaml-tag', 'a: !<x> 1\n', flattenYaml],
   ['yaml-escape', 'a: "x\\qy"\n', flattenYaml],
   ['yaml-multi-line-scalar', 'a: "x\ny"\n', flattenYaml],
   ['yaml-complex-key', '? a\n: 1\n', flattenYaml],

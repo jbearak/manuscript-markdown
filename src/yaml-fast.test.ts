@@ -82,8 +82,8 @@ const DOUBLE_ESCAPES = ['\\n', '\\t', '\\"', '\\\\', '\\/', '\\u00e9', '\\x41', 
 const BAD_ESCAPES = ['\\q', '\\x4', '\\u12', '\\U00110000', '\\', '\\\t'];
 // One-line flow collections plainYamlTree reads, and, in rough text, those
 // it leaves to the package
-const FLOWS = ['[1, 2]', '[]', '{}', '[ ]', '{ }', '[a, \'b c\', "d\\n"]', '[[1, 2], [3]]', '[x, -1, .5, ~, null]', '[a b,c]', '[-x, a#b]', '[{}, []]', '[\'\', ""]'];
-const ROUGH_FLOWS = ['{a: 1}', '&a 1', '*a', '!!str 1', '&b', '"x\\ny"', '[1,]', '[a: 1]', '[a, [b]', '[a', '[a,,b]', '[a #c]', '[? x]', '[- x]', '[a]x', '[a] #c', '[a]#c', '[:x]', '[a, {b}]', '[a\tb]'];
+const FLOWS = ['{a: 1}', '{a: 1, b: x, "c": [2, ~]}', '{a: {b: 1}, c: {}}', '[{a: 1}, {a: 2}]', '{a, b: , c: 1}', '[1,]', '[:x]', '!!str 1', '[1, !!float 2]', '[1, 2]', '[]', '{}', '[ ]', '{ }', '[a, \'b c\', "d\\n"]', '[[1, 2], [3]]', '[x, -1, .5, ~, null]', '[a b,c]', '[-x, a#b]', '[{}, []]', '[\'\', ""]'];
+const ROUGH_FLOWS = ['{a: 1,}', '{a :1}', '{"a" :1}', '{"a":1}', '{<<: 1}', '{? a: 1}', '&a 1', '*a', '! 1', '!<x> 1', '&a &b 1', '&b', '"x\\ny"', '[1,]', '[a: 1]', '[a, [b]', '[a', '[a,,b]', '[a #c]', '[? x]', '[- x]', '[a]x', '[a] #c', '[a]#c', '[:x]', '[a, {b}]', '[a\tb]'];
 
 /** A block scalar's header and lines below it, at `indent`, in clean text
  *  as plainYamlTree reads them, and in rough text past that: kept trailing
@@ -423,6 +423,147 @@ describe('plainYamlTree', () => {
     const started = performance.now();
     expect(packageYamlTree(lines.join('\n') + '\n')).toStrictEqual({ error: 'More than ' + MAX_YAML_NODES + ' values, or lists and mappings, counting each use of an alias' });
     expect(performance.now() - started).toBeLessThan(20_000);
+  }, 120_000);
+});
+
+// Flow collections over lines, anchors, aliases, tags and tabs, as PyYAML
+// writes a tree whose innermost collections it writes so, or one that holds
+// an object twice, and as people write them
+
+const ANCHORS = ['a', 'b', 'id001'];
+
+/** Text before a value: an anchor, a tag, both or none */
+function props(r: Random): string {
+  return (r.chance(0.2) ? '&' + r.pick(ANCHORS) + ' ' : '') + (r.chance(0.12) ? r.pick(['!!str', '!expr', '!!float', '!!python/tuple', '!!python/object/apply:numpy.dtype']) + ' ' : '')
+    + (r.rough && r.chance(0.03) ? r.pick(['&b ', '! ', '!<tag:x> ', '&a: ', '!']) : '');
+}
+
+const valueText = (r: Random): string => r.pick(['1', '1.5', '-2e-05', 'x', 'a b', '~', 'null', '\'q\'', '"d"', '\'it\'\'s\'', '"n\\n"', 'a:b', 'a#b', '-x', '?x', ':x', '\'\'', '\'a\tb\'', '"\t"', ...(r.rough ? ['a\tb', '\t1', '1\t', '1 #\tc', 'a: b', '- x', '&', '*', '*a'] : [])]);
+
+/** A flow collection or scalar in a block at column `at`, `depth` deep */
+function flowText(r: Random, depth: number, at: number): string {
+  const odd = (p: number) => r.rough && r.chance(p);
+  // A place where a line may end, its next more indented than its block
+  const gap = () => r.chance(0.12) ? r.pick(['', '', ' # c', ' # a: "\t', '\n']) + '\n' + spaces(Math.max(0, at + r.pick([1, 2, 2, 4]) - (odd(0.1) ? 2 : 0))) : r.pick(['', '', ' ', '  ']);
+  const kind = r.int(20);
+  if (kind < 3 && (depth || r.rough)) return '*' + r.pick(ANCHORS);
+  if (kind < 12 || depth > 3) {
+    if (r.chance(0.1)) return r.pick(['a long', 'x', '1']) + '\n' + spaces(at + 2) + r.pick(['note that', 'goes on', ...(r.rough ? ['- f', 'g: h', '#i', '[x'] : [])]);
+    return props(r) + (r.chance(0.06) ? r.pick(['\'a\n' + spaces(at + 2) + 'b\'', '"a \n' + spaces(at + 2) + 'b"']) : valueText(r));
+  }
+  const n = r.int(4);
+  const items = Array.from({ length: n }, () => {
+    if (kind < 15) return flowText(r, depth + 1, at);
+    const name = r.pick(['a', 'b c', '"k"', '\'k\'', '1', 'a:b', ...(r.rough ? ['<<', '&a k', '', '? a'] : [])]);
+    return name + (r.chance(0.08) ? '' : r.pick(r.rough ? [': ', ':', ' :', ' : ', ':\n' + spaces(at + 2)] : [': ', ': ', ': ', ' : ', '\n' + spaces(at + 2) + ': ', ':\n' + spaces(at + 2)]) + (r.chance(0.85) ? flowText(r, depth + 1, at) : ''));
+  });
+  const [open, close] = kind < 15 ? '[]' : '{}';
+  return props(r) + open + gap() + items.join(gap() + ',' + gap()) + (n && r.chance(0.08) ? ',' : '') + gap() + close;
+}
+
+/** A block of `count` members or items at column `at`, each a line's start
+ *  and its value, of flow collections, anchors, aliases, tags and blocks */
+function flowBlock(r: Random, at: number, depth: number, seq: boolean): string {
+  return Array.from({ length: 1 + r.int(4) }, () => {
+    const lead = spaces(at) + (seq ? '-' : r.pick(['a', 'b', 'c', '"k"', 'x y', ...(r.rough ? ['&a k', '*a ', '!!str k'] : [])]) + ':');
+    const kind = r.int(10);
+    const trail = r.pick(['', '', '', ' # c', ' # a\tb', ' ']) + '\n';
+    if (kind < 2) return lead + ' *' + r.pick(ANCHORS) + trail;
+    if (kind < 6 || depth > 3) return lead + ' ' + flowText(r, 0, at) + trail;
+    if (kind < 7) return lead + ' ' + props(r) + r.pick(['|\n' + spaces(at + 1) + 'x', '|2-\n' + spaces(at + 3) + 'x', '>-\n' + spaces(at + 2) + 'x\n' + spaces(at + 2) + 'y']) + '\n';
+    const inner = r.chance(0.5), under = at + (inner && !seq && r.chance(0.5) ? 0 : r.pick([1, 2, 2]));
+    return lead + (r.chance(0.5) ? ' ' + props(r) : '') + (r.chance(0.1) ? ' # c' : '') + '\n' + flowBlock(r, under, depth + 1, inner);
+  }).join('');
+}
+
+describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', () => {
+  test.each([1, 2, 3])('gives the package\'s tree and warnings, or leaves the text to it, on 15,000 random texts (seed %d)', seed => {
+    const counts = { clean: 0, flowMaps: 0, overLines: 0, aliases: 0, aliasOfMap: 0, tags: 0, anchoredBlock: 0, tabs: 0, folded: 0, top: 0, redefined: 0 };
+    let clean = 0, rough = 0;
+    for (let i = 1; i <= 15_000; i++) {
+      const r = random(seed * 1_000_000 + i, i % 3 === 0);
+      const top = r.chance(0.1);
+      // Each anchor first, so most aliases have one
+      const text = top ? flowText(r, 1, -1) + '\n' : r.pick(['', '---\n']) + 'f: &a 1\ng: &b {x: 1, y: [2, z]}\nh: &id001\n  x: 1\n  y:\n  - |3-\n     t\n' + flowBlock(r, 0, 0, false);
+      const own = plainYamlTree(text);
+      if (!r.rough) clean++;
+      else if (own) rough++;
+      if (own === undefined) continue;
+      expect({ seed, i, text, read: own }).toStrictEqual({ seed, i, text, read: packageYamlTree(text) });
+      if (r.rough) continue;
+      counts.clean++;
+      if (/\{[^{}\n]*\w: /.test(text)) counts.flowMaps++;
+      if (/[[{,]\s*(?:#.*)?\n +[^\s#]/.test(text)) counts.overLines++;
+      const own_ = text.slice(text.indexOf('- |3-'));
+      if (/\*(?:a|b|id001)/.test(own_)) counts.aliases++;
+      if (/\*id001/.test(own_)) counts.aliasOfMap++;
+      if (/!(?:!|expr)/.test(own_)) counts.tags++;
+      if (/&\w+(?: ![^\s]+)? *(?:#.*)?\n/.test(own_)) counts.anchoredBlock++;
+      if (text.includes('\t')) counts.tabs++;
+      if (/(?:a long|x|1)\n +(?:note|goes)/.test(text)) counts.folded++;
+      if (top) counts.top++;
+      if (/&id001/.test(own_) && /\*id001/.test(own_.slice(own_.indexOf('&id001')))) counts.redefined++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify({ ...counts, cleanAll: clean, rough }));
+    const floors: typeof counts = { clean: 7000, flowMaps: 7000, overLines: 1700, aliases: 4800, aliasOfMap: 2400, tags: 2600, anchoredBlock: 600, tabs: 3500, folded: 1200, top: 150, redefined: 500 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  test('reads what PyYAML writes of nested data and of an object used twice, without the package', () => {
+    // yaml.dump(data, default_flow_style=None), its long flow mappings over
+    // lines, and yaml.dump(data) of one list and one mapping used twice
+    const leaves = 'models:\n  ols: {estimate: 1.25, note: a note long enough that it goes past the eightieth\n      column, se: 0.5}\n  probit: {estimate: -2.5e-05, terms: [age, sex], se: null}\nruns:\n- {id: 1, ok: true}\n- {id: 2, ok: false}\n';
+    const shared = 'a: &id001\n- 1\n- 2\nb: *id001\nm1: &id002\n  n: 100\n  terms: *id001\nm2: *id002\nt: !!python/tuple\n- 1\n- x\n';
+    // One of many objects, each used again
+    const many = Array.from({ length: 1000 }, (_, i) => 'a' + i + ': &id' + i + '\n  n: ' + i + '\nb' + i + ':\n  c: *id' + i + '\n').join('');
+    for (const text of [leaves, shared, many]) {
+      expect(plainYamlTree(text)).toBeDefined();
+      expect(plainYamlTree(text)).toStrictEqual(packageYamlTree(text));
+    }
+  });
+
+  test('gives the package\'s tree for the edges of flow collections, or leaves them to it', () => {
+    // Read without the package
+    for (const text of ['{"a":1,"b":[{"c":"x"},null]}', 'a: [1, # c\n  2]', 'a: {b: x\n\n    y, c: 1}', 'a: !!str x\n  1', 'a: [!expr f(x)\n    + 1]', 'a: {\n  b: 1\n}', '[\n1,\n2\n]\n', 'a: {b, c: }', '- &a\n  x: 1\n- *a']) {
+      expect({ text, read: plainYamlTree(text) }).toStrictEqual({ text, read: packageYamlTree(text) });
+    }
+    // Or not, where the package reads them so
+    for (const text of ['{a: 1,\n---\n b: 2}', '[1,\n...\n2]', 'a: [1,#c\n  2]', 'a: {b\n  : 1}', 'a: {b:\n  , c: 1}', 'a: {b:\n  }', 'a: {"b"\n  :1}', '- &a *b', 'a: &a 1\nb: &b *a', 'a: &a 1\nb: [&b *a]', '- &a - 1', '- &a x: 1', '- &a "x": 1',
+      'a: {b: [1,\n  2\n]}', 'a: {b\n}', 'a: [1, 2]]', 'a: [1}', 'a: [\n', 'a: [1,\n', 'a: {b c\n  d: 1}', 'a: {x: "b\n  c": 1}', 'a: &a', 'a: &a\n', '- !!str\n- 1', 'a: *a\nb: &a 1', 'a: &x 1\n*x : 2', '{a: 1}: 2', 'a: {b: 1}: 2', '[a: 1]', 'a: [*b]', 'a: {b: *a}']) {
+      const read = plainYamlTree(text);
+      if (read) expect({ text, read }).toStrictEqual({ text, read: packageYamlTree(text) });
+    }
+  });
+
+  test('stops at the node limit an alias to aliases stands for, and at the depth limit, as the package does', () => {
+    const levels = (first: string, items: (name: string) => string, n: number) => 'a0: &a0 ' + first + '\n' + Array.from({ length: n }, (_, i) => 'a' + (i + 1) + ': &a' + (i + 1) + ' ' + items('*a' + i) + '\n').join('');
+    const ten = (name: string) => '[' + Array.from({ length: 10 }, () => name).join(', ') + ']';
+    const many = { error: 'More than ' + MAX_YAML_NODES + ' values, or lists and mappings, counting each use of an alias' };
+    for (const [text, error] of [[levels('[]', ten, 30), many], [levels('{x: 1}', ten, 30), many],
+      ['a: &a {' + Array.from({ length: 100_000 }, (_, i) => 'k' + i + ': 1').join(', ') + '}\n' + Array.from({ length: 100_000 }, (_, i) => 'b' + i + ': *a\n').join(''), many]] as const) {
+      const started = performance.now();
+      expect(plainYamlTree(text)).toStrictEqual(error);
+      // Each under 0.1 s
+      expect(performance.now() - started).toBeLessThan(5000);
+    }
+    // Each alias is one deeper than its anchor's collection, and its own item
+    for (const n of [126, 127, 128, 129]) {
+      const text = levels('{x: 1}', name => '{x: ' + name + '}', n);
+      expect({ n, read: yamlTree(text) }).toStrictEqual({ n, read: packageYamlTree(text) });
+    }
+    expect('error' in yamlTree(levels('{x: 1}', name => '{x: ' + name + '}', 129))).toBe(true);
+    expect(plainYamlTree('a: &a [1, *a]\n')).toBeUndefined();
+    expect(yamlTree('a: &a [1, *a]\n')).toStrictEqual({ error: 'Nested more than ' + MAX_VALUE_DEPTH + ' deep' });
+    expect(yamlTree('a: *b\nb: &b 1\n')).toStrictEqual({ error: 'Alias *b has no anchor before it at line 1' });
+  }, 120_000);
+
+  test('reads tabs in comments and quotes in time in their number and the text\'s length', () => {
+    const text = Array.from({ length: 200_000 }, (_, i) => 'k' + i + ': "a' + (i > 199_000 ? '\t' : ' ') + 'b"\n').join('');
+    const started = performance.now();
+    expect(plainYamlTree(text)).toBeDefined();
+    // Under 0.1 s, where a look for the next tab from each string takes minutes
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(plainYamlTree(text + 'x:\t1\n')).toBeUndefined();
   }, 120_000);
 });
 
