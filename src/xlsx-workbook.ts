@@ -203,7 +203,8 @@ export class SheetCells {
   text: string | undefined;
   /** Its style's place in the workbook's `formats`, or -1 */
   style = -1;
-  /** The most cells there can be, of the shortest, <c t="b"/> */
+  /** The most cells there can be, of the shortest, <c t=b>,
+   *  which isn't closed */
   readonly most: number;
   private readonly cursor: XmlCursor;
   private inData = false;
@@ -218,7 +219,7 @@ export class SheetCells {
 
   constructor(xml: Buffer, private readonly strings: number, private readonly styles: number, private readonly date1904: boolean) {
     this.cursor = new XmlCursor(xml);
-    this.most = Math.ceil(xml.length / 10);
+    this.most = Math.ceil(xml.length / 7);
   }
 
   /** To the next cell, false past the last */

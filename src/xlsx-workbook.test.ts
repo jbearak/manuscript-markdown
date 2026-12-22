@@ -3,7 +3,7 @@ import * as XLSX from '@e965/xlsx';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
-import { cellObject, MAX_VALUE_XLSX_INFLATED, valueCell, valueWorkbook } from './xlsx-parser';
+import { cellObject, MAX_VALUE_XLSX_INFLATED, valueCell, valueSheets, valueWorkbook } from './xlsx-parser';
 import { parseNumber } from './xlsx-xml';
 
 // CI takes up to seven times as long as a laptop, past the 5 s a test has
@@ -565,6 +565,25 @@ test('a sheet out of order, read again past a million cells, counts once to the 
   expect(rows.length * 2).toBeGreaterThan(MAX_VALUE_XLSX_INFLATED);
   const book = valueWorkbook(bookOf({ sheets: [{ rows }] }));
   expect([book.truncated, book.sheets[0].cols.length, book.sheets[0].rowNumbers[0]]).toEqual([true, 1_000_000, 0]);
+}, 120_000);
+
+test('cells of the fewest characters XML can be misread as, each a blank boolean, are all counted', () => {
+  // 7 characters each, not closed, which Excel doesn't write
+  const book = valueWorkbook(bookOf({ sheets: [{ rows: '<row>' + '<c t=b>'.repeat(1000) }] }));
+  expect([book.sheets[0].cols.length, valueSheets(book).sheets[0].cells.length, book.truncated]).toEqual([1000, 1000, false]);
+});
+
+test('a cell that shows nothing past the last kept isn\'t one that wasn\'t read', () => {
+  const rows = ('<row>' + '<c><v>1</v></c>'.repeat(1000) + '</row>').repeat(1000);
+  const blank = '<row><c t="str"><v/></c></row>';
+  expect(valueWorkbook(bookOf({ sheets: [{ rows: rows + blank }, { rows: blank }] })).truncated).toBe(false);
+  expect(valueWorkbook(bookOf({ sheets: [{ rows: rows + blank }, { rows: '<row><c><v>1</v></c></row>' }] })).truncated).toBe(true);
+}, 120_000);
+
+test('a sheet out of order, read again past a million cells, keeps its strings once', () => {
+  const rows = Array.from({ length: 1001 }, (_, i) => '<row r="' + (1001 - i) + '">' + '<c t="str"><v>a</v></c>'.repeat(1000) + '</row>').join('');
+  const [{ cells }] = valueWorkbook(bookOf({ sheets: [{ rows }] })).sheets;
+  expect(cells.strings.length).toBe(1_001_000);
 }, 120_000);
 
 test('dates count from 1904 where the workbook says so and an extension of it after has a workbookPr too', () => {
