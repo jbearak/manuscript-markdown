@@ -433,9 +433,18 @@ describe('an interval beside its estimate', () => {
     } finally {
       readTablesEagerly(false);
     }
-    const p = csv('term,score,limits,p.value\nage,0.03,0.01 to 0.05,0.02');
-    expect(show(p, 'age.score')).toEqual({ text: '0.03 (0.01 to 0.05)' });
-    expect(shownValue(p, 'B2', { format: 'est-ci' }, 'cell')).toEqual({ text: '0.03 (0.01 to 0.05)' });
+    for (const heading of ['p.value', 'Std. Err.', 'Sig.', 't', 'z']) {
+      const p = csv('term,score,limits,' + heading + '\nage,0.03,0.01 to 0.05,0.02');
+      expect(show(p, 'age.score')).toEqual({ text: '0.03 (0.01 to 0.05)' });
+      expect(shownValue(p, 'B2', { format: 'est-ci' }, 'cell')).toEqual({ text: '0.03 (0.01 to 0.05)' });
+    }
+  });
+
+  test('the first column can be the competing estimate when there is no label column', () => {
+    const set = csv('M1,L1,M2,L2\n2,1 to 3,2.5,');
+    expect(shownValue(set, 'C2', { format: 'est-ci' }, 'cell').warning).toContain('also fits A2');
+    expect(show(set, '2.M2').warning).toContain('also fits A2');
+    expect(show(set, '2.M2', 'est-ci', { ci: 'left' })).toEqual({ text: '2.5 (1 to 3)' });
   });
 
   test('preview, editor and Word use the same source and keep the shortcode on import', async () => {

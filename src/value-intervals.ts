@@ -227,10 +227,11 @@ function beside(origin: Candidate | undefined, neighbour: Neighbour, side?: Side
   const { bounds, direction } = fits[0];
   // In an estimate/CI/estimate/CI table the last CI may be missing.
   // Don't silently assign the first CI to both estimates. The cell on
-  // the far side is only a check, never a source of limits.
+  // the far side is only a check, never a source of limits. It can
+  // be the first model in column A even if the table uses A as keys.
   const other = neighbour(bounds.lo.from, direction);
-  if (other?.parsed.est && !other.parsed.lo && !other.field.rowLabel && contains(bounds, other.parsed.est)
-      && !readsAsP(other.field.heading ?? '') && !['n', 'se', 'stderror', 'sd', 'df'].includes(other.scale)) {
+  if (other?.parsed.est && !other.parsed.lo && contains(bounds, other.parsed.est)
+      && !readsAsP(other.field.heading ?? '') && !['n', 'se', 'stderr', 'stderror', 'sd', 'df', 'sig', 't', 'z'].includes(other.scale)) {
     return { error: 'The same interval also fits ' + other.name + '. If it belongs to this estimate, use ci=' + direction + '.' };
   }
   return { bounds };
