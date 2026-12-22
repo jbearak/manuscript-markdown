@@ -29,7 +29,7 @@ bun run src/cli.ts trial.docx --output returned
 bun run src/cli.ts sample.md --output trial.pdf
 ```
 
-Look for `trial.docx`, `returned.md`, `returned.bib` and `trial.pdf`. Compare the citation keys in `returned.md` with the entries in `returned.bib`. To build your own executable in `bin/`, run `bun run build:current`.
+Look for `trial.docx`, `returned.md`, `returned.bib` and `trial.pdf`. Compare the citation keys in `returned.md` with the entries in `returned.bib`. To build your own executable in `bin/`, run `bun run build:binary`, which needs Bun 1.5 or later.
 
 ## Usage
 
