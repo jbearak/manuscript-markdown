@@ -616,14 +616,19 @@ describe('an embed of a workbook made to be read slowly', () => {
   });
 
   test('of formats and strings of thousands of characters, in each of 100,000 cells', () => {
-    const rows = (style: string) => Array.from({ length: 1000 }, (_, r) => '<row r="' + (r + 1) + '">' + '<c s="0" t="' + style + '"><v>0</v></c>'.repeat(100) + '</row>').join('');
+    const rows = (style: string) => Array.from({ length: 1000 }, (_, r) => '<row r="' + (r + 1) + '">' + ('<c s="0" t="' + style + '"><v>0</v></c>').repeat(100) + '</row>').join('');
     const formatted = (code: string) => '<numFmts><numFmt numFmtId="200" formatCode="' + code + '"/></numFmts><cellXfs><xf numFmtId="200"/></cellXfs>';
     const strings = '<si><t>' + 'long '.repeat(6000) + '</t></si>';
     for (const code of ['0'.repeat(900), '#,'.repeat(450), '@'.repeat(900), '['.repeat(900), '\\'.repeat(900), 'y;'.repeat(450), '?/'.repeat(450), '0'.repeat(1_000_000)]) {
-      quickly(() => expect(parseXlsx(bookOf({ styles: formatted(code), sheets: [{ rows: rows('n') }] }), { range: 'A1:CV100' }).rows.length).toBe(100));
-      quickly(() => expect(parseXlsx(bookOf({ styles: formatted(code), strings, sheets: [{ rows: rows('s') }] })).rows.length).toBe(1000));
+      quickly(() => expect(parseXlsx(bookOf({ styles: formatted(code), sheets: [{ rows: rows('n') }] }), { range: 'A1:CV100' }).rows[99].cells.length).toBe(100));
+      quickly(() => expect(parseXlsx(bookOf({ styles: formatted(code), strings, sheets: [{ rows: rows('s') }] }), { range: 'A1:B1000' }).rows[999].cells.length).toBe(2));
+      const all = () => parseXlsx(bookOf({ styles: formatted(code), strings, sheets: [{ rows: rows('s') }] }));
+      // Of four sections, the last shows in place of text
+      quickly(() => (code.includes(';') ? expect(all().rows[999].cells.length).toBe(100) : expect(all).toThrow('64 million characters')));
     }
-    quickly(() => parseXlsx(bookOf({ strings: '<si>' + '<r><rPr><b/></rPr><t>a</t></r>'.repeat(300_000) + '</si>', sheets: [{ rows: rows('s') }] })));
+    const runs = '<si>' + '<r><rPr><b/></rPr><t>a</t></r>'.repeat(300_000) + '</si>';
+    quickly(() => expect(parseXlsx(bookOf({ strings: runs, sheets: [{ rows: rows('s') }] }), { range: 'A1:CV2' }).rows[1].cells[99].runs[0].text.length).toBe(300_000));
+    quickly(() => expect(() => parseXlsx(bookOf({ strings: runs, sheets: [{ rows: rows('s') }] }))).toThrow('64 million characters'));
   }, 120_000);
 
   test('of 50 sheets, only those it names inflated', () => {
