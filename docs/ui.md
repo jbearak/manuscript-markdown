@@ -108,6 +108,7 @@ Annotation and change-tracking commands — the Markdown equivalent of tracked c
 | | **Comment and Mark as Addition** | `manuscript-markdown.additionAndComment` |
 | | **Comment and Mark as Deletion** | `manuscript-markdown.deletionAndComment` |
 | | **Comment and Substitution** | `manuscript-markdown.substituteAndComment` |
+| | **Resolve or Reopen Comment** | `manuscript-markdown.toggleCommentResolved` |
 | Markup | **Mark as Addition** | `manuscript-markdown.markAddition` |
 | | **Mark as Deletion** | `manuscript-markdown.markDeletion` |
 | | **Substitution** | `manuscript-markdown.markSubstitution` |

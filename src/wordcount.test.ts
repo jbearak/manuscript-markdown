@@ -710,6 +710,7 @@ describe('countAcceptedWords', () => {
 
   it('keeps highlighted text, drops comments and counts range markers as written', () => {
     expect(countAcceptedWords('a {==b c==}{>>a long comment<<} d')).toBe(4);
+    expect(countAcceptedWords('a {==b c==}{x}{>>a long comment<<} d {x}')).toBe(5);
     expect(countAcceptedWords('{#c1}a b{/c1}{#c1>>note here<<} c')).toBe(3);
     expect(countAcceptedWords('a {#c1} b {/c1} c')).toBe(5);
   });

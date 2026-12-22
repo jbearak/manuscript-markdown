@@ -1,14 +1,15 @@
-import { criticCloserSearch } from './critic-markup';
+import { criticCloserSearch, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 
 /** Whether `ch` is a character of a comment's ID, [a-zA-Z0-9_-] */
 function isIdChar(ch: number): boolean {
   return (ch >= 0x30 && ch <= 0x39) || (ch >= 0x41 && ch <= 0x5A) || (ch >= 0x61 && ch <= 0x7A) || ch === 0x5F || ch === 0x2D;
 }
 
-/** Where the text of the comment whose {>> or {#id>> starts at `at`
- *  starts, or -1 where none does */
+/** Where the text of the comment whose {>> or {#id>>, or the {x} before
+ *  it, starts at `at` starts, or -1 where none does */
 function commentContentStart(text: string, at: number): number {
   if (text.charCodeAt(at) !== 0x7B) return -1; // {
+  if (resolvedMarkerAt(text, at)) return commentContentStart(text, at + RESOLVED_MARKER.length);
   let end = at + 1;
   if (text.charCodeAt(end) === 0x23) { // #
     end++;

@@ -6,6 +6,7 @@ import {
 	TransportKind,
 } from 'vscode-languageclient/node';
 import { changeCommands } from './changes';
+import { toggleResolved } from './resolve-comment';
 import * as formatting from './formatting';
 import { formattingCommands } from './formatting-commands';
 import * as author from './author';
@@ -699,7 +700,8 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('manuscript-markdown.deletionAndComment', () => {
 			const authorName = author.getFormattedAuthorName();
 			return applyComment(formatting.deletionAndComment, authorName);
-		})
+		}),
+		vscode.commands.registerCommand('manuscript-markdown.toggleCommentResolved', () => toggleResolved(vscode))
 	);
 
 	// Register Markdown formatting commands

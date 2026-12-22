@@ -30,7 +30,7 @@ import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
-import { criticPayloadRanges } from './critic-markup';
+import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
@@ -112,6 +112,7 @@ export interface Comment {
   /** Whether its author or text held a comment's opener or closer, which
    *  inertCommentMarkers broke */
   markersBroken?: boolean;
+  resolved?: boolean;      // whether its thread is marked resolved
   replies?: CommentReply[];
   consecutiveReplies?: boolean; // true when original MD used consecutive {>>...<<} format for replies
 }
@@ -1022,6 +1023,16 @@ export class RunsAfter {
     return item?.type === 'math' && !item.display;
   }
 
+  /** Whether a comment on no text comes first, whose body then follows the
+   *  text of the run before, but for empty runs */
+  get commentFirst(): boolean {
+    if (this.prefix || !this.runs) return false;
+    const { items } = this.runs;
+    let k = this.runs.at;
+    while (items[k]?.type === 'text' && (items[k] as ContentItem & { type: 'text' }).text === '' && !isCommentPoint(items[k])) k++;
+    return !!items[k] && isCommentPoint(items[k]);
+  }
+
   /** Whether two = are next to each other, which can close a highlight, in
    *  these or after them in their block, as in a comment's body or past a
    *  display equation */
@@ -1337,7 +1348,9 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
       // text reads back the same each time
       // A {@ would start a change's credit after one
       if (next === undefined || /^(?:\+\+|--|~~|>>|==|#|\/|@)/.test(text.slice(i + 1, i + 3))
-        || /^[ \t]+$/.test(text.slice(i + 1)) && (!after || after.blank)) escaped.add(i);
+        || /^[ \t]+$/.test(text.slice(i + 1)) && (!after || after.blank)
+        // Right before a comment, {x} would mark it resolved
+        || text.slice(i) === RESOLVED_MARKER && after?.commentFirst) escaped.add(i);
     } else if (c === '<') {
       // An HTML comment, which export hides, or an autolink
       COMMENT_OR_AUTOLINK_AT.lastIndex = i;
@@ -4718,6 +4731,19 @@ export async function extractCommentThreads(data: Uint8Array | JSZip): Promise<M
     }
   }
   return threads;
+}
+
+/** The paraIds of the comments word/commentsExtended.xml marks resolved */
+export async function extractResolvedComments(data: Uint8Array | JSZip): Promise<Set<string>> {
+  const resolved = new Set<string>();
+  const zip = data instanceof JSZip ? data : await loadZip(data);
+  const parsed = await readZipXml(zip, 'word/commentsExtended.xml');
+  if (!parsed) return resolved;
+  for (const node of findAllDeep(parsed, 'w15:commentEx')) {
+    const paraId = xmlHexId(node?.[':@']?.['@_w15:paraId'] ?? '');
+    if (paraId && /^(?:1|true|on)$/.test(String(node?.[':@']?.['@_w15:done'] ?? ''))) resolved.add(paraId);
+  }
+  return resolved;
 }
 
 /**
@@ -12399,16 +12425,21 @@ function formatCommentAttribution(author: string | undefined, date: string | und
   return '@' + trimmedAuthor + formatDateSuffix(date, timezone) + ' | ' + text;
 }
 
+/** The {x} that marks a comment's thread resolved, before its opener */
+function resolvedPrefix(c: Comment): string {
+  return c.resolved ? RESOLVED_MARKER : '';
+}
+
 function formatCommentBody(_cid: string, c: Comment, timezone?: string): string {
   if (c.consecutiveReplies && c.replies && c.replies.length > 0) {
     // Consecutive format: each reply is a separate {>>...<<} block
-    let body = `{>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}<<}`;
+    let body = `${resolvedPrefix(c)}{>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}<<}`;
     for (const reply of c.replies) {
       body += `{>>${formatCommentAttribution(reply.author, reply.date, reply.text, timezone)}<<}`;
     }
     return body;
   }
-  let body = `{>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}`;
+  let body = `${resolvedPrefix(c)}{>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}`;
   if (c.replies && c.replies.length > 0) {
     for (const reply of c.replies) {
       body += `\n  {>>${formatCommentAttribution(reply.author, reply.date, reply.text, timezone)}<<}`;
@@ -12423,13 +12454,13 @@ function formatCommentBody(_cid: string, c: Comment, timezone?: string): string 
 function formatCommentBodyWithId(cid: string, c: Comment, timezone?: string): string {
   if (c.consecutiveReplies && c.replies && c.replies.length > 0) {
     // Consecutive format: each reply is a separate {>>...<<} block
-    let body = `{#${cid}>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}<<}`;
+    let body = `${resolvedPrefix(c)}{#${cid}>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}<<}`;
     for (const reply of c.replies) {
       body += `{>>${formatCommentAttribution(reply.author, reply.date, reply.text, timezone)}<<}`;
     }
     return body;
   }
-  let body = `{#${cid}>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}`;
+  let body = `${resolvedPrefix(c)}{#${cid}>>${formatCommentAttribution(c.author, c.date, c.text, timezone)}`;
   if (c.replies && c.replies.length > 0) {
     for (const reply of c.replies) {
       body += `\n  {>>${formatCommentAttribution(reply.author, reply.date, reply.text, timezone)}<<}`;
@@ -19875,7 +19906,7 @@ function buildMarkdownOnce(
       : entry.type === 'html_comment' ? markdownComment(entry.text, items[k + 1]?.type === 'html_comment') : '').join('').trim();
     if (amongOwnComments && solid[0]?.type === 'html_comment' && solid[solid.length - 1].type === 'html_comment'
       && items.every(entry => entry.type !== 'text' || !/[\n\r]/.test(entry.text))
-      && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && /-->(?:\{\/[^}\s]+\}|\{>>(?:(?!<<\})[\s\S])*<<\})*[ \t]*$/.test(textOut)
+      && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && /-->(?:\{\/[^}\s]+\}|(?:\{x\})?\{>>(?:(?!<<\})[\s\S])*<<\})*[ \t]*$/.test(textOut)
       && (/^<!--[\s\S]*?-->\s*$/.test(ownComments) || /^[ \t]*\{#/.test(textOut) && /^<!---?>$/.test(ownComments))) {
       // In ID syntax, {#1}<!-- c -->{/1}, the comments are a paragraph, not
       // an HTML block, which a line end alone joins to the paragraphs around
@@ -19952,7 +19983,7 @@ function buildMarkdownOnce(
       const revType = revision.type;
       // Comments, their anchors or range markers before the revision's text,
       // or as all of the heading's
-      const afterComments = /^(?:\{==|\{#[^}\s]+\}|\{>>[\s\S]*?<<\})+(?:\{(\+\+|--)|$)/.exec(textOut);
+      const afterComments = /^(?:\{==|\{#[^}\s]+\}|(?:\{x\})?\{>>[\s\S]*?<<\})+(?:\{(\+\+|--)|$)/.exec(textOut);
       if (!whole) {
         textOut = marker + textOut;
       } else if (openMatch) {
@@ -20885,9 +20916,10 @@ type AwaitedRecord<T extends Record<string, PromiseLike<unknown>>> = {
  *  comments, whose bodies it writes, the notes' citations, and the custom
  *  styles, which go in the frontmatter */
 async function documentContentInputs(zip: JSZip, imageFolder?: string) {
-  const { comments, threads, zoteroCitations, footnoteCitations, endnoteCitations, footnoteCrossRefMapping, storedCustomStyles, sections, numbering, rels, styleLayouts, blockquotePlaces } = await allNamed({
+  const { comments, threads, resolved, zoteroCitations, footnoteCitations, endnoteCitations, footnoteCrossRefMapping, storedCustomStyles, sections, numbering, rels, styleLayouts, blockquotePlaces } = await allNamed({
     comments: extractComments(zip),
     threads: extractCommentThreads(zip),
+    resolved: extractResolvedComments(zip),
     zoteroCitations: extractZoteroCitations(zip),
     footnoteCitations: extractZoteroCitations(zip, 'word/footnotes.xml'),
     endnoteCitations: extractZoteroCitations(zip, 'word/endnotes.xml'),
@@ -20901,6 +20933,8 @@ async function documentContentInputs(zip: JSZip, imageFolder?: string) {
   });
   // Group reply comments under their parents and get IDs to exclude from ranges
   const replyIds = groupCommentThreads(comments, threads);
+  // Word resolves a thread, by its first comment
+  for (const comment of comments.values()) if (comment.paraId && resolved.has(comment.paraId)) comment.resolved = true;
   const commentBodies = new Set(comments.keys());
   // One key for each item, wherever it's cited, and a .bib entry for it: the
   // body's items take theirs first, then the footnotes', then the endnotes'

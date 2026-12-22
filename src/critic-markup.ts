@@ -369,12 +369,12 @@ function moveLeadingBreakOutsideCritic(analysis: CriticLeadingBreakAnalysis): Cr
     return isInTableCell(markdown, offset, tableRegions, joinedEnd);
   };
   const transformed = markdown.replace(
-    /(\{\+\+|\{--|\{~~|\{==|\{>>)(\n(?:[ \t]*(?:>[ \t]*)?\n)?)([ \t]*(?:(?:>[ \t]*)+)?)/g,
+    /(\{\+\+|\{--|\{~~|\{==|(?:\{(?<!(?<!\\)(?:\\\\)*\\\{)x\})?\{>>)(\n(?:[ \t]*(?:>[ \t]*)?\n)?)([ \t]*(?:(?:>[ \t]*)+)?)/g,
     (full, open: string, leadingBreak: string, nextPrefix: string, offset: number) => {
       if (isInsideCodeRegion(offset, inertRegions) || isInsideCodeRegion(offset, inlineHtmlRegions) || isEscapedAt(markdown, offset) ||
           isInsideCodeRegion(offset, mathRegions) || isInsideCodeRegion(offset, listRegions)) return full;
       const contentStart = offset + open.length;
-      const closePos = open === '{>>'
+      const closePos = open.endsWith('{>>')
         ? closers.matching(contentStart)
         : closers.next(open === '{++' ? '++}' : open === '{--' ? '--}' : open === '{==' ? '==}' : '~~}', contentStart);
       if (closePos === -1 || inTableCell(offset)) return full;
@@ -475,6 +475,21 @@ function blankWithoutQuotePrefixes(text: string, start: number, end: number, dep
     }
     i = after;
   }
+}
+
+/** What marks a comment's thread resolved, right before the comment's
+ *  opener, as {x}{>>note<<} or {x}{#1>>note<<} */
+export const RESOLVED_MARKER = '{x}';
+
+const RESOLVED_MARKER_BEFORE_COMMENT = /\{x\}(?=\{(?:#[a-zA-Z0-9_-]+)?>>)/y;
+
+/** Whether the { at `at` starts the {x} of a resolved comment: right before
+ *  a comment's opener, and after no backslash that escapes it. Anywhere
+ *  else {x} is text. */
+export function resolvedMarkerAt(src: string, at: number): boolean {
+  if (src.charCodeAt(at + 1) !== 0x78 /* x */) return false;
+  RESOLVED_MARKER_BEFORE_COMMENT.lastIndex = at;
+  return RESOLVED_MARKER_BEFORE_COMMENT.test(src) && !isEscapedAt(src, at);
 }
 
 /**
@@ -651,6 +666,11 @@ interface CriticOpener {
 function findNextCriticOpener(src: string, pos: number): CriticOpener | undefined {
   for (let i = pos; i < src.length - 2; i++) {
     if (src.charCodeAt(i) !== 0x7B) continue; // {
+    if (resolvedMarkerAt(src, i)) {
+      // A resolved comment starts at its {x}
+      const comment = findNextCriticOpener(src, i + RESOLVED_MARKER.length)!;
+      return { ...comment, index: i, open: RESOLVED_MARKER + comment.open };
+    }
     const markerChar = src.charCodeAt(i + 1);
     if (src.charCodeAt(i + 2) === markerChar) {
       if (markerChar === 0x2B) return { index: i, open: '{++', close: '++}' };

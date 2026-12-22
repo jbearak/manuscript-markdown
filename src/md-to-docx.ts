@@ -133,7 +133,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
   caution: '⛒',
 };
 
-import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
+import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup, RESOLVED_MARKER } from './critic-markup';
 import { crossRefLabel } from './citation-syntax';
 import { readValues, resolveValue, usesVar, VALUE_FIELD, type ValueSet } from './values';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
@@ -782,6 +782,7 @@ interface CommentEntry {
   text: string;
   paraId: string;            // generated 8-hex-char ID
   parentParaId?: string;     // set for replies
+  resolved?: true;           // its thread is marked resolved
 }
 
 // What a state's comments and replies' ranges hold, by id, kept by each
@@ -1654,7 +1655,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         const date = normalizeToUtcIso(nextRun.date || '', state.timezone);
         const commentBody = nextRun.commentText || '';
         const parentParaId = generateParaId(state);
-        state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId });
+        state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId, resolved: nextRun.resolved });
         state.hasComments = true;
         // Store allocated reply IDs so anchor generation uses exact IDs
         // (not commentId+1 which could drift if generateInlineCriticContent
@@ -1677,6 +1678,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         let absorbedConsecutiveReply = false;
         while (ri + 1 < inputRuns.length && inputRuns[ri + 1].type === 'critic_comment') {
           const replyRun = inputRuns[ri + 1];
+          if (replyRun.resolved) state.warnings.push(RESOLVED_REPLY_WARNING);
           const replyId = state.commentId++;
           consecutiveReplyIds.push(replyId);
           const replyParaId = generateParaId(state);
@@ -1751,7 +1753,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const commentBody = run.commentText || '';
       const parentParaId = generateParaId(state);
 
-      state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId });
+      state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId, resolved: run.resolved });
       state.hasComments = true;
 
       // Generate reply entries — store allocated IDs for anchor generation
@@ -1884,7 +1886,8 @@ function addIdCommentBody(run: MdRun, state: DocxGenState): void {
     const date = normalizeToUtcIso(run.date || '', state.timezone);
     const commentBody = run.commentText || '';
     const parentParaId = generateParaId(state);
-    state.comments.push({ id: numericId, author, date, text: commentBody, paraId: parentParaId });
+    state.comments.push({ id: numericId, author, date, text: commentBody, paraId: parentParaId, resolved: run.resolved });
+    if (run.resolvedReply) state.warnings.push(RESOLVED_REPLY_WARNING);
     if (run.consecutiveReplies) state.consecutiveReplyParaIds.add(parentParaId);
 
     // Generate reply comment entries (reply IDs may have been
@@ -2596,7 +2599,7 @@ function commentMarkdown(run: MdRun, id: string | undefined): string {
   const reply = (k: number): string => '{>>' + header(replies[k].author, replies[k].date) + replies[k].text
     + (children.get(k) ?? []).map(child => ' ' + reply(child)).join('') + '<<}';
   const top = (children.get(undefined) ?? []).map(reply);
-  const open = '{' + (id !== undefined ? '#' + id : '') + '>>' + header(run.author, run.date) + (run.commentText ?? '');
+  const open = (run.resolved ? RESOLVED_MARKER : '') + '{' + (id !== undefined ? '#' + id : '') + '>>' + header(run.author, run.date) + (run.commentText ?? '');
   return run.consecutiveReplies ? open + '<<}' + top.join('') : open + top.map(r => ' ' + r).join('') + '<<}';
 }
 
@@ -3477,15 +3480,18 @@ function endnotesXml(entries: FootnoteEntry[]): string {
   xml += '</w:endnotes>';
   return xml;
 }
+const RESOLVED_REPLY_WARNING = 'A {x} before a reply was ignored: Word resolves a whole thread, so put {x} before the thread\'s first comment.';
+
 function commentsExtendedXml(comments: CommentEntry[]): string {
   let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   xml += '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w15">';
+  // Word marks each reply of a resolved comment done with it. A reply comes
+  // after the comment it's to
+  const done = new Set<string>();
   for (const c of comments) {
-    if (c.parentParaId) {
-      xml += '<w15:commentEx w15:paraId="' + c.paraId + '" w15:paraIdParent="' + c.parentParaId + '" w15:done="0"/>';
-    } else {
-      xml += '<w15:commentEx w15:paraId="' + c.paraId + '" w15:done="0"/>';
-    }
+    if (c.resolved || c.parentParaId && done.has(c.parentParaId)) done.add(c.paraId);
+    xml += '<w15:commentEx w15:paraId="' + c.paraId + '"' + (c.parentParaId ? ' w15:paraIdParent="' + c.parentParaId + '"' : '')
+      + ' w15:done="' + (done.has(c.paraId) ? 1 : 0) + '"/>';
   }
   xml += '</w15:commentsEx>';
   return xml;
@@ -5873,7 +5879,7 @@ export async function convertMdToDocx(
   // Word gets the comments' part where it gets a comment, which a range
   // whose ID has no body doesn't give it (see prescanCommentIds)
   state.hasComments = state.comments.length > 0;
-  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId);
+  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId || c.resolved);
   const hasThreadedComments = hasCommentsExtended;
   const hasCommentsIds = hasThreadedComments;
   const hasCommentsExtensible = hasThreadedComments;

@@ -44,7 +44,6 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 ## Known limitations
 
 - Word’s tracked formatting changes are accepted on import with a warning. [Check what survives conversion](docs/converter.md#known-limitations).
-- You can delete a comment in Markdown, but you can’t mark it resolved.
 - Multi-line annotations in the preview need to start at the beginning of a line. Word conversion and navigation work independently of this restriction.
 
 ## License

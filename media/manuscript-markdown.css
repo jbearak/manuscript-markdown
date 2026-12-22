@@ -88,6 +88,21 @@ th.manuscript-markdown-changed::before {
   border-bottom: 1px dotted var(--vscode-descriptionForeground);
 }
 
+/* A resolved thread, by the first line of its text (RESOLVED_COMMENT in the
+   plugin): its text loses the highlight, and its point shows a check */
+.manuscript-markdown-highlight[data-comment^="\2713  Resolved\A "],
+body.vscode-dark .manuscript-markdown-highlight[data-comment^="\2713  Resolved\A "] {
+  background-color: transparent;
+  border-bottom: 1px dotted color-mix(in srgb, var(--vscode-descriptionForeground, currentColor) 50%, transparent);
+}
+.manuscript-markdown-comment-range[data-comment^="\2713  Resolved\A "],
+body.vscode-dark .manuscript-markdown-comment-range[data-comment^="\2713  Resolved\A "] {
+  border-bottom-color: color-mix(in srgb, var(--vscode-descriptionForeground, currentColor) 50%, transparent);
+}
+.manuscript-markdown-comment-indicator[data-comment^="\2713  Resolved\A "]::after {
+  content: "\2713";
+}
+
 /* Citation: its text as Word shows it, its popup hidden in the page, which
    the preview script shows a copy of on hover */
 .manuscript-markdown-citation {

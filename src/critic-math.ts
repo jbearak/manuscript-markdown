@@ -1,6 +1,6 @@
 import { criticSpanAt } from './inline-syntax';
 import type { RevisionMetadata } from './revision-metadata';
-import { restoreCriticLineBreaks } from './critic-markup';
+import { resolvedMarkerAt, restoreCriticLineBreaks } from './critic-markup';
 import { isEscapedAt } from './math-delimiters';
 
 export type CriticMathPart = (
@@ -35,7 +35,8 @@ export function splitCriticMarkupInMath(src: string): CriticMathPart[] | undefin
   };
 
   while (pos < src.length - 2) {
-    if (src.charAt(pos) !== '{' || isEscapedAt(src, pos)) {
+    // A {x} is LaTeX's, as in e^{x}{>>note<<}
+    if (src.charAt(pos) !== '{' || isEscapedAt(src, pos) || resolvedMarkerAt(src, pos)) {
       pos++;
       continue;
     }

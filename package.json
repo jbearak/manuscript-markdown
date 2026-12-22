@@ -117,6 +117,10 @@
         "title": "Comment and Mark as Deletion"
       },
       {
+        "command": "manuscript-markdown.toggleCommentResolved",
+        "title": "Resolve or Reopen Comment"
+      },
+      {
         "command": "manuscript-markdown.formatBold",
         "title": "Bold"
       },
@@ -745,6 +749,11 @@
           "command": "manuscript-markdown.substituteAndComment",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_manuscript-markdown@4"
+        },
+        {
+          "command": "manuscript-markdown.toggleCommentResolved",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "1_manuscript-markdown@5"
         },
         {
           "command": "manuscript-markdown.markAddition",

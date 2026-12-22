@@ -1482,7 +1482,7 @@ function parseManuscriptMarkdown(state: StateInline, silent: boolean): boolean {
       const tokenOpen = state.push('manuscript_markdown_comment_open', 'span', 1);
       tokenOpen.attrSet('class', 'manuscript-markdown-comment');
       const commentText = commentTooltipText(restoreCriticLineBreaks(content));
-      tokenOpen.meta = span.id === undefined ? { commentText } : { id: span.id, commentText };
+      tokenOpen.meta = { ...(span.id === undefined ? {} : { id: span.id }), commentText, ...(span.resolved ? { resolved: true } : {}) };
       // Add parsed inline content to allow nested Markdown processing
       addInlineContent(state, content, inlineSourceOffset(state, span.contentStart));
       state.push('manuscript_markdown_comment_close', 'span', -1);
@@ -1542,6 +1542,10 @@ function matchingCommentClose(children: Token[], open: number): number {
   return closeIdx;
 }
 
+/** What the tooltip shows before a resolved thread's text, by which the
+ *  stylesheet dims what it's on (manuscript-markdown.css) */
+const RESOLVED_COMMENT = '\u2713 Resolved\n';
+
 /** The texts of the comments with no ID right after the comment_close at
  *  `close`, each right after the one before, as {#1>>note<<}{>>a<<}{>>b<<},
  *  which export reads as replies to the comment that closes there, and the
@@ -1582,7 +1586,7 @@ function associateCommentsRule(state: StateCore): void {
       if (!child.meta?.id) continue;
       const { texts, end } = repliesAfter(children, at);
       const thread = [child.meta.commentText, ...texts].filter(Boolean).join('\n');
-      if (thread) commentIdMap.set(child.meta.id, thread);
+      if (thread) commentIdMap.set(child.meta.id, child.meta.resolved ? RESOLVED_COMMENT + thread : thread);
       at = end;
     }
   }
@@ -1663,6 +1667,9 @@ function associateCommentsRule(state: StateCore): void {
           continue;
         }
 
+        // A reply's {x} marks nothing, as its thread's first comment has it
+        const shownText = children[i].meta?.resolved ? RESOLVED_COMMENT + commentText : commentText;
+
         // Right after a comment on an element, a reply to it
         if (replyTo) {
           replyTo.attrSet('data-comment', replyTo.attrGet('data-comment') + '\n' + commentText);
@@ -1684,7 +1691,7 @@ function associateCommentsRule(state: StateCore): void {
             // right after it, as export reads it (replyTo): after a space,
             // it's one of its own
             if (!openToken.attrGet('data-comment')) {
-              openToken.attrSet('data-comment', commentText);
+              openToken.attrSet('data-comment', shownText);
               replyTo = openToken;
               i = closeIdx + 1;
               continue;
@@ -1694,7 +1701,7 @@ function associateCommentsRule(state: StateCore): void {
 
         // Standalone comment — create indicator token
         const indicator = new state.Token('manuscript_markdown_comment_indicator', 'span', 0);
-        indicator.attrSet('data-comment', commentText);
+        indicator.attrSet('data-comment', shownText);
         newChildren.push(indicator);
         i = closeIdx + 1;
         continue;

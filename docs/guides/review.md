@@ -62,4 +62,10 @@ To reply, put a second comment immediately after the comment on the selected tex
 {==south garden==}{>>Check the site name.<<}{>>Confirmed against the field notes.<<}
 ```
 
+When a discussion is settled, put the cursor in the comment or its highlighted text and choose **Markdown Annotations → Resolve or Reopen Comment**. This adds `{x}` before the comment, and Word shows the thread as resolved. Choose the command again to reopen it.
+
+```markdown
+{==south garden==}{x}{>>Check the site name.<<}{>>Confirmed against the field notes.<<}
+```
+
 To remove the whole discussion, replace that example with `south garden`. If your comments use IDs, see [overlapping comments](../criticmarkup.md#overlapping-comments) before removing markers. To keep the review history, save a copy before removing annotations.

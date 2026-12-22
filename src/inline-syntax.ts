@@ -10,7 +10,7 @@ import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import { isCaptionLabelId, tableCaptionSource } from './captions';
 import { citationEnd, crossRefAt, type CrossRefSource } from './citation-syntax';
-import { criticCloserSearchOf } from './critic-markup';
+import { criticCloserSearchOf, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 
 type InlineState = Pick<StateInline, 'src' | 'posMax'>;
 
@@ -22,8 +22,10 @@ export type CriticSpan =
   | { kind: 'addition' | 'deletion' | 'highlight'; metadata?: RevisionMetadata; contentStart: number; contentEnd: number; end: number }
   /** `separator` is where the first ~> is, which splits the old text from the new */
   | { kind: 'substitution'; metadata?: RevisionMetadata; contentStart: number; separator: number; contentEnd: number; end: number }
-  /** `id` for {#id>>...<<}, the body of the comment whose range {#id} and {/id} mark */
-  | { kind: 'comment'; id?: string; contentStart: number; contentEnd: number; end: number }
+  /** `id` for {#id>>...<<}, the body of the comment whose range {#id} and
+   *  {/id} mark; `resolved` for one with {x} right before it, where the span
+   *  then starts */
+  | { kind: 'comment'; id?: string; resolved?: true; contentStart: number; contentEnd: number; end: number }
   /** `id` as the comment's: a caption's label, as {#fig-map}, which no
    *  comment's range has (see captions.ts), gets a # before it, so it marks
    *  no range */
@@ -69,6 +71,10 @@ export function referencesInChange(src: string, references?: Record<string, unkn
 export function criticSpanAt(state: InlineState, start: number): CriticSpan | undefined {
   const { src, posMax: max } = state;
   if (src.charCodeAt(start) !== 0x7B /* { */) return undefined;
+  if (resolvedMarkerAt(src, start)) {
+    const comment = criticSpanAt(state, start + RESOLVED_MARKER.length);
+    return comment?.kind === 'comment' ? { ...comment, resolved: true } : undefined;
+  }
   const closers = criticCloserSearchOf(state);
   const marker = src.slice(start + 1, start + 3);
   const closed = (closerAt: number) => closerAt !== -1 && closerAt + 3 <= max;
@@ -256,7 +262,8 @@ export function formatHighlightAt(state: InlineState, start: number): FormatHigh
   if (contentEnd === -1) return undefined;
   let end = contentEnd + 2;
   let color: string | undefined;
-  if (end < max && src.charCodeAt(end) === 0x7B /* { */) {
+  // The {x} of a resolved comment right after it is no color
+  if (end < max && src.charCodeAt(end) === 0x7B /* { */ && !resolvedMarkerAt(src, end)) {
     const closeBrace = src.indexOf('}', end + 1);
     if (closeBrace !== -1 && closeBrace < max && COLOR_RE.test(src.slice(end + 1, closeBrace))) {
       color = src.slice(end + 1, closeBrace);
