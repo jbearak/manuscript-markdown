@@ -92,7 +92,7 @@ export function createRdsReader(access: () => RdsAccess, converter: () => RdsCon
       const stopped = new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
       // Again while any is pending, as one read may change while R reads
       // another, but not forever where one changes as fast as it's read
-      for (let tries = 0; tries < 100 && !signal?.aborted; tries++) {
+      for (let tries = 0; tries < paths.length + 100 && !signal?.aborted; tries++) {
         const path = paths.find(isPending);
         if (path === undefined) break;
         await Promise.race([converter().settled(path), stopped]);

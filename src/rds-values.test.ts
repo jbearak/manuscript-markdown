@@ -248,6 +248,15 @@ unix('an .rds values file', () => {
     expect(shows(resolver)).toBe('changed');
   });
 
+  test('is waited for however many are listed', async () => {
+    fake(WRITES);
+    const files = Array.from({ length: 105 }, (_, i) => join(dir, 'm' + i + '.rds'));
+    files.forEach((file, i) => fs.writeFileSync(file, String(i)));
+    const { reader } = reading();
+    await reader.ready(files);
+    expect(files.filter(file => !('file' in reader.json(file)!))).toEqual([]);
+  });
+
   test('is read only where the setting is true, not some text', () => {
     expect([true, false, undefined, 'false', 'true', 1, null].map(setting => rdsAccessOf(setting, true))).toEqual(['on', 'off', 'off', 'off', 'off', 'off', 'off']);
     expect([true, 'true', false].map(setting => rdsAccessOf(setting, false))).toEqual(['untrusted', 'off', 'off']);
