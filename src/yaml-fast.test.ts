@@ -586,6 +586,14 @@ describe('plainYamlTree, of flow collections, anchors, aliases, tags and tabs', 
     expect(yamlTree('a: *b\nb: &b 1\n')).toStrictEqual({ error: 'Alias *b has no anchor before it at line 1' });
   }, 120_000);
 
+  test('leaves a file whose merge lists take it past the limit for the package to count', () => {
+    // 340,000 mappings, each of a list of one, which the package's tree has
+    // no list for: 680,001 of them, not 1,020,001
+    const lists = '- <<: [{k0: 1}]\n'.repeat(340_000);
+    expect(plainYamlTree(lists)).toBeUndefined();
+    expect('error' in yamlTree(lists)).toBe(false);
+  }, 120_000);
+
   test('leaves a quoted string with a line that may start a document to the package, in a flow collection too', () => {
     for (const text of ['["a\n--- b", 1]\n', '{a: "x\n---\n y", b: 2}\n', '{a: \'x\n--- y\'}\n', '["a\n... b", 1]\n', '{a: "x\n...\n y"}\n']) {
       expect(plainYamlTree(text)).toBeUndefined();

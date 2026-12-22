@@ -1131,7 +1131,15 @@ export function plainYamlTape(text: string, notPlain?: (reason: YamlNotPlain) =>
     notPlain?.(tabs && tabsRead < tabs ? 'tab-or-control' : reason ?? (col === -2 ? 'documents' : 'other'));
     return undefined;
   }
-  if (tape.size - tape.containers > MAX_YAML_NODES || tape.containers > MAX_YAML_NODES) return { error: TOO_MANY_NODES };
+  if (tape.size - tape.containers > MAX_YAML_NODES || tape.containers > MAX_YAML_NODES) {
+    // The tape counts the lists of merge keys too, which the package's tree
+    // hasn't, so it's the package's to count
+    if (merges) {
+      notPlain?.('merge-key');
+      return undefined;
+    }
+    return { error: TOO_MANY_NODES };
+  }
   return tape.finish(leafReader(indents), YAML_READS);
 }
 
