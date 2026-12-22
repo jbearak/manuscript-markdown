@@ -32,6 +32,16 @@ function random(seed: number) {
   };
 }
 
+/** Puts `list` in a random order: not by sort(), whose calls of its
+ *  comparison, and so the numbers drawn, are each platform's own */
+function shuffle<T>(list: T[], next: () => number): T[] {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
 const KEYS = ['age', 'sex', 'wt', 'hp', 'x', 'y', 'a.b', 'estimate', 'b', '(Intercept)', 'group 1', 'r1', 'r2', 'r3', 'n', ''];
 const NAMES = ['estimate', 'std.error', 'p.value', 'conf.low', 'conf.high', 'n', 'mean', 'sd', 'value', 'c1', 'c2', 'c3', '2019', 'part', 'term', 'statistic', 'ci', 'lo', 'hi', '', 'x:y', 'interval', '95% CI', 'conf', 'period'];
 const VALUES = ['1', '0.5', '-2.25', '.497', '-.3', '1e-5', 'abc', '', ' 3 ', '="1,2"', '"a,b"', '"line\nbreak"', 'NA', '0', '1250'];
@@ -708,7 +718,7 @@ function twiceText(next: () => number, depth = 0): string {
   if (r < 0.8) {
     // Records by their terms, each its own, but one that's another's start,
     // a place or a field's name
-    const terms = ['a', 'b', 'a.b', '0.a', '1.a', 'b.a', '<6', 'x', 'a.1'].sort(() => next() - 0.5);
+    const terms = shuffle(['a', 'b', 'a.b', '0.a', '1.a', 'b.a', '<6', 'x', 'a.1'], next);
     return '[' + terms.slice(0, pick([1, 1, 2, 2, 3])).map(term => object(['"term":"' + term + '"'])).join(',') + ']';
   }
   return object();
@@ -2375,7 +2385,7 @@ function modelsTable(next: () => number): string {
   const statistics = pick([['estimate'], ['estimate', 'std.error'], ['estimate', 'conf.low', 'conf.high'], ['std.error', 'estimate'], ['estimate', '']]);
   const value = () => pick(['1', '0.25', '-2.5', '(0.03)', '(1.5)', '', '***', '1.2***', '("a")', '2019-01-02', '(a)']);
   const rows = terms.flatMap(term => statistics.filter(() => next() < 0.95).map(statistic => ['estimates', term, statistic]));
-  if (next() < 0.1) rows.sort(() => next() - 0.5);
+  if (next() < 0.1) shuffle(rows, next);
   if (next() < 0.15 && rows.length) rows.push(pick(rows));
   for (const term of someOf(next, ['Num.Obs.', 'R2', 'AIC', ...(wild ? ['x', 'R2 '] : [])])) if (next() < 0.7) rows.push(['gof', term, '']);
   if (wild && next() < 0.3) rows.push(pick([['', 'x', 'estimate'], ['notes', 'x', ''], ['']]));
