@@ -23,12 +23,13 @@ import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
 import { MAX_VALUES_FILE_BYTES, rdsFilesOf, readsDependency, SCRIPT_GLOB } from './values';
-import { createRdsReader, rdsAccessOf, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsRead } from './rds-values';
+import { createRdsReader, rdsAccessOf, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsFile, type RdsRead } from './rds-values';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
-import type { EmbedResolver } from './embed-preprocess';
+import { rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
 import { markdownFileOutput } from './markdown-embed-import';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
@@ -154,12 +155,12 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 // Shared by preview, word count and md-to-docx conversion.
 const embedFiles = createEmbedFileCache({
 	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
-	rdsJson: file => rdsReader.json(file),
+	rdsJson: (file, part) => rdsReader.json(file, part),
 });
 const embedResolver: EmbedResolver = embedFiles.resolver;
 
-// .rds values files, which the user's own R reads, where they allowed that
-// and trust the workspace (see rds-values.ts)
+// .rds files, listed for their values or embedded for a table, which the
+// user's own R reads, where they allowed that and trust the workspace (see rds-values.ts)
 let rdsConverter: RdsConverter | undefined;
 let rdsDir = '';
 /** What the user answered in this workspace: true, false or not yet */
@@ -181,7 +182,7 @@ async function allowRds(allowed: boolean): Promise<void> {
  *  dialog where an export waits for the answer */
 async function askToReadRds(name: string, modal = false): Promise<void> {
 	rdsAsked = true;
-	const why = 'It runs your own R, to show values from the .rds files this workspace\'s documents list. Opening an .rds file can run code it holds, so allow it only if you trust these files.';
+	const why = 'It runs your own R, to show values and tables from the .rds files this workspace\'s documents use. Opening an .rds file can run code it holds, so allow it only if you trust these files.';
 	const question = 'Let R read ' + name + '?';
 	const [yes, no] = ['Allow in This Workspace', 'Don\'t Allow'];
 	const answer = modal
@@ -210,19 +211,20 @@ const rdsReader = createRdsReader(rdsAccess, () => rdsConverter ??= (require('./
 	dir: rdsDir,
 	rscript: () => vscode.workspace.getConfiguration('manuscriptMarkdown').get<string>('values.rscriptPath', ''),
 	maxBytes: MAX_VALUES_FILE_BYTES,
-	onRead: path => {
-		sendRdsRead(path);
+	maxCells: MAX_EMBED_CELLS,
+	onRead: (path, part) => {
+		sendRdsRead({ path, part });
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	},
 }), file => { if (!rdsAsked) void askToReadRds(path.basename(file)); });
 
 /** Tells the language server what R read of the file at `path`, once it
  *  has; or asks the user, where it's to */
-function sendRdsRead(path: string): void {
+function sendRdsRead({ path, part }: RdsFile): void {
 	const stamp = rdsStamp(path);
-	const json = rdsReader.json(path);
+	const json = rdsReader.json(path, part);
 	if (!stamp || !json || 'pending' in json || rdsAccess() !== 'on') return;
-	if (languageClient?.isRunning()) void languageClient.sendNotification(RDS_READ_NOTIFICATION, { path, stamp, json } satisfies RdsRead);
+	if (languageClient?.isRunning()) void languageClient.sendNotification(RDS_READ_NOTIFICATION, { path, part, stamp, json } satisfies RdsRead);
 }
 
 /** The setting for .rds files, or for where Rscript is, or trust changed:
@@ -233,13 +235,16 @@ function rdsSettingsChanged(): void {
 	void vscode.commands.executeCommand('markdown.preview.refresh');
 }
 
-/** Waits for R to read the .rds files `markdown` lists, showing that it
- *  does: false where the user cancels */
-async function rdsFilesRead(markdown: string, documentPath: string): Promise<boolean> {
-	const files = rdsFilesOf(markdown, documentPath, embedResolver);
-	const there = files.find(file => rdsStamp(file));
-	if (there && rdsAccess() === 'ask') await askToReadRds(path.basename(there), true);
-	const waiting = files.filter(file => 'pending' in (rdsReader.json(file) ?? {}));
+/** Waits for R to read the .rds files `markdown` lists, and with `embeds`
+ *  those it embeds, showing that it does: false where the user cancels */
+async function rdsFilesRead(markdown: string, documentPath: string, embeds = false): Promise<boolean> {
+	const files: RdsFile[] = [
+		...rdsFilesOf(markdown, documentPath, embedResolver).map(path => ({ path, part: 'values' as const })),
+		...(embeds ? rdsEmbedsOf(markdown, documentPath, embedResolver) : []).map(path => ({ path, part: 'tables' as const })),
+	];
+	const there = files.find(file => rdsStamp(file.path));
+	if (there && rdsAccess() === 'ask') await askToReadRds(path.basename(there.path), true);
+	const waiting = [...new Set(files.filter(file => 'pending' in (rdsReader.json(file.path, file.part) ?? {})).map(file => file.path))];
 	if (!waiting.length) return true;
 	return vscode.window.withProgress({
 		location: vscode.ProgressLocation.Notification,
@@ -1988,8 +1993,8 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		}
 	}
 
-	// Its values from .rds files, which R may still be reading
-	if (!await rdsFilesRead(input.markdown, input.sourceUri.fsPath)) return;
+	// Its values and tables from .rds files, which R may still be reading
+	if (!await rdsFilesRead(input.markdown, input.sourceUri.fsPath, true)) return;
 
 	const authorName = author.getAuthorName();
 	// basePath has .md stripped, but dirname still yields the parent directory

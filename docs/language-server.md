@@ -70,7 +70,7 @@ The server reads the files a document's frontmatter `values:` lists, as the prev
 - **Go to Definition** opens the source line for the key, including a row key or a column header for Stata's `r(table)`. For Excel, hover gives the sheet and cell, and for an `.rds` file, its name. Neither has a line to open.
 - **Diagnostics** flag missing or ambiguous parts, conflicting labels, unknown formats, empty values, unknown and inapplicable options, and a key two places give differently at the shortcode. Text nearly a shortcode, as `{{< VAR n >}}`, is flagged even in a document that lists no files. A file older than its `from=` script is flagged at `values:` and at each of its values. A document with no `values:` reads a Quarto project's `_variables.yml`. An unreadable file or duplicate key is reported at `values:`. Invalid defaults and templates are reported on their own lines. A quick fix adds quotes around an unquoted template, or changes text nearly a shortcode to the shortcode it may have meant.
 
-The server never runs R. For an `.rds` file, it asks the extension, which does where [you allowed it](values.md#from-an-rds-file), and shows the values once it has them. Another editor's client shows the warning that R is off.
+The server never runs R. For an `.rds` file, it asks the extension, which does where [you allowed it](values.md#from-an-rds-file), and shows the values, or checks an embedded table’s name, once it has them. Another editor's client shows the warning that R is off.
 
 The server reads a file again when its frontmatter or the file changes. A section with no `values:` of its own uses the values of a parent that includes it, if the parent is open. If not, the server doesn't check the section's keys, since its parent may give them.
 

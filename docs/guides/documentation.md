@@ -66,7 +66,7 @@ For GitHub-style typed callouts:
 
 ### 5. Tables
 
-Manuscript Markdown supports three inline table formats—pipe tables, Pandoc grid tables, and HTML tables—as well as tables embedded from external files (`.xlsx`, `.csv`, `.tsv`, `.md`, and `.dta`). Use pipe tables for simple data:
+Manuscript Markdown supports three inline table formats—pipe tables, Pandoc grid tables, and HTML tables—as well as tables embedded from external files (`.xlsx`, `.csv`, `.tsv`, `.md`, `.dta`, and `.rds`). Use pipe tables for simple data:
 
 ```markdown
 | Feature | Support |
@@ -96,7 +96,7 @@ When your data lives in an external file, embed it instead of copying it into yo
 <!-- embed: data/metrics.csv -->
 ```
 
-This embeds the external data as a table, with all the same formatting and export support as an inline table. Supported formats are `.csv`, `.tsv`, `.xlsx`, `.dta`, and `.md`. Stata embeds use variable names as headers by default and preserve value labels and display formats.
+This embeds the external data as a table, with all the same formatting and export support as an inline table. Supported formats are `.csv`, `.tsv`, `.xlsx`, `.dta`, `.rds`, and `.md`. Stata embeds use variable names as headers by default and preserve value labels and display formats.
 
 You can customize an embedded table by placing directives immediately before it:
 

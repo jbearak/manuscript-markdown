@@ -115,7 +115,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools) filled in, for other tools. It's written even with value warnings: a value with a warning is still filled in where it has text, and only one that can't be read stays as its shortcode; add `--strict` to write nothing then | — |
 | `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, and fail if any does | — |
 | `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:` | `false` |
-| `--read-rds` | both | Read `.rds` [values files](values.md#from-an-rds-file) by running your own `Rscript`, from your `PATH` or where R's installers put it. Needs R 4.4.0 or later, or an older one with its fix for .rds files. Only for files you trust, as opening one can run code it holds | `false` |
+| `--read-rds` | both | Read `.rds` [values files](values.md#from-an-rds-file) and [embedded tables](embedded-tables.md#r-rds) by running your own `Rscript`, from your `PATH` or where R's installers put it. Needs R 4.4.0 or later, or an older one with its fix for .rds files. Only for files you trust, as opening one can run code it holds | `false` |
 | `--help` | both | Show help message | — |
 | `--version` | both | Show version number | — |
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
