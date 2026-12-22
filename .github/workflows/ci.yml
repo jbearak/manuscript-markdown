@@ -50,7 +50,7 @@ jobs:
               - '.github/workflows/ci.yml'
 
   verify:
-    name: Verify (lint + typecheck + tests)
+    name: Lint and typecheck
     needs: changes
     if: needs.changes.outputs.source == 'true'
     runs-on: ubuntu-latest
@@ -62,14 +62,27 @@ jobs:
         run: bun run lint
       - name: Typecheck
         run: bun run typecheck
+
+  tests:
+    name: Tests (${{ matrix.share }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.source == 'true'
+    strategy:
+      # One share's failure leaves the others to finish and show theirs
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Setup
+        uses: ./.github/actions/setup
       - name: Tests
-        # A test's default 5 s is about what several dozen take here, up to
-        # seven times a laptop's time, so one or another ran out now and then
-        run: bun test --timeout 60000
+        run: bun scripts/test-shard.ts ${{ matrix.share }}/${{ strategy.job-total }}
 
   vscode-extension:
     name: VS Code extension
-    needs: [changes, verify]
+    needs: changes
     if: needs.changes.outputs.source == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -143,7 +156,7 @@ jobs:
 
   binaries:
     name: Binary artifacts
-    needs: [changes, verify]
+    needs: changes
     if: needs.changes.outputs.binaries == 'true'
     strategy:
       matrix:
