@@ -22,6 +22,7 @@ import { yamlScalar } from './yaml-scalar';
 import { READ_MISSING, READ_NUMBER, READ_OTHER, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import { samePlainText, TableFiles, type TableSource } from './table-meet';
 import { HashFilter, isPlace, keyHash, Meeting, NO_HASH, NodeMarks, PlaceBits, rangeHash, ROW_OF_MANY, ROW_SAME, sameValue, treeOf, type TableTree, TapeTree } from './value-meet';
+import { KeysTwice } from './value-twice';
 import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
 import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
@@ -824,10 +825,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     meeting?.values(meeting => {
       const { id, variant, same } = meeting;
       // This file's own two values, as above; a one-column table's row's
-      // key alone, its row's too, may have its row's conflict
+      // key alone, its row's too, or a key given twice, may have its row's
+      // conflict
       const view = lazy!.sources ? lazy!.sources[meeting.source].view : lazy!.view;
-      const twice = !!view?.conflictAt?.(id, variant);
-      const known = (!same || twice) && (isKnown(meeting) || !!view && variant === 0 && inConflict(meeting.key));
+      const twice = meeting.differs || !!view?.conflictAt?.(id, variant);
+      const known = (!same || twice) && (isKnown(meeting) || (meeting.twice || !!view && variant === 0) && inConflict(meeting.key));
       if (same && (!twice || known)) {
         if (++given <= MAX_REPEAT_WARNINGS) set.warnings.push('Value `' + meeting.key + '` in ' + file.path + ' is already given by ' + rowFiles[near[meeting.first]].file + ', which is used.');
         return;
@@ -1865,18 +1867,18 @@ class NotLazy {
 }
 const NOT_LAZY = new NotLazy('json-not-scanned');
 const NAMES_MEET = new NotLazy('names-meet');
-const TERMS_MEET = new NotLazy('terms-meet');
-const ONE_RECORD_TERM_MEETS = new NotLazy('one-record-term-meets');
 
 /** A JSON string's escapes but \u, as jsonTree reads them */
 const JSON_ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
 
 /** A tape's names as keys' parts (see keyName), and each array whose
  *  records are also keyed by their terms (see recordKeyField), each term
- *  with its record's place, in order */
+ *  with its record's place, in order; and whether two of its keys could be
+ *  one, so its keys are gone through for those that are (see KeysTwice) */
 interface TapeKeys {
   key: string[];
   terms: Map<number, Map<string, number>>;
+  meet: boolean;
 }
 
 /** Whether `head` is a key's part `rest` starts with, itself or before a dot */
@@ -2125,10 +2127,10 @@ class NameIndex {
 
 /**
  * A tape's names as keys' parts, and its data frames' records by their
- * terms, as flattenTree keys them; or a NotLazy thrown where two of its
- * keys could be one, which flattenTree would warn of, or keep the first
- * of: two names of one object that are the same, as `a` and `a`, or one
- * the other's start before a dot, as `conf` and `conf.low`, where the
+ * terms, as flattenTree keys them, and whether two of its keys could be
+ * one, which flattenTree would warn of, or keep the first of: two names of
+ * one object that are the same, as `a` and `a`, or one the other's start
+ * before a dot, as `conf` and `conf.low`, where the
  * shorter's member gives keys past its own; a record's term that starts
  * with another's or with a place's, as `x` and `x.y`, or `0.5`, where the
  * record there has a field whose name meets the rest; or, of a one-record
@@ -2137,6 +2139,7 @@ class NameIndex {
 function tapeKeys(tape: ValueTape): TapeKeys {
   const { kind, name, first, children } = tape;
   const key = tape.raw.map(keyName);
+  let meet = false;
   const terms = new Map<number, Map<string, number>>();
   // Each of RECORD_KEY_FIELDS' name's index, or -1 where no object has it
   const fieldIds = RECORD_KEY_FIELDS.map(field => tape.raw.indexOf(field));
@@ -2235,7 +2238,7 @@ function tapeKeys(tape: ValueTape): TapeKeys {
           let head = false;
           for (let b = 0; b < n; b++) {
             const shorter = key[names[a]], other = key[names[b]];
-            if (a !== b && shorter === other) throw NAMES_MEET;
+            if (a !== b && shorter === other) { meet = true; return; }
             if (other.length <= shorter.length || !startsName(other, shorter)) continue;
             head = true;
             pair(a, other, shorter.length);
@@ -2245,7 +2248,7 @@ function tapeKeys(tape: ValueTape): TapeKeys {
       } else {
         const index = new NameIndex();
         names.forEach((id, k) => index.at.set(key[id], k));
-        if (index.at.size < n) throw NAMES_MEET;
+        if (index.at.size < n) { meet = true; return; }
         const isHead = new Set<number>();
         for (const part of index.at.keys()) {
           for (const start of index.startsOf(part)) {
@@ -2261,8 +2264,7 @@ function tapeKeys(tape: ValueTape): TapeKeys {
       lastLonger = longer;
     }
     if (lastHeads.every(k => givesOne(children[base + k]))) return;
-    if (lastLonger.length > MOST_LONGER) throw NAMES_MEET;
-    for (const { head, rest } of lastLonger) if (holds(children[base + head], rest)) throw NAMES_MEET;
+    meet = lastLonger.length > MOST_LONGER || lastLonger.some(({ head, rest }) => holds(children[base + head], rest));
   };
   // An array's records' terms, as recordKeyField finds them: the first
   // field of RECORD_KEY_FIELDS each record has as text, each a name, and
@@ -2288,7 +2290,8 @@ function tapeKeys(tape: ValueTape): TapeKeys {
     return undefined;
   };
   // An array's records keyed by their terms too, where flattenTree keys
-  // them so: none of their keys may be another's (see checkObject)
+  // them so, and whether one of their keys may be another's (see
+  // checkObject)
   const checkArray = (id: number) => {
     const n = count(id);
     if (n === 0) return;
@@ -2300,33 +2303,40 @@ function tapeKeys(tape: ValueTape): TapeKeys {
       // No alias where a field of the record has its term's name
       for (let m = 0; m < count(record); m++) if (key[name[child(record, m)]] === term) return;
       // Its `0` and term beside its own fields' names
-      if (partsMeet('0', term)) throw ONE_RECORD_TERM_MEETS;
-      for (let m = 0; m < count(record); m++) {
+      meet ||= partsMeet('0', term);
+      for (let m = 0; m < count(record) && !meet; m++) {
         const part = key[name[child(record, m)]];
-        if (partsMeet(part, '0') || partsMeet(part, term)) throw ONE_RECORD_TERM_MEETS;
+        meet = partsMeet(part, '0') || partsMeet(part, term);
       }
-    } else {
+    } else if (!meet) {
       // Its terms beside each other and its places: a term `h.r` whose
       // head `h` is a place's or another term's gives keys the record
       // there does where one of that record's fields' names meets `r`, as
       // `1.foreign` does beside a second record with a field `foreign`
+      const meets = (at: number, rest: string) => {
+        const holder = child(id, at);
+        for (let m = 0, of = count(holder); m < of && !meet; m++) meet = partsMeet(key[name[child(holder, m)]], rest);
+      };
       for (const term of found.keys()) {
-        for (let dot = term.indexOf('.'); dot >= 0; dot = term.indexOf('.', dot + 1)) {
-          const head = term.slice(0, dot);
-          const at = found.get(head) ?? (isPlace(head, n) ? Number(head) : -1);
-          if (at < 0) continue;
-          const holder = child(id, at), rest = term.slice(dot + 1);
-          for (let m = 0; m < count(holder); m++) if (partsMeet(key[name[child(holder, m)]], rest)) throw TERMS_MEET;
+        const first = term.indexOf('.');
+        if (first < 0) continue;
+        if (isPlace(term.slice(0, first), n)) meets(Number(term.slice(0, first)), term.slice(first + 1));
+        // A long one's starts told in its length
+        if (term.length > 200) for (const head of termNames(id, found).startsOf(term)) meets(found.get(head)!, term.slice(head.length + 1));
+        else for (let dot = first; dot >= 0; dot = term.indexOf('.', dot + 1)) {
+          const at = found.get(term.slice(0, dot));
+          if (at !== undefined) meets(at, term.slice(dot + 1));
         }
+        if (meet) break;
       }
     }
     terms.set(id, found);
   };
   for (let id = 0; id < tape.size; id++) {
-    if (kind[id] === TAPE_OBJECT) checkObject(id);
+    if (kind[id] === TAPE_OBJECT) { if (!meet) checkObject(id); }
     else if (kind[id] === TAPE_ARRAY) checkArray(id);
   }
-  return { key, terms };
+  return { key, terms, meet };
 }
 
 /** A JSON text's values read lazily (see lazyValues), or undefined where
@@ -2357,15 +2367,8 @@ function lazyJson(text: string): (FlatValues & { lazy: LazyTable }) | { eager: E
  * holds a node twice, tells apart, and a tape holds each once.
  */
 function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eager: EagerReason } {
-  let keys: TapeKeys;
-  try {
-    keys = tapeKeys(tape);
-  } catch (error) {
-    if (error instanceof NotLazy) return { eager: error.reason };
-    throw error;
-  }
   const { kind, line, name } = tape;
-  const { key: part, terms } = keys;
+  const { key: part, terms, meet } = tapeKeys(tape);
   // Its nodes, as an earlier or later file's keys are found beside its
   const tree = new TapeTree(tape, part, terms, key => locate(key));
   const count = (id: number) => tree.count(id);
@@ -2375,6 +2378,25 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
   const unwrapped = (id: number) => tree.unwrapped(id);
   const isList = (id: number) => tree.isListNode(id);
   const hasField = (id: number) => tree.hasField(id);
+  // An object's fields, made for one comparison and not kept, the first of
+  // each name, or those of `only`'s names
+  const peekFields = (id: number, only?: ReadonlySet<string>): Map<string, Field> => {
+    const peek = (id: number): Field => ({ value: tape.value(id), line: line[id] });
+    const index = new Map<string, Field>();
+    for (let k = 0, n = count(id); k < n; k++) {
+      const member = child(id, k), own = part[name[member]];
+      if (only && !only.has(own) || meet && index.has(own)) continue;
+      const inner = unwrapped(member);
+      if (isLeaf(inner)) index.set(own, peek(inner));
+      else if (isList(inner)) index.set(own, { line: line[child(inner, 0)], value: { kind: 'missing' as const }, list: [peek(child(inner, 0)), peek(child(inner, 1))] });
+    }
+    return index;
+  };
+  // Its keys two of its places give, where two could, by which a key is
+  // looked for then, as more than one name may start it
+  const twice = meet ? new KeysTwice(tree, peekFields, disagreement, MAX_REPEAT_WARNINGS) : undefined;
+  if (twice?.tooMany) return { eager: NAMES_MEET.reason };
+  tree.twice = twice;
   // Each leaf's field, with the parent and name of its own place, which
   // the rows that hold it share, as flattenTree's leaf is one object
   const fields = new Map<number, FlatField>();
@@ -2382,9 +2404,10 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     let field = fields.get(id);
     if (!field) {
       field = { value: tape.value(id), line: line[id] };
-      if (parent) {
-        field.parent = parent;
-        field.name = member;
+      const claim = twice?.claimOf(id);
+      if (claim ? claim.parent : parent) {
+        field.parent = claim ? claim.parent : parent;
+        field.name = claim ? claim.member : member;
       }
       fields.set(id, field);
     }
@@ -2480,71 +2503,73 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     if (!full || full.charCodeAt(0) === 46 || full.charCodeAt(full.length - 1) === 46) return undefined;
     return locateFrom(0, full, '', '', 0, 0);
   };
+  // The place that gives a key's value, list or row, one of a key two of its
+  // places give found by flattenTree's rules
+  const valuePlace = (key: string) => {
+    if (twice) return twice.given(key)?.value;
+    const place = locate(key);
+    return place && isLeaf(place.id) ? place : undefined;
+  };
+  const listPlace = (key: string) => {
+    if (twice) return twice.given(key)?.list;
+    const place = locate(key);
+    return place && isList(place.id) ? place : undefined;
+  };
+  const rowPlace = (key: string) => {
+    if (twice) return twice.given(key)?.row;
+    const place = locate(key);
+    return place && kind[place.id] === TAPE_OBJECT && hasField(place.id) ? place : undefined;
+  };
   // A record's leaf by its term, a copy whose parent is the term's, as
-  // flattenTree copies it
+  // flattenTree copies it, but where that was the first to give its value
   const copies = new Map<string, FlatField>();
   const values = new LazyMap<FlatField>(key => {
-    const place = locate(key);
-    if (!place || !isLeaf(place.id)) return undefined;
+    const place = valuePlace(key);
+    if (!place) return undefined;
     const own = fieldAt(place.id, place.ownParent, place.member);
-    if (!place.variant || !place.parent) return own;
+    if (!place.variant || !place.parent || twice?.claimOf(place.id)?.variant === place.variant) return own;
     let copy = copies.get(key);
     if (!copy) copies.set(key, copy = { ...own, parent: place.parent, name: place.member });
     return copy;
-  }, () => walk(0, '', false, 'values'), key => {
-    const place = locate(key);
-    return !!place && isLeaf(place.id);
-  });
+  }, () => walk(0, '', 0, 'values'), key => valuePlace(key) !== undefined);
   const rowCache = new Map<string, ValueRow>();
   const rows = new LazyMap<ValueRow>(key => {
     let row = rowCache.get(key);
     if (row) return row;
-    const place = locate(key);
-    if (!place || kind[place.id] !== TAPE_OBJECT) return undefined;
+    const place = rowPlace(key);
+    if (!place) return undefined;
     const index = new Map<string, Field>();
     for (let k = 0; k < count(place.id); k++) {
-      const member = child(place.id, k);
-      const field = memberField(member, place.own || undefined, part[name[member]]);
-      if (field) index.set(part[name[member]], field);
+      const member = child(place.id, k), own = part[name[member]];
+      const had = twice && index.get(own);
+      const field = memberField(member, place.own || undefined, own);
+      if (field) index.set(own, had ? { ...had, duplicate: true } : field);
     }
-    if (!index.size) return undefined;
     rowCache.set(key, row = { fields: index, line: line[place.id] });
     return row;
-  }, () => walk(0, '', false, 'rows'), key => {
-    if (rowCache.has(key)) return true;
-    const place = locate(key);
-    return !!place && kind[place.id] === TAPE_OBJECT && hasField(place.id);
-  });
+  }, () => walk(0, '', 0, 'rows'), key => rowCache.has(key) || rowPlace(key) !== undefined);
   // A value's and a row's, made for one comparison and not kept
   const peekValue = (key: string): Value | undefined => {
-    const place = locate(key);
-    return place && isLeaf(place.id) ? fields.get(place.id)?.value ?? tape.value(place.id) : undefined;
+    const place = valuePlace(key);
+    return place ? fields.get(place.id)?.value ?? tape.value(place.id) : undefined;
   };
   const peekRow = (key: string, only?: ReadonlySet<string>): ValueRow | undefined => {
     const kept = rowCache.get(key);
     if (kept) return kept;
-    const place = locate(key);
-    if (!place || kind[place.id] !== TAPE_OBJECT) return undefined;
-    const peek = (id: number): Field => ({ value: tape.value(id), line: line[id] });
-    const index = new Map<string, Field>();
-    for (let k = 0; k < count(place.id); k++) {
-      if (only && !only.has(part[name[child(place.id, k)]])) continue;
-      const inner = unwrapped(child(place.id, k));
-      const field = isLeaf(inner) ? peek(inner) : isList(inner) ? { line: 0, value: { kind: 'missing' as const }, list: [peek(child(inner, 0)), peek(child(inner, 1))] } : undefined;
-      if (field) index.set(part[name[child(place.id, k)]], field);
-    }
-    return index.size || only ? { fields: index, line: line[place.id] } : undefined;
+    const place = rowPlace(key);
+    return place && { fields: peekFields(place.id, only), line: line[place.id] };
   };
   // Its keys' marks, by their nodes (see NodeMarks)
-  const marks = (): KeyMarks => {
+  const marks = (rows: boolean): KeyMarks => {
     const nodes = new NodeMarks(tape.size);
+    const placeOf = rows ? rowPlace : valuePlace;
     return {
       get(key) {
-        const place = locate(key);
+        const place = placeOf(key);
         return place ? nodes.get(place.id, place.variant) : 0;
       },
       set(key, mark) {
-        const place = locate(key)!;
+        const place = placeOf(key)!;
         nodes.set(place.id, place.variant, mark);
       },
       setCell: (id, variant, mark) => nodes.set(id, variant, mark),
@@ -2554,39 +2579,42 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
   const lists = new LazyMap<FlatField>(key => {
     let list = listCache.get(key);
     if (list) return list;
-    const place = locate(key);
-    if (!place || !isList(place.id)) return undefined;
+    const place = listPlace(key);
+    if (!place) return undefined;
     const items = [fieldAt(child(place.id, 0)), fieldAt(child(place.id, 1))];
     listCache.set(key, list = { line: items[0].line, value: { kind: 'missing' }, list: items, parent: place.parent, name: place.member });
     return list;
-  }, () => walk(0, '', false, 'lists'), key => {
-    const place = locate(key);
-    return !!place && isList(place.id);
-  });
-  /** The keys of values, rows or lists, in the order flattenTree gives them */
-  function* walk(id: number, key: string, named: boolean, of: 'values' | 'rows' | 'lists', may?: (name: number) => boolean): Generator<string> {
+  }, () => walk(0, '', 0, 'lists'), key => listPlace(key) !== undefined);
+  /** The keys of values, rows or lists, in the order flattenTree gives
+   *  them, or those of conflicts, in the order it finds them: `variant` and
+   *  `above`, as locateFrom's, and whether the record whose term names them
+   *  gives none (see KeysTwice.drops) */
+  function* walk(id: number, key: string, variant: number, of: 'values' | 'rows' | 'lists' | 'conflicts', may?: (name: number) => boolean, above = 0, dropped = false): Generator<string> {
+    // Whether the key is listed here
+    const lists = () => !twice || (of === 'conflicts' ? twice.differsAt(id, variant) : twice.lists(id, variant, dropped));
     if (isLeaf(id)) {
-      if (of === 'values' && key) yield key;
+      if ((of === 'values' || of === 'conflicts') && key && lists()) yield key;
       return;
     }
     const n = count(id);
     if (kind[id] === TAPE_OBJECT) {
       for (let k = 0; k < n; k++) {
         const member = child(id, k);
-        if (!may || !isLeaf(unwrapped(member)) || may(name[member])) yield* walk(member, join(key, part[name[member]]), named, of, may);
+        if (!may || !isLeaf(unwrapped(member)) || may(name[member])) yield* walk(member, join(key, part[name[member]]), variant, of, may, above, dropped);
       }
-      if (of === 'rows' && key && hasField(id)) yield key;
+      if ((of === 'rows' || of === 'conflicts') && key && hasField(id) && lists()) yield key;
       return;
     }
-    const alias = named ? undefined : terms.get(id);
+    const alias = variant ? undefined : terms.get(id);
+    const past = above + (alias ? 1 : 0), named = 1 + 2 * above;
     if (n === 1) {
-      yield* walk(child(id, 0), key, named, of, may);
-      if (alias) for (const by of ['0', alias.keys().next().value!]) yield* walk(child(id, 0), join(key, by), true, of, may);
+      yield* walk(child(id, 0), key, variant, of, may, past, dropped);
+      if (alias) for (const [k, by] of ['0', alias.keys().next().value!].entries()) yield* walk(child(id, 0), join(key, by), named + k, of, may, past, twice?.drops(join(key, by)));
       return;
     }
-    if (of === 'lists' && key && isList(id)) yield key;
-    for (let k = 0; k < n; k++) yield* walk(child(id, k), join(key, String(k)), named, of, may);
-    if (alias) for (const [term, k] of alias) yield* walk(child(id, k), join(key, term), true, of, may);
+    if (of === 'lists' && key && isList(id) && lists()) yield key;
+    for (let k = 0; k < n; k++) yield* walk(child(id, k), join(key, String(k)), variant, of, may, past, dropped);
+    if (alias) for (const [term, k] of alias) yield* walk(child(id, k), join(key, term), named, of, may, past, twice?.drops(join(key, term)));
   }
   // The first parts of its first names that have a dot, made once
   let firstParts: Set<string> | undefined;
@@ -2613,6 +2641,12 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
       let top = 0, wrapper = -1;
       while (kind[top] === TAPE_ARRAY && count(top) === 1) top = child(wrapper = top, 0);
       const skip = kind[top] === TAPE_OBJECT && !(wrapper >= 0 && terms.has(wrapper)) ? top : -1;
+      // Where some object's own key gives another's row, only the rows it
+      // gives, each by its key
+      if (twice?.losesRows) {
+        for (const key of rows.keys()) for (const name of peekRow(key)!.fields.keys()) columns.add(name);
+        return columns;
+      }
       for (let id = 0; id < tape.size; id++) {
         if (kind[id] !== TAPE_OBJECT || id === skip) continue;
         for (let k = 0; k < count(id); k++) {
@@ -2657,7 +2691,7 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     keysEnding(may) {
       // Told once of each of its names
       const told = new Map<number, boolean>();
-      return walk(0, '', false, 'values', id => {
+      return walk(0, '', 0, 'values', id => {
         let is = told.get(id);
         if (is === undefined) told.set(id, is = may(part[id]));
         return is;
@@ -2682,7 +2716,26 @@ function lazyValues(tape: ValueTape): (FlatValues & { lazy: LazyTable }) | { eag
     marks,
     tree,
   };
-  return { values, lists, rows, warnings: [], lazy };
+  if (!twice) return { values, lists, rows, warnings: [], lazy };
+  const linesOf = ([a, b]: { line: number }[]) => 'lines ' + (a.line + 1) + ' and ' + (b.line + 1);
+  const fieldOf = (place: { id: number }): Field => ({ value: tape.value(place.id), line: line[place.id] });
+  const differing = (key: string, was: Field, is: Field) => 'Value `' + key + '` is given twice, at ' + linesOf([was, is]) + ', as ' + shownText(was.value) + ' and ' + shownText(is.value) + ', so it shows its shortcode.';
+  const warnings = twice.told.map(({ key, same, places }) => {
+    const [was, is] = places.map(fieldOf);
+    return same ? 'Value `' + key + '` is given twice, at ' + linesOf([was, is]) + '; the first is used.' : differing(key, was, is);
+  });
+  if (twice.repeats > MAX_REPEAT_WARNINGS) warnings.push(moreRepeats(twice.repeats));
+  if (twice.differing > MAX_REPEAT_WARNINGS) warnings.push(moreDiffering(twice.differing));
+  if (!twice.differ) return { values, lists, rows, warnings, lazy };
+  // Each key given twice differently, its message made as it's asked for
+  const conflicts = new LazyMap<string>(key => {
+    const differs = twice.given(key)?.differs;
+    if (!differs) return undefined;
+    if ('fields' in differs) return 'Row `' + key + '` is given twice, at ' + linesOf(differs.fields) + ', with different values, so it shows its shortcode.';
+    const [was, is] = differs.values.map(fieldOf);
+    return differing(key, was, is);
+  }, () => walk(0, '', 0, 'conflicts'), key => !!twice.given(key)?.differs);
+  return { values, lists, rows, warnings, conflicts, lazy };
 }
 
 /** A shortcode's options as valueSpanAt reads them */
@@ -3576,19 +3629,15 @@ export function readTablesEagerly(eager: boolean): void {
  * - `json-not-scanned`: the text isn't JSON, nests deeper than
  *   MAX_VALUE_DEPTH or has a number longer than scanJson reads, so
  *   jsonTree gives its error or reads it.
- * - `names-meet`: two names of one object give one key, as `a b` and
- *   `a_b`, or `conf.low` and `conf` where that's an object with a `low`.
- * - `terms-meet`: a record's term starts with another's or a place's, as
- *   `x` and `x.y`, or `1.5`, and the rest meets a field's name of the
- *   record there, as `1.foreign` beside a second record's `foreign`.
- * - `one-record-term-meets`: a one-record array's term or `0` meets its
- *   record's fields' names.
+ * - `names-meet`: many of one object's members have one name, each an
+ *   object some of whose names are given twice, so each such key is looked
+ *   for in all of them (see KeysTwice for the rest, read lazily).
  * - `yaml-…`: a YAML text outside the subset plainYamlTape reads (see
  *   YamlNotPlain), which the `yaml` package reads.
  *
  * A workbook's sheet is read eagerly for a table's reason too.
  */
-export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet' | 'terms-meet' | 'one-record-term-meets'
+export type EagerReason = 'table-modelsummary' | 'table-two-level-header' | 'table-keys-collide' | 'json-not-scanned' | 'names-meet'
   | `yaml-${YamlNotPlain}`;
 
 /** A test's record of each eager read and its reason, or none */

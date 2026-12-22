@@ -560,7 +560,9 @@ function jsonSnapshot(flat: FlatValues | { error: string }, probes: string[]) {
     ...snapshot(flat),
     listOrder: [...flat.lists.keys()],
     listFields: [...flat.lists.entries()].map(([key, list]) => [key, field(list)]),
-    rowFields: [...flat.rows.entries()].map(([key, row]) => [key, [...row.fields].map(([name, f]) => [name, field(f),
+    // But the parent of one given twice in its row, a copy which nothing
+    // reads the parent of
+    rowFields: [...flat.rows.entries()].map(([key, row]) => [key, [...row.fields].map(([name, f]) => [name, field((f as { duplicate?: true }).duplicate ? { value: f.value, line: f.line, list: f.list } : f),
       // One object with the value of its key, as flattenTree's leaf is
       flat.values.get(key + '.' + name) === f, flat.values.get(key + '.' + name)?.value === f.value])]),
     same: [...flat.values.keys()].every(key => flat.values.get(key) === flat.values.get(key)),
@@ -623,18 +625,16 @@ describe('the lazy reader of JSON', () => {
       const read = flattenJson(text);
       expect('lazy' in read && read.lazy).toBeTruthy();
     }
-    // Names that give one key, which flattenTree warns of
-    expect('lazy' in (flattenJson('{"conf.low":1,"conf":{"low":2}}') as FlatValues)).toBe(false);
   });
 
-  test('reads names that give one key eagerly, in an object of more than 16 members too', () => {
+  test('reads names that give one key lazily, in an object of more than 16 members too', () => {
     const many = (extra: string) => '{' + Array.from({ length: 20 }, (_, i) => '"x' + i + '":{"estimate":' + i + '}').join(',') + extra + '}';
     for (const text of [many(',"conf.low":1,"conf":{"low":2}'), many(',"x3.estimate":4'), many(',"x3":5'), '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', '[{"term":"1.x","x":1},{"term":"b","x":2}]']) {
       readTablesEagerly(true);
       const eager = flattenJson(text);
       readTablesEagerly(false);
       const read = flattenJson(text);
-      expect('lazy' in read).toBe(false);
+      expect('lazy' in read).toBe(true);
       const probes = probesOf(eager, random(1));
       expect(jsonSnapshot(read, probes)).toEqual(jsonSnapshot(eager, probes));
     }
@@ -665,6 +665,86 @@ describe('the lazy reader of JSON', () => {
     expect(read.rows.get('0')!.fields.get('estimate')).toBe(byPlace);
     expect(read.rows.get('age')!.fields.get('estimate')).toBe(byPlace);
   });
+});
+
+/** JSON text most of whose names, terms and places give a key twice or
+ *  more, a member's of one object given twice too: `depth`, how deep */
+function twiceText(next: () => number, depth = 0): string {
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+  const leaf = () => pick(['1', '1', '2', '"a"', 'null', '1.0']);
+  const names = ['a', 'a', 'b', 'a.b', 'b.a', '<6', '>6', '_6', '0', '1', '1.a', 'a.1'];
+  const r = next();
+  if (depth > 4 || depth && r < 0.35) return leaf();
+  if (depth && r < 0.45) return '[' + (next() < 0.5 ? leaf() : twiceText(next, depth + 1)) + ']';
+  if (depth && r < 0.55) return '[' + leaf() + ',' + leaf() + ']';
+  if (depth && r < 0.6) return '[' + Array.from({ length: Math.floor(next() * 4) }, () => twiceText(next, depth + 1)).join(',') + ']';
+  const object = (first: string[] = []) => {
+    const members = Array.from({ length: next() < 0.04 ? 17 + Math.floor(next() * 5) : Math.floor(next() * 4) }, () => '"' + pick(names) + '":' + twiceText(next, depth + 1));
+    return '{' + (next() < 0.8 ? [...first, ...members] : [...members, ...first]).join(',') + '}';
+  };
+  if (r < 0.8) {
+    // Records by their terms, each its own, but one that's another's start,
+    // a place or a field's name
+    const terms = ['a', 'b', 'a.b', '0.a', '1.a', 'b.a', '<6', 'x', 'a.1'].sort(() => next() - 0.5);
+    return '[' + terms.slice(0, pick([1, 1, 2, 2, 3])).map(term => object(['"term":"' + term + '"'])).join(',') + ']';
+  }
+  return object();
+}
+
+/** An object as JSON of `names`, each given `value` */
+const jsonOf = (names: string[], value: (i: number) => string) => '{' + names.map((name, i) => JSON.stringify(name) + ':' + value(i)).join(',') + '}';
+
+describe('the lazy reader of JSON that gives a key twice', () => {
+  test.each([1, 2, 3])('agrees with the eager one in every value, row, list, warning and conflict, on 2000 random texts (seed %d)', seed => {
+    const next = random(20271221 + seed);
+    const counts = { lazy: 0, repeats: 0, differs: 0, rows: 0, named: 0, lists: 0, many: 0, wide: 0, twiceInOne: 0 };
+    for (let i = 0; i < 2000; i++) {
+      const text = twiceText(next);
+      const read = () => (i % 4 ? flattenJson(text) : flattenYaml(text)) as FlatValues;
+      readTablesEagerly(true);
+      const eager = read();
+      readTablesEagerly(false);
+      const lazy = read();
+      const probes = probesOf(eager, next);
+      const theirs = jsonSnapshot(eager, probes);
+      expect({ text, ...jsonSnapshot(lazy, probes), same: sameObjects(lazy) }).toEqual({ text, ...theirs, same: sameObjects(eager) });
+      // Each field of a column its rows give, for a values line's defaults
+      if (!lazy.lazy) continue;
+      expect({ text, columns: [...lazy.lazy.columns].sort() }).toEqual({ text, columns: [...new Set([...eager.rows.values()].flatMap(row => [...row.fields.keys()]))].sort() });
+      counts.lazy++;
+      if (lazy.warnings.some(warning => warning.includes('the first is used'))) counts.repeats++;
+      const conflicts = [...(lazy.conflicts ?? [])];
+      if (conflicts.some(([, message]) => message.startsWith('Value '))) counts.differs++;
+      if (conflicts.some(([, message]) => message.startsWith('Row '))) counts.rows++;
+      // A record whose term gives keys, some of which the file's own beat
+      if (/"term":"a"/.test(text) && !lazy.rows.has('a')) counts.named++;
+      if (lazy.lists.size && conflicts.length) counts.lists++;
+      if (lazy.warnings.length > 5) counts.many++;
+      if ([...lazy.rows.values()].some(row => row.fields.size > 6)) counts.wide++;
+      if ([...lazy.rows.values()].some(row => [...row.fields.values()].some(field => field.duplicate))) counts.twiceInOne++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { lazy: 1450, repeats: 280, differs: 420, rows: 170, named: 330, lists: 360, many: 220, wide: 200, twiceInOne: 450 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
+  // Six times as long on CI, whose machines are about that much slower
+  const within = (ms: number) => (process.env.CI ? 6 * ms : ms);
+  test.each<[string, string, string]>([
+    ['100,000 rows of ages <65 and >65', jsonOf(Array.from({ length: 100_000 }, (_, i) => 'r' + i), i => '{"<65":' + i + ',">65":2}'), 'r5._65'],
+    ['20,000 records of ids G1 and G1.1 with fields 1 and 2', '[' + Array.from({ length: 20_000 }, (_, i) => '{"term":"G' + (i >> 1) + (i % 2 ? '.1' : '') + '","1":1,"2":2}').join(',') + ']', 'G5.1'],
+    ['100,000 names that are all one key', jsonOf(Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x4e00 + i % 20_000)), i => '{"n":' + i + '}'), '_.n'],
+    ['20,000 objects of one name, each of names of its own given twice', '{' + Array.from({ length: 20_000 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', 'a.k5'],
+    ['a term of 300,000 dots beside a record it starts with', '[{"term":"a","b":1},{"term":"a.b","c":1},{"term":"' + 'a.'.repeat(300_000) + 'b","v":1}]', 'a.b'],
+    ['one name nested 200 deep, and with its start', '{"a":'.repeat(200) + '{"a.a":1,"a":{"a":2}}' + '}'.repeat(200), 'a' + '.a'.repeat(201)],
+  ])('is read in time in its length: %s', (_, text, key) => {
+    const start = performance.now();
+    const read = flattenJson(text) as FlatValues;
+    expect(read.values.has(key) || read.rows.has(key)).toBe(true);
+    // Each under 0.3 s, where a look among all of a name for each takes minutes
+    const took = performance.now() - start;
+    expect(took < within(2500) ? 'in time' : took).toBe('in time');
+  }, 120_000);
 });
 
 /** A document's values from JSON, CSV and both, with each file's options */
@@ -3214,9 +3294,7 @@ const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-two-level-header', 'parm,eq1,eq1,eq2\n,x,y,x\nb,1,2,3\nse,0.1,0.2,0.3\n', text => flattenTable(text, ',')],
   ['table-keys-collide', 'term,95% CI,,x._C\na,1,2,3\na.x,4,5,6\n', text => flattenTable(text, ',')],
   ['json-not-scanned', '{"a": 1', flattenJson],
-  ['names-meet', '{"a b": 1, "a_b": 2}', flattenJson],
-  ['terms-meet', '[{"term":"a","estimate":1},{"term":"a.estimate","b":2}]', flattenJson],
-  ['one-record-term-meets', '[{"term":"0.x","x":1}]', flattenJson],
+  ['names-meet', '{' + Array.from({ length: 400 }, (_, i) => '"a":{"k' + i + '":1,"k' + i + '":2}').join(',') + '}', flattenJson],
   ['yaml-tab-or-control', 'a:\t1\n', flattenYaml],
   ['yaml-flow-collection', 'a: {b: 1}\n', flattenYaml],
   ['yaml-block-scalar', 'a: >+\n  x\n\nb: 1\n', flattenYaml],
@@ -3631,36 +3709,28 @@ function startingNames(next: () => number, depth = 0): unknown {
 }
 
 describe('an object whose names start others', () => {
-  test('is read as the eager reader reads it, lazily where none gives another\'s key, on 12,000 random JSON and YAML files', () => {
+  test('is read as the eager reader reads it, whether or not one gives another\'s key, on 12,000 random JSON and YAML files', () => {
     const next = random(20271300);
-    const counts = { objects: 0, lists: 0, wide: 0, eager: 0 };
-    let reasons = 0;
-    onEagerRead(reason => { if (reason === 'names-meet') reasons++; });
-    try {
-      for (let i = 0; i < 12_000; i++) {
-        const tree = startingNames(next);
-        const text = JSON.stringify(tree);
-        const read = next() < 0.7 ? () => flattenJson(text) : () => flattenYaml(text);
-        readTablesEagerly(true);
-        const eager = read() as FlatValues;
-        readTablesEagerly(false);
-        const was = reasons;
-        const lazy = read() as FlatValues;
-        expect({ text, ...snapshot(lazy) }).toEqual({ text, ...snapshot(eager) });
-        if (reasons > was) counts.eager++;
-        if (!lazy.lazy) continue;
-        // A name that's an object's, or a list's, and starts another
-        const top = tree as Record<string, unknown>;
-        const heads = Object.keys(top).filter(name => top[name] && typeof top[name] === 'object' && Object.keys(top).some(other => other.startsWith(name + '.')));
-        if (heads.length) counts.objects++;
-        if (heads.some(name => Array.isArray(top[name]))) counts.lists++;
-        if (heads.length && Object.keys(top).length > 16) counts.wide++;
-      }
-    } finally {
-      onEagerRead(reason => eagerReads.set(reason, (eagerReads.get(reason) ?? 0) + 1));
+    const counts = { objects: 0, lists: 0, wide: 0 };
+    for (let i = 0; i < 12_000; i++) {
+      const tree = startingNames(next);
+      const text = JSON.stringify(tree);
+      const read = next() < 0.7 ? () => flattenJson(text) : () => flattenYaml(text);
+      readTablesEagerly(true);
+      const eager = read() as FlatValues;
+      readTablesEagerly(false);
+      const lazy = read() as FlatValues;
+      expect({ text, ...snapshot(lazy) }).toEqual({ text, ...snapshot(eager) });
+      if (!lazy.lazy) continue;
+      // A name that's an object's, or a list's, and starts another
+      const top = tree as Record<string, unknown>;
+      const heads = Object.keys(top).filter(name => top[name] && typeof top[name] === 'object' && Object.keys(top).some(other => other.startsWith(name + '.')));
+      if (heads.length) counts.objects++;
+      if (heads.some(name => Array.isArray(top[name]))) counts.lists++;
+      if (heads.length && Object.keys(top).length > 16) counts.wide++;
     }
     if (process.env.COUNTS) console.log(JSON.stringify(counts));
-    const floors: typeof counts = { objects: 700, lists: 240, wide: 90, eager: 1700 };
+    const floors: typeof counts = { objects: 2300, lists: 850, wide: 330 };
     for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
   }, 120_000);
 
@@ -3701,6 +3771,50 @@ test('an object\'s names that share a hash are each told as a start of another',
       }
     }
   }
+});
+
+describe('a document\'s values from files that give a key twice, each on its own', () => {
+  test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 1200 random sets (seed %d)', seed => {
+    const next = random(20271250 + seed);
+    const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
+    const counts = { own: 0, ownBeside: 0, differ: 0, given: 0, rows: 0, tables: 0, three: 0, prefixes: 0, shadowed: 0, lists: 0, terms: 0 };
+    for (let i = 0; i < 1200; i++) {
+      const files: Record<string, string> = {};
+      const listed: string[] = [];
+      let was = '';
+      for (let f = 0, n = pick([2, 2, 2, 3, 4]); f < n; f++) {
+        // Of the file before's keys, some values changed, or a table's
+        const text = was && next() < 0.45 ? was.replace(/\b[12]\b(?=[,}\]])/g, digit => (next() < 0.3 ? '3' : digit)) : twiceText(next, next() < 0.3 ? 1 : 0);
+        const csv = next() < 0.2;
+        const name = 'f' + f + (csv ? '.csv' : '.json');
+        files['/p/' + name] = csv ? 'id,' + pick(['a,b', 'a,_6', 'b', '1,a.b', 'a,a']) + '\n' + ['a', 'b', 'a.b', '1', '0', '_6'].filter(() => next() < 0.6).map(id => id + ',1,' + pick(['1', '2']) + '\n').join('') : was = text;
+        listed.push(name + (next() < 0.25 ? ' prefix=' + pick(['a', 'b', 'a.b', '_6', '0']) : ''));
+      }
+      const read = studyDocument(files, listed);
+      const keys = ['a', 'b', 'a.b', '_6', '0', '1.a', 'a.0', 'a.a', 'a._6', 'a.1.a'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(read('/p/eager' + i + '.md'), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(read('/p/lazy' + i + '.md'), keys);
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      const own = lazy.warnings.some(warning => / is given twice, at .*; the first is used/.test(warning));
+      const differ = lazy.conflicts.some(([, message]) => /^Value .* but .* so it shows/.test(message));
+      if (own) counts.own++;
+      if (own && differ) counts.ownBeside++;
+      if (differ) counts.differ++;
+      if (lazy.warnings.some(warning => / is already given by /.test(warning))) counts.given++;
+      if (lazy.conflicts.some(([, message]) => /^Row .* is given by /.test(message))) counts.rows++;
+      if (differ && listed.some(line => line.includes('.csv'))) counts.tables++;
+      if (listed.length > 2) counts.three++;
+      if (differ && listed.some(line => line.includes('prefix='))) counts.prefixes++;
+      if (lazy.shadowed.length) counts.shadowed++;
+      if (/ in f\d\.json, and the earlier /.test(lazy.conflicts.map(([, message]) => message).join())) counts.lists++;
+      if (differ && Object.values(files).filter(text => text.includes('"term"')).length > 1) counts.terms++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { own: 450, ownBeside: 180, differ: 360, given: 370, rows: 300, tables: 130, three: 470, prefixes: 140, shadowed: 190, lists: 30, terms: 300 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
 });
 
 describe('a document\'s values from files of one study, JSON, YAML and CSV, their keys found beside each other\'s', () => {
