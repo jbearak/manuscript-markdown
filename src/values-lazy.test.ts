@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from 'bun:test';
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
@@ -18,8 +18,8 @@ setDefaultTimeout(120_000);
 
 afterEach(() => readTablesEagerly(false));
 
-// Each eager read of the lazy readers' tests by its reason, which the last
-// test holds to EAGER_REASONS, so no new way a file is read in full comes
+// Each eager read of the lazy readers' tests by its reason, which
+// afterAll holds to EAGER_REASONS, so no new way a file is read in full comes
 // in unnamed
 const eagerReads = new Map<EagerReason, number>();
 beforeAll(() => onEagerRead(reason => eagerReads.set(reason, (eagerReads.get(reason) ?? 0) + 1)));
@@ -4628,10 +4628,11 @@ describe('a values file read eagerly', () => {
     }
     expect(reasons).toEqual([reason]);
   });
+});
 
-  test('is read so in these tests only for a reason listed', () => {
-    const allowed = new Set(EAGER_REASONS.map(([reason]) => reason));
-    const unlisted = [...eagerReads.keys()].filter(reason => !allowed.has(reason));
-    expect(unlisted).toEqual([]);
-  });
+// After whichever tests ran, as CI runs this file in parts (scripts/test-shard.ts)
+afterAll(() => {
+  const allowed = new Set(EAGER_REASONS.map(([reason]) => reason));
+  const unlisted = [...eagerReads.keys()].filter(reason => !allowed.has(reason));
+  expect(unlisted).toEqual([]);
 });

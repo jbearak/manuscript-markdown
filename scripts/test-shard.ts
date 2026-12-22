@@ -85,7 +85,7 @@ export const SPLIT: Record<string, { seconds: number; describes?: string[] }[]> 
         'An empty paragraph whose mark is tracked',
       ],
     },
-    { seconds: 210 },
+    { seconds: 230 },
   ],
   'src/latex-env-preprocess.test.ts': [
     { seconds: 204, describes: ['every shape of the probes, many times in each layout, in time linear in the text'] },
@@ -110,7 +110,7 @@ export const SPLIT: Record<string, { seconds: number; describes?: string[] }[]> 
         'the lazy reader of YAML',
       ],
     },
-    { seconds: 225 },
+    { seconds: 255 },
   ],
 };
 
@@ -153,9 +153,14 @@ function main(arg: string | undefined): number {
     console.error('Usage: bun scripts/test-shard.ts <share>/<shares>, as 3/10');
     return 2;
   }
+  const share = shares(units(testFiles()), count)[index - 1];
+  if (!share.length) {
+    console.error('No tests in share ' + index + ' of ' + count);
+    return 1;
+  }
   const took: string[] = [];
   const failed: string[] = [];
-  for (const { file, pattern } of shares(units(testFiles()), count)[index - 1]) {
+  for (const { file, pattern } of share) {
     const start = performance.now();
     // A test's default 5 s is about what several dozen take on CI's runners, up
     // to seven times a laptop's time, so one or another ran out now and then
