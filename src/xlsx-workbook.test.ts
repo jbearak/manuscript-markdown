@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
 import { formatNumber, formatSections } from './excel-number-format';
+import { preprocessEmbeds } from './embed-preprocess';
 import type { HtmlTableMeta } from './html-table-parser';
+import { formatTableNumbers } from './table-number-format';
 import { cellObject, MAX_XLSX_CELLS, MAX_XLSX_INFLATED, openXlsx, parseXlsx, valueCell, valueSheets, valueWorkbook, type XlsxParseOptions } from './xlsx-parser';
 import { parseNumber } from './xlsx-xml';
 
@@ -524,7 +526,11 @@ describe('an embedded table, against one of SheetJS\'s cells', () => {
           return (e as Error).message;
         }
       };
-      const own = read(() => table({ ...ask, sheet: String(sheet + 1) }));
+      // SheetJS gives no fonts, so without ours, whose text is the same
+      const own = read(() => table({ ...ask, sheet: String(sheet + 1), textFormatting: false }));
+      const styled = read(() => table({ ...ask, sheet: String(sheet + 1) }));
+      const texts = (of: string | HtmlTableMeta) => typeof of === 'string' ? of : of.rows.map(row => row.cells.map(cell => cell.runs.map(run => run.text).join('')));
+      expect(texts(styled)).toEqual(texts(own));
       const theirs = read(() => sheetJsTable(book, sheet, ask));
       expect({ what, sheet, ask, table: typeof own === 'string' || typeof theirs === 'string' ? own : withoutKinds(own, theirs) }).toEqual({ what, sheet, ask, table: theirs });
       if (typeof own !== 'string') tables++;
@@ -802,4 +808,67 @@ test('parseNumber gives what parseFloat does, of 200,000 random decimals', () =>
     const read = parseNumber(bytes, 1, bytes.length - 1);
     if (!Object.is(read, parseFloat(text))) throw new Error(JSON.stringify(text) + ' read as ' + read + ', not ' + parseFloat(text));
   }
+});
+
+describe('an embed\'s fonts', () => {
+  const FONTS = '<fonts><font><sz val="11"/></font><font><b/><i val="0"/><u val="none"/></font><font><i val="true"/><strike val="1"/></font><font><u val="double"/></font></fonts>';
+  const STYLES = '<numFmts><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="165" formatCode="&quot;x &quot;@"/></numFmts>' + FONTS
+    + '<cellStyleXfs><xf fontId="3"/></cellStyleXfs><cellXfs><xf fontId="0"/><xf fontId="1" numFmtId="164"/><xf fontId="2"/><xf fontId="1" numFmtId="165"/><xf fontId="9"/></cellXfs><dxfs><dxf><font><b/></font></dxf></dxfs>';
+  const RICH = '<si><r><t xml:space="preserve">Mean </t></r><r><rPr><i/><sz val="9"/></rPr><t>n</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>a</t></r><r><rPr><sz val="9"/></rPr><t>b</t></r></si>';
+  const book = (rows: string, strings = RICH, styles = STYLES) => zip(parts({ sheets: [{ rows }], strings, styles }));
+  const runs = (data: Uint8Array, options?: XlsxParseOptions) => parseXlsx(data, options).rows.flatMap(row => row.cells.map(cell => cell.runs));
+
+  test('are its cells\' own, by their styles', () => {
+    expect(runs(book('<row r="1"><c r="A1" s="1"><v>1.25</v></c><c r="B1" s="2" t="str"><v>t</v></c><c r="C1" s="0"><v>1</v></c><c r="D1"><v>2</v></c><c r="E1" s="4"><v>3</v></c></row>'))).toEqual([
+      [{ type: 'text', text: '1.3', bold: true }], [{ type: 'text', text: 't', italic: true, strikethrough: true }],
+      [{ type: 'text', text: '1' }], [{ type: 'text', text: '2' }], [{ type: 'text', text: '3' }],
+    ]);
+  });
+
+  test('are the first style\'s of a cell that names none', () => {
+    expect(runs(book('<row r="1"><c r="A1"><v>1</v></c></row>', '', '<fonts><font><b/></font></fonts><cellXfs><xf fontId="0"/></cellXfs>'))).toEqual([[{ type: 'text', text: '1', bold: true }]]);
+  });
+
+  test('are a string\'s runs\', which have the cell\'s only where they give none', () => {
+    const [plain, bold, formatted] = runs(book('<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1" t="s"><v>0</v></c><c r="C1" s="3" t="s"><v>0</v></c></row>'));
+    expect(plain).toEqual([{ type: 'text', text: 'Mean ' }, { type: 'text', text: 'n', italic: true }, { type: 'text', text: 'a', superscript: true }, { type: 'text', text: 'b' }]);
+    expect(bold).toEqual([{ type: 'text', text: 'Mean ', bold: true }, ...plain.slice(1)]);
+    // Text the number format adds is in no run
+    expect(formatted).toEqual([{ type: 'text', text: 'x Mean nab', bold: true }]);
+  });
+
+  test('are an inline string\'s too, in a sheet out of order', () => {
+    const inline = '<c r="A1" t="inlineStr"><is>' + RICH.replace(/<\/?si>/g, '') + '</is></c>';
+    expect(runs(book('<row r="2"><c r="A2" s="1"><v>5</v></c></row><row r="1">' + inline + '</row>'))).toEqual([
+      [{ type: 'text', text: 'Mean ' }, { type: 'text', text: 'n', italic: true }, { type: 'text', text: 'a', superscript: true }, { type: 'text', text: 'b' }],
+      [{ type: 'text', text: '5.0', bold: true }],
+    ]);
+  });
+
+  test('keep the text as it is where a run has an escape, or two share one', () => {
+    const cell = '<row r="1"><c r="A1" t="s"><v>0</v></c></row>';
+    expect(runs(book(cell, '<si><r><t>a_x0041_</t></r><r><rPr><b/></rPr><t>b</t></r></si>'))).toEqual([[{ type: 'text', text: 'aA' }, { type: 'text', text: 'b', bold: true }]]);
+    expect(runs(book(cell, '<si><r><t>a_x00</t></r><r><rPr><b/></rPr><t>41_</t></r></si>'))).toEqual([[{ type: 'text', text: 'aA' }]]);
+  });
+
+  test('are left out with text-formatting=false', () => {
+    expect(runs(book('<row r="1"><c r="A1" s="1" t="s"><v>0</v></c></row>'), { textFormatting: false })).toEqual([[{ type: 'text', text: 'Mean nab' }]]);
+  });
+
+  test('count toward the text a document\'s embeds may write', () => {
+    const many = '<si>' + '<r><rPr><b/></rPr><t>a</t></r><r><t>b</t></r>'.repeat(5000) + '</si>';
+    const rows = Array.from({ length: 300 }, (_, r) => '<row r="' + (r + 1) + '"><c r="A' + (r + 1) + '" t="s"><v>0</v></c></row>').join('');
+    expect(() => parseXlsx(book(rows, many))).toThrow('million characters');
+    expect(parseXlsx(book(rows, many), { textFormatting: false }).rows).toHaveLength(300);
+  });
+
+  test('are tags in the table\'s HTML, which table-digits keeps', () => {
+    const data = book('<row r="1"><c r="A1" s="1" t="s"><v>0</v></c></row><row r="2"><c r="A2" s="1"><v>1.256</v></c></row>');
+    const resolver = { readFile: () => data, resolveRelative: (_: string, path: string) => path };
+    const html = (option = '') => preprocessEmbeds('<!-- embed: a.xlsx' + option + ' -->', resolver, '/d.md');
+    expect(html()).toContain('<b>Mean </b><i>n</i><sup>a</sup>b</th>');
+    expect(html()).not.toContain('pre-wrap');
+    expect(formatTableNumbers(html(), { digits: 2 }).output).toContain('><b>1.26</b></td>');
+    expect(html(' text-formatting=false')).toContain('>Mean nab</th>');
+  });
 });
