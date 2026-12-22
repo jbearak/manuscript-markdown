@@ -51,13 +51,12 @@ echo ""
 
 # Step 3b: Build CLI binary
 echo "Building CLI binary..."
-rm -f bin/manuscript-markdown-*
 if bun run build:binary; then
   echo -e "${GREEN}✓ CLI binary built${NC}"
   
   # Install CLI to ~/bin
   mkdir -p ~/bin
-  cp bin/manuscript-markdown-* ~/bin/manuscript-markdown
+  cp "$(ls -t bin/manuscript-markdown-* | head -1)" ~/bin/manuscript-markdown
   chmod +x ~/bin/manuscript-markdown
   echo -e "${GREEN}✓ CLI installed to ~/bin/manuscript-markdown${NC}"
 else

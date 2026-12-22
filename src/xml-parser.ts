@@ -82,7 +82,7 @@ export const isXmlCharacter = (code: number) => code === 0x9 || code === 0xA || 
 /** Whether text has a character XML doesn't allow (XML 1.0 §2.2), a lone
  *  surrogate too. Read by code point, not with a regular expression's u
  *  flag, whose reading of text depends on the engine: Bun 1.3.9's, which
- *  CI and the CLI's builds run, read a UTF-16 unit from U+D800 to U+DBFF
+ *  CI and the CLI's builds ran, read a UTF-16 unit from U+D800 to U+DBFF
  *  or U+F800 to U+FBFF, and one from U+DC00 to U+DFFF or U+FC00 to U+FFFF
  *  after it, as U+F8FF U+FFFE, as one character past U+FFFF, which XML
  *  allows */

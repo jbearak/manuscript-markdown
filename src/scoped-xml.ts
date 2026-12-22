@@ -79,7 +79,7 @@ function forValidator(xml: string): string | undefined {
 
 // The characters here are read by UTF-16 code unit, or by code point, and
 // never with a regular expression's u flag, whose reading of text depends
-// on the engine: Bun 1.3.9's, which builds the CLI, read some pairs of
+// on the engine: Bun 1.3.9's, which built the CLI, read some pairs of
 // characters from U+D800 up, as U+F8FF U+FDCF, as one past U+FFFF, so
 // that a name of the two was read as one character a name can have, and
 // U+FFFE after U+F8FF went for a character XML allows.

@@ -35,11 +35,11 @@ runs:
           node_modules
           ~/.bun/install/cache
         key: >-
-          bun-${{ runner.os }}-${{ inputs.node-version }}-
+          bun-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-
           ${{ hashFiles('bun.lock') }}
         restore-keys: |
-          bun-${{ runner.os }}-${{ inputs.node-version }}-
-          bun-${{ runner.os }}-
+          bun-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-
+          bun-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install dependencies
       shell: bash

@@ -41,12 +41,23 @@ jobs:
       - name: Build binary
         run: bun run build:binary
 
+      - name: Try binary
+        shell: bash
+        run: |
+          for binary in bin/manuscript-markdown-*; do
+            "$binary" sample.md --output trial.docx
+            "$binary" trial.docx --output trial
+            "$binary" sample.md --output trial.pdf
+            test -s trial.md && test -s trial.pdf
+          done
+
       - name: Upload binary
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: binary-${{ matrix.os }}
           if-no-files-found: error
-          retention-days: 1
+          # As long as a failed run can be run again
+          retention-days: 30
           path: bin/manuscript-markdown-*
 
   build:
@@ -74,7 +85,7 @@ jobs:
       - name: Check that every binary is there
         run: |
           for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 windows-x64.exe; do
-            test -s "bin/manuscript-markdown-$platform"
+            test -s "bin/manuscript-markdown-$platform" || { echo "ERROR: no binary for $platform"; exit 1; }
           done
 
       - name: Build VS Code extension
