@@ -4384,11 +4384,10 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
   // format alias's, which the eager reader keeps the first of by another
   // rule, else eagerly. A key's later row, or a heading's later column,
   // gives the key again, which is compared with the first of its cells
-  // (see warn)
+  // (see findRepeats); one the row a table's cut in isn't read to is in the
+  // last row read, so none's first
   let collide: Map<string, { r: number; c: number }[]> | undefined;
   if (dotted) {
-    // None of a column its row, cut short, isn't read to
-    const reads = (r: number, name: string) => cutRow < 0 || isRead(r, colIndex.get(name) ?? aliasCol.get(name)!);
     const names = new Set([...colKeys, ...aliasCol.keys()]);
     // Each `m` a name `m.k` starts with, with each such `k`
     const heads = new Map<string, string[]>();
@@ -4405,7 +4404,6 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     // Two cells that give one key, as a column's, of `first`'s key and
     // `name`, and r's of `tail`, or of its key alone where `tail` is ''
     const both = (key: string, first: number, name: string, r: number, tail: string): EagerReason | undefined => {
-      if (!reads(first, name) || tail && !reads(r, tail)) return undefined;
       if (aliasCol.has(name) || aliasCol.has(tail)) return 'table-keys-collide';
       const cells = (collide ??= new Map<string, { r: number; c: number }[]>()).get(key) ?? [];
       for (const cell of [{ r: first, c: colIndex.get(name)! }, { r, c: tail ? colIndex.get(tail)! : 0 }]) {

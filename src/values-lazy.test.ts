@@ -3741,6 +3741,8 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
     ['a row whose later field another file gives', [['a.json', '{"k0":{"v":1}}'], ['b.json', '{"k0":{"w":1}}'], ['c.json', '{"k0":{"v":1,"w":2}}']], 'Row `k0` is given by /p/b.json and c.json'],
     ['a row both of whose fields differ, of two files', [['a.json', '{"k0":{"v":1}}'], ['b.json', '{"k0":{"w":1}}'], ['c.json', '{"k0":{"w":2,"v":2}}']], 'Row `k0` is given by'],
     ['a record\'s term in the one record of another list', [['a.json', '[{"term":"k0","x":[{"term":"k1","y":1}]}]'], ['b.json', '[{"term":"k0","x":[{"term":"k1","y":2}]}]']], 'Value `x.k1.y` is `1`'],
+    ['a row beside a table\'s column\'s row, whose fields are compared with none', [['a.json', '{"hh":{"v":1},"a":{"v":1}}'], ['b.csv', 'id,w,hh\nse,1,2\na,3,4\n'], ['c.json', '{"hh":{"w":5},"a":{"w":9}}']], 'Value `a.w` is `3`'],
+    ['a row of a nameless bound\'s key', [['a.csv', 'id,v,95% CI,\nk0.1,1,2,3\n'], ['b.json', '{"k0.1":{"v":2,"_D":{"x":1}}}']], 'Value `k0.1.v` is `1`'],
     ['a row beside a table\'s nameless bound\'s', [['a.csv', 'id,v,95% CI,\nk0,1,2,3\n'], ['b.json', '{"k0":{"v":1,"_D":4}}']], 'Row `k0` is given by'],
     ['true and "true", and 1 and "1"', [['a.json', '{"k0":{"v":true,"w":1}}'], ['b.json', '{"k0":{"v":"true","w":"1"}}']], 'Value `k0.w` is `1`'],
     ['names of one hash, in objects of many', [['a.json', wideOf('"costarring":{"v":1},"declinate":{"v":1}')], ['b.json', wideOf('"liquid":{"v":2},"declinate":{"v":3}')]], 'Value `declinate.v` is `1`'],
