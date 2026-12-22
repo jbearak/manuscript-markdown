@@ -330,7 +330,8 @@ function writeFractionOf(out: string[], tokens: FormatToken[], places: FractionP
   const { whole, numerator, slash, denominator, fixed } = places;
   const mixed = whole.length > 0;
   let units = mixed ? Math.floor(value) : 0;
-  const [n, d] = fixed ? [Math.round((value - units) * fixed), fixed] : nearestFraction(value - units, 10 ** Math.min(denominator.length, 7) - 1);
+  // As many eighths of 1e308 in ?/8 are past the most a number can be
+  const [n, d] = fixed ? [Math.round(Math.min(Number.MAX_VALUE, (value - units) * fixed)), fixed] : nearestFraction(value - units, 10 ** Math.min(denominator.length, 7) - 1);
   const none = mixed && (n === 0 || n === d);
   if (none && n) units++;
   if (mixed) writeInteger(out, tokens, whole, units || none ? wholeDigits(units) : '', marks.group ?? '');
@@ -529,7 +530,8 @@ function scaledFraction(out: string[], tokens: FormatToken[], { denominator }: F
   });
   if (!shift) return value;
   const { digits, point } = decimalOf(value);
-  return Number('0.' + (digits || '0') + 'e' + (point + shift));
+  // No more than the most a number can be, as 1e307 of a % would
+  return Math.min(Number.MAX_VALUE, Number('0.' + (digits || '0') + 'e' + (point + shift)));
 }
 
 /** Whether a second section, where conditions pick them, is for negative
