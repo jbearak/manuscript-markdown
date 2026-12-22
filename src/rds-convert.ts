@@ -1,10 +1,10 @@
-// Reads .rds values files with the user's own R: finds Rscript, runs
+// Reads .rds files' values and tables with the user's own R: finds Rscript, runs
 // rds-script.ts, one file at a time, and keeps each file's JSON in a folder.
 // Whether it may run at all is rds-values.ts's to say. Loaded the first time
 // R is to run (out/rds.js, see esbuild.mjs).
 //
-// - A file is read once for each version of it, by its path, size, time and
-//   the script's text. One that failed is read again only once it changes,
+// - A file is read once for each version of it, and part (see RdsPart), by
+//   its path, size, time and the script's text. One that failed is read again only once it changes,
 //   or reset() is called.
 // - Rscript is started with its path and arguments as they are, never
 //   through a shell, and the file's path is an argument, never R code. The
@@ -23,7 +23,7 @@ import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { RDS_SCRIPT } from './rds-script';
-import { rdsStamp, readingRds, type RdsConverter } from './rds-values';
+import { rdsStamp, readingRds, type RdsConverter, type RdsPart } from './rds-values';
 
 const TIME_LIMIT_MS = 60_000;
 /** The files kept, and their bytes in all, past which the oldest go, but
@@ -42,10 +42,12 @@ export interface RdsConverterOptions {
   /** Rscript's path, as set, or '' to look for it */
   rscript?: () => string;
   /** Told of each file R finished with, read or not */
-  onRead?: (file: string) => void;
+  onRead?: (file: string, part: RdsPart) => void;
   timeLimitMs?: number;
   /** The most bytes of JSON, a values file's own limit */
   maxBytes: number;
+  /** The most cells an embedded table may have */
+  maxCells: number;
 }
 
 const isFile = (file: string): boolean => {
@@ -146,21 +148,22 @@ function prune(dir: string): void {
   }
 }
 
-export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitMs = TIME_LIMIT_MS, maxBytes }: RdsConverterOptions): RdsConverter {
-  // Each file's last failure, by the version of it that failed
+export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitMs = TIME_LIMIT_MS, maxBytes, maxCells }: RdsConverterOptions): RdsConverter {
+  // Each file's last failure, by its part (see idOf) and the version of it that failed
   const failed = new Map<string, { key: string; message: string }>();
   // The files R is reading, or will
   const pending = new Map<string, { key: string; stop: AbortController; done: Promise<void> }>();
   let last: Promise<void> = Promise.resolve();
 
-  const keyOf = (file: string): string | undefined => {
+  const idOf = (file: string, part: RdsPart) => part + ' ' + file;
+  const keyOf = (file: string, part: RdsPart): string | undefined => {
     const stamp = rdsStamp(file);
-    return stamp && digest(SCRIPT_VERSION, file, stamp);
+    return stamp && digest(SCRIPT_VERSION, part, file, stamp);
   };
   const keptAt = (key: string) => path.join(dir, key + '.json');
 
   /** Reads `file` into the folder: why it couldn't, or undefined */
-  async function convert(file: string, key: string, signal: AbortSignal): Promise<string | undefined> {
+  async function convert(file: string, part: RdsPart, key: string, signal: AbortSignal): Promise<string | undefined> {
     // Whatever settings.json has in its place
     const set: unknown = rscript();
     const chosen = typeof set === 'string' ? set.trim() : '';
@@ -175,16 +178,16 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(dir, script), RDS_SCRIPT);
-      const { code, stderr, stopped } = await run(program, ['--no-save', '--no-restore', '--no-init-file', '--no-site-file', script, file, written, String(maxBytes)], dir, timeLimitMs, signal);
+      const { code, stderr, stopped } = await run(program, ['--no-save', '--no-restore', '--no-init-file', '--no-site-file', script, file, written, String(maxBytes), part, String(maxCells)], dir, timeLimitMs, signal);
       if (stopped === 'time') return 'R was stopped after ' + timeLimitMs / 1000 + ' seconds. Save only what the text needs, as broom::tidy() of a large model.';
       if (stopped) return undefined;
       // The script's own message
       if (code === 3) return startOf(written) || 'R stopped.';
       if (code !== 0) return 'Rscript stopped' + (code === null ? '' : ' with status ' + code) + (stderr.trim() ? ': ' + stderr.trim().replace(/\s+/g, ' ') : '.');
-      if (!isFile(written)) return 'Rscript ended without writing its values.';
-      if (fs.statSync(written).size > maxBytes) return 'Its values are more than the ' + maxBytes / 1_048_576 + ' MB a values file can be, as JSON.';
+      if (!isFile(written)) return 'Rscript ended without writing its ' + part + '.';
+      if (fs.statSync(written).size > maxBytes) return 'Its ' + part + ' are more than the ' + maxBytes / 1_048_576 + ' MB ' + (part === 'values' ? 'a values file' : 'they') + ' can be, as JSON.';
       // Of a version since replaced: json() asks for the new one
-      if (keyOf(file) !== key) return undefined;
+      if (keyOf(file, part) !== key) return undefined;
       // Unless another window has just written the same
       try { fs.renameSync(written, keptAt(key)); } catch (error) { if (!isFile(keptAt(key))) throw error; }
       prune(dir);
@@ -199,27 +202,29 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
     }
   }
 
-  function start(file: string, key: string): void {
+  function start(file: string, part: RdsPart, key: string): void {
+    const id = idOf(file, part);
     // A version R hadn't finished with, now replaced
-    pending.get(file)?.stop.abort();
+    pending.get(id)?.stop.abort();
     const stop = new AbortController();
     const done = last.then(async () => {
       if (stop.signal.aborted) return;
-      const message = await convert(file, key, stop.signal);
+      const message = await convert(file, part, key, stop.signal);
       if (stop.signal.aborted) return;
-      if (message !== undefined) failed.set(file, { key, message: 'Values file ' + path.basename(file) + ' wasn\'t read with R. ' + message });
-      pending.delete(file);
+      if (message !== undefined) failed.set(id, { key, message: (part === 'values' ? 'Values file ' + path.basename(file) : 'it') + ' wasn\'t read with R. ' + message });
+      pending.delete(id);
       // A preview that can't refresh doesn't change what R read
-      try { onRead?.(file); } catch { /* not a reader's to handle */ }
+      try { onRead?.(file, part); } catch { /* not a reader's to handle */ }
     });
-    pending.set(file, { key, stop, done });
+    pending.set(id, { key, stop, done });
     // Whatever goes wrong with one, the next is read
     last = done.catch(() => undefined);
   }
 
   return {
-    json(file) {
-      const key = keyOf(file);
+    json(file, part = 'values') {
+      const id = idOf(file, part);
+      const key = keyOf(file, part);
       if (!key) return undefined;
       try {
         const kept = fs.statSync(keptAt(key));
@@ -227,12 +232,12 @@ export function createRdsConverter({ dir, rscript = () => '', onRead, timeLimitM
         if (Date.now() - kept.mtimeMs > RECENT_MS / 2) fs.utimesSync(keptAt(key), new Date(), new Date());
         return { file: keptAt(key) };
       } catch { /* not read yet */ }
-      const failure = failed.get(file);
+      const failure = failed.get(id);
       if (failure?.key === key) return { message: failure.message };
-      if (pending.get(file)?.key !== key) start(file, key);
+      if (pending.get(id)?.key !== key) start(file, part, key);
       return readingRds(file);
     },
-    settled: file => pending.get(file)?.done ?? Promise.resolve(),
+    settled: (file, part = 'values') => pending.get(idOf(file, part))?.done ?? Promise.resolve(),
     reset() {
       for (const { stop } of pending.values()) stop.abort();
       pending.clear();

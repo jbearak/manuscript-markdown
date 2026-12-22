@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { createEmbedFileCache } from './embed-file-cache';
 import { createRdsConverter, findRscript, type RdsConverterOptions } from './rds-convert';
+import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createRdsReader, rdsAccessOf, rdsStamp, type RdsAccess } from './rds-values';
 import { MAX_VALUES_FILE_BYTES, placeInFile, rdsFilesOf, readValues, resolveValue, shownValue } from './values';
 import { valueHoverMarkdown } from './lsp/value-language';
@@ -13,6 +14,7 @@ import { valueHoverMarkdown } from './lsp/value-language';
 // arguments, one a line, then does what `does` says, its last two arguments
 // the file to write and the most bytes.
 const unix = describe.skipIf(process.platform === 'win32');
+const asValues = (...paths: string[]) => paths.map(path => ({ path, part: 'values' as const }));
 let dir: string;
 let cache: string;
 let rscript: string;
@@ -36,7 +38,7 @@ function fake(does: string): void {
 }
 const WRITES = 'printf \'{"n":"%s"}\' "$(cat "$file")" > "$out"';
 const runs = (): string[][] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('--\n').slice(0, -1).map(run => run.trimEnd().split('\n').filter(line => line !== '')) : [];
-const converter = (options: Partial<RdsConverterOptions> = {}) => createRdsConverter({ dir: cache, rscript: () => rscript, maxBytes: MAX_VALUES_FILE_BYTES, ...options });
+const converter = (options: Partial<RdsConverterOptions> = {}) => createRdsConverter({ dir: cache, rscript: () => rscript, maxBytes: MAX_VALUES_FILE_BYTES, maxCells: MAX_EMBED_CELLS, ...options });
 /** What `{{< var key >}}` shows of `model.rds`, or its warning */
 function shows(resolver: ReturnType<typeof createEmbedFileCache>['resolver'], key = 'n', listed = 'model.rds'): string {
   const { text, warnings } = resolveValue(readValues('---\nvalues: ' + listed + '\n---\n', paper, resolver), key, {});
@@ -61,7 +63,7 @@ unix('an .rds values file', () => {
     expect(shows(resolver)).toBe(set.warnings[0]);
     // As a resolver that has no reader does
     expect(readValues('---\nvalues: model.rds\n---\n', paper, createEmbedFileCache().resolver).warnings).toEqual(set.warnings);
-    expect(await reader.ready([model])).toBe(true);
+    expect(await reader.ready(asValues(model))).toBe(true);
     expect(made()).toBe(0);
     expect(runs()).toEqual([]);
   });
@@ -77,7 +79,7 @@ unix('an .rds values file', () => {
     expect(asked).toEqual([model]);
     shows(resolver, 'n', 'missing.rds');
     expect(asked.filter(file => file !== model)).toEqual([]);
-    expect(await reader.ready([model])).toBe(true);
+    expect(await reader.ready(asValues(model))).toBe(true);
     expect([made, runs()]).toEqual([0, []]);
     access = 'on';
     expect(shows(resolver)).toBe('Reading model.rds with R…');
@@ -87,7 +89,7 @@ unix('an .rds values file', () => {
     fake(WRITES);
     const { reader, resolver, made } = reading({}, () => 'untrusted');
     expect(shows(resolver)).toContain('workspace you don\'t trust');
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(made()).toBe(0);
   });
 
@@ -99,7 +101,7 @@ unix('an .rds values file', () => {
     expect(shows(resolver)).toBe('Reading model.rds with R…');
     // Only the keys it may give
     expect(resolveValue(readValues('---\nvalues: model.rds prefix=m\n---\n', paper, resolver), 'other', {}).warnings[0]).toContain('isn\'t in any file');
-    expect(await reader.ready([model])).toBe(true);
+    expect(await reader.ready(asValues(model))).toBe(true);
     expect(done).toEqual([model]);
     expect(shows(resolver)).toBe('one');
     expect(shows(resolver, 'm.n', 'model.rds prefix=m')).toBe('one');
@@ -115,7 +117,7 @@ unix('an .rds values file', () => {
   test('is named as the source, with no line, as those are R\'s JSON\'s', async () => {
     fake(WRITES);
     const { reader, resolver } = reading();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     const set = readValues('---\nvalues: model.rds\n---\n', paper, resolver);
     expect(set.sources.get('n')!.file).toBe(model);
     expect(placeInFile(set.sources.get('n')!)).toBe('');
@@ -125,13 +127,13 @@ unix('an .rds values file', () => {
   test('reads it again once it changes, and stops reading the version before', async () => {
     fake('[ "$(cat "$file")" = slow ] && sleep 20\n' + WRITES);
     const { reader, resolver } = reading();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     fs.writeFileSync(model, 'slow');
     expect(shows(resolver)).toBe('Reading model.rds with R…');
     await Bun.sleep(200);
     fs.writeFileSync(model, 'three');
     const started = Date.now();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toBe('three');
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(runs()).toHaveLength(3);
@@ -141,17 +143,17 @@ unix('an .rds values file', () => {
     fake('printf "It is of class \\"foo\\"." > "$out"; exit 3');
     const { reader, resolver, reset } = reading();
     const why = 'Values file model.rds wasn\'t read with R. It is of class "foo".';
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toBe(why);
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(runs()).toHaveLength(1);
     fs.writeFileSync(model, 'again');
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toBe(why);
     expect(runs()).toHaveLength(2);
     fake(WRITES);
     reset();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toBe('again');
     expect(fs.readdirSync(cache).filter(name => !name.endsWith('.json'))).toEqual([]);
   });
@@ -159,26 +161,38 @@ unix('an .rds values file', () => {
   test('says how Rscript stopped, where the script didn\'t', async () => {
     fake('echo "cannot allocate" >&2; exit 1');
     const { reader, resolver } = reading();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toBe('Values file model.rds wasn\'t read with R. Rscript stopped with status 1: cannot allocate');
     fake('exit 0');
     // Of another size, as its time may be the same, to a file system's tick
     fs.writeFileSync(model, 'changed');
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toContain('without writing its values');
+  });
+
+  test('is read once for its values and once for its tables, each only where it\'s asked for', async () => {
+    fake('printf \'{"part":"%s","cells":"%s"}\' "$5" "$6" > "$out"');
+    const done: string[] = [];
+    const { reader } = reading({ onRead: (_, part) => done.push(part) });
+    await reader.ready([{ path: model, part: 'tables' }]);
+    expect(done).toEqual(['tables']);
+    await reader.ready([{ path: model, part: 'values' }, { path: model, part: 'tables' }]);
+    expect(done).toEqual(['tables', 'values']);
+    const json = (part: 'values' | 'tables') => JSON.parse(fs.readFileSync((reader.json(model, part) as { file: string }).file, 'utf8'));
+    expect([json('values'), json('tables')]).toEqual([{ part: 'values', cells: '100000' }, { part: 'tables', cells: '100000' }]);
   });
 
   test('stops R at the time limit', async () => {
     fake('exec sleep 20');
     const { reader, resolver } = reading({ timeLimitMs: 300 });
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toContain('R was stopped after 0.3 seconds');
   });
 
   test('refuses more JSON than a values file can hold', async () => {
     fake(WRITES);
     const { reader, resolver } = reading({ maxBytes: 5 });
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toContain('Its values are more than');
     expect(fs.readdirSync(cache)).toEqual([]);
   });
@@ -189,10 +203,10 @@ unix('an .rds values file', () => {
     const stop = new AbortController();
     setTimeout(() => stop.abort(), 100);
     const started = Date.now();
-    expect(await reader.ready([model], stop.signal)).toBe(false);
+    expect(await reader.ready(asValues(model), stop.signal)).toBe(false);
     expect(Date.now() - started).toBeLessThan(900);
     expect(shows(resolver)).toBe('Reading model.rds with R…');
-    expect(await reader.ready([model])).toBe(true);
+    expect(await reader.ready(asValues(model))).toBe(true);
     expect(shows(resolver)).toBe('one');
     expect(runs()).toHaveLength(1);
   });
@@ -217,7 +231,7 @@ unix('an .rds values file', () => {
     for (const file of files) fs.writeFileSync(file, 'x');
     const { reader } = reading();
     for (const file of files) reader.json(file);
-    await reader.ready(files);
+    await reader.ready(asValues(...files));
     for (const file of files) expect(reader.json(file)).toHaveProperty('file');
   });
 
@@ -231,11 +245,11 @@ unix('an .rds values file', () => {
       // Where a path that's no text is none, the first on PATH is run
       process.env.PATH = dir + ':' + kept;
       const { reader, resolver, reset } = reading({ rscript: () => set as string });
-      await reader.ready([model]);
+      await reader.ready(asValues(model));
       expect(shows(resolver)).not.toContain('Reading');
       set = rscript;
       reset();
-      await reader.ready([model]);
+      await reader.ready(asValues(model));
       expect(shows(resolver)).toBe('one');
     } finally {
       process.env.PATH = kept;
@@ -243,9 +257,9 @@ unix('an .rds values file', () => {
     let told = 0;
     const { reader, resolver } = reading({ dir: join(dir, 'second'), onRead: () => { if (!told++) throw new Error('refresh'); } });
     // Read all the same, though the preview couldn't refresh
-    expect(await reader.ready([model])).toBe(true);
+    expect(await reader.ready(asValues(model))).toBe(true);
     expect(shows(resolver)).toBe('one');
-    await reader.ready([other]);
+    await reader.ready(asValues(other));
     expect(shows(resolver, 'n', 'other.rds')).toBe('two');
   });
 
@@ -255,8 +269,8 @@ unix('an .rds values file', () => {
     fake('[ "$file" = "' + other.replace(/"/g, '\\"') + '" ] && sleep 0.4\n' + WRITES);
     const { reader, resolver } = reading();
     // Read before, as by the preview
-    await reader.ready([model]);
-    const ready = reader.ready([model, other]);
+    await reader.ready(asValues(model));
+    const ready = reader.ready(asValues(model, other));
     while (runs().length < 2) await Bun.sleep(5);
     fs.writeFileSync(model, 'changed');
     // As a preview does, which starts its next read
@@ -270,7 +284,7 @@ unix('an .rds values file', () => {
     const files = Array.from({ length: 105 }, (_, i) => join(dir, 'm' + i + '.rds'));
     files.forEach((file, i) => fs.writeFileSync(file, String(i)));
     const { reader } = reading();
-    await reader.ready(files);
+    await reader.ready(asValues(...files));
     expect(files.filter(file => !('file' in reader.json(file)!))).toEqual([]);
   });
 
@@ -310,7 +324,7 @@ unix('an .rds values file', () => {
     for (const name of ['-e q().rds', 'it\'s "a" $HOME `b`;c.rds']) {
       const file = join(dir, name);
       fs.writeFileSync(file, 'x');
-      await reader.ready([file]);
+      await reader.ready(asValues(file));
       expect(reader.json(file)).toHaveProperty('file');
       const args = runs().at(-1)!;
       expect(args.slice(0, 4)).toEqual(['--no-save', '--no-restore', '--no-init-file', '--no-site-file']);
@@ -321,7 +335,7 @@ unix('an .rds values file', () => {
 
   test('says where it looked for the Rscript that was set, and isn\'t there', async () => {
     const { reader, resolver } = reading({ rscript: () => './Rscript' });
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     expect(shows(resolver)).toContain('must be the full path of Rscript, and there\'s no file at ./Rscript');
   });
 
@@ -337,7 +351,7 @@ unix('an .rds values file', () => {
     fs.writeFileSync(join(cache, 'left.tmp'), '');
     fs.utimesSync(join(cache, 'left.tmp'), old, old);
     const { reader } = reading();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     const kept = fs.readdirSync(cache);
     expect(kept).toHaveLength(100);
     expect(kept).toContain('0.json');
@@ -348,10 +362,10 @@ unix('an .rds values file', () => {
   test('is out of date where its script changed after it', async () => {
     fake(WRITES);
     const { reader, resolver } = reading();
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     fs.writeFileSync(join(dir, 'analysis.R'), '');
     fs.utimesSync(model, new Date(1000), new Date(1000));
-    await reader.ready([model]);
+    await reader.ready(asValues(model));
     const set = readValues('---\nvalues: model.rds from=analysis.R\n---\n', paper, resolver);
     expect(shownValue(set, 'n', {}).warning).toContain('model.rds is older than analysis.R');
   });

@@ -74,7 +74,7 @@ jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.
 jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
 ```
 
-Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. Opening an `.rds` file can run code it holds, so VS Code asks you first, once in each workspace. Allow it only if you trust the files.
+To show a whole table from the file, [embed it](embedded-tables.md#r-rds). For its values, list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. Opening an `.rds` file can run code it holds, so VS Code asks you first, once in each workspace. Allow it only if you trust the files.
 
 1. Use R 4.4.0 or later. An older R can run code hidden in an `.rds` file [just by opening it](https://nvd.nist.gov/vuln/detail/CVE-2024-27322), so it isn't used, unless your system's own version has that fixed. The one that Debian 12, Ubuntu 22.04 and Ubuntu 24.04 install doesn't.
 2. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.

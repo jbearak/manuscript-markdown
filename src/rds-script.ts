@@ -1,10 +1,16 @@
-// The R script that writes an .rds file's values as JSON (see
-// rds-convert.ts). Rscript runs it from a file with three arguments: the
-// .rds file, the file to write, and the most bytes to write. It ends with
-// status 0 and the JSON written, or with status 3 and, in its place, why
-// it couldn't.
+// The R script that writes an .rds file's values, or its tables, as JSON
+// (see rds-convert.ts). Rscript runs it from a file with five arguments: the
+// .rds file, the file to write, the most bytes to write, "values" or
+// "tables", and the most cells a table may have. It ends with status 0 and
+// the JSON written, or with status 3 and, in its place, why it couldn't.
 //
-// The JSON is jsonlite::write_json(readRDS(file), digits = NA,
+// The tables are those an embed can name, as RdsTables in rds-tables.ts,
+// which says how each is shown. They're apart from the values as those lose
+// a table's shape: the order of columns named by years, two columns of one
+// name, and the columns of a table with no rows. A table that can't be read
+// has its error in its place, so the others in its list still show.
+//
+// The values' JSON is jsonlite::write_json(readRDS(file), digits = NA,
 // auto_unbox = TRUE)'s, so the keys are those of the recipe in
 // docs/values.md, but that:
 // - a named vector is an object by its names, not an array, and so is a
@@ -33,6 +39,8 @@ args <- commandArgs(trailingOnly = TRUE)
 input <- args[[1]]
 output <- args[[2]]
 most <- as.numeric(args[[3]])
+wants_tables <- identical(args[4], "tables")
+most_cells <- if (wants_tables) as.numeric(args[[5]])
 
 write_text <- function(text) {
   con <- file(output, "wb")
@@ -206,7 +214,7 @@ tidied <- function(x, at) {
     for (package in packages[["names"]]) has(package)
     known <- known || packages[["known"]]
   }
-  instead <- " Save a data frame or a list of the numbers the text needs instead, or write them as JSON: jsonlite::write_json(results, \"results.json\", digits = NA, auto_unbox = TRUE)."
+  instead <- if (wants_tables) " Save a data frame of what the table shows instead." else " Save a data frame or a list of the numbers the text needs instead, or write them as JSON: jsonlite::write_json(results, \"results.json\", digits = NA, auto_unbox = TRUE)."
   method <- any(vapply(classes, function(one) !is.null(utils::getS3method("tidy", one, optional = TRUE, envir = asNamespace("broom"))), NA))
   if (!method) {
     mixed <- if (any(classes %in% mixed_models) && !has("broom.mixed")) paste0(" The broom.mixed package has one. ", install("broom.mixed"))
@@ -221,6 +229,120 @@ tidied <- function(x, at) {
   frame(as.data.frame(table), at)
 }
 
+# --- The tables an embed can name
+
+# A table's column as text, its numbers in full, and those that a label is
+# shown for, as haven reads Stata's and SPSS's, in "labels"
+column_of <- function(x, name) {
+  type <- "text"
+  labels <- NULL
+  if (inherits(x, "integer64")) {
+    if (!has("bit64")) fail("Its column \"", name, "\" holds 64-bit integers, which are read with the bit64 package, and R doesn't have it. ", install("bit64"))
+    values <- as.character(x)
+    type <- "number"
+  } else if (inherits(x, c("Date", "POSIXt"))) values <- format(x)
+  else if (is.numeric(x) && !inherits(x, "difftime")) {
+    values <- sprintf("%.17g", as.double(unclass(x)))
+    type <- "number"
+  } else values <- as.character(atom(x))
+  known <- attr(x, "labels", exact = TRUE)
+  if (inherits(x, "haven_labelled") && !is.null(names(known))) {
+    labels <- names(known)[match(as.vector(unclass(x)), as.vector(unclass(known)))]
+    labels[is.na(x)] <- NA
+  }
+  out <- list(name = jsonlite::unbox(name), type = jsonlite::unbox(type), values = unname(values))
+  if (any(!is.na(labels))) out[["labels"]] <- unname(labels)
+  out
+}
+
+# A list's items as a column: numbers where each is one, else their text
+items_of <- function(x, name) {
+  x <- lapply(unclass(x), function(one) if (length(one)) one else NA)
+  if (!all(vapply(x, function(one) is.atomic(one) && !isS4(one), NA))) fail("Its column \"", name, "\" holds data frames, lists or other objects, which a table can't show.")
+  if (all(lengths(x) == 1) && all(vapply(x, function(one) is.numeric(one) && !is.object(one) || is.logical(one) && is.na(one), NA))) return(as.double(unlist(x)))
+  vapply(x, function(one) if (length(one) == 1 && is.na(one)) NA_character_ else paste(if (is.object(one) || !is.numeric(one)) as.character(atom(one)) else format(one, digits = 7, trim = TRUE), collapse = ", "), "")
+}
+
+# The columns, each its name and its vector, of a data frame or a matrix, and
+# of any that is itself a column, as aggregate() makes, by both names
+columns_of <- function(x, within = NULL) {
+  named <- function(name, i) {
+    name <- if (is.null(name)) as.character(i) else if (is.na(name)) "NA" else name
+    if (is.null(within)) name else paste0(within, ".", name)
+  }
+  if (is.data.frame(x)) return(unlist(lapply(seq_along(x), function(i) {
+    one <- .subset2(x, i)
+    name <- named(names(x)[i], i)
+    if (is.data.frame(one) || length(dim(one)) == 2) columns_of(one, name) else list(list(name = name, x = one))
+  }), recursive = FALSE))
+  n <- nrow(x)
+  all <- as.vector(unclass(x))
+  lapply(seq_len(ncol(x)), function(j) {
+    one <- all[(j - 1) * n + seq_len(n)]
+    if (!inherits(x, "table")) oldClass(one) <- oldClass(x)
+    list(name = named(colnames(x)[j], j), x = one)
+  })
+}
+
+table_of <- function(x) {
+  head <- TRUE
+  corner <- ""
+  if (is.data.frame(x)) {
+    n <- length(attr(x, "row.names"))
+    rows <- attr(x, "row.names")
+    # Not those R numbers itself
+    if (!is.character(rows)) rows <- NULL
+  } else {
+    if (inherits(x, "ftable")) x <- as.matrix(x)
+    # A table() of one variable, as as.data.frame() has it
+    if (length(dim(x)) == 1) x <- array(as.vector(unclass(x)), c(length(x), 1), stats::setNames(list(names(x), "Freq"), c(names(dimnames(x)), "")[c(1, 2)]))
+    n <- nrow(x)
+    rows <- rownames(x)
+    head <- !is.null(colnames(x))
+    corner <- names(dimnames(x))[1]
+    if (is.null(corner) || is.na(corner)) corner <- ""
+  }
+  if (identical(rows, as.character(seq_len(n)))) rows <- NULL
+  columns <- columns_of(x)
+  if (!length(columns)) fail("It has no columns.")
+  size <- n * (length(columns) + !is.null(rows))
+  if (size > most_cells) fail("It has ", format(size, big.mark = ",", scientific = FALSE), " cells, and an embedded table can have up to ", format(most_cells, big.mark = ",", scientific = FALSE), ". Save only the rows and columns the paper shows.")
+  columns <- lapply(columns, function(one) column_of(if (is.list(one$x) && !inherits(one$x, "POSIXlt")) items_of(one$x, one$name) else one$x, one$name))
+  if (!is.null(rows)) columns <- c(list(column_of(rows, corner)), columns)
+  list(header = jsonlite::unbox(head), rows = jsonlite::unbox(n), columns = columns)
+}
+
+# Each table in x, by its names in lists, joined with dots as the values'
+# keys are, and its place in the file's own list, from 1
+tables_of <- function(x) {
+  found <- list()
+  add <- function(at, place, make, other = FALSE) {
+    # Named by whoever asks for it, so its message doesn't
+    made <- tryCatch(make(), told = function(e) list(error = jsonlite::unbox(conditionMessage(e))), error = function(e) list(error = jsonlite::unbox(paste0("R stopped: ", conditionMessage(e), "."))))
+    found[[length(found) + 1]] <<- c(list(name = jsonlite::unbox(paste(at, collapse = "."))), if (length(at) < 2) list(place = jsonlite::unbox(place)), if (other) list(other = jsonlite::unbox(TRUE)), made)
+  }
+  walk <- function(x, at, place) {
+    if (is.data.frame(x) && !is.null(attr(x, "row.names"))) return(add(at, place, function() table_of(x)))
+    if (!isS4(x) && (is.atomic(x) || is.list(x)) && (length(dim(x)) == 2 || inherits(x, "table") && length(dim(x)) == 1)) return(add(at, place, function() table_of(x)))
+    # A gt table says it's a list too
+    if (is.list(x) && (!is.object(x) || inherits(x, c("list", "by"))) && !inherits(x, "gt_tbl")) {
+      for (i in seq_along(x)) {
+        name <- names(x)[i]
+        walk(.subset2(x, i), c(at, if (is.null(name) || is.na(name) || !nzchar(name)) i else name), i)
+      }
+      return(invisible())
+    }
+    if (is.null(x) || is.atomic(x) && !isS4(x) || is.function(x) || is.environment(x) && !is.object(x) || is.language(x) && !is.object(x) || typeof(x) == "externalptr") {
+      return(add(at, place, function() fail("It isn't a data frame, a matrix or a model."), TRUE))
+    }
+    if (inherits(x, "gt_tbl")) return(add(at, place, function() fail("It is a gt table. Save the data frame it's made from instead, or gt::extract_body() of it.")))
+    add(at, place, function() table_of(as_frame(tidied(x, character()))))
+  }
+  walk(x, character(), 1)
+  found
+}
+as_frame <- function(x) as.data.frame(x, check.names = FALSE, stringsAsFactors = FALSE)
+
 # A saved promise, of TRUE, which an R before 4.4.0 gives back, and runs the
 # code of as it's looked at, and one with that fixed (CVE-2024-27322), as a
 # Linux distribution's older R may be, stops at. So R is asked, not its number
@@ -231,10 +353,11 @@ tryCatch({
   if (runs_saved_code) fail("Your R, ", getRversion(), ", can run code hidden in an .rds file just by opening it (CVE-2024-27322), so it wasn't used. Update R to 4.4.0 or later.")
   if (!has("jsonlite")) fail("R doesn't have the jsonlite package. ", install("jsonlite"))
   object <- tryCatch(readRDS(input), error = function(e) fail("R can't open it as an .rds file: ", conditionMessage(e), "."))
-  values <- plain(object)
-  if (kept == 0) fail(if (left) "It holds nothing but functions, environments, calls or formulas, which aren't values." else "It holds no values.")
-  json <- jsonlite::toJSON(values, digits = NA, auto_unbox = TRUE, na = "null")
+  values <- if (wants_tables) NULL else plain(object)
+  if (!wants_tables && kept == 0) fail(if (left) "It holds nothing but functions, environments, calls or formulas, which aren't values." else "It holds no values.")
+  json <- if (wants_tables) jsonlite::toJSON(list(tables = tables_of(object)), na = "null") else jsonlite::toJSON(values, digits = NA, auto_unbox = TRUE, na = "null")
   size <- nchar(json, "bytes")
+  if (size > most && wants_tables) fail("Its tables are ", ceiling(size / 1048576), " MB as JSON, and can be up to ", most / 1048576, " MB. Save only those the paper shows.")
   if (size > most) fail("Its values are ", ceiling(size / 1048576), " MB as JSON, and a values file can be up to ", most / 1048576, " MB. Save only what the text needs.")
   write_text(json)
 }, told = function(e) tell(conditionMessage(e)), error = function(e) tell(paste0("R stopped: ", conditionMessage(e), ".")))

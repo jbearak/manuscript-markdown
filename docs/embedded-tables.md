@@ -1,6 +1,6 @@
 # Embedded Tables
 
-Tables can be written directly in your document as [pipe tables](specification.md#pipe-tables), [grid tables](specification.md#grid-tables), or [HTML tables](specification.md#html-tables). When your data lives in an external file — a [spreadsheet](#xlsx), a [CSV or TSV](#csv-and-tsv) export, a [Stata dataset](#stata-dataset-dta), or a shared [markdown file](#markdown) — you can embed it instead using a single directive. The embedded table behaves identically to an inline table for formatting, preview, and Word export.
+Tables can be written directly in your document as [pipe tables](specification.md#pipe-tables), [grid tables](specification.md#grid-tables), or [HTML tables](specification.md#html-tables). When your data lives in an external file — a [spreadsheet](#xlsx), a [CSV or TSV](#csv-and-tsv) export, a [Stata dataset](#stata-dataset-dta), an [R object](#r-rds), or a shared [markdown file](#markdown) — you can embed it instead using a single directive. The embedded table behaves identically to an inline table for formatting, preview, and Word export.
 
 Need a numbered caption and a cross-reference? [Use a Markdown table or include a complete Markdown section](guides/journals/figures-and-tables.md#bring-in-results-from-another-file). External data embeds can have a styled title paragraph, but they don’t create a numbered caption.
 
@@ -44,9 +44,9 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 
 | Param | Applies to | Default | Description |
 |-------|-----------|---------|-------------|
-| `sheet` | .xlsx | First sheet | Sheet name or 1-based index |
+| `sheet` | .xlsx, .rds | First sheet or table | Sheet name or 1-based index. For .rds files, a table's name or place in its list. |
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
-| `headers` | .csv, .tsv, .xlsx, .dta | `1` (.csv/.tsv/.xlsx) or variable names (.dta) | Number of header rows. For .dta files, replaces variable names. |
+| `headers` | .csv, .tsv, .xlsx, .dta, .rds | `1` (.csv/.tsv/.xlsx), variable names (.dta) or column names (.rds) | Number of header rows. For .dta and .rds files, replaces the names. |
 | `tables-only` | .md | `false` | Extract just the tables and their formatting directives. |
 
 ## File Types
@@ -58,6 +58,7 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `.tsv` | Tab-separated rows, with configurable header rows |
 | `.md` with `tables-only=true` | Pipe, Pandoc grid, and HTML tables from another Markdown file |
 | `.dta` | A Stata dataset with variable names, value labels, display formats, and missing values |
+| `.rds` | An R data frame, matrix, `table()` or model, or one from a list of them |
 
 ### CSV and TSV
 
@@ -123,6 +124,33 @@ This replaces the variable name header with the first data row (or first N rows 
 **File size limit:** To prevent accidentally embedding very large datasets, files larger than 10 MB are rejected by default. Adjust this limit with the `manuscriptMarkdown.embedDtaMaxFileSize` setting (value in bytes).
 
 Supported Stata formats: file formats 104–119.
+
+### R (.rds)
+
+Embed a table saved with `saveRDS`:
+
+```r
+saveRDS(summary_table, "data/summary.rds")
+saveRDS(list(baseline = baseline, outcomes = outcomes), "data/tables.rds")
+```
+
+```markdown
+<!-- embed: data/summary.rds -->
+<!-- embed: data/tables.rds sheet=outcomes -->
+<!-- embed: data/tables.rds sheet=2 -->
+```
+
+Only R can read these files, so the extension runs your own R. It needs R 4.4.0 or later and the `jsonlite` package, and VS Code asks you before it first runs R in a workspace. On the command line, add `--read-rds`. The setup, and what to do if R isn’t found, are the same as for [values from an `.rds` file](values.md#from-an-rds-file).
+
+- **Choose a table from a list** with `sheet`, as you would a worksheet: by its name, or by its place in the list, as in R’s `[[2]]`. A name comes first, so `sheet=2020` finds a table named `2020` in a list split by year. For a list within the list, join the names with a dot, as in `sheet=appendix.outcomes`. Omitting `sheet` embeds the first table.
+- **Column names** become the header row. `headers=1` uses the first row of data instead.
+- **Row names** become the first column, unless they’re only R’s row numbers. To leave them out, run `rownames(x) <- NULL` before you save.
+- **Numbers** show up to 7 significant digits, as R prints them, but every digit before the decimal point is kept. `table-digits` rounds the full number, not the one shown.
+- **Labelled numbers** that `haven` read from Stata or SPSS show their labels. `NA` shows as `NA`, in the editor’s error color in the preview.
+- **Text** shows as you saved it, and the number directives leave it alone. Format numbers in R, or with the directives, but not both.
+- **Models and tests**, as from `lm` or `t.test`, show the table `broom::tidy()` gives, and need the `broom` package.
+
+A `gt` table, a `flextable` or a plot can’t be embedded. Save the data frame it’s made from. A table can have up to 100,000 cells.
 
 ## Example
 
@@ -197,7 +225,7 @@ Use the three numeric directives independently or together:
 
 An omitted directive inherits its document-wide frontmatter value. Setting a per-table directive to `source` cancels that inherited setting and preserves the source display for that property. Decimal and grouping settings cannot use the same character.
 
-Excel cells use their displayed value and number format. If the active Excel format includes literal digits, the cell keeps its original display. This preserves labels such as `<5` and scores such as `12/100`. Stata cells use their display format. Percent, currency, and scientific notation are retained. Value labels, missing values, dates, Booleans, and identifiers are not reformatted as ordinary numbers. CSV, TSV, and Markdown cells are reformatted only when the entire cell is unambiguously numeric or statistical.
+Excel cells use their displayed value and number format. If the active Excel format includes literal digits, the cell keeps its original display. This preserves labels such as `<5` and scores such as `12/100`. Stata cells use their display format. Percent, currency, and scientific notation are retained. R cells are described [above](#r-rds). Value labels, missing values, dates, Booleans, and identifiers are not reformatted as ordinary numbers. CSV, TSV, and Markdown cells are reformatted only when the entire cell is unambiguously numeric or statistical.
 
 ### Document-wide defaults
 
@@ -309,4 +337,7 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | A Markdown file included with `tables-only=true` has other content | Info | `This tables-only embed omits non-table content. Remove tables-only=true to include the whole file.` |
 | .dta file exceeds size limit | Error | `.dta file exceeds maximum size (<limit>)` |
 | Unsupported .dta format version | Error | `unsupported .dta format` |
+| Table not found (.rds) | Error | `it has no table "<name>"`, with the names it has |
+| R isn’t allowed to run, or can’t read the .rds file | Error | Why, and what to do |
+| R is still reading the .rds file | Info | `Reading <file> with R…` |
 | The document's embeds exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |

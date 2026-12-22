@@ -354,7 +354,7 @@ Options:
   --force                         Overwrite outputs, replacing symlinks with files
   --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/MD)
   --check <docx>                  Check that a .docx's values match what the values files give now (MD)
-  --read-rds                      Read .rds values files by running your own Rscript, only for files you trust
+  --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, or md with values filled in (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
@@ -445,31 +445,35 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
   };
 }
 
-/** fileResolver, for the values of `markdown`, at `mdPath`, with the .rds
- *  files it lists read by R, where --read-rds lets it, before it returns */
-async function valuesResolver(options: CliOptions, markdown: string, mdPath: string): Promise<import('./embed-preprocess').EmbedResolver> {
+/** fileResolver, for the values of `markdown`, at `mdPath`, and with
+ *  `embeds` its tables, with the .rds files it lists or embeds read by R, where --read-rds lets it, before it returns */
+async function valuesResolver(options: CliOptions, markdown: string, mdPath: string, embeds = false): Promise<import('./embed-preprocess').EmbedResolver> {
   const resolver = fileResolver();
   if (!options.readRds) return resolver;
   const { MAX_VALUES_FILE_BYTES, rdsFilesOf } = await import('./values');
-  const files = rdsFilesOf(markdown, mdPath, resolver);
+  const { rdsEmbedsOf } = await import('./embed-preprocess');
+  const files: import('./rds-values').RdsFile[] = [
+    ...rdsFilesOf(markdown, mdPath, resolver).map(path => ({ path, part: 'values' as const })),
+    ...(embeds ? rdsEmbedsOf(markdown, mdPath, resolver) : []).map(path => ({ path, part: 'tables' as const })),
+  ];
   if (!files.length) return resolver;
   const { createRdsReader, readingRds } = await import('./rds-values');
   const { createRdsConverter } = await import('./rds-convert');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manuscript-rds-'));
   process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
-  const converter = createRdsConverter({ dir, maxBytes: MAX_VALUES_FILE_BYTES });
+  const converter = createRdsConverter({ dir, maxBytes: MAX_VALUES_FILE_BYTES, maxCells: (await import('./html-table-parser')).MAX_EMBED_CELLS });
   const reader = createRdsReader(() => 'on', () => converter);
   for (const file of files) {
-    if (fs.existsSync(file)) console.error(readingRds(file).message);
+    if (fs.existsSync(file.path)) console.error(readingRds(file.path).message);
     await reader.ready([file]);
   }
   // What each gave, as one saved while export runs would be read again,
   // which nothing here waits for
   await reader.ready(files);
-  const read = new Map(files.map(file => [file, reader.json(file)]));
-  return { ...resolver, rdsJson: file => {
-    const kept = read.get(file);
-    return kept && !('pending' in kept) ? kept : reader.json(file);
+  const read = new Map(files.map(({ path, part }) => [part + ' ' + path, reader.json(path, part)]));
+  return { ...resolver, rdsJson: (file, part = 'values') => {
+    const kept = read.get(part + ' ' + file);
+    return kept && !('pending' in kept) ? kept : reader.json(file, part);
   } };
 }
 
@@ -733,7 +737,7 @@ async function runMdToDocx(options: CliOptions) {
 
   const authorName = resolveAuthor(options.authorName);
 
-  const embedResolver = await valuesResolver(options, markdown, options.inputPath);
+  const embedResolver = await valuesResolver(options, markdown, options.inputPath, true);
   // Its values' warnings, each where it is, which --strict stops at before
   // export writes anything
   const located = await locatedWarnings(markdown, options.inputPath, embedResolver);

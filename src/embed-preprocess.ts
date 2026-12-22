@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
@@ -18,7 +18,8 @@ import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
-import type { RdsJson } from './rds-values';
+import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
+import { rdsTables } from './rds-tables';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true });
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -95,10 +96,10 @@ export interface EmbedResolver {
   /** When git last committed the file, in milliseconds, where it's tracked
    *  and unchanged since, its time `modified` (see git-times.ts) */
   committedTime?(absolutePath: string, modified: number): number | undefined;
-  /** An .rds values file as JSON, which R writes, or why there's none (see
-   *  rds-values.ts); undefined where the file isn't there. Without this, R
-   *  is off. */
-  rdsJson?(absolutePath: string): RdsJson | undefined;
+  /** An .rds file's values, or its tables, as JSON, which R writes, or why
+   *  there's none (see rds-values.ts); undefined where the file isn't
+   *  there. Without this, R is off. */
+  rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
 }
 
 export interface EmbedOptions {
@@ -276,7 +277,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
     for (const row of headerRows) {
       html += '<tr>';
       for (const cell of row.cells) {
-        const content = renderRuns(cell.runs, countBreaks);
+        const content = renderCell(cell, countBreaks);
         html += '<th' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</th>';
       }
       html += '</tr>';
@@ -289,7 +290,7 @@ export function renderHtmlTable(meta: HtmlTableMeta, text?: { left: number }): s
     for (const row of bodyRows) {
       html += '<tr>';
       for (const cell of row.cells) {
-        const content = renderRuns(cell.runs, countBreaks);
+        const content = renderCell(cell, countBreaks);
         html += '<td' + cellAttrs(cell) + embedWhitespaceStyle(content) + '>' + content + '</td>';
       }
       html += '</tr>';
@@ -306,13 +307,19 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   let attrs = '';
   if (cell.colspan && cell.colspan > 1) attrs += ' colspan="' + cell.colspan + '"';
   if (cell.rowspan && cell.rowspan > 1) attrs += ' rowspan="' + cell.rowspan + '"';
-  const source = (cell as import('./html-table-parser').HtmlTableCell).source;
+  const source = (cell as HtmlTableCell).source;
   if (source) {
     attrs += ' data-mm-kind="' + escapeHtml(source.kind) + '"';
     if (source.rawValue !== undefined) attrs += ' data-mm-raw="' + source.rawValue + '"';
     if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat) + '"';
   }
   return attrs;
+}
+
+/** A missing value is colored in the preview, as a .dta file's is */
+function renderCell(cell: HtmlTableCell, countBreaks: (text: string) => void): string {
+  const content = renderRuns(cell.runs, countBreaks);
+  return cell.source?.kind === 'missing' && content ? '<span class="mm-missing-value">' + content + '</span>' : content;
 }
 
 function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): string {
@@ -452,8 +459,9 @@ function embedsInBody(markdown: string, noteLabels?: Map<number, string>): Docum
   return embeds.sort((a, b) => a.line - b.line);
 }
 
+/** An .xlsx workbook, or an .rds file's tables */
 interface CachedWorkbook {
-  table: ReturnType<typeof import('./xlsx-parser').openXlsx>;
+  table: (directive: EmbedDirective) => HtmlTableMeta;
   bytes: number;
 }
 
@@ -712,7 +720,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       } else {
         let expanded: string;
         if ('error' in loaded) {
-          if (full) warnings.push(loaded.error);
+          // R not being allowed is easily missed in a long paper
+          if (full || isRds(directive.path)) warnings.push(loaded.error);
           // Preserve a missing section as a hidden directive. An error
           // message should never become a new section file on import.
           if (full && options?.trackMarkdown) {
@@ -772,11 +781,25 @@ function embedError(directive: EmbedDirective, message: string) {
   return { error: 'Error: could not embed ' + directive.path + ' \u2014 ' + message };
 }
 
+/** The .rds files `markdown` embeds, and the sections it includes do, once
+ *  each, which export waits for R to read (see RdsReader) */
+export function rdsEmbedsOf(markdown: string, documentPath: string, resolver: EmbedResolver): string[] {
+  if (!HAS_EMBED.test(markdown)) return [];
+  const found = new Set<string>();
+  // As export finds them, but reading no other tables
+  preprocessEmbedsTracked(markdown, {
+    ...resolver,
+    readFile: (path, maxBytes, target) => /\.md$/i.test(path) ? resolver.readFile(path, maxBytes, target) : null,
+    rdsJson: path => { found.add(path); return undefined; },
+  }, documentPath);
+  return [...found];
+}
+
 function errorHtml(message: string): string {
   return '<p><strong>' + escapeHtml(message) + '</strong></p>';
 }
 
-const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta']);
+const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta', '.rds']);
 
 function resolveEmbed(context: EmbedContext, documentPath: string, directive: EmbedDirective): ResolvedEmbed {
   const { resolver, budget, workbooks, active, maxDtaFileSize } = context;
@@ -818,10 +841,18 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
   // that runs out of space partway through inflation.
-  const cached = ext === '.xlsx' ? workbooks.get(absolutePath) : undefined;
+  const cached = ext === '.xlsx' || ext === '.rds' ? workbooks.get(absolutePath) : undefined;
   let data: Uint8Array | CachedWorkbook | null;
+  // R's JSON of its tables is read in its place
+  let file = absolutePath;
+  if (ext === '.rds' && !cached) {
+    const json: RdsJson | undefined = resolver.rdsJson ? resolver.rdsJson(absolutePath, 'tables') : rdsBlocked('off', absolutePath, 'tables');
+    if (!json) return embedError(directive, 'file not found');
+    if ('message' in json) return json.pending ? { error: json.message } : embedError(directive, json.message);
+    file = json.file;
+  }
   try {
-    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(absolutePath, Math.min(maxBytes, input.left), full ? target : undefined);
+    data = cached && cached.bytes <= input.left ? cached : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');
@@ -847,6 +878,11 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         const before = input.left;
         const table = xlsxParser().openXlsx(data, input);
         workbooks.set(absolutePath, { table, bytes: before - input.left });
+        return { html: renderHtmlTable(table(directive), text) };
+      }
+      case '.rds': {
+        const table = rdsTables(data);
+        workbooks.set(absolutePath, { table, bytes: data.byteLength });
         return { html: renderHtmlTable(table(directive), text) };
       }
       case '.md': {

@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { EmbedResolver } from './embed-preprocess';
-import type { RdsJson } from './rds-values';
+import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedTime } from './git-times';
 
@@ -36,7 +36,7 @@ export function createEmbedFileCache({
 	maxBytes?: number;
 	maxMisses?: number;
 	openMarkdown?: (absolutePath: string) => string | undefined;
-	rdsJson?: (absolutePath: string) => RdsJson | undefined;
+	rdsJson?: (absolutePath: string, part?: RdsPart) => RdsJson | undefined;
 } = {}): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
@@ -125,9 +125,9 @@ export function createEmbedFileCache({
 		committedTime,
 		...(rdsJson ? {
 			// Read, so a change to the .rds file itself refreshes the preview
-			rdsJson(absolutePath: string): RdsJson | undefined {
+			rdsJson(absolutePath: string, part?: RdsPart): RdsJson | undefined {
 				noteRead(absolutePath);
-				return rdsJson(absolutePath);
+				return rdsJson(absolutePath, part);
 			},
 		} : {}),
 	};
