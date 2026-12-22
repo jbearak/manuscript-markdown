@@ -4236,7 +4236,7 @@ describe('a document\'s values from files of one study, JSON, YAML and CSV, thei
  *  own, its cells mostly its study's own values, some changed */
 interface ModuleOf { rows: string[][]; kind: 'csv' | 'dta' | 'json' | 'yaml' | 'xlsx' }
 
-function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint8Array {
+function moduleFile(next: () => number, { rows, kind }: ModuleOf, cover = false): string | Uint8Array {
   const quoted = (text: string) => (/^\d+$/.test(text) ? text : JSON.stringify(text));
   const objects = () => rows.slice(1).map(row => [row[0], rows[0].slice(1).flatMap((name, c) => (row[c + 1] ? [[name || '_', quoted(row[c + 1])]] : []))] as const);
   if (kind === 'csv') return csvOfRows(rows);
@@ -4252,6 +4252,7 @@ function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint
   });
   if (kind === 'xlsx') {
     const book = XLSX.utils.book_new();
+    if (cover) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([]), 'Cover');
     const cells = rows.map((row, r) => row.map((cell): XLSX.CellObject | null => (cell === '' ? null : r && /^\d+$/.test(cell) ? { t: 'n', v: Number(cell), ...(next() < 0.2 ? { z: '0.00' } : {}) } : { t: 's', v: cell })));
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells as never), 'S');
     // A second sheet, now and then named as a row of the first's
@@ -4265,10 +4266,12 @@ function moduleFile(next: () => number, { rows, kind }: ModuleOf): string | Uint
   return objects().map(([id, fields]) => '"' + id + '":' + (fields.length ? '\n' + fields.map(([name, value]) => '  "' + name + '": ' + value + '\n').join('') : ' {}\n')).join('');
 }
 
-/** A random set of 3 to 6 modules, now and then 10 */
-function moduleSet(next: () => number) {
+/** A random set of 3 to 6 modules, now and then 10; with `cover`, each
+ *  workbook's first sheet empty, so its keys are only after a sheet's name,
+ *  as most other files' are too */
+function moduleSet(next: () => number, cover = false) {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
-  const dots = next() < 0.35, only = next() < 0.6 ? pick(['csv', 'csv', 'dta', 'xlsx', 'json', 'yaml'] as const) : undefined;
+  const dots = next() < 0.35, only = !cover && next() < 0.6 ? pick(['csv', 'csv', 'dta', 'xlsx', 'json', 'yaml'] as const) : undefined;
   // Whether each is a table, read by row and column whichever it is
   const tables = next() < 0.5;
   const ids = dots ? ['p1', 'p1.1', 'p1.2', 'q.1', 'p2'] : next() < 0.3 ? ['1', '2', '30', '4', '5'] : ['p1', 'p2', 'p3', 'p4', 'p5'];
@@ -4303,8 +4306,12 @@ function moduleSet(next: () => number) {
     if (next() < 0.04) own.push('hh');
     const rows = [['id', ...names], ...own.map(id => [id, ...names.map((name, c) => (next() < changed ? pick(['7', '8', 'abc', '']) : String((ids.indexOf(id) + 2) * (shared.indexOf(name) + 3) + (shared.includes(name) ? 0 : c))))])];
     const name = 'f' + f + '.' + kind;
-    files['/p/' + name] = moduleFile(next, { rows, kind });
+    files['/p/' + name] = moduleFile(next, { rows, kind }, cover);
     kinds.push(kind);
+    if (cover) {
+      listed.push(name + (kind === 'xlsx' || next() < 0.2 ? '' : ' prefix=S'));
+      continue;
+    }
     listed.push(name + (next() < 0.06 ? pick(['', ' prefix=m', ' prefix=S']) : prefix));
   }
   // A file listed again, in any place, now and then with its columns named
@@ -4314,6 +4321,33 @@ function moduleSet(next: () => number) {
 }
 
 describe('a document\'s values from several modules of one study, some of whose columns are shared', () => {
+  test.each([1, 2, 3])('agree with the eager reader\'s where the workbooks\' first sheets are empty, on 700 random sets (seed %d)', seed => {
+    const next = random(20271600 + seed);
+    const counts = { given: 0, differ: 0, rows: 0, lazy: 0 };
+    for (let i = 0; i < 700; i++) {
+      const { files, listed, kinds } = moduleSet(next, true);
+      if (!kinds.includes('xlsx') || kinds.every(kind => kind === 'xlsx')) continue;
+      const read = (as: string) => readValues('---\nvalues: [' + listed.join(', ') + ']\n---\n', '/p/cover' + as + i + '.md', { resolveRelative: (_, relative) => '/p/' + relative, readFile: file => {
+        const bytes = files[file];
+        return bytes === undefined ? null : typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes.slice();
+      } });
+      const keys = ['S.p1', 'S.p1.hh', 'S.p1.1.hh', 'S.1.hh', 'S.q.1.est', 'p1.hh', 'T.p1.hh', 'S', 'S.hh'];
+      readTablesEagerly(true);
+      const eager = orderedSnapshot(read('eager'), keys);
+      readTablesEagerly(false);
+      const lazy = orderedSnapshot(read('lazy'), keys);
+      expect({ files, listed, ...lazy }).toEqual({ files, listed, ...eager });
+      const messages = lazy.conflicts.map(([, message]) => message);
+      if (lazy.warnings.some(warning => / is already given by /.test(warning))) counts.given++;
+      if (messages.some(message => /^Value .* but .* so it shows/.test(message))) counts.differ++;
+      if (messages.some(message => /^Row .* is given by /.test(message))) counts.rows++;
+      counts.lazy++;
+    }
+    if (process.env.COUNTS) console.log(JSON.stringify(counts));
+    const floors: typeof counts = { given: 200, differ: 200, rows: 100, lazy: 300 };
+    for (const kind of Object.keys(floors) as (keyof typeof counts)[]) expect([kind, counts[kind] >= floors[kind]]).toEqual([kind, true]);
+  }, 120_000);
+
   test.each([1, 2, 3])('agree with the eager reader\'s in every value, row, warning and conflict, in order, on 2500 random sets (seed %d)', seed => {
     const next = random(20270900 + seed);
     const counts = { csv: 0, dta: 0, json: 0, yaml: 0, xlsx: 0, mixed: 0, tables: 0, dots: 0, spans: 0, twice: 0, many: 0, given: 0, differ: 0, rows: 0, laterGives: 0, own: 0, columns: 0, shadowed: 0, prefixed: 0, alone: 0 };
