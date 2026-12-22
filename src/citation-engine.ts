@@ -116,8 +116,8 @@ type NodesByName = (root: CslNode, name: string, nameAttribute?: string, found?:
  * citeproc's search, with a style's macros by name kept from the first
  * search for one. It looks each up at every call of it, going through all
  * of the style, which was over half the time an export with citations took.
- * It changes a style's elements only before it first looks up a macro, and
- * then none of its macros' names.
+ * Once it has looked one up, it replaces only `date` elements in their
+ * parents, never a macro or its name.
  */
 export function indexedMacros(search: NodesByName): NodesByName {
   const macros = new WeakMap<CslNode, Map<unknown, CslNode[]>>();
