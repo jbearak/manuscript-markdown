@@ -3530,12 +3530,11 @@ describe('a document\'s values from lazy workbooks', () => {
 
 /**
  * The reasons a values file may still be read eagerly (see EagerReason),
- * each with a file that is, and why it's left so: a layout tableEntries
- * reads, which a research file of a million cells doesn't have, keys that
- * give one key twice, which the eager reader warns of, text that isn't
- * JSON or YAML, which gives an error, YAML the package reads, as anchors,
- * tags, tabs and flow mappings, which R's yaml::write_yaml doesn't write
- * (see values-memory-bench.ts for each one's memory beside R's).
+ * each with a file that is, and why it's left so: a table whose terms or
+ * cells may give one key by rules the lazy reader doesn't have, which no
+ * writer names so; an object of many members of one name, whose keys would
+ * each be looked for in all of them; and YAML the package gives an error
+ * for, or that no writer of data writes, as a `?` key.
  */
 const EAGER_REASONS: [EagerReason, string, (text: string) => unknown][] = [
   ['table-modelsummary', 'part,term,statistic,m\nestimates,x,estimate,1\nestimates,x.m,estimate,2\n', text => flattenTable(text, ',')],
@@ -4507,6 +4506,9 @@ describe('a document\'s values from many files that share rows and a column', ()
       return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
     })],
     ['a table and 5 JSON files of 40 ids of 4000 dots', 'csv', () => many(6, f => (f ? json : text)(rowsOf(40, r => 'a' + r % 5 + '.b'.repeat(4000) + r, ['v', 'w'], (r, c) => (c ? r * f : r))))],
+    ['2 Stata matrices of 40,000 columns under two header rows', 'csv', () => many(2, f => [Array.from({ length: 40_001 }, (_, c) => (c ? 'eq' + c % 2 : '')), Array.from({ length: 40_001 }, (_, c) => (c ? 'v' + c : '')), ...['b', 'se', 'z'].map((key, r) => [key, ...Array.from({ length: 40_000 }, (_, c) => (c * 7 + r * f) % 100)])].map(row => row.join(',')).join('\n') + '\n')],
+    ['4 modelsummary tables of 3000 terms', 'csv', () => many(4, f => 'part,term,statistic,(1),(2)\n' + Array.from({ length: 6000 }, (_, r) => ['estimates', 'x' + (r >> 1) + (r % 6 < 2 ? '.sq' : ''), r % 2 ? 'std.error' : 'estimate', r % 7 ? r : r + f, r].join(',')).join('\n') + '\n')],
+    ['40 JSON files of 1500 rows of names <65 and >65', 'json', () => many(40, f => JSON.stringify(Object.fromEntries(Array.from({ length: 1500 }, (_, r) => ['r' + r, { '<65': r, '>65': r + 1, n: r % 7 ? r : r + f }]))))],
     ['600 small CSV files of the same rows', 'csv', () => many(600, f => text(rowsOf(100, r => 'r' + r, ['v', 'w'], (r, c) => (c && f === 599 ? -1 : r))))],
   ])('is read in time in their number: %s', (_, ending, make) => {
     const texts = make();
@@ -4517,7 +4519,7 @@ describe('a document\'s values from many files that share rows and a column', ()
     const set = readValues('---\nvalues: [' + names.join(', ') + ']\n---\n', '/p/many.md', resolver);
     const took = performance.now() - start;
     expect(set.unread).toEqual([]);
-    expect(set.warnings.length).toBeGreaterThan(20);
+    expect(set.warnings.length + set.conflicts.size).toBeGreaterThan(20);
     expect(took < within(1500) ? 'in time' : took).toBe('in time');
   }, 120_000);
 

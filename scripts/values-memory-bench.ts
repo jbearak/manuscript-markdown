@@ -432,8 +432,12 @@ for (const keyed of [false, true]) {
     for (let r = 0; r < 99_999; r++) lines.push(['r' + r, ...Array.from({ length: 9 }, draw.real)].join(','));
     cases.push({ label: 'table-colon-headings: CSV, 1M cells, eq:var headings', file: csvOf('colon.csv', lines), key: 'r99998.eq2_c8', reader: readCsv });
   }
-  // modelsummary's CSV of five models, 62k terms' estimates and errors
+  // modelsummary's CSV of ten models, 1,000 terms' estimates and errors, as
+  // of fixed effects shown, and of five, 62k terms'
   {
+    const own = ['part,term,statistic,' + Array.from({ length: 10 }, (_, m) => '(' + (m + 1) + ')').join(',')];
+    for (let t = 0; t < 1000; t++) for (const statistic of ['estimate', 'std.error']) own.push(['estimates', 'x' + t, statistic, ...Array.from({ length: 10 }, () => (statistic === 'estimate' ? draw.real().toFixed(3) : '(' + Math.abs(draw.real()).toFixed(3) + ')'))].join(','));
+    cases.push({ label: 'table-modelsummary: CSV, 1,000 terms of ten models', file: csvOf('modelsummary-small.csv', own), key: 'x999._10_', reader: readCsv });
     const lines = ['part,term,statistic,(1),(2),(3),(4),(5)'];
     for (let t = 0; t < 62_499; t++) {
       lines.push(['estimates', 'x' + t, 'estimate', ...Array.from({ length: 5 }, draw.real)].join(','));
@@ -507,6 +511,15 @@ for (const keyed of [false, true]) {
     const text = JSON.stringify(tidy(80_000));
     cases.push({ label: 'json-not-scanned: JSON, 16 MB, cut short', file: write('cut.json', text.slice(0, -2)), key: 'x0.estimate', reader: ['(function(f) tryCatch(jsonlite::fromJSON(f), error = function(e) list()))', 'jsonlite', 'length(x)'], readerLabel: 'jsonlite::fromJSON' });
   }
+  // 140k rows of ages <65 and >65, each `_65`, so a key given twice, and
+  // 100k records of ids G1 and G1.1 beside names 1 and 2, so G1.1 is a
+  // record's and a value's key
+  {
+    const ages = Object.fromEntries(Array.from({ length: 140_000 }, (_, r) => ['r' + r, { '<65': draw.real(), '>65': draw.real(), '18-64': draw.real(), n: draw.small() }]));
+    cases.push({ label: 'names-meet: JSON, 140k rows of names <65 and >65', file: write('names-twice.json', JSON.stringify(ages)), key: 'r139999.n', reader: ['jsonlite::fromJSON', 'jsonlite', 'length(x)'] });
+    const versions = Array.from({ length: 100_000 }, (_, r) => ({ term: 'G' + (r >> 1) + (r % 2 ? '.1' : ''), 1: draw.real(), 2: draw.real(), 3: draw.real(), n: draw.real() }));
+    cases.push({ label: 'terms-meet: JSON, 100k records of ids G1 and G1.1 with fields 1 and 2', file: write('terms-twice.json', JSON.stringify(versions)), key: 'G49999.n', reader: ['jsonlite::fromJSON', 'jsonlite', 'length(x$n)'] });
+  }
   // A data frame of 80k rows with columns x and x.1, as R's make.unique
   // names a name given twice, written by jsonlite
   {
@@ -531,6 +544,24 @@ for (const keyed of [false, true]) {
       return base.slice(0, at) + '\n' + insert + base.slice(at);
     };
     const yamlReader: [string, string, string] = ['yaml::read_yaml', 'yaml', 'x[[length(x)]]$estimate'];
+    // Each record a flow mapping, over lines past 80 columns, as PyYAML's
+    // default_flow_style=None writes them, or with an alias to its model's
+    // mapping, as PyYAML writes one object used in many
+    const each = Object.entries(tidy(60_000)).map(([, record]) => Object.entries(record).map(([name, value]) => name + ': ' + value));
+    cases.push({ label: 'yaml-flow-collection: YAML, 60k records, each a flow mapping', file: write('flow.yaml', each.map(pairs => {
+      let line = '- {';
+      const lines: string[] = [];
+      for (const [i, pair] of pairs.entries()) {
+        const text = pair + (i < pairs.length - 1 ? ',' : '}');
+        if (i && line.length + 1 + text.length > 80) { lines.push(line); line = '  ' + text; }
+        else line += (i ? ' ' : '') + text;
+      }
+      return lines.concat(line).join('\n');
+    }).join('\n') + '\n'), key: 'x59999.estimate', reader: yamlReader });
+    cases.push({ label: 'yaml-alias: YAML, 55k records, each with an alias to its model\'s mapping', file: write('alias.yaml', each.slice(0, 55_000).map((pairs, r) => {
+      const id = 'id' + String(1 + Math.floor(r / 100)).padStart(3, '0');
+      return '- ' + pairs.join('\n  ') + '\n  model: ' + (r % 100 ? '*' + id : '&' + id + '\n    formula: y ~ x\n    n: 100');
+    }).join('\n') + '\n'), key: 'x54999.estimate', reader: yamlReader });
     for (const [reason, insert] of [
       ['yaml-block-scalar', '  note: |\n    Estimated by OLS.\n    Robust errors.'],
       ['yaml-flow-collection', '  ci: [-1.5, 2.25]'],
