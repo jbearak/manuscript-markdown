@@ -29,7 +29,7 @@ export const DATE_FORMATS = [
  *  throws an error */
 export const DIFFERENCES: [why: string, cases: [format: string, value: number, ours: string, theirs: string | undefined][]][] = [
   ['A half is rounded away from zero on the number\'s decimal digits, where SheetJS rounds the binary number, a little less than 1.005, or up, as -1.5 to -1', [
-    ['0.00', 1.005, '1.01', '1.00'], ['0.00', 0.145, '0.15', '0.14'], ['0', -0.5, '-1', '0'], ['0', -1234.5, '-1235', '-1234'], ['0.0,', -1150, '-1.2', '-1.1'], ['0.00E+00', 9.895e-8, '9.90E-08', '9.89E-08'],
+    ['0.00', 1.005, '1.01', '1.00'], ['0.00', 0.145, '0.15', '0.14'], ['0', -0.5, '-1', '0'], ['0', -1234.5, '-1235', '-1234'], ['0.0,', -1150, '-1.2', '-1.1'], ['0.00E+00', 9.895e-8, '9.90E-08', '9.89E-08'], ['# ??/100', 1.005, '1  1/100', '1       '],
   ]],
   ['A number has 15 significant digits', [
     ['0', 12345678901234567890, '12345678901234600000', '12345678901234567000'], ['0.000000', 9468307102.564722, '9468307102.564720', '9468307102.564722'],
