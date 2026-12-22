@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { renderHtmlTable } from './embed-preprocess';
 import { formatTableNumbers } from './table-number-format';
 import { generalShows } from './value-meet';
-import { formattedCell, MAX_VALUE_XLSX_INFLATED, MAX_XLSX_INFLATED, parseXlsx, readWorkbook, valueCell, valueWorkbook, workbookNames } from './xlsx-parser';
+import { formattedCell, MAX_XLSX_INFLATED, parseXlsx, readWorkbook, valueCell, valueWorkbook, workbookNames } from './xlsx-parser';
 
 /** Build an XLSX buffer from a 2D array of cell values. */
 function buildXlsx(data: string[][], opts?: {
@@ -120,7 +120,7 @@ describe('parseXlsx', () => {
     });
     const read = (sheet: string, range?: string) => parseXlsx(data, { sheet, range }).rows[0].cells[0].runs[0].text;
     expect([read('1.0'), read('1.0', 'Costs'), read('1', 'Costs'), read('02')]).toEqual(['Version', 'Version', 'First', 'Version']);
-    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    const index = workbookNames(readWorkbook(data));
     expect(index.rangeRef('Costs', '1.0')).toBe("'1.0'!$A$1");
     expect(() => read('1e0')).toThrow('Sheet "1e0" not found');
   });
@@ -202,7 +202,7 @@ describe('parseXlsx', () => {
   it.each(['$A$1*2', '$A$1,$A$3'])('rejects a defined expression %s instead of decoding it as an unrelated cell', ref => {
     const data = buildXlsx([['Rate']], { definedNames: [{ name: 'Result', ref, sheet: 'Sheet1' }] });
     expect(() => parseXlsx(data, { range: 'Result' })).toThrow(/single cell or rectangular range/);
-    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    const index = workbookNames(readWorkbook(data));
     expect(() => index.rangeRef('Result')).toThrow(/single cell or rectangular range/);
   });
 
@@ -229,7 +229,7 @@ describe('parseXlsx', () => {
     // The sheet a name belongs to can differ from the sheet its cells are on.
     expect(read('Feb', 'Costs')).toBe('Jan');
     expect(() => read('Jan', 'Costs')).toThrow('Named range "Costs" not found');
-    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    const index = workbookNames(readWorkbook(data));
     expect(index.rangeRef('Results', '3')).toBeDefined();
     expect(index.rangeRef('Costs')).toBeUndefined();
     expect(index.rangeRef('Costs', 'Feb')).toBeDefined();
@@ -250,7 +250,7 @@ describe('parseXlsx', () => {
     expect(read('Feb', 'Results')).toBe('Feb');
     expect(read('FEB', 'results')).toBe('Feb');
     expect(read('2', 'costs')).toBe('Jan');
-    const index = workbookNames(readWorkbook(data, { sheets: [] }));
+    const index = workbookNames(readWorkbook(data));
     expect(index.hasSheet('feb')).toBe(true);
     expect(index.rangeRef('costs', 'FEB')).toBeDefined();
     expect(index.rangeRef('costs', 'Jan')).toBeUndefined();
@@ -259,16 +259,16 @@ describe('parseXlsx', () => {
   it('checks repeated embed directives without scanning the workbook names again', () => {
     let reads = 0;
     const names = Array.from({ length: 200 }, (_, i) => ({
-      get Name() { reads++; return 'Range_' + i; },
-      Ref: 'Data!A1',
+      get name() { reads++; return 'Range_' + i; },
+      ref: 'Data!A1',
     }));
-    const sheets = new Proxy(['Data', 'Sales'], {
+    const sheets = new Proxy([{ name: 'Data' }, { name: 'Sales' }], {
       get(target, key, receiver) {
         if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
         return Reflect.get(target, key, receiver);
       },
     });
-    const index = workbookNames({ SheetNames: sheets, Workbook: { Names: names }, Sheets: {} });
+    const index = workbookNames({ sheets, names: () => names });
     expect(index.sheetCount).toBe(2);
     for (let i = 0; i < 200; i++) {
       expect(index.rangeRef('Range_199')).toBeDefined();
@@ -693,9 +693,7 @@ describe('parseXlsx size limits', () => {
     expect(() => parseXlsx(buf, { range: 'XFE1:XFE1' })).toThrow(/too large/);
   });
 
-  // SheetJS inflates the whole archive inside XLSX.read, before any cell
-  // limit, so a 1 MB workbook could take gigabytes of memory
-  it('rejects a workbook that inflates past the budget before SheetJS reads it', async () => {
+  it('rejects a workbook that inflates past the budget', async () => {
     const zip = await JSZip.loadAsync(buildXlsx([['a']]));
     zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32));
     const buf = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
@@ -703,7 +701,7 @@ describe('parseXlsx size limits', () => {
     expect(() => parseXlsx(buf)).toThrow(/too large/);
   }, 120_000);
 
-  it('rejects a workbook whose stored parts pass the budget, which SheetJS reads too', async () => {
+  it('rejects a workbook whose stored parts pass the budget', async () => {
     const zip = await JSZip.loadAsync(buildXlsx([['a']]));
     zip.file('xl/worksheets/sheet1.xml', new Uint8Array(MAX_XLSX_INFLATED + 1).fill(32), { compression: 'STORE' });
     const buf = await zip.generateAsync({ type: 'uint8array' });
@@ -722,23 +720,22 @@ describe('a values file\'s workbook', () => {
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 1 } });
   };
 
-  it('may inflate past what an embed may, to MAX_VALUE_XLSX_INFLATED', async () => {
-    expect(MAX_VALUE_XLSX_INFLATED).toBeGreaterThan(MAX_XLSX_INFLATED);
-    const data = await padded(MAX_VALUE_XLSX_INFLATED - 100_000);
-    expect(() => parseXlsx(data)).toThrow(/too large/);
+  it('may inflate to MAX_XLSX_INFLATED, as an embed\'s may', async () => {
+    const data = await padded(MAX_XLSX_INFLATED - 100_000);
+    expect(parseXlsx(data).rows.length).toBe(2);
     expect(valueWorkbook(data).sheets[0].cols.length).toBe(4);
   }, 120_000);
 
   it('is refused past it, counting only the parts that are read', async () => {
-    const data = await padded(MAX_VALUE_XLSX_INFLATED + 1);
+    const data = await padded(MAX_XLSX_INFLATED + 1);
     expect(() => valueWorkbook(data)).toThrow(/too large/);
-    const picture = await padded(MAX_VALUE_XLSX_INFLATED + 1, 'xl/media/image1.png');
+    const picture = await padded(MAX_XLSX_INFLATED + 1, 'xl/media/image1.png');
     expect(valueWorkbook(picture).sheets[0].cols.length).toBe(4);
   }, 120_000);
 });
 
 describe('readWorkbook\'s charge to a document\'s input', () => {
-  const tryRead = (data: Uint8Array, input: { left: number }) => { try { readWorkbook(data, {}, input); } catch { /* charged either way */ } };
+  const tryRead = (data: Uint8Array, input: { left: number }) => { try { readWorkbook(data, input); } catch { /* charged either way */ } };
 
   it('leaves later embeds the input a workbook past its own limit didn\'t take', async () => {
     // Refused past MAX_XLSX_INFLATED, it spent all of the document's input

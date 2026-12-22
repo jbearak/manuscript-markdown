@@ -49,7 +49,7 @@ sharedMarkdownIt.renderer.rules.link_open = (tokens, idx, options, env: TableEnv
   return renderer.renderToken(tokens, idx, options);
 };
 
-// The .xlsx and .dta readers, with SheetJS and @jbearak/dta-parser, load the
+// The .xlsx and .dta readers, the latter with @jbearak/dta-parser, load the
 // first time a workbook or .dta file is embedded, not with the extension or
 // the language server: in the bundles they're out/xlsx.js and out/dta.js
 // (see esbuild.mjs).
@@ -642,7 +642,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   let folders: SectionFolders | undefined;
   const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
   // Only this synchronous pass shares workbooks. A new preview or export
-  // reads fresh files. SheetJS can take twenty times the inflated bytes,
+  // reads fresh files. A workbook's cells take about as much as its bytes,
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
     resolver, budget, maxDtaFileSize: options?.maxDtaFileSize,

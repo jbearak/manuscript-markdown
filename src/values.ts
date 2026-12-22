@@ -5437,7 +5437,7 @@ function lineEndsIn(row: readonly string[]): number {
   return ends;
 }
 
-/** The .xlsx reader, of the bundle with SheetJS (see xlsx-parser.ts),
+/** The .xlsx reader, of a bundle of its own (see xlsx-parser.ts),
  *  required the first time a document lists a workbook */
 const xlsxParser = (): typeof import('./xlsx-parser') => require('./xlsx-parser');
 

@@ -3,14 +3,16 @@ import * as XLSX from '@e965/xlsx';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
-import { cellObject, MAX_VALUE_XLSX_INFLATED, valueCell, valueSheets, valueWorkbook } from './xlsx-parser';
+import { formatNumber, formatSections } from './excel-number-format';
+import type { HtmlTableMeta } from './html-table-parser';
+import { cellObject, MAX_XLSX_CELLS, MAX_XLSX_INFLATED, openXlsx, parseXlsx, valueCell, valueSheets, valueWorkbook, type XlsxParseOptions } from './xlsx-parser';
 import { parseNumber } from './xlsx-xml';
 
 // CI takes up to seven times as long as a laptop, past the 5 s a test has
 setDefaultTimeout(120_000);
 
-// A values file's workbook as our reader reads it (see xlsx-workbook.ts),
-// against SheetJS, which read them before it, and still reads embeds
+// A workbook as our reader reads it (see xlsx-workbook.ts), for a values
+// file and an embed, against SheetJS, which read both before it
 
 /** A part of an archive, deflated unless `stored`, with what its headers
  *  say of it where that isn't so, and its deflated data where that isn't
@@ -123,6 +125,20 @@ function ours(bytes: Uint8Array): Cells {
   }));
 }
 
+const TEXT_WITH_ZERO = '0;0;0;"0"@';
+
+/** A cell of SheetJS's, its error by its name, and its number as our own
+ *  formatter shows it, which excel-number-format.test.ts checks */
+function sheetJsCell({ t, v, w, z }: XLSX.CellObject, book: XLSX.WorkBook): XLSX.CellObject {
+  if (t === 'n') w = formatNumber(formatSections(String(z ?? 'General')), v as number, Boolean(book.Workbook?.WBProps?.date1904));
+  // It can't read a format of one quote, and takes this one's 0 for a
+  // number's place, and the text for a number
+  const text = typeof v === 'boolean' ? String(v).toUpperCase() : String(v ?? '');
+  if ((t === 's' || t === 'b') && text && z === TEXT_WITH_ZERO) w = '0' + text;
+  w ??= text;
+  return { t, v: t === 'e' ? w : v, w, ...(z === undefined ? {} : { z }) };
+}
+
 /** The same, as SheetJS reads them, without those that show nothing */
 function theirs(bytes: Uint8Array): Cells {
   const book = XLSX.read(Buffer.from(bytes), { type: 'buffer', cellNF: true, cellDates: false, dense: true, cellFormula: true });
@@ -133,10 +149,9 @@ function theirs(bytes: Uint8Array): Cells {
       for (const c in rows[r]) {
         const cell = rows[r][c];
         if (!cell || Number(r) < 0 || Number(c) < 0 || cell.t === 'z' || cell.v === undefined && cell.w === undefined) continue;
-        const { t, v, w, z } = cell;
-        const kept: XLSX.CellObject = { t, v, ...(w === undefined ? {} : { w }), ...(z === undefined ? {} : { z }) };
+        const kept = sheetJsCell(cell, book);
         const value = valueCell({ ...kept });
-        if ((w ?? String(v)).trim()) cells.push([XLSX.utils.encode_cell({ r: Number(r), c: Number(c) }), kept, value]);
+        if (kept.w!.trim()) cells.push([XLSX.utils.encode_cell({ r: Number(r), c: Number(c) }), kept, value]);
       }
     }
     return { name, cells };
@@ -159,7 +174,7 @@ function random(seed: number): () => number {
 
 const NUMBERS = ['0', '1', '-1', '5', '42', '100', '0.5', '-0.004', '3.14159', '0.30000000000000004', '1234567.891', '12345678901234567890', '1E-9', '1.5e+300', '-2.5E-300', '9007199254740993', '0.1234567890123456789', '1e400', '.5', '5.', '+7', '-0', ' 12 ', '12abc', 'abc', '45000', '45000.75', '59', '60', '61', '2958465', '2958466', '2957003', '2957004', '-45000', '0.000011574', '1.005', '99999999999'];
 const TEXTS = ['abc', 'a b', ' padded ', 'é漢😀', 'a&amp;b', '&lt;p&gt; &quot;q&quot; &apos;', '&#65;&#x42;', 'x_x000D_\ny', '_x0041_', '_x005F_x0041_', 'line\r\nline', 'tab\there', '5', '12.50', '&#160;', '1&amp;#50;'];
-const FORMATS = ['0', '0.00', '0.000', '#', '#.##', '#,##0', '#,##0.00;(#,##0.00);"-"', '0%', '0.0%;;', ';;;', ';;;@', '0;-0;;@', '"n="@', '"n="0', '0.00E+00', '##0.0E+0', '# ?/?', 'yyyy-mm-dd', 'mmm d, yyyy h:mm AM/PM', '[h]:mm:ss', 'mm:ss.0', '[Red]0.0', '[&lt;5]"&lt;5";0', '[&gt;=100]0;[&lt;0]"neg";0.0', '$#,##0.00', '[$€-407] #,##0.00', '_($* #,##0_);_($* (#,##0);_($* "-"_);_(@_)', '"', '[bad', 'General', 'General "x"', '"General"', '@', '0.0,', '00000', '000-00-0000', '""', ' ', '\\ \\ ', '*x', '_x_x', 'd.m', '0;0;0;"0"@', '?', '??', '"a"0"b"', 'y', 'ss', 'A/P'];
+const FORMATS = ['0', '0.00', '0.000', '#', '#.##', '#,##0', '#,##0.00;(#,##0.00);"-"', '0%', '0.0%;;', ';;;', ';;;@', '0;-0;;@', '"n="@', '"n="0', '0.00E+00', '##0.0E+0', '# ?/?', 'yyyy-mm-dd', 'mmm d, yyyy h:mm AM/PM', '[h]:mm:ss', 'mm:ss.0', '[Red]0.0', '[&lt;5]"&lt;5";0', '[&gt;=100]0;[&lt;0]"neg";0.0', '$#,##0.00', '[$€-407] #,##0.00', '_($* #,##0_);_($* (#,##0);_($* "-"_);_(@_)', '"', '[bad', 'General', 'General "x"', '"General"', '@', '0.0,', '00000', '000-00-0000', '""', ' ', '\\ \\ ', '*x', '_x_x', 'd.m', TEXT_WITH_ZERO, '?', '??', '"a"0"b"', 'y', 'ss', 'A/P'];
 
 /** Text for an element, at times in more than one piece, or a CDATA section */
 const pick = <T,>(next: () => number, list: readonly T[]): T => list[Math.floor(next() * list.length)];
@@ -172,7 +187,7 @@ const pick = <T,>(next: () => number, list: readonly T[]): T => list[Math.floor(
  * arrays, strings in runs and with a phonetic guide, builtin, custom and
  * missing formats, and dates from 1904
  */
-function randomBook(next: () => number, seen: Map<string, number>): Uint8Array {
+function randomBook(next: () => number, seen: Map<string, number>, merges: string[] = []): Uint8Array {
   const saw = (what: string) => { seen.set(what, (seen.get(what) ?? 0) + 1); };
   const chance = (p: number, what: string) => { const hit = next() < p; if (hit) saw(what); return hit; };
   const from = <T,>(list: readonly T[]) => pick(next, list);
@@ -247,7 +262,7 @@ function randomBook(next: () => number, seen: Map<string, number>): Uint8Array {
       lastRow = r;
     }
     lastRow = 0;
-    return '<?xml version="1.0"?>\n<' + x + 'worksheet xmlns' + (x ? ':x' : '') + '="' + MAIN + '"><' + x + 'dimension ref="A1"/><' + x + 'sheetData>' + rows.join('') + '</' + x + 'sheetData><' + x + 'mergeCells/></' + x + 'worksheet>';
+    return '<?xml version="1.0"?>\n<' + x + 'worksheet xmlns' + (x ? ':x' : '') + '="' + MAIN + '"><' + x + 'dimension ref="A1"/><' + x + 'sheetData>' + rows.join('') + '</' + x + 'sheetData>' + tag('mergeCells', [], merges.map(ref => tag('mergeCell', [is('ref', ref)], undefined)).join('')) + '</' + x + 'worksheet>';
   };
   let last = -1, lastRow = 0;
   return bookOf({
@@ -315,6 +330,7 @@ describe('a workbook\'s cells, other than SheetJS\'s', () => {
     ['a date with no value', { sheets: [{ rows: '<row r="1"><c r="A1" t="d"/><c r="B1"><v>1</v></c></row>' }] }, { B1: '1' }, {}],
     // SheetJS gives the first cell in one of these no format
     ['a builtin currency format the workbook leaves out', { styles: '<cellXfs><xf numFmtId="0"/><xf numFmtId="7"/></cellXfs>', sheets: [{ rows: '<row r="1"><c r="A1" s="1"><v>5</v></c><c r="B1" s="1"><v>5</v></c></row>' }] }, { A1: '$5.00', B1: '$5.00' }, { A1: '5', B1: '$5.00' }],
+    ['a format of thousands of characters, which Excel refuses, is General', { styles: '<numFmts><numFmt numFmtId="200" formatCode="0&quot;' + 'x'.repeat(5000) + '&quot;"/></numFmts><cellXfs><xf numFmtId="200"/></cellXfs>', sheets: [{ rows: '<row r="1"><c r="A1" s="0"><v>1</v></c></row>' }] }, { A1: '1' }, { A1: '1' + 'x'.repeat(5000) }],
     ['more formats than SheetJS has places for', { styles: '<numFmts>' + Array.from({ length: 400 }, (_, i) => '<numFmt numFmtId="' + (1000 + i) + '" formatCode="&quot;' + i + ' &quot;0"/>').join('') + '</numFmts><cellXfs><xf numFmtId="1000"/><xf numFmtId="1399"/></cellXfs>', sheets: [{ rows: '<row r="1"><c r="A1" s="0"><v>1</v></c><c r="B1" s="1"><v>1</v></c></row>' }] },
       { A1: '0 1', B1: '399 1' }, { A1: '0 1', B1: '1' }],
   ];
@@ -419,33 +435,201 @@ describe('a workbook\'s parts', () => {
     expect(cells).toBeGreaterThan(70);
   });
 
-  test('in another format are read by SheetJS, as an .xlsb or .ods file named .xlsx', () => {
-    const made = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['key', 'n'], ['a', 1.5], ['b', true], [null, 0]]), 'First');
-    XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['x']]), 'Second');
-    for (const bookType of ['xlsb', 'ods'] as const) {
-      const bytes = new Uint8Array(XLSX.write(made, { type: 'array', bookType }));
-      const read = ours(bytes);
-      expect(read.map(sheet => sheet.name)).toEqual(['First', 'Second']);
-      expect(shown(read)).toEqual({ A1: 'key', B1: 'n', A2: 'a', B2: '1.5', A3: 'b', B3: 'TRUE', B4: '0' });
-    }
-  });
-
-  test('that make no workbook are refused, saying why', () => {
-    const refused = (bytes: Uint8Array) => {
+  test('that make no workbook are refused, saying why, as a values file and as an embed', () => {
+    const refused = (bytes: Uint8Array) => [valueWorkbook, parseXlsx].map(read => {
       try {
-        valueWorkbook(bytes);
+        read(bytes);
       } catch (e) {
         return (e as Error).message;
       }
       return 'read';
-    };
-    expect(refused(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))).toBe('It isn\'t an .xlsx workbook.');
-    expect(refused(Buffer.from('a,b\n1,2'))).toBe('It isn\'t an .xlsx workbook.');
-    expect(refused(Buffer.from('PK\x03\x04 cut short'))).toBe('The workbook is not a readable archive');
-    expect(refused(zip([{ name: 'a.txt', data: 'a' }]))).toBe('Unsupported ZIP file');
-    expect(refused(change(part => ({ ...part, flags: part.name.includes('sheet1') ? 1 : 0 })))).toBe('Unsupported ZIP encryption');
-    expect(refused(bookOf(book).subarray(0, 900))).toBe('The workbook is not a readable archive');
+    });
+    const both = (message: string) => [message, message];
+    const other = both('It isn\'t an Excel .xlsx workbook. Save it as .xlsx in Excel.');
+    const made = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['key', 'n'], ['a', 1.5]]), 'First');
+    const as = (bookType: XLSX.BookType) => new Uint8Array(XLSX.write(made, { type: 'array', bookType }));
+    for (const bookType of ['xlsb', 'ods', 'csv', 'html', 'xlml'] as const) expect([bookType, refused(as(bookType))]).toEqual([bookType, other]);
+    for (const bookType of ['biff8', 'biff5'] as const) expect([bookType, refused(as(bookType))]).toEqual([bookType, both('It\'s an older Excel workbook (.xls). Save it as .xlsx in Excel.')]);
+    // As Excel writes one with a password, in a compound file of two parts
+    const locked = XLSX.CFB.utils.cfb_new();
+    XLSX.CFB.utils.cfb_add(locked, '/EncryptionInfo', Buffer.from('info'));
+    XLSX.CFB.utils.cfb_add(locked, '/EncryptedPackage', Buffer.alloc(5000, 7));
+    expect(refused(new Uint8Array(XLSX.CFB.write(locked, { type: 'buffer' }) as Buffer))).toEqual(both('The workbook has a password. Save it without one in Excel.'));
+    for (const bytes of [new Uint8Array(0), Buffer.from('PK'), new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('a,b\n1,2'), zip([{ name: 'a.txt', data: 'a' }])]) {
+      if (bytes.length !== 2) expect(refused(bytes)).toEqual(other);
+      else expect(refused(bytes)).toEqual(both('The workbook is not a readable archive'));
+    }
+    expect(refused(Buffer.from('PK\x03\x04 cut short'))).toEqual(both('The workbook is not a readable archive'));
+    expect(refused(change(part => ({ ...part, flags: part.name.includes('sheet1') ? 1 : 0 })))).toEqual(both('Unsupported ZIP encryption'));
+    expect(refused(bookOf(book).subarray(0, 900))).toEqual(both('The workbook is not a readable archive'));
+  });
+});
+
+/**
+ * An embedded table made from SheetJS's workbook, as embeds were, without
+ * its cells' kinds: each cell of the range, or of the rectangle of those
+ * there are, and merged cells cut to it
+ */
+function sheetJsTable(book: XLSX.WorkBook, sheet: number, { range, headers = 1 }: XlsxParseOptions): HtmlTableMeta {
+  const cells = book.Sheets[book.SheetNames[sheet]];
+  const places = Object.keys(cells).filter(key => !key.startsWith('!')).map(XLSX.utils.decode_cell);
+  const { s, e } = range ? XLSX.utils.decode_range(range) : {
+    s: { r: Math.min(...places.map(({ r }) => r)), c: Math.min(...places.map(({ c }) => c)) },
+    e: { r: Math.max(...places.map(({ r }) => r)), c: Math.max(...places.map(({ c }) => c)) },
+  };
+  if (!range && !places.length) throw new Error('Sheet is empty');
+  const merges = (cells['!merges'] ?? []).filter(m => m.s.r <= e.r && m.e.r >= s.r && m.s.c <= e.c && m.e.c >= s.c);
+  const rows: HtmlTableMeta['rows'] = [];
+  for (let r = s.r; r <= e.r; r++) {
+    const row: HtmlTableMeta['rows'][number]['cells'] = [];
+    for (let c = s.c; c <= e.c; c++) {
+      const merge = merges.findLast(m => r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c);
+      const [r0, c0] = merge ? [Math.max(merge.s.r, s.r), Math.max(merge.s.c, s.c)] : [r, c];
+      if (r !== r0 || c !== c0) continue;
+      const found = merge && (r0 !== merge.s.r || c0 !== merge.s.c) ? undefined : cells[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
+      const cell = found && sheetJsCell(found, book);
+      const text = cell?.w ?? '';
+      const colspan = merge ? Math.min(merge.e.c, e.c) - c + 1 : 1, rowspan = merge ? Math.min(merge.e.r, e.r) - r + 1 : 1;
+      row.push({
+        runs: [{ type: 'text', text }],
+        ...(cell ? { source: { kind: 'text' as const, display: text, ...(typeof cell.v === 'number' ? { rawValue: cell.v } : {}), sourceFormat: cell.z as string } } : {}),
+        ...(colspan > 1 ? { colspan } : {}), ...(rowspan > 1 ? { rowspan } : {}),
+      });
+    }
+    rows.push({ cells: row, header: r - s.r < headers });
+  }
+  return { rows };
+}
+
+/** A table without its cells' kinds, by which some keep no number */
+function withoutKinds(table: HtmlTableMeta, other: HtmlTableMeta): HtmlTableMeta {
+  return { rows: table.rows.map((row, r) => ({ ...row, cells: row.cells.map(({ source, ...cell }, c) => {
+    if (!source) return cell;
+    const theirs = other.rows[r]?.cells[c]?.source;
+    return { ...cell, source: { ...source, kind: 'text' as const, ...(source.rawValue === undefined && theirs?.rawValue !== undefined && /^(?:date|identifier|text)$/.test(source.kind) ? { rawValue: theirs.rawValue } : {}) } };
+  }) })) };
+}
+
+describe('an embedded table, against one of SheetJS\'s cells', () => {
+  const sameTables = (bytes: Uint8Array, asks: (sheets: number) => { sheet?: number; range?: string; headers?: number }[], what: string) => {
+    const book = XLSX.read(Buffer.from(bytes), { type: 'buffer', cellNF: true, cellDates: false });
+    const table = openXlsx(bytes);
+    let tables = 0;
+    for (const { sheet = 0, ...ask } of asks(book.SheetNames.length)) {
+      const read = (from: () => HtmlTableMeta) => {
+        try {
+          return from();
+        } catch (e) {
+          return (e as Error).message;
+        }
+      };
+      const own = read(() => table({ ...ask, sheet: String(sheet + 1) }));
+      const theirs = read(() => sheetJsTable(book, sheet, ask));
+      expect({ what, sheet, ask, table: typeof own === 'string' || typeof theirs === 'string' ? own : withoutKinds(own, theirs) }).toEqual({ what, sheet, ask, table: theirs });
+      if (typeof own !== 'string') tables++;
+    }
+    return tables;
+  };
+
+  test('is the same of 1500 random workbooks in XML by hand', () => {
+    const next = random(20261221);
+    const seen = new Map<string, number>();
+    let tables = 0;
+    for (let i = 0; i < 1500; i++) {
+      const range = (r = Math.floor(next() * 12), rows = 12) => {
+        const c = Math.floor(next() * 5);
+        return XLSX.utils.encode_cell({ r, c }) + ':' + XLSX.utils.encode_cell({ r: r + Math.floor(next() * rows), c: c + Math.floor(next() * 5) });
+      };
+      // Merges in rows of their own, so they don't overlap
+      const merges = [0, 4, 8, 12].filter(() => next() < 0.5).map(r => range(r, 4));
+      const bytes = randomBook(next, seen, merges);
+      tables += sameTables(bytes, sheets => [{}, { range: range() }, { sheet: sheets - 1, headers: Math.floor(next() * 4) }, { sheet: Math.floor(next() * sheets), range: range() }], 'book ' + i);
+    }
+    expect(tables).toBeGreaterThan(5900);
+  }, 120_000);
+
+  test('is the same of the workbooks in test/fixtures', () => {
+    let tables = 0;
+    for (const name of ['embed.xlsx', 'openxlsx.xlsx']) {
+      const bytes = new Uint8Array(readFileSync(join(import.meta.dir, '../test/fixtures/tables', name)));
+      tables += sameTables(bytes, sheets => Array.from({ length: sheets }, (_, sheet) => [{ sheet }, { sheet, range: 'B1:D9', headers: 2 }]).flat(), name);
+    }
+    expect(tables).toBeGreaterThan(5);
+  });
+
+  test('is one of no cells of a chart\'s sheet, of which SheetJS gives its chart\'s numbers', () => {
+    const bytes = bookOf({ sheets: [{ name: 'Chart', type: 'chartsheet', target: 'chartsheets/sheet1.xml', xml: '<chartsheet xmlns="' + MAIN + '"/>' }, { rows: '<row r="1"><c r="A1"><v>7</v></c></row>' }] });
+    expect(() => parseXlsx(bytes)).toThrow('Sheet is empty');
+    expect(parseXlsx(bytes, { sheet: '2' }).rows[0].cells[0].runs[0].text).toBe('7');
+  });
+
+  test('holds a sheet\'s cells that show nothing, at its edges too', () => {
+    const bytes = bookOf({ styles: '<numFmts><numFmt numFmtId="200" formatCode=";;;"/></numFmts><cellXfs><xf numFmtId="200"/></cellXfs>', sheets: [{ rows: '<row r="2"><c r="B2" s="0"><v>5</v></c><c r="C2"><v>1</v></c></row><row r="4"><c r="D4" t="str"><v></v></c><c r="F4" s="0"/></row>' }] });
+    expect(parseXlsx(bytes).rows.map(row => row.cells.map(cell => cell.runs[0].text))).toEqual([['', '1', ''], ['', '', ''], ['', '', '']]);
+  });
+
+  test('is the second\'s of two sheets of one name, by its number', () => {
+    const bytes = bookOf({ sheets: [{ name: 'S', rows: '<row r="1"><c r="A1"><v>1</v></c></row>' }, { name: 'S', rows: '<row r="1"><c r="A1"><v>2</v></c></row>' }] });
+    expect(['S', '1', '2'].map(sheet => parseXlsx(bytes, { sheet }).rows[0].cells[0].runs[0].text)).toEqual(['1', '1', '2']);
+  });
+});
+
+describe('an embed of a workbook made to be read slowly', () => {
+  /** Quickly on a machine seven times slower than a laptop too, which takes
+   *  each of these at most half a second */
+  const quickly = (run: () => void) => {
+    const start = performance.now();
+    run();
+    expect(performance.now() - start).toBeLessThan(6000);
+  };
+  const cell = '<row r="1"><c r="A1"><v>1</v></c></row>';
+  const merged = (refs: string[], rows = cell) => bookOf({ sheets: [{ xml: '<worksheet><sheetData>' + rows + '</sheetData><mergeCells>' + refs.map(ref => '<mergeCell ref="' + ref + '"/>').join('') + '</mergeCells></worksheet>' }] });
+
+  test('of 500,000 merged cells, apart from its range, in it, or over each other', () => {
+    const n = 500_000;
+    const apart = merged(Array.from({ length: n }, (_, i) => 'B' + (2 * i % 1_000_000 + 1) + ':C' + (2 * i % 1_000_000 + 2)));
+    quickly(() => expect(parseXlsx(apart).rows.length).toBe(1));
+    // Each directive reads them again, at the cost of the workbook's bytes
+    const table = openXlsx(apart);
+    quickly(() => { for (let i = 0; i < 20; i++) table({ range: 'A1:A3' }); });
+    for (const ref of ['A1:XFD1048576', 'A1:B2', 'A1', 'A1:A1']) {
+      const over = merged(Array.from({ length: n }, () => ref));
+      quickly(() => expect(() => parseXlsx(over, { range: 'A1:C9' })).toThrow('Merged cells overlap too much to embed'));
+    }
+    quickly(() => expect(parseXlsx(merged(['', 'x', 'A1:', 'A:B', '1:2', '#REF!', 'A0:B0', 'ZZZZZZZZZZ1:A2', 'A' + '9'.repeat(1e6)])).rows[0].cells.length).toBe(1));
+  });
+
+  test('of a cell at the sheet\'s last place, alone or with one at its first', () => {
+    const last = '<row r="1048576"><c r="XFD1048576"><v>2</v></c></row>';
+    quickly(() => expect(parseXlsx(bookOf({ sheets: [{ rows: last }] })).rows).toHaveLength(1));
+    quickly(() => expect(() => parseXlsx(bookOf({ sheets: [{ rows: cell + last }] }))).toThrow('Range A1:XFD1048576 is too large to embed (limit ' + MAX_XLSX_CELLS + ' cells)'));
+  });
+
+  test('of 200,000 defined names, and of one of a million characters', () => {
+    const named = (names: string) => zip(parts({ sheets: [{ rows: cell }], after: '<definedNames>' + names + '</definedNames>' }));
+    const many = named(Array.from({ length: 200_000 }, (_, i) => '<definedName name="n' + i + '" localSheetId="' + i + '">S1!A1</definedName>').join('') + '<definedName name="last">S1!$A$1</definedName>');
+    quickly(() => expect(parseXlsx(many, { range: 'LAST' }).rows[0].cells[0].runs[0].text).toBe('1'));
+    for (const ref of ['\'' + '\'\''.repeat(500_000), 'a'.repeat(1_000_000), '$'.repeat(1_000_000), 'A1:'.repeat(300_000), 'S1!A' + '1'.repeat(1_000_000)]) {
+      quickly(() => expect(() => parseXlsx(named('<definedName name="x">' + ref + '</definedName>'), { range: 'x' })).toThrow());
+    }
+  });
+
+  test('of formats and strings of thousands of characters, in each of 100,000 cells', () => {
+    const rows = (style: string) => Array.from({ length: 1000 }, (_, r) => '<row r="' + (r + 1) + '">' + '<c s="0" t="' + style + '"><v>0</v></c>'.repeat(100) + '</row>').join('');
+    const formatted = (code: string) => '<numFmts><numFmt numFmtId="200" formatCode="' + code + '"/></numFmts><cellXfs><xf numFmtId="200"/></cellXfs>';
+    const strings = '<si><t>' + 'long '.repeat(6000) + '</t></si>';
+    for (const code of ['0'.repeat(900), '#,'.repeat(450), '@'.repeat(900), '['.repeat(900), '\\'.repeat(900), 'y;'.repeat(450), '?/'.repeat(450), '0'.repeat(1_000_000)]) {
+      quickly(() => expect(parseXlsx(bookOf({ styles: formatted(code), sheets: [{ rows: rows('n') }] }), { range: 'A1:CV100' }).rows.length).toBe(100));
+      quickly(() => expect(parseXlsx(bookOf({ styles: formatted(code), strings, sheets: [{ rows: rows('s') }] })).rows.length).toBe(1000));
+    }
+    quickly(() => parseXlsx(bookOf({ strings: '<si>' + '<r><rPr><b/></rPr><t>a</t></r>'.repeat(300_000) + '</si>', sheets: [{ rows: rows('s') }] })));
+  }, 120_000);
+
+  test('of 50 sheets, only those it names inflated', () => {
+    const sheets = Array.from({ length: 50 }, () => ({ rows: cell }));
+    const broken = zip(parts({ sheets }).map(part => (/sheet(?!7\.)\d+\.xml/.test(part.name) ? { ...part, data: String(part.data).replace('<v>1', '<v>2') } : part)));
+    expect(parseXlsx(broken, { sheet: '7' }).rows[0].cells[0].runs[0].text).toBe('1');
   });
 });
 
@@ -458,7 +642,7 @@ describe('a workbook made to be read slowly', () => {
   const sheetOf = (rows: string, rest: Partial<Book> = {}) => bookOf({ ...rest, sheets: [{ rows }] });
 
   test('is refused once what\'s read inflates past the most, whatever size it declares', () => {
-    const large = Buffer.alloc(MAX_VALUE_XLSX_INFLATED + 1, 32);
+    const large = Buffer.alloc(MAX_XLSX_INFLATED + 1, 32);
     const bomb = (part: Partial<Part>) => zip([...parts({ sheets: [{ rows: '' }] }).slice(0, -1), { name: 'xl/worksheets/sheet1.xml', data: large, ...part }]);
     for (const part of [{}, { size: 10 }, { size: 0 }, { size: 0xfffffff0 }, { size: 10, compressed: 10 }, { stored: true }]) {
       quickly(() => expect(() => valueWorkbook(bomb(part))).toThrow('The workbook is too large once decompressed'));
@@ -562,7 +746,7 @@ test('a sheet out of order, read again past a million cells, counts once to the 
   // Over half of it, of rows from the last to the first
   const cell = '<c><v>1</v></c>' + ' '.repeat(40);
   const rows = Array.from({ length: 1001 }, (_, i) => '<row r="' + (1001 - i) + '">' + cell.repeat(1000) + '</row>').join('');
-  expect(rows.length * 2).toBeGreaterThan(MAX_VALUE_XLSX_INFLATED);
+  expect(rows.length * 2).toBeGreaterThan(MAX_XLSX_INFLATED);
   const book = valueWorkbook(bookOf({ sheets: [{ rows }] }));
   expect([book.truncated, book.sheets[0].cols.length, book.sheets[0].rowNumbers[0]]).toEqual([true, 1_000_000, 0]);
 }, 120_000);

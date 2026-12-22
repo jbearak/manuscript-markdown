@@ -115,15 +115,13 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
 
 /**
  * Throws unless the parts of the zip archive `data` inflate to at most
- * `limit` bytes in all, synchronously, for a reader that inflates a whole
- * archive itself with no limit: SheetJS's XLSX.read, which the preview runs
- * on an embedded workbook with no command. This walks the archive as
- * SheetJS's parse_zip does: the last end-of-central-directory record, each
- * of its central directory entries (several of which can name the same
- * data), and the local header each one points to, whose uncompressed size,
- * or ZIP64 size, SheetJS allocates before it inflates. Each part counts the
- * larger of that size and the bytes inflation gives. An archive this can't
- * walk is rejected, so a part this skips is never one SheetJS reads.
+ * `limit` bytes in all, synchronously, so that a document is charged what
+ * a workbook it embeds holds before any of it is read (see readWorkbook in
+ * xlsx-parser.ts). This walks the archive by the last
+ * end-of-central-directory record, each of its central directory entries
+ * (several of which can name the same data), and the local header each one
+ * points to. Each part counts the larger of the size its headers declare
+ * and the bytes inflation gives. An archive this can't walk is rejected.
  * Returns the bytes it counted, its stored parts' among them.
  */
 export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): number {
@@ -133,14 +131,14 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const u16 = (at: number) => { if (at < 0 || at + 2 > data.length) fail('not a readable archive'); return view.getUint16(at, true); };
   const u32 = (at: number) => { if (at < 0 || at + 4 > data.length) fail('not a readable archive'); return view.getUint32(at, true); };
-  // The ZIP64 sizes in the extra field at [start, end), as parse_extra_field reads them
+  // The ZIP64 sizes in the extra field at [start, end)
   const zip64 = (start: number, end: number): { usz: number; csz: number } | undefined => {
     let found: { usz: number; csz: number } | undefined;
     for (let at = start; at <= end - 4;) {
       const type = u16(at), size = u16(at + 2);
       if (type === 0x0001) {
-        // A size the field is too short for reads as NaN, as SheetJS reads
-        // past the field's slice, so the header's size stands
+        // A size the field is too short for reads as NaN, so the header's
+        // size stands
         const word = (k: number) => at + 4 + k + 4 <= end ? view.getUint32(at + 4 + k, true) : NaN;
         found = { usz: word(4) * 2 ** 32 + word(0), csz: word(12) * 2 ** 32 + word(8) };
       }
@@ -172,9 +170,9 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
       if (localZip64?.csz) csz = localZip64.csz;
       if (centralZip64?.csz) csz = centralZip64.csz;
     }
-    // Stored data is no larger than the file, but SheetJS reads it as it
-    // reads the rest, so it counts toward the limit too, at the larger of
-    // its sizes; SheetJS rejects other methods
+    // Stored data is no larger than the file, but is read as the rest is,
+    // so it counts toward the limit too, at the larger of its sizes; the
+    // reader rejects other methods
     if (method !== 8) {
       const size = Math.min(Math.max(usz, csz || 0), data.length);
       if (size > left) fail('too large once decompressed');

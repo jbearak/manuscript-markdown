@@ -138,8 +138,8 @@ export interface KeyTree {
  *  `from` to `to`, a plain cell's or scalar's or a number's, where that's
  *  told without the text General gives, else undefined. Not where those
  *  aren't a number, or one not within a ten-thousandth of it, as General
- *  rounds to no fewer than five digits, but one below 0.0001, which SheetJS
- *  may write in two, as -9.95e-10; and so where they're the number as
+ *  rounds to no fewer than five digits, but one below 0.0001, which it
+ *  may write in fewer; and so where they're the number as
  *  String writes it in up to nine characters, with no exponent, which
  *  General writes so too */
 export function generalShows(shown: number, text: string, from: number, to: number): boolean | undefined {
