@@ -119,7 +119,7 @@ describe('checkZipWithinBudgetSync', () => {
   });
 
   test('keeps the declared size where a ZIP64 field is too short to hold one', () => {
-    // SheetJS reads such a field's size as NaN and allocates the header's
+    // The header's size stands
     const short = new Uint8Array([0x01, 0x00, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00]);
     expect(() => checkZipWithinBudgetSync(oneDeflatedPart(0xF0000000, short), 1_000_000)).toThrow(/too large/);
     checkZipWithinBudgetSync(oneDeflatedPart(5, short), 1_000_000);

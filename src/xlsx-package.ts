@@ -1,8 +1,7 @@
 // A workbook's parts, read one at a time from its zip archive, and the
 // relationships that name them, adapted from Table Viewer
 // (https://github.com/jbearak/table-viewer, GPL-3.0), src/zip-package.ts
-// and src/ooxml-relationships.ts. SheetJS inflates every part of an archive
-// before it reads any, and keeps them all.
+// and src/ooxml-relationships.ts.
 import * as zlib from 'zlib';
 import { XmlCursor } from './xlsx-xml';
 
@@ -42,7 +41,7 @@ export class XlsxPackage {
       if (this.u32(at) !== CENTRAL_HEADER) throw unreadable();
       const nameEnd = at + 46 + this.u16(at + 28);
       const key = partKey(bytes.toString('utf8', at + 46, nameEnd));
-      // The first of two parts of one name, as SheetJS reads
+      // The first of two parts of one name
       if (!this.headers.has(key)) this.headers.set(key, at);
       at = nameEnd + this.u16(at + 30) + this.u16(at + 32);
     }

@@ -29,7 +29,7 @@ const lazy = {
   'src/mermaid/renderer.ts': './mermaid.js',
   // PDF export and pdf-lib
   'src/pdf-export.ts': './pdf.js',
-  // The .xlsx and .dta embed readers, with SheetJS and @jbearak/dta-parser
+  // The .xlsx reader, and the .dta one, with @jbearak/dta-parser
   'src/xlsx-parser.ts': './xlsx.js',
   'src/dta-parser.ts': './dta.js',
   // The YAML values reader, with the yaml package (see src/values.ts)

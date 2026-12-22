@@ -27,7 +27,16 @@ export interface XlsxWorkbook {
   formats: string[];
   /** Whether its dates count from 1904, not 1900 */
   date1904: boolean;
+  /** The names it defines, in its order, read each time it's called */
+  names: () => DefinedName[];
 }
+
+/** A defined name, what it stands for, as a range's reference, and the
+ *  place of the one sheet it's for, or undefined where it's the workbook's */
+export interface DefinedName { name: string; ref: string; sheet?: number }
+
+/** Merged cells: their first and last rows and columns, from 0 */
+export interface CellRange { r0: number; c0: number; r1: number; c1: number }
 
 const NO_BYTES = Buffer.alloc(0);
 const WORKBOOK_TYPE = /(?:sheet|template|addin)(?:\.macroEnabled)?\.main\+xml$/i;
@@ -78,7 +87,23 @@ export function openWorkbook(data: Uint8Array, most: number): XlsxWorkbook | und
     const isSheet = !relationship?.type || /\/worksheet$/.test(relationship.type);
     return { name, cells: again => new SheetCells((isSheet && pack.read(target, again)) || NO_BYTES, shared, formats.length, date1904) };
   });
-  return { sheets, strings, formats, date1904 };
+  return { sheets, strings, formats, date1904, names: () => definedNames(xml) };
+}
+
+function definedNames(xml: Buffer): DefinedName[] {
+  const names: DefinedName[] = [];
+  const cursor = new XmlCursor(xml);
+  while (cursor.next()) {
+    if (cursor.closing || !cursor.is('definedName')) continue;
+    let name = '', sheet: number | undefined;
+    while (cursor.nextAttribute()) {
+      if (cursor.attributeIs('name')) name = xstring(cursor.value());
+      else if (cursor.attributeIs('localSheetId')) sheet = cursor.number();
+    }
+    cursor.readText();
+    names.push({ name, ref: cursor.value(), ...(sheet === undefined ? {} : { sheet }) });
+  }
+  return names;
 }
 
 /** Each part [Content_Types].xml gives a type of its own, with it */
@@ -127,6 +152,11 @@ const BUILTIN_FORMATS = new Map<number, string>([
   [76, 'h:mm'], [77, 'h:mm:ss'], [78, 'm/d/yy h:mm'], [79, 'mm:ss'], [80, '[h]:mm:ss'], [81, 'mmss.0'],
 ]);
 
+/** The most characters of a number format that's read as it is: Excel takes
+ *  255, some of which its files write as two. The text of one of a megabyte
+ *  would be in every cell in it. It's General, as Table Viewer has it */
+const MAX_FORMAT = 1000;
+
 /** Each cell style's number format, General where it names none there is */
 function styleFormats(xml: Buffer | undefined): string[] {
   const formats: string[] = [];
@@ -145,7 +175,7 @@ function styleFormats(xml: Buffer | undefined): string[] {
       }
       // A format some exports from Google Sheets have, whose . isn't a
       // decimal point, as SheetJS reads it. 0 is General whatever it's given
-      if (id > 0 && code !== undefined && !inCells) own.set(id, code === 'd.m' ? 'd\\.m' : code);
+      if (id > 0 && code !== undefined && !inCells) own.set(id, code === 'd.m' ? 'd\\.m' : code.length > MAX_FORMAT ? 'General' : code);
     } else if (inCells && cursor.is('xf')) {
       const id = parseInt(cursor.attribute('numFmtId') ?? '0', 10);
       formats.push(own.get(id) ?? BUILTIN_FORMATS.get(id) ?? 'General');
@@ -249,6 +279,19 @@ export class SheetCells {
       }
     }
     return false;
+  }
+
+  /** The sheet's merged cells, which come after its cells, once next() has
+   *  given the last of those; one whose reference isn't a range is left out */
+  merges(): CellRange[] {
+    const { cursor } = this;
+    const found: CellRange[] = [];
+    while (cursor.next()) {
+      if (cursor.closing || !cursor.is('mergeCell')) continue;
+      const range = cellRange(cursor.attribute('ref') ?? '');
+      if (range) found.push(range);
+    }
+    return found;
   }
 
   /** Reads the cell whose tag the cursor is at, to its end tag; whether it
@@ -364,6 +407,22 @@ export class SheetCells {
     this.refRow = row - 1;
     this.refCol = col - 1;
   }
+}
+
+/** The cells a reference names, as B2, $A$1:B2 or b2:a1, from the first row
+ *  and column to the last, which may be past a sheet's; undefined of text
+ *  that isn't one */
+export function cellRange(reference: string): CellRange | undefined {
+  const match = /^\$?([a-z]+)\$?(\d+)(?::\$?([a-z]+)\$?(\d+))?$/i.exec(reference);
+  if (!match) return undefined;
+  const column = (letters: string) => {
+    let c = 0;
+    for (let i = 0; i < letters.length && c <= MAX_XLSX_COL; i++) c = c * 26 + (letters.charCodeAt(i) & ~0x20) - LETTER_A + 1;
+    return c - 1;
+  };
+  const [, fromLetters, fromRow, toLetters = fromLetters, toRow = fromRow] = match;
+  const c = column(fromLetters), d = column(toLetters), r = Number(fromRow) - 1, s = Number(toRow) - 1;
+  return { r0: Math.min(r, s), c0: Math.min(c, d), r1: Math.max(r, s), c1: Math.max(c, d) };
 }
 
 /** A date in ISO 8601, as a cell of type d has it, as the number of days

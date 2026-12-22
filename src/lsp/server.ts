@@ -1146,10 +1146,8 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								// Read no more than is left, as the file can grow after its stat
 								const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
 								// Its sheets' names and the names it defines, which is all
-								// it's checked by, with none of its cells read: SheetJS
-								// reads a sheet at about twenty times its XML in memory
-								const read = readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), { sheets: [] }, input);
-								book = workbookNames(read);
+								// it's checked by, with none of its cells read
+								book = workbookNames(readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), input));
 							} catch (e) {
 								book = e instanceof Error ? e : new Error(String(e));
 							}

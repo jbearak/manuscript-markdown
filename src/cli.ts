@@ -463,7 +463,14 @@ async function valuesResolver(options: CliOptions, markdown: string, mdPath: str
     if (fs.existsSync(file)) console.error(readingRds(file).message);
     await reader.ready([file]);
   }
-  return { ...resolver, rdsJson: reader.json };
+  // What each gave, as one saved while export runs would be read again,
+  // which nothing here waits for
+  await reader.ready(files);
+  const read = new Map(files.map(file => [file, reader.json(file)]));
+  return { ...resolver, rdsJson: file => {
+    const kept = read.get(file);
+    return kept && !('pending' in kept) ? kept : reader.json(file);
+  } };
 }
 
 /** The warning, if any, that `docx`'s values differ from what the files

@@ -3,6 +3,7 @@ import { MISSING, writeDta } from '@jbearak/dta-parser';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
 import { lazyValueTable, valueTable } from './dta-parser';
+import { formatNumber, formatSections } from './excel-number-format';
 import { cellObject, valueCell, valueWorkbook } from './xlsx-parser';
 import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, hasPlaces, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setRecentTermCells, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
@@ -3270,7 +3271,7 @@ describe('a workbook\'s cells, as the values reader keeps them', () => {
       for (let s = 1 + Math.floor(next() * 3); s > 0; s--) {
         const sheet: XLSX.WorkSheet = {};
         for (const [address, cell] of sheetCells(next)) sheet[address] = cell;
-        // An error, as #N/A, which SheetJS gives as its code and its text
+        // An error, as #N/A, which SheetJS gives by its code too
         sheet['F1'] = next() < 0.5 ? { t: 'e', v: 0x2a } : { t: 's', v: 'x' };
         // Text in a format of its own, which SheetJS shows other than it is
         sheet['G1'] = { t: 's', v: 'abc', z: '"n="@' };
@@ -3286,7 +3287,11 @@ describe('a workbook\'s cells, as the values reader keeps them', () => {
           for (let at = sheet.cellStart[k]; at < sheet.cellStart[k + 1]; at++) {
             const theirs = rows[sheet.rowNumbers[k]][sheet.cols[at]];
             const ours = cellObject(sheet.cells, at);
-            expect([ours, valueCell(ours)]).toEqual([{ t: theirs.t, v: theirs.v, ...(theirs.w === undefined ? {} : { w: theirs.w }), ...(theirs.z === undefined ? {} : { z: theirs.z }) }, valueCell(theirs)]);
+            // Its error by its name, and its number as our formatter shows it
+            const { t, z } = theirs;
+            const w = t === 'n' ? formatNumber(formatSections(String(z)), theirs.v as number) : theirs.w;
+            const same = { t, v: t === 'e' ? w : theirs.v, w, z };
+            expect([ours, valueCell(ours)]).toEqual([same, valueCell(same)]);
             types.add(ours.t);
             cells++;
           }

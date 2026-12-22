@@ -77,9 +77,9 @@ jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_u
 Or list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. This is off until you turn it on, as opening an `.rds` file can run code it holds. Turn it on only for files you trust. A workspace's own settings can turn it on too, once you trust that workspace.
 
 1. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
-2. In VS Code, turn on the setting `manuscriptMarkdown.values.readRds`. On the command line, add `--read-rds`.
+2. In VS Code, turn on the setting `manuscriptMarkdown.values.readRds`. On the command line, add `--read-rds`, which asks nothing more, so give it only for files you trust.
 
-R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, with "Reading model.rds with R…" as its warning. Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
+In VS Code, R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, with "Reading model.rds with R…" as its warning. Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
 
 The keys are those of the JSON above, with these differences.
 
@@ -94,7 +94,7 @@ The keys are those of the JSON above, with these differences.
 
 A model from another package needs that package installed too, as its own methods give its standard errors. Mixed and Bayesian models, as from `lme4` or `brms`, also need `broom.mixed`. An object `broom` has no method for, as a plot, gives a warning that names it, and none of the file's values are read, so save the list without it. An interval's level isn't in `broom`'s columns. A model's are 95%, and a test's are of the level it was run with, as `t.test(conf.level = 0.9)`.
 
-If R isn't found, set `manuscriptMarkdown.values.rscriptPath` to the full path of `Rscript`, as `/usr/local/bin/Rscript`. R uses your own library, not a project's `renv` library, as your `.Rprofile` and the project's don't run. R is stopped after 60 seconds. If it can't read a file, the warning says why, and it tries again when the file or a setting changes.
+If R isn't found, set `manuscriptMarkdown.values.rscriptPath` to the full path of `Rscript`, as `/usr/local/bin/Rscript`. The command line doesn't read that setting, so put `Rscript` on your `PATH`. R uses your own library, not a project's `renv` library, as your `.Rprofile` and the project's don't run. R is stopped after 60 seconds. If it can't read a file, the warning says why, and it tries again when the file or a setting changes. After you install R or a package, run **Developer: Reload Window**.
 
 ### In Stata
 
@@ -409,7 +409,7 @@ A section included from another file uses the `values:` of the parent that inclu
 ## Limits
 
 - A values file can be up to 16 MB, as can the JSON R writes of an `.rds` file, or 32 MB for a CSV, TSV or Stata (.dta) table, as R's `write.csv` of 1,000,000 cells at 15 digits is some 18 MB. A table gives at most 1,000,000 cells.
-- Excel's older `.xls` format isn't read; save the workbook as `.xlsx`. A workbook can be up to 48 MB once decompressed, as two sheets of 200,000 rows each are; an [embedded table](embedded-tables.md)'s, 32 MB.
+- Excel's older `.xls` format isn't read; save the workbook as `.xlsx`. Nor is a workbook with a password, or a file in another format named `.xlsx`. A workbook can be up to 96 MB once decompressed, as can an [embedded table](embedded-tables.md)'s.
 - A CSV, TSV or Stata file is read up to 1,000,000 cells, and a workbook up to 1,000,000 cells in all. Past that, the rows that fit are read, with a warning, and the rest aren't. Each table gives up to 1,000,000 values by row and column.
 - A large values file is read only where a shortcode, a completion or a check asks: a CSV, TSV or Stata (.dta) table, its header any row, found past a title or `header-row=none`, its keys repeated, blank, with dots or a statistic's name as they may be, its headings repeated, `equation:variable` or an interval's spanning two columns; an Excel (.xlsx) workbook's sheets, read so too, a sheet's keys in any column, under a title or not, two of its sheets' keys the same or not, and its values past 1,000,000 or not; a table of modelsummary's layout or putexcel's two header rows; a JSON file, a key given twice or not, as names `<65` and `>65`, both `_65`; and a YAML file of data as R, Python and Quarto write it, block text, flow lists and mappings, anchors, aliases, merge keys, tags, escapes and long lines among them. A 1,000,000-cell table or a 16 MB JSON or YAML file takes about as much memory as R's own reader (`read.csv`, `haven::read_dta`, `readxl::read_excel`, `jsonlite::fromJSON`, `yaml::read_yaml`). `bun scripts/values-memory-bench.ts` measures each. Other files are read in full: a workbook with a sheet of modelsummary's layout, or a table of it two of whose terms may give one key; a table two of whose cells give one key where one is a format alias's; JSON or YAML hundreds of whose members have one name and each its own names given twice; and YAML with a `?` key, a tab outside quotes and comments, or an alias to a mapping that merges another.
 - Of the values a file gives twice alike, or that two files give alike, the first 20 are warned of each and the rest counted in one warning.
