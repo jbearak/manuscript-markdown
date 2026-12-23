@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { convertMdToDocx } from '../md-to-docx';
+import { convertDocx } from '../converter';
 import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
 import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, generateFallbackText, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
@@ -891,4 +892,48 @@ test('preview and Word distinguish the pages of a repeated citation in successiv
   expect(preview.paragraphs[0]).toContain('p. 2');
   expect(preview.paragraphs[1]).toContain('p. 3');
   expect(preview.paragraphs[1]).toContain('p. 2');
+});
+
+describe('A style that starts each citation with a space', () => {
+  // APS puts a no-break space before its bracket
+  const NBSP = String.fromCharCode(0xa0);
+  test.each([
+    ['law [@smith2020].', 'law [1].'],
+    ['law[@smith2020].', 'law' + NBSP + '[1].'],
+    ['law\n[@smith2020].', 'law [1].'],
+    ['law&nbsp;[@smith2020].', 'law' + NBSP + '[1].'],
+    ['[@smith2020] law.', '[1] law.'],
+    ['law  \n[@smith2020].', 'law[1].'],
+    ['**law** [@smith2020].', 'law [1].'],
+    ['**law **[@smith2020].', '**law **' + NBSP + '[1].'],
+    ['law {++[@smith2020]++}.', 'law [1].'],
+    ['law {++new ++}[@smith2020].', 'law new [1].'],
+    ['law{++[@smith2020]++}.', 'law' + NBSP + '[1].'],
+    ['law {==[@smith2020]==}.', 'law [1].'],
+    ['law {>>why<<}[@smith2020].', 'law [1].'],
+    ['law{>>why <<}[@smith2020].', 'law' + NBSP + '[1].'],
+    ['law {--old--}[@smith2020].', 'law [1].'],
+    ['law{--old --}[@smith2020].', 'law' + NBSP + '[1].'],
+    ['law {~~a~>b~~}[@smith2020].', 'law b' + NBSP + '[1].'],
+    ['law $x$[@smith2020].', 'law x' + NBSP + '[1].'],
+    ['law `x `[@smith2020].', 'law x [1].'],
+    ['law [@smith2020] [@lee2021].', 'law [1] [2].'],
+    ['law [@smith2020][@lee2021].', 'law [1]' + NBSP + '[2].'],
+  ])('shows one space before %j, in Word and in the preview', async (body, expected) => {
+    const markdown = '---\ncsl: american-physics-society\n---\n\n' + body + '\n';
+    const { docx } = await convertMdToDocx(markdown, { bibtex: BIB });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const word = decodeEntities(xml.match(/<w:p[ >][\s\S]*?<\/w:p>/)![0].replace(/<w:del [\s\S]*?<\/w:del>/g, '').match(/<(?:w|m):t(?:\s[^>]*)?>[^<]*/g)!.map(t => t.replace(/<[^>]*>/, '')).join(''));
+    expect(word).toBe(expected);
+    const html = render(markdown).match(/<p>[\s\S]*?<\/p>/)![0];
+    const field = decodeEntities(html).match(/data-citekeys="[^"]*">([^<]*)/)![1];
+    // The style's space is in the field, but the author's &nbsp; isn't
+    expect(field).toBe(body.includes('&nbsp;') ? '[1]' : word.match(/\u00a0?\[1\]/)![0]);
+  });
+
+  test('keeps one space through Word', async () => {
+    const markdown = '---\ncsl: american-physics-society\n---\n\nA law [@smith2020].\n';
+    const { docx } = await convertMdToDocx(markdown, { bibtex: BIB });
+    expect((await convertDocx(docx)).markdown).toContain('A law [@smith2020].');
+  });
 });

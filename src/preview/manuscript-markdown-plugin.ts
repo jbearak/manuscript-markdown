@@ -2533,6 +2533,29 @@ function tableCaptionTokens(content: string, children: Token[]): CaptionLabel & 
 const DELETED_OPEN = new Set(['manuscript_markdown_deletion_open', 'manuscript_markdown_substitution_old_open']);
 const DELETED_CLOSE = new Set(['manuscript_markdown_deletion_close', 'manuscript_markdown_substitution_old_close']);
 
+/** Marks each citation in a paragraph's tokens with whether it starts its
+ *  line or has whitespace before it, as export does (see markCitationSpaces
+ *  in md-to-docx.ts), passing over what's deleted, and comments */
+function markCitationSpaces(children: Token[]): void {
+  let space = true;
+  let hidden = 0;
+  for (const child of children) {
+    if (DELETED_OPEN.has(child.type) || child.type === 'manuscript_markdown_comment_open') hidden++;
+    else if (DELETED_CLOSE.has(child.type) || child.type === 'manuscript_markdown_comment_close') hidden = Math.max(0, hidden - 1);
+    else if (hidden) continue;
+    // An escape or entity is text_special until markdown-it joins its text
+    else if (child.type === 'text' || child.type === 'text_special' || child.type === 'code_inline') {
+      if (child.content) space = /\s$/.test(child.content);
+    } else if (child.type === 'softbreak' || child.type === 'hardbreak') space = true;
+    else if (child.type === 'manuscript_citation' && child.meta?.manuscriptCitation) {
+      child.meta = { ...child.meta, manuscriptCitation: { ...child.meta.manuscriptCitation, afterSpace: space } };
+      space = false;
+    } else if (child.type === 'html_inline') {
+      if (/^<br\b/i.test(child.content)) space = true;
+    } else if (['math_inline', 'image', 'footnote_ref', 'manuscript_value', 'manuscript_cross_reference'].includes(child.type)) space = false;
+  }
+}
+
 /** Each citation as export shows it (see preview-citations.ts), with its
  *  popup, and the bibliography where export writes it: at the first
  *  <!-- references --> or <!-- bibliography --> comment, or else at the
@@ -2577,7 +2600,11 @@ function citationsRule(state: StateCore): void {
       } else if (child.children) render(child.children, inCaption);
     }
   };
-  for (const token of tokens) if (token.type === 'inline') render(token.children);
+  for (const token of tokens) {
+    if (token.type !== 'inline') continue;
+    markCitationSpaces(token.children ?? []);
+    render(token.children);
+  }
 
   // Compact once, skipping each missing-key note's paragraph. Removing
   // them one at a time shifted all following paragraphs at every note.

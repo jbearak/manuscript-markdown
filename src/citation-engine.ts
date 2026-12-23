@@ -765,6 +765,16 @@ export interface CitationCluster {
   keys?: string[];
   text: string;
   modifiers?: CitationModifiers[];
+  /** Whether it starts its line, or the text before it ends in whitespace
+   *  (see withoutLeadingSpace) */
+  afterSpace?: boolean;
+}
+
+/** A field's HTML without the space a style starts each citation with, as
+ *  APS's does with a no-break space before its bracket, for a citation
+ *  written with a space before it already, which would show two */
+function withoutLeadingSpace(html: string): string {
+  return html.replace(/^((?:<[^>]*>)*)(?:\s|&#160;|&nbsp;)+/, '$1');
 }
 
 /** What a citation shows, in Word and in the preview: a field, as HTML, of
@@ -811,7 +821,10 @@ export function citationShown(cluster: CitationCluster, entries: Map<string, Bib
   if (fieldKeys.length > 0) {
     // Once the budget is spent, keep the keys and missing items for
     // Word and the preview, without building a field only to discard it.
-    if (!skipRendering) shown.fieldHtml = resolveVisibleText(fieldKeys, entries, engine, fieldModifiers);
+    if (!skipRendering) {
+      const html = resolveVisibleText(fieldKeys, entries, engine, fieldModifiers);
+      shown.fieldHtml = cluster.afterSpace ? withoutLeadingSpace(html) : html;
+    }
     shown.fieldAsWritten = () => asWritten(resolved);
   }
   if (missing.length > 0) {
