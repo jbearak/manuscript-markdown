@@ -87,7 +87,7 @@ Provide applicable funding and acknowledgments.
 
 ## Check the physics and the pitch
 
-- The starter uses the APS style, `american-physics-society`, linked by [PRL’s CSL record](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/physical-review-letters.csl). Check for bracketed citation numbers. This style adds the space before the bracket, so leave none before the citation in Markdown.
+- The starter uses the APS style, `american-physics-society`, linked by [PRL’s CSL record](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/physical-review-letters.csl). Check for bracketed citation numbers. This style adds the space before the bracket, so leave none before the citation in Markdown. Put the space back if you change to another style.
 - Check that the abstract ends after its first paragraph. In the example, “Previous measurements” begins the body of the Letter. Make that break clear in the exported file.
 - Export to Word and click the [equation](../../latex-equations.md). Check the Greek letter, exponent and parentheses. Inspect equation numbering, line wrapping and the smallest axis labels in the PDF. Apply the APS length guide to the final displays.
 - Prepare a separate 100-word justification for the editors. Explain the advance, why it belongs in a Letter and which scientists outside the immediate specialty will care.
