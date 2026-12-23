@@ -25,7 +25,7 @@ The finished command looks like this. Your path will differ.
 mklink paper.docx "C:\Users\alex\OneDrive - Example\Shared Documents\paper.docx"
 ```
 
-Run `dir paper.docx`. The line for the link should say `<SYMLINK>` and show the shared file's path in square brackets. The first name in the command is the link's own name. It should match your manuscript, so use `paper.docx` for `paper.md` even if the shared file is called `Team draft.docx`.
+In the same Command Prompt, run `dir paper.docx`. The line for the link should say `<SYMLINK>` and show the shared file's path in square brackets. PowerShell's `dir` doesn't show it that way. The first name in the command is the link's own name. It should match your manuscript, so use `paper.docx` for `paper.md` even if the shared file is called `Team draft.docx`.
 
 ## Keep the link out of Git
 
@@ -86,9 +86,9 @@ The [CLI](../cli.md#markdown-to-docx) updates the shared document without prompt
 
 - **`mklink` says "You do not have sufficient privilege to perform this operation."** Turn on Developer Mode or use an administrator's Command Prompt, as described under [Allow symlinks](#allow-symlinks).
 - **`mklink` is not recognized.** You're in PowerShell. Switch to Command Prompt.
-- **`mklink` says "Cannot create a file when that file already exists."** Inspect the existing file with `dir paper.docx`. If it's already the right link, you're done. If it's a regular file, preserve any edits before moving it aside and recreating the link.
+- **`mklink` says "Cannot create a file when that file already exists."** In Command Prompt, inspect the existing file with `dir paper.docx`. If it's already the right link, you're done. If it's a regular file, preserve any edits before moving it aside and recreating the link.
 - **Export can't write to the file.** Close the document in Word, wait for OneDrive to finish syncing and export again.
-- **The Word file moved or was renamed.** Run `dir paper.docx` and check the path in square brackets. Locate the new target in File Explorer. Delete the link with `del paper.docx`, which leaves the shared file alone, and recreate it using the new path. Verify that the file opens before exporting.
+- **The Word file moved or was renamed.** In Command Prompt, run `dir paper.docx` and check the path in square brackets. Locate the new target in File Explorer. If the line says `<SYMLINK>`, run `del paper.docx` to delete the link without touching the shared file, then recreate it using the new path. Verify that the file opens before exporting.
 - **The web copy is stale.** Check OneDrive's sync status and confirm that the local file is still a link. If someone has edited the web copy, reconcile the drafts before exporting again.
 
 To see who edited the shared document, or to go back to an earlier version, see [Check who changed what and when](onedrive-sharepoint.md#check-who-changed-what-and-when).
