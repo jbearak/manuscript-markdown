@@ -40,7 +40,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 | Switch from Quarto | [What carries over and what's different](docs/guides/quarto.md) |
 | Show results | [Equations](docs/latex-equations.md) · [Figures](docs/specification.md#figures) · [Tables](docs/specification.md#tables) · [Cross-references](docs/specification.md#cross-references) |
 | Write technical docs | [Code and callouts](docs/guides/documentation.md) · [Mermaid diagrams](docs/specification.md#mermaid-diagrams) · [Tables from CSV, Excel, Stata or R](docs/embedded-tables.md) |
-| Prepare a submission | [Journal examples](docs/guides/journals/README.md) · [Word templates](docs/converter.md#template-support) · [PDF output and limits](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |
+| Prepare a submission | [Journal examples](docs/guides/journals/README.md) · [Word templates](docs/converter.md#template-support) · [PDF export](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |
 | Find a command or setting | [Shortcuts](docs/ui.md#keyboard-shortcuts) · [Settings](docs/configuration.md) · [Completions](docs/language-server.md) · [Syntax reference](docs/specification.md) |
 
 ## Known limitations
