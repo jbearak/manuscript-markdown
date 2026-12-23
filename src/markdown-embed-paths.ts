@@ -70,6 +70,11 @@ export function inSection(folder: string, value: string, url: boolean): string {
   return relativeTo(folder, value, url, true);
 }
 
+/** `value`, a destination in a file in `folder`, from the paper's folder */
+export function outOfSection(folder: string, value: string, url: boolean): string {
+  return relativeTo(folder, value, url);
+}
+
 /** A missing image goes back as Markdown in the file that used it. */
 export function imageUrlAsWritten(src: string, folder: string): string {
   return src.startsWith(RESOLVED) ? inSection(folder, src.slice(1), true) : src;

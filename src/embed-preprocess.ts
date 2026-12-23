@@ -117,6 +117,16 @@ export interface EmbedOptions {
   wordCount?: 'written' | 'accepted';
   /** Put hidden section markers in the Markdown for Word import. */
   trackMarkdown?: boolean;
+  /** Write Markdown for other tools (see resolvedPaper): each section, the
+   *  file `path`, its frontmatter dropped, as `section` gives it; each table, HTML
+   *  of the file `path`, as `table` gives it, `before` the few lines written before its
+   *  directive, which may hold its table-digits; and a directive whose file
+   *  can't be read, in `document`, as `unread` gives it, told why. */
+  forOtherTools?: {
+    section(markdown: string, path: string): string;
+    table(html: string, before: string[], path: string): string;
+    unread(directive: string, document: string, error: string): string;
+  };
   /** What the document's embeds may still read and write, including all
    * nested documents, tables and notes. */
   cellBudget?: EmbedBudget;
@@ -774,7 +784,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     const { line: parentLine, indent = '' } = parent ?? {};
     const lines = source.split('\n');
     const folder = parentLine === undefined ? '' : folderOf(path);
-    const labels = options?.trackMarkdown ? new Map<number, string>() : undefined;
+    const labels = options?.trackMarkdown || options?.forOtherTools ? new Map<number, string>() : undefined;
     const embeds = embedsInBody(parentLine === undefined ? maskFrontmatter(source) : source, labels);
     let next = 0;
     for (let i = 0; i < lines.length; i++) {
@@ -821,7 +831,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           push('', from);
         }
         context.active.add(identity);
-        append(child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
+        append(options?.forOtherTools?.section(child, absolutePath) ?? child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
         boundaries.push({ line: result.length, indent: inNote ? continuation : '' });
@@ -831,10 +841,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         let expanded: string;
         if ('error' in loaded) {
           // R not being allowed is easily missed in a long paper
-          if (full || isRds(directive.path)) warnings.push(loaded.error);
+          if ((full || isRds(directive.path)) && !options?.forOtherTools) warnings.push(loaded.error);
           // Preserve a missing section as a hidden directive. An error
           // message should never become a new section file on import.
-          if (full && options?.trackMarkdown) {
+          if (options?.forOtherTools) {
+            expanded = options.forOtherTools.unread(comment.trim(), path, loaded.error);
+          } else if (full && options?.trackMarkdown) {
             // A shortcode would show in Word, so it goes as the comment
             const hidden = asComment(comment);
             expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(hidden, folder + '/' + directive.path) : hidden;
@@ -849,10 +861,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           if (cells > budget.left) {
             // None of this file's rendered text enters the document.
             budget.text = textBefore;
-            expanded = errorHtml(embedError(directive, TOO_MANY_CELLS).error);
+            const { error } = embedError(directive, TOO_MANY_CELLS);
+            expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
-            expanded = output;
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output;
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
@@ -1066,7 +1079,7 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   const content = new TextDecoder().decode(data);
   const rows = parseCsv(content, delimiter);
   if (rows.length === 0) {
-    return '<p><strong>Error: could not embed ' + escapeHtml(directive.path) + ' \u2014 file is empty</strong></p>';
+    throw new Error('file is empty');
   }
   const headerCount = directive.headers ?? 1;
   const meta = csvToHtmlTableMeta(rows, headerCount);
