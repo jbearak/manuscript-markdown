@@ -281,3 +281,14 @@ describe('Bibliography entries as a browser shows them', () => {
     expect(await bibliographyTexts(docx)).toEqual([expected.replace(/<\/?i>/g, '')]);
   });
 });
+
+// The CSL repository's copy sorts the list by author, and so numbers it too.
+// Refreshing the bundled copy from there would bring that back.
+test('the Perspectives style numbers references in the order they are cited', async () => {
+  const markdown = '---\ncsl: perspectives-on-sexual-and-reproductive-health\n---\n\nFirst [@article2024], then [@book2021], then [@article2024].\n';
+  const { docx } = await convertMdToDocx(markdown, { bibtex: REPRESENTATIVE_BIBTEX });
+  const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+  const text = (xml.match(/<w:t(?:\s[^>]*)?>[^<]*/g) ?? []).map(t => t.replace(/<[^>]*>/, '')).join('');
+  expect(text).toStartWith('First 1, then 2, then 1.');
+  expect(text).toMatch(/1\. Rivera A.*2\. Morgan E/);
+});
