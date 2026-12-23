@@ -11770,6 +11770,18 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['text in parentheses, its key first', 'S [@roe2019]\\(x) e.', 'S [@roe2019](x) e.', 'S «(Roe, 2019)»(x) e.'],
     ['text in parentheses, in a change of its own', 'S [see @roe2019]{++(x)++} e.', '', 'S «(see Roe, 2019)»(x) e.'],
     ['a citation after a link', 'S [x](https://e.org) [see @roe2019] e.', '', 'S ⟨x⟩ «(see Roe, 2019)» e.'],
+    // Which export read as a link reference's label, so the citation as text
+    ['a note\'s reference', 'S [see @roe2019][^1] e.\n\n[^1]: n', '', 'S «(see Roe, 2019)»^ e.'],
+    ['a note\'s reference, with a locator', 'S [see @roe2019, p. 2][^1] e.\n\n[^1]: n', '', 'S «(see Roe, 2019, p. 2)»^ e.'],
+    ['two notes\' references', 'S [see @roe2019][^1][^2] e.\n\n[^1]: n\n\n[^2]: m', '', 'S «(see Roe, 2019)»^^ e.'],
+    ['another citation and a note\'s reference', 'S [see @roe2019][see @roe2019][^1] e.\n\n[^1]: n', '', 'S «(see Roe, 2019)»«(see Roe, 2019)»^ e.'],
+    ['a note\'s reference, in a highlight', 'S ==[see @roe2019][^1]== e.\n\n[^1]: n', '', 'S «(see Roe, 2019)»^ e.'],
+    ['a note\'s reference, in an insertion', 'S {++[see @roe2019][^1]++} e.\n\n[^1]: n', '', 'S «(see Roe, 2019)»^ e.'],
+    // Whose [^1] in a change is the note's, whatever a quote defines (see referencesInChange)
+    ['a note\'s reference, in an insertion, where a quote defines its label as a link\'s too', 'S {++[see @roe2019][^1]++} e.\n\n> [^1]: https://e.org\n\n[^1]: n', 'S {++[see @roe2019][^1]++} e.\n\n[^1]: n', 'S «(see Roe, 2019)»^ e.'],
+    ['a note\'s reference, in a comment\'s range', 'S {==[see @roe2019][^1]==}{>>c<<} e.\n\n[^1]: n', '', 'S «(see Roe, 2019)»^ e.'],
+    ['a note\'s reference, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '«(see Roe, 2019)»^'],
+    ['a reference to a note the document doesn\'t define', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S [see @roe2019]\\[^undefined] e.', 'S «(see Roe, 2019)»[^undefined] e.'],
   ])('keeps its field before %s', async (_name, md, imported, view) => {
     // Its ] before the [ or ( read as a link's text, so the next export
     // wrote the citation as its text
@@ -11795,24 +11807,14 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['text before a link', 'S [see @roe2019][x](https://e.org) e.', 'S \\[see @roe2019][x](https://e.org) e.', 'S [see @roe2019]⟨x⟩ e.'],
     ['text before a link whose text has a reference', 'S [see @roe2019][a&lt;b](https://e.org) e.', 'S \\[see @roe2019][a<b](https://e.org) e.', 'S [see @roe2019]⟨a&lt;b⟩ e.'],
     ['escaped text before a link', 'S \\[see @roe2019\\][x](https://e.org) e.', 'S \\[see @roe2019][x](https://e.org) e.', 'S [see @roe2019]⟨x⟩ e.'],
-    // Before a note's reference, which export reads as link text, as in
-    // a highlight, and before what footnoteRefRule reads no note's
-    // reference in, or one to a note the document doesn't define, which
+    // Before what footnoteRefRule reads no note's reference in, which
     // export writes as text, which import escapes
-    ['text before a note\'s reference', 'S [see @roe2019][^1] e.\n\n[^1]: n', '', 'S [see @roe2019]^ e.'],
-    ['text before a note\'s reference, in a highlight', 'S ==[see @roe2019][^1]== e.\n\n[^1]: n', '', 'S [see @roe2019]^ e.'],
-    // Word's literal text before a note's reference, where the bibliography
-    // has the key, which import writes unescaped (citationKnown)
-    ['escaped text before a note\'s reference', 'S \\[see @roe2019\\][^1] e.\n\n[^1]: n', 'S [see @roe2019][^1] e.\n\n[^1]: n', 'S [see @roe2019]^ e.'],
     ['text before a ^ alone', 'S [see @roe2019][^] e.\n\n[^1]: n', 'S \\[see @roe2019]\\[^] e.', 'S [see @roe2019][^] e.'],
     ['text before a ^ and a label no note can have', 'S [see @roe2019][^not a note] e.', 'S \\[see @roe2019]\\[^not a note] e.', 'S [see @roe2019][^not a note] e.'],
-    ['text before a note\'s reference the document defines no note for', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S \\[see @roe2019]\\[^undefined] e.', 'S [see @roe2019][^undefined] e.'],
     // Before a reference link to a label a quote defines, which a note has
     // too, in the text and in a note's, which export reads as a link
     ['link text before a label a note has too', 'S [see @roe2019][^1] e.\n\n> [^1]: https://e.org\n\n[^1]: n', 'S [see @roe2019](https://e.org) e.', 'S ⟨see @roe2019⟩ e.'],
     ['link text before a label a note has too, in a note', 'S x[^2] e.\n\n[^2]: m [see @roe2019][^1].\n\n> [^1]: https://e.org\n\n[^1]: n', 'S x[^2] e.\n\n[^2]: m [see @roe2019](https://e.org).', 'S x^ e.'],
-    // In a grid table's cell
-    ['text before a note\'s reference in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '[see @roe2019]^'],
     ['link text before a label a note has too, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n> [^1]: https://e.org\n\n[^1]: n', '+-------------------------------+\n| [see @roe2019](https://e.org) |\n+-------------------------------+', '⟨see @roe2019⟩'],
     // In a link's text, which a citation would take out of the link, where
     // markdown-it scans it for its ], as a link in it, which makes the link none
@@ -11834,16 +11836,15 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
   });
 
   test.each([
-    ['in an insertion', 'S {++[see @roe2019][^1]++} e.\n\n[^1]: n', 'S ', ''],
-    ['in an insertion, where a quote defines its label as a link\'s too', 'S {++[see @roe2019][^1]++} e.\n\n> [^1]: https://e.org\n\n[^1]: n', 'S ', ''],
-    ['in an insertion in a link to nowhere', 'S [link {++[see @roe2019][^1]++}]() e.\n\n[^1]: n', 'S link ', 'link '],
-  ])('reads text before a note\'s reference %s as main does', async (_name, md, before, text) => {
-    // Export reads the citation as text. Import writes the note's reference in an
-    // insertion of its own, after which the citation's is one, and the next
-    // trip joins the two again
+    // As Word's text that reads as a citation is one on the next export
+    // where the bibliography has its key (see citationKnown)
+    ['escaped text', 'S \\[see @roe2019\\][^1] e.\n\n[^1]: n', 'S [see @roe2019][^1] e.\n\n[^1]: n\n', 'S [see @roe2019]^ e.', 'S «(see Roe, 2019)»^ e.'],
+    // Whose link, to nowhere, export drops, so the text is in none on the next
+    ['text in an insertion in a link to nowhere', 'S [link {++[see @roe2019][^1]++}]() e.\n\n[^1]: n', 'S link {++[see @roe2019]++}{++[^1]++} e.\n\n[^1]: n\n', 'S link [see @roe2019]^ e.', 'S link «(see Roe, 2019)»^ e.'],
+  ])('reads %s before a note\'s reference as a citation once imported', async (_name, md, imported, first, then) => {
     const { views, markdowns } = await trips(md);
-    expect(markdowns).toEqual([before + '{++[see @roe2019]++}{++[^1]++} e.\n\n[^1]: n\n', before + '{++[see @roe2019][^1]++} e.\n\n[^1]: n\n']);
-    expect(views).toEqual(['S ' + text + '[see @roe2019]^ e.', 'S ' + text + '«(see Roe, 2019)»^ e.', 'S ' + text + '[see @roe2019]^ e.']);
+    expect(markdowns[0]).toBe(imported);
+    expect(views).toEqual([first, then, then]);
   });
 
   test.each([

@@ -142,6 +142,13 @@ describe('preview and export read the same inline syntax', () => {
     // A note's reference in a link's text, and one before a (
     '[a[^1] b](u)',
     '[^1](x)',
+    // A citation with a prefix right before one, but not in a link's text
+    '[see @k][^1]',
+    '[see @k][see @k][^1]',
+    '[see @fig-a][^1]',
+    '[a [see @k][^1] b](u)',
+    '[a ==[see @k][^1]== b](u)',
+    '[see @k][^1]\n\n> [^1]: u',
     // A value in a change, a link and a comment's range, and an escaped one
     '{~~{{< var x >}}~>1.25~~} [{{< var x >}}](u) {#a}{{< var x >}}{/a}{#a>>c<<} \\{{< var x >}}',
     // Each kind, whole
@@ -173,6 +180,25 @@ describe('export reads the spans as the preview shows them', () => {
     // The one place the two read differently (see citationSpanAt)
     expect(previewSpans('[see [@k]](u)')).toEqual(['link', CITATION_IN_LINK]);
     expect(exportSpans('[see [@k]](u)')).toEqual(['citation']);
+  });
+});
+
+describe('a citation with a prefix right before a note\'s reference', () => {
+  test.each([
+    ['S [see @k][^1]', true],
+    ['S {++[see @k][^1]++}', true],
+    // Text in a link's text, in changes in it too
+    ['S [a [see @k][^1]](u)', false],
+    ['S [a {++[see @k][^1]++}](u)', false],
+    ['S [a {==b {++[see @k][^1]++}==}{>>c<<}](u)', false],
+    ['S [a {~~b~>[see @k][^1]~~}](u)', false],
+    // And one after the link
+    ['S [a {++b++}](u) {++[see @k][^1]++}', true],
+  ])('reads one in %s: %p', (markdown, cited) => {
+    const md = createMarkdownItWithPlugin();
+    const shown = md.parse(markdown, {}).flatMap(token => token.children ?? []).some(token => token.meta?.manuscriptCitation);
+    expect(shown).toBe(cited);
+    expect(/"type":"citation"/.test(JSON.stringify(parseMd(markdown)))).toBe(cited);
   });
 });
 

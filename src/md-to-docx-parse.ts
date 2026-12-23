@@ -20,7 +20,7 @@ import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, inLinkText, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
@@ -367,6 +367,8 @@ type CriticTokenType = 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_high
 interface ManuscriptToken extends Token {
   criticType?: CriticTokenType;
   references?: Record<string, unknown>;
+  /** For CriticMarkup, whether it's in a link's text (see inLinkText) */
+  inLinkText?: boolean;
   oldText?: string;
   newText?: string;
   author?: string;
@@ -513,6 +515,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     token.criticType = type;
     if ('metadata' in span && span.metadata) Object.assign(token, span.metadata);
     token.references = state.env.references;
+    token.inLinkText = inLinkText(state);
 
     if (span.kind === 'substitution') {
       const sepPos = content.indexOf('~>');
@@ -1463,10 +1466,10 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
 }
 
 /** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
-function parseCriticInnerRuns(content: string, references?: Record<string, unknown>): MdRun[] {
+function parseCriticInnerRuns(content: string, references?: Record<string, unknown>, inLinkText?: boolean): MdRun[] {
   if (!content) return [];
   const md = getCriticInnerMarkdownIt();
-  const tokens = md.parseInline(content, { references: referencesInChange(content, references) });
+  const tokens = md.parseInline(content, { references: referencesInChange(content, references), inLinkText });
   return normalizeCriticInnerRuns(convertInlineTokens(tokens));
 }
 
@@ -4020,8 +4023,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
             date: token.date,
             text: oldText,
             newText,
-            oldRuns: parseCriticInnerRuns(oldText, token.references),
-            newRuns: parseCriticInnerRuns(newText, token.references),
+            oldRuns: parseCriticInnerRuns(oldText, token.references, token.inLinkText),
+            newRuns: parseCriticInnerRuns(newText, token.references, token.inLinkText),
             ...formatStack,
             href: currentHref
           });
@@ -4071,7 +4074,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           runs.push({
             type: criticType,
             text,
-            innerRuns: parseCriticInnerRuns(text, token.references),
+            innerRuns: parseCriticInnerRuns(text, token.references, token.inLinkText),
             author: token.author,
             date: token.date,
             highlight: innerHighlight,

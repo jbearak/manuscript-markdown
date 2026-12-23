@@ -273,6 +273,13 @@ export function formatHighlightAt(state: InlineState, start: number): FormatHigh
   return { contentStart: start + 2, contentEnd, color, end };
 }
 
+/** Whether `state` reads a link's text, or a change's or a comment's range in
+ *  one, whose own parse has it in its env */
+export function inLinkText(state: StateInline): boolean {
+  // markdown-it's types leave out linkLevel
+  return (state as StateInline & { linkLevel: number }).linkLevel > 0 || state.env?.inLinkText === true;
+}
+
 /** Where the citation at `start` ends: the offset of its ], or -1 for
  *  none (see citationEnd), which ends by the state's posMax.
  *
@@ -283,10 +290,12 @@ export function formatHighlightAt(state: InlineState, start: number): FormatHigh
  *  citation as its text. Export does: Word keeps a citation's field, and its
  *  entry in the bibliography, but not in a link, whose hyperlink import
  *  would take it out of, so the link's brackets are text. The one place the
- *  two read differently (see syntax-parity.test.ts). */
+ *  two read differently (see syntax-parity.test.ts). Neither reads one with
+ *  a prefix right before a note's reference in a link's text, which stays
+ *  the link's. */
 export function citationSpanAt(state: StateInline, start: number, silent: boolean, inLinkLabel: boolean): number {
   if (silent && !inLinkLabel || start + 2 >= state.posMax) return -1;
-  const end = citationEnd(state, start);
+  const end = citationEnd(state, start, silent || inLinkText(state));
   return end !== -1 && end < state.posMax ? end : -1;
 }
 

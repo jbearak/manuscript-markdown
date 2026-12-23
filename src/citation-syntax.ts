@@ -2,6 +2,7 @@
 // what it shows of one is what export makes of it
 import type Token from 'markdown-it/lib/token.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import { footnoteRefAt } from './inline-syntax';
 
 // Start of a citation item's key: `@` or `-@` at the start of the item or
 // after whitespace. Text before it is the item's Pandoc prefix ("e.g.,").
@@ -169,7 +170,8 @@ export function crossRefAt(state: Pick<StateInline, 'src' | 'md' | 'env'> & { po
     const key = src.slice(start + 2, at);
     if (at < max && src.charAt(at) === ']' && isCrossRefLabelKey(key)) return { end: at + 1, key, form: 'bracket' };
   }
-  const end = bracketEnd(state, start);
+  // Before a note's reference, not these brackets but the bare key in them, as in [see @fig-a][^1]
+  const end = bracketEnd(state, start, true);
   return end !== -1 && end < max && holdsCrossRefKey(state, start, end) ? { end: end + 1, key: '', form: 'literal' } : undefined;
 }
 
@@ -467,9 +469,10 @@ export function readCitationCluster(state: Pick<StateInline, 'md'>, inner: strin
 }
 
 /** The ] that ends the citation the [ at `start` opens, or -1: none where
- *  it has a cross-reference's key in it, which crossRefAt reads */
-export function citationEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): number {
-  const end = bracketEnd(state, start);
+ *  it has a cross-reference's key in it, which crossRefAt reads.
+ *  `inLink` is whether the text is, or may be, a link's (see noteFollows) */
+export function citationEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number, inLink = false): number {
+  const end = bracketEnd(state, start, inLink);
   return end !== -1 && holdsCrossRefKey(state, start, end) ? -1 : end;
 }
 
@@ -485,9 +488,19 @@ function citationFollows(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: 
     && (/^-?@/.test(content) || state.src[end + 1] !== '(' && plainPrefixedKeyStart(state, content.split(';')[0]) !== -1);
 }
 
+/** Whether a note's reference is at `start`, right after a citation with a
+ *  prefix, as in [see @a][^1], and not a link reference's label, as where a
+ *  quote defines a link named ^1. Not asked in a link's text, where the
+ *  brackets stay text, as a citation there would end the link. */
+function noteFollows(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): boolean {
+  const note = footnoteRefAt(state.src, start);
+  const references = state.env?.references as Record<string, unknown> | undefined;
+  return note !== undefined && !references?.[state.md.utils.normalizeReference('^' + note.label)];
+}
+
 /** The ] that ends the brackets the [ at `start` opens where they read as
  *  a citation, whatever its keys, or -1 */
-function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): number {
+function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number, inLink: boolean): number {
   // Match [@key], [-@key] (Pandoc suppress-author form), or [prefix @key]
   if (state.src.charAt(start) !== '[') return -1;
   const endPos = closeAfter(state, start);
@@ -502,7 +515,7 @@ function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: numbe
     if (open !== -1 && open < endPos) return -1;
     const rawContent = state.src.slice(start + 1, endPos);
     const after = state.src.charAt(endPos + 1);
-    if (after === '(' || after === '[' && !citationFollows(state, endPos + 1)) return -1;
+    if (after === '(' || after === '[' && !citationFollows(state, endPos + 1) && (inLink || !noteFollows(state, endPos + 1))) return -1;
     // Likewise a shortcut reference link. markdown-it has already consumed its
     // `[label]: url` definition, so a citation here would drop the URL.
     const references = state.env?.references as Record<string, unknown> | undefined;

@@ -41,7 +41,7 @@ import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitation
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
 import { HTML_FORMAT_TAG_RE, linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueNearMiss } from '../inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, inLinkText, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueNearMiss } from '../inline-syntax';
 import { placeInFile, readValues, resolveValue, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
@@ -110,6 +110,8 @@ interface PreviewEnvironment {
   manuscriptInlineSourceBase?: number;
   /** How many CriticMarkup bodies around the one being read (see addInlineContent) */
   manuscriptInlineDepth?: number;
+  /** Whether that body is in a link's text (see inLinkText) */
+  inLinkText?: boolean;
   /** The document's citations, as export shows them (see preview-citations.ts) */
   citations?: PreviewCitations;
   /** The frontmatter's diagram-font, which diagrams' text is in */
@@ -1077,6 +1079,8 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
   const nestedSourceBase = sourceStart ?? inlineSourceOffset(state, 0);
   if (sourceStart !== undefined) env.manuscriptInlineSourceBase = sourceStart;
   env.manuscriptInlineDepth = depth + 1;
+  const previousInLinkText = env.inLinkText;
+  env.inLinkText = inLinkText(state);
   try {
     if (inLink) {
       // In a link around it, as a format highlight's text, where export reads
@@ -1095,6 +1099,7 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
       state.md.inline.parse(content, state.md, inner, childTokens);
     }
   } finally {
+    env.inLinkText = previousInLinkText;
     if (previousSourceBase === undefined) delete env.manuscriptInlineSourceBase;
     else env.manuscriptInlineSourceBase = previousSourceBase;
     if (depth === 0) delete env.manuscriptInlineDepth;
