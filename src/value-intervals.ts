@@ -3,7 +3,7 @@
 import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } from './value-cell';
 import { fieldName, isScale, levelOf, pairs, type FieldName, type PairGroup } from './value-names';
 import type { PlaceholderFormat, Template } from './value-templates';
-import { styleOfOptions } from './value-styles';
+import { specOf, styleOfOptions } from './value-styles';
 import type { Field, FileDigits, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
 import type { ValueShortcode } from './inline-syntax';
 
@@ -401,6 +401,8 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   const grouping = parts.est?.part.grouping ?? parts.lo?.part.grouping ?? parts.hi?.part.grouping;
   // Each placeholder's text in a format, its own over the shortcode's
   const displays = new Map<string, (own?: PlaceholderFormat) => { text?: string; warning?: string }>();
+  // Each placeholder's value in its file, for advice on its format
+  const shownFrom = new Map<string, Value>();
   let failed = false;
   const fail = (message: string) => {
     failed = true;
@@ -451,6 +453,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (!from || !located && from.field.value.kind === 'missing') { fail('Missing field {' + name + '}.'); continue; }
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const value = from.field.value;
+    shownFrom.set(name, value);
     displays.set(name, own => {
       const base = withOwn(located ? format : defaults, own, options.digits !== undefined || options.sig !== undefined);
       return located ? displayPart(located.part, base, grouping, show) : show(value, base);
@@ -480,16 +483,15 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
       const shown = displays.get(token.name)!(token.format);
       // A part that rounds to zero is told of once for the format, as
       // style= doesn't apply in one
-      const zero = shown.warning && /^`([^`]*)` rounds to (\S+) with (\d+) digits?\./.exec(shown.warning);
-      // The shortcode's digits= and sig= don't reach a field's placeholder,
-      // nor one with digits of its own
+      const zero = shown.warning && /^`([^`]*)` rounds to .+ with \d+ digits?\./.exec(shown.warning);
+      // The shortcode's digits= doesn't reach a field's placeholder, nor
+      // one with digits of its own
       const reached = (token.name === 'est' || token.name === 'lo' || token.name === 'hi') && parts[token.name]
-        && (token.format?.digits === undefined && token.format?.style.sig === undefined || token.format.weak);
+        && (token.format?.digits === undefined || token.format.weak);
       if (zero && reached) roundsToZero.push(zero[1]);
       else if (zero) {
-        // sig= never rounds to zero, and p,3 shows < 0.001
-        const spec = token.format?.style.style === 'percent' ? 'percent,sig=2'
-          : readsAsP(result.parts.get(token.name)?.name ?? token.name) ? 'p,3' : 'sig=2';
+        const isP = token.name === 'p' || readsAsP(result.parts.get(token.name)?.name ?? token.name);
+        const spec = specShowing(displays.get(token.name)!, token.format, shownFrom.get(token.name), isP);
         const warning = key + ': `' + zero[1] + '` rounds to zero in this format. Give it its own digits in the template, as `{' + token.name + ':' + spec + '}`.';
         if (!warnings.includes(warning)) warnings.push(warning);
       }
@@ -516,6 +518,26 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     warnings.push(key + ': ' + which + (roundsToZero.length > 1 ? ' round' : ' rounds') + ' to zero in this format. Add digits= or sig= to the shortcode for more digits.');
   }
   result.text = chunks.join('');
+}
+
+/** The format to advise for a placeholder whose number rounds to zero: the
+ *  first that shows it, keeping a percent a percent, a workbook's number
+ *  format (which sig= drops) and the placeholder's own leading-zero= */
+function specShowing(display: (own?: PlaceholderFormat) => { text?: string; warning?: string }, own: PlaceholderFormat | undefined, value: Value | undefined, isP: boolean): string {
+  const excel = value?.kind === 'number' ? value.excel : undefined;
+  const specs = own?.style.style === 'percent' || excel?.kind === 'percent' ? ['percent,sig=2'] : [
+    // Not for a negative number, as in a field p_diff, which style p refuses
+    ...(isP ? ['p,3'] : []),
+    ...(excel ? Array.from({ length: 15 }, (_, i) => String(i + 1)) : []),
+  ];
+  const zero = own?.style.leadingZero === undefined ? '' : ',leading-zero=' + (own.style.leadingZero ? 'yes' : 'no');
+  const found = specs.find(spec => {
+    const format = specOf(spec + zero);
+    if (typeof format === 'string') return false;
+    const shown = display(format);
+    return !shown.warning && /[1-9]/.test(shown.text ?? '');
+  });
+  return (found ?? 'sig=2') + zero;
 }
 
 /** A p-value field's name, as broom's `p.value`, Stata's `pvalue` or `p`,

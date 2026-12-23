@@ -1,3 +1,4 @@
+import * as XLSX from '@e965/xlsx';
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -8,10 +9,13 @@ import { readValues, resolveValue, shownValue } from './values';
 import { convertMdToDocx, ValueStrictError } from './md-to-docx';
 
 const DOC = '/paper/paper.md';
-function resolver(files: Record<string, string>) {
+function resolver(files: Record<string, string | Uint8Array>) {
   return {
     resolveRelative: (_: string, relative: string) => '/paper/' + relative,
-    readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null),
+    readFile: (file: string) => {
+      const data = files[file] ?? null;
+      return typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    },
   };
 }
 const read = (name: string, text: string, frontmatter = '') => readValues('---\nvalues: ' + name + '\n' + frontmatter + '---\n', DOC, resolver({ ['/paper/' + name]: text }));
@@ -173,6 +177,40 @@ describe('a format whose parts round to zero', () => {
     const warned = { text: zero, warning: 'x: `' + number + '` rounds to zero in this format. Give it its own digits in the template, as `' + advised + '`.' };
     expect(shown(placeholder)).toEqual(warned);
     expect(shown(placeholder, { digits: '4' })).toEqual(warned);
+    expect(shown(advised)).toEqual({ text: fixed });
+  });
+
+  test.each([
+    // A negative number is no p-value, whatever its field's name
+    ['p_diff', '-0.004', '{p_diff}', {}, '{p_diff:sig=2}', '-0.0040'],
+    ['p_diff', '-0.004', '{est:1}', { est: 'p_diff' }, '{est:sig=2}', '-0.0040'],
+    // {p} is the p-value, whatever its field's name
+    ['q.value', '4.1e-13', 'p = {p}', { p: 'q.value' }, 'p = {p:p,3}', 'p < 0.001'],
+    ['p.value', '0.0041', '{p.value:1,leading-zero=no}', {}, '{p.value:p,3,leading-zero=no}', '.004'],
+  ])('field %s of %s in %s', (field, number, placeholder, options, advised, fixed) => {
+    const shown = (template: string) => shownValue(
+      readValues('---\nvalues: t.csv digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,' + field + '\nx,1.2,' + number + '\n' })),
+      'x', { format: 'f', ...options });
+    expect(shown(placeholder).warning).toEndWith('as `' + advised.replace('p = ', '') + '`.');
+    expect(shown(advised)).toEqual({ text: fixed });
+  });
+
+  test.each([
+    ['0.0%', 0.0004, '{v}', '{v:percent,sig=2}', '0.040%'],
+    ['0.0%', 0.0004, '{est:1}', '{est:percent,sig=2}', '0.040%'],
+    ['"$"0.00', 0.0041, '{v}', '{v:3}', '$0.004'],
+    ['0.00" kg"', 0.0041, '{v}', '{v:3}', '0.004 kg'],
+    ['0.00', 1e-20, '{v}', '{v:sig=2}', '0.000000000000000000010'],
+  ])('a workbook\'s number in %s keeps its format: %d in %s', (z, number, placeholder, advised, fixed) => {
+    const sheet = XLSX.utils.aoa_to_sheet([['term', 'v'], ['x', number]]);
+    sheet.B2.z = z;
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, 'A');
+    const files = { '/paper/w.xlsx': new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })) };
+    const shown = (template: string) => shownValue(
+      readValues('---\nvalues: w.xlsx digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver(files)),
+      'x', { format: 'f', est: 'v' });
+    expect(shown(placeholder).warning).toEndWith('as `' + advised + '`.');
     expect(shown(advised)).toEqual({ text: fixed });
   });
 
