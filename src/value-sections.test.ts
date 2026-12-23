@@ -66,7 +66,7 @@ describe('a warning about a value in an included section', () => {
   test('names where a value --check finds changed is', async () => {
     await run('paper.md');
     write('m.csv', 'term,estimate\nage,0.04\nwt,3.45\n');
-    expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('parts/s.md:5:6: {{< var wt.estimate >}} shows 2.5 in paper.docx, and the files give 3.5 now\n');
+    expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('parts/s.md:5:6: {{< var wt.estimate >}} shows 2.5 in paper.docx, and the files give 3.5 now\n    Fine 3.5, not 0.0.\n1 value in paper.docx differs');
   });
 });
 

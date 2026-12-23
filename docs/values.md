@@ -441,6 +441,13 @@ When the analysis writes its file again, the preview and the editor show the new
 - **Importing from Word.** Each value in a Word file remembers what it showed. When you import a coauthor's copy, import warns about every value whose number differs from what your files give now, so you know the copy was made before the analysis changed. If the values files can't be read from where the Markdown is written, import says so instead.
 - **`--check`.** `manuscript-markdown paper.md --check paper.docx` lists those values without importing, and fails if any differs, as a check before you send a draft.
 
+Under each value, `--check` prints its sentence, or its table row, with the new numbers. Look there for words such as "rose" or "either way" that may no longer hold:
+
+```text
+paper.md:7:36: {{< var y2020.rate >}} shows 41.2 in paper.docx, and the files give 38.9 now
+    The rate rose from 40.1 to 38.9, so either way it's above the target.
+```
+
 `from=` sees only the files it names. A [targets](https://docs.ropensci.org/targets/) pipeline knows every input, so check it before a strict export:
 
 ```sh
