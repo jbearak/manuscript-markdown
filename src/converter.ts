@@ -3473,8 +3473,8 @@ const PAGE_BREAK_PARAGRAPH_ELEMENTS = new Set([
 ]);
 const PAGE_BREAK_PARAGRAPH_CONTAINERS = new Set(['w:r', 'w:ins', 'w:del']);
 
-/** A paragraph's page break where that's all it shows, but spaces and tabs,
- *  and it isn't a section's last, whose break starts a page of its own.
+/** A paragraph's page break where that's all it shows, but whitespace in
+ *  its text, and it isn't a section's last, whose break starts a page of its own.
  *  Tracked changes and comments can hold it. `tracked` where all its breaks
  *  are inserted, or all deleted: with one of each, or one untracked, it has
  *  a page break whether the changes are accepted or rejected */
