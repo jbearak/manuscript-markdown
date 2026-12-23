@@ -26,8 +26,8 @@ export interface NumberStyle {
 /** The options of a shortcode that style a number, beside digits= */
 export const STYLE_OPTIONS = ['style', 'sig', 'leading-zero'];
 
-/** Whether `style` writes a p-value. Its digits are its own, 3 for `p`, or
- *  those given for it, never a file's digits= or the document's
+/** Whether `style` writes a p-value. Its digits are its own, 3 for `p`, which
+ *  digits= given for it changes, never a file's digits= or the document's
  *  value-digits, which are chosen for estimates and would write 0.034 as
  *  `< 0.1` */
 export const isPStyle = (style: NumberStyle['style']) => style === 'p' || style === 'p2' || style === 'gtsummary';

@@ -384,7 +384,7 @@ A shortcode's own `digits=` wins, and rounds the file's number again, so `digits
 
 It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits.
 
-Neither default changes a number shown as a p-value, with `style=p`, `p2` or `gtsummary`, or by `format=p`, `format=apa` or `format=nejm`. With `digits=1`, 0.034 still shows as `0.034` and 0.0004 as `< 0.001`. To change a p-value's digits, write `{{< var age.p.value style=p digits=2 >}}`, or `{p.value:p,2}` in a template. With `format=`, a shortcode's `digits=` changes only the estimate and limits.
+Neither default changes a number shown as a p-value, with `style=p`, `p2` or `gtsummary`, or by `format=p`, `format=apa` or `format=nejm`. With `digits=1`, `style=p` still shows 0.034 as `0.034` and 0.0004 as `< 0.001`. To change the digits `style=p` shows, write `{{< var age.p.value style=p digits=2 >}}`, or `{p.value:p,2}` in a template. With `format=`, a shortcode's `digits=` changes only the estimate and limits.
 
 Without a style, a p-value rounds like any other number. With `digits=1`, `{{< var age.p.value >}}` and `{p.value}` show 0.034 as `0.0`, with a warning, but 0.06 as `0.1` with none. Always give a p-value a style.
 
