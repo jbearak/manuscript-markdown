@@ -9,7 +9,7 @@ import { computeLineStarts } from './code-regions';
 import type { LineOrigin, MarkdownSection, PaperInSections } from './embed-preprocess';
 import { lineCount } from './line-map';
 import { scanValues } from './lsp/crossref-language';
-import { resolveValue, type ValueSet } from './values';
+import { resolveValue, unreadValuesWarning, type ValueSet } from './values';
 
 /** Markdown's inline syntax characters, escaped in a value's text so it
  *  reads as the text it is */
@@ -123,14 +123,18 @@ export function locatedValueWarnings(markdown: string, set: ValueSet, file: stri
   const key = /^values:/m.exec(markdown);
   for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
   const shown = within && shownIn(within);
+  const unread: NonNullable<ReturnType<typeof resolveValue>['unread']>[] = [];
   for (const source of [paper, ...within?.sections ?? []]) {
     if (source.conflict) add(source.conflict.offset, source.conflict.message, source);
     for (const usage of scanValues(source.text)) {
       if (shown && !shown(source, usage)) continue;
       if (usage.problem) { add(usage.start, source.text.slice(usage.start, usage.end) + ': ' + usage.problem, source); continue; }
-      for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning, source);
+      const result = resolveValue(set, usage.key, usage.options, usage.shortcode);
+      if (result.unread) unread.push(result.unread);
+      for (const warning of result.warnings) add(usage.start, warning, source);
     }
   }
+  if (unread.length) add(key ? key.index : 0, unreadValuesWarning(unread));
   return out;
 }
 

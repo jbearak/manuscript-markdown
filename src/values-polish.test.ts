@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import { valueNearMissAt, valueSpanAt } from './inline-syntax';
-import { readValues, shownValue } from './values';
+import { readValues, resolveValue, shownValue } from './values';
+import { convertMdToDocx } from './md-to-docx';
 import { locatedValueWarnings, resolvedMarkdown } from './value-resolve';
 
 const DOC = '/paper/paper.md';
@@ -102,9 +103,38 @@ describe('a value\'s warning with where it is', () => {
     const set = readValues(markdown, DOC, resolver({ '/paper/r.json': '{"n": 1}' }));
     expect(locatedValueWarnings(markdown, set, 'p.md').map(warning => warning.located)).toEqual([
       'p.md:2:1: Values file gone.json couldn\'t be read.',
-      'p.md:5:5: Value `nope` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.',
       'p.md:7:5: {{< VAR n >}}: It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.',
+      'p.md:2:1: 1 value may be in gone.json, so it shows its shortcode.',
     ]);
+  });
+
+  test('counts the keys that may be in a file that couldn\'t be read, and lists those that can\'t', async () => {
+    const text = 'N = {{< var n >}}, {{< var m.a >}}, {{< var m.b zz=1 >}}, {{< cell m.B2 >}}, {{< var typo >}}, {{< cell B9 >}}.\n';
+    const located = (values: string, files: Record<string, string>) => {
+      const markdown = '---\nvalues:' + values + '\n---\n\n' + text;
+      return locatedValueWarnings(markdown, readValues(markdown, DOC, resolver(files)), 'p.md').map(warning => warning.located.replace(/ isn't in any file.*/, ' missing'));
+    };
+    const files = { '/paper/r.json': '{"n": 1}' };
+    const listed = located('\n  - r.json\n  - gone.csv prefix=m', files);
+    expect(listed.map(warning => warning.replace(/^[^ ]* /, ''))).toEqual([
+      'Values file gone.csv couldn\'t be read.', '`zz=` isn\'t an option; did you mean `lo=`?', 'Value `typo` missing', 'Cell `B9` missing',
+      '3 values may be in gone.csv, so they show their shortcodes.',
+    ]);
+    // One not valid is as one not found, and with no prefix may hold any key,
+    // but a JSON file no cell
+    expect(located('\n  - r.json\n  - gone.csv', files).filter(warning => / missing$/.test(warning))).toEqual([]);
+    expect(located('\n  - r.json\n  - bad.json', { ...files, '/paper/bad.json': '{' }).filter(warning => / missing$/.test(warning))).toEqual([expect.stringContaining('Cell `m.B2`'), expect.stringContaining('Cell `B9`')]);
+    // Only the files each may be in are named
+    expect(located('\n  - gone.csv prefix=m\n  - lost.csv prefix=z', files).at(-1)).toBe('p.md:2:1: 3 values may be in gone.csv, so they show their shortcodes.');
+    // All read, so each is listed
+    expect(located('\n  - r.json\n  - m.csv prefix=m', { ...files, '/paper/m.csv': 'k,value\nz,1\n' }).filter(warning => / missing$/.test(warning))).toHaveLength(4);
+    // A row or a list that a file gives is told of as before
+    const rows = readValues('---\nvalues: [t.json, gone.csv]\n---\n', DOC, resolver({ '/paper/t.json': '{"age": {"estimate": 41, "lo": 39, "hi": 42}, "ci": [1, 2]}' }));
+    expect(resolveValue(rows, 'age', {})).toMatchObject({ warnings: ['age is a row. Try format=est-ci.'] });
+    for (const key of ['age', 'ci']) expect(resolveValue(rows, key, {}).unread).toBeUndefined();
+    const markdown = '---\nvalues:\n  - r.json\n  - gone.csv\n---\n\n' + text.repeat(100);
+    const result = await convertMdToDocx(markdown, { documentPath: DOC, embedResolver: resolver(files) });
+    expect(result.valueWarnings).toEqual(['Values file gone.csv couldn\'t be read.', '`zz=` isn\'t an option; did you mean `lo=`?', '500 values may be in gone.csv, so they show their shortcodes.']);
   });
 });
 

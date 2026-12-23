@@ -122,6 +122,16 @@ describe('findValueProblems', () => {
 		]);
 	});
 
+	test('gives one problem for the keys that may be in a file that couldn\'t be read', () => {
+		const text = FRONT.replace(/^values: .*$/m, 'values: [results.json, gone.json]') + 'A {{< var x.a >}}, {{< var x.b >}} and {{< var m1.age >}}.\n';
+		const problems = findValueProblems(text, setOf(text), scanValues(text), true);
+		expect(problems.map(problem => [text.slice(problem.start, problem.end), problem.message])).toEqual([
+			['{{< var x.a >}}', '2 values may be in gone.json, so they show their shortcodes.'],
+			['values', 'Values file gone.json couldn\'t be read.'],
+		]);
+		expect(valueHoverMarkdown(setOf(text), scanValues(text)[0])).toBe('Value `x.a` isn\'t in a values file that could be read, so it shows its shortcode.');
+	});
+
 	test('shows a file\'s problems at frontmatter\'s values: key', () => {
 		const text = '---\ntitle: x\nvalues: missing.json\n---\n\nA.\n';
 		const problems = findValueProblems(text, setOf(text), [], true);

@@ -8,7 +8,7 @@
 // suggest policy (auto-suggest.ts) loads with the extension and asks it on
 // each keystroke.
 import { frontmatterRange } from '../frontmatter';
-import { placeInFile, resolveValue, rowExample, valueFilesOf, type ValueSet, type ValueSource } from '../values';
+import { placeInFile, resolveValue, rowExample, unreadValuesWarning, valueFilesOf, type ValueSet, type ValueSource } from '../values';
 import { rowFor } from '../value-intervals';
 import type { ValueShortcode } from '../inline-syntax';
 import type { ValueUsage } from './crossref-language';
@@ -156,9 +156,10 @@ export function valueUsageAt(usages: readonly ValueUsage[], offset: number): Val
 /** A hover's Markdown for `usage`: what it shows, or why it shows its
  *  shortcode, and the file and line its key comes from */
 export function valueHoverMarkdown(set: ValueSet, usage: ValueUsage): string {
-	const { text, warnings, template, parts, source, missing } = resolveValue(set, usage.key, usage.options, usage.shortcode);
+	const { text, warnings, template, parts, source, missing, unread } = resolveValue(set, usage.key, usage.options, usage.shortcode);
 	const lines: string[] = [];
 	if (text !== undefined) lines.push('**' + escapeMarkdown(text === '' ? '(empty text)' : text) + '**');
+	if (unread) lines.push(unread.message);
 	if (warnings.length) lines.push(warnings.map(message => template && !missing ? escapeMarkdown(message) : message).join(' '));
 	const where = whereOf(source);
 	if (where) lines.push('`' + usage.key + '` from ' + escapeMarkdown(where));
@@ -200,11 +201,20 @@ export function findValueProblems(text: string, set: ValueSet, usages: readonly 
 		if (usage.problem) problems.push({ start: usage.start, end: usage.end, message: usage.problem, severity: 'warning', ...(usage.fix ? { fix: usage.fix, fixTitle: 'Change to ' + usage.fix } : {}) });
 	}
 	if (listed) {
+		// One problem for all that may be in a file that couldn't be read, at
+		// the first, as the file's own is at the paper's `values:`
+		let first: ValueUsage | undefined;
+		const maybeUnread: NonNullable<ReturnType<typeof resolveValue>['unread']>[] = [];
 		for (const usage of usages) {
 			if (usage.problem) continue;
-			const { warnings } = resolveValue(set, usage.key, usage.options, usage.shortcode);
+			const { warnings, unread } = resolveValue(set, usage.key, usage.options, usage.shortcode);
+			if (unread) {
+				first ??= usage;
+				maybeUnread.push(unread);
+			}
 			if (warnings.length) problems.push({ start: usage.start, end: usage.end, message: warnings.join(' '), severity: 'warning' });
 		}
+		if (first) problems.push({ start: first.start, end: first.end, message: unreadValuesWarning(maybeUnread), severity: 'warning' });
 	}
 	// Not a decimal mark or grouping not known, which frontmatter's own
 	// checks show at its value (see value-decimal-mark in frontmatter-language.ts)

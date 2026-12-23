@@ -1359,10 +1359,10 @@ function valueRule(state: StateInline, silent: boolean): boolean {
     // What it shows, read here, from the parse's environment, as the host
     // renders with another (see manuscript_markdown_preprocess)
     const values = (state.env as PreviewEnvironment | undefined)?.values;
-    const { text, source, warnings, missing } = resolveValue(values, span.key, span.options, span.shortcode);
+    const { text, source, warnings, missing, unread } = resolveValue(values, span.key, span.options, span.shortcode);
     token.meta = {
       shortcode: span.shortcode, key: span.key, options: span.options, offset: inlineSourceOffset(state, start), shown: text,
-      title: missing ? warnings[0].replace('`' + span.key + '`', span.key).replace(', so it shows its shortcode.', '')
+      title: missing ? (unread?.message ?? warnings[0]).replace('`' + span.key + '`', span.key).replace(', so it shows its shortcode.', '')
         : warnings.length ? warnings.join(' ')
         : span.key + (source ? ' — ' + source.file.split(/[\\/]/).pop() + placeInFile(source) : ''),
     };

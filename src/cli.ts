@@ -815,7 +815,11 @@ async function runMdToDocx(options: CliOptions) {
     if (!same) byLength.set(message.length, same = new Set());
     same.add(message);
   }
+  // Counted from the document, where the located one counts the Markdown's
+  const unreadCount = /^\d+ values? may be in /;
+  const countsUnread = messages.some(message => unreadCount.test(message));
   const covered = (written: string) => {
+    if (countsUnread && unreadCount.test(written)) return true;
     // As the located one says it of a key no file gives (see valueFieldXml)
     const warning = written.replace('Word gets its shortcode as text.', 'it shows its shortcode.');
     return tails.has(warning) || [...byLength].some(([length, same]) => length <= warning.length && same.has(warning.slice(warning.length - length)));

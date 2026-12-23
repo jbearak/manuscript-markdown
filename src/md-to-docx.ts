@@ -135,7 +135,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
 
 import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup, RESOLVED_MARKER } from './critic-markup';
 import { crossRefLabel } from './citation-syntax';
-import { readValues, resolveValue, usesVar, VALUE_FIELD, type ValueSet } from './values';
+import { readValues, resolveValue, unreadValuesWarning, usesVar, VALUE_FIELD, type ValueSet } from './values';
 import { paperSections, sectionName } from './value-sections';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
 import { normalizeNewlines } from './newlines';
@@ -695,6 +695,7 @@ export interface DocxGenState {
   crossRefs?: CrossRef[]; // the cross-references written so far, each a field whose caption is known once the document is (see withCrossRefs)
   values?: ValueSet; // what the frontmatter's `values:` files give, which each value's field shows (see valueFieldXml)
   valueWarnings?: Set<string>; // the warnings about values given so far, each once
+  unreadValues?: NonNullable<ReturnType<typeof resolveValue>['unread']>[]; // the values that may be in files that couldn't be read, warned of together
   valueProblems?: string[]; // those of a value that shows its shortcode or may show the wrong text, which value-strict stops at
   valueTextLeft?: number; // how many more characters values' fields may write (see MAX_VALUE_FIELD_TEXT)
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
@@ -1373,7 +1374,8 @@ function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = f
     warn(src + ': ' + problem);
     return '<w:r>' + rPr + (deleted ? delText(src) : wt(src)) + '</w:r>';
   }
-  const { text, warnings, missing } = resolveValue(state.values, key, options, shortcode);
+  const { text, warnings, missing, unread } = resolveValue(state.values, key, options, shortcode);
+  if (unread) (state.unreadValues ??= []).push(unread);
   const shown = text ?? src;
   // Past the document's budget, as a long value used often, its shortcode
   // as text, which a field's instruction and result would each hold, and
@@ -2749,7 +2751,9 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
     // Its warnings, as a value's at the top of the caption, an unknown
     // option's too
     const { src, problem } = run.value;
-    const found = problem ? [src + ': ' + problem] : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode).warnings;
+    const result = problem ? undefined : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
+    if (result?.unread) (state.unreadValues ??= []).push(result.unread);
+    const found = result?.warnings ?? [src + ': ' + problem];
     const warned = state.valueWarnings ??= new Set();
     for (const warning of found) {
       if (warned.has(warning)) continue;
@@ -6377,6 +6381,11 @@ export async function convertMdToDocx(
   // Cannot use zip.remove() as it also removes children; instead delete from the files map directly.
   for (const path of Object.keys(zip.files)) {
     if (zip.files[path]?.dir) delete (zip.files as Record<string, unknown>)[path];
+  }
+  if (state.unreadValues) {
+    const warning = unreadValuesWarning(state.unreadValues);
+    state.warnings.push(warning);
+    (state.valueProblems ??= []).push(warning);
   }
   // Nothing written where a value has a warning under value-strict: the
   // files' own and each use's, as the editor shows them

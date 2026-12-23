@@ -53,11 +53,11 @@ test('asks for an .rds file only once R is on, and shows its values once it\'s t
   wanted.length = 0;
 
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: { readRds: 'on' } });
-  await until(() => !!problems?.every(message => message === 'Reading model.rds with R…') && wanted.length > 0);
+  await until(() => !!problems?.includes('Reading model.rds with R…') && wanted.length > 0);
   expect(new Set(wanted)).toEqual(new Set(['values ' + model]));
 
   await connection.sendNotification(RDS_READ_NOTIFICATION, { ...values, stamp: rdsStamp(model), json: { message: 'It failed.' } });
-  await until(() => !!problems?.length && problems.every(message => message === 'It failed.'));
+  await until(() => !!problems?.includes('It failed.'));
 
   await connection.sendNotification(RDS_READ_NOTIFICATION, { ...values, stamp: rdsStamp(model), json: { file: join(dir, 'kept.json') } });
   await until(() => problems?.length === 0);

@@ -68,7 +68,7 @@ To show a whole table from the file, [embed it](embedded-tables.md#r-rds). For i
 2. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
 3. In VS Code, choose **Allow in This Workspace** when it asks. To change your answer, run the command **Choose Whether R Reads .rds Files**. To be asked nowhere, set `manuscriptMarkdown.values.readRds` to `always` or `never` in your user settings. On the command line, add `--read-rds`, which asks nothing more, so give it only for files you trust.
 
-In VS Code, R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, with "Reading model.rds with R…" as its warning. Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
+In VS Code, R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, and hovering over it says "Reading model.rds with R…". Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
 
 The keys are those of the JSON above, with these differences.
 
@@ -207,7 +207,7 @@ Write `\{{< var n >}}` to show the shortcode itself. In a code span or code bloc
 
 A key that isn't in your files never shows a number. A typo that happens to name another key or cell shows that one's number, so check each number against its source.
 
-- A key no file gives shows its shortcode, with a warning.
+- A key no file gives shows its shortcode, with a warning. If one of the files couldn't be read, its keys aren't listed one by one: you get the file's warning, and one with the number of values that may be in it.
 - An option the shortcode doesn't know, as `digts=2`, is warned of, with the option you may have meant. The value still shows.
 - A `digits=` it can't read, as `digits=x`, shows the shortcode.
 - A shortcode other than `var`, `cell`, `include` and `pagebreak` stays as text, with a warning.
