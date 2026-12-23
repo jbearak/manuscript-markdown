@@ -106,7 +106,7 @@ describe('an imported picture', () => {
     expect(readFileSync(join(root, 'paper/m/x-2.png')).equals(OTHER)).toBe(true);
   });
 
-  test.each(['../secret.png', 'a/../../secret.png', '..\\secret.png', '%2E%2E/secret.png', '//host/share/secret.png', 'https://e.com/secret.png', 'link/secret.png', '.git/secret.png'])(
+  test.each(['../secret.png', 'a/../../secret.png', '..\\secret.png', '%2E%2E/secret.png', '//host/share/secret.png', 'https://e.com/secret.png', 'link/secret.png', '.git/secret.png', ' ./../secret.png', '\u00a0./../secret.png', 'secret.png '])(
     'named %s by a crafted document names no file that isn\'t it, and is written only in the folder', async name => {
       put('secret.png', OTHER);
       put('elsewhere/kept.txt', '');
@@ -121,6 +121,39 @@ describe('an imported picture', () => {
       expect(existsSync(join(root, 'elsewhere/secret.png'))).toBe(false);
       expect(back.warnings).not.toEqual([]);
     });
+
+  test('with a name too long for a file is saved under another', async () => {
+    put('paper/x.png', PNG);
+    const back = await imported(await named(await exported('![A](x.png)\n'), 'gone/' + 'a'.repeat(300) + '.png'));
+    expect(back.written).toEqual(['paper/m/image0.png']);
+    expect(back.warnings.join().length).toBeLessThan(300);
+  });
+
+  test('with two names that differ in case is one file, by one name', async () => {
+    put('paper/Fig.png', PNG);
+    const docx = await edited(await exported('![A](Fig.png) ![B](Fig.png)\n'), (_zip, xml) => xml.replace(/(<wp:docPr id="2" name=")[^"]*/, (_m, start) => start + 'fig.png'));
+    rmSync(join(root, 'paper/Fig.png'));
+    const back = await imported(docx);
+    expect(back.markdown).toContain('![A](Fig.png)');
+    expect(back.markdown).toContain('![B](Fig.png)');
+  });
+
+  test('of a diagram copied into a note is saved, and one whose fence comes back is not', async () => {
+    const docx = await exported('A.[^1]\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\n[^1]: Note.\n');
+    expect((await imported(docx)).written).toEqual([]);
+    const copied = await edited(docx, async (zip, xml) => {
+      const drawing = /<w:r><w:drawing>.*?<\/w:drawing><\/w:r>/s.exec(xml)![0];
+      const notes = await zip.file('word/footnotes.xml')!.async('string');
+      zip.file('word/footnotes.xml', notes.replace('Note.</w:t></w:r>', text => text + drawing));
+      const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+      zip.file('word/_rels/footnotes.xml.rels', rels);
+      return xml;
+    });
+    const back = await imported(copied);
+    expect(back.markdown).toContain('```mermaid');
+    const path = /\[\^1\]: Note\.!\[[^\]]*\]\(([^)]*)\)/.exec(back.markdown)![1];
+    expect(back.written).toEqual(['paper/' + path]);
+  });
 
   test('goes beside the paper where a link has the folder\'s name', async () => {
     put('elsewhere/kept.txt', '');
@@ -140,5 +173,7 @@ describe('an imported picture', () => {
     put('gone.png', PNG);
     put('paper/my figs/x.png', PNG);
     expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../gone.png.');
+    const more = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png){++![S](../gone.png)++}'));
+    expect((await imported(more)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
   });
 });

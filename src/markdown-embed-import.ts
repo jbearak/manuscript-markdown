@@ -66,7 +66,7 @@ function outputPath(directory: string, relative: string, type = MARKDOWN_FILE_RE
   if (path.startsWith('/') || !type.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
   const name = posix.join(directory, path);
   if (name.length > 1024 || name.split('/').some(part =>
-    part.startsWith('.') || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
+    part.startsWith('.') || Buffer.byteLength(part) > 255 || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
   return name;
 }
 
@@ -391,6 +391,8 @@ export function markdownFileOutput(parent: string) {
   const check = (relative: string, create = false, type = MARKDOWN_FILE_RE): boolean | 'blocked' => {
     if (outputPath('', relative, type) !== relative) return 'blocked';
     const target = join(root, relative);
+    // Nor past the longest path macOS opens, where the document's name for it makes it so
+    if (Buffer.byteLength(relative) > 255 && Buffer.byteLength(target) > 1000) return 'blocked';
     const key = pathKey(target);
     if (outputs.some(output => output === key || output.startsWith(key + sep))) return false;
     if (outputs.some(output => key.startsWith(output + sep))) return 'blocked';

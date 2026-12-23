@@ -286,7 +286,7 @@ When importing a Word document, the converter:
 5. Reads alt text from `<wp:docPr descr="...">`
 6. Emits Markdown image references using the syntax recorded in `MANUSCRIPT_IMAGE_FORMATS` metadata (defaulting to attribute syntax for DOCX files authored in Word)
 
-A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in an Image Folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each, so if yours is the one you want, change the path back. It never replaces a file, writes outside the paper's folder, or names a file outside it that isn't the picture in the Word document.
+A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in an Image Folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each, so if yours is the one you want, change the path back. It never replaces a file, writes outside the paper's folder, or points a picture at a file outside it that isn't the one in the Word document.
 
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 

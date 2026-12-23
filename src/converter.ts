@@ -19,7 +19,7 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
-import type { ImportedPictures, PlacedPicture, PlacePicture } from './imported-pictures';
+import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
@@ -7592,7 +7592,9 @@ interface ImageFiles {
   diagrams?: Map<string, DiagramSource>;
   /** Decides each picture's path from the files that are there (see
    *  imported-pictures.ts), and the pictures, by their paths in the package */
-  place?: { path: PlacePicture; data: Map<string, Uint8Array>; done: Map<string, PlacedPicture>; missing: Set<string> };
+  place?: { path: PlacePicture; data: Map<string, Uint8Array>; done: Map<string, PlacedPicture>; missing: Set<string>;
+    /** The paths only diagrams written as fences have, so no file is */
+    fenced: Set<string> };
 }
 
 /** A Mermaid diagram's fence's info string and code, as its SVG holds them */
@@ -7645,7 +7647,9 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
   };
   stillShown(content);
   if (!fenced.size) return;
-  const names = files.place ? fenced : new Set([...fenced].map(src => src.slice(src.lastIndexOf('/') + 1)));
+  // A note, read after this, can still show one (see drawingImages)
+  if (files.place) { files.place.fenced = fenced; return; }
+  const names = new Set([...fenced].map(src => src.slice(src.lastIndexOf('/') + 1)));
   files.entries = files.entries.filter(e => !names.has(e.outputFilename));
   for (const n of names) files.filenames.delete(n);
 }
@@ -7728,20 +7732,26 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
-/** The local paths of the images export couldn't embed, whose Markdown it
- *  hid in the text (see readHiddenText), from the paper's folder */
-function unembeddedImagePaths(contents: ContentItem[][]): Set<string> {
-  const sources: string[] = [];
+/** The images export couldn't embed, whose Markdown it hid in the text (see
+ *  readHiddenText), their paths from the paper's folder */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
+  const sources = new Set<string>();
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
-      if (item.type === 'image' && item.markdown !== undefined) sources.push(unembeddedImageMarkdown(item.markdown));
+      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
   for (const items of contents) collect(items);
   const paths = new Set<string>();
-  if (sources.length) for (const { runs } of parseMd(sources.join('\n\n'))) for (const run of runs) if (run.imageSrc) paths.add(run.imageSrc);
-  return paths;
+  const others: string[] = [];
+  for (const source of sources) {
+    const tokens = parseMd(source);
+    const runs = tokens.length === 1 ? tokens[0].runs : [];
+    if (runs.length === 1 && runs[0].type === 'image') { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
+    else others.push(source);
+  }
+  return { paths, others };
 }
 
 /**
@@ -7815,6 +7825,7 @@ function drawingImages(
       ...(diagram !== undefined ? { diagramFence: diagram } : {}),
     });
     if (placed) {
+      files.place!.fenced.delete(outputFilename);
       if (!files.filenames.has(docPrName + '\0' + outputFilename)) {
         files.filenames.set(docPrName + '\0' + outputFilename, mediaZipPath(mediaPath));
         files.entries.push({ rId: blipRId, mediaPath, outputFilename, placed });
@@ -21237,7 +21248,7 @@ async function documentContentInputs(zip: JSZip, imageFolder?: string, placePict
   // One set of image files for the document and its notes, whose images'
   // relationships are each part's own
   const imageFiles: ImageFiles = { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip),
-    ...(placePicture ? { place: { path: placePicture, data: await readPictures(zip), done: new Map(), missing: new Set() } } : {}) };
+    ...(placePicture ? { place: { path: placePicture, data: await readPictures(zip), done: new Map(), missing: new Set(), fenced: new Set() } } : {}) };
   // Without custom properties, the frontmatter takes the custom styles from
   // the styles part, by their names there, which their paragraphs take too
   // A custom style Word gave an ID of its own takes its name from there
@@ -22732,7 +22743,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const pictureWarnings = pictures?.unembedded(unembeddedImagePaths([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)])) ?? [];
+  const pictureWarnings = pictures?.unembedded(unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)])) ?? [];
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
@@ -23241,7 +23252,7 @@ async function convertDocxWith(
     // a file can give thousands of pictures of one large part each a name
     const inflated = new Map<string, Uint8Array>();
     for (const entry of imageFiles.entries) {
-      if (entry.placed && !entry.placed.save) continue;
+      if (entry.placed && (!entry.placed.save || imageFiles.place!.fenced.has(entry.outputFilename))) continue;
       const mediaPath = mediaZipPath(entry.mediaPath);
       let data = imageFiles.place?.data.get(mediaPath) ?? inflated.get(mediaPath);
       if (!data) {
@@ -23254,7 +23265,7 @@ async function convertDocxWith(
     }
     if (images.size === 0) images = undefined;
   }
-  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed ?? [])));
+  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   // Ensure the output ends with exactly one newline (POSIX convention),
