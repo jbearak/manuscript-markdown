@@ -31,7 +31,7 @@ import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from '
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
-import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
+import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
@@ -10733,8 +10733,10 @@ const MATH_FENCE = '$'.repeat(2);
  *  would make one run of them with it, as export reads display math's. Its
  *  LaTeX $$, as of $ $$ $, as $$$$ was an empty display equation, which
  *  export dropped. Export reads the space as the equation's, which import
- *  leaves out, so it comes back the same */
-function inlineMathMarkdown(latex: string): string {
+ *  leaves out, so it comes back the same. A backtick alone in it goes in a
+ *  group, so none after the equation pairs with it */
+function inlineMathMarkdown(source: string): string {
+  const latex = groupLoneBackticks(source);
   const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
   return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
 }

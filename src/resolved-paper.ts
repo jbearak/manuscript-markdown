@@ -63,14 +63,8 @@ export function withPathsFrom(folder: string, text: string, kept: (path: string)
     const equations = [...source.matchAll(/\\begin\{([A-Za-z]+\*?)\}[\s\S]*?\\end\{\1\}/g)].filter(match => DISPLAY_MATH_ENVIRONMENTS.has(match[1]))
       .map(match => ({ start: match.index, end: match.index + match[0].length }));
     // An equation is within one paragraph or cell, as in two of `Cost ($)`
-    let plain = '', read = 0;
-    for (const { start, end } of source.includes('$') ? mergeRegions(codeRegions) : []) {
-      plain += source.slice(read, start) + source.slice(start, end).replace(/\$/g, ' ');
-      read = end;
-    }
-    plain += source.slice(read);
-    for (const { start, end } of plain.includes('$') ? inlineBlocks : []) {
-      for (const math of computeDollarMathRegions(plain.slice(start, end), undefined, DOCX_DOLLAR_MATH_OPTIONS)) equations.push({ start: start + math.start, end: start + math.end });
+    for (const { start, end } of source.includes('$') ? inlineBlocks : []) {
+      for (const math of computeDollarMathRegions(source.slice(start, end), undefined, DOCX_DOLLAR_MATH_OPTIONS)) equations.push({ start: start + math.start, end: start + math.end });
     }
     const code = mergeRegions([...codeRegions, ...equations]);
     const shown = destinations(source);

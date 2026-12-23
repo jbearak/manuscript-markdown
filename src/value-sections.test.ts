@@ -156,6 +156,17 @@ describe('--to md of a paper in sections', () => {
     expect(text).toContain('| Cost (\\$) | Price (\\$) |\n| --- | --- |\n| \\$x\\$ | `df$a \\d` |\n');
   });
 
+  test.each([
+    ['Cost ($) z[^zz](b=1) `$` [e](a%20b.md)\n$[a+b](k.md)$ \\$3\n', ['parts/a%20b.md', 'k.md']],
+    ['> Cost ($) `$` [s](x\\(1\\).md) [link3](a4.md)\n\n| Cost ($) | word4 |\n', ['parts/x\\(1\\).md', 'parts/a4.md']],
+    ['> Cost ($) {--[del](d.md)--} `$` {--[del](d.md)--}\n> [an1](<my file.md>) [own2][own] Cost ($)\n', ['parts/d.md', 'parts/d.md', '<parts/my file.md>']],
+  ])('writes the paths of links after a dollar sign and one in code: %j', async (section, paths) => {
+    write('parts/a.md', section);
+    write('paper.md', '<!-- include: parts/a.md -->\n');
+    await run('paper.md', '--to', 'md');
+    expect([...read('paper.resolved.md').matchAll(/\]\((<[^>]*>|(?:\\.|[^)\\])*)\)/g)].map(match => match[1]).filter(path => path !== 'b=1' && path !== 'parts/b=1')).toEqual(paths);
+  });
+
   test('escapes what pandoc reads as a list in a grid table\'s cell, but not in a pipe table\'s', async () => {
     write('t.csv', 'Term,(1),(2) OLS\n"a) x\nivy",(0.05),iv.\nA.,b. c,<b>\n');
     write('p.csv', 'Term,(1)\nx,a)\n');

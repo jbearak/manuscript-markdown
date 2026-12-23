@@ -1267,10 +1267,11 @@ function parseCriticMarkupInInlineMath(state: StateInline, silent: boolean): boo
   if (state.src.charCodeAt(start + 1) === 0x24) return false;
   const match = findDollarMathAt(state.src, start);
   if (!match) return false;
-  if (match.kind === 'currency') {
+  if (match.kind !== 'math') {
     // The DOCX parser leaves this opening dollar literal. Consume it here as
     // text so VS Code's later, more permissive math rule cannot swallow a
-    // following Critic span or pair it with another currency amount.
+    // following Critic span or pair it with another currency amount, or
+    // with a dollar in code.
     if (!silent) state.pending += '$';
     state.pos = start + 1;
     return true;
