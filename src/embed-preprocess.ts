@@ -170,8 +170,8 @@ function shortcodeAsBlock(line: string): string {
 function shortcodeLines(lines: string[]): boolean[] {
   const found = lines.map(isShortcodeLine);
   const text = lines.join('\n');
-  if (!found.includes(true) || !/[`<](?!\s)/.test(text.replace(/\{\{</g, ''))) return found;
-  const { codeRegions, inlineHtmlRegions } = computeMarkdownRegions(text, { html: 'all', inlineHtml: true });
+  if (!found.includes(true) || !/`|<(?!\s)/.test(text.replace(/\{\{</g, ''))) return found;
+  const { codeRegions, inlineHtmlRegions } = computeMarkdownRegions(text, { html: 'all', inlineHtml: true, inlineBlocks: 'separate' });
   const inline = mergeRegions([...codeRegions, ...inlineHtmlRegions]);
   let start = 0;
   return found.map((is, i) => {
@@ -493,6 +493,24 @@ function embedReader(lines: string[]) {
     const where = literal.at(line);
     return (where === undefined || where === 'alone') && literal.inPlace(line) ? directive : null;
   };
+}
+
+/** `markdown`, which import writes, with each include shortcode the next
+ *  export would read escaped, but those in `written`, which import wrote as
+ *  a file's. The others are Word's text, as one typed in a hidden comment,
+ *  which is written as it is, and would read a file the author never named */
+export function escapeOtherIncludes(markdown: string, written: ReadonlySet<string>): string {
+  if (!/\{\{<[ \t]*include[ \t]/.test(markdown)) return markdown;
+  const typed = (source: string) => isShortcodeLine(source) && !written.has(source.trim());
+  const live = (text: string) => documentEmbeds(text).filter(embed => typed(embed.source));
+  const found = live(markdown);
+  if (!found.length) return markdown;
+  const escape = (line: string) => line.replace('{{<', '\\{{<');
+  const lines = markdown.split(/(\r\n?|\n)/);
+  for (const { line } of found) lines[2 * line] = escape(lines[2 * line]);
+  const output = lines.join('');
+  // One that was text can be live once the one before it is
+  return live(output).length ? lines.map(line => typed(line) ? escape(line) : line).join('') : output;
 }
 
 interface DocumentEmbed {

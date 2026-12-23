@@ -19,6 +19,8 @@ interface Restored {
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
+  /** The sections' directives, as the files have them */
+  directives?: string[];
   warnings: string[];
 }
 
@@ -322,6 +324,7 @@ function splitSections(
     for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
   }
   const warnings: string[] = [];
+  const directives: string[] = [];
   const seen = new Set<number>();
   const root: string[] = [];
   const stack = [{ index: -1, file: '', lines: root, prefix: '' }];
@@ -367,10 +370,12 @@ function splitSections(
     const indent = parent.prefix ? '' : frame.prefix;
     const relative = file === frame.file ? parseEmbedDirective(directive)!.path.replace(/\\/g, '/')
       : posix.relative(posix.dirname(parent.file), file);
-    parent.lines.push(indent + withEmbedPath(directive, relative));
+    const written = withEmbedPath(directive, relative);
+    directives.push(written);
+    parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, bibliographyHash: metadata.bibliographyHash, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, directives, bibliographyHash: metadata.bibliographyHash, warnings };
 }
 
 /** The CLI and VS Code both choose names before replacing the parent.

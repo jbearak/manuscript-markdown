@@ -111,6 +111,20 @@ describe('Quarto\'s include shortcode', () => {
     expect(documentEmbeds(markdown + '\n\n{{< include intro.md >}}').map(embed => embed.directive.path)).toEqual(['intro.md']);
   });
 
+  test.each([
+    'Stata\'s `name\' macro.\n\n{{< include visits.csv >}}\n\nAnd `other\' too.', 'Costs `5\n\n{{< include visits.csv >}}\n\nand `6', 'A ``gap\'\'\n\n{{< include visits.csv >}}\n\nand ``more\'\'',
+    '# H `a\n\n{{< include visits.csv >}}\n\n# K `b', '- a `b\n\n{{< include visits.csv >}}\n\n- c `d', 'a <b\n\n{{< include visits.csv >}}\n\nc> d', 'a <!-- b\n\n{{< include visits.csv >}}\n\nc --> d',
+  ])('is read between paragraphs that each have half of a pair: %j', markdown => {
+    expect(documentEmbeds(markdown).map(embed => embed.directive.path)).toEqual(['visits.csv']);
+  });
+
+  test('is read alone between blank lines, whatever is in the paragraphs around it', () => {
+    const inline = fc.array(fc.constantFrom('`', '``', '\'', 'a', ' ', '<b', '<b>', '>', '"', '$', '$$', '{++', '++}', '{>>', '<<}', '[', '](', '<!--', '-->', '\\', '*', '\nx'), { maxLength: 8 }).map(pieces => 'x' + pieces.join(''));
+    fc.assert(fc.property(inline, inline, (before, after) => {
+      expect(documentEmbeds(before + '\n\n{{< include visits.csv >}}\n\n' + after)).toHaveLength(1);
+    }), { numRuns: 2000 });
+  });
+
   test('gives the editor its path and sheet to link, on lines that end either way', () => {
     const line = '{{< include "my data/r.xlsx" sheet=\'Table 1\' >}}';
     for (const end of ['\n', '\r\n']) {
@@ -211,12 +225,30 @@ describe('an include someone typed in Word', () => {
       return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
     };
     const typed = INCLUDE.replace('<', '&lt;').replace('>', '&gt;');
+    for (const [markdown, comment] of [
+      ['Results. <!-- check -->\n', true], ['# H <!-- check -->\n', true], ['<!-- a --> <!-- check -->\n', true], ['- a <!-- check -->\n', true],
+      ['| a |\n| --- |\n| b <!-- check --> |\n', true], ['a[^1]\n\n[^1]: b <!-- check -->\n', true], ['![check](missing.png)\n', false], ['a ![check](missing.png) b\n', false],
+    ] as const) for (const breaks of ['<w:br/>', '<w:br/><w:br/>']) {
+      const at = breaks + '<w:t>' + typed + '</w:t>' + breaks;
+      const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+      let edits = 0;
+      for (const part of ['word/document.xml', 'word/footnotes.xml']) {
+        const xml = await zip.file(part)?.async('string');
+        if (xml?.includes('check')) zip.file(part, xml.replace('check', (edits++, 'check</w:t>' + at + '<w:t xml:space="preserve">')));
+      }
+      expect(edits).toBe(1);
+      const { markdown: back } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+      expect(back).toContain('/abs/secret.csv');
+      expect(comment || back.includes('![check')).toBe(true);
+      expect(documentEmbeds(back)).toEqual([]);
+    }
     const VANISH = '<w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>';
     for (const markdown of ['Results. <!-- check -->\n\nNext.\n', '<!-- check -->\n\nNext.\n', 'a <!-- check --> b\n']) {
       for (const [from, to] of [
         ['check --&gt;</w:t>', 'check --&gt;</w:t><w:br/><w:t>' + typed + '</w:t><w:br/><w:t>x</w:t>'],
         ['check --&gt;</w:t>', 'check --&gt;</w:t><w:br/><w:br/><w:t>' + typed + '</w:t>'],
         ['check --&gt;</w:t></w:r>', 'check --&gt;</w:t></w:r><w:r>' + VANISH + '<w:br/><w:t>' + typed.slice(0, 12) + '</w:t></w:r><w:r>' + VANISH + '<w:t>' + typed.slice(12) + '</w:t></w:r>'],
+        ['check --&gt;</w:t>', 'check --&gt;</w:t><w:br/><w:t>&lt;!--</w:t><w:br/><w:t>' + typed + '</w:t>'],
         ['check --&gt;</w:t>', 'check</w:t><w:br/><w:t>' + typed + '</w:t><w:br/><w:t>--&gt;</w:t>'],
       ]) expect(documentEmbeds(await hidden(markdown, xml => xml.replace(from, to)))).toEqual([]);
     }
