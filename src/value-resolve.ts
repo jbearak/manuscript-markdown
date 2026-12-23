@@ -52,15 +52,24 @@ interface Blocks { blanks: number[]; grid: Map<number, boolean> }
  *  shortcode's start, its file's issue's line, or the `values:` key's */
 export interface LocatedWarning { message: string; located: string }
 
-/** The warnings of `markdown`'s values in `set`, each where it is, in its
- *  file `file`, as a compiler gives them, for the CLI and CI */
-export function locatedValueWarnings(markdown: string, set: ValueSet, file: string): LocatedWarning[] {
+/** A Markdown file and the name it's told of by */
+export interface NamedText { file: string; text: string }
+
+/** `offset` in `source`, as a compiler gives it: `file:line:col` */
+export function placeOf(source: NamedText, offset: number): string {
+  const before = source.text.slice(0, offset);
+  return source.file + ':' + before.split('\n').length + ':' + (offset - before.lastIndexOf('\n'));
+}
+
+/** The warnings of `markdown`'s values in `set`, and of those in its
+ *  `sections`, the files it includes, which show in the same set, each where
+ *  it is, in its file, `file` for `markdown`, for the CLI and CI */
+export function locatedValueWarnings(markdown: string, set: ValueSet, file: string, sections: readonly NamedText[] = []): LocatedWarning[] {
+  const paper = { file, text: markdown };
   const out: LocatedWarning[] = [];
   const seen = new Set<string>();
-  const add = (offset: number, message: string) => {
-    const before = markdown.slice(0, offset);
-    const line = before.split('\n').length;
-    const located = file + ':' + line + ':' + (offset - (before.lastIndexOf('\n') + 1) + 1) + ': ' + message;
+  const add = (offset: number, message: string, source: NamedText = paper) => {
+    const located = placeOf(source, offset) + ': ' + message;
     if (seen.has(located)) return;
     seen.add(located);
     out.push({ message, located });
@@ -74,9 +83,11 @@ export function locatedValueWarnings(markdown: string, set: ValueSet, file: stri
   for (const issue of set.issues) add(lineStart(issue.line), issue.message);
   const key = /^values:/m.exec(markdown);
   for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
-  for (const usage of scanValues(markdown)) {
-    if (usage.problem) { add(usage.start, markdown.slice(usage.start, usage.end) + ': ' + usage.problem); continue; }
-    for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning);
+  for (const source of [paper, ...sections]) {
+    for (const usage of scanValues(source.text)) {
+      if (usage.problem) { add(usage.start, source.text.slice(usage.start, usage.end) + ': ' + usage.problem, source); continue; }
+      for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning, source);
+    }
   }
   return out;
 }

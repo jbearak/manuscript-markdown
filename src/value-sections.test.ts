@@ -1,0 +1,71 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { main } from './cli';
+
+// A paper whose values are in files it includes, through the CLI
+let dir: string;
+let out: string[], err: string[];
+const saved = { argv: process.argv, log: console.log, error: console.error };
+
+const write = (name: string, text: string) => {
+  fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+  fs.writeFileSync(path.join(dir, name), text);
+};
+const run = async (...args: string[]) => {
+  out = [];
+  err = [];
+  process.argv = ['node', 'cli.js', path.join(dir, args[0]), ...args.slice(1)];
+  // The paths it prints, without the folder's
+  try { await main(); } catch (error) { err.push((error as Error).message); }
+  return err.join('\n').replaceAll(dir + path.sep, '').replaceAll('\\', '/');
+};
+const file = (name: string) => path.join(dir, name);
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'value-sections-'));
+  console.log = (line: string) => { out.push(line); };
+  console.error = (line: string) => { err.push(line); };
+});
+afterEach(() => {
+  process.argv = saved.argv;
+  console.log = saved.log;
+  console.error = saved.error;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('a warning about a value in an included section', () => {
+  beforeEach(() => {
+    write('m.csv', 'term,estimate\nage,0.04\nwt,2.45\n');
+    write('paper.md', '---\nvalues: m.csv digits=1\n---\n\nMain {{< var age.estimate >}} and {{< var none.x >}}.\n\n<!-- include: parts/s.md -->\n\n<!-- include: parts/s.md -->\n');
+    write('parts/s.md', '---\ntitle: S\n---\n\nFine {{< var wt.estimate >}}, not {{< var age.estimate >}}.\n\n`{{< var code.x >}}`\n\n{{< include deep/t.md >}}\n');
+    write('parts/deep/t.md', '| a |\n|---|\n| {{< var nope.x >}} |\n\nText[^n] {{< VAR x >}}.\n\n[^n]: Note {{< var age.estimate digts=2 >}}.\n');
+  });
+  const zero = '`0.04` rounds to 0.0 with 1 digit. Add style=sci, or style=p for a p-value, to show it.';
+  const missing = (key: string) => 'Value `' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.';
+  const expected = [
+    'paper.md:5:6: ' + zero,
+    'paper.md:5:35: ' + missing('none.x'),
+    'parts/s.md:5:35: ' + zero,
+    'parts/deep/t.md:3:3: ' + missing('nope.x'),
+    'parts/deep/t.md:5:10: {{< VAR x >}}: It isn\'t read as a value: a shortcode\'s name is lower case, as `var`.',
+    'parts/deep/t.md:7:12: ' + zero,
+    'parts/deep/t.md:7:12: `digts=` isn\'t an option; did you mean `digits=`?',
+  ];
+
+  test.each(['docx', 'pdf'])('names the section\'s file, line and column, once, and nothing else does, in %s', async format => {
+    expect((await run('paper.md', '--to', format)).split('\n').filter(line => !line.includes('[^n]'))).toEqual(expected.map(line => 'Warning: ' + line));
+  });
+
+  test('stops a strict export, naming each', async () => {
+    expect((await run('paper.md', '--strict')).split('\n').slice(1)).toEqual(expected.map(line => '- ' + line));
+    expect(fs.existsSync(file('paper.docx'))).toBe(false);
+  });
+
+  test('names where a value --check finds changed is', async () => {
+    await run('paper.md');
+    write('m.csv', 'term,estimate\nage,0.04\nwt,3.45\n');
+    expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('parts/s.md:5:6: {{< var wt.estimate >}} shows 2.5 in paper.docx, and the files give 3.5 now\n');
+  });
+});

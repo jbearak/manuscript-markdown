@@ -484,13 +484,22 @@ async function staleWarning(options: CliOptions, docx: Uint8Array, markdown: str
   return checkDocxValues(docx, markdown, mdPath, await valuesResolver(options, markdown, mdPath), name);
 }
 
-/** The warnings of `markdown`'s values, each where it is (see
- *  locatedValueWarnings), and whether its frontmatter sets value-strict */
+/** The Markdown files `markdown`, at `inputPath`, includes, each named by
+ *  its path from where the command runs, as `inputPath` is */
+async function sectionsOf(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<import('./value-resolve').NamedText[]> {
+  const { markdownSectionsOf } = await import('./embed-preprocess');
+  const dir = path.dirname(inputPath);
+  return markdownSectionsOf(markdown, inputPath, resolver)
+    .map(({ path: file, text }) => ({ file: path.join(dir, path.relative(path.resolve(dir), file)), text }));
+}
+
+/** The warnings of `markdown`'s values, and its sections', each where it is
+ *  (see locatedValueWarnings), and whether its frontmatter sets value-strict */
 async function locatedWarnings(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver) {
   const { readValues } = await import('./values');
   const { locatedValueWarnings } = await import('./value-resolve');
   const set = readValues(markdown, inputPath, resolver);
-  return { warnings: locatedValueWarnings(markdown, set, inputPath), strict: !!set.strict };
+  return { warnings: locatedValueWarnings(markdown, set, inputPath, await sectionsOf(markdown, inputPath, resolver)), strict: !!set.strict };
 }
 
 /** --check: whether a .docx's values match what the Markdown's files give
@@ -501,20 +510,21 @@ async function runCheckValues(options: CliOptions) {
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
   const { warning, checked, stale } = await staleWarning(options, docx, markdown, options.inputPath, path.basename(docxPath));
-  // Each value that differs on its own line, where its shortcode is, as
-  // other warnings are, or the .docx's name where a section gives it
+  // Each value that differs on its own line, where its shortcode is, in the
+  // paper or a section, as other warnings are, or the .docx's name where
+  // neither has it now
   // By the shortcodes the text reads, not one in code or an example
   const { scanValues } = await import('./lsp/crossref-language');
-  const starts = new Map<string, number>();
-  for (const usage of scanValues(markdown)) {
-    const src = markdown.slice(usage.start, usage.end);
-    if (!starts.has(src)) starts.set(src, usage.start);
+  const { placeOf } = await import('./value-resolve');
+  const places = new Map<string, string>();
+  for (const source of stale?.length ? [{ file: options.inputPath, text: markdown }, ...await sectionsOf(markdown, options.inputPath, fileResolver())] : []) {
+    for (const usage of scanValues(source.text)) {
+      const src = source.text.slice(usage.start, usage.end);
+      if (!places.has(src)) places.set(src, placeOf(source, usage.start));
+    }
   }
   for (const { src, shown, now } of stale ?? []) {
-    const at = starts.get(src) ?? -1;
-    const before = markdown.slice(0, Math.max(at, 0));
-    const place = at < 0 ? path.basename(docxPath) : options.inputPath + ':' + before.split('\n').length + ':' + (at - before.lastIndexOf('\n'));
-    console.error(place + ': ' + src + ' shows ' + shown + ' in ' + path.basename(docxPath) + (now === undefined ? ', and no file gives it now' : ', and the files give ' + now + ' now'));
+    console.error((places.get(src) ?? path.basename(docxPath)) + ': ' + src + ' shows ' + shown + ' in ' + path.basename(docxPath) + (now === undefined ? ', and no file gives it now' : ', and the files give ' + now + ' now'));
   }
   // The list printed above, so the error only counts them
   const name = path.basename(docxPath);
@@ -776,8 +786,11 @@ async function runMdToDocx(options: CliOptions) {
     if (!same) byLength.set(message.length, same = new Set());
     same.add(message);
   }
-  const covered = (warning: string) => tails.has(warning)
-    || [...byLength].some(([length, same]) => length <= warning.length && same.has(warning.slice(warning.length - length)));
+  const covered = (written: string) => {
+    // As the located one says it of a key no file gives (see valueFieldXml)
+    const warning = written.replace('Word gets its shortcode as text.', 'it shows its shortcode.');
+    return tails.has(warning) || [...byLength].some(([length, same]) => length <= warning.length && same.has(warning.slice(warning.length - length)));
+  };
   const valueWarnings = new Set((result.valueWarnings ?? []).filter(covered));
   const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {

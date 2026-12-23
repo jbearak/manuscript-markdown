@@ -899,6 +899,26 @@ export function rdsEmbedsOf(markdown: string, documentPath: string, resolver: Em
   return [...found];
 }
 
+/** A Markdown file a document includes, by its absolute path, and its text
+ *  as written, its frontmatter too */
+export interface MarkdownSection { path: string; text: string }
+
+/** The Markdown files `markdown` includes, and those they do, once each, in
+ *  the order export reads them, so a problem in one is told of there */
+export function markdownSectionsOf(markdown: string, documentPath: string, resolver: EmbedResolver): MarkdownSection[] {
+  if (!HAS_EMBED.test(markdown)) return [];
+  const found = new Map<string, MarkdownSection>();
+  preprocessEmbedsTracked(markdown, {
+    ...resolver,
+    readFile: (path, maxBytes, target) => {
+      const data = resolver.readFile(path, maxBytes, target);
+      if (data && !found.has(target ?? path)) found.set(target ?? path, { path, text: normalizeNewlines(new TextDecoder().decode(data)) });
+      return data;
+    },
+  }, documentPath, 0, { markdownOnly: true });
+  return [...found.values()];
+}
+
 function errorHtml(message: string): string {
   return '<p><strong>' + escapeHtml(message) + '</strong></p>';
 }

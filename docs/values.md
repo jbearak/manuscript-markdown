@@ -193,7 +193,7 @@ A key that isn't in your files never shows a number. A typo that happens to name
 
 `{{<var n>}}`, without spaces, works, as in Quarto.
 
-To stop export when anything is wrong, set `value-strict: true` in the frontmatter, or run the command line with `--strict`. Export then writes nothing while any value has a warning, and lists the warnings. It stops for a file it can't read, a key no file gives, a key two places give differently, an option it can't read, and a shortcode that shows as text.
+To stop export when anything is wrong, set `value-strict: true` in the frontmatter, or run the command line with `--strict`. Export then writes nothing while any value has a warning, and lists the warnings. On the command line, each says where it is, as `paper.md:12:5:`, or `sections/methods.md:3:10:` for one in a section `paper.md` includes. It stops for a file it can't read, a key no file gives, a key two places give differently, an option it can't read, and a shortcode that shows as text.
 
 ```yaml
 ---
