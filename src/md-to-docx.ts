@@ -2134,6 +2134,24 @@ function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions |
   return { absPath, mediaPath, ext };
 }
 
+/** The alt text the caption of `figure` gives, with what Word shows of each
+ *  value in it, where it has one and no fig-alt of its own, by which import
+ *  tells it's the caption's (see readCaptions in converter.ts). Undefined
+ *  where they'd pass the document's budget for values (see valueFieldXml).
+ *  Their warnings are the caption's. */
+function captionAlt(figure: NonNullable<MdRun['figure']>, state: DocxGenState): string | undefined {
+  let cost = 0;
+  const alt = figure.altWithValues?.(({ src, shortcode, key, options, problem }) => {
+    const text = (problem ? undefined : resolveValue(state.values, key, options, shortcode).text) ?? src;
+    cost += text.length;
+    return text;
+  });
+  state.valueTextLeft ??= MAX_VALUE_FIELD_TEXT;
+  if (cost > state.valueTextLeft) return undefined;
+  state.valueTextLeft -= cost;
+  return alt;
+}
+
 /** An image's run: its drawing, or if export can't embed the image, its
  *  Markdown hidden in the text, deleted text in a deletion */
 function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions | undefined, deleted = false): string {
@@ -2144,7 +2162,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   }
   if (run.diagram) return diagramRunXml(run, run.diagram, state);
   const src = run.imageSrc || '';
-  const alt = (run.figure && state.captionedImages.has(run) ? run.figure.alt : undefined) ?? run.imageAlt ?? '';
+  const alt = (run.figure && state.captionedImages.has(run) ? captionAlt(run.figure, state) ?? run.figure.alt : undefined) ?? run.imageAlt ?? '';
   const syntax = run.imageSyntax || 'md';
   const media = imageMedia(src, state, options);
   if (typeof media === 'string') {
@@ -2574,8 +2592,8 @@ function withKeepNext(paragraphXml: string): string {
   return start + '<w:pPr>' + orderPPr(rest.slice('<w:pPr>'.length, end) + '<w:keepNext/>') + rest.slice(end);
 }
 
-/** What import reads back in a caption: formatted text, links, citations
- *  and inline equations. */
+/** What import reads back in a caption: formatted text, links, values,
+ *  citations and inline equations. */
 function captionKeeps(run: MdRun): boolean {
   // An equation with CriticMarkup in it, which Word gets as a tracked change
   // or a comment in it, not, nor a cross-reference, whose field import
@@ -2693,33 +2711,11 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
       (state.valueProblems ??= []).push(warning);
     }
   }
-  // A value, as its text, which import reads in no caption, so that Word
-  // shows the number, not the shortcode, though it comes back as text
-  if (runs.some(run => run.value)) {
-    const warned = state.valueWarnings ??= new Set();
-    runs = runs.map(run => {
-      if (!run.value) return run;
-      const { src, problem } = run.value;
-      const { text, warnings } = problem ? { text: undefined, warnings: [src + ': ' + problem] } : resolveValue(state.values, run.value.key, run.value.options, run.value.shortcode);
-      // Its warnings, as a value's outside a caption, which value-strict stops at
-      for (const warning of warnings) {
-        if (warned.has(warning)) continue;
-        warned.add(warning);
-        state.warnings.push(warning);
-        (state.valueProblems ??= []).push(warning);
-      }
-      const rest = { ...run, text: text ?? src };
-      delete rest.value;
-      return rest;
-    });
-    const message = 'The caption of ' + kind + ' {#' + label + '} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.';
-    if (!warned.has(message)) { warned.add(message); state.warnings.push(message); }
-  }
   if (!runs.every(captionKeeps)) {
     runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
     state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
-  const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'text' && isCaptionText(run.text));
+  const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'text' && (run.value || isCaptionText(run.text)));
   const separator = captionSeparator(titleDelim, hasText);
   const id = state.nextBookmarkId++;
   const style = kind === 'figure' ? state.captions.figCapStyle : state.captions.tblCapStyle;

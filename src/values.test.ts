@@ -1,9 +1,13 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { flattenJson, readValues, shownValue, valueFieldPayload, valueFilesOf } from './values';
 import { valueSpanAt } from './inline-syntax';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import type { EmbedResolver } from './embed-preprocess';
+import { valueFieldsOfDocx } from './value-staleness';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 /** A resolver over files in memory, by absolute path */
@@ -217,7 +221,7 @@ describe('valueFieldPayload', () => {
 });
 
 describe('Word round trip', () => {
-  const resolver = memoryResolver({ '/paper/values.json': '{"x": 1.2345, "y": "two"}' });
+  const resolver = memoryResolver({ '/paper/values.json': '{"x": 1.2345, "y": "two", "neg": -1.5}' });
   const FRONT = '---\nvalues: values.json\n---\n\n';
 
   async function exported(body: string) {
@@ -285,11 +289,181 @@ describe('Word round trip', () => {
     expect(result.warnings).toContain('Value {{< var x digits=2 >}} showed 1.23 but the Word file has 1.25, so import marked the change for review.');
   });
 
-  test('a value in a caption goes to Word as its number, with a warning', async () => {
-    const body = '| a |\n| --- |\n| 1 |\n\n: Rates {{< var y >}} {#tbl-rates}';
-    const { docx, warnings } = await exported(body);
-    expect(warnings).toContain('The caption of table {#tbl-rates} has a value, which Word gets as its number, as text: import brings the number back, not the shortcode.');
-    expect((await convertDocx(docx)).markdown).toBe(FRONT + body.replace('{{< var y >}}', 'two') + '\n');
+  describe('in captions', () => {
+    const TABLE = '| a |\n| --- |\n| 1 |\n\n';
+    let sourceDir = '';
+    beforeAll(() => {
+      sourceDir = mkdtempSync(join(tmpdir(), 'value-captions-'));
+      writeFileSync(join(sourceDir, 'a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    });
+    afterAll(() => rmSync(sourceDir, { recursive: true, force: true }));
+    const figure = (caption: string, attributes = '') => '![' + caption + '](a.png){#fig-1 width=1 height=1' + attributes + '}';
+
+    async function captioned(body: string, front = FRONT) {
+      return convertMdToDocx(front + body + '\n', { documentPath: DOC, embedResolver: resolver, sourceDir });
+    }
+
+    /** `docx` with its body's XML changed by `edit`, which must change it */
+    async function edited(docx: Uint8Array, edit: (xml: string) => string): Promise<Uint8Array> {
+      const JSZip = (await import('jszip')).default;
+      const zip = await JSZip.loadAsync(docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      expect(edit(xml)).not.toBe(xml);
+      zip.file('word/document.xml', edit(xml));
+      return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    }
+
+    const RESULT = '<w:r><w:t>1.23</w:t></w:r>';
+    const BY = ' w:id="901" w:author="Ann" w:date="2026-01-02T03:04:05Z">';
+    const inserted = (text: string) => '<w:ins' + BY + '<w:r><w:t>' + text + '</w:t></w:r></w:ins>';
+    const deleted = (text: string) => '<w:del' + BY + '<w:r><w:delText>' + text + '</w:delText></w:r></w:del>';
+
+    test.each([
+      '**Title.** N {{< var x digits=2 >}} of {{< var y >}}.',
+      '{{< var x >}}',
+      '{{< var x >}}{{< var y >}}',
+      '{{< var y >}} first, last {{< var x >}}',
+      '**Bold {{< var x >}} title.** *{{< var y >}}* ==hi {{< var x >}}==',
+      'A [link {{< var x >}}](https://e.org) and $x^2$ {{< var y >}}',
+      'A missing {{< var nope >}} key',
+      'Nearly one {{< var "x" >}} and {{< var x digits= >}}',
+    ])('%s', async caption => {
+      for (const body of [figure(caption), TABLE + ': ' + caption + ' {#tbl-1}', '```mermaid\n%%| label: fig-1\n%%| fig-cap: \'' + caption + '\'\nflowchart LR\n  a --> b\n```']) {
+        const { docx, warnings } = await captioned(body);
+        expect(warnings.filter(warning => warning.includes('caption'))).toEqual([]);
+        const result = await convertDocx(docx);
+        expect(result.markdown).toBe(FRONT + body + '\n');
+        expect(result.warnings.filter(warning => warning.startsWith('Value'))).toEqual([]);
+      }
+    });
+
+    test('beside brackets and a backslash, which a figure\'s label escapes', async () => {
+      const body = figure('Brackets \\[{{< var x >}}\\] and \\\\ {{< var y >}}');
+      expect((await convertDocx((await captioned(body)).docx)).markdown).toBe(FRONT + body + '\n');
+    });
+
+    test('Word gets each as a field, which --check reads', async () => {
+      const { docx } = await captioned(figure('A {{< var x digits=2 >}}') + '\n\n' + TABLE + ': B {{< var y >}} {#tbl-1}');
+      expect(await valueFieldsOfDocx(docx)).toEqual([{ src: '{{< var x digits=2 >}}', shown: '1.23' }, { src: '{{< var y >}}', shown: 'two' }]);
+    });
+
+    test.each([
+      ['untracked', '<w:r><w:t>1.25</w:t></w:r>', '{~~{{< var x digits=2 >}}~>1.25~~}', true],
+      ['tracked', deleted('1.23') + inserted('1.25'), '{~~{{< var x digits=2 >}}~>1.25~~}', false],
+      ['a digit tracked', '<w:r><w:t>1.2</w:t></w:r>' + deleted('3') + inserted('5'), '{~~{{< var x digits=2 >}}~>1.25~~}', false],
+      ['to text with Markdown in it', '<w:r><w:t>[1]\\ *2*</w:t></w:r>', null, true],
+      ['deleted, untracked', '', '{--{{< var x digits=2 >}}--}', true],
+      ['deleted, tracked', deleted('1.23'), '{--{{< var x digits=2 >}}--}', false],
+    ])('a changed one comes back for review: %s', async (_name, result, change, warns) => {
+      for (const at of [(value: string) => 'Before ' + value + ' after', (value: string) => value + ' after', (value: string) => value]) {
+        for (const written of [(caption: string) => figure(caption), (caption: string) => TABLE + ': ' + caption + ' {#tbl-1}']) {
+          const { docx } = await captioned('See text.\n\n' + written(at('{{< var x digits=2 >}}')));
+          const back = await convertDocx(await edited(docx, xml => xml.replace(RESULT, result)));
+          if (change !== null) {
+            expect(back.markdown).toBe(FRONT + 'See text.\n\n' + written(at(change)) + '\n');
+          } else {
+            // Escaped, in a figure's label or a table's line, so its label stays
+            expect(back.markdown).toMatch(/\{~~\{\{< var x digits=2 >\}\}~>\\?\[1\\?\]\\{1,2} \\\*2\\\*~~\}.*\{#(?:fig|tbl)-1/);
+          }
+          expect(back.warnings.filter(warning => warning.startsWith('Value'))).toHaveLength(warns ? 1 : 0);
+        }
+      }
+    });
+
+    test('a changed one in a diagram\'s caption goes in its fence, quoted', async () => {
+      const fence = (value: string) => '```mermaid\n%%| label: fig-1\n%%| fig-cap: \'A ' + value + ' b\'\nflowchart LR\n  a --> b\n```';
+      const { docx } = await captioned(fence('{{< var x digits=2 >}}'));
+      const back = await convertDocx(await edited(docx, xml => xml.replace(RESULT, '<w:r><w:t>it\'s</w:t></w:r>')));
+      expect(back.markdown).toBe(FRONT + fence('{~~{{< var x digits=2 >}}~>it\'\'s~~}') + '\n');
+    });
+
+    test('a field deleted whole, tracked, comes back deleted', async () => {
+      const { docx } = await captioned(figure('A {{< var x digits=2 >}} b'));
+      const field = /<w:r><w:fldChar w:fldCharType="begin"\/><\/w:r><w:r><w:instrText xml:space="preserve"> ADDIN MANUSCRIPT_VALUE.*?<w:fldChar w:fldCharType="end"\/><\/w:r>/;
+      const back = await convertDocx(await edited(docx, xml => xml.replace(field, run => '<w:del' + BY + run.replaceAll('w:instrText', 'w:delInstrText').replaceAll('w:t>', 'w:delText>') + '</w:del>')));
+      expect(back.markdown).toBe(FRONT + figure('A {--{{< var x digits=2 >}}--} b') + '\n');
+      const retyped = await convertDocx(await edited(docx, xml => xml.replace(field, run => '<w:del' + BY + run.replaceAll('w:instrText', 'w:delInstrText').replaceAll('w:t>', 'w:delText>') + '</w:del>' + inserted('1.') + inserted('25'))));
+      expect(retyped.markdown).toBe(FRONT + figure('A {~~{{< var x digits=2 >}}~>1.25~~} b') + '\n');
+    });
+
+    test('a comment on a caption leaves it a paragraph, with a warning of the number in the alt text', async () => {
+      const { docx } = await captioned(figure('N is {{< var x digits=2 >}}') + '\n\nText {{< var y >}}.');
+      const back = await convertDocx(await edited(docx, xml => xml.replace(/(<w:r><w:t[^>]*>N is )/, '<w:commentRangeStart w:id="0"/>$1')));
+      expect(back.markdown).toContain('Figure 1: N is {{< var x digits=2 >}}');
+      expect(back.markdown).toContain('![N is 1.23](a.png)');
+      expect(back.warnings).toContain('The alt text of a.png has its caption\'s numbers as text, which won\'t follow the values files: 1.23 for {{< var x digits=2 >}}. Import kept the caption as a paragraph.');
+      // Not of a picture beside a paragraph that's no caption
+      const { docx: plain } = await captioned('![two](a.png){width=1 height=1}\n\nGroup {{< var y >}}');
+      expect((await convertDocx(plain)).warnings).toEqual([]);
+    });
+
+    test('a caption whose words a coauthor changed, untracked, keeps the old alt text, with a warning', async () => {
+      const { docx } = await captioned(figure('Teh rate is {{< var x digits=2 >}}'));
+      const back = await convertDocx(await edited(docx, xml => xml.replace('>Teh rate is </w:t>', '>The rate is </w:t>')));
+      expect(back.markdown).toBe(FRONT + figure('The rate is {{< var x digits=2 >}}', ' fig-alt="Teh rate is 1.23"') + '\n');
+      expect(back.warnings).toContain('The fig-alt of {#fig-1} has its caption\'s numbers as text, which won\'t follow the values files: 1.23 for {{< var x digits=2 >}}. Without a fig-alt, the alt text is the caption\'s.');
+      // Not a description of its own
+      const own = await captioned(figure('The rate is {{< var x digits=2 >}}', ' fig-alt="A line climbs from 0 to 1.23 over ten years"'));
+      expect((await convertDocx(own.docx)).warnings).toEqual([]);
+    });
+
+    test('a field a coauthor pasted in, tracked, adds no fig-alt', async () => {
+      const field = /<w:r><w:fldChar w:fldCharType="begin"\/><\/w:r><w:r><w:instrText xml:space="preserve"> ADDIN MANUSCRIPT_VALUE.*?<w:fldChar w:fldCharType="end"\/><\/w:r>/;
+      const { docx } = await captioned(figure('A {{< var x digits=2 >}} b'));
+      let pasted = '';
+      const twice = await convertDocx(await edited(docx, xml => xml.replace(field, run => run + (pasted = '<w:ins' + BY + run + '</w:ins>'))));
+      expect(twice.markdown).toBe(FRONT + figure('A {{< var x digits=2 >}}{++{{< var x digits=2 >}}++} b') + '\n');
+      const { docx: plain } = await captioned(figure('Plain *b*'));
+      const once = await convertDocx(await edited(plain, xml => xml.replace(/(<w:r>(?:(?!<w:r>).)*Plain <\/w:t><\/w:r>)/, run => run + pasted)));
+      expect(once.markdown).toContain(figure('Plain {++{{< var x digits=2 >}}++}*b*'));
+    });
+
+    test('a tracked change to other text leaves the captions as text, with their shortcodes', async () => {
+      const { docx } = await captioned(figure('A {{< var x digits=2 >}} b'));
+      const back = await convertDocx(await edited(docx, xml => xml.replace('> b</w:t></w:r>', '> b</w:t></w:r>' + inserted('c'))));
+      expect(back.markdown).toContain('Figure 1: A {{< var x digits=2 >}} b{++c++}');
+      expect(back.markdown).not.toContain('{#fig-1');
+    });
+
+    test('alt text of its own comes back with a changed value, and the caption\'s isn\'t added', async () => {
+      const body = figure('A {{< var x digits=2 >}}', ' fig-alt="Mine"');
+      const { docx } = await captioned(body);
+      const change = (xml: string) => xml.replace(RESULT, '<w:r><w:t>1.25</w:t></w:r>');
+      expect((await convertDocx(await edited(docx, change))).markdown).toBe(FRONT + body.replace('{{< var x digits=2 >}}', '{~~{{< var x digits=2 >}}~>1.25~~}') + '\n');
+    });
+
+    test('the alt text a caption gives shows its values, and fig-alt\'s own shortcode stays', async () => {
+      const descr = async (docx: Uint8Array) => {
+        const JSZip = (await import('jszip')).default;
+        return / descr="([^"]*)"/.exec(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))![1];
+      };
+      for (const [caption, alt] of [
+        ['**A** {{< var x digits=2 >}} of {{< var y >}}', 'A 1.23 of two'],
+        ['N {{< var x digits=2 >}} [@nokey].', 'N 1.23.'],
+        ['A {{< var nope >}}', 'A {{&lt; var nope &gt;}}'],
+      ]) {
+        const { docx } = await captioned(figure(caption));
+        expect(await descr(docx)).toBe(alt);
+        expect((await convertDocx(docx)).markdown).toStartWith(FRONT + figure(caption) + '\n');
+      }
+      const own = figure('A {{< var x digits=2 >}}', ' fig-alt="B &#123;&#123;< var x >&#125;&#125;"');
+      const { docx } = await captioned(own);
+      expect(await descr(docx)).toBe('B {{&lt; var x &gt;}}');
+      expect((await convertDocx(docx)).markdown).toBe(FRONT + own + '\n');
+    });
+
+    test('one after an empty title-delim keeps its minus sign', async () => {
+      const front = '---\nvalues: values.json\ncrossref:\n  title-delim: ""\n---\n\n';
+      const body = TABLE + ': {{< var neg >}} a {#tbl-1}';
+      const { docx } = await captioned(body, front);
+      expect((await convertDocx(docx)).markdown).toBe(front + body + '\n');
+    });
+
+    test('one in a tracked change in a caption still goes to Word as Markdown, with a warning', async () => {
+      const { docx, warnings } = await captioned(figure('A {~~{{< var x >}}~>1.25~~} b'));
+      expect(await valueFieldsOfDocx(docx)).toEqual([]);
+      expect(warnings.some(warning => warning.includes('{#fig-1} has a cross-reference, a note, a comment, a tracked change'))).toBe(true);
+    });
   });
 
   test('the block list of files, with a prefix, comes back from Word as written', async () => {
@@ -535,7 +709,7 @@ describe('Word round trip', () => {
 });
 
 describe('preview', () => {
-  const resolver = memoryResolver({ '/paper/values.json': '{"x": 1.2345, "y": "two"}' });
+  const resolver = memoryResolver({ '/paper/values.json': '{"x": 1.2345, "y": "two", "neg": -1.5}' });
   const FRONT = '---\nvalues: values.json\n---\n\n';
 
   async function render(body: string, markup?: 'all' | 'simple' | 'none' | 'original'): Promise<string> {

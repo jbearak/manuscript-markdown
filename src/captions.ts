@@ -141,8 +141,9 @@ export function attributeValue(block: AttributeBlock, name: string): string | un
 /** Default description of a cited figure. Its adjacent caption already
  *  reads the citations aloud. Drop those tokens, including the extra
  *  space left before punctuation or between words. Leave other images
- *  to their usual alt-text reader. */
-export function citedFigureAlt(children: Token[]): string | undefined {
+ *  to their usual alt-text reader. `contentOf` gives a token's text, where
+ *  it isn't its content, as a value's shortcode. */
+export function citedFigureAlt(children: Token[], contentOf = (child: Token) => child.content): string | undefined {
   const citation = (child: Token) => child.type === 'citation' || child.type === 'manuscript_citation';
   if (!children.some(citation)) return undefined;
   const parts: string[] = [];
@@ -152,7 +153,7 @@ export function citedFigureAlt(children: Token[]): string | undefined {
       gap = true;
       continue;
     }
-    const part = child.type === 'softbreak' ? ' ' : child.type === 'hardbreak' ? '\n' : child.content;
+    const part = child.type === 'softbreak' ? ' ' : child.type === 'hardbreak' ? '\n' : contentOf(child);
     if (!part) continue;
     if (gap && parts.length && /^[\s.,;:!?]/.test(part)) parts[parts.length - 1] = parts[parts.length - 1].trimEnd();
     parts.push(part);

@@ -419,9 +419,12 @@ When you import their copy:
 - A changed number comes back as a suggested replacement, `{~~{{< var age.estimate >}}~>41.5~~}`, so you can check it against your analysis. Import compares with what export showed, not with today's file, so rerunning the analysis in between doesn't mark every value as changed.
 - A tracked edit comes back the same way, credited to whoever made it. If one person deleted the old number and another typed the new one, each keeps their part. If two people's insertions, or two people's deletions, are in one value, it keeps its text with their tracked changes, with a warning.
 - A deleted value comes back as a deletion, `{--{{< var n >}}--}`.
+- In a figure or table caption, a value comes back the same ways. If someone tracked a change to other text in a caption, import writes all the captions numbered with it as paragraphs, as it does without values, and their values still come back as shortcodes. A comment on a caption does the same. The picture's alt text then keeps the numbers as text, with a warning, as it does in a `fig-alt` when someone changes a caption's words with tracking off.
 - In a table that import writes as HTML, because someone merged its cells in Word, a value comes back as its number.
 
-Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table cells, links and inside tracked changes. In a figure or table caption, export writes the number as text, with a warning, and import brings back the number. A value in an HTML table, a comment or image alt text stays a shortcode.
+Values work in paragraphs, headings, lists, quotes, notes, pipe and grid table cells, figure and table captions, links and inside tracked changes. The alt text Word gets from a figure's caption shows the numbers too. A value in an HTML table, a comment or other image alt text stays a shortcode. In a `fig-alt`, write the number itself.
+
+Accept or reject a suggested replacement in a caption before you export again. Word gets a tracked change in a caption as its Markdown, with a warning.
 
 ## In the editor
 
