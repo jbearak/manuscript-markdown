@@ -15,7 +15,7 @@
 // {{< cell Results.B2 >}} reads them (see ValueSet.cells).
 import { blockListAfter, closingQuoteFrom, frontmatterRange } from './frontmatter';
 import { templatesOf, type Template } from './value-templates';
-import { formattedValue, levelKey, rowFor, type ResolvedValue } from './value-intervals';
+import { formatOf, formattedValue, levelKey, rowFor, type ResolvedValue } from './value-intervals';
 import { ESTIMATE_DIGITS, fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
@@ -51,14 +51,18 @@ export interface ExcelNumber { raw: number; kind: HtmlTableCellSource['kind']; s
 
 /** Where a key came from, for the editor's hover and go to definition: a
  *  text file's line, from 0, or a workbook's cell, as `Results!B2`, which
- *  has no line (-1) */
-export interface ValueSource { file: string; line: number; cell?: string }
+ *  has no line (-1); and its file's digits=, which formatOf reads */
+export interface ValueSource { file: string; line: number; cell?: string; digits?: FileDigits }
 
 /** How numbers show, from frontmatter `value-digits`, `value-decimal-mark`
  *  and `value-digit-grouping`, each as the table setting of its name:
  *  digits after the mark, and the characters of the mark and of the
  *  groups of three digits, where they're set and not `source` */
 export interface ValueFormat extends NumberStyle { digits?: number; decimalMark?: string; grouping?: string }
+
+/** A values file's digits=, as its line gives it: in place of the document's
+ *  value-digits for that file's numbers, `source` for the file's own digits */
+export type FileDigits = number | 'source';
 
 export interface Mapping { est?: string; lo?: string; hi?: string; ci?: string; p?: string }
 export interface Field {
@@ -91,9 +95,10 @@ export interface ValueRow {
   fields: Map<string, Field>;
   column?: boolean;
 }
-/** `level`: its file's level=, the confidence level its interval has */
-export interface LoadedRow extends ValueRow { file: string; prefix: string; defaults: Mapping; level?: string }
-interface IndexedField { field: Field; file: string; prefix: string; parent?: string; name?: string }
+/** `level`: its file's level=, the confidence level its interval has;
+ *  `digits`: its file's digits= */
+export interface LoadedRow extends ValueRow { file: string; prefix: string; defaults: Mapping; level?: string; digits?: FileDigits }
+interface IndexedField { field: Field; file: string; digits?: FileDigits; prefix: string; parent?: string; name?: string }
 export interface ValueIssue { line: number; message: string; fix?: string }
 
 export interface ValueSet {
@@ -142,8 +147,9 @@ export interface ValueSet {
 }
 
 /** A file frontmatter lists, with its options: `prefix=`, and
- *  `header-row=`, a table's row of column names, as written */
-export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[]; level?: string }
+ *  `header-row=`, a table's row of column names, and `digits=`, its
+ *  numbers' default digits, as written */
+export interface ValueFile extends Mapping { path: string; prefix?: string; headerRow?: string; line: number; from?: string[]; level?: string; digits?: string }
 
 /** The most bytes a values file may have, which is read whole */
 export const MAX_VALUES_FILE_BYTES = 16 * 1_048_576;
@@ -254,6 +260,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
     else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
     else if (option?.[1] === 'level') file.level = option[2];
+    else if (option?.[1] === 'digits') file.digits = option[2];
     else if (option && /^(est|lo|hi|ci|p)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;
@@ -444,7 +451,7 @@ function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFi
 function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[], prefetched?: ValueFileRead[]): ValueSet {
   // Retain the reader's index. Only a format needs a field's parent,
   // so avoid copying every field into another map when loading large files.
-  const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string }[] = [];
+  const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string; digits?: FileDigits }[] = [];
   // Each file's cells by address, in order, from which set.cells is built
   // the first time it's read, as a large table's are seldom all used
   const cellFiles: CellFile[] = [];
@@ -461,13 +468,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (field) return { ...field, address: key };
   }
   function entry(full: string): IndexedField | undefined {
-    for (const { read, prefix, file } of loaded) {
+    for (const { read, prefix, file, digits } of loaded) {
       if (!full.startsWith(prefix)) continue;
       const key = full.slice(prefix.length);
       // A two-item list is available only where no plain leaf won the
       // flattened key, regardless of which member was visited first.
       const field = read.values.get(key) ?? read.lists.get(key);
-      if (field) return { field, file, prefix, parent: field.parent && prefix + field.parent, name: field.name };
+      if (field) return { field, file, digits, prefix, parent: field.parent && prefix + field.parent, name: field.name };
       if (read.rows.has(key)) return;
     }
   }
@@ -546,17 +553,29 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // The hashes of the rows' keys that were found to differ by key, most
   // others' told none's
   let rowsKnown: HashFilter | undefined;
-  const addValue = (key: string, field: Field, file: string) => {
+  const addValue = (key: string, field: Field, source: ValueSource) => {
     set.values.set(key, field.value);
-    set.sources.set(key, { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) });
+    set.sources.set(key, source);
   };
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
+    const issue = (message: string) => {
+      set.issues.push({ line: file.line, message });
+      set.warnings.push(message);
+    };
     // The first listing's, as a cell given twice is the first's
     const levelAt = levelKey(file.prefix ? file.prefix + '.' : '', absolute);
     // A listing with none kept too, so a later one's doesn't stand for it
     if (!set.levels?.has(levelAt)) (set.levels ??= new Map()).set(levelAt, file.level);
+    // Its digits=, by which its numbers show, read as value-digits is
+    let digits: FileDigits | undefined;
+    if (file.digits !== undefined) {
+      const given = file.digits.toLowerCase();
+      if (given === 'source') digits = given;
+      else if (/^\d{1,2}$/.test(given)) digits = Number(given);
+      else issue(file.path + ': digits=' + file.digits + ' isn\'t source or a number from 0 to 99, so it\'s ignored.');
+    }
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
@@ -614,10 +633,6 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     for (const warning of read.warnings) set.warnings.push(file.path + ': ' + warning);
     const fullKey = (key: string) => file.prefix ? file.prefix + '.' + key : key;
     const defaults: Mapping = { est: file.est, lo: file.lo, hi: file.hi, ci: file.ci, p: file.p };
-    const issue = (message: string) => {
-      set.issues.push({ line: file.line, message });
-      set.warnings.push(message);
-    };
     // Older than a file its from= names, as an analysis script edited since
     // it ran: its values may be out of date
     if (file.from?.length && resolver.modifiedTime) {
@@ -656,6 +671,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // A lazy table's rows are a view, of which only those an earlier file
     // also gives, or that its values shadow, are looked at here
     const prefix = file.prefix ? file.prefix + '.' : '';
+    // What each of its rows has of its file (see LoadedRow)
+    const ofFile = { file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}), ...(digits !== undefined ? { digits } : {}) };
     const hidden = new Set<string>();
     // A lazy file's keys' first parts, its prefix's where it has one, from
     // which its keys are known to be none an earlier file gives, so they
@@ -737,7 +754,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
             else if (set.entry(full)) { set.shadowedRows.set(full, file.path); hidden.add(full); }
           } else if (!set.shadowedRows.has(full)) {
             if (set.entry(full)) set.shadowedRows.set(full, file.path);
-            else set.rows.set(full, { ...read.rows.get(key)!, file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+            else set.rows.set(full, { ...read.rows.get(key)!, ...ofFile });
           }
           continue;
         }
@@ -783,7 +800,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       }
       if (earlier || set.shadowedRows.has(full)) continue;
       if (set.entry(full)) set.shadowedRows.set(full, file.path);
-      else set.rows.set(full, { ...row, file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+      else set.rows.set(full, { ...row, ...ofFile });
     }
     if (read.lazy) {
       const lazyRows = read.rows;
@@ -796,7 +813,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
           if (!row) {
             const found = lazyRows.get(key);
             if (!found) return undefined;
-            wrapped.set(key, row = { ...found, file: absolute, prefix, defaults, ...(file.level !== undefined ? { level: file.level } : {}) });
+            wrapped.set(key, row = { ...found, ...ofFile });
           }
           return row;
         },
@@ -805,7 +822,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       });
     }
     const { values, lists, rows } = read;
-    loaded.push({ read: { values, lists, rows }, prefix, file: absolute });
+    loaded.push({ read: { values, lists, rows }, prefix, file: absolute, digits });
     // A lazy table's keys an earlier file also gives, the rest a view,
     // looked for only where an earlier file may give one (see keysApart)
     const earlierFiles = meets && !byCells && rowFiles.some(other => !keysApart(other, mine));
@@ -917,9 +934,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         }
         continue;
       }
-      addValue(full, entry!, absolute);
+      addValue(full, entry!, sourceIn(absolute, digits, entry!));
     }
-    if (models.length) later.push(() => { for (const [full, field] of models) if (!set.values.has(full)) addValue(full, field, absolute); });
+    if (models.length) later.push(() => { for (const [full, field] of models) if (!set.values.has(full)) addValue(full, field, sourceIn(absolute, digits, field)); });
     // What was as large as the earlier files are many let go, as what the set
     // keeps of this file, its conflicts' messages, holds what's named here
     near = [];
@@ -945,15 +962,14 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       // found by get() where it's compared, and skipped, as an eager
       // file's is
       layers.values.push({ find: full => own(full)?.value, list, has, ...(peekValue ? { peek: (full: string) => full.startsWith(prefix) ? peekValue(full.slice(prefix.length)) : undefined } : {}) });
-      const sourceOf = (field: Field | undefined): ValueSource | undefined => field && { file: absolute, line: field.line, ...(field.cell ? { cell: field.cell } : {}) };
-      layers.sources.push({ find: full => sourceOf(own(full)), list, has });
+      layers.sources.push({ find: full => sourceIn(absolute, digits, own(full)), list, has });
       const { models } = read.lazy;
       if (models) later.push(() => {
         const model = (full: string) => (full.startsWith(prefix) ? models.get(full.slice(prefix.length)) : undefined);
         function* list() { for (const key of models!.keys()) yield prefix + key; }
         const has = (full: string) => full.startsWith(prefix) && models.has(full.slice(prefix.length));
         layers.values.push({ find: full => model(full)?.value, list, has });
-        layers.sources.push({ find: full => sourceOf(model(full)), list, has });
+        layers.sources.push({ find: full => sourceIn(absolute, digits, model(full)), list, has });
       });
     }
     // Its keys and rows given twice with different values, which conflict
@@ -984,7 +1000,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (read.cells && !read.cells.keys().next().done) {
       // By whole key, lowercased as cellIndex keys them, so a sheet-qualified
       // `Results.B2` meets prefix=Results's `B2`
-      const mine: CellFile = { cells: read.cells, prefix, file: absolute };
+      const mine: CellFile = { cells: read.cells, prefix, file: absolute, digits };
       const earlier = cellFiles.find(other => cellsMeet(other, mine));
       if (earlier) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + earlier.file + ', which are used; give one of them a prefix=.');
       cellFiles.push(mine);
@@ -1379,7 +1395,14 @@ function recordKeyField(items: ValueTree[]): string | undefined {
 
 /** A file's cells by address, with its prefix, as cellIndex reads them,
  *  and their keys lowercased, found once as asked for */
-interface CellFile { cells: Map<string, Field>; prefix: string; file: string; lower?: Map<string, string> }
+interface CellFile { cells: Map<string, Field>; prefix: string; file: string; digits?: FileDigits; lower?: Map<string, string> }
+
+/** Where `field` is in its file, `file`, whose digits= is `digits` */
+function sourceIn(file: string, digits: FileDigits | undefined, field: Field): ValueSource;
+function sourceIn(file: string, digits: FileDigits | undefined, field: Field | undefined): ValueSource | undefined;
+function sourceIn(file: string, digits: FileDigits | undefined, field: Field | undefined): ValueSource | undefined {
+  return field && { file, line: field.line, ...(field.cell ? { cell: field.cell } : {}), ...(digits !== undefined ? { digits } : {}) };
+}
 
 /** The key, as the file writes it, of the cell of `file` whose whole key
  *  lowercased is `lower`: a lazy table's by its address in capitals, which
@@ -1425,7 +1448,7 @@ function cellIndex(files: CellFile[]): ValueSet['cells'] {
       const own = cellKeyOf(file, lower);
       if (own === undefined) continue;
       const field = file.cells.get(own)!;
-      found.set(lower, cell = { key: file.prefix + own, field, prefix: file.prefix, value: field.value, source: { file: file.file, line: field.line, ...(field.cell ? { cell: field.cell } : {}) } });
+      found.set(lower, cell = { key: file.prefix + own, field, prefix: file.prefix, value: field.value, source: sourceIn(file.file, file.digits, field) });
       return cell;
     }
     return undefined;
@@ -3026,8 +3049,9 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
     const used = [...(digits !== undefined ? ['`digits=' + digits + '`'] : []), ...styling];
     return { text: value.text, warning: used.length ? '`' + key + '` is text, so ' + used.join(' and ') + ' doesn\'t apply.' : undefined };
   }
-  // A use's digits and style over the document's, and `source` for as written
-  const format: ValueFormat = { ...set!.format, ...styled.style };
+  // A use's digits and style over its file's and the document's, and
+  // `source` for as written
+  const format: ValueFormat = { ...formatOf(set!, valueSourceOf(set, key, shortcode)?.digits), ...styled.style };
   if (digits === 'source') delete format.digits;
   else if (digits !== undefined) format.digits = Number(digits);
   return displayValue(value, format);

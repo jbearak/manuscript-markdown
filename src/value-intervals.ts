@@ -4,7 +4,7 @@ import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } f
 import { fieldName, isScale, levelOf, pairs, type FieldName, type PairGroup } from './value-names';
 import type { PlaceholderFormat, Template } from './value-templates';
 import { styleOfOptions } from './value-styles';
-import type { Field, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
+import type { Field, FileDigits, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
 import type { ValueShortcode } from './inline-syntax';
 
 interface Candidate extends FieldName {
@@ -351,6 +351,12 @@ function findParts(analysis: Analysis | undefined, own: Candidate | undefined, s
   return { parts, errors, bounds };
 }
 
+/** The document's number format with a file's digits=, where it gives one,
+ *  under which a shortcode's or placeholder's own options go */
+export function formatOf(set: ValueSet, digits: FileDigits | undefined): ValueFormat {
+  return digits === undefined ? set.format : { ...set.format, digits: digits === 'source' ? undefined : digits };
+}
+
 export function formattedValue(set: ValueSet, key: string, options: Record<string, string>, shortcode: ValueShortcode,
   template: Template, result: ResolvedValue, show: (value: Value, format: ValueFormat) => { text?: string; warning?: string }) {
   const cell = shortcode === 'cell' ? set.cells.get(key.toLowerCase()) : undefined;
@@ -386,7 +392,9 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
   result.template = template.text;
   const map = mapping(options, row, warnings);
   const { parts, errors, bounds } = findParts(analysis, own, sibling, map, lookup, neighbour, needEst, needBounds);
-  const format: ValueFormat = { ...set.format, ...styleOfOptions(options).style };
+  // Its file's digits= over the document's value-digits, for every part
+  const defaults = formatOf(set, row ? row.digits : cell ? cell.source.digits : entry?.digits);
+  const format: ValueFormat = { ...defaults, ...styleOfOptions(options).style };
   const digits = options.digits;
   if (digits === 'source') delete format.digits;
   else if (digits && /^\d{1,2}$/.test(digits)) format.digits = Number(digits);
@@ -444,7 +452,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     if (from.field.duplicate || sibling && row.fields.get(from.name)?.duplicate) { fail(duplicate(from.name)); continue; }
     const value = from.field.value;
     displays.set(name, own => {
-      const base = withOwn(located ? format : set.format, own, options.digits !== undefined || options.sig !== undefined);
+      const base = withOwn(located ? format : defaults, own, options.digits !== undefined || options.sig !== undefined);
       return located ? displayPart(located.part, base, grouping, show) : show(value, base);
     });
     const { line, cell: address } = from.field;

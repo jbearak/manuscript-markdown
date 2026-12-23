@@ -1804,7 +1804,7 @@ describe('a document\'s values from tables whose interval heading spans two colu
       };
       readTablesEagerly(false);
       if (flattenTable(files['/p/s.csv'], ',').lazy) lazy++;
-      const option = () => pick(['', '', ' prefix=m', ' lo=95__CI hi=4', ' est=estimate', ' level=90']);
+      const option = () => pick(['', '', ' prefix=m', ' lo=95__CI hi=4', ' est=estimate', ' level=90', ' digits=1']);
       const listed = ['s.csv' + option(), 't.csv' + option(), 'j.json' + option()];
       if (next() < 0.5) listed.reverse();
       const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + BODY + '\n';
@@ -2015,7 +2015,7 @@ describe('a document\'s values from tables whose headings are given twice', () =
       };
       readTablesEagerly(false);
       if (flattenTable(files['/p/r.csv'], ',').lazy && headingsRepeat(files['/p/r.csv'])) lazy++;
-      const option = () => pick(['', '', ' prefix=m', ' est=b', ' level=90']);
+      const option = () => pick(['', '', ' prefix=m', ' est=b', ' level=90', ' digits=1']);
       const listed = ['r.csv' + option(), 't.csv' + option(), 'j.json' + option()];
       if (next() < 0.5) listed.reverse();
       const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
@@ -2788,7 +2788,7 @@ describe('a document\'s values from tables read by column too, with dotted keys 
         counts.lazy++;
         counts[kind]++;
       }
-      const option = () => pick(['', '', ' prefix=m', ' est=estimate', ' level=90']);
+      const option = () => pick(['', '', ' prefix=m', ' est=estimate', ' level=90', ' digits=1']);
       const listed = ['r.csv' + header + option(), 't.csv' + option(), 'j.json' + option()];
       if (next() < 0.5) listed.reverse();
       const markdown = '---\nvalues: [' + listed.slice(0, 1 + Math.floor(next() * 3)).join(', ') + ']\n---\n\n' + body + '\n';
