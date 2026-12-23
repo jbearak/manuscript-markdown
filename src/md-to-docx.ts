@@ -2137,8 +2137,8 @@ function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions |
 /** The alt text the caption of `figure` gives, with what Word shows of each
  *  value in it, where it has one and no fig-alt of its own, by which import
  *  tells it's the caption's (see readCaptions in converter.ts). Undefined
- *  past the document's budget for values (see valueFieldXml), which the
- *  caption's own are past too. Their warnings are the caption's. */
+ *  where they'd pass the document's budget for values (see valueFieldXml).
+ *  Their warnings are the caption's. */
 function captionAlt(figure: NonNullable<MdRun['figure']>, state: DocxGenState): string | undefined {
   let cost = 0;
   const alt = figure.altWithValues?.(({ src, shortcode, key, options, problem }) => {

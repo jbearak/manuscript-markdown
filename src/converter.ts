@@ -9487,7 +9487,8 @@ const NOT_IN_CAPTIONS = new Set([
  * with no SEQ field, with other switches, which number otherwise, or with
  * another field besides Zotero citations and values (see
  * valueFieldPayload) in the caption text, with a tracked change of
- * anything but a value, or with an element of NOT_IN_CAPTIONS.
+ * anything but a value, or text inserted right after a deleted one, as its
+ * new number, or with an element of NOT_IN_CAPTIONS.
  */
 function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): CaptionParagraph | undefined {
   let style = false;
@@ -9498,14 +9499,18 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
   let fieldInstruction = '';
   let citations = 0;
   const bookmarks: string[] = [];
-  // Each says whether the caption can have it, where `tracked` tells it's in
-  // a tracked insertion or deletion
-  const text = (shown: string, tracked: boolean): boolean => {
+  // Whether what comes next is right after a value's field deleted whole
+  let afterDeletedValue = false;
+  // Whether the caption can have the text, in a tracked change or not
+  const text = (shown: string, tracked: Tracked): boolean => {
     if (phase === 'before') before += shown;
     else if (phase === 'result') result += shown;
-    return !tracked || phase === 'valueResult' || shown === '';
+    if (shown === '' || phase === 'valueResult') return true;
+    if (tracked !== 'w:ins') afterDeletedValue = false;
+    return !tracked || tracked === 'w:ins' && afterDeletedValue;
   };
-  const visit = (nodes: XmlNode[], tracked = false): boolean => {
+  type Tracked = 'w:ins' | 'w:del' | undefined;
+  const visit = (nodes: XmlNode[], tracked?: Tracked): boolean => {
     for (const node of nodes) for (const key of Object.keys(node)) {
       if (key === ':@' || key === '#text') continue;
       if (NOT_IN_CAPTIONS.has(key)) return false;
@@ -9514,7 +9519,7 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         style = customCaption || getAttr(node, 'val') === 'Caption';
       } else if (key === 'w:ins' || key === 'w:del') {
         // In a paragraph mark's properties, it holds nothing: the mark's own
-        if (children.length === 0 || !visit(children, true)) return false;
+        if (children.length === 0 || !visit(children, key)) return false;
       } else if (key === 'w:t' || key === 'w:delText') {
         if (!text(nodeText(children), tracked)) return false;
       } else if (Object.hasOwn(RUN_CHARACTERS, key)) {
@@ -9522,6 +9527,7 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
       } else if (key === 'w:fldChar') {
         const type = getAttr(node, 'fldCharType');
         if (tracked && (phase === 'before' || phase === 'instruction' || phase === 'result' || phase === 'citationResult')) return false;
+        if (type === 'begin') afterDeletedValue = false;
         if (type === 'begin' && phase === 'before') phase = 'instruction';
         else if (type === 'separate' && phase === 'instruction') phase = 'result';
         else if (type === 'end' && (phase === 'instruction' || phase === 'result')) phase = 'after';
@@ -9531,6 +9537,7 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         } else if (type === 'separate' && phase === 'fieldInstruction' && valueFieldPayload(fieldInstruction)) {
           phase = 'valueResult';
         } else if (type === 'end' && phase === 'valueResult') {
+          afterDeletedValue = tracked === 'w:del';
           phase = 'after';
         } else if (type === 'separate' && phase === 'fieldInstruction' && !tracked && /^\s*ADDIN\s+ZOTERO_ITEM\s+CSL_CITATION\s*\{/.test(fieldInstruction)) {
           phase = 'citationResult';
@@ -9550,8 +9557,10 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         phase = 'after';
       } else if (key === 'w:bookmarkStart') {
         bookmarks.push(getAttr(node, 'name'));
-      } else if ((key === 'm:oMath' || key === 'm:oMathPara') && (phase !== 'after' || tracked)) {
-        return false;
+      } else if (key === 'm:oMath' || key === 'm:oMathPara') {
+        if (phase !== 'after' || tracked) return false;
+        afterDeletedValue = false;
+        if (!visit(children)) return false;
       } else if (!visit(children, tracked)) {
         return false;
       }
@@ -9673,7 +9682,9 @@ function exportedCaptionPieces(run: MdRun, revision?: RevisionInfo['type'], arou
     highlightColor: run.highlightColor ?? around.highlightColor, superscript: run.superscript || around.superscript,
     subscript: run.subscript || around.subscript, code: run.code || around.code,
   } : run;
-  return [{ text: run.value?.src ?? run.text, formatting, href: run.href ?? around?.href, ...(revision ? { revision } : {}), ...(run.value ? { value: true as const } : {}) }];
+  // Text nearly a shortcode is text in Word too (see valueFieldXml)
+  const value = run.value && !run.value.problem ? run.value : undefined;
+  return [{ text: value?.src ?? run.text, formatting, href: run.href ?? around?.href, ...(revision ? { revision } : {}), ...(value ? { value: true as const } : {}) }];
 }
 
 // Characters that stand for a caption's [, ] and \ while buildMarkdown
@@ -9705,6 +9716,7 @@ function withValuesAsExported(caption: readonly ContentItem[]): ContentItem[] {
   let last: ValueFieldPayload | undefined;
   for (const item of caption) {
     const value = item.type === 'text' ? item.value : undefined;
+    if (!value && item.type === 'text' && item.revision?.type === 'addition') continue;
     if (!value) out.push(item);
     else if (value !== last) out.push({ ...item as TextItem, text: value.shown, revision: undefined });
     last = value;
@@ -9721,6 +9733,31 @@ function exportedAlt(caption: readonly ContentItem[]): string | undefined {
   const markdown = captionMarkdown(text);
   const shown = new Map([...text.written.values()].map(value => [value.src, value.shown]));
   return markdown === undefined ? undefined : figureImageRun(markdown, 'fig-x')?.figure?.altWithValues?.(({ src }) => shown.get(src) ?? src);
+}
+
+/** Warnings of each picture in `content` that import read no caption for
+ *  whose alt text export wrote from a caption with a value, which stayed a
+ *  paragraph beside it, as with a comment on it: the alt text keeps the
+ *  number, as no alt text shows a value */
+function valuesLeftInAltText(content: readonly ContentItem[]): string[] {
+  const warnings: string[] = [];
+  const squashed = (text: string) => text.replace(/\s+/g, '');
+  content.forEach((image, at) => {
+    if (image.type !== 'image' || image.figure || !image.alt) return;
+    let end = at + 2;
+    while (end < content.length && !isStructuralBoundaryItem(content[end])) end++;
+    let before = at - 1;
+    while (before > 0 && !isStructuralBoundaryItem(content[before - 1])) before--;
+    for (const paragraph of [content.slice(at + 1, end), content.slice(before, at)]) {
+      const values = paragraph.flatMap(item => item.type === 'text' && item.value ? [item.value] : []);
+      const text = values.length === 0 ? '' : withValuesAsExported(paragraph).map(item => item.type === 'text' ? item.text : item.type === 'math' ? item.latex : '').join('');
+      if (!text || !squashed(text).endsWith(squashed(image.alt))) continue;
+      const shown = [...new Set(values)].map(value => value.shown + ' for ' + value.src).join(', ');
+      warnings.push('The alt text of ' + image.src + ' keeps its caption\'s numbers as text, which won\'t follow the values files: ' + shown + '. Import kept the caption as a paragraph.');
+      return;
+    }
+  });
+  return warnings;
 }
 
 /** The Markdown of a caption's text on one line, its values' shortcodes
@@ -9945,12 +9982,17 @@ function readCaptions(
       }
     }
     let citations = 0;
-    for (const item of caption) {
+    // Only a value's, or its new number's after it (see captionParagraphOf)
+    const changed = (item: TextItem, k: number): boolean => {
+      while (k > 0 && !item.value && item.revision?.type === 'addition' && caption[k - 1].type === 'text') item = caption[--k] as TextItem;
+      return !!item.value;
+    };
+    for (const [k, item] of caption.entries()) {
       if (item.type === 'citation' && item.pandocKeys.length && !item.commentIds.size && !item.revision) {
         citations++;
         continue;
       }
-      if (item.type === 'text' ? item.commentIds.size > 0 || item.revision && !item.value || item.text.includes('\n')
+      if (item.type === 'text' ? item.commentIds.size > 0 || item.revision && !changed(item, k) || item.text.includes('\n')
         : !(item.type === 'math' && !item.display && item.commentIds.size === 0 && !item.revision && !item.href)) return undefined;
     }
     if (citations !== paragraph.citations) return undefined;
@@ -22494,6 +22536,7 @@ async function convertDocxWith(
         return styled;
       } : undefined)
     : {};
+  const valuesInAltText = valuesLeftInAltText(docContent);
   // Each REF field's result that goes to a caption, as a cross-reference
   // to it, and the captions' labels, which Word's text that reads as one
   // is escaped for
@@ -22534,7 +22577,7 @@ async function convertDocxWith(
   // Each value's field's result, as its shortcode, in the body and the
   // notes as they're written, with their images (see withImages), each
   // through a placeholder of its own (see valuePlaceholderKey)
-  const valueWarnings: string[] = [...captionsRead.valueWarnings ?? []];
+  const valueWarnings: string[] = [...captionsRead.valueWarnings ?? [], ...valuesInAltText];
   const valuesWritten = new Map<string, { src: string; shown: string }>();
   for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
   const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
