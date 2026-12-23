@@ -488,8 +488,8 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
       if (zero && reached) roundsToZero.push(zero[1]);
       else if (zero) {
         // sig= never rounds to zero, and p,3 shows < 0.001
-        const spec = readsAsP(result.parts.get(token.name)?.name ?? token.name) ? 'p,3'
-          : (token.format?.style.style === 'percent' ? 'percent,' : '') + 'sig=2';
+        const spec = token.format?.style.style === 'percent' ? 'percent,sig=2'
+          : readsAsP(result.parts.get(token.name)?.name ?? token.name) ? 'p,3' : 'sig=2';
         const warning = key + ': `' + zero[1] + '` rounds to zero in this format. Give it its own digits in the template, as `{' + token.name + ':' + spec + '}`.';
         if (!warnings.includes(warning)) warnings.push(warning);
       }
