@@ -230,7 +230,7 @@ function tablesOutsideMath(source: string, tableRegions: CodeRegion[], inertRegi
   const overLines: CodeRegion[] = [];
   for (const excluded of [inertRegions, undefined]) {
     for (const options of [{}, DOCX_DOLLAR_MATH_OPTIONS]) {
-      for (const span of spansOverLines(source, computeDollarMathRegions(source, excluded, options))) overLines.push(span);
+      for (const span of spansOverLines(source, computeDollarMathRegions(source, excluded, { ...options, closesInCode: true }))) overLines.push(span);
     }
   }
   overLines.sort((a, b) => a.start - b.start);
@@ -814,7 +814,7 @@ function equationsAtOpeners({ source, inlineBlocks }: CriticBlockAnalysis): {
           from = offset;
           break;
         }
-        const match = findDollarMathAt(source, to, DOCX_DOLLAR_MATH_OPTIONS);
+        const match = findDollarMathAt(source, to, { ...DOCX_DOLLAR_MATH_OPTIONS, paragraphEnd });
         if (match?.kind !== 'math') {
           from = to + 1;
         } else if (match.end > paragraphEnd) {
