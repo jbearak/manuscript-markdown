@@ -400,6 +400,13 @@ describe('plainYamlTree', () => {
     }
   });
 
+  test('gives an error, not a RangeError, for nesting that overflows the package\'s stack', () => {
+    const n = 20_000;
+    for (const text of ['['.repeat(n) + '1' + ']'.repeat(n), '{a: '.repeat(n) + '1' + '}'.repeat(n), '- '.repeat(n) + '1\n']) {
+      expect(packageYamlTree(text)).toHaveProperty('error');
+    }
+  });
+
   test('gives the package\'s error past the node limit, of values or of lists and mappings', () => {
     const error = { error: 'More than ' + MAX_YAML_NODES + ' values, or lists and mappings, counting each use of an alias' };
     // A list of as many values as the limit, its own list not counted
