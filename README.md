@@ -36,7 +36,9 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 | Review a draft | [Track changes and reply](docs/guides/review.md) · [Share a Word file through OneDrive or SharePoint on Mac](docs/guides/onedrive-sharepoint.md) · [CriticMarkup syntax](docs/criticmarkup.md) |
 | Write a paper | [Try a citation](docs/guides/research-paper.md) · [Split chapters into files](docs/guides/research-paper.md#writing-a-paper-in-separate-files) |
 | Manage references | [Start with Zotero](docs/guides/bibliographies.md) · [Add a source](docs/guides/bibliographies.md#add-one-new-source) · [Sync corrections](docs/guides/bibliographies.md#sync-corrections-from-zotero) · [Word citation fields](docs/zotero-roundtrip.md) |
-| Show results | [Numbers from your analysis](docs/values.md) · [Equations](docs/latex-equations.md) · [Figures](docs/specification.md#figures) · [Tables](docs/specification.md#tables) · [Cross-references](docs/specification.md#cross-references) |
+| Put numbers in the text | [From R](docs/guides/values-r.md) · [From Stata](docs/guides/values-stata.md) · [From an Excel table](docs/guides/values-excel.md) · [All options](docs/values.md) |
+| Switch from Quarto | [What carries over and what's different](docs/guides/quarto.md) |
+| Show results | [Equations](docs/latex-equations.md) · [Figures](docs/specification.md#figures) · [Tables](docs/specification.md#tables) · [Cross-references](docs/specification.md#cross-references) |
 | Write technical docs | [Code and callouts](docs/guides/documentation.md) · [Mermaid diagrams](docs/specification.md#mermaid-diagrams) · [Tables from CSV, Excel, Stata or R](docs/embedded-tables.md) |
 | Prepare a submission | [Journal limits and manuscript starters](docs/guides/journals/README.md) · [Word templates](docs/converter.md#template-support) · [PDF output and limits](docs/converter.md#export-to-pdf) · [Command line](docs/cli.md) |
 | Find a command or setting | [Shortcuts](docs/ui.md#keyboard-shortcuts) · [Settings](docs/configuration.md) · [Completions](docs/language-server.md) · [Syntax reference](docs/specification.md) |

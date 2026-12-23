@@ -5,6 +5,8 @@ import { join } from 'path';
 import { convertMdToDocx, parseMd } from './md-to-docx';
 import { convertDocx } from './converter';
 import { extractCriticMarkupPatterns } from './test-helpers';
+import { createEmbedFileCache } from './embed-file-cache';
+import { readDocx } from './pdf/docx-model';
 
 const repoRoot = join(__dirname, '..');
 
@@ -197,6 +199,47 @@ it('covers all docs/ files', () => {
     .map(p => p.replace(/^docs\//, ''))
     .sort();
   expect(fixtureDocs).toEqual(docFiles);
+});
+
+describe('inline number guides', () => {
+  const read = (path: string) => readFileSync(join(repoRoot, path), 'utf-8').replace(/\r\n/g, '\n');
+
+  /** What a reader of the exported Word file sees, a string for each paragraph. */
+  async function exportedText(folder: string, markdown: string): Promise<string[]> {
+    // Without the resolver's file times, as a checkout sets those.
+    const { readFile, resolveRelative } = createEmbedFileCache().resolver;
+    const { docx, warnings } = await convertMdToDocx(markdown, {
+      documentPath: join(repoRoot, folder, 'paper.md'), embedResolver: { readFile, resolveRelative },
+    });
+    expect(warnings).toEqual([]);
+    return (await readDocx(docx)).sections.flatMap(section => section.blocks).map(block =>
+      block.kind === 'table' ? '' : block.inlines.map(run => run.kind === 'text' ? run.text : '').join(''));
+  }
+
+  for (const [guide, folder, script] of [
+    ['values-r.md', 'docs/examples/r', 'analysis.R'],
+    ['values-stata.md', 'docs/examples/stata', 'analysis.do'],
+    ['values-excel.md', 'docs/examples/excel', undefined],
+    ['quarto.md', 'docs/examples/quarto', 'analysis.R'],
+  ] as const) {
+    const text = read('docs/guides/' + guide);
+    const paper = read(folder + '/paper.md');
+
+    it(`${guide} prints its example's files and the text they give`, async () => {
+      expect(text).toContain('```markdown\n' + paper + '```');
+      if (script) expect(text).toContain('\n' + read(folder + '/' + script) + '```');
+      expect(text).toContain('\n> ' + (await exportedText(folder, paper)).join('\n') + '\n');
+    });
+
+    // Rows as | `{{< var smoke format=p >}}` | p = 0.010 |
+    const rows = [...text.matchAll(/\| `(\{\{< (?:var|cell) [^`]*>\}\})` \| (.*) \|$/gm)];
+    if (rows.length === 0) continue;
+    it(`${guide} shows what each shortcode in its tables gives`, async () => {
+      const frontmatter = paper.slice(0, paper.indexOf('\n---\n') + 5);
+      const shown = await exportedText(folder, frontmatter + '\n' + rows.map(row => row[1]).join('\n\n'));
+      expect(shown).toEqual(rows.map(row => row[2]));
+    });
+  }
 });
 
 describe('docs round-trip: md -> docx -> md', () => {
