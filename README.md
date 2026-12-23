@@ -4,6 +4,8 @@ Write in Markdown and review in Microsoft Word. Send a coauthor a `.docx` with t
 
 Your Markdown survives the trip. A git diff of the returned draft shows your coauthor’s edits, and the text they left alone stays exactly as it was. That includes equations, citations, code, and links to the files your numbers and tables come from. The first time a file goes through Word, import may tidy its Markdown, for example by joining hard-wrapped lines. Later trips add no changes of their own. [See the exceptions](#known-limitations).
 
+Getting a table to fit the page can take a lot of fiddling in Quarto or LaTeX. Here it takes a line or two: set its column widths, font size and page orientation just above it. Those settings stay in place when your numbers change, so you don’t have to format the table again for each draft you share or journal you submit to.
+
 [Install for VS Code](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) · [Open VSX](https://open-vsx.org/extension/jbearak/manuscript-markdown) · [Standalone CLI](docs/cli.md) · [User guide](docs/README.md) · [Troubleshooting](docs/README.md#troubleshooting)
 
 ## Try a tracked change
