@@ -6,7 +6,7 @@ Write your paper in Markdown, spend less time formatting it, and review it with 
 
 **Spend less time on formatting.** Quarto and LaTeX can give you the document you want, but getting there can take a lot of fiddling. Here most changes take a line or two of text. Set the [fonts](docs/specification.md#font-customization-example) and [line spacing](docs/specification.md#line-spacing-and-paragraph-indent) at the top of the file, [turn a page landscape](docs/specification.md#page-orientation-sections), or give a table its [column widths](docs/specification.md#table-column-widths). Those settings stay in place as your text and numbers change, so you don’t have to redo them for the next draft.
 
-![A paper’s font, line spacing, landscape page and column widths set in Markdown, beside the pages exported to PDF](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/formatting.png)
+![A paper in Markdown beside its exported pages: one with citations, an equation and a figure, then a wide results table on a landscape page](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/formatting.png)
 
 [Install for VS Code](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) · [Open VSX](https://open-vsx.org/extension/jbearak/manuscript-markdown) · [Standalone CLI](docs/cli.md) · [User guide](docs/README.md) · [Troubleshooting](docs/README.md#troubleshooting)
 
