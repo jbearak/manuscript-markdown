@@ -50,7 +50,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 ## Known limitations
 
 - Export drops code blocks, tables and horizontal rules inside list items, with a warning. [Put them outside the list](docs/specification.md#list-item-block-content).
-- Import drops a coauthor’s edits to a table linked to a data file, without a warning. [Make those changes in the data file](docs/embedded-tables.md#round-trip-behavior).
+- Import drops a coauthor’s edits to a table linked to a data file, usually without a warning. [Make those changes in the data file](docs/embedded-tables.md#round-trip-behavior).
 - Word’s tracked formatting changes are accepted on import with a warning. [Check what survives conversion](docs/converter.md#known-limitations).
 - Multi-line annotations in the preview need to start at the beginning of a line. Word conversion and navigation work independently of this restriction.
 
