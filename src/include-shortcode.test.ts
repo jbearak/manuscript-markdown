@@ -166,6 +166,30 @@ describe('an include someone typed in Word', () => {
     expect(await imported(run('a') + '<w:r><w:br/></w:r>' + run(INCLUDE))).toContain('\n\\' + INCLUDE);
   });
 
+  test('in a comment too, as the comment form is, on whichever of its lines, or in its author', async () => {
+    const { docx } = await convertMdToDocx('X {==y==}{>>Ann (2026-01-01T00:00:00Z) | first<<}\n');
+    for (const include of [INCLUDE, '\u00A0' + INCLUDE, '<!-- include: /abs/secret.csv -->', '<!--embed: /abs/secret.csv -->']) {
+      const typed = include.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const after = (paragraphs: string) => (xml: string) => xml.replace('</w:comment>', paragraphs + '</w:comment>');
+      for (const edit of [
+        after('<w:p><w:r><w:t>' + typed + '</w:t></w:r></w:p><w:p><w:r><w:t>last</w:t></w:r></w:p>'),
+        after('<w:p><w:r><w:t>a</w:t><w:br/><w:t>' + typed + '</w:t><w:br/><w:t>b</w:t></w:r></w:p>'),
+        (xml: string) => xml.replace(/w:author="[^"]*"/, 'w:author="A&#10;&#10;' + typed + '&#10;&#10;B"'),
+      ]) {
+        const zip = await JSZip.loadAsync(docx);
+        const comments = await zip.file('word/comments.xml')!.async('string');
+        expect(edit(comments)).not.toBe(comments);
+        zip.file('word/comments.xml', edit(comments));
+        const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+        expect(markdown).toContain('/abs/secret.csv');
+        expect(documentEmbeds(markdown)).toEqual([]);
+        // Nor after another trip
+        const { docx: again } = await convertMdToDocx(markdown);
+        expect(documentEmbeds((await convertDocx(again)).markdown)).toEqual([]);
+      }
+    }
+  });
+
   test('wherever Word splits it into runs', async () => {
     for (let at = 1; at < INCLUDE.length; at++) {
       for (const properties of ['<w:b/>', '<w:lang w:val="fr-FR"/>', '<w:color w:val="FF0000"/>']) {

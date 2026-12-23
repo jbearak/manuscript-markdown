@@ -109,8 +109,8 @@ export interface Comment {
   text: string;
   date: string;
   paraId?: string;         // w14:paraId from <w:p> in comments.xml
-  /** Whether its author or text held a comment's opener or closer, which
-   *  inertCommentMarkers broke */
+  /** Whether its author or text held a comment's opener or closer, or an
+   *  include's line, which inertCommentMarkers broke */
   markersBroken?: boolean;
   resolved?: boolean;      // whether its thread is marked resolved
   replies?: CommentReply[];
@@ -4751,14 +4751,19 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
  *  One past this is read as a point where its range ends */
 const MOST_OPEN_COMMENT_RANGES = 64;
 
+const INCLUDE_LINE_RE = /^[^\S\r\n]*(?:\{(?=\{<[ \t]*include[ \t])|<(?=!--\s*(?:embed|include):))/gm;
+
 /** A comment's author or text with a zero-width space after the { of each
  *  comment's opener, {>> or {#id>>, and before the } of each <<}. Import
  *  writes a comment's body as its text, with no escapes, which export reads
  *  back as it is, so a <<} in Word's text closed the comment early and the
  *  rest became the body's Markdown: tracked changes, citations and HTML
- *  the document never had, and an opener took a closer from the next */
+ *  the document never had, and an opener took a closer from the next. And
+ *  after the first character of an include's directive, in either spelling,
+ *  that starts a line, where the next export would read its file into the
+ *  comment */
 export function inertCommentMarkers(text: string): string {
-  return text.replace(/\{(?=(?:#[\w-]+)?>>)/g, '{\u200B').replace(/<<\}/g, '<<\u200B}');
+  return text.replace(INCLUDE_LINE_RE, '$&\u200B').replace(/\{(?=(?:#[\w-]+)?>>)/g, '{\u200B').replace(/<<\}/g, '<<\u200B}');
 }
 
 /** Parse word/commentsExtended.xml and return paraId→parentParaId map for reply comments. */
@@ -23192,7 +23197,7 @@ async function convertDocxWith(
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
     ...[...inputs.comments.values()].some(comment => comment.markersBroken)
-      ? ['A comment\'s author or text held {>> or <<}, which would end its comment in Markdown; import put a zero-width space in each.'] : [],
+      ? ['A comment\'s author or text held {>> or <<}, which would end its comment in Markdown, or an include on a line of its own, which the next export would read a file for; import put a zero-width space in each.'] : [],
     ...[...await commentCustomStyles(zip, styleLayouts, contentOptions)].map(name => 'Custom style "' + name + '" is on a comment\'s paragraph, '
       + 'which a comment can\'t keep, as it holds no style directive; import drops it there.')] };
 }

@@ -28,7 +28,7 @@ Preview the manuscript. Look for two columns and two gardens. Change `24` in the
 
 ## Syntax
 
-`include:`, `embed:` and Quarto's `{{< include visits.csv >}}` are interchangeable, with the same options. For a Markdown file, add `tables-only=true` to extract its tables. Each spelling otherwise [include the whole section](specification.md#including-markdown-files).
+`include:`, `embed:` and Quarto's `{{< include visits.csv >}}` are interchangeable, with the same options. For a Markdown file, add `tables-only=true` to extract its tables. Each spelling otherwise [includes the whole section](specification.md#including-markdown-files).
 
 ```markdown
 <!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] -->

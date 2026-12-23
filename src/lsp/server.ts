@@ -4,7 +4,7 @@ import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
-import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
+import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
 import { createEmbedFileCache } from '../embed-file-cache';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
@@ -447,7 +447,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 	let cslChanged = false;
 	let bibChanged = false;
 	for (const change of params.changes) {
-		if (isMarkdownUri(change.uri)) sectionChanged(change.uri);
+		if (isMarkdownUri(change.uri) || MARKDOWN_FILE_RE.test(change.uri)) sectionChanged(change.uri);
 		if (isBibUri(change.uri)) {
 			bibChanged = true;
 			if (change.type !== FileChangeType.Changed) {

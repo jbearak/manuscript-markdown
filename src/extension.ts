@@ -1538,7 +1538,7 @@ function startLanguageClient(context: vscode.ExtensionContext): void {
 		},
 	};
 
-	const markdownWatcher = vscode.workspace.createFileSystemWatcher('**/*.md');
+	const markdownWatcher = vscode.workspace.createFileSystemWatcher('**/*.{md,qmd}');
 	const bibWatcher = vscode.workspace.createFileSystemWatcher('**/*.bib');
 	const cslCacheWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(cslCacheDir), '*.csl'));
 	const cslWorkspaceWatcher = vscode.workspace.createFileSystemWatcher('**/*.csl');
