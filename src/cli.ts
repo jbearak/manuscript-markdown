@@ -457,10 +457,11 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
 async function valuesResolver(options: CliOptions, markdown: string, mdPath: string, embeds = false): Promise<import('./embed-preprocess').EmbedResolver> {
   const resolver = fileResolver();
   if (!options.readRds) return resolver;
-  const { MAX_VALUES_FILE_BYTES, rdsFilesOf } = await import('./values');
+  const { MAX_VALUES_FILE_BYTES } = await import('./values');
+  const { paperRdsFiles } = await import('./value-sections');
   const { rdsEmbedsOf } = await import('./embed-preprocess');
   const files: import('./rds-values').RdsFile[] = [
-    ...rdsFilesOf(markdown, mdPath, resolver).map(path => ({ path, part: 'values' as const })),
+    ...paperRdsFiles({ path: path.resolve(mdPath), text: markdown }, resolver).map(path => ({ path, part: 'values' as const })),
     ...(embeds ? rdsEmbedsOf(markdown, mdPath, resolver) : []).map(path => ({ path, part: 'tables' as const })),
   ];
   if (!files.length) return resolver;
@@ -491,15 +492,6 @@ async function staleWarning(options: CliOptions, docx: Uint8Array, markdown: str
   return checkDocxValues(docx, markdown, mdPath, await valuesResolver(options, markdown, mdPath), name);
 }
 
-/** The Markdown files `markdown`, at `inputPath`, includes, each named by
- *  its path from where the command runs, as `inputPath` is, and the paper
- *  with them in place (see markdownSectionsOf) */
-async function sectionsOf(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<import('./value-resolve').NamedSections> {
-  const { markdownSectionsOf } = await import('./embed-preprocess');
-  const within = markdownSectionsOf(markdown, inputPath, resolver);
-  return { ...within, sections: within.sections.map(section => ({ ...section, file: nameBeside(inputPath, section.path) })) };
-}
-
 /** The absolute path `file`, named as `inputPath` is, from where the command
  *  runs, or as it is where it's on another drive */
 export function nameBeside(inputPath: string, file: string, { dirname, isAbsolute, join, relative, resolve }: path.PlatformPath = path): string {
@@ -508,15 +500,27 @@ export function nameBeside(inputPath: string, file: string, { dirname, isAbsolut
   return isAbsolute(from) ? from : join(dir, from);
 }
 
-/** The warnings of `markdown`'s values, and its sections', each where it is
- *  (see locatedValueWarnings), and whether its frontmatter sets value-strict */
-async function locatedWarnings(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver) {
+/** The values of `markdown`, at `inputPath`, and the Markdown files it
+ *  includes, each named by its path from where the command runs, as
+ *  `inputPath` is, and the paper with them in place (see paperSections) */
+async function paperValues(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<{ set: import('./values').ValueSet; within: import('./value-resolve').NamedSections }> {
+  const { markdownSectionsOf } = await import('./embed-preprocess');
   const { readValues, usesVar } = await import('./values');
-  const { locatedValueWarnings } = await import('./value-resolve');
-  const within = await sectionsOf(markdown, inputPath, resolver);
+  const { paperSections } = await import('./value-sections');
+  const paper = { path: path.resolve(inputPath), text: markdown };
+  const within = markdownSectionsOf(markdown, paper.path, resolver);
   // Its sections' var shortcodes too, which may be its only ones, as export
   // reads them
   const set = readValues(markdown, inputPath, resolver, usesVar(within.assembled));
+  const sections = paperSections(paper, set, resolver, within).map(section => ({ ...section, file: nameBeside(inputPath, section.path) }));
+  return { set, within: { ...within, sections } };
+}
+
+/** The warnings of `markdown`'s values, and its sections', each where it is
+ *  (see locatedValueWarnings), and whether its frontmatter sets value-strict */
+async function locatedWarnings(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver) {
+  const { locatedValueWarnings } = await import('./value-resolve');
+  const { set, within } = await paperValues(markdown, inputPath, resolver);
   return { warnings: locatedValueWarnings(markdown, set, inputPath, within), strict: !!set.strict };
 }
 
@@ -536,7 +540,7 @@ async function runCheckValues(options: CliOptions) {
   const { placeOf, shownIn } = await import('./value-resolve');
   const places = new Map<string, string>();
   const changed = new Set(stale?.map(({ src }) => src));
-  const within = await sectionsOf(changed.size ? markdown : '', options.inputPath, fileResolver());
+  const { within } = await paperValues(changed.size ? markdown : '', options.inputPath, fileResolver());
   const inPaper = shownIn(within);
   const paper: import('./value-resolve').NamedText = { file: options.inputPath, text: markdown };
   for (const source of changed.size ? [paper, ...within.sections] : []) {
@@ -568,13 +572,10 @@ async function runResolvedMarkdown(options: CliOptions) {
   const same = (() => { try { const a = fs.statSync(outPath); const b = fs.statSync(options.inputPath); return a.dev === b.dev && a.ino === b.ino; } catch { return false; } })();
   if (same || real(outPath) === real(options.inputPath) || path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
   assertNoMdToDocxConflict(outPath, options.force);
-  const { readValues, usesVar } = await import('./values');
   const { resolvedPaper } = await import('./resolved-paper');
   const { locatedValueWarnings } = await import('./value-resolve');
   const resolver = await valuesResolver(options, markdown, options.inputPath, true);
-  const within = await sectionsOf(markdown, options.inputPath, resolver);
-  // Its sections' var shortcodes too, which may be its only ones
-  const set = readValues(markdown, options.inputPath, resolver, usesVar(within.assembled));
+  const { set, within } = await paperValues(markdown, options.inputPath, resolver);
   const result = resolvedPaper(markdown, path.resolve(options.inputPath), path.dirname(path.resolve(outPath)), set, resolver);
   const problems = locatedValueWarnings(markdown, set, options.inputPath, within).map(warning => warning.located);
   // A grid cell's own warning, which no value has, and an include's

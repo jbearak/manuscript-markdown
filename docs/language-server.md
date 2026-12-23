@@ -72,7 +72,7 @@ The server reads the files a document's frontmatter `values:` lists, as the prev
 
 The server never runs R. For an `.rds` file, it asks the extension, which does where [you allowed it](values.md#from-an-rds-file), and shows the values, or checks an embedded table’s name, once it has them. Another editor's client shows the warning that R is off.
 
-The server reads a file again when its frontmatter or the file changes. A section with no `values:` of its own uses the values of a parent that includes it, if the parent is open. If not, the server doesn't check the section's keys, since its parent may give them.
+The server reads a file again when its frontmatter or the file changes. A section with no `values:` of its own uses the values of a parent that includes it, if the parent is open. If not, the server doesn't check the section's keys, since its parent may give them. A section can [name the paper](values.md#a-paper-in-sections) whose values it uses, open or not. A section whose own settings show a number otherwise than an open paper that includes it is flagged at `values:`.
 
 ### Comment Hover
 

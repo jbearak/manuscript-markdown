@@ -193,7 +193,7 @@ export interface ValueProblem {
  * section of, lists files, without which no key is checked, since a
  * section's parent may give them.
  */
-export function findValueProblems(text: string, set: ValueSet, usages: readonly ValueUsage[], listed: boolean): ValueProblem[] {
+export function findValueProblems(text: string, set: ValueSet, usages: readonly ValueUsage[], listed: boolean, own = !listed || listsValueFiles(text)): ValueProblem[] {
 	const problems: ValueProblem[] = [];
 	// Text nearly a shortcode, whether or not the document lists files
 	for (const usage of usages) {
@@ -211,7 +211,7 @@ export function findValueProblems(text: string, set: ValueSet, usages: readonly 
 	const placed = new Set(set.issues.map(issue => issue.message));
 	// An included section can inherit its parent's set. Never place a
 	// diagnostic or a quote edit at a parent offset in the section.
-	if (listed && !listsValueFiles(text)) return problems;
+	if (!own) return problems;
 	if (set.issues.length && frontmatterRange(text)) {
 		const starts = [0];
 		for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1);
