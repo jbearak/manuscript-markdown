@@ -1579,10 +1579,11 @@ function updatePaperLabels(doc: TextDocument, text?: string): void {
 	// Those that name this paper for their values, though it doesn't include
 	// them, and the sections of those, by its text as it is in the editor
 	const naming = new Set<TextDocument>();
-	if (parent) for (const child of documents.all()) {
-		const path = uriToFsPath(child.uri);
-		if (child === doc || path && files.has(path)) continue;
-		if ([child.uri, child.uri + '#looks'].some(key => valueSets.get(key)?.set.dependencies.includes(parent))) naming.add(child);
+	if (parent) for (const [key, { set }] of valueSets) {
+		if (!set.dependencies.includes(parent)) continue;
+		const child = documents.get(key.replace(/#looks$/, ''));
+		const path = child && uriToFsPath(child.uri);
+		if (child && child !== doc && !(path && files.has(path))) naming.add(child);
 	}
 	for (const child of naming) validateValues(child);
 	for (const child of naming.size ? documents.all() : []) {
