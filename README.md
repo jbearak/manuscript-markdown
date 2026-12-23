@@ -4,7 +4,7 @@ Write your paper in Markdown, spend less time formatting it, and review it with 
 
 **Trade drafts with coauthors in Word.** Send a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments. A git diff shows their edits, and the text they left alone stays as it was. The first trip through Word may tidy your Markdown, for example by joining hard-wrapped lines. [See the exceptions](#known-limitations).
 
-**Spend less time on formatting.** Quarto and LaTeX can give you the document you want, but getting there can take a lot of fiddling. Here most changes take a line or two of text. Set the [fonts](docs/specification.md#heading-and-title-font-configuration) and [line spacing](docs/specification.md#line-spacing-and-paragraph-indent) at the top of the file, [turn a page landscape](docs/specification.md#page-orientation-sections), or give a table its [column widths](docs/specification.md#table-column-widths). Those settings stay in place as your text and numbers change, so you don’t have to redo them for the next draft.
+**Spend less time on formatting.** Quarto and LaTeX can give you the document you want, but getting there can take a lot of fiddling. Here most changes take a line or two of text. Set the [fonts](docs/specification.md#font-customization-example) and [line spacing](docs/specification.md#line-spacing-and-paragraph-indent) at the top of the file, [turn a page landscape](docs/specification.md#page-orientation-sections), or give a table its [column widths](docs/specification.md#table-column-widths). Those settings stay in place as your text and numbers change, so you don’t have to redo them for the next draft.
 
 [Install for VS Code](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) · [Open VSX](https://open-vsx.org/extension/jbearak/manuscript-markdown) · [Standalone CLI](docs/cli.md) · [User guide](docs/README.md) · [Troubleshooting](docs/README.md#troubleshooting)
 
@@ -50,6 +50,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 ## Known limitations
 
 - Export drops code blocks, tables and horizontal rules inside list items, with a warning. [Put them outside the list](docs/specification.md#list-item-block-content).
+- Import drops a coauthor’s edits to a table linked to a data file, without a warning. [Make those changes in the data file](docs/embedded-tables.md#round-trip-behavior).
 - Word’s tracked formatting changes are accepted on import with a warning. [Check what survives conversion](docs/converter.md#known-limitations).
 - Multi-line annotations in the preview need to start at the beginning of a line. Word conversion and navigation work independently of this restriction.
 
