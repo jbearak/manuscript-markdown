@@ -199,7 +199,7 @@ A Stata data set's variables' names name its columns, and nothing is passed over
 N = {{< cell B2 >}}, and in the second sheet {{< cell Table_2.C5 >}}.
 ```
 
-Letters can be upper or lower case, so `b2` and `B2` are the same cell, and so are `results.b2` and `Results.B2`. A file's `prefix=` goes first, as `{{< cell m1.B2 >}}`. Every cell has an address, including those in rows above `header-row=`. Without a prefix, if two files have a cell at the same address, the first file's cell is used, with a warning.
+Letters can be upper or lower case, so `b2` and `B2` are the same cell, and so are `results.b2` and `Results.B2`. A file's `prefix=` goes first, as `{{< cell m1.B2 >}}`. Every cell has an address, including those in rows above `header-row=`. Two files without a prefix can have cells at the same address. A `{{< cell >}}` that names one shows the first file's, with a warning. Files whose cells you don't name by address need no prefix for this.
 
 Write `\{{< var n >}}` to show the shortcode itself. In a code span or code block it's always shown as written.
 

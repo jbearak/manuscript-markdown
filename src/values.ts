@@ -114,7 +114,9 @@ export interface ValueSet {
    *  a dot and the address, as `results.b2`, or the address alone in a CSV
    *  or TSV file or a workbook's first sheet, after the file's prefix,
    *  with the key as the file writes it, as `Results.B2` */
-  cells: Map<string, { key: string; value: Value; source: ValueSource; field: Field; prefix: string }>;
+  cells: Map<string, { key: string; value: Value; source: ValueSource; field: Field; prefix: string;
+    /** The files that give it, as written, where a later one than its own does too */
+    files?: [string, string] }>;
   beside(file: string, prefix: string, address: string, step: -1 | 1): (Field & { address: string }) | undefined;
   format: ValueFormat;
   /** Keys given twice with different values, which show their shortcode,
@@ -1102,16 +1104,8 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       if (!set.conflicts.has(full)) set.conflicts.set(full, message.replace('`' + key + '`', '`' + full + '`'));
     }
     // Its cells by address, indexed only where a shortcode or completion
-    // asks (see cellIndex), of which a file with the prefix of another's
-    // gives the same, as two CSV files' B2, which is warned of once
-    if (read.cells && !read.cells.keys().next().done) {
-      // By whole key, lowercased as cellIndex keys them, so a sheet-qualified
-      // `Results.B2` meets prefix=Results's `B2`
-      const mine: CellFile = { cells: read.cells, prefix, file: absolute, digits };
-      const earlier = cellFiles.find(other => cellsMeet(other, mine));
-      if (earlier) set.warnings.push('Cells of ' + file.path + ' have the addresses of cells of ' + earlier.file + ', which are used; give one of them a prefix=.');
-      cellFiles.push(mine);
-    }
+    // asks (see cellIndex)
+    if (read.cells) cellFiles.push({ cells: read.cells, prefix, file: absolute, path: file.path, digits });
   }
   for (const add of later) add();
   return set;
@@ -1502,7 +1496,7 @@ function recordKeyField(items: ValueTree[]): string | undefined {
 
 /** A file's cells by address, with its prefix, as cellIndex reads them,
  *  and their keys lowercased, found once as asked for */
-interface CellFile { cells: Map<string, Field>; prefix: string; file: string; digits?: FileDigits; lower?: Map<string, string> }
+interface CellFile { cells: Map<string, Field>; prefix: string; file: string; path: string; digits?: FileDigits; lower?: Map<string, string> }
 
 /** Where `field` is in its file, `file`, whose digits= is `digits` */
 function sourceIn(file: string, digits: FileDigits | undefined, field: Field): ValueSource;
@@ -1525,26 +1519,11 @@ function cellKeyOf(file: CellFile, lower: string): string | undefined {
   return file.lower.get(lower);
 }
 
-/** Whether `a` and `b` have a cell of one whole key lowercased, by the
- *  keys of the one that lists them without making their fields */
-function cellsMeet(a: CellFile, b: CellFile): boolean {
-  // None where neither prefix starts the other, as prefix=m1's and
-  // prefix=m2's, each of whose keys starts with its own, so no cell is
-  // looked for, as a large table's are many
-  const x = a.prefix.toLowerCase(), y = b.prefix.toLowerCase();
-  if (!x.startsWith(y) && !y.startsWith(x)) return false;
-  // Nor where the one of the shorter prefix is a table's addresses, none
-  // of which has the dot the rest of the longer has, as none's beside
-  // prefix=w2's
-  if (x !== y && (x.length < y.length ? a : b).cells instanceof AddressMap) return false;
-  const [listed, other] = a.cells instanceof LazyMap ? [b, a] : [a, b];
-  for (const key of listed.cells.keys()) if (cellKeyOf(other, (listed.prefix + key).toLowerCase()) !== undefined) return true;
-  return false;
-}
-
 /** The cells of `files`, in order, by their keys lowercased, as Excel reads
  *  addresses without regard to case, the first file's where two give one
- *  (see ValueSet.cells), each found as it's asked for */
+ *  (see ValueSet.cells), each found as it's asked for, as is whether
+ *  another file gives it, as two CSV files' B2, which only a shortcode
+ *  that names it is warned of (see resolveValue) */
 function cellIndex(files: CellFile[]): ValueSet['cells'] {
   type Cell = ValueSet['cells'] extends Map<string, infer C> ? C : never;
   const found = new Map<string, Cell>();
@@ -1555,7 +1534,12 @@ function cellIndex(files: CellFile[]): ValueSet['cells'] {
       const own = cellKeyOf(file, lower);
       if (own === undefined) continue;
       const field = file.cells.get(own)!;
-      found.set(lower, cell = { key: file.prefix + own, field, prefix: file.prefix, value: field.value, source: sourceIn(file.file, file.digits, field) });
+      const other = files.slice(files.indexOf(file) + 1).find(later => {
+        const key = cellKeyOf(later, lower);
+        return key !== undefined && (later.file !== file.file || key !== own);
+      });
+      found.set(lower, cell = { key: file.prefix + own, field, prefix: file.prefix, value: field.value, source: sourceIn(file.file, file.digits, field),
+        ...(other ? { files: [file.path, other.path] } : {}) });
       return cell;
     }
     return undefined;
@@ -3038,6 +3022,11 @@ export function resolveValue(set: ValueSet | undefined, key: string, options: Re
     if (!result.warnings.includes(warning)) result.warnings.unshift(warning);
   }
   for (const warning of unknown) result.warnings.push(warning);
+  // An address two files have, which may be the other's cell that's meant
+  // (those its format reads beside it, or that lo= and others name, are of
+  // the same file)
+  const files = shortcode === 'cell' ? set?.cells.get(key.toLowerCase())?.files : undefined;
+  if (files) result.warnings.push('Cell `' + key + '` is in ' + files.join(' and in ') + '. The first is used; give one of them a prefix=.');
   // A value from a file older than its analysis, shown, with a warning
   const stale = result.text !== undefined && result.source ? set?.stale.get(result.source.file) : undefined;
   if (stale && !result.warnings.includes(stale)) result.warnings.push(stale);
@@ -3745,11 +3734,6 @@ export class LazyMap<V> extends Map<string, V> {
     for (const [key, value] of this.entries()) callback(value, key, this);
   }
 }
-
-/** A table's cells by their addresses alone, as `B2`, none of which has a
- *  dot, so a file of a prefix this one's starts, as prefix=w2's beside
- *  none, gives none of their keys (see cellsMeet) */
-class AddressMap<V> extends LazyMap<V> {}
 
 /** A file's values set one by one, as a JSON file's are, kept as a layer
  *  in its place among the lazy files' (see layered) */
@@ -4482,7 +4466,7 @@ function rowKeysTo(all: RowKeys, end: number, rows: number): RowKeys {
  *  none */
 function cellsOnly(grid: TableGrid): FlatValues & { lazy: LazyTable } {
   const fields = new Map<number, Field>();
-  const cells = new AddressMap<Field>(address => {
+  const cells = new LazyMap<Field>(address => {
     const at = cellAt(address, grid);
     if (at < 0) return undefined;
     let field = fields.get(at);
@@ -5501,7 +5485,7 @@ function lazyTableParts(grid: TableGrid, headerRow: number | undefined, top: num
     return found;
   };
   // Every cell by its address, the header's and the key column's too
-  const cells = new AddressMap<Field>(address => {
+  const cells = new LazyMap<Field>(address => {
     const at = cellAt(address, grid);
     return at < 0 ? undefined : cellField(Math.floor(at / grid.stride), at % grid.stride);
   }, () => cellAddresses(grid));
