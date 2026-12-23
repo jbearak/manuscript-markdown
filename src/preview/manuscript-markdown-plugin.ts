@@ -1080,7 +1080,9 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
   if (sourceStart !== undefined) env.manuscriptInlineSourceBase = sourceStart;
   env.manuscriptInlineDepth = depth + 1;
   const previousInLinkText = env.inLinkText;
-  env.inLinkText = inLinkText(state);
+  // With `inLink`, the text is read at the state's linkLevel, which goes down
+  // where a link ends in it
+  if (!inLink) env.inLinkText = inLinkText(state);
   try {
     if (inLink) {
       // In a link around it, as a format highlight's text, where export reads

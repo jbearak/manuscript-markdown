@@ -147,7 +147,6 @@ describe('preview and export read the same inline syntax', () => {
     '[see @k][see @k][^1]',
     // Whose key is a cross-reference's, which is read alone
     '[see @fig-a][^1]',
-    '[see @fig-a][^1]',
     '[a [see @k][^1] b](u)',
     '[a ==[see @k][^1]== b](u)',
     '[see @k][^1]\n\n> [^1]: u',
@@ -194,7 +193,8 @@ describe('a citation with a prefix right before a note\'s reference', () => {
     ['S [a {++[see @k][^1]++}](u)', false],
     ['S [a {==b {++[see @k][^1]++}==}{>>c<<}](u)', false],
     ['S [a {~~b~>[see @k][^1]~~}](u)', false],
-    // And one after the link
+    // And one after the link, in a highlight around its end too
+    ['S <a href="x">==</a> [see @k][^1]==', true],
     ['S [a {++b++}](u) {++[see @k][^1]++}', true],
   ])('reads one in %s: %p', (markdown, cited) => {
     const md = createMarkdownItWithPlugin();

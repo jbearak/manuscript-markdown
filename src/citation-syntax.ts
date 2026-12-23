@@ -355,6 +355,13 @@ function linkAfter(state: StateInline, labelStart: number, close: number): boole
   return Boolean(references[md.utils.normalizeReference(label || src.slice(labelStart, close))]);
 }
 
+/** The ] that ends the text of the link the [ at `start` opens, as
+ *  markdown-it's link rule reads one, or -1 for no link */
+export function linkTextEnd(state: StateInline, start: number): number {
+  const close = state.md.helpers.parseLinkLabel(state, start, true);
+  return close !== -1 && linkAfter(state, start + 1, close) ? close : -1;
+}
+
 // What opensLinkPast reads each state's text with: a state of its own,
 // apart from the state markdown-it is reading, which no scan ahead may
 // change, as its backtick rule's cache assumes it reads its text once, in
