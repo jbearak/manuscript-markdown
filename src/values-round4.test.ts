@@ -160,15 +160,15 @@ describe('a format whose parts round to zero', () => {
 
   // The advice for each placeholder, and what following it shows
   test.each([
-    ['{p.value}', '0.0', '0.034', '{p.value:p,3}', '0.034'],
-    ['{p}', '0.0', '0.034', '{p:p,3}', '0.034'],
+    ['{p.value}', '0.0', '0.0041', '{p.value:p,3}', '0.004'],
+    ['{p}', '0.0', '0.0041', '{p:p,3}', '0.004'],
     ['{std.error}', '0.0', '0.0021', '{std.error:sig=2}', '0.0021'],
     ['{std.error:percent,0}', '0%', '0.0021', '{std.error:percent,sig=2}', '0.21%'],
-    ['{p.trend:percent,0}', '0%', '0.0041', '{p.trend:percent,sig=2}', '0.41%'],
+    ['{p.value:percent,0}', '0%', '0.0041', '{p.value:percent,sig=2}', '0.41%'],
     ['{est:2}', '0.00', '0.0012', '{est:sig=2}', '0.0012'],
   ])('%s is told to take its own digits, as the shortcode\'s don\'t reach it', (placeholder, zero, number, advised, fixed) => {
     const shown = (template: string, options = {}) => shownValue(
-      readValues('---\nvalues: t.csv digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error,p.value,p.trend\nx,0.0012,0.0021,0.034,0.0041\n' })),
+      readValues('---\nvalues: t.csv digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error,p.value\nx,0.0012,0.0021,0.0041\n' })),
       'x', { format: 'f', ...options });
     const warned = { text: zero, warning: 'x: `' + number + '` rounds to zero in this format. Give it its own digits in the template, as `' + advised + '`.' };
     expect(shown(placeholder)).toEqual(warned);
