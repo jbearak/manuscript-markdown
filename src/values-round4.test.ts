@@ -255,7 +255,7 @@ describe('--check', () => {
       await run(paper);
       fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1300, "m": 4}');
       await expect(run(paper, '--check', path.join(dir, 'paper.docx'))).rejects.toThrow('2 values in paper.docx differ from what the values files give now, so it was exported before the analysis changed.');
-      expect(errors).toEqual([paper + ':5:5: {{< var n >}} shows 1250 in paper.docx, and the files give 1300 now', paper + ':7:5: {{< var m >}} shows 3 in paper.docx, and the files give 4 now']);
+      expect(errors).toEqual([paper + ':5:5: {{< var n >}} shows 1250 in paper.docx, and the files give 1300 now', '    N = 1300.', paper + ':7:5: {{< var m >}} shows 3 in paper.docx, and the files give 4 now', '    M = 4.']);
     } finally {
       process.argv = argv;
       console.log = log;
@@ -295,7 +295,7 @@ describe('review fixes', () => {
       await run(paper);
       fs.writeFileSync(path.join(dir, 'r.json'), '{"n": 1300}');
       await expect(run(paper, '--check', path.join(dir, 'paper.docx'))).rejects.toThrow('1 value in paper.docx differs');
-      expect(errors).toEqual([paper + ':7:5: {{< var n >}} shows 1250 in paper.docx, and the files give 1300 now']);
+      expect(errors).toEqual([paper + ':7:5: {{< var n >}} shows 1250 in paper.docx, and the files give 1300 now', '    N = 1300.']);
     } finally {
       process.argv = argv;
       console.log = log;

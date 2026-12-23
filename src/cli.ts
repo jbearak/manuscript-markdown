@@ -353,7 +353,7 @@ Options:
   --output <path>                 Output file path
   --force                         Overwrite outputs, replacing symlinks with files
   --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/MD)
-  --check <docx>                  Check that a .docx's values match what the values files give now (MD)
+  --check <docx>                  List a .docx's values that differ from what the values files give now, each with its sentence (MD)
   --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, or md with values and includes filled in (default: docx, or pdf for a .pdf --output)
@@ -531,30 +531,27 @@ async function runCheckValues(options: CliOptions) {
   if (!fs.existsSync(docxPath)) throw new Error('File not found: ' + docxPath);
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
   const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
-  const { warning, checked, stale } = await staleWarning(options, docx, markdown, options.inputPath, path.basename(docxPath));
-  // Each value that differs on its own line, where its shortcode is, in the
-  // paper or a section, as other warnings are, or the .docx's name where
-  // neither has it now
-  // By the shortcodes the text reads, not one in code or an example
-  const { scanValues } = await import('./lsp/crossref-language');
-  const { placeOf, shownIn } = await import('./value-resolve');
-  const places = new Map<string, string>();
-  const changed = new Set(stale?.map(({ src }) => src));
-  const { within } = await paperValues(changed.size ? markdown : '', options.inputPath, fileResolver());
-  const inPaper = shownIn(within);
-  const paper: import('./value-resolve').NamedText = { file: options.inputPath, text: markdown };
-  for (const source of changed.size ? [paper, ...within.sections] : []) {
-    for (const usage of scanValues(source.text)) {
-      if (!inPaper(source, usage)) continue;
-      const src = source.text.slice(usage.start, usage.end);
-      if (changed.has(src) && !places.has(src)) places.set(src, placeOf(source, usage.start));
+  const name = path.basename(docxPath);
+  const { checkDocxValues } = await import('./value-staleness');
+  const resolver = await valuesResolver(options, markdown, options.inputPath);
+  const { warning, checked, stale } = await checkDocxValues(docx, markdown, options.inputPath, resolver, name);
+  if (stale?.length) {
+    // Each value that differs where its shortcode is, in the paper or a
+    // section, as other warnings are, then the sentence it's in with the new
+    // number, or under the .docx's name where neither has it now
+    const { placeOf } = await import('./value-resolve');
+    const { changedSentences } = await import('./value-context');
+    const { set, within } = await paperValues(markdown, options.inputPath, resolver);
+    const { sentences, elsewhere } = changedSentences({ file: options.inputPath, text: markdown }, stale, set, within);
+    const line = (place: string, { src, shown, now }: import('./value-staleness').StaleValue) =>
+      console.error(place + ': ' + src + ' shows ' + shown + ' in ' + name + (now === undefined ? ', and no file gives it now' : ', and the files give ' + now + ' now'));
+    for (const { values, sentence } of sentences) {
+      for (const { source, offset, value } of values) line(placeOf(source, offset), value);
+      console.error('    ' + sentence);
     }
-  }
-  for (const { src, shown, now } of stale ?? []) {
-    console.error((places.get(src) ?? path.basename(docxPath)) + ': ' + src + ' shows ' + shown + ' in ' + path.basename(docxPath) + (now === undefined ? ', and no file gives it now' : ', and the files give ' + now + ' now'));
+    for (const value of elsewhere) line(name, value);
   }
   // The list printed above, so the error only counts them
-  const name = path.basename(docxPath);
   if (stale?.length) throw new Error((stale.length === 1 ? '1 value in ' + name + ' differs' : stale.length + ' values in ' + name + ' differ') + ' from what the values files give now, so it was exported before the analysis changed.');
   if (warning) throw new Error(warning);
   console.log(checked === 0 ? name + ' has no values.' : checked === 1 ? 'The value in ' + name + ' matches what the values files give now.' : 'The ' + checked + ' values in ' + name + ' match what the values files give now.');

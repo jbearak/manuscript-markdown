@@ -115,7 +115,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--tracked-change-attribution` | DOCX→MD | Keep each tracked change's author and time as [attribution](criticmarkup.md#change-attribution) after it | `false` |
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
 | `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools), included section and included table filled in, for other tools. It's written even with value warnings: a value with a warning is still filled in where it has text, and only one that can't be read stays as its shortcode; add `--strict` to write nothing then | — |
-| `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, and fail if any does | — |
+| `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, each with [the sentence it's in](values.md#staying-current), and fail if any does | — |
 | `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:`, or `sections/methods.md:3:10:` for one in an included section | `false` |
 | `--read-rds` | both | Read `.rds` [values files](values.md#from-an-rds-file) and [embedded tables](embedded-tables.md#r-rds) by running your own `Rscript`, from your `PATH` or where R's installers put it. Needs R 4.4.0 or later, or an older one with its fix for .rds files. Only for files you trust, as opening one can run code it holds | `false` |
 | `--help` | both | Show help message | — |
