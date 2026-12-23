@@ -444,7 +444,7 @@ When the analysis writes its file again, the preview and the editor show the new
 Under each value, `--check` prints its sentence, or its table row, with the new numbers. Look there for words such as "rose" or "either way" that may no longer hold:
 
 ```text
-paper.md:7:36: {{< var y2020.rate >}} shows 41.2 in paper.docx, and the files give 38.9 now
+paper.md:7:46: {{< var y2020.rate >}} shows 41.2 in paper.docx, and the files give 38.9 now
     The rate rose from 40.1 to 38.9, so either way it's above the target.
 ```
 

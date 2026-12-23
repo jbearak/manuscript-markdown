@@ -31,7 +31,7 @@ describe('the sentence around a changed value', () => {
   });
 
   test('goes past the period of an abbreviation of capitals, in emphasis or in brackets', () => {
-    for (const text of ['In Washington, D.C. the rate that the U.N. Population Division gives is ' + A + '.', 'Calls after 5 p.m. CET rose to ' + A + '.', 'What Smith *et al.* 2020 report is ' + A + '.', 'The rate (in the U.S.) 2020 is ' + A + '.', 'As *Sec.* 4 shows, it is ' + A + '.', 'Run `x. Y` for ' + A + '.', 'It {--fell. Then it--} rose to ' + A + '.']) {
+    for (const text of ['In Washington, D.C. the rate that the U.N. Population Division gives is ' + A + '.', 'Calls after 5 p.m. CET rose to ' + A + '.', 'What Smith *et al.* 2020 report is ' + A + '.', 'The rate (in the U.S.) 2020 is ' + A + '.', 'As **Fig. 2** and *Sec.* 4 show, it is ' + A + '.', 'The "Dr. Smith" rate of J.S. Mill, Ph.D. Student, is ' + A + '.', 'It fell to an avg. ' + A + '.', 'To "Do you want more?" ' + A + ' said yes.', 'As Sec. 4 shows, it is ' + A + '.', 'Run `x. Y` for ' + A + '.', 'It {--fell. Then it--} rose to ' + A + '.']) {
       expect(sentences('Before. ' + text + ' After.\n')).toEqual([[A, text.replace(A, '0.5')]]);
     }
   });
@@ -41,6 +41,13 @@ describe('the sentence around a changed value', () => {
       expect(sentences('Before. ' + text + ' After.\n')).toEqual([[A, 'The rate rose to 0.5, either way.']]);
     }
     expect(sentences('{>>Right?<<} It is ' + A + '. {>>B<<}\n\n`{>>` is code. It is ' + B + '.\n')).toEqual([[A, 'It is 0.5.'], [B, 'It is 1.45.']]);
+  });
+
+  test('is told apart from HTML comments, headings, frontmatter and a comment\'s own shortcode', () => {
+    expect(sentences('---\ntitle: Methods. Section\n---\nIt rose <!-- Check. Now --> to ' + A + '.[^1] Next.\n\n[^1]: Of ' + B + '.\n')).toEqual([[A, 'It rose to 0.5.[^1]'], [B, 'Of 1.45.']]);
+    expect(sentences('Results of ' + B + '\n---\nIt fell to ' + A + '.\n***\nMore.\n')).toEqual([[B, 'Results of 1.45'], [A, 'It fell to 0.5.']]);
+    expect(changedSentences({ file: 'p.md', text: 'Text {>>of ' + A + '<<}.\n\n| a |\n|---|\n| ' + A + ' |\n' }, stale, set).sentences.map(({ values, sentence }) => [values[0].offset, sentence])).toEqual([[44, '0.5']]);
+    expect(sentences('![Rates to ' + A + '. End.](a(1).png){#fig-b}\n')).toEqual([[A, 'Rates to 0.5.']]);
   });
 
   test('goes on past a wrapped line that starts as a list item or a caption does', () => {

@@ -24,7 +24,7 @@ const GRID_BORDER = /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/;
 const MARKERS = /^(?:[ \t]*(?:>|#{1,6}[ \t]+|[-+*][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+|\[\^[^\]\s]+\]:[ \t]*|\[![A-Za-z]+\]|:[ \t]+))+/;
 /** What a period may end without ending the sentence: an abbreviation, as
  *  p.m. or Fig., or an initial */
-const ABBREVIATION = /(?:^|[\s([{*_"'\u201c\u2018])(?:(?:[A-Z]\.)*[A-Z]|vs|cf|al|etc|ca|approx|nos?|vol|pp?|figs?|tab|eqs?|refs?|secs?|chap|ch|app|suppl|eds?|est|inc|ltd|co|corp|dept|univ|govt|dr|mr|mrs|ms|prof|st|jr|sr|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$/i;
+const ABBREVIATION = /(?:^|[\s([{*_"'\u201c\u2018\u2013\u2014/-])(?:(?:[A-Z][a-z]?\.)*[A-Z]|vs|cf|al|etc|ca|approx|avg|max|min|nos?|vol|pp?|figs?|tab|eqn?s?|refs?|secs?|chap|ch|app|suppl|eds?|est|inc|ltd|co|corp|dept|univ|govt|dr|mr|mrs|ms|prof|st|jr|sr|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$/i;
 
 /** A paragraph, a cell or a table's row, as offsets, `row` with the parts of
  *  it that aren't one after another, as a grid table's cells of many lines */
@@ -77,10 +77,11 @@ function blocksOf(text: string): { blocks: Block[]; code: CodeRegion[] } {
   return { blocks: blocks.sort((a, b) => a.start - b.start), code };
 }
 
-/** The comments of `text`, and the marks of the text they're on, outside code */
-function commentsIn(text: string): CodeRegion[] {
-  const out: CodeRegion[] = [];
-  if (!/\{(?:>>|[#/])/.test(text)) return out;
+/** The comments of `text`, HTML's in a line too, and the marks of the text
+ *  they're on, outside code */
+function commentsIn(text: string): (CodeRegion & { html?: boolean })[] {
+  const out: (CodeRegion & { html?: boolean })[] = [];
+  if (!/\{(?:>>|[#/])|<!--/.test(text)) return out;
   const state = { src: text, posMax: text.length };
   const code = computeMarkdownRegions(text, {
     html: 'all', inlineBlocks: true,
@@ -90,10 +91,16 @@ function commentsIn(text: string): CodeRegion[] {
     },
   }).codeRegions;
   let next = 0;
-  for (const { index } of text.matchAll(/\{(?=>>|[#/]|x\})/g)) {
+  for (const { index, 0: opener } of text.matchAll(/\{(?=>>|[#/]|x\})|<!--/g)) {
     if (index < (out.at(-1)?.end ?? 0)) continue;
     while (next < code.length && code[next].end <= index) next++;
     if (code[next]?.start <= index) continue;
+    if (opener === '<!--') {
+      // One that starts its line can be an include or a table's setting
+      const end = text.indexOf('-->', index);
+      if (end >= 0 && text.slice(text.lastIndexOf('\n', index) + 1, index).trim()) out.push({ start: index, end: end + 3, html: true });
+      continue;
+    }
     const span = criticSpanAt(state, index);
     if (span?.kind === 'comment' || span?.kind === 'range_end' || span?.kind === 'range_start' && !span.id.startsWith('#')) out.push({ start: index, end: span.end });
   }
@@ -116,11 +123,12 @@ function sentencesOf(text: string): CodeRegion[] {
   let start = 0;
   let from = 0;
   let depth = 0;
-  for (const match of text.matchAll(/[.!?]["'\u201d\u2019)\]}*_]*(?=\s+["'\u201c\u2018([{*_]*[\p{Lu}\d])/gu)) {
+  for (const match of text.matchAll(/[.!?]["'\u201d\u2019)\]}*_]*(?:\[\^[^\]\s]+\])*(?=\s+["'\u201c\u2018([{*_]*[\p{Lu}\d])/gu)) {
     const end = match.index + match[0].length;
     for (const c of text.slice(from, end)) depth = '([{'.includes(c) ? depth + 1 : ')]}'.includes(c) ? Math.max(0, depth - 1) : depth;
     from = end;
-    if (depth || match[0][0] === '.' && ABBREVIATION.test(text.slice(Math.max(start, match.index - 40), match.index + 1))) continue;
+    // A quoted question, `"More?" 40% said`, goes on
+    if (depth || /^[?!].*["'\u201d\u2019]/.test(match[0]) && /^\s+\d/.test(text.slice(end, end + 9)) || match[0][0] === '.' && ABBREVIATION.test(text.slice(Math.max(start, match.index - 40), match.index + 1))) continue;
     out.push({ start, end });
     start = end;
   }
@@ -143,10 +151,9 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
   const shown = within && shownIn(within);
   for (const source of [paper, ...within?.sections ?? []]) {
     const { text } = source;
-    const usages = scanValues(text);
-    if (!usages.some(({ start, end }) => bySrc.has(text.slice(start, end)))) continue;
-    // Each shortcode as a number, so none of its characters end a sentence,
-    // and each comment as a word, or as spaces where sentences are told apart
+    // Each comment as a word, or as spaces where sentences are told apart,
+    // and each shortcode as a number, so nothing in them ends a sentence
+    const comments = text.includes('{{<') ? commentsIn(text) : [];
     let masked = maskFrontmatter(text);
     const mask = (regions: readonly CodeRegion[], by: string) => {
       let out = '', from = 0;
@@ -157,8 +164,11 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
       }
       masked = out + masked.slice(from);
     };
+    mask(comments.filter(({ html }) => !html), 'x');
+    // Before HTML's comments go, as one can start HTML that shows no value
+    const usages = scanValues(masked);
+    if (!usages.some(({ start, end }) => bySrc.has(text.slice(start, end)))) continue;
     mask(usages, '0');
-    const comments = commentsIn(masked);
     mask(comments, 'x');
     const { blocks, code } = blocksOf(masked);
     mask(comments, ' ');
@@ -191,7 +201,7 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
         if (!block.sentences) {
           start += MARKERS.exec(masked.slice(start, end))?.[0].length ?? 0;
           // A figure's caption, without its path
-          const figure = /^[ \t]*!\[([\s\S]*)\]\([^()]*\)(?:\{[^{}]*\})?\s*$/.exec(masked.slice(start, end));
+          const figure = /^[ \t]*!\[([\s\S]*)\]\((?:[^()]|\([^()]*\))*\)(?:\{[^{}]*\})?\s*$/.exec(masked.slice(start, end));
           if (figure && usage.end <= masked.lastIndexOf('](', end)) {
             start = masked.indexOf('![', start) + 2;
             end = start + figure[1].length;
