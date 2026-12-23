@@ -5,6 +5,9 @@
 // shows the same numbers without reading `values:`.
 // -----------------------------------------------------------
 
+import { computeLineStarts } from './code-regions';
+import type { LineOrigin, MarkdownSection, PaperInSections } from './embed-preprocess';
+import { lineCount } from './line-map';
 import { scanValues } from './lsp/crossref-language';
 import { resolveValue, type ValueSet } from './values';
 
@@ -52,15 +55,59 @@ interface Blocks { blanks: number[]; grid: Map<number, boolean> }
  *  shortcode's start, its file's issue's line, or the `values:` key's */
 export interface LocatedWarning { message: string; located: string }
 
-/** The warnings of `markdown`'s values in `set`, each where it is, in its
- *  file `file`, as a compiler gives them, for the CLI and CI */
-export function locatedValueWarnings(markdown: string, set: ValueSet, file: string): LocatedWarning[] {
+/** A Markdown file and the name it's told of by, and a section's own path */
+export interface NamedText { file: string; text: string; path?: string }
+
+/** `offset` in `source`, as a compiler gives it: `file:line:col` */
+export function placeOf(source: NamedText, offset: number): string {
+  const before = source.text.slice(0, offset);
+  return source.file + ':' + before.split('\n').length + ':' + (offset - before.lastIndexOf('\n'));
+}
+
+/** Whether the paper `within` shows the shortcode at `start` to `end` of a
+ *  section, by the file, line and text of each its assembled text shows, or
+ *  of the paper itself, which has no `path` */
+export function shownIn({ assembled, origins }: Pick<PaperInSections, 'assembled' | 'origins'>): (source: { path?: string; text: string }, usage: { start: number; end: number }) => boolean {
+  let shown: Set<string> | undefined;
+  const starts = new Map<string, number[]>();
+  const keyOf = ({ path, line }: LineOrigin, src: string) => line + ' ' + src + ' ' + path;
+  return ({ path, text }, { start, end }) => {
+    if (path === undefined) return true;
+    if (!shown) {
+      shown = new Set();
+      let line = 0, from = 0;
+      for (const usage of scanValues(assembled)) {
+        line += lineCount(assembled.slice(from, usage.start)) - 1;
+        from = usage.start;
+        if (origins[line]) shown.add(keyOf(origins[line], assembled.slice(usage.start, usage.end)));
+      }
+    }
+    let lines = starts.get(path);
+    if (!lines) starts.set(path, lines = computeLineStarts(text));
+    // The last line that starts at or before it
+    let low = 0, high = lines.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >> 1;
+      if (lines[middle] <= start) low = middle;
+      else high = middle;
+    }
+    return shown.has(keyOf({ path, line: low }, text.slice(start, end)));
+  };
+}
+
+/** A paper's sections, each with the name it's told of by */
+export type NamedSections = PaperInSections & { sections: (MarkdownSection & NamedText)[] };
+
+/** The warnings of `markdown`'s values in `set`, and of those in the files
+ *  it includes, `within.sections`, which show in the same set, each where it
+ *  is, in its file, `file` for `markdown`, for the CLI and CI. Not one of a
+ *  section where the paper doesn't show it (see shownIn). */
+export function locatedValueWarnings(markdown: string, set: ValueSet, file: string, within?: NamedSections): LocatedWarning[] {
+  const paper: NamedText = { file, text: markdown };
   const out: LocatedWarning[] = [];
   const seen = new Set<string>();
-  const add = (offset: number, message: string) => {
-    const before = markdown.slice(0, offset);
-    const line = before.split('\n').length;
-    const located = file + ':' + line + ':' + (offset - (before.lastIndexOf('\n') + 1) + 1) + ': ' + message;
+  const add = (offset: number, message: string, source: NamedText = paper) => {
+    const located = placeOf(source, offset) + ': ' + message;
     if (seen.has(located)) return;
     seen.add(located);
     out.push({ message, located });
@@ -74,9 +121,13 @@ export function locatedValueWarnings(markdown: string, set: ValueSet, file: stri
   for (const issue of set.issues) add(lineStart(issue.line), issue.message);
   const key = /^values:/m.exec(markdown);
   for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
-  for (const usage of scanValues(markdown)) {
-    if (usage.problem) { add(usage.start, markdown.slice(usage.start, usage.end) + ': ' + usage.problem); continue; }
-    for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning);
+  const shown = within && shownIn(within);
+  for (const source of [paper, ...within?.sections ?? []]) {
+    for (const usage of scanValues(source.text)) {
+      if (shown && !shown(source, usage)) continue;
+      if (usage.problem) { add(usage.start, source.text.slice(usage.start, usage.end) + ': ' + usage.problem, source); continue; }
+      for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning, source);
+    }
   }
   return out;
 }

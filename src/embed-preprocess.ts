@@ -104,6 +104,10 @@ export interface EmbedResolver {
   rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
 }
 
+/** The Markdown file and the line in it, from 0, that a line of the
+ *  assembled paper comes from */
+export interface LineOrigin { path: string; line: number }
+
 export interface EmbedOptions {
   maxDtaFileSize?: number;
   /** The editor needs section labels without loading external data tables. */
@@ -116,6 +120,9 @@ export interface EmbedOptions {
   /** What the document's embeds may still read and write, including all
    * nested documents, tables and notes. */
   cellBudget?: EmbedBudget;
+  /** Filled in with where each line of the output is written, for those a
+   *  Markdown file has */
+  origins?: LineOrigin[];
 }
 
 /** What a document's embeds may still do: write `left` cells and line
@@ -763,7 +770,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   const parentNotes: string[] = [];
   const noteOwners = new Map<string, string[]>();
   const duplicates = new Set<string>();
-  const append = (source: string, path: string, notes: string[], parent?: { line: number; indent: string; note?: string }) => {
+  const append = (source: string, path: string, notes: string[], parent?: { line: number; indent: string; note?: string; firstLine: number }) => {
     const { line: parentLine, indent = '' } = parent ?? {};
     const lines = source.split('\n');
     const folder = parentLine === undefined ? '' : folderOf(path);
@@ -781,6 +788,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       }
       if (embeds[next]?.line !== i) {
         push(indent + lines[i], from, folder);
+        if (options?.origins) options.origins[result.length - 1] = { path, line: (parent?.firstLine ?? 0) + i };
         continue;
       }
       const { directive, startCol, source: comment, note } = embeds[next++];
@@ -800,7 +808,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
-        const { absolutePath, identity, markdown: child } = loaded;
+        const { absolutePath, identity, markdown: child, firstLine } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
@@ -813,7 +821,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           push('', from);
         }
         context.active.add(identity);
-        append(child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote });
+        append(child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
         boundaries.push({ line: result.length, indent: inNote ? continuation : '' });
@@ -879,7 +887,7 @@ interface EmbedContext {
   addedBlockEnds: number;
 }
 
-type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; absolutePath: string; identity: string } | { error: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; firstLine: number; absolutePath: string; identity: string } | { error: string };
 
 function embedError(directive: EmbedDirective, message: string) {
   return { error: 'Error: could not embed ' + directive.path + ' \u2014 ' + message };
@@ -897,6 +905,38 @@ export function rdsEmbedsOf(markdown: string, documentPath: string, resolver: Em
     rdsJson: path => { found.add(path); return undefined; },
   }, documentPath);
   return [...found];
+}
+
+/** A Markdown file a document includes, by its absolute path, and its text
+ *  as written, its frontmatter too */
+export interface MarkdownSection { path: string; text: string }
+
+/** A paper's sections, once each, and the paper with them in place, each of
+ *  its lines with where it's written, which tells what it shows of them, as
+ *  an include in a comment's text shows nothing */
+export interface PaperInSections { sections: MarkdownSection[]; assembled: string; origins: LineOrigin[] }
+
+/** The Markdown files `markdown` includes, and those they do, in the order
+ *  export reads them, so a problem in one is told of there */
+export function markdownSectionsOf(markdown: string, documentPath: string, resolver: EmbedResolver): PaperInSections {
+  const origins: LineOrigin[] = [];
+  if (!HAS_EMBED.test(markdown)) return { sections: [], assembled: markdown, origins };
+  const found = new Map<string, MarkdownSection>();
+  // Each path read, with its section's, the first by which its file was
+  // included, as a link to it or another case may name it too
+  const pathOf = new Map<string, string>();
+  const assembled = preprocessEmbeds(markdown, {
+    ...resolver,
+    readFile: (path, maxBytes, target) => {
+      const data = resolver.readFile(path, maxBytes, target);
+      if (data && !found.has(target ?? path)) found.set(target ?? path, { path, text: normalizeNewlines(new TextDecoder().decode(data)) });
+      if (data) pathOf.set(path, found.get(target ?? path)!.path);
+      return data;
+    },
+  }, documentPath, { markdownOnly: true, origins });
+  // forEach passes over the gaps, the lines no file has
+  origins.forEach(origin => { origin.path = pathOf.get(origin.path) ?? origin.path; });
+  return { sections: [...found.values()], assembled, origins };
 }
 
 function errorHtml(message: string): string {
@@ -993,7 +1033,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
       case '.md':
       case '.qmd': {
         const markdown = normalizeNewlines(new TextDecoder().decode(data));
-        const body = markdown.slice(frontmatterRange(markdown)?.bodyStart ?? 0);
+        const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
+        const body = markdown.slice(bodyStart);
         if (identity === undefined) return { html: resolveMdTables(body, text), absolutePath };
         if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
         // Each line needs a source map entry. Count before splitting so
@@ -1005,7 +1046,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         const end = closingBlockAtEnd(body);
         if (end) context.addedBlockEnds++;
         const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
-        return { markdown: section, identity, absolutePath };
+        return { markdown: section, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
       }
       case '.dta':
         return { html: dtaParser().parseDta(data, directive, maxDtaFileSize, text) };
