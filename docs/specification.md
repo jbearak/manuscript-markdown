@@ -1194,7 +1194,7 @@ Separate keys with semicolons even after a prefix. Write `[e.g., @smith2020; @jo
 
 A prefix is plain text. Punctuation such as `=` or `<` is fine, but if the text before the first key contains Markdown formatting, such as code, emphasis, or CriticMarkup, the brackets stay ordinary text. So do brackets whose text before the first key starts an equation or code that runs past the `]` and on in a link's text: `[$a @smith2020]$](url)` is a link around the equation, as Pandoc reads it. To keep a character literal, escape it with a backslash, as in `[see \*also\* @smith2020]`.
 
-A paragraph can start with a citation and a colon, as `[@smith2020]: text` or `[see @smith2020]: https://example.com`. As in Pandoc, brackets with a citation in them never define a [reference link](https://spec.commonmark.org/0.31.2/#reference-link), even before a URL. To name someone in such a link's label, escape the `@` wherever you write the label, as in `[follow \@jane]: https://example.com`.
+A paragraph can start with a citation and a colon, as `[@smith2020]: text` or `[see @smith2020]: https://example.com`. As in Pandoc, brackets with a citation's key in them never define a [reference link](https://spec.commonmark.org/0.31.2/#reference-link), even before a URL. To name someone in such a link's label, escape the `@` wherever you write the label, as in `[follow \@jane]: https://example.com`.
 
 Keys, locators and suffixes are read as written, not as Markdown. In Word, a suffix shows as written, a tag such as `<b>` or a straight quote too. Zotero's citation processor formats a prefix's tags and quotes, as `<i>see</i>` in italics, and a tag around a locator's word, as `<sup>2</sup>`, which is part of the locator.
 

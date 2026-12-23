@@ -103,8 +103,8 @@ for (const eol of ['\n', '\r\n', '\r']) {
 		// is defined (see opensLinkPast). A label with a key defines none.
 		const text = [
 			'Body [see $a @local]$][l] and [^a][^b]', '', '[g]: https://global.example', '',
-			'[^a]: [see $a @local]$][l] and [see $a @global]$][g]. [@one]', '',
-			'    [l]: https://local.example', '',
+			'[^a]: [see $a @local]$][l] and [see $a @global]$][g]. [@one] [see $a @fig-x]$][m]', '',
+			'    [l]: https://local.example', '\t[m]: https://local.example/map', '',
 			'[^b]: [see $a @local]$][l] and [see $a @global]$][g].', '', '\t[@two]',
 		].join(eol);
 		expect(scanCrossRefs(text)).toEqual([]);

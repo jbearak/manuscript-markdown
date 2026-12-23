@@ -53,6 +53,10 @@ describe('a paragraph that starts with a citation and a colon', () => {
     expect(renderWithPlugin('[see ` @smith2020]: text')).toContain('data-citekeys="smith2020');
   });
 
+  test('is kept as text with code in a prefix, which makes it no citation', () => {
+    expect(renderWithPlugin('[`git` @smith2020]: https://example.com')).toContain('<code>git</code> @smith2020]: <a href="https://example.com">');
+  });
+
   test('is kept with a cross-reference', () => {
     expect(renderWithPlugin('[@fig-map]: text')).toContain('@fig-map');
     expect(computeMarkdownRegions('[@fig-map]: text', { inlineBlocks: true }).inlineBlocks).toHaveLength(1);
