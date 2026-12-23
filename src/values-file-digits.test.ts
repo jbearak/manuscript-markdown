@@ -127,7 +127,29 @@ describe('digits= on a values file', () => {
     const set = read('values: e.csv digits=1\nvalue-format-mine: "{est}, p = {p.value:p,3}"');
     expect(shownValue(set, 'age.p.value', { style: 'p', digits: '3' })).toEqual({ text: '0.034' });
     expect(shownValue(set, 'age', { format: 'mine' })).toEqual({ text: '41.2, p = 0.034' });
-    expect(shownValue(set, 'age', { format: 'p', digits: '3' })).toEqual({ text: 'p < 0.1' });
+    expect(shownValue(set, 'age', { format: 'p', digits: '3' })).toEqual({ text: 'p = 0.034' });
+  });
+
+  // The default is for estimates, and would show 0.0342 and 0.0004 alike,
+  // as < 0.1
+  test.each(['values: e.csv digits=1', 'values: e.csv\nvalue-digits: 1', 'values: e.csv digits=0\nvalue-digits: 1'])('leaves a p-value shown as one its digits: %s', settings => {
+    const set = read(settings + '\nvalue-format-mine: "{est} {p.value:p} {p.value:p2} {p.value:gtsummary} {p.value:p,1}"\nvalue-format-bare: "{p.value}"');
+    const tiny = read(settings, { '/paper/e.csv': CSV.replace('0.0342', '0.0004') });
+    for (const style of ['p', 'p2', 'gtsummary']) {
+      expect(shownValue(tiny, 'age.p.value', { style })).toEqual({ text: '< 0.001' });
+      expect(shownValue(tiny, 'E2', { style }, 'cell')).toEqual({ text: '< 0.001' });
+    }
+    expect(shownValue(set, 'age.p.value', { style: 'p' })).toEqual({ text: '0.034' });
+    expect(shownValue(set, 'age.p.value', { style: 'p', digits: '1' })).toEqual({ text: '< 0.1' });
+    expect(shownValue(set, 'age', { format: 'p' })).toEqual({ text: 'p = 0.034' });
+    expect(shownValue(tiny, 'age', { format: 'p' })).toEqual({ text: 'p < 0.001' });
+    expect(shownValue(set, 'age', { format: 'apa' })).toEqual({ text: '41.25, 95% CI [39.86, 43.00], p = .034' });
+    expect(shownValue(set, 'age', { format: 'apa', digits: '0' })).toEqual({ text: '41, 95% CI [40, 43], p = .034' });
+    expect(shownValue(set, 'age', { format: 'nejm' }).text).toBe('41.25 (95% CI, 39.86 to 43.00); P=0.03');
+    expect(shownValue(set, 'age', { format: 'mine', digits: '2' })).toEqual({ text: '41.25 0.034 0.03 0.034 < 0.1' });
+    // With no style, nothing says it's a p-value, so it rounds, with a warning at zero
+    expect(shownValue(set, 'age.p.value', {}).warning).toContain('rounds to 0');
+    expect(shownValue(set, 'age', { format: 'bare' }).warning).toContain('rounds to zero');
   });
 
   test('reaches JSON, YAML and Excel files, a list of two limits, and an Excel cell\'s format', () => {
