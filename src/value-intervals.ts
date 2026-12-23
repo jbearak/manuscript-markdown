@@ -36,6 +36,10 @@ export interface ResolvedValue {
   parts: Map<string, { name: string; source: ValueSource }>;
   warnings: string[];
   missing?: boolean;
+  /** Of a missing value that may be in files that couldn't be read: those,
+   *  and why it shows its shortcode, which isn't among the warnings, as the
+   *  files' are */
+  unread?: { files: string[]; message: string };
 }
 
 function candidate(name: string, field: Field): Candidate {

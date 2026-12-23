@@ -131,6 +131,9 @@ export interface ValueSet {
   /** The values files listed that couldn't be read, as written: not
    *  found, too large, on another machine, or not valid */
   unread: string[];
+  /** Those files, with the prefix their keys would have, and whether they'd
+   *  have cells. A key that no file gives may be in one (see unreadFor). */
+  unreadFiles: { path: string; prefix: string; cells: boolean }[];
   /** Why each .rds file listed gives no values, or none yet, and the
    *  prefix its keys would have, which a key no file gives is warned with */
   rdsWaits: { prefix: string; message: string }[];
@@ -365,6 +368,7 @@ function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: st
     warnings: issues.map(issue => issue.message),
     dependencies: [paper.path, ...given.dependencies],
     unread: paper.problem ? [file.path] : given.unread,
+    unreadFiles: paper.problem ? [{ path: file.path, prefix: '', cells: true }] : given.unreadFiles,
     strict: given.strict || own.strict,
   });
 }
@@ -590,7 +594,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Whether a file so far gives a row or value an earlier one does with
   // another value
   let crossed = false;
-  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), beside, conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], rdsWaits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), beside, conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], unreadFiles: [], rdsWaits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
@@ -657,6 +661,12 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
+    const unread = () => {
+      set.unread.push(file.path);
+      // Of a kind none reads, it may have cells
+      const reader = valueReaderFor(file.path);
+      set.unreadFiles.push({ path: file.path, prefix: file.prefix ? file.prefix + '.' : '', cells: !reader || !!reader.table });
+    };
     const issue = (message: string) => {
       set.issues.push({ line: file.line, message });
       set.warnings.push(message);
@@ -676,7 +686,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Not a file of a format none reads, which isn't read at all
     const reader = valueReaderFor(file.path);
     if (!reader) {
-      set.unread.push(file.path);
+      unread();
       set.warnings.push('Values file ' + file.path + ' isn\'t JSON, YAML, CSV, TSV, Excel (.xlsx), Stata (.dta) or R (.rds), by its extension, so it wasn\'t read.');
       continue;
     }
@@ -693,25 +703,25 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     // Not a file on another machine, whose read would connect to it, as
     // an embed's isn't (see isForeignNetworkPath)
     if (isForeignNetworkPath(absolute, documentPath)) {
-      set.unread.push(file.path);
+      unread();
       set.warnings.push('Values file ' + file.path + ' is on another machine, so it wasn\'t read.');
       continue;
     }
     // The bytes readValues read already
     const bytes = prefetched ? prefetched[index] : readListed(resolver, absolute);
     if (bytes === TOO_LARGE) {
-      set.unread.push(file.path);
+      unread();
       set.warnings.push('Values file ' + file.path + ' is larger than ' + maxBytesOf(absolute) / 1_048_576 + ' MB, so it wasn\'t read.');
       continue;
     }
     if (typeof bytes === 'string') {
-      set.unread.push(file.path);
+      unread();
       set.warnings.push(bytes);
       set.rdsWaits.push({ prefix: file.prefix ? file.prefix + '.' : '', message: bytes });
       continue;
     }
     if (!bytes) {
-      set.unread.push(file.path);
+      unread();
       set.warnings.push('Values file ' + file.path + ' couldn\'t be read.');
       continue;
     }
@@ -723,7 +733,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       read = { error: (error as Error).message };
     }
     if ('error' in read) {
-      set.unread.push(file.path);
+      unread();
       set.warnings.push('Values file ' + file.path + ' isn\'t valid ' + reader.name + ': ' + read.error);
       continue;
     }
@@ -2913,9 +2923,29 @@ export interface ValueOptions extends Mapping { digits?: string; format?: string
  *  it, with any warning about the options */
 export function shownValue(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode = 'var'): { text?: string; warning?: string } {
   const result = resolveValue(set, key, options, shortcode);
-  const warning = result.missing && !options.format ? undefined : result.warnings.join(' ');
+  const warning = result.missing && !options.format ? undefined : [...(result.unread ? [result.unread.message] : []), ...result.warnings].join(' ');
   return { ...(result.text !== undefined ? { text: result.text } : {}), ...(warning ? { warning } : {}) };
 }
+
+/** The files that couldn't be read that a key no file gives may be in,
+ *  whose warnings then stand for the key's */
+function unreadFor(set: ValueSet, key: string, shortcode: ValueShortcode): string[] {
+  // A row, or a list, that a file gives, which shows nothing by its key alone
+  if (shortcode === 'var' && (set.rows.has(key) || set.entry(key))) return [];
+  return set.unreadFiles.filter(({ prefix, cells }) => shortcode === 'cell' ? cells && key.toLowerCase().startsWith(prefix.toLowerCase()) : key.startsWith(prefix))
+    .map(({ path }) => path);
+}
+
+/** The one warning for the values that may be in files that couldn't be
+ *  read, each with those files (see ResolvedValue.unread) */
+export function unreadValuesWarning(values: readonly NonNullable<ResolvedValue['unread']>[]): string {
+  const one = values.length === 1;
+  return (one ? '1 value' : values.length + ' values') + ' may be in ' + [...new Set(values.flatMap(({ files }) => files))].join(' or ') + ', so '
+    + (one ? 'it shows its shortcode.' : 'they show their shortcodes.');
+}
+
+const notGiven = (set: ValueSet | undefined, key: string, shortcode: ValueShortcode) => (shortcode === 'cell' ? 'Cell ' : 'Value ')
+  + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.' + (shortcode === 'var' && set ? missingHint(set, key) : '');
 
 function resolveWithoutHints(set: ValueSet | undefined, key: string, options: Record<string, string>, shortcode: ValueShortcode): ResolvedValue {
   const row = shortcode === 'var' ? set?.rows.get(key) : undefined;
@@ -2941,8 +2971,11 @@ function resolveWithoutHints(set: ValueSet | undefined, key: string, options: Re
     result.missing = true;
     // Perhaps in an .rds file R hasn't read
     const waits = shortcode === 'var' && set?.rdsWaits.filter(wait => key.startsWith(wait.prefix)).map(wait => wait.message);
-    if (waits && waits.length) result.warnings.push([...new Set(waits)].join(' '));
-    else result.warnings.push((shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in any file frontmatter `values:` lists, so it shows its shortcode.' + (shortcode === 'var' && set ? missingHint(set, key) : ''));
+    const files = set ? unreadFor(set, key, shortcode) : [];
+    if (files.length) {
+      result.unread = { files, message: waits && waits.length ? [...new Set(waits)].join(' ')
+        : (shortcode === 'cell' ? 'Cell ' : 'Value ') + '`' + key + '` isn\'t in a values file that could be read, so it shows its shortcode.' };
+    } else result.warnings.push(notGiven(set, key, shortcode));
   } else {
     const shown = shownValueText(set, key, options, shortcode);
     result.text = shown.text;
@@ -3107,6 +3140,9 @@ function resolveHinted(set: ValueSet | undefined, key: string, options: Record<s
     const example = set.rows.get(column)?.column && rowExample(set, column);
     if (example) {
       result.missing = false;
+      // A file that was read gives the row, so the key is listed
+      if (result.unread) result.warnings.unshift(notGiven(set, key, shortcode));
+      delete result.unread;
       result.warnings.push('Try ' + column + ' with format=' + example.format + '.');
     }
   }

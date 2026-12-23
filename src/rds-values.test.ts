@@ -41,8 +41,8 @@ const runs = (): string[][] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8')
 const converter = (options: Partial<RdsConverterOptions> = {}) => createRdsConverter({ dir: cache, rscript: () => rscript, maxBytes: MAX_VALUES_FILE_BYTES, maxCells: MAX_EMBED_CELLS, ...options });
 /** What `{{< var key >}}` shows of `model.rds`, or its warning */
 function shows(resolver: ReturnType<typeof createEmbedFileCache>['resolver'], key = 'n', listed = 'model.rds'): string {
-  const { text, warnings } = resolveValue(readValues('---\nvalues: ' + listed + '\n---\n', paper, resolver), key, {});
-  return text ?? warnings.join(' ');
+  const { text, warnings, unread } = resolveValue(readValues('---\nvalues: ' + listed + '\n---\n', paper, resolver), key, {});
+  return text ?? unread?.message ?? warnings.join(' ');
 }
 function reading(options: Partial<RdsConverterOptions> = {}, access: () => RdsAccess = () => 'on') {
   let made = 0;
