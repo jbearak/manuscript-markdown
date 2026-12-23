@@ -253,6 +253,10 @@ These 23 styles are available without downloading:
 
 The Chicago note styles use the Chicago Manual of Style 18th-edition identifiers. Existing documents may continue to use `chicago-fullnote-bibliography` (mapped to `chicago-notes-bibliography`) or `chicago-note-bibliography` (mapped to `chicago-shortened-notes-bibliography`). These legacy identifiers remain accepted but are not shown in selectors or completions. A DOCX roundtrip normalizes them to the corresponding Chicago 18 identifier.
 
+### Space before a citation
+
+Write a space before a citation as usual. A few styles, such as `american-physics-society`, add their own, and export and the preview then show only yours.
+
 ### Style resolution
 
 When the converter needs a CSL style, it checks in order:

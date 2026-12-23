@@ -187,6 +187,7 @@ export interface MdRun {
   // Citation specific
   keys?: string[];          // citation keys for [@key1; @key2]
   modifiers?: CitationModifiers[]; // aligned with keys
+  afterSpace?: boolean;     // whether whitespace, or nothing, is before it on its line (see markCitationSpaces in md-to-docx.ts)
   // Cross-reference specific: text of a cross-reference's Markdown, as @fig-map, which a caption's REF field shows (see crossRefXml)
   crossRef?: { key: string; form: CrossRefSource['form'] };
   // A value's shortcode as written, as {{< var m1.age >}}, with its key and
