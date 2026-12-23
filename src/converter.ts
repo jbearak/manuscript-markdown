@@ -7729,6 +7729,9 @@ export interface DocumentContentResult {
    *  their first items (see captionParagraphOf), which readCaptions
    *  reads with their pictures */
   captionParagraphs?: Map<ContentItem, CaptionParagraph>;
+  /** The first items of those and of the body's other paragraphs with a SEQ
+   *  field, as a caption with a comment on it (see valuesLeftInAltText) */
+  captionItems: Set<ContentItem>;
   /** Paragraphs of spaces and tabs alone before the content, which count
    *  among export's paragraphs (see dropBlankParagraphText) */
   leadingBlankParagraphs?: number;
@@ -8495,7 +8498,7 @@ export async function extractDocumentContent(
 ): Promise<DocumentContentResult> {
   const zip = data instanceof JSZip ? data : await loadZip(data);
   const parsed = await readZipXml(zip, 'word/document.xml');
-  if (!parsed) { return { content: [] }; }
+  if (!parsed) { return { content: [], captionItems: new Set() }; }
   readLineEnds(parsed);
 
   // Parse relationships and numbering definitions
@@ -8520,6 +8523,7 @@ export async function extractDocumentContent(
 
   const content: ContentItem[] = [];
   const captionParagraphs = new Map<ContentItem, CaptionParagraph>();
+  const captionItems = new Set<ContentItem>();
   // The comments whose ranges are open, but not replies or those without a
   // body (see commentBodies), and those that started past the most, which
   // are read where they end (see MOST_OPEN_COMMENT_RANGES)
@@ -9394,6 +9398,7 @@ export async function extractDocumentContent(
             && (needsPara || targetLenBeforePara === 0 || target[targetLenBeforePara - 1].type === 'para') && target.length > targetLenBeforePara + (needsPara ? 1 : 0)) {
             const caption = captionParagraphOf(paraChildren, !!customStyle);
             if (caption) captionParagraphs.set(target[targetLenBeforePara], caption);
+            if (caption || holdsSeqField(paraChildren)) captionItems.add(target[targetLenBeforePara]);
           }
           if (paraMarkRevision && canJoinTrackedBreak && !inBibliographyField && (target.length > targetLenBeforePara || emptyMarked)) {
             trackedParaMark = { revision: paraMarkRevision, target, end: target.length };
@@ -9461,7 +9466,7 @@ export async function extractDocumentContent(
     endSection(content, fence, sectionBreakOrdinal);
   }
   settleDiagrams(content, imageFiles);
-  return { content, zoteroBiblData, imageEntries: imageFiles.entries.length > 0 ? imageFiles.entries : undefined, leadingBlankParagraphs, ...(captionParagraphs.size > 0 ? { captionParagraphs } : {}) };
+  return { content, zoteroBiblData, imageEntries: imageFiles.entries.length > 0 ? imageFiles.entries : undefined, leadingBlankParagraphs, captionItems, ...(captionParagraphs.size > 0 ? { captionParagraphs } : {}) };
 }
 
 // The elements of a caption's paragraph export wouldn't write as Word has
@@ -9710,13 +9715,15 @@ function captionText(caption: readonly ContentItem[]): CaptionText {
 }
 
 /** `caption`, with each value's field's result as export wrote it, whatever
- *  a coauthor made of it since */
+ *  a coauthor made of it since, and without what they inserted, a value
+ *  they pasted too */
 function withValuesAsExported(caption: readonly ContentItem[]): ContentItem[] {
   const out: ContentItem[] = [];
+  const written = new Set(caption.flatMap(item => item.type === 'text' && item.value && item.revision?.type !== 'addition' ? [item.value] : []));
   let last: ValueFieldPayload | undefined;
   for (const item of caption) {
     const value = item.type === 'text' ? item.value : undefined;
-    if (!value && item.type === 'text' && item.revision?.type === 'addition') continue;
+    if (!value && item.type === 'text' && item.revision?.type === 'addition' || value && !written.has(value)) continue;
     if (!value) out.push(item);
     else if (value !== last) out.push({ ...item as TextItem, text: value.shown, revision: undefined });
     last = value;
@@ -9732,31 +9739,57 @@ function exportedAlt(caption: readonly ContentItem[]): string | undefined {
   const text = captionText(withValuesAsExported(caption));
   const markdown = captionMarkdown(text);
   const shown = new Map([...text.written.values()].map(value => [value.src, value.shown]));
-  return markdown === undefined ? undefined : figureImageRun(markdown, 'fig-x')?.figure?.altWithValues?.(({ src }) => shown.get(src) ?? src);
+  const run = markdown === undefined ? undefined : figureImageRun(markdown, 'fig-x');
+  return run?.figure?.altWithValues?.(({ src }) => shown.get(src) ?? src) ?? run?.figure?.alt ?? run?.imageAlt;
 }
 
-/** Warnings of each picture in `content` that import read no caption for
- *  whose alt text export wrote from a caption with a value, which stayed a
- *  paragraph beside it, as with a comment on it: the alt text keeps the
- *  number, as no alt text shows a value */
-function valuesLeftInAltText(content: readonly ContentItem[]): string[] {
-  const warnings: string[] = [];
-  const squashed = (text: string) => text.replace(/\s+/g, '');
-  content.forEach((image, at) => {
-    if (image.type !== 'image' || image.figure || !image.alt) return;
-    let end = at + 2;
-    while (end < content.length && !isStructuralBoundaryItem(content[end])) end++;
-    let before = at - 1;
-    while (before > 0 && !isStructuralBoundaryItem(content[before - 1])) before--;
-    for (const paragraph of [content.slice(at + 1, end), content.slice(before, at)]) {
-      const values = paragraph.flatMap(item => item.type === 'text' && item.value ? [item.value] : []);
-      const text = values.length === 0 ? '' : withValuesAsExported(paragraph).map(item => item.type === 'text' ? item.text : item.type === 'math' ? item.latex : '').join('');
-      if (!text || !squashed(text).endsWith(squashed(image.alt))) continue;
-      const shown = [...new Set(values)].map(value => value.shown + ' for ' + value.src).join(', ');
-      warnings.push('The alt text of ' + image.src + ' keeps its caption\'s numbers as text, which won\'t follow the values files: ' + shown + '. Import kept the caption as a paragraph.');
-      return;
+/** Whether a paragraph's nodes hold a SEQ field, as a caption's number is */
+function holdsSeqField(nodes: XmlNode[]): boolean {
+  return nodes.some(node => Object.keys(node).some(key => key === 'w:instrText' ? /^\s*SEQ\s/i.test(nodeText(asXmlNodes(node[key])))
+    : key === 'w:fldSimple' && /^\s*SEQ\s/i.test(getAttr(node, 'instr')) || key !== ':@' && key !== '#text' && holdsSeqField(asXmlNodes(node[key]))));
+}
+
+/** The numbers alt text `alt` has of the values in a caption's items, each
+ *  as `1.23 for {{< var x >}}`, not as part of a longer number or word, or
+ *  undefined for none */
+function valuesInAltText(alt: string, caption: readonly ContentItem[]): string | undefined {
+  const has = (shown: string): boolean => {
+    for (let at = alt.indexOf(shown); at >= 0; at = alt.indexOf(shown, at + 1)) {
+      if (!/[\p{L}\p{N}][.,]?$/u.test(alt.slice(Math.max(0, at - 3), at)) && !/^[.,]?[\p{L}\p{N}]/u.test(alt.slice(at + shown.length, at + shown.length + 3))) return true;
     }
-  });
+    return false;
+  };
+  const values = new Map(caption.flatMap(item => item.type === 'text' && item.value ? [[item.value.src, item.value.shown] as const] : []));
+  return [...values].filter(([src, shown]) => shown.trim() && shown !== src && has(shown)).map(([src, shown]) => shown + ' for ' + src).join(', ') || undefined;
+}
+
+/** Whether most words of alt text `alt` are the caption's, as where export
+ *  wrote it from the caption, whose words a coauthor changed since, and not
+ *  a description of its own */
+function wordsOfCaption(alt: string, caption: readonly ContentItem[]): boolean {
+  const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const known = new Set(words(withValuesAsExported(caption).map(item => item.type === 'text' ? item.text : ' ').join('')));
+  const own = words(alt);
+  return own.filter(word => known.has(word)).length * 2 > own.length;
+}
+
+/** Warnings of each picture in `content` whose caption, one of `captions` by
+ *  its first item, import kept as a paragraph beside it, as with a comment
+ *  on it, and whose alt text has the numbers of the caption's values: they
+ *  stay numbers, as alt text of no caption's shows no value */
+function valuesLeftInAltText(content: readonly ContentItem[], captions: ReadonlySet<ContentItem>): string[] {
+  const warnings: string[] = [];
+  for (let start = 0; start < content.length; start++) {
+    if (!captions.has(content[start])) continue;
+    let end = start + 1;
+    while (end < content.length && !isStructuralBoundaryItem(content[end])) end++;
+    for (const image of [content[start - 1], content[end + 1]]) {
+      const shown = image?.type === 'image' && !image.figure ? valuesInAltText(image.alt, content.slice(start, end)) : undefined;
+      if (shown === undefined) continue;
+      warnings.push('The alt text of ' + (image as { src: string }).src + ' has its caption\'s numbers as text, which won\'t follow the values files: ' + shown + '. Import kept the caption as a paragraph.');
+      break;
+    }
+  }
   return warnings;
 }
 
@@ -10199,7 +10232,11 @@ function readCaptions(
     // keeps the fig-alt in its fence.
     const supplied = isCaptionText(image.alt) || (imageFormatMapping?.get(image.rId) === 'md' && candidate.caption.some(item => item.type === 'citation'));
     image.figure = { label: labelOf(candidate, n, 'fig'), caption, number: candidate.number, ...(!image.diagram && supplied && image.alt !== readAlt ? { alt: image.alt } : {}) };
-    target(candidate, text, image.figure.label, image);
+    // Alt text of the caption as it was, before a coauthor changed its words
+    const { alt, label } = image.figure;
+    const shown = alt !== undefined && wordsOfCaption(alt, candidate.caption) ? valuesInAltText(alt, candidate.caption) : undefined;
+    if (shown !== undefined) text.warnings.push('The fig-alt of {#' + label + '} has its caption\'s numbers as text, which won\'t follow the values files: ' + shown + '. Without a fig-alt, the alt text is the caption\'s.');
+    target(candidate, text, label, image);
   });
   tablesRead.forEach(({ candidate, table: item, text, caption }, n) => {
     item.caption = { label: labelOf(candidate, n, 'tbl'), caption, number: candidate.number };
@@ -22497,7 +22534,7 @@ async function convertDocxWith(
   for (const name of [figCapStyle, tblCapStyle]) {
     if (name) captionStyles.add(contentOptions.storedStyleNames?.get(customStyleId(name)) ?? name);
   }
-  const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs } = await extractDocumentContent(zip, zoteroCitations, keyMap, { ...contentOptions, captionStyles });
+  const { content: docContent, zoteroBiblData, leadingBlankParagraphs, captionParagraphs, captionItems } = await extractDocumentContent(zip, zoteroCitations, keyMap, { ...contentOptions, captionStyles });
   // Before anything copies the items or writes text from them
   const linkTargetBudget = { left: MAX_LINK_TARGET_TEXT };
   chargeLinkTargets(docContent, linkTargetBudget);
@@ -22536,7 +22573,7 @@ async function convertDocxWith(
         return styled;
       } : undefined)
     : {};
-  const valuesInAltText = valuesLeftInAltText(docContent);
+  const altTextWarnings = valuesLeftInAltText(docContent, captionItems);
   // Each REF field's result that goes to a caption, as a cross-reference
   // to it, and the captions' labels, which Word's text that reads as one
   // is escaped for
@@ -22577,7 +22614,7 @@ async function convertDocxWith(
   // Each value's field's result, as its shortcode, in the body and the
   // notes as they're written, with their images (see withImages), each
   // through a placeholder of its own (see valuePlaceholderKey)
-  const valueWarnings: string[] = [...captionsRead.valueWarnings ?? [], ...valuesInAltText];
+  const valueWarnings: string[] = [...captionsRead.valueWarnings ?? [], ...altTextWarnings];
   const valuesWritten = new Map<string, { src: string; shown: string }>();
   for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
   const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));

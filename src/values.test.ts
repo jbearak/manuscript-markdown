@@ -391,7 +391,31 @@ describe('Word round trip', () => {
       const back = await convertDocx(await edited(docx, xml => xml.replace(/(<w:r><w:t[^>]*>N is )/, '<w:commentRangeStart w:id="0"/>$1')));
       expect(back.markdown).toContain('Figure 1: N is {{< var x digits=2 >}}');
       expect(back.markdown).toContain('![N is 1.23](a.png)');
-      expect(back.warnings).toContain('The alt text of a.png keeps its caption\'s numbers as text, which won\'t follow the values files: 1.23 for {{< var x digits=2 >}}. Import kept the caption as a paragraph.');
+      expect(back.warnings).toContain('The alt text of a.png has its caption\'s numbers as text, which won\'t follow the values files: 1.23 for {{< var x digits=2 >}}. Import kept the caption as a paragraph.');
+      // Not of a picture beside a paragraph that's no caption
+      const { docx: plain } = await captioned('![two](a.png){width=1 height=1}\n\nGroup {{< var y >}}');
+      expect((await convertDocx(plain)).warnings).toEqual([]);
+    });
+
+    test('a caption whose words a coauthor changed, untracked, keeps the old alt text, with a warning', async () => {
+      const { docx } = await captioned(figure('Teh rate is {{< var x digits=2 >}}'));
+      const back = await convertDocx(await edited(docx, xml => xml.replace('>Teh rate is </w:t>', '>The rate is </w:t>')));
+      expect(back.markdown).toBe(FRONT + figure('The rate is {{< var x digits=2 >}}', ' fig-alt="Teh rate is 1.23"') + '\n');
+      expect(back.warnings).toContain('The fig-alt of {#fig-1} has its caption\'s numbers as text, which won\'t follow the values files: 1.23 for {{< var x digits=2 >}}. Without a fig-alt, the alt text is the caption\'s.');
+      // Not a description of its own
+      const own = await captioned(figure('The rate is {{< var x digits=2 >}}', ' fig-alt="A line climbs from 0 to 1.23 over ten years"'));
+      expect((await convertDocx(own.docx)).warnings).toEqual([]);
+    });
+
+    test('a field a coauthor pasted in, tracked, adds no fig-alt', async () => {
+      const field = /<w:r><w:fldChar w:fldCharType="begin"\/><\/w:r><w:r><w:instrText xml:space="preserve"> ADDIN MANUSCRIPT_VALUE.*?<w:fldChar w:fldCharType="end"\/><\/w:r>/;
+      const { docx } = await captioned(figure('A {{< var x digits=2 >}} b'));
+      let pasted = '';
+      const twice = await convertDocx(await edited(docx, xml => xml.replace(field, run => run + (pasted = '<w:ins' + BY + run + '</w:ins>'))));
+      expect(twice.markdown).toBe(FRONT + figure('A {{< var x digits=2 >}}{++{{< var x digits=2 >}}++} b') + '\n');
+      const { docx: plain } = await captioned(figure('Plain *b*'));
+      const once = await convertDocx(await edited(plain, xml => xml.replace(/(<w:r>(?:(?!<w:r>).)*Plain <\/w:t><\/w:r>)/, run => run + pasted)));
+      expect(once.markdown).toContain(figure('Plain {++{{< var x digits=2 >}}++}*b*'));
     });
 
     test('a tracked change to other text leaves the captions as text, with their shortcodes', async () => {
