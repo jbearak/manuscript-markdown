@@ -183,11 +183,11 @@ describe('a comment nested in a highlight or a revision', () => {
   });
 
   it.each([
-    ['plain', 'Seen{==[@doe2020]==}{>>c<<} on.', 'Seen {==[@doe2020]==}{>>c<<} on.'],
-    ['highlighted', 'Seen{====[@doe2020]====}{>>c<<} on.', 'Seen {====[@doe2020]====}{>>c<<} on.'],
-  ])('puts the space before a %s citation opening its range outside it', async (_, text, back) => {
+    ['plain', 'Seen{==[@doe2020]==}{>>c<<} on.'],
+    ['highlighted', 'Seen{====[@doe2020]====}{>>c<<} on.'],
+  ])('puts no space before a %s citation opening its range', async (_, text) => {
     const { docx } = await exportParts(text);
-    expect(await imported(docx)).toBe(back);
+    expect(await imported(docx)).toBe(text);
   });
 
   it('covers its text inside an insertion, without a highlight', async () => {

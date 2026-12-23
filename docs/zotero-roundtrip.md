@@ -257,6 +257,8 @@ The Chicago note styles use the Chicago Manual of Style 18th-edition identifiers
 
 Write a space before a citation as usual. A few styles, such as `american-physics-society`, add their own, and export and the preview then show only yours.
 
+For a style that puts the number right after the text, as `health.¹`, write `health.[@smith2020]`. Import adds no space of its own: the Markdown has one before a citation only where the Word file does.
+
 ### Style resolution
 
 When the converter needs a CSL style, it checks in order:

@@ -31,7 +31,7 @@ import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
-import { criticPayloadRanges, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
+import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
@@ -1190,9 +1190,8 @@ export class RunsAfter {
       const item = items[k];
       if (item?.type !== 'text' || item.href || !revisionsEqual(item.revision, self.revision)
         || !commentSetsEqual(item.commentIds, self.commentIds) || (color && highlightColorOf(item) !== color)) {
-        // A highlighted note reference's ==, but not a citation's, which a
-        // space goes before (see citationSeparator)
-        const highlighted = !color && item?.type === 'footnote_ref'
+        // A highlighted note reference's or citation's ==
+        const highlighted = !color && (item?.type === 'footnote_ref' || item?.type === 'citation')
           && !!highlightColorOf(item) && revisionsEqual(item.revision, self.revision) && commentSetsEqual(item.commentIds, self.commentIds);
         end = (highlighted ? '==' : '') + ' ';
         break;
@@ -1730,9 +1729,7 @@ export type ContentItem =
       crossRefResult?: ContentItem[]; // the items of the REF field's result it stands for as Markdown, as `@fig-map` (see resolveCrossRefs)
       value?: ValueFieldPayload; // the value's field whose result it is, the same for each item of it (see resolveValueFields), or PAGE_BREAK_ALONE
     }
-  // noLeadingSpace: preserve the spacing in a caption or at the start of
-  // a paragraph after a tracked break, which some views join to the last
-  | { type: 'citation'; text: string; commentIds: Set<string>; pandocKeys: string[]; revision?: RevisionInfo; formatting?: RunFormatting; noLeadingSpace?: boolean }
+  | { type: 'citation'; text: string; commentIds: Set<string>; pandocKeys: string[]; revision?: RevisionInfo; formatting?: RunFormatting }
   | TableItem
   | {
       type: 'para';
@@ -4216,8 +4213,8 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
  *  wrapFormatting writes delimiters: bold's and italic's inside the
  *  whitespace at the edges of what they hold, and a highlight's ==, as
  *  text, which has no tag, around the rest where it joins its neighbours'
- *  (`joins`), with the whitespace inside, which joinHighlights,
- *  keepHtmlCellSpaces and citationSeparator read there. A brace, a ~, a backtick, and an = next
+ *  (`joins`), with the whitespace inside, which joinHighlights
+ *  and keepHtmlCellSpaces read there. A brace, a ~, a backtick, and an = next
  *  to another or at the run's edge, or any in a highlight, which the
  *  grammar and navigation would read as CriticMarkup, strikethrough, code,
  *  or a highlight with the == around it, or no highlight, are references. */
@@ -4445,8 +4442,6 @@ function flankClass(code: number): number {
  * text with a highlight, whose marks this rewrites.
  */
 function resolveEmphasis(markdown: string, track?: { positions: number[]; resolved: number[] }): string {
-  // A highlight's close alone has its mark where a substitution's side
-  // kept it (see resolveSide)
   if (!markdown.includes(EMPHASIS_CLOSE) && !markdown.includes(HIGHLIGHT_OPEN) && !markdown.includes(HIGHLIGHT_JOIN_OPEN)
     && !markdown.includes(HIGHLIGHT_CLOSE)) {
     if (track) track.resolved = [...track.positions];
@@ -5967,25 +5962,23 @@ function trailingBreakOf(before: string, piece: string, after: string): Trailing
  *  blocks end the paragraph, whose break is then at its end, as <br>, as
  *  at any paragraph's end, where a \ would be text, and each starts after
  *  a blank line. The index of the last item they hold is returned, and
- *  true. Last is the Markdown written for the comments, which the
- *  Markdown returned ends with, so they're read without the rest of it
- *  (see noteHiddenComments) */
+ *  true. */
 function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, opts: InlineRangeOpts | undefined, comment: string, rest: () => { line: string; raw: string; payloads: string[]; last: number }, block = comment,
-  blocks?: () => { text: string; through: number } | undefined): [string, number, boolean | undefined, string] {
-  if (!trailing || trailing.after !== out) return [out + comment, -1, undefined, comment];
+  blocks?: () => { text: string; through: number } | undefined): [string, number, boolean | undefined] {
+  if (!trailing || trailing.after !== out) return [out + comment, -1, undefined];
   const { line, raw, payloads, last } = rest();
-  if (opts?.cell) return [out + payloads[0], last, undefined, payloads[0]];
+  if (opts?.cell) return [out + payloads[0], last, undefined];
   // The spaces and tabs the line starts with, which go as references,
   // after which no block starts (see lineStartsAfterBreaks)
-  if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw).includes(3)) return [out + comment, -1, undefined, comment];
+  if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw).includes(3)) return [out + comment, -1, undefined];
   if (readsCommentsInline((opts?.heading ? '# ' : '') + 'x<br>' + line, payloads, false, opts?.heading) && !/\S/.test(outsideComments(payloads.join('')))) {
-    return [trailing.before + '<br>' + payloads[0], last, undefined, payloads[0]];
+    return [trailing.before + '<br>' + payloads[0], last, undefined];
   }
   const forms = opts?.forms;
   const held = forms && blocks?.();
-  if (!forms || !held) return [out + block, -1, undefined, block];
+  if (!forms || !held) return [out + block, -1, undefined];
   forms.used = true;
-  return [trailing.before + '<br>\n\n' + held.text, held.through, true, held.text];
+  return [trailing.before + '<br>\n\n' + held.text, held.through, true];
 }
 
 /** The hidden comments of segment[from] to `end`, the end of its
@@ -10082,9 +10075,6 @@ function readCaptions(
   }
 
   function captionItem(item: ContentItem): ContentItem {
-    // Keep Word's spacing, including a superscript against punctuation.
-    // A space added by citationSeparator would fail the read-back check.
-    if (item.type === 'citation') return { ...item, noLeadingSpace: true };
     // Export writes missing items in their own text run, plus a note for
     // each key. Preserve those brackets too, but keep literal ones escaped.
     if (item.type !== 'text' || item.value || item.href || item.formatting.code || !item.text.startsWith('[')) return item;
@@ -10093,7 +10083,7 @@ function readCaptions(
     const inner = item.text.slice(1, end);
     const missing = missingKeys ??= missingCitationKeys(content);
     if (!bracketKeys(inner).every(key => missing.has(key))) return item;
-    return { ...item, type: 'citation', pandocKeys: inner.split('; '), noLeadingSpace: true };
+    return { ...item, type: 'citation', pandocKeys: inner.split('; ') };
   }
 
   function captionCandidate(paragraph: CaptionParagraph, start: number, end: number): Candidate | undefined {
@@ -11237,9 +11227,8 @@ function bareLinkReadsBack(before: string, address: string, closer: string, foll
  *  ![text](url), and where a note's [^1] does that a ( comes right after,
  *  in the link the note is in or outside one, as in ![^1](x), as a
  *  citation's [@key] in the text is escaped after one (see
- *  escapeMarkdownChars). A note's [^1] before anything else stays one
- *  after a !, and so does a citation's, which goes after a space (see
- *  citationSeparator). Spans of a tracked change keep apart at a ! before
+ *  escapeMarkdownChars), and where a citation of Word's does, as in
+ *  ![@key](x). Either before anything else stays one after a !. Spans of a tracked change keep apart at a ! before
  *  a link or a note (canJoinSpans), so only text in none runs into one, or
  *  text written in one span with what comes next (`side`), as on a side of
  *  a substitution, which has none of its own, in a link's text or in a
@@ -11259,13 +11248,14 @@ function escapeBangBeforeLink(markdown: string, segment: ContentItem[], index: n
   };
   const k = nonEmpty(index + 1);
   const next = segment[k];
-  if (k >= end || next.type !== 'text' && next.type !== 'image' && next.type !== 'footnote_ref' && !(next.type === 'math' && !next.display)) return markdown;
+  if (k >= end || next.type !== 'text' && next.type !== 'image' && next.type !== 'footnote_ref' && next.type !== 'citation' && !(next.type === 'math' && !next.display)) return markdown;
   // A link that starts there, not the one the text is in
-  const startsLink = next.href !== undefined && (next.href !== item.href || next.link !== item.link);
+  const href = next.type === 'citation' ? undefined : next.href, link = next.type === 'citation' ? undefined : next.link;
+  const startsLink = href !== undefined && (href !== item.href || link !== item.link);
   const at = nonEmpty(k + 1);
   const after = at < end ? segment[at] : undefined;
-  const noteBeforeParen = next.type === 'footnote_ref' && after?.type === 'text' && after.text.startsWith('(')
-    && after.href === next.href && after.link === next.link;
+  const noteBeforeParen = (next.type === 'footnote_ref' || next.type === 'citation') && after?.type === 'text' && after.text.startsWith('(')
+    && after.href === href && after.link === link;
   // A tracked change's delimiters come between them, but for one of part of
   // a link of several runs, which go inside its text, after its [. In an
   // HTML table's cell, a link is its tag, which a ! makes nothing of.
@@ -11429,7 +11419,9 @@ function appendRevised(
     && (!readsMarkdown || disjoint(literal, before.kinds) && disjoint(before.literal, delimiterKinds(text, true)))
     && (join === 'space' || before.join === 'space'
       ? /\s/.test(before.lastChar) || /^\s/.test(text)
-      : canJoinSpans(before.lastChar, text) || canJoinAtHighlight(before, text));
+      : canJoinSpans(before.lastChar, text) || canJoinAtHighlight(before, text)
+        // A citation after sentence punctuation, or another, as in {++text.[@key]++}
+        || item.type === 'citation' && text.startsWith('[') && /[.,;:?\]"'\u2019\u201D]/.test(before.lastChar));
   // eslint-disable-next-line no-control-regex
   const highlightEnd = /([\u0006\u000F])==(?:\{[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\})?$/.exec(text)?.[1];
   const span = wrapWithRevision(text, revision);
@@ -11563,290 +11555,6 @@ function canJoinAtHighlight(before: RevisionSpan, after: string): boolean {
   return /[\p{L}\p{N}]/u.test(before.lastChar) && (after.startsWith('==' + HIGHLIGHT_OPEN) || after.startsWith('==' + HIGHLIGHT_JOIN_OPEN));
 }
 
-const CRITIC_OPENERS: Record<string, string> = { '++': '{++', '--': '{--', '~~': '{~~', '==': '{==', '<<': '{>>' };
-
-/** Where the CriticMarkup that ends at `end` with `closer` opens, no earlier
- *  than `from`, past spans of the same kind nested in it, as a comment's
- *  replies are, and the closers of spans appendRevised joined; -1 if it
- *  doesn't. */
-function criticSpanStart(text: string, opener: string, closer: string, from: number, end: number): number {
-  let depth = 0;
-  for (let i = end - closer.length; i >= from; i--) {
-    if (text.startsWith(closer, i) && text[i + closer.length] !== SPAN_JOIN) depth++;
-    else if (text.startsWith(opener, i) && --depth === 0) return i;
-  }
-  return -1;
-}
-
-/** The hidden comments of a paragraph's Markdown, which Word hides: where
- *  each starts, by where it ends (see lastVisibleChar), and one the Markdown
- *  leaves open at its end, while it does: where it starts and ends, its
- *  Markdown, and the last three characters of that, which an end may start
- *  in. The next comment's Markdown, written right after it, goes on in it,
- *  as the two comments Word split <!-- x<!-- a --> into read as one. Once
- *  one holds Markdown that isn't a comment, or the paragraph's Markdown
- *  before one holds what notePlainMarkdown wasn't told of (`mixed`), no
- *  more are noted. `plain` is where the Markdown ends while all of it came
- *  from Word's text and the comments noted, and `lineStart` whether it ends
- *  at a line's start, the paragraph's or one after a line end, past spaces
- *  and tabs alone. A heading's or a table cell's start is none, as its text
- *  goes after its # or |, and it holds only inline Markdown (see
- *  beginsHtmlBlock). */
-interface HiddenComments { starts: Map<number, number>; plain: number; lineStart: boolean; open?: { start: number; end: number; text: string; tail: string }; mixed?: true }
-
-/** Notes in `hidden` that the Markdown from `from` to `to`, `piece`, was
- *  just written for Word's text: its runs, which escapeMarkdownChars escapes
- *  for what comes after them, and their formatting's delimiters, which
- *  close in them, or a line break, with no tracked change or link around
- *  it. That's Markdown that leaves nothing open that a later <!-- would be
- *  read in, as code, a link or CriticMarkup. Any other Markdown before a
- *  hidden comment in the paragraph, as an image's, a field's, math, a
- *  note's reference, a link, CriticMarkup, a comment's range or body, ID
- *  syntax or an HTML block, keeps that comment and those after it from
- *  being noted (see noteHiddenComments), as what's not told of here is.
- *  The renderers only add to the end of their Markdown, but where a
- *  comment's line break goes as <br> (see breakBeforeComment), so where
- *  `plain` is the Markdown's length, nothing else has been written. Whether
- *  the piece leaves the Markdown at a line's start, as a line break does,
- *  is noted too, as a comment there would start a block. A line Word's text
- *  starts goes on in the paragraph, as import escapes what would start a
- *  block there, as \> and \<div>. */
-function notePlainMarkdown(hidden: HiddenComments, from: number, to: number, piece: string): void {
-  if (hidden.plain !== from) return;
-  hidden.plain = to;
-  const end = Math.max(piece.lastIndexOf('\n'), piece.lastIndexOf('\r'));
-  hidden.lineStart = (end !== -1 || hidden.lineStart) && /^[ \t]*$/.test(piece.slice(end + 1));
-}
-
-/** Notes in `hidden` the comments in `written`, the Markdown of a hidden
- *  comment just written at `at` in a paragraph's, as export reads them,
- *  which hides them: each from its <!-- to its end as markdown-it reads it
- *  inline, past a -> or --!> in it, and in an HTML table's cell as the
- *  browser reads it, to a --> or --!>. Only while all the paragraph's
- *  Markdown before it is Word's text and the comments noted (see
- *  notePlainMarkdown), where `before`, its length before this comment's
- *  Markdown, is `plain`, and the hidden comments' Markdown holds nothing
- *  but comments and whitespace, which is all export then reads it as, and
- *  no line end, each piece of one Word split included. A line end in one
- *  would let its next line start a block or end the paragraph, as a blank
- *  line does, which export then shows the rest of. Nor where its Markdown
- *  starts a line, after a line break or at the paragraph's start, where a
- *  <!-- starts a block, as where breakBeforeComment kept the break or put
- *  the comments in blocks of their own (`held`). Where it wrote <br> for
- *  the break (`at` isn't `before`), the comment goes on the line before,
- *  after the <br>, which starts no block, as more follows it on its line,
- *  and breakBeforeComment has read that line as export reads its comments.
- *  Anything else in theirs is text Word hid with them, which shows once
- *  export reads it, as the x of <!-- a -->x<!-- b --> does, and which, as
- *  code, an escape, an autolink, a tag, a link or CriticMarkup, can make a
- *  later <!-- text, as of <!-- a -->`<!-- b `, though that's in the next
- *  hidden run or after text between, or show what lastVisibleChar would
- *  read past, as the text of <!-- a -->{++<!-- b -->++}. Other Markdown
- *  can do that too, as the Markdown of an image export couldn't embed,
- *  which is Word's hidden text as it is, as ![i](x.png)` , but Word's text
- *  can't, as import escapes what it would open, as \` and \[. So from the
- *  first that holds anything else on, no comment in the paragraph is
- *  noted. Nor is any from a <!-- that has no end there, as of <!-- a --->,
- *  which markdown-it reads as text, on. One with nothing that may end it
- *  after it waits for the next comment's Markdown, which goes on in it
- *  where it comes right after, and is read from its <!-- only once one may,
- *  so a run of comments Word split one into is read once. Where Markdown
- *  comes between, as a comment's body, the comment holds that and the next
- *  one's start, as export reads it, so none is noted from there on either.
- *  Only `written` is read, not the paragraph's Markdown, which reading
- *  would join for each comment. */
-function noteHiddenComments(hidden: HiddenComments, written: string, at: number, before: number, held: boolean | undefined): void {
-  if (before !== hidden.plain || /[\r\n]/.test(written) || held || at === before && hidden.lineStart) hidden.mixed = true;
-  if (hidden.mixed) return;
-  hidden.plain = at + written.length;
-  hidden.lineStart &&= /^[ \t]*$/.test(written);
-  const commentEnd = (text: string, start: number): number => {
-    if (!readsMarkdown) {
-      const piece = htmlPieceAt(text, start);
-      return piece.kind === 'comment' && !piece.rest ? piece.end : -1;
-    }
-    HTML_TAG_AT.lastIndex = start;
-    return HTML_TAG_AT.test(text) ? HTML_TAG_AT.lastIndex : -1;
-  };
-  const mayEnd = readsMarkdown ? /-->/ : /--!?>/;
-  const space = /[ \t\n]*/y;
-  const open = hidden.open;
-  hidden.open = undefined;
-  if (open && open.end !== at) {
-    hidden.mixed = true;
-    return;
-  }
-  // Where each ends, with where it starts, kept until all of `written` is read
-  const noted: Array<[number, number]> = [];
-  let from = 0;
-  if (open) {
-    const text = open.text + written;
-    if (!mayEnd.test(open.tail + written)) {
-      hidden.open = { start: open.start, end: at + written.length, text, tail: (open.tail + written).slice(-3) };
-      return;
-    }
-    const end = commentEnd(text, 0);
-    if (end === -1) {
-      hidden.mixed = true;
-      return;
-    }
-    noted.push([open.start + end, open.start]);
-    from = Math.max(0, end - open.text.length);
-  }
-  for (;;) {
-    space.lastIndex = from;
-    space.test(written);
-    const start = space.lastIndex;
-    if (start === written.length) break;
-    const end = written.startsWith('<!--', start) ? commentEnd(written, start) : -1;
-    if (end === -1) {
-      if (!written.startsWith('<!--', start) || mayEnd.test(written.slice(start + 4))) {
-        hidden.mixed = true;
-        return;
-      }
-      hidden.open = { start: at + start, end: at + written.length, text: written.slice(start), tail: written.slice(-3) };
-      break;
-    }
-    noted.push([at + end, at + start]);
-    from = end;
-  }
-  for (const [end, start] of noted) hidden.starts.set(end, start);
-}
-
-/**
- * The last character of `markdown` between `from` and `to` with its tracked
- * changes accepted or rejected, skipping comments, an ID comment's markers,
- * hidden comments, whose starts `hidden` has by their ends (see
- * noteHiddenComments), and the spans that view drops. Only the CriticMarkup
- * at the end of the range is read.
- */
-function lastVisibleChar(markdown: string, accepted: boolean, from = 0, to = markdown.length, hidden?: ReadonlyMap<number, number>): string {
-  let end = to;
-  while (end > from) {
-    end = textEnd(markdown, from, end);
-    if (end <= from) break;
-    // An ID comment's marker, as {#c1} or {/c1}, which shows nothing
-    const marker = /\{[#/][a-zA-Z0-9_-]+\}$/.exec(markdown.slice(Math.max(from, end - 72), end));
-    if (marker) {
-      end -= marker[0].length;
-      continue;
-    }
-    // A hidden comment, as <!-- c -->, which Word doesn't show
-    const comment = hidden?.get(end);
-    if (comment !== undefined && comment >= from) {
-      end = comment;
-      continue;
-    }
-    const closer = /(\+\+|--|~~|==|<<)\}$/.exec(markdown.slice(Math.max(from, end - 3), end));
-    const start = closer ? criticSpanStart(markdown, CRITIC_OPENERS[closer[1]], closer[0], from, end) : -1;
-    if (!closer || start < 0) return lastTextChar(markdown, from, end);
-    const inner = start + 3;
-    const innerEnd = end - 3;
-    const separator = closer[1] === '~~' ? markdown.indexOf('~>', inner) : -1;
-    const split = separator >= 0 && separator < innerEnd ? separator : -1;
-    const [visibleFrom, visibleTo] =
-      closer[1] === '++' ? [inner, accepted ? innerEnd : inner] :
-      closer[1] === '--' ? [inner, accepted ? inner : innerEnd] :
-      closer[1] === '~~' ? (split < 0 ? [inner, innerEnd] : accepted ? [split + 2, innerEnd] : [inner, split]) :
-      closer[1] === '==' ? [inner, innerEnd] : [inner, inner];
-    const last = lastVisibleChar(markdown, accepted, visibleFrom, visibleTo, hidden);
-    if (last) return last;
-    end = start;
-    // A resolved comment's {x}, which shows nothing
-    const resolved = start - RESOLVED_MARKER.length;
-    if (closer[1] === '<<' && resolved >= from && resolvedMarkerAt(markdown, resolved)) end = resolved;
-  }
-  return '';
-}
-
-/** A close of formatting at the end of Markdown, after the text it holds:
- *  a highlight's, whose marks tell it from text's, which can be unescaped,
- *  emphasis's, marked or not, as one inside another's isn't, nor any once
- *  resolveSide resolves them, as text's are escaped, as \* and \~~, or an
- *  underline's, a strikethrough's (see wrapStrikethrough), a script's tag,
- *  or one resolveEmphasis writes for emphasis, as text's are references */
-// eslint-disable-next-line no-control-regex
-const FORMATTING_CLOSE_AT_END = /(?:[\u0006\u000F]==(?:\{[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\})?|(?:\u0004|(?<!\\))(?:\*\*|\*|~~)|<\/(?:u|s|sup|sub|b|i)>)$/;
-
-/** As FORMATTING_CLOSE_AT_END, in an HTML table's cell, where htmlCellRun
- *  writes each tag of formatting, and text's as references */
-// eslint-disable-next-line no-control-regex
-const HTML_CELL_CLOSE_AT_END = /(?:[\u0006\u000F]==(?:\{[a-z0-9-]+\})?|<\/(?:u|sup|sub|b|i|s|code|a)>)$/;
-
-/** The character before `end` in `markdown`, a line break's as a line end,
- *  as a <br> in an HTML table's cell (see htmlCellRun) */
-function charBefore(markdown: string, end: number): string {
-  return !readsMarkdown && markdown.endsWith('<br>', end) ? '\n' : markdown[end - 1] ?? '';
-}
-
-/** The last character of the text of `markdown` from `from` to `end`: the
- *  one before `end` (see charBefore), or the last of the code a code span
- *  that ends there holds, inside its backticks and the spaces that pad
- *  them (see markedFormatting), as the space of `a `, which export writes
- *  as the code's */
-function lastTextChar(markdown: string, from: number, end: number): string {
-  if (!readsMarkdown || markdown[end - 1] !== '`') return charBefore(markdown, end);
-  let fenceStart = end - 1;
-  while (fenceStart > from && markdown[fenceStart - 1] === '`') fenceStart--;
-  // Not an escaped backtick of text's
-  let slashes = 0;
-  while (fenceStart - 1 - slashes >= from && markdown[fenceStart - 1 - slashes] === '\\') slashes++;
-  if (slashes % 2 === 1) return charBefore(markdown, end);
-  // The span opens at the nearest run of as many backticks before, as the
-  // code holds no run of them
-  const fence = end - fenceStart;
-  for (let k = fenceStart - 1; k >= from; k--) {
-    if (markdown[k] !== '`') continue;
-    let runStart = k;
-    while (runStart > from && markdown[runStart - 1] === '`') runStart--;
-    if (k + 1 - runStart === fence) {
-      const code = markdown.slice(k + 1, fenceStart);
-      const padded = code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code);
-      return (padded ? code[code.length - 2] : code[code.length - 1]) ?? '';
-    }
-    k = runStart;
-  }
-  return charBefore(markdown, end);
-}
-
-/** Where the text of `markdown` before `end` ends, past the closes of the
- *  formatting around it, as a highlight's, which holds the whitespace at
- *  its edges: ==a == */
-function textEnd(markdown: string, from: number, end: number): number {
-  for (;;) {
-    const close = (readsMarkdown ? FORMATTING_CLOSE_AT_END : HTML_CELL_CLOSE_AT_END).exec(markdown.slice(Math.max(from, end - 72), end));
-    if (!close) return end;
-    end -= close[0].length;
-  }
-}
-
-/** The space import puts before a Pandoc citation: none when the text before
- *  it already ends with one in a view the citation shows in, so no view gets
- *  two, as in Seen {++a ++}[@key], or when there is none before it on its
- *  line, after a line break or a tracked paragraph break. A view
- *  without the space then keeps the citation against its text, as Word has it
- *  there. A hidden comment the Markdown ends with shows nothing, so the
- *  text before it decides (`hidden`, see noteHiddenComments): a <!-- c -->
- *  gets none before [@key], as Word shows the space before the comment. */
-function citationSeparator(precedingMarkdown: string, citation: Extract<ContentItem, { type: 'citation' }>, last?: RevisionSpan, hidden?: ReadonlyMap<number, number>): string {
-  // Keep the caption's spacing and avoid a space at the start of a
-  // paragraph after a tracked break, as in a{--\n\n--}{++[@key]++}
-  if (citation.noLeadingSpace) return '';
-  const revision = citation.revision;
-  const views = revision?.type === 'addition' ? [true] : revision?.type === 'deletion' ? [false] : [true, false];
-  // The span the Markdown ends with gives its last character without a
-  // scan, past the formatting its text ends in, before its ++} or --}
-  const span = last && last.end === precedingMarkdown.length ? last : undefined;
-  // Nor at the start of a block or a line, where there is no text to space
-  // it from, and a space at a line's start would be lost
-  return views.some(accepted => [' ', '', '\n'].includes(
-    span?.revision.type === (accepted ? 'addition' : 'deletion')
-      ? lastTextChar(precedingMarkdown, span.start, textEnd(precedingMarkdown, span.start, span.end - 3))
-      : lastVisibleChar(precedingMarkdown, accepted, 0, span ? span.start : precedingMarkdown.length, hidden)
-  )) ? '' : ' ';
-}
-
-
 function commentSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) return false;
   for (const id of a) if (!b.has(id)) return false;
@@ -11977,7 +11685,7 @@ function heldGroupEnd(segment: ContentItem[], start: number, end: number, rangeE
   // A group ends after an item that isn't an equation (highlightGroupEnd)
   const ends: number[] = [];
   for (let k = start + 1; k <= end; k++) if (segment[k - 1].type !== 'math') ends.push(k);
-  const holds = (from: number, at: number) => revisionSpanHolds(renderHighlightGroup(segment, from, ends[at], rangeEnd, ''), revision);
+  const holds = (from: number, at: number) => revisionSpanHolds(renderHighlightGroup(segment, from, ends[at], rangeEnd), revision);
   if (holds(start, ends.length - 1)) return end;
   let kept = heldGroups.get(segment);
   if (kept?.length !== segment.length) heldGroups.set(segment, kept = { length: segment.length, byEnd: new Map() });
@@ -12017,17 +11725,12 @@ function heldGroupEnd(segment: ContentItem[], start: number, end: number, rangeE
 const heldGroups = new WeakMap<ContentItem[], { length: number; byEnd: Map<number, Map<number, number>> }>();
 
 /** The highlight group from `start` to `end` (highlightGroupEnd) as
- *  Markdown, after `precedingMarkdown`, which ends with the span `last` and
- *  holds the hidden comments `hidden` has (see citationSeparator), in
+ *  Markdown, in
  *  the range of runs ending at `rangeEnd`, which its text reads up to. */
 function renderHighlightGroup(
-  segment: ContentItem[], start: number, end: number, rangeEnd: number, precedingMarkdown: string, noteLabels?: Map<string, string>, last?: RevisionSpan,
-  hidden?: ReadonlyMap<number, number>,
+  segment: ContentItem[], start: number, end: number, rangeEnd: number, noteLabels?: Map<string, string>,
 ): string {
   let inner = '';
-  // The separator before a citation that opens the group, which goes
-  // before the highlight, which would hold it
-  let lead = '';
   let mathEnd = -1;
   for (let g = start; g < end; g++) {
     const item = segment[g];
@@ -12045,8 +11748,7 @@ function renderHighlightGroup(
       inner += inlineMathMarkdown(item.latex);
       mathEnd = inner.length;
     } else if (item.type === 'citation') {
-      if (g === start) lead = citationSeparator(precedingMarkdown, item, last, hidden);
-      inner += (g === start ? '' : citationSeparator(inner, item)) + citationText(item);
+      inner += citationText(item);
     }
   }
   // An = that ends its text would run into the highlight's closing ==, as
@@ -12060,19 +11762,18 @@ function renderHighlightGroup(
     while (inner[inner.length - 2 - backslashes] === '\\') backslashes++;
     inner = inner.slice(0, inner.length - 1 - backslashes % 2) + '&#61;';
   }
-  return lead + wrapHighlight(inner, highlightColorOf(segment[start]));
+  return wrapHighlight(inner, highlightColorOf(segment[start]));
 }
 
 /** `out` with the highlight group from `start` to `end` appended as one span
  *  of its revision, as appendRevised appends an item, and the span it ends
- *  with. A citation first in it is spaced from `precedingMarkdown`, past
- *  the hidden comments in it that `hidden` has. */
+ *  with. */
 function appendHighlightGroup(
   out: string, segment: ContentItem[], start: number, end: number, rangeEnd: number, last: RevisionSpan | undefined,
-  noteLabels?: Map<string, string>, precedingMarkdown = out, hidden?: ReadonlyMap<number, number>,
+  noteLabels?: Map<string, string>,
 ): [string, RevisionSpan | undefined] {
   const items = segment.slice(start, end) as InlineRevisionItem[];
-  const text = renderHighlightGroup(segment, start, end, rangeEnd, precedingMarkdown, noteLabels, last, hidden);
+  const text = renderHighlightGroup(segment, start, end, rangeEnd, noteLabels);
   return appendRevised(out, text, items[0], last, combinedSpanJoin(items));
 }
 
@@ -12089,11 +11790,8 @@ function combinedSpanJoin(items: InlineRevisionItem[], afterItem?: (k: number) =
  *  before the rest of its side, `after` (see escapeMarkdownChars), with
  *  its highlight around the rest of its formatting where it joins its
  *  neighbours' (`joinsHighlight`, see joinHighlights), at the start of a
- *  line where an item of the side before it ends one (`lineStart`), past
- *  the hidden comments `precedingText` holds that `hidden` has (see
- *  citationSeparator). */
-function substitutionItemText(item: SubstitutionItem, precedingText: string, noteLabels?: Map<string, string>, after?: RunsAfter, joinsHighlight = false, lineStart = false,
-  hidden?: ReadonlyMap<number, number>): string {
+ *  line where an item of the side before it ends one (`lineStart`). */
+function substitutionItemText(item: SubstitutionItem, precedingText: string, noteLabels?: Map<string, string>, after?: RunsAfter, joinsHighlight = false, lineStart = false): string {
   // A note reference or an equation in a link, in the link, around its
   // highlight, as linkGroup writes one
   if ((item.type === 'footnote_ref' || item.type === 'math') && item.href) {
@@ -12101,10 +11799,8 @@ function substitutionItemText(item: SubstitutionItem, precedingText: string, not
   }
   const color = highlightColorOf(item);
   if (color && (item.type === 'footnote_ref' || item.type === 'citation')) {
-    const text = substitutionItemText({ ...item, formatting: undefined }, precedingText, noteLabels, after, false, false, hidden);
-    // The separator before a citation goes before the highlight
-    const lead = item.type === 'citation' && text.startsWith(' ') ? ' ' : '';
-    return text.includes('==') ? text : lead + wrapHighlight(text.slice(lead.length), color);
+    const text = substitutionItemText({ ...item, formatting: undefined }, precedingText, noteLabels, after);
+    return text.includes('==') ? text : wrapHighlight(text, color);
   }
   if (item.type === 'footnote_ref') return footnoteRefText(item, noteLabels);
   if (item.type === 'text') {
@@ -12112,40 +11808,11 @@ function substitutionItemText(item: SubstitutionItem, precedingText: string, not
     const text = markedFormatting(item.text, item.formatting, false, (after ?? RunsAfter.of('')).linkTo(item.href));
     return markdownLink(text, item.href);
   }
-  if (item.type === 'citation') return citationSeparator(precedingText, item, undefined, hidden) + citationText(item);
+  if (item.type === 'citation') return citationText(item);
   // In the substitution's span
   return item.display
     ? displayMathBlock(item.latex, true)
     : inlineMathMarkdown(item.latex);
-}
-
-/** A substitution's side, `markdown`, resolved apart (see resolveEmphasis),
- *  but for the mark of the closing == of a highlight it ends with, which
- *  lastVisibleChar reads past to the whitespace the highlight holds, as it
- *  does in the rest of a paragraph, whose resolveEmphasis drops it. Text's
- *  == has no mark. */
-function resolveSide(markdown: string): string {
-  const resolved = resolveEmphasis(markdown);
-  // Its last, or the last before the closes of the formatting around it,
-  // as in **==a ==**, which citationSeparator reads past (see textEnd)
-  // eslint-disable-next-line no-control-regex
-  const close = /[\u0006\u000F](==(?:\{[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\})?)$/.exec(markdown.slice(0, closesStart(markdown)))?.[1];
-  if (!close) return resolved;
-  const end = closesStart(resolved);
-  return resolved.slice(0, end - close.length) + HIGHLIGHT_CLOSE + resolved.slice(end - close.length);
-}
-
-/** Where the closes of emphasis and the tags of formatting at the end of
- *  `markdown` start, marked or not, read back from its end, as a regex
- *  with * and ** in a repeat would try each way to split a run of * */
-function closesStart(markdown: string): number {
-  let end = markdown.length;
-  for (;;) {
-    if (markdown[end - 1] === '*' || markdown[end - 1] === EMPHASIS_CLOSE) end--;
-    else if (markdown.startsWith('~~', end - 2)) end -= 2;
-    else if (/^<\/[usbi]>$/.test(markdown.slice(Math.max(0, end - 4), end))) end -= 4;
-    else return end;
-  }
 }
 
 /** Whether `{~~old~>new~~}` reads back as these sides: CriticMarkup splits at
@@ -12185,7 +11852,7 @@ function readsAlikeBefore(segment: ContentItem[], start: number, i: number): boo
 }
 
 /** The item whose Markdown holds the start of the last ~> or ~~} of a
- *  side as resolving writes it (see resolveSide), where `starts` says
+ *  side as resolving writes it (see resolveEmphasis), where `starts` says
  *  where each item starts in `side` before resolving, or -1, as where a
  *  highlight's marks, which resolving rewrites, keep it from telling */
 function resolvedCloserItem(side: string, starts: number[]): number {
@@ -12209,22 +11876,19 @@ function resolvedCloserItem(side: string, starts: number[]): number {
  *  an addition are adjacent with matching author/date. The two can differ in
  *  type, as when export writes a deleted citation as its [@key] text.
  *  Returns the substitution string, or `null` if the pair cannot be rendered
- *  as a substitution (e.g. display math paired with another type). A
- *  citation on a side is spaced from `precedingText`, past the hidden
- *  comments in it that `hidden` has. */
+ *  as a substitution (e.g. display math paired with another type). */
 function tryRenderSubstitution(
   deletion: SubstitutionItem,
   addition: SubstitutionItem,
   precedingText: string,
   noteLabels?: Map<string, string>,
-  hidden?: ReadonlyMap<number, number>,
 ): string | null {
   const display = (item: SubstitutionItem) => item.type === 'math' && item.display;
   if (deletion.type !== addition.type && (display(deletion) || display(addition))) return null;
   // Each side reads apart, so its emphasis resolves apart, and before the
   // check, as a mark hid the ~> of a struck >a: {~~~~>a~~~>b~~}
-  const oldText = resolveSide(substitutionItemText(deletion, precedingText, noteLabels, undefined, false, false, hidden));
-  const newText = resolveSide(substitutionItemText(addition, precedingText, noteLabels, undefined, false, false, hidden));
+  const oldText = resolveEmphasis(substitutionItemText(deletion, precedingText, noteLabels));
+  const newText = resolveEmphasis(substitutionItemText(addition, precedingText, noteLabels));
   if (oldText && newText && substitutionHolds(oldText, newText)) {
     return '{~~' + revisionPrefix(deletion.revision, oldText) + oldText + '~>' + newText + '~~}';
   }
@@ -12265,7 +11929,6 @@ function renderSubstitutionRun(
   precedingText: string,
   eligible: (item: ContentItem) => boolean,
   noteLabels?: Map<string, string>,
-  hidden?: ReadonlyMap<number, number>,
 ): { text: string; nextIndex: number } | undefined {
   const first = segment[start];
   const revision = isSubstitutionItem(first) ? first.revision : undefined;
@@ -12293,16 +11956,14 @@ function renderSubstitutionRun(
       }
       const highlightEnd = highlightGroupEnd(segment, j, to, item.commentIds);
       if (highlightEnd > j) {
-        // The hidden comments `precedingText` holds, before the side's
-        // first item
-        text += renderHighlightGroup(segment, j, highlightEnd, to, precedingText + text, noteLabels, undefined, text ? undefined : hidden);
+        text += renderHighlightGroup(segment, j, highlightEnd, to, noteLabels);
         j = highlightEnd;
       } else {
         // After a line break in the side, as the span of one would have it
         const prev = segment[j - 1];
         const lineStart = j > from && prev.type === 'text' && endsLine(prev.text);
         text += escapeBracketAfterCitation(textNextToMath(escapeBangBeforeLink(substitutionItemText(item, precedingText + text, noteLabels, runsAfter(segment, j + 1, to),
-          joinsHighlight(segment, j, from, to), lineStart, text ? undefined : hidden), segment, j, to, true), segment, j, to, text.length === mathEnd, true, text), segment, j, text, true);
+          joinsHighlight(segment, j, from, to), lineStart), segment, j, to, true), segment, j, to, text.length === mathEnd, true, text), segment, j, text, true);
         if (item.type === 'math' && !item.display) mathEnd = text.length;
         j++;
       }
@@ -12345,8 +12006,8 @@ function renderSubstitutionRun(
     return undefined;
   };
   // Resolved apart, before the check (see tryRenderSubstitution)
-  const oldText = resolveSide(oldSide);
-  const newText = resolveSide(newSide);
+  const oldText = resolveEmphasis(oldSide);
+  const newText = resolveEmphasis(newSide);
   if (!newText || newText.includes('~~}') || !oldText) return declineTo(start + deletions);
   if (!substitutionHolds(oldText, newText)) {
     // To the item the side's last ~> or ~~} starts in, as written before
@@ -13500,9 +13161,6 @@ function renderInlineRange(
     return renderInlineRangeWithIds(segment, startIndex, comments, opts, renderOpts?.commentIdRemap, renderOpts?.emittedIdCommentBodies, renderOpts?.noteLabels, renderOpts?.imageFormatMapping, renderOpts?.timezone, renderOpts?.openIdComments, renderOpts?.lastCommentItem);
   }
   let lastSpan: RevisionSpan | undefined;
-  // The hidden comments the Markdown holds, which a citation's space reads
-  // past (see citationSeparator)
-  const hidden: HiddenComments = { starts: new Map(), plain: 0, lineStart: !opts?.heading && !opts?.cell };
 
   while (i < segment.length) {
     const item = segment[i];
@@ -13515,7 +13173,7 @@ function renderInlineRange(
     if (isSubstitutionItem(item) && item.revision?.type === 'deletion' && item.commentIds.size === 0
         && !partlyRevisedLinkAt(segment, i, segmentEnd, NO_COMMENTS)) {
       const eligible = (candidate: ContentItem) => candidate.type !== 'para' && 'commentIds' in candidate && candidate.commentIds.size === 0;
-      const run = renderSubstitutionRun(segment, i, segmentEnd, out, eligible, renderOpts?.noteLabels, hidden.starts);
+      const run = renderSubstitutionRun(segment, i, segmentEnd, out, eligible, renderOpts?.noteLabels);
       if (run) {
         out += run.text;
         i = run.nextIndex;
@@ -13528,7 +13186,7 @@ function renderInlineRange(
           next.commentIds.size === 0 &&
           pairStandsAlone(segment, i, eligible)) {
 
-        const result = tryRenderSubstitution(item, next, out, renderOpts?.noteLabels, hidden.starts);
+        const result = tryRenderSubstitution(item, next, out, renderOpts?.noteLabels);
         if (result !== null) {
           out += result;
           i += 2;
@@ -13539,14 +13197,14 @@ function renderInlineRange(
 
     const highlightEnd = highlightGroupEnd(segment, i, segmentEnd, new Set());
     if (highlightEnd > i) {
-      [out, lastSpan] = appendHighlightGroup(out, segment, i, highlightEnd, segmentEnd, lastSpan, renderOpts?.noteLabels, out, hidden.starts);
+      [out, lastSpan] = appendHighlightGroup(out, segment, i, highlightEnd, segmentEnd, lastSpan, renderOpts?.noteLabels);
       i = highlightEnd;
       continue;
     }
 
     // A citation in a comment's range goes in its anchor, below
     if (item.type === 'citation' && item.commentIds.size === 0) {
-      const citeText = citationSeparator(out, item, lastSpan, hidden.starts) + citationText(item);
+      const citeText = citationText(item);
       [out, lastSpan] = appendRevised(out, citeText, item, lastSpan);
       i++;
       continue;
@@ -13614,11 +13272,8 @@ function renderInlineRange(
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, lineBeforeComment(segment, i), opts?.listLinePrefix);
         let last: number;
         let held: boolean | undefined;
-        let written: string;
-        const markdownBefore = out.length;
-        [out, last, held, written] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
+        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
           () => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts?.listLinePrefix), comment, () => commentBlocks(segment, i, segmentEnd));
-        noteHiddenComments(hidden, written, out.length - written.length, markdownBefore, held);
         // The blocks hold the rest of the paragraph
         if (held) i = last;
         else inlineThrough = Math.max(inlineThrough, last);
@@ -13682,15 +13337,12 @@ function renderInlineRange(
       let anchorMathEnd = -1;
       let anchorSpan: RevisionSpan | undefined;
       let j = i;
-      // The space import adds before a citation that opens the range goes
-      // before the range, which Word's doesn't cover
-      const lead = item.type === 'citation' ? citationSeparator(out, item, lastSpan, hidden.starts) : '';
 
       while (j < segment.length) {
         const seg = segment[j];
         const highlightEnd = highlightGroupEnd(segment, j, segmentEnd, commentSet);
         if (highlightEnd > j) {
-          [anchorText, anchorSpan] = appendHighlightGroup(anchorText, segment, j, highlightEnd, segmentEnd, anchorSpan, renderOpts?.noteLabels, anchorText || out + lead, anchorText ? undefined : hidden.starts);
+          [anchorText, anchorSpan] = appendHighlightGroup(anchorText, segment, j, highlightEnd, segmentEnd, anchorSpan, renderOpts?.noteLabels);
           j = highlightEnd;
           continue;
         }
@@ -13735,7 +13387,7 @@ function renderInlineRange(
           continue;
         }
         if (seg.type === 'citation') {
-          const citeText = citationSeparator(anchorText || out + lead, seg, anchorSpan, anchorText ? undefined : hidden.starts) + citationText(seg);
+          const citeText = citationText(seg);
           [anchorText, anchorSpan] = appendRevised(anchorText, citeText, seg, anchorSpan);
           j++;
           continue;
@@ -13760,7 +13412,7 @@ function renderInlineRange(
       }
 
       if (anchorText) {
-        out += lead + `{==${anchorText}==}`;
+        out += `{==${anchorText}==}`;
       }
       for (const cid of [...commentSet].sort()) {
         const c = comments.get(cid);
@@ -13791,7 +13443,6 @@ function renderInlineRange(
       if (!item.revision) {
         trailingBreak = trailingBreakOf(before, text, out);
         noteHtmlBlock(htmlBlock, text, out.length);
-        if (!item.href) notePlainMarkdown(hidden, before.length, out.length, text);
       }
       i++;
       continue;
@@ -13832,7 +13483,6 @@ function renderInlineRange(
       if (!item.revision) {
         trailingBreak = trailingBreakOf(before, text, out);
         noteHtmlBlock(htmlBlock, text, out.length);
-        notePlainMarkdown(hidden, before.length, out.length, text);
       }
     }
     i++;
@@ -13876,9 +13526,6 @@ function renderInlineRangeWithIds(
   let rangeStartsOnly = true;
   let i = startIndex;
   let lastSpan: RevisionSpan | undefined;
-  // The hidden comments the Markdown holds, which a citation's space reads
-  // past (see citationSeparator)
-  const hidden: HiddenComments = { starts: new Map(), plain: 0, lineStart: !opts?.heading && !opts?.cell };
   // A comment that spans paragraphs stays open from the one before
   let prevCommentIds = new Set<string>(openIdComments);
   const collectedBodies = new Set<string>();
@@ -13933,7 +13580,7 @@ function renderInlineRangeWithIds(
         && !partlyRevisedLinkAt(segment, i, segmentEnd, item.commentIds)) {
       enterComments(item.commentIds);
       const eligible = (candidate: ContentItem) => candidate.type !== 'para' && 'commentIds' in candidate && commentSetsEqual(candidate.commentIds, prevCommentIds);
-      const run = renderSubstitutionRun(segment, i, segmentEnd, out, eligible, noteLabels, hidden.starts);
+      const run = renderSubstitutionRun(segment, i, segmentEnd, out, eligible, noteLabels);
       if (run) {
         out += run.text;
         i = run.nextIndex;
@@ -13947,7 +13594,7 @@ function renderInlineRangeWithIds(
           commentSetsEqual(next.commentIds, prevCommentIds) &&
           pairStandsAlone(segment, i, eligible)) {
 
-        const result = tryRenderSubstitution(item, next, out, noteLabels, hidden.starts);
+        const result = tryRenderSubstitution(item, next, out, noteLabels);
         if (result !== null) {
           out += result;
           i += 2;
@@ -13960,7 +13607,7 @@ function renderInlineRangeWithIds(
     if (highlightEnd > i && 'commentIds' in item) {
       const currentIds = item.commentIds;
       enterComments(currentIds);
-      [out, lastSpan] = appendHighlightGroup(out, segment, i, highlightEnd, segmentEnd, lastSpan, noteLabels, out, hidden.starts);
+      [out, lastSpan] = appendHighlightGroup(out, segment, i, highlightEnd, segmentEnd, lastSpan, noteLabels);
       i = highlightEnd;
       continue;
     }
@@ -13969,7 +13616,7 @@ function renderInlineRangeWithIds(
       const currentIds = item.commentIds;
       enterComments(currentIds);
 
-      const citeText = citationSeparator(out, item, lastSpan, hidden.starts) + citationText(item);
+      const citeText = citationText(item);
       [out, lastSpan] = appendRevised(out, citeText, item, lastSpan);
       i++;
       continue;
@@ -14050,11 +13697,8 @@ function renderInlineRangeWithIds(
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, before === undefined ? undefined : before + markers, opts?.listLinePrefix);
         let last: number;
         let held: boolean | undefined;
-        let written: string;
-        const markdownBefore = out.length;
-        [out, last, held, written] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
+        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
           () => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts?.listLinePrefix), comment, () => commentBlocks(segment, i, segmentEnd));
-        noteHiddenComments(hidden, written, out.length - written.length, markdownBefore, held);
         // The blocks hold the rest of the paragraph
         if (held) i = last;
         else inlineThrough = Math.max(inlineThrough, last);
@@ -14091,7 +13735,6 @@ function renderInlineRangeWithIds(
       if (!item.revision) {
         trailingBreak = trailingBreakOf(before, text, out);
         noteHtmlBlock(htmlBlock, text, out.length);
-        if (!item.href) notePlainMarkdown(hidden, before.length, out.length, text);
       }
       i++;
       continue;
@@ -14133,7 +13776,6 @@ function renderInlineRangeWithIds(
       if (!item.revision) {
         trailingBreak = trailingBreakOf(before, text, out);
         noteHtmlBlock(htmlBlock, text, out.length);
-        notePlainMarkdown(hidden, before.length, out.length, text);
       }
     }
     i++;
@@ -17554,22 +17196,10 @@ function joinTrackedParagraphBreaks(content: ContentItem[], marks: () => Tracked
   // after, in time in the square of the breaks' number
   let joined: ContentItem[] | undefined;
   let copied = 0;
-  // The citations that start a paragraph after a break, by index
-  const lineStarts = new Set<number>();
   const copy = (to: number) => {
-    for (; copied < to; copied++) {
-      const item = content[copied];
-      joined!.push(lineStarts.has(copied) && item.type === 'citation' ? { ...item, noLeadingSpace: true } : item);
-    }
+    for (; copied < to; copied++) joined!.push(content[copied]);
   };
   let sides: ReturnType<typeof contentAroundTrackedBreaks> | undefined;
-  // A citation the text of the paragraph after the break at k starts,
-  // past a comment's range's start, starts a line
-  const startLine = (k: number) => {
-    let first = k + 1;
-    for (let item = content[first]; item?.type === 'text' && item.text === '' && !item.revision; item = content[++first]);
-    if (content[first]?.type === 'citation') lineStarts.add(first);
-  };
   // The last break written alone and the barrier after it, if any, and its
   // text: to its last line end, with the blank lines of the breaks that go
   // on in its span, and the prefix of the line after, which join once it's
@@ -17633,11 +17263,9 @@ function joinTrackedParagraphBreaks(content: ContentItem[], marks: () => Tracked
       lastAlone.prefix = prefix;
       pushAll(joined, content.slice(last + 1, k));
       copied = joins ? k + 1 : k;
-      if (joins) startLine(k);
       continue;
     }
-    // A break alone has no end mark, so it ends with the next line's start,
-    // which what comes after reads, as a citation does to put no space there
+    // A break alone has no end mark, so it ends with the next line's start.
     // Keep a change credited to someone else on the far side of this
     // break separate, even where its kind matches (joinSpansAtTrackedBreaks).
     const following = content[k + 1];
@@ -17677,7 +17305,6 @@ function joinTrackedParagraphBreaks(content: ContentItem[], marks: () => Tracked
     }
     // The paragraph after a break that ends its own stays
     copied = joins ? k + 1 : k;
-    if (joins) startLine(k);
   }
   if (!joined) return content;
   finishAlone();

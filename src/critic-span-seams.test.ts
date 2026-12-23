@@ -154,10 +154,9 @@ describe('the space before a citation in a tracked change', () => {
     expect(await roundTrip(md)).toBe(md);
   });
 
-  it('is not added when a view the citation shows in already ends with one', () => {
+  it('is Word\'s, not import\'s, in each view', () => {
     const citation: ContentItem = { type: 'citation', text: '(Doe 2020)', commentIds: new Set(), pandocKeys: ['@doe2020'] };
     const deleted: RevisionInfo = { ...added, type: 'deletion' };
-    // The other view keeps the citation against its text, as Word has it
     expect(render([plain('Seen'), text(' '), citation])).toBe('Seen{++ ++}[@doe2020]');
     expect(render([plain('Seen '), text('x', deleted), citation])).toBe('Seen {--x--}[@doe2020]');
   });
@@ -169,16 +168,16 @@ describe('the space before a citation in a tracked change', () => {
     expect(await roundTrip(md)).toBe(md);
   });
 
-  it('is added when no view the citation shows in ends with one', () => {
+  it('is not added when no view the citation shows in ends with one', () => {
     const citation: ContentItem = { type: 'citation', text: '(Doe 2020)', commentIds: new Set(), pandocKeys: ['@doe2020'] };
-    expect(render([plain('Seen'), text(' x'), citation])).toBe('Seen{++ x++} [@doe2020]');
+    expect(render([plain('Seen'), text(' x'), citation])).toBe('Seen{++ x++}[@doe2020]');
   });
 
-  it('is added after a comment whose replies indent their lines', () => {
+  it('is not added after a comment whose replies indent their lines', () => {
     const citation: ContentItem = { type: 'citation', text: '(Doe 2020)', commentIds: new Set(), pandocKeys: ['@doe2020'] };
     const commented: ContentItem = { ...plain('Seen'), commentIds: new Set(['1']) } as ContentItem;
     const comments = new Map([['1', { author: 'A', text: 'c', date: '', replies: [{ author: 'B', text: 'r', date: '' }] }]]);
-    expect(buildMarkdown([{ type: 'para' }, commented, citation], comments).trim()).toEndWith('<<} [@doe2020]');
+    expect(buildMarkdown([{ type: 'para' }, commented, citation], comments).trim()).toEndWith('<<}[@doe2020]');
   });
 });
 
