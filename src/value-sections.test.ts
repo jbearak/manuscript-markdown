@@ -92,6 +92,18 @@ test('a value in a section that a comment\'s text holds, or in its frontmatter, 
   }
 });
 
+test('a section in a comment is passed over for one that shows the same shortcode', async () => {
+  write('m.csv', 'term,estimate\nwt,2.45\n');
+  write('paper.md', '---\nvalues: m.csv\n---\n\n{>>\n<!-- include: old.md -->\n<<}\n\n<!-- include: new.md -->\n');
+  write('old.md', 'Old {{< var gone.x >}} {{< var wt.estimate >}}.\n');
+  write('new.md', '---\ntitle: New\n---\nNew {{< var gone.x >}}\nand {{< var wt.estimate >}}.\n');
+  expect(await run('paper.md')).toStartWith('Warning: new.md:4:5: Value `gone.x`');
+  write('m.csv', 'term,estimate\nwt,3.45\n');
+  expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('new.md:5:5: {{< var wt.estimate >}} shows 2.45');
+  write('new.md', 'New.\n');
+  expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('paper.docx: {{< var wt.estimate >}} shows 2.45');
+});
+
 test('a section is named from the paper\'s folder, or in full where it\'s on another drive', () => {
   expect(nameBeside('a/paper.md', path.resolve('a/parts/s.md'))).toBe(path.join('a', 'parts', 's.md'));
   expect(nameBeside('paper.md', path.resolve('../s.md'))).toBe(path.join('..', 's.md'));

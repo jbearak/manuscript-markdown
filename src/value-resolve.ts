@@ -5,6 +5,8 @@
 // shows the same numbers without reading `values:`.
 // -----------------------------------------------------------
 
+import type { LineOrigin, MarkdownSection, PaperInSections } from './embed-preprocess';
+import { lineCount } from './line-map';
 import { scanValues } from './lsp/crossref-language';
 import { resolveValue, type ValueSet } from './values';
 
@@ -52,8 +54,8 @@ interface Blocks { blanks: number[]; grid: Map<number, boolean> }
  *  shortcode's start, its file's issue's line, or the `values:` key's */
 export interface LocatedWarning { message: string; located: string }
 
-/** A Markdown file and the name it's told of by */
-export interface NamedText { file: string; text: string }
+/** A Markdown file and the name it's told of by, and a section's own path */
+export interface NamedText { file: string; text: string; path?: string }
 
 /** `offset` in `source`, as a compiler gives it: `file:line:col` */
 export function placeOf(source: NamedText, offset: number): string {
@@ -61,18 +63,36 @@ export function placeOf(source: NamedText, offset: number): string {
   return source.file + ':' + before.split('\n').length + ':' + (offset - before.lastIndexOf('\n'));
 }
 
-/** The values' shortcodes `text` shows, as written */
-export function valuesShown(text: string): Set<string> {
-  return new Set(scanValues(text).map(({ start, end }) => text.slice(start, end)));
+/** Whether the paper `within` shows the shortcode at `start` to `end` of a
+ *  section, by the file, line and text of each its assembled text shows, or
+ *  of the paper itself, which has no `path` */
+export function shownIn({ assembled, origins }: Pick<PaperInSections, 'assembled' | 'origins'>): (source: { path?: string; text: string }, usage: { start: number; end: number }) => boolean {
+  let shown: Set<string> | undefined;
+  const keyOf = ({ path, line }: LineOrigin, src: string) => line + ' ' + src + ' ' + path;
+  return ({ path, text }, { start, end }) => {
+    if (path === undefined) return true;
+    if (!shown) {
+      shown = new Set();
+      let line = 0, from = 0;
+      for (const usage of scanValues(assembled)) {
+        line += lineCount(assembled.slice(from, usage.start)) - 1;
+        from = usage.start;
+        if (origins[line]) shown.add(keyOf(origins[line], assembled.slice(usage.start, usage.end)));
+      }
+    }
+    return shown.has(keyOf({ path, line: lineCount(text.slice(0, start)) - 1 }, text.slice(start, end)));
+  };
 }
+
+/** A paper's sections, each with the name it's told of by */
+export type NamedSections = PaperInSections & { sections: (MarkdownSection & NamedText)[] };
 
 /** The warnings of `markdown`'s values in `set`, and of those in the files
  *  it includes, `within.sections`, which show in the same set, each where it
  *  is, in its file, `file` for `markdown`, for the CLI and CI. Not one of a
- *  section that `within.assembled`, the paper with them in place, doesn't
- *  show, as where a comment's text holds the include. */
-export function locatedValueWarnings(markdown: string, set: ValueSet, file: string, within?: { sections: readonly NamedText[]; assembled: string }): LocatedWarning[] {
-  const paper = { file, text: markdown };
+ *  section where the paper doesn't show it (see shownIn). */
+export function locatedValueWarnings(markdown: string, set: ValueSet, file: string, within?: NamedSections): LocatedWarning[] {
+  const paper: NamedText = { file, text: markdown };
   const out: LocatedWarning[] = [];
   const seen = new Set<string>();
   const add = (offset: number, message: string, source: NamedText = paper) => {
@@ -90,10 +110,10 @@ export function locatedValueWarnings(markdown: string, set: ValueSet, file: stri
   for (const issue of set.issues) add(lineStart(issue.line), issue.message);
   const key = /^values:/m.exec(markdown);
   for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
-  const shown = within?.sections.length ? valuesShown(within.assembled) : undefined;
+  const shown = within && shownIn(within);
   for (const source of [paper, ...within?.sections ?? []]) {
     for (const usage of scanValues(source.text)) {
-      if (source !== paper && !shown?.has(source.text.slice(usage.start, usage.end))) continue;
+      if (shown && !shown(source, usage)) continue;
       if (usage.problem) { add(usage.start, source.text.slice(usage.start, usage.end) + ': ' + usage.problem, source); continue; }
       for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning, source);
     }

@@ -487,10 +487,10 @@ async function staleWarning(options: CliOptions, docx: Uint8Array, markdown: str
 /** The Markdown files `markdown`, at `inputPath`, includes, each named by
  *  its path from where the command runs, as `inputPath` is, and the paper
  *  with them in place (see markdownSectionsOf) */
-async function sectionsOf(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<{ sections: import('./value-resolve').NamedText[]; assembled: string }> {
+async function sectionsOf(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<import('./value-resolve').NamedSections> {
   const { markdownSectionsOf } = await import('./embed-preprocess');
-  const { sections, assembled } = markdownSectionsOf(markdown, inputPath, resolver);
-  return { sections: sections.map(({ path: file, text }) => ({ file: nameBeside(inputPath, file), text })), assembled };
+  const within = markdownSectionsOf(markdown, inputPath, resolver);
+  return { ...within, sections: within.sections.map(section => ({ ...section, file: nameBeside(inputPath, section.path) })) };
 }
 
 /** The absolute path `file`, named as `inputPath` is, from where the command
@@ -526,11 +526,15 @@ async function runCheckValues(options: CliOptions) {
   // neither has it now
   // By the shortcodes the text reads, not one in code or an example
   const { scanValues } = await import('./lsp/crossref-language');
-  const { placeOf } = await import('./value-resolve');
+  const { placeOf, shownIn } = await import('./value-resolve');
   const places = new Map<string, string>();
   const changed = new Set(stale?.map(({ src }) => src));
-  for (const source of stale?.length ? [{ file: options.inputPath, text: markdown }, ...(await sectionsOf(markdown, options.inputPath, fileResolver())).sections] : []) {
+  const within = await sectionsOf(changed.size ? markdown : '', options.inputPath, fileResolver());
+  const inPaper = shownIn(within);
+  const paper: import('./value-resolve').NamedText = { file: options.inputPath, text: markdown };
+  for (const source of changed.size ? [paper, ...within.sections] : []) {
     for (const usage of scanValues(source.text)) {
+      if (!inPaper(source, usage)) continue;
       const src = source.text.slice(usage.start, usage.end);
       if (changed.has(src) && !places.has(src)) places.set(src, placeOf(source, usage.start));
     }
