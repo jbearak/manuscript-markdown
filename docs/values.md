@@ -381,7 +381,7 @@ With `estimate` 41.237 for `age` in the first file, `{{< var age.estimate >}}` s
 
 A shortcode's own `digits=` wins, and rounds the file's number again, so `digits=2` shows 41.24. The file's `digits=` wins over `value-digits`, and `digits=source` keeps that file's digits as written. If it isn't `source` or a number from 0 to 99, it's ignored, with a warning.
 
-It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits. P-values from the file round too: with `digits=1`, a field such as `{p.value}` shows 0.034 as `0.0`, with a warning, and `style=p`, `format=p` and `format=apa` show it as below 0.1. Add `digits=3` to a shortcode for the p-value alone, or write `{p.value:p,3}` in a template.
+It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits. P-values from the file round too: with `digits=1`, a field such as `{p.value}` shows 0.034 as `0.0`, with a warning, and `style=p`, `format=p` and `format=apa` show it as below 0.1. For a p-value alone, write `{{< var age.p.value style=p digits=3 >}}`. With `format=`, a shortcode's `digits=` changes only the estimate and limits, so give the p-value its own digits in a template, as `{p.value:p,3}`.
 
 ### Small numbers and text
 

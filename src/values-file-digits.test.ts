@@ -104,6 +104,25 @@ describe('digits= on a values file', () => {
     }
   });
 
+  test.each([false, true])('reaches a modelsummary table\'s model keys (eager: %s)', eager => {
+    readTablesEagerly(eager);
+    try {
+      const set = read('values: s.csv digits=2\nvalue-digits: 0', { '/paper/s.csv': 'part,term,statistic,(1),(2)\nestimates,age,estimate,1.23456,2.34567\nestimates,age,conf.int,"[0.98765, 1.5]","[2, 3]"\ngof,R2,,0.71234,0.8\n' });
+      expect(shownValue(set, 'age._1_', {}).text).toBe('1.23');
+      expect(shownValue(set, 'age._2_', { format: 'est-ci' }).text).toBe('2.35 (2.00 to 3.00)');
+      expect(shownValue(set, 'R2._2_', {}).text).toBe('0.80');
+    } finally {
+      readTablesEagerly(false);
+    }
+  });
+
+  test('leaves a p-value its own digits by the forms the guide gives', () => {
+    const set = read('values: e.csv digits=1\nvalue-format-mine: "{est}, p = {p.value:p,3}"');
+    expect(shownValue(set, 'age.p.value', { style: 'p', digits: '3' })).toEqual({ text: '0.034' });
+    expect(shownValue(set, 'age', { format: 'mine' })).toEqual({ text: '41.2, p = 0.034' });
+    expect(shownValue(set, 'age', { format: 'p', digits: '3' })).toEqual({ text: 'p < 0.1' });
+  });
+
   test('reaches JSON, YAML and Excel files, a list of two limits, and an Excel cell\'s format', () => {
     const wb = XLSX.utils.book_new();
     const sheet = XLSX.utils.aoa_to_sheet([['k', 'v'], ['share', 0.41237]]);
