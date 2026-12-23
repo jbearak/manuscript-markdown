@@ -55,8 +55,9 @@ interface Blocks { blanks: number[]; grid: Map<number, boolean> }
  *  shortcode's start, its file's issue's line, or the `values:` key's */
 export interface LocatedWarning { message: string; located: string }
 
-/** A Markdown file and the name it's told of by, and a section's own path */
-export interface NamedText { file: string; text: string; path?: string }
+/** A Markdown file, the name it's told of by, and as a paper's section, its
+ *  own path and its conflict with the paper's values (see sectionConflict) */
+export interface NamedText { file: string; text: string; path?: string; conflict?: { offset: number; message: string } }
 
 /** `offset` in `source`, as a compiler gives it: `file:line:col` */
 export function placeOf(source: NamedText, offset: number): string {
@@ -123,6 +124,7 @@ export function locatedValueWarnings(markdown: string, set: ValueSet, file: stri
   for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
   const shown = within && shownIn(within);
   for (const source of [paper, ...within?.sections ?? []]) {
+    if (source.conflict) add(source.conflict.offset, source.conflict.message, source);
     for (const usage of scanValues(source.text)) {
       if (shown && !shown(source, usage)) continue;
       if (usage.problem) { add(usage.start, source.text.slice(usage.start, usage.end) + ': ' + usage.problem, source); continue; }

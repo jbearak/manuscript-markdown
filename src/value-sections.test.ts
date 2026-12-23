@@ -267,3 +267,155 @@ test('a section is named from the paper\'s folder, or in full where it\'s on ano
   expect(nameBeside('C:\\p\\paper.md', 'D:\\shared\\s.md', path.win32)).toBe('D:\\shared\\s.md');
   expect(nameBeside('C:\\p\\paper.md', 'C:\\p\\parts\\s.md', path.win32)).toBe('C:\\p\\parts\\s.md');
 });
+
+describe('a section whose values: names the paper', () => {
+  beforeEach(() => {
+    write('data/m.csv', 'term,estimate,p.value\nr,0.2149,0.03\nq,0.5,0.4\n');
+    write('paper.md', '---\nvalues: data/m.csv digits=1\nvalue-format-mine: "{est}!"\nvalue-decimal-mark: comma\n---\n\n<!-- include: parts/s.md -->\n');
+    write('parts/s.md', '---\nvalues: ../paper.md\n---\n\nA {{< var r.estimate >}} {{< var r format=mine >}}\n');
+  });
+  const alone = async (...args: string[]) => {
+    const warnings = await run('parts/s.md', '--to', 'md', '--force', ...args);
+    return { warnings, text: fs.readFileSync(file('parts/s.resolved.md'), 'utf8').split('\n').filter(Boolean).pop() };
+  };
+
+  test('shows what the paper shows, alone and in it, with no warning', async () => {
+    expect(await alone('--strict')).toEqual({ warnings: '', text: 'A 0,2 0,2\\!' });
+    expect(await run('paper.md', '--strict')).toBe('');
+    expect(await run('parts/s.md', '--strict')).toBe('');
+    expect(await run('parts/s.md', '--check', file('parts/s.docx'))).toBe('');
+  });
+
+  test('uses a Quarto project\'s _variables.yml where the paper does', async () => {
+    write('_quarto.yml', '');
+    write('_variables.yml', 'n: 12\n');
+    write('paper.md', '---\nvalue-digits: 1\n---\n');
+    write('parts/s.md', '---\nvalues: ../paper.md\n---\n\nN {{< var n >}}\n');
+    expect(await alone()).toEqual({ warnings: '', text: 'N 12.0' });
+    // Nor a warning of none in a section with no value to show
+    write('parts/s.md', '---\nvalues: ../paper.md\n---\n\nNone.\n');
+    expect(await alone('--strict')).toEqual({ warnings: '', text: 'None.' });
+  });
+
+  test('gives the paper\'s own warnings, as of the paper', async () => {
+    write('paper.md', '---\nvalues: gone.csv\nvalue-digits: x\n---\n');
+    expect((await alone()).warnings.split('\n').slice(0, 2)).toEqual([
+      'Warning: parts/s.md:2:1: In ../paper.md: value-digits must be source or a number from 0 to 99.',
+      'Warning: parts/s.md:2:1: In ../paper.md: Values file gone.csv couldn\'t be read.',
+    ]);
+  });
+
+  test('ignores other settings beside it, with a warning --strict stops at, but value-strict', async () => {
+    write('parts/s.md', '---\nvalues:\n  - ../paper.md digits=3\n  - n.csv\nvalue-digits: 4\n---\n\nA {{< var r.estimate >}}\n');
+    expect(await alone()).toEqual({ warnings: [
+      'Warning: parts/s.md:3:1: ../paper.md gives its own files and settings, so the options after it are ignored.',
+      'Warning: parts/s.md:4:1: n.csv isn\'t read, as ../paper.md gives the values files. List it there.',
+      'Warning: parts/s.md:5:1: value-digits is ignored here, as ../paper.md gives the settings. Set it there.',
+    ].join('\n'), text: 'A 0,2' });
+    expect(await run('parts/s.md', '--strict')).toStartWith('Export stopped');
+    write('parts/s.md', '---\nvalues: ../paper.md\nvalue-strict: yes\n---\n\nA {{< var r.estimate >}}\n');
+    expect((await alone()).warnings).toBe('Warning: parts/s.md:2:1: value-strict must be true or false.');
+    write('parts/s.md', '---\nvalues: ../paper.md\nvalue-strict: true\n---\n\nA {{< var gone >}}\n');
+    expect(await run('parts/s.md')).toStartWith('Export stopped');
+  });
+
+  test.each([
+    ['../gone.md', '../gone.md couldn\'t be read.'],
+    ['s.md', 's.md is this file, so it gives no values.'],
+    ['other.md', 'other.md takes its own values from ../paper.md, and only one step is followed. Name that file here.'],
+    ['none.md', 'none.md lists no values files.'],
+  ])('says why %s gives none', async (named, why) => {
+    write('parts/other.md', '---\nvalues: ../paper.md\n---\n');
+    write('parts/none.md', 'Text\n');
+    write('parts/s.md', '---\nvalues: ' + named + '\n---\n\nA {{< var r.estimate >}}\n');
+    const { warnings, text } = await alone();
+    expect(warnings.split('\n')[0]).toBe('Warning: parts/s.md:2:1: ' + why);
+    expect(text).toBe('A {{< var r.estimate >}}');
+  });
+});
+
+describe('a section with values files of its own', () => {
+  const paper = (section: string) => {
+    write('data/m.csv', 'term,estimate\nr,0.2149\nq,0.5\n');
+    write('data/n.csv', 'k,v\nz,1\n');
+    write('paper.md', '---\nvalues: data/m.csv digits=1\n---\n\n<!-- include: parts/s.md -->\n');
+    write('parts/s.md', section);
+  };
+  const warning = (count: string, line: string, shows = '{{< var r.estimate >}} (line ' + line + ') shows 0.2, and 0.21') =>
+    count + ' otherwise in paper.md, whose settings are used: ' + shows + ' with this file\'s own. Write values: ../paper.md to use the paper\'s.';
+
+  test('is warned of once where its settings show values otherwise, those in files it includes too', async () => {
+    paper('---\ntitle: S\nvalues: ../data/m.csv digits=2\n---\n\n<!-- include: t.md -->\n\nS {{< var q.estimate >}} {{< var q.estimate digits=1 >}}\n');
+    write('parts/t.md', 'T {{< var r.estimate >}}\n');
+    const message = warning('2 values here show', '1', '{{< var q.estimate >}} (line 8) shows 0.5, and 0.50');
+    expect(await run('paper.md', '--to', 'docx')).toBe('Warning: parts/s.md:3:1: ' + message);
+    expect(await run('paper.md', '--to', 'pdf')).toBe('Warning: parts/s.md:3:1: ' + message);
+    expect(await run('paper.md', '--to', 'md')).toBe('Warning: parts/s.md:3:1: ' + message);
+    expect(await run('paper.md', '--strict', '--force')).toContain('\n- parts/s.md:3:1: ' + message);
+    // As VS Code exports, which has no places
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { createEmbedFileCache } = await import('./embed-file-cache');
+    const { warnings } = await convertMdToDocx(fs.readFileSync(file('paper.md'), 'utf8'), { documentPath: file('paper.md'), embedResolver: createEmbedFileCache().resolver });
+    expect(warnings).toEqual(['parts/s.md: ' + message]);
+  });
+
+  test.each([
+    ['the same settings', '---\nvalues: ../data/m.csv digits=1\n---\n\n{{< var r.estimate >}}\n'],
+    ['others that show the same', '---\nvalues:\n  - ../data/m.csv\n  - ../data/n.csv prefix=n\nvalue-digits: 1\nvalue-rounding: half-even\n---\n\n{{< var r.estimate >}}\n'],
+    ['a file it can\'t read alone', '---\nvalues: gone.csv\n---\n\n{{< var r.estimate >}}\n'],
+    ['no files, but a setting', '---\nvalue-digits: 2\n---\n\n{{< var r.estimate >}}\n'],
+  ])('isn\'t with %s', async (_, section) => {
+    paper(section);
+    expect(await run('paper.md', '--strict')).toBe('');
+  });
+
+  test('isn\'t for a value the paper doesn\'t show, as in a comment', async () => {
+    paper('---\nvalues: ../data/m.csv digits=2\n---\n\n{{< var r.estimate >}}\n');
+    write('paper.md', '---\nvalues: data/m.csv digits=1\n---\n\nText.\n\n{>>\n<!-- include: parts/s.md -->\n<<}\n');
+    expect(await run('paper.md', '--strict')).toBe('');
+  });
+
+  test('is told to name the paper that a section around it names, not that section', async () => {
+    paper('---\nvalues: ../paper.md\n---\n\n<!-- include: t.md -->\n');
+    write('parts/t.md', '---\nvalues: ../data/m.csv digits=2\n---\n\n{{< var r.estimate >}}\n');
+    expect(await run('parts/s.md')).toEndWith('Write values: ../paper.md to use the paper\'s.');
+  });
+
+  test('is compared where it names another paper', async () => {
+    paper('---\nvalues: ../other.md\n---\n\n{{< var r.estimate >}}\n');
+    write('other.md', '---\nvalues: data/m.csv digits=2\n---\n');
+    expect(await run('paper.md')).toBe('Warning: parts/s.md:2:1: ' + warning('1 value here shows', '5'));
+  });
+});
+
+test('R reads the .rds files a section\'s own settings list, or its paper\'s, once each', async () => {
+  const { paperRdsFiles } = await import('./value-sections');
+  const { createEmbedFileCache } = await import('./embed-file-cache');
+  write('paper.md', '---\nvalues: [a.rds, m.csv]\n---\n\n<!-- include: parts/s.md -->\n\n<!-- include: parts/t.md -->\n');
+  write('parts/s.md', '---\nvalues: [../a.rds, ../b.rds digits=1]\n---\n');
+  write('parts/t.md', '---\nvalues: ../paper.md\n---\n');
+  const read = (name: string) => paperRdsFiles({ path: file(name), text: fs.readFileSync(file(name), 'utf8') }, createEmbedFileCache().resolver);
+  expect(read('paper.md')).toEqual([file('a.rds'), file('b.rds')]);
+  expect(read('parts/t.md')).toEqual([file('a.rds')]);
+});
+
+test('the preview shows a section\'s values by the paper it names, and follows an edit to that', async () => {
+  const { createMarkdownItWithPlugin } = await import('./test-helpers');
+  const { createEmbedFileCache } = await import('./embed-file-cache');
+  const { readsDependency } = await import('./values');
+  write('m.csv', 'term,estimate\nr,0.2149\n');
+  write('paper.md', '---\nvalues: m.csv digits=1\n---\n');
+  // The paper's unsaved text, as the editor holds it
+  let unsaved: string | undefined;
+  const cache = createEmbedFileCache({ openMarkdown: path => path === file('paper.md') ? unsaved : undefined });
+  const md = createMarkdownItWithPlugin();
+  md.manuscriptEmbedResolver = cache.resolver;
+  md.manuscriptGetDocumentPath = () => file('parts/s.md');
+  const shown = () => md.render('---\nvalues: ../paper.md\n---\n\nA {{< var r.estimate >}}\n').replace(/<[^>]+>/g, '').trim();
+  expect(shown()).toContain('A 0.2');
+  // Which refreshes the preview when the paper changes
+  expect(readsDependency(file('paper.md'))).toBe(true);
+  expect(cache.hasRead(file('paper.md'))).toBe(true);
+  unsaved = '---\nvalues: m.csv digits=3\n---\n';
+  expect(shown()).toContain('A 0.215');
+});

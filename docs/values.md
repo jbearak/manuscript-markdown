@@ -143,6 +143,28 @@ tar_target(results_json, {
 }, format = "file")
 ```
 
+### A paper in sections
+
+In a paper made of [included sections](specification.md#including-markdown-files), every value shows by the settings of the paper, not of its section. To preview or export a section alone with the same settings, name the paper in the section's `values:`.
+
+```yaml
+---
+values: ../paper.md
+---
+```
+
+The section then uses the files `paper.md` lists and all its `value-*` settings and formats. The paths in `paper.md` still start from its own folder. The paper must be the only entry. A `value-*` setting beside it is ignored, with a warning, except `value-strict`. If `paper.md` names another Markdown file in turn, that one isn't followed.
+
+A section can instead list files of its own. If its settings would show a number otherwise than the paper does, exporting the paper warns, as with `digits=2` in a section of a paper with `digits=1`, and `--strict` stops:
+
+```text
+sections/results.md:2:1: 1 value here shows otherwise in paper.md, whose settings are used: {{< var rates.y2020 >}} (line 9) shows 0.2, and 0.21 with this file's own. Write values: ../paper.md to use the paper's.
+```
+
+The editor shows the same warning in the section while the paper is open.
+
+### The same key twice
+
 When two files, or two places in one file, give the same key the same value, the first one is used and the editor warns about the second. When they give it different values, neither is surely the one you meant, so the key shows its shortcode, with a warning naming both. Give one file a `prefix=`, or remove the extra row.
 
 ## Keys
@@ -464,7 +486,7 @@ Accept or reject a suggested replacement in a caption before you export again. W
 - **Go to Definition** opens the file at the key's line. For an Excel cell, hover shows its sheet and cell instead, for a Stata data set's, its cell, and for an `.rds` file's, the file's name.
 - The editor warns about a key no file gives, an empty value, a file it can't find or read, a key given twice, an option it doesn't know, and text nearly a shortcode, with a quick fix (see [Typos](#typos)).
 
-A section included from another file uses the `values:` of the parent that includes it, when the parent is open. See [the language server](language-server.md#values).
+A section with no `values:` uses those of the parent that includes it, when the parent is open. To use them always, [name the parent](#a-paper-in-sections). See [the language server](language-server.md#values).
 
 ## Limits
 
