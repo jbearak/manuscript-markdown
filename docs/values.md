@@ -2,23 +2,9 @@
 
 Write the numbers in your text as shortcodes, and let your analysis write the numbers to a file. When you rerun the analysis, the preview and the next Word export show the new numbers. You don't copy anything by hand.
 
-```markdown
-Mean age was {{< var age.estimate >}} years (95% CI {{< var age.low >}} to {{< var age.high >}}).
-```
+This page is the reference. If you're new to this, start with the guide for [R](guides/values-r.md), [Stata](guides/values-stata.md) or [a table you've formatted in Excel](guides/values-excel.md). If you know Quarto, see [what carries over](guides/quarto.md).
 
-The shortcode is Quarto's `{{< var >}}`, and a Quarto project's `_variables.yml` works without listing it (see [Quarto](#quarto-and-other-tools)). To show one cell of a table, as Excel names it, write `{{< cell B2 >}}` (see [Excel workbooks](#excel-workbooks)); Quarto doesn't have that shortcode.
-
-| Option | Example | What it does |
-| --- | --- | --- |
-| `digits=` | `{{< var age.estimate digits=2 >}}` | Digits after the decimal mark, or `source` for the file's (see [How numbers look](#how-numbers-look)) |
-| `style=` | `{{< var age.p.value style=p >}}` | `p`, `p2` or `gtsummary` for a p-value, `percent` for a proportion as a percent, `sci` for 2.6 × 10⁻²⁰ |
-| `sig=` | `{{< var n sig=2 >}}` | Significant digits |
-| `leading-zero=` | `{{< var r leading-zero=no >}}` | `no` writes `.05` |
-| `format=` | `{{< var age format=est-ci >}}` | An estimate, its interval or both, or your own template (see [Estimates and intervals](#estimates-and-intervals)) |
-| `est=`, `lo=`, `hi=`, `ci=`, `p=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
-| `level=` | `{{< var age format=apa level=90 >}}` | The confidence level `{level}` shows, as 90 or 0.9 |
-
-An option it doesn't know, as `digts=`, is warned of, and an option given twice keeps the shortcode from being read, with a warning (see [Typos](#typos)).
+**On this page** · [Try it](#try-it) · [Writing the file](#writing-the-file) · [Listing files](#listing-files) · [Keys and cells](#keys) · [Typos](#typos) · [Options](#shortcode-options) · [Estimates and intervals](#estimates-and-intervals) · [How numbers look](#how-numbers-look) · [Staying current](#staying-current) · [Quarto](#quarto-and-other-tools) · [In Word](#in-word) · [Limits](#limits)
 
 ## Try it
 
@@ -39,6 +25,8 @@ We surveyed {{< var n >}} adults. Mean age was {{< var age.estimate digits=1 >}}
 ```
 
 The preview shows "We surveyed 1250 adults. Mean age was 41.2 years." Change `41.237` in the file and save it. The preview updates.
+
+The text between `{{<` and `>}}` is a *shortcode*. `var` takes a name, and `cell` takes an address such as `B2` (see [Cells](#cells)).
 
 ## Writing the file
 
@@ -193,7 +181,7 @@ Write `\{{< var n >}}` to show the shortcode itself. In a code span or code bloc
 
 ### Typos
 
-A shortcode with a typo never shows a number silently.
+A key that isn't in your files never shows a number. A typo that happens to name another key or cell shows that one's number, so check each number against its source.
 
 - A key no file gives shows its shortcode, with a warning.
 - An option the shortcode doesn't know, as `digts=2`, is warned of, with the option you may have meant. The value still shows.
@@ -210,6 +198,20 @@ values: results.json
 value-strict: true
 ---
 ```
+
+## Shortcode options
+
+| Option | Example | What it does |
+| --- | --- | --- |
+| `digits=` | `{{< var age.estimate digits=2 >}}` | Digits after the decimal mark, or `source` for the file's (see [How numbers look](#how-numbers-look)) |
+| `style=` | `{{< var age.p.value style=p >}}` | `p`, `p2` or `gtsummary` for a p-value, `percent` for a proportion as a percent, `sci` for 2.6 × 10⁻²⁰ |
+| `sig=` | `{{< var n sig=2 >}}` | Significant digits |
+| `leading-zero=` | `{{< var r leading-zero=no >}}` | `no` writes `.05` |
+| `format=` | `{{< var age format=est-ci >}}` | An estimate, its interval or both, or your own template (see [Estimates and intervals](#estimates-and-intervals)) |
+| `est=`, `lo=`, `hi=`, `ci=`, `p=` | `{{< var age format=ci lo=min hi=max >}}` | The fields a format uses |
+| `level=` | `{{< var age format=apa level=90 >}}` | The confidence level `{level}` shows, as 90 or 0.9 |
+
+An option it doesn't know, as `digts=`, is warned of, and an option given twice keeps the shortcode from being read, with a warning (see [Typos](#typos)).
 
 ## Estimates and intervals
 

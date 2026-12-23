@@ -7,7 +7,9 @@
 - **I usually write in Word.** [Open a project folder and import a copy](intro.md#setting-up-a-project-folder). Learn [Markdown basics](intro.md#writing-in-markdown) and [send a revised draft](intro.md#sending-a-word-document).
 - **My team edits one shared Word file.** [Link a OneDrive or SharePoint document on Mac](guides/onedrive-sharepoint.md) and keep using the same sharing link.
 - **I received comments.** [Compare the two drafts](guides/review.md#bring-back-a-reviewers-copy), then [accept, reject or reply](guides/review.md#accept-reject-or-reply-in-markdown).
-- **I’m writing a paper.** [Create a manuscript and bibliography](guides/research-paper.md), [change citation style](ui.md#set-citation-style), [put your analysis's numbers in the text](values.md) or [split a paper into sections](guides/research-paper.md#writing-a-paper-in-separate-files).
+- **I’m writing a paper.** [Create a manuscript and bibliography](guides/research-paper.md), [change citation style](ui.md#set-citation-style) or [split a paper into sections](guides/research-paper.md#writing-a-paper-in-separate-files).
+- **I want the numbers in my text to come from my analysis.** Start with [R](guides/values-r.md), [Stata](guides/values-stata.md) or [a table you've formatted in Excel](guides/values-excel.md).
+- **I use Quarto.** [See what carries over and what's different](guides/quarto.md).
 - **I maintain a bibliography.** [Start with a Zotero collection](guides/bibliographies.md), [add one new reference](guides/bibliographies.md#add-one-new-source) or [choose between Sync and Push](guides/bibliographies.md#choose-where-to-make-corrections).
 - **I’m writing a manual.** [Combine code, callouts and tables](guides/documentation.md), [draw a Mermaid diagram](specification.md#mermaid-diagrams) or [include spreadsheet data](embedded-tables.md).
 - **I need a submission copy.** [Check your journal’s requirements](guides/journals/README.md), [add numbered figures and tables](guides/journals/figures-and-tables.md), [apply a Word template](converter.md#template-support), [check conversion limits](converter.md#known-limitations) or [export a PDF](converter.md#export-to-pdf).
@@ -57,6 +59,10 @@ Choose **New Name** to keep the old file. On import, cancel if the dialog still 
 ### The PDF shows deletions or has different page breaks
 
 Preview markup views only change what you see in VS Code. PDF shows tracked changes and omits comments. [Resolve edits in a copy](guides/review.md#accept-reject-or-reply-in-markdown) for clean output. Check font substitution warnings if lines wrap differently. [PDF layout differences](converter.md#export-to-pdf)
+
+### I see braces instead of a number
+
+Hover over the shortcode in the editor to read why. Usually `values:` points to a file that isn't there, or the name is spelled differently in the file. If hovering shows nothing, update the extension.
 
 ### A table is missing or shows old values
 
