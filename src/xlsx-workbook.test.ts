@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from 'bun:test';
+import { describe, expect, spyOn, test, setDefaultTimeout } from 'bun:test';
 import * as XLSX from '@e965/xlsx';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -789,6 +789,43 @@ test('a cell of a shared string the workbook hasn\'t is none, not another cell\'
   const again = valueWorkbook(bookOf({ strings: '<si><t>s</t></si>', sheets: [{ rows }] }));
   expect([again.truncated, again.sheets[0].cols.length, again.sheets[0].cells.strings.length]).toEqual([true, 1_000_000, 1_001_001]);
 }, 120_000);
+
+describe('a sheet of more than a megabyte', () => {
+  const rows = Array.from({ length: 40_000 }, (_, r) => '<row r="' + (r + 1) + '"><c r="A' + (r + 1) + '" t="str"><v>r' + r + '</v></c><c r="B' + (r + 1) + '"><v>' + r + '</v></c></row>').join('');
+  const xml = '<worksheet xmlns="' + MAIN + '"><sheetData>' + rows + '</sheetData><mergeCells><mergeCell ref="A2:B2"/></mergeCells></worksheet>';
+  const book = (stored: boolean) => zip(parts({ sheets: [{ xml }, { xml }] }).map((part, i) => ({ ...part, stored: stored && i >= FIXED })));
+  const table = (open: ReturnType<typeof openXlsx>, sheet: string) => open({ sheet, range: 'A1:B3' }).rows.map(row => row.cells.map(cell => cell.runs[0].text));
+  const shown = [['r0', '0'], ['r1'], ['r2', '2']];
+
+  test('is inflated into one array, freed once it\'s read', () => {
+    const inflate = spyOn(zlib, 'inflateRawSync');
+    try {
+      const data = book(false);
+      const large = () => inflate.mock.calls.flatMap(([, options], i) => (options!.chunkSize! > 1 << 20 ? [{ chunk: options!.chunkSize!, left: (inflate.mock.results[i].value as Buffer).length }] : []));
+      const freed = { chunk: xml.length + 1, left: 0 };
+      const open = openXlsx(data);
+      // Both, as its archive is checked
+      expect(large()).toEqual([freed, freed]);
+      expect(table(open, 'S1')).toEqual(shown);
+      expect(table(open, 'S2')).toEqual(shown);
+      expect(large()).toEqual([freed, freed, freed, freed]);
+      inflate.mockClear();
+      expect(ours(data).map(sheet => sheet.cells.length)).toEqual([80_000, 80_000]);
+      expect(large()).toEqual([freed, freed]);
+    } finally {
+      inflate.mockRestore();
+    }
+  });
+
+  test('is left in the file\'s bytes where it\'s stored in them', () => {
+    const data = book(true);
+    const before = data.slice();
+    const open = openXlsx(data);
+    for (const sheet of ['S1', 'S2']) expect(table(open, sheet)).toEqual(shown);
+    expect(ours(data)).toEqual(ours(data));
+    expect(Buffer.compare(data, before)).toBe(0);
+  });
+});
 
 test('dates count from 1904 where the workbook says so and an extension of it after has a workbookPr too', () => {
   const book = (after: string) => shown(ours(bookOf({

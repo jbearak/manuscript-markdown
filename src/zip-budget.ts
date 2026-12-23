@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import * as zlib from 'zlib';
+import { releaseBytes } from './release-bytes';
 
 /** How many bytes an archive's parts may inflate to: `total` for all of
  *  them, and `text` for all of those read as text (see readAsText), which
@@ -182,7 +183,12 @@ export function checkZipWithinBudgetSync(data: Uint8Array, limit: number): numbe
     if (usz > left) fail('too large once decompressed');
     let inflated = 0;
     try {
-      inflated = zlib.inflateRawSync(data.subarray(Math.min(dataStart, data.length)), { maxOutputLength: left + 1 }).length;
+      // Into one array of the size declared and a byte, as zlib ends where one
+      // isn't filled, and joins two. That size is within what's left, and is
+      // charged to it below, so false ones take no more than the limit in all
+      const part = zlib.inflateRawSync(data.subarray(Math.min(dataStart, data.length)), { chunkSize: Math.max(16384, usz + 1), maxOutputLength: left + 1 });
+      inflated = part.length;
+      releaseBytes(part);
     } catch (e) {
       // As much as was left, as how much it inflated before failing is unknown
       left = 0;
