@@ -207,6 +207,7 @@ export interface MdRun {
   figure?: {                // for an image with a figure's label after it, as ![Caption](map.png){#fig-map} (see captions.ts)
     attributes: FigureAttributes;
     alt?: string;           // description without citation keys, only when the image gets a caption
+    altWithValues?: (shown: (value: NonNullable<MdRun['value']>) => string) => string; // the description its caption gives, each value as `shown` gives it, where it has one and no fig-alt
     captionRuns: MdRun[];   // its text, which is the caption of a figure the image is alone in its paragraph
   };
 }
@@ -4147,8 +4148,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         const src = imageFilePath(token.attrGet?.('src') || '');
         // Its text, a soft break a space as in a paragraph and a hard break
         // a line break
-        const alt = token.children?.map(child => child.type === 'softbreak' ? ' '
-          : child.type === 'hardbreak' ? '\n' : child.content || '').join('') || '';
+        const altOf = (contentOf: (child: Token) => string) => token.children?.map(child => child.type === 'softbreak' ? ' '
+          : child.type === 'hardbreak' ? '\n' : contentOf(child) || '').join('') || '';
+        const alt = altOf(child => child.content);
         let width: number | undefined;
         let height: number | undefined;
         let attrs: string | undefined;
@@ -4202,6 +4204,12 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           ...(figure ? { figure: {
             attributes: figure,
             alt: explicitAlt ?? citedFigureAlt(token.children ?? []),
+            ...(explicitAlt === undefined && token.children?.some(child => (child as ManuscriptToken).value) ? {
+              altWithValues: shown => {
+                const contentOf = (child: ManuscriptToken) => child.value ? shown(child.value) : child.content;
+                return citedFigureAlt(token.children ?? [], contentOf) ?? altOf(contentOf);
+              },
+            } : {}),
             captionRuns: processInlineChildren(textJoined(token.children ?? [])),
           } } : {}),
         });

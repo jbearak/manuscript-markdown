@@ -227,7 +227,7 @@ The JSON slice is built: `valueSpanAt` in `src/inline-syntax.ts`, the resolver a
   | Context | As built |
   | --- | --- |
   | Paragraphs, headings, list items, blockquotes, notes, pipe and grid table cells, links, highlights, inside CriticMarkup | A field, back as the shortcode |
-  | Figure and table captions | The number as text, with a warning. Import reads a caption only with its number and citation fields, so the number comes back, not the shortcode. A follow-up can teach the caption reader value fields. |
+  | Figure and table captions | A field, back as the shortcode, since a follow-up taught the caption reader value fields. The alt text a figure's caption gives shows the number. |
   | HTML table cells written in Markdown, comment bodies, image alt text | The shortcode as text, as citations are there |
   | A table import writes as HTML (Word merged its cells) | The value's number, as an HTML cell holds no value |
 
@@ -238,7 +238,6 @@ The JSON slice is built: `valueSpanAt` in `src/inline-syntax.ts`, the resolver a
 - The YAML, CSV and TSV readers and the frontmatter number settings (`value-digits`, `value-decimal-mark`, `value-digit-grouping`) are built too: YAML in `src/yaml-values.ts` with the `yaml` package as a lazy bundle, the rest in `src/values.ts`, tested in `src/value-readers.test.ts`. A file of an extension none reads is warned of without being read.
 - The editor's features are built: `src/lsp/value-language.ts`, with shortcodes found by `scanValues` (`src/lsp/crossref-language.ts`) through the preview's parser, so none in code, comments or alt text. The server keeps each document's values until its frontmatter or a listed file changes, which the client's watcher reports. Completion lists at most 500 keys starting with what's typed and asks again as more is typed. Diagnostics give export's own messages. A file's problems (not found, not read, a key given twice) and a number setting's show at the `values:` key; a decimal mark or grouping not known shows at its value, from the frontmatter schema. A section with no `values:` of its own uses the values of a parent open in the editor that includes it; with none open, its keys aren't checked, as its parent may give them. The preview refreshes when a JSON or YAML file it read changes, as it does for an embedded CSV or TSV.
 - The user docs are `docs/values.md`, linked from the user guide's index, the README, the frontmatter table in `docs/specification.md` and `docs/language-server.md#values`.
-- Not built yet: values in captions (they export as text).
 
 ## Tests
 
