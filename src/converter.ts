@@ -19,6 +19,7 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
+import type { ImportedPictures, PlacedPicture, PlacePicture } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
@@ -7574,6 +7575,8 @@ export interface ImageExtractionEntry {
   rId: string;
   mediaPath: string;
   outputFilename: string;
+  /** Where import put it (see ImageFiles.place) */
+  placed?: PlacedPicture;
 }
 
 /** The image files a conversion writes, and the media each file name holds */
@@ -7587,6 +7590,9 @@ interface ImageFiles {
   /** The Mermaid diagrams' sources, by the package path of the SVG export
    *  wrote each in (see readDiagrams) */
   diagrams?: Map<string, DiagramSource>;
+  /** Decides each picture's path from the files that are there (see
+   *  imported-pictures.ts), and the pictures, by their paths in the package */
+  place?: { path: PlacePicture; data: Map<string, Uint8Array>; done: Map<string, PlacedPicture>; missing: Set<string> };
 }
 
 /** A Mermaid diagram's fence's info string and code, as its SVG holds them */
@@ -7639,7 +7645,7 @@ function settleDiagrams(content: ContentItem[], files: ImageFiles): void {
   };
   stillShown(content);
   if (!fenced.size) return;
-  const names = new Set([...fenced].map(src => src.slice(src.lastIndexOf('/') + 1)));
+  const names = files.place ? fenced : new Set([...fenced].map(src => src.slice(src.lastIndexOf('/') + 1)));
   files.entries = files.entries.filter(e => !names.has(e.outputFilename));
   for (const n of names) files.filenames.delete(n);
 }
@@ -7698,6 +7704,46 @@ function reserveImageFilename(files: ImageFiles, name: string, media: string): v
   if (n >= 2 && !(held.get(key)! <= n)) held.set(key, n);
 }
 
+/** Where import puts a picture, once for each name the document gives it.
+ *  Undefined where nothing places them, or the package has no such part,
+ *  which import warns of. */
+function placeImage(files: ImageFiles, name: string, mediaPath: string): PlacedPicture | undefined {
+  if (!files.place) return undefined;
+  const { path, data, done, missing } = files.place;
+  const media = mediaZipPath(mediaPath);
+  const bytes = data.get(media);
+  if (!bytes) { missing.add(media); return undefined; }
+  const known = name + '\0' + media;
+  let placed = done.get(known);
+  if (!placed) done.set(known, placed = path(name, media, bytes));
+  return placed;
+}
+
+/** The pictures of the package, by their paths in it */
+async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
+  const out = new Map<string, Uint8Array>();
+  for (const [name, file] of Object.entries(zip.files)) {
+    if (!file.dir && isSupportedImageFormat(name.slice(name.lastIndexOf('.') + 1))) out.set(name, await file.async('uint8array'));
+  }
+  return out;
+}
+
+/** The local paths of the images export couldn't embed, whose Markdown it
+ *  hid in the text (see readHiddenText), from the paper's folder */
+function unembeddedImagePaths(contents: ContentItem[][]): Set<string> {
+  const sources: string[] = [];
+  const collect = (items: ContentItem[]): void => {
+    for (const item of items) {
+      if (item.type === 'image' && item.markdown !== undefined) sources.push(unembeddedImageMarkdown(item.markdown));
+      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+    }
+  };
+  for (const items of contents) collect(items);
+  const paths = new Set<string>();
+  if (sources.length) for (const { runs } of parseMd(sources.join('\n\n'))) for (const run of runs) if (run.imageSrc) paths.add(run.imageSrc);
+  return paths;
+}
+
 /**
  * The images of a w:drawing, its <wp:inline>s and <wp:anchor>s, whose
  * pictures' relationships are in `relationships`, with `extra` on each
@@ -7743,29 +7789,37 @@ function drawingImages(
       }
     }
     if (!blipRId) continue;
-    const mediaPath = relationships.get(blipRId);
+    let mediaPath = relationships.get(blipRId);
     if (!mediaPath) continue;
+    // Word's SVG beside a PNG, or the blip's own, as export writes one it
+    // has no PNG of
+    const svgPath = svgRId ? relationships.get(svgRId) : /\.svg$/i.test(mediaPath) ? mediaPath : undefined;
+    // The picture of a file named .svg is the SVG, not the PNG Word adds
+    if (files.place && svgPath && /\.svg$/i.test(svgPath) && /\.svg$/i.test(docPrName)) mediaPath = svgPath;
     // Check supported format
     const mediaFilename = mediaPath.split('/').pop() || '';
     const ext = mediaFilename.split('.').pop()?.toLowerCase() || '';
     if (!isSupportedImageFormat(ext)) continue;
     // A distinct image with the name of one in the document or a note takes
     // another name, which one file per name would have written over
-    const outputFilename = imageFilename(files, resolveImageFilename(docPrName, mediaFilename), mediaPath);
+    const placed = placeImage(files, docPrName, mediaPath);
+    const outputFilename = placed?.path ?? imageFilename(files, resolveImageFilename(docPrName, mediaFilename), mediaPath);
     const src = imageFolder ? imageFolder.replace(/\/$/, '') + '/' + outputFilename : outputFilename;
     const widthPx = cx > 0 ? emuToPixels(cx) : 0;
     const heightPx = cy > 0 ? emuToPixels(cy) : 0;
     const clickHref = !extra.href && clickRId ? hyperlinks?.relationships.get(clickRId) : undefined;
-    // Word's SVG beside a PNG, or the blip's own, as export writes one it
-    // has no PNG of
-    const svgPath = svgRId ? relationships.get(svgRId) : /\.svg$/i.test(mediaPath) ? mediaPath : undefined;
     const diagram = svgPath !== undefined ? files.diagrams?.get(mediaZipPath(svgPath)) : undefined;
     images.push({
       type: 'image', rId: blipRId, src, alt, widthPx, heightPx, ...extra, commentIds: new Set(extra.commentIds),
       ...(clickHref ? { href: clickHref, link: hyperlinks!.next() } : {}),
       ...(diagram !== undefined ? { diagramFence: diagram } : {}),
     });
-    if (!files.filenames.has(outputFilename)) {
+    if (placed) {
+      if (!files.filenames.has(docPrName + '\0' + outputFilename)) {
+        files.filenames.set(docPrName + '\0' + outputFilename, mediaZipPath(mediaPath));
+        files.entries.push({ rId: blipRId, mediaPath, outputFilename, placed });
+      }
+    } else if (!files.filenames.has(outputFilename)) {
       reserveImageFilename(files, outputFilename, mediaZipPath(mediaPath));
       files.entries.push({ rId: blipRId, mediaPath, outputFilename });
     }
@@ -21156,7 +21210,7 @@ type AwaitedRecord<T extends Record<string, PromiseLike<unknown>>> = {
  *  files. convertDocx uses the rest of what this returns besides: the
  *  comments, whose bodies it writes, the notes' citations, and the custom
  *  styles, which go in the frontmatter */
-async function documentContentInputs(zip: JSZip, imageFolder?: string) {
+async function documentContentInputs(zip: JSZip, imageFolder?: string, placePicture?: PlacePicture) {
   const { comments, threads, resolved, zoteroCitations, footnoteCitations, endnoteCitations, footnoteCrossRefMapping, storedCustomStyles, sections, numbering, rels, styleLayouts, blockquotePlaces } = await allNamed({
     comments: extractComments(zip),
     threads: extractCommentThreads(zip),
@@ -21182,7 +21236,8 @@ async function documentContentInputs(zip: JSZip, imageFolder?: string) {
   const allCitations = [...zoteroCitations, ...footnoteCitations, ...endnoteCitations];
   // One set of image files for the document and its notes, whose images'
   // relationships are each part's own
-  const imageFiles: ImageFiles = { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip) };
+  const imageFiles: ImageFiles = { entries: [], filenames: new Map(), diagrams: await readDiagrams(zip),
+    ...(placePicture ? { place: { path: placePicture, data: await readPictures(zip), done: new Map(), missing: new Set() } } : {}) };
   // Without custom properties, the frontmatter takes the custom styles from
   // the styles part, by their names there, which their paragraphs take too
   // A custom style Word gave an ID of its own takes its name from there
@@ -22398,6 +22453,9 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 
 
 type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable;
+  /** The files import puts the pictures in (see imported-pictures.ts). Then
+   *  the result's images are the ones to write. */
+  pictures?: () => ImportedPictures;
   /** Write each tracked change's author and time after it, {@Name (date)} */
   trackedChangeAttribution?: boolean };
 
@@ -22415,6 +22473,7 @@ async function convertDocxWith(
   options: ConvertDocxOptions | undefined,
 ): Promise<ConvertResult> {
   const zip = await loadZip(data);
+  const pictures = options?.pictures?.();
   // Credits are written in the paper's timezone, which an equation's
   // change needs as the document is read
   const settings = extractFrontmatterSettings(zip);
@@ -22483,7 +22542,7 @@ async function convertDocxWith(
     defaultTableDigitGrouping,
     formatChanges,
   } = await allNamed({
-    inputs: documentContentInputs(zip, options?.imageFolder),
+    inputs: documentContentInputs(zip, options?.imageFolder, pictures?.place),
     zoteroPrefs: extractZoteroPrefs(zip),
     author: extractAuthor(zip),
     commentIdMapping: extractCommentIdMapping(zip),
@@ -22673,6 +22732,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
+  const pictureWarnings = pictures?.unembedded(unembeddedImagePaths([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)])) ?? [];
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
@@ -23181,8 +23241,9 @@ async function convertDocxWith(
     // a file can give thousands of pictures of one large part each a name
     const inflated = new Map<string, Uint8Array>();
     for (const entry of imageFiles.entries) {
+      if (entry.placed && !entry.placed.save) continue;
       const mediaPath = mediaZipPath(entry.mediaPath);
-      let data = inflated.get(mediaPath);
+      let data = imageFiles.place?.data.get(mediaPath) ?? inflated.get(mediaPath);
       if (!data) {
         const file = zip.file(mediaPath);
         if (!file) continue;
@@ -23193,6 +23254,8 @@ async function convertDocxWith(
     }
     if (images.size === 0) images = undefined;
   }
+  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed ?? [])));
+  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   // Ensure the output ends with exactly one newline (POSIX convention),
   // from the end, as a regex would read each run of line ends from each
@@ -23204,7 +23267,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],

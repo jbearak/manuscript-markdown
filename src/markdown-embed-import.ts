@@ -10,6 +10,9 @@ import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
 import { tableCaptionSource } from './captions';
+import { importedPictures, type ImportedPictures } from './imported-pictures';
+
+const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|svg)$/i;
 
 export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
@@ -58,9 +61,9 @@ export function sectionNoteLabels(metadata: MarkdownEmbeds): Set<string> {
 /** Interpret both slash styles on every platform. A document can name
  * files outside its folder on export, but cannot choose such a destination
  * for import. Check the joined path, so parts/a.md may include ../b.md. */
-function sectionPath(directory: string, relative: string): string | undefined {
+function outputPath(directory: string, relative: string, type = MARKDOWN_FILE_RE): string | undefined {
   const path = relative.replace(/\\/g, '/');
-  if (path.startsWith('/') || !MARKDOWN_FILE_RE.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
+  if (path.startsWith('/') || !type.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
   const name = posix.join(directory, path);
   if (name.length > 1024 || name.split('/').some(part =>
     part.startsWith('.') || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
@@ -247,7 +250,7 @@ export function restoreMarkdownSections(
         const { index } = marker;
         if (files.has(index)) return missing;
         const section = sections[index];
-        const file = sectionPath(current.folder, parseEmbedDirective(section.directive)!.path);
+        const file = outputPath(current.folder, parseEmbedDirective(section.directive)!.path);
         if (!file) return 'A Markdown section has a path outside the output folder or an unsupported filename.';
         if (available?.(file) === 'blocked') return 'Cannot safely create ' + file + ' in the output folder.';
         files.set(index, file);
@@ -385,8 +388,8 @@ function splitSections(
 export function markdownFileOutput(parent: string) {
   const outputs = [pathKey(resolve(parent))];
   const root = dirname(resolve(parent));
-  const check = (relative: string, create = false): boolean | 'blocked' => {
-    if (sectionPath('', relative) !== relative) return 'blocked';
+  const check = (relative: string, create = false, type = MARKDOWN_FILE_RE): boolean | 'blocked' => {
+    if (outputPath('', relative, type) !== relative) return 'blocked';
     const target = join(root, relative);
     const key = pathKey(target);
     if (outputs.some(output => output === key || output.startsWith(key + sep))) return false;
@@ -404,6 +407,11 @@ export function markdownFileOutput(parent: string) {
     }
     return !lstatSync(target, { throwIfNoEntry: false });
   };
+  // Invalid or inaccessible names must not prevent reading the paper.
+  const available = (relative: string, type = MARKDOWN_FILE_RE): boolean | 'blocked' => {
+    try { return check(relative, false, type); }
+    catch { return 'blocked'; }
+  };
   return {
     // Replace Target can write through a dangling link. Reserve where
     // that write will land even though no file exists there yet.
@@ -412,12 +420,10 @@ export function markdownFileOutput(parent: string) {
       if (target === undefined) throw new Error('Cannot determine the destination of ' + link + '. Choose New Name or Replace Symlink.');
       outputs.push(pathKey(resolve(root, relative(await realpath(root), target))));
     },
-    available(relative: string): boolean | 'blocked' {
-      // Invalid or inaccessible names must not prevent reading the paper.
-      try { return check(relative); }
-      catch { return 'blocked'; }
-    },
-    async write(files: ReadonlyMap<string, string> | undefined, writeParent: () => void | Promise<void>): Promise<string[]> {
+    available: (relative: string) => available(relative),
+    /** Where to put the paper's pictures, for one conversion */
+    pictures: (): ImportedPictures => importedPictures(resolve(parent), path => available(path, PICTURE_FILE_RE)),
+    async write(files: ReadonlyMap<string, string> | undefined, pictures: ReadonlyMap<string, Uint8Array> | undefined, writeParent: () => void | Promise<void>): Promise<string[]> {
       const written: string[] = [];
       try {
         for (const [relative, text] of files ?? []) {
@@ -426,13 +432,19 @@ export function markdownFileOutput(parent: string) {
           writeFileSync(target, text, { flag: 'wx' });
           written.push(target);
         }
+        for (const [relative, data] of pictures ?? []) {
+          const target = join(root, relative);
+          if (check(posix.normalize(relative), true, PICTURE_FILE_RE) !== true) throw new Error('Cannot save a picture without overwriting a file or following a link: ' + target);
+          writeFileSync(target, data, { flag: 'wx' });
+          written.push(target);
+        }
         await writeParent();
       } catch (error) {
         if (!written.length) throw error;
         // Another program could have edited or replaced these files.
         // Tell the user where the recovered text is instead of deleting it.
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(message + '\nThese section files were saved before the error.\n' + written.join('\n'), { cause: error });
+        throw new Error(message + '\nThese files were saved before the error.\n' + written.join('\n'), { cause: error });
       }
       return written;
     },

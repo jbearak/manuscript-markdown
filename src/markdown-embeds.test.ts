@@ -582,7 +582,7 @@ test('a failed parent write reports the section files already saved', async () =
   const root = mkdtempSync(join(tmpdir(), 'mm-section-write-'));
   try {
     const output = markdownFileOutput(join(root, 'paper.md'));
-    await expect(output.write(new Map([['parts/intro.md', 'Edited.']]), async () => {
+    await expect(output.write(new Map([['parts/intro.md', 'Edited.']]), undefined, async () => {
       throw new Error('Read only');
     })).rejects.toThrow(/Read only.*intro\.md/s);
     expect(readFileSync(join(root, 'parts/intro.md'), 'utf8')).toBe('Edited.');
