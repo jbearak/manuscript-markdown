@@ -496,10 +496,13 @@ async function sectionsOf(markdown: string, inputPath: string, resolver: import(
 /** The warnings of `markdown`'s values, and its sections', each where it is
  *  (see locatedValueWarnings), and whether its frontmatter sets value-strict */
 async function locatedWarnings(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver) {
-  const { readValues } = await import('./values');
+  const { readValues, usesVar } = await import('./values');
   const { locatedValueWarnings } = await import('./value-resolve');
-  const set = readValues(markdown, inputPath, resolver);
-  return { warnings: locatedValueWarnings(markdown, set, inputPath, await sectionsOf(markdown, inputPath, resolver)), strict: !!set.strict };
+  const sections = await sectionsOf(markdown, inputPath, resolver);
+  // Its sections' var shortcodes too, which may be its only ones, as export
+  // reads them
+  const set = readValues(markdown, inputPath, resolver, [markdown, ...sections.map(section => section.text)].some(usesVar));
+  return { warnings: locatedValueWarnings(markdown, set, inputPath, sections), strict: !!set.strict };
 }
 
 /** --check: whether a .docx's values match what the Markdown's files give

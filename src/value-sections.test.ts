@@ -69,3 +69,11 @@ describe('a warning about a value in an included section', () => {
     expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('parts/s.md:5:6: {{< var wt.estimate >}} shows 2.5 in paper.docx, and the files give 3.5 now\n');
   });
 });
+
+test('a section\'s value in a Quarto project\'s _variables.yml, which only sections use, has no warning', async () => {
+  write('_quarto.yml', '');
+  write('_variables.yml', 'n: 12\n');
+  write('paper.md', '<!-- include: s.md -->\n');
+  write('s.md', 'N = {{< var n >}}\n');
+  expect(await run('paper.md', '--strict')).toBe('');
+});
