@@ -220,10 +220,20 @@ describe('header-row', () => {
     expect(shownValue(set, 'n', {}).text).toBe('1');
   });
 
-  test('warns once where two files without a prefix give cells of the same addresses', () => {
+  test('warns of an address two files have only where a cell shortcode names it', () => {
     const set = readValues('---\nvalues: [a.csv, b.csv]\n---\n', DOC, resolver({ '/paper/a.csv': 'x,y\nr,1\n', '/paper/b.csv': 'x,z\ns,2\n' }));
-    expect(shownValue(set, 'B2', {}, 'cell').text).toBe('1');
-    expect(set.warnings).toEqual(['Cells of b.csv have the addresses of cells of /paper/a.csv, which are used; give one of them a prefix=.']);
+    expect(set.warnings).toEqual([]);
+    for (const key of ['r', 's.z', 's']) expect(shownValue(set, key, {}).warning).toBeUndefined();
+    expect(shownValue(set, 'b2', {}, 'cell')).toEqual({ text: '1', warning: 'Cell `b2` is in a.csv and in b.csv. The first is used; give one of them a prefix=.' });
+    // Nor of the cells beside one, which are of its own file
+    const beside = readValues('---\nvalues:\n  - a.csv\n  - b.csv\n  - m.csv prefix=m\n---\n', DOC, resolver({
+      '/paper/a.csv': 'x,y,z\nr,1,2\n', '/paper/b.csv': 'x,y,z,w\ns,3,"(1, 5)",4\n', '/paper/m.csv': 'name,estimate,ci\nage,2,"(1, 3)"\n' }));
+    expect(shownValue(beside, 'm.B2', { format: 'est-ci' }, 'cell').warning).toBeUndefined();
+    expect(shownValue(beside, 'D2', { format: 'est-ci' }, 'cell').warning ?? '').not.toContain('is in');
+    expect(shownValue(beside, 'b2', { format: 'est' }, 'cell').warning?.match(/is in/g)).toHaveLength(1);
+    // One only the second has
+    const longer = readValues('---\nvalues: [a.csv, b.csv]\n---\n', DOC, resolver({ '/paper/a.csv': 'x,y\nr,1\n', '/paper/b.csv': 'x,z\ns,2\nt,3\n' }));
+    expect(shownValue(longer, 'B3', {}, 'cell')).toEqual({ text: '3' });
   });
 });
 

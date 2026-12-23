@@ -659,10 +659,10 @@ describe('formatted value provenance', () => {
     expect(show(set, 'age', 'est').warning).toMatch(/age.*desc.json.*model.csv/);
   });
 
-  test('shared terms in tables with different fields warn only about cell addresses', () => {
+  test('shared terms in tables with different fields have no warning', () => {
     const set = readValues('---\nvalues: [a.csv, b.csv]\n---\n', documentPath,
       resolver({ 'a.csv': 'term,estimate,lo,hi\nage,2,1,3', 'b.csv': 'term,mean,sd\nage,42,9' }));
-    expect(set.warnings).toEqual(['Cells of b.csv have the addresses of cells of a.csv, which are used; give one of them a prefix=.']);
+    expect(set.warnings).toEqual([]);
     expect(show(set)).toEqual({ text: '2 (1 to 3)' });
   });
 

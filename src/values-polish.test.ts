@@ -204,7 +204,8 @@ describe('review fixes', () => {
       resolveRelative: (_: string, relative: string) => '/paper/' + relative,
       readFile: (file: string) => files[file] ?? null,
     });
-    expect(set.warnings.some(warning => warning.startsWith('Cells of t.csv have the addresses of cells of'))).toBe(true);
+    expect(set.warnings).toEqual([]);
+    expect(shownValue(set, 'Results.B2', {}, 'cell').warning).toContain('is in w.xlsx and in t.csv');
   });
 
   test('a stale file is read again, as a commit since changes no time', () => {
