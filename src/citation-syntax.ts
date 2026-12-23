@@ -473,6 +473,18 @@ export function citationEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, star
   return end !== -1 && holdsCrossRefKey(state, start, end) ? -1 : end;
 }
 
+/** Whether the brackets the [ at `start` opens, right after a citation with a
+ *  prefix, are one too, as in [see @a][@b], which Word can have side by side,
+ *  and neither a link reference's label nor a link's text */
+function citationFollows(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): boolean {
+  const end = closeAfter(state, start);
+  if (end === -1) return false;
+  const content = state.src.slice(start + 1, end);
+  const references = state.env?.references as Record<string, unknown> | undefined;
+  return !content.includes('[') && !references?.[state.md.utils.normalizeReference(content)]
+    && (/^-?@/.test(content) || state.src[end + 1] !== '(' && plainPrefixedKeyStart(state, content.split(';')[0]) !== -1);
+}
+
 /** The ] that ends the brackets the [ at `start` opens where they read as
  *  a citation, whatever its keys, or -1 */
 function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): number {
@@ -490,7 +502,7 @@ function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: numbe
     if (open !== -1 && open < endPos) return -1;
     const rawContent = state.src.slice(start + 1, endPos);
     const after = state.src.charAt(endPos + 1);
-    if (after === '(' || after === '[') return -1;
+    if (after === '(' || after === '[' && !citationFollows(state, endPos + 1)) return -1;
     // Likewise a shortcut reference link. markdown-it has already consumed its
     // `[label]: url` definition, so a citation here would drop the URL.
     const references = state.env?.references as Record<string, unknown> | undefined;

@@ -11782,11 +11782,10 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
   });
 
   test('keeps a citation\'s field right after a link', async () => {
-    // Import puts a space before it (see citationSeparator)
     const { views, markdowns } = await trips('S [x](https://e.org)[see @roe2019] e.');
     expect(markdowns[1]).toBe(markdowns[0]);
     expect(views[0]).toBe('S ⟨x⟩«(see Roe, 2019)» e.');
-    for (const view of views.slice(1)) expect(view).toMatch(/^S ⟨x⟩ ?«\(see Roe, 2019\)» e\.$/);
+    for (const view of views.slice(1)) expect(view).toBe(views[0]);
   });
 
   test.each([
@@ -12508,12 +12507,12 @@ describe('HTML table cells', () => {
     // The next import wrote its > as a reference, as it does text's there,
     // so the Markdown changed; its ~> keeps the citation out of a
     // substitution, whose separator's search would take it for the
-    // separator's and leave the citation after it without its space
+    // separator's
     const markdown = mergedCell([cellText('a '), citationItem(['@old, p. ~>3'], { revision: deleted }), cellText('b', [], {}, inserted), citationItem(['@new'])]);
-    expect(markdown).toContain('<p>a {--[@old, p. ~>3]--}{++b++} [@new]</p>');
+    expect(markdown).toContain('<p>a {--[@old, p. ~>3]--}{++b++}[@new]</p>');
     const { cell, paragraphs } = await exportedCell(markdown, 1);
     expect(cell).not.toContain('<w:b/>');
-    expect(paragraphs).toEqual(['a {--[@old, p. ~>3]--}{++b++} [@new]']);
+    expect(paragraphs).toEqual(['a {--[@old, p. ~>3]--}{++b++}[@new]']);
     expect(await roundTrip(markdown)).toBe(markdown);
   });
 });
@@ -22898,12 +22897,12 @@ describe('Markdown across Word runs', () => {
 
   test.each([
     ['[@a ', run('[@a ') + zoteroField(), '\\[@a [@doe2020t]'],
-    ['[@a', run('[@a') + zoteroField(), '\\[@a [@doe2020t]'],
-    ['[@', run('[@') + zoteroField(), '\\[@ [@doe2020t]'],
+    ['[@a', run('[@a') + zoteroField(), '\\[@a[@doe2020t]'],
+    ['[@', run('[@') + zoteroField(), '\\[@[@doe2020t]'],
     ['[-@a ', run('[-@a ') + zoteroField(), '\\[-@a [@doe2020t]'],
     ['[@a; ', run('[@a; ') + zoteroField(), '\\[@a; [@doe2020t]'],
     ['[@a, p. 2 ', run('[@a, p. 2 ') + zoteroField(), '\\[@a, p. 2 [@doe2020t]'],
-    ['[@a in bold', run('[@a', '<w:b/>') + zoteroField(), '**\\[@a** [@doe2020t]'],
+    ['[@a in bold', run('[@a', '<w:b/>') + zoteroField(), '**\\[@a**[@doe2020t]'],
     ['[@a before a highlighted citation', run('[@a ') + zoteroField('<w:highlight w:val="yellow"/>'), '\\[@a ==[@doe2020t]=='],
     ['[@a before an inserted citation', run('[@a ') + inserted(zoteroField()), '\\[@a {++[@doe2020t]++}'],
     ['[@a inserted with the citation', inserted(run('[@a ') + zoteroField()), '{++\\[@a [@doe2020t]++}'],
@@ -23604,11 +23603,9 @@ describe('Highlights across runs', () => {
     expect(buildMarkdown([{ type: 'para' }, ...items] as ContentItem[], new Map()).trim()).toBe(md);
   });
 
-  test.each(['{red-}', '{-red}'])('puts a space before a citation after a highlight that ends in a space and text %s, which is no color', (text) => {
-    // It read the text as the highlight's color, and the space before it
-    // as the text before the citation, as with {x}, which is escaped
+  test.each(['{red-}', '{-red}'])('puts no space before a citation after a highlight that ends in a space and text %s, which is no color', (text) => {
     expect(buildMarkdown([{ type: 'para' }, run('Seen '), run('a ', { highlight: true }), run(text), citation()] as ContentItem[], new Map()).trim())
-      .toBe('Seen ==a ==' + text + ' [@doe2020]');
+      .toBe('Seen ==a ==' + text + '[@doe2020]');
   });
 
   test('joins the highlights of runs formatted otherwise before text in braces that is no color', () => {
@@ -23621,9 +23618,9 @@ describe('Highlights across runs', () => {
   test.each([
     ['text', run('a==', {}, inserted), 'a\\=='],
     ['a citation without keys', { type: 'citation', text: 'Smith 2020 ==', pandocKeys: [], commentIds: new Set(), revision: inserted } as ContentItem, 'Smith 2020 \\=='],
-  ])('puts a space before a citation after a substitution whose side ends in %s\'s ==, which it escapes', (_name, item, side) => {
+  ])('puts no space before a citation after a substitution whose side ends in %s\'s ==, which it escapes', (_name, item, side) => {
     expect(buildMarkdown([{ type: 'para' }, run('Seen '), run('x', {}, deleted), item, citation()] as ContentItem[], new Map()).trim())
-      .toBe('Seen {~~x~>' + side + '~~} [@doe2020]');
+      .toBe('Seen {~~x~>' + side + '~~}[@doe2020]');
   });
 
   test.each([
@@ -23634,12 +23631,9 @@ describe('Highlights across runs', () => {
     ['== and a color after a space, after a link with == in its URL', [{ ...run('b', {}, inserted), href: 'https://e.com/?token==' } as ContentItem, run('a =={red}', {}, inserted)]],
     ['== and a color after a space, after math with ==', [{ type: 'math', latex: 'a==b', display: false, commentIds: new Set(), revision: inserted } as ContentItem, run(' a =={red}', {}, inserted)]],
     ['== and a color no highlight takes, after a highlighted space', [run('a ', { highlight: true }, inserted), run('{red-}', {}, inserted)]],
-  ])('puts a space before a citation after a substitution whose side ends in text\'s %s, which opens no highlight', (_name, items) => {
-    // It read the == as a highlight's close, though none opened, as the
-    // close of one before it or code's == did, and the space before it as
-    // the side's last
+  ])('puts no space before a citation after a substitution whose side ends in text\'s %s, which opens no highlight', (_name, items) => {
     const md = buildMarkdown([{ type: 'para' }, run('Seen '), run('x', {}, deleted), ...items, citation()] as ContentItem[], new Map()).trim();
-    expect(md).toEndWith('~~} [@doe2020]');
+    expect(md).toEndWith('~~}[@doe2020]');
   });
 
   test('puts no second space before a citation after a substitution whose side ends in a highlighted space after code\'s ==', () => {
@@ -23649,19 +23643,17 @@ describe('Highlights across runs', () => {
   });
 
   test.each([
-    ['', [run('Seen'), citation({ highlight: true })], 'Seen ==[@doe2020]=='],
-    [' in a substitution', [run('Seen'), run('x', {}, { ...inserted, type: 'deletion' }), citation({ highlight: true }, inserted)], 'Seen{~~x~> ==[@doe2020]==~~}'],
-  ])('puts the space before a highlighted citation outside its highlight%s', (_name, items, md) => {
-    // The highlight held it, as it holds its edge spaces, so export
-    // highlighted a space Word doesn't have
+    ['', [run('Seen'), citation({ highlight: true })], 'Seen==[@doe2020]=='],
+    [' in a substitution', [run('Seen'), run('x', {}, { ...inserted, type: 'deletion' }), citation({ highlight: true }, inserted)], 'Seen{~~x~>==[@doe2020]==~~}'],
+  ])('puts no space before a highlighted citation%s', (_name, items, md) => {
     expect(buildMarkdown([{ type: 'para' }, ...items] as ContentItem[], new Map()).trim()).toBe(md);
   });
 
   test.each([
-    ['a } at its start', [run('Seen '), run('}x', { highlight: true }), citation({ highlight: true })], 'Seen ==\\}x [@doe2020]=='],
+    ['a } at its start', [run('Seen '), run('}x', { highlight: true }), citation({ highlight: true })], 'Seen ==\\}x[@doe2020]=='],
   ])('escapes %s in a highlight of a citation and text', async (_name, items, md) => {
     // Which read with the highlight's == as CriticMarkup's ==}, as in
-    // ==}x [@doe2020]==, which export read as no highlight
+    // ==}x[@doe2020]==, which export read as no highlight
     const markdown = buildMarkdown([{ type: 'para' }, ...items] as ContentItem[], new Map()).trim();
     expect(markdown).toBe(md);
     expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '')).toStartWith(md + '\n');
@@ -24910,9 +24902,9 @@ describe('Formatting Word shows on whitespace', () => {
   });
 
   test.each([
-    ['code that ends in a backtick, which pads it', [item('Seen '), item('a`', { code: true }), citation()], 'Seen `` a` `` [@doe2020]'],
-    ['code that ends in a backslash', [item('Seen '), item('a\\', { code: true }), citation()], 'Seen `a\\` [@doe2020]'],
-  ])('puts a space before a citation after %s', (_name, items, md) => {
+    ['code that ends in a backtick, which pads it', [item('Seen '), item('a`', { code: true }), citation()], 'Seen `` a` ``[@doe2020]'],
+    ['code that ends in a backslash', [item('Seen '), item('a\\', { code: true }), citation()], 'Seen `a\\`[@doe2020]'],
+  ])('puts no space before a citation after %s', (_name, items, md) => {
     expect(buildMarkdown([{ type: 'para' }, ...items] as ContentItem[], new Map()).trim()).toBe(md);
   });
 
@@ -26159,18 +26151,16 @@ describe('a citation right after a hidden HTML comment', () => {
   });
 
   test.each([
-    // Where Word shows no space, import puts one before the citation, as
-    // before (see citationSeparator)
-    ['no space before the comment', 'a<!-- h -->[@doe2020] b.', 'a<!-- h --> [@doe2020] b.'],
+    ['no space before the comment', 'a<!-- h -->[@doe2020] b.', 'a<!-- h -->[@doe2020] b.'],
     ['a space after the comment', 'a <!-- h --> [@doe2020] b.', ''],
     // Text Word shows, which reads as no comment
-    ['Word\'s text that looks like a comment', 'a \\<!-- h -->[@doe2020] b.', 'a \\<!-- h --> [@doe2020] b.'],
-    ['a comment in code', 'a `<!-- h -->`[@doe2020] b.', 'a `<!-- h -->` [@doe2020] b.'],
+    ['Word\'s text that looks like a comment', 'a \\<!-- h -->[@doe2020] b.', 'a \\<!-- h -->[@doe2020] b.'],
+    ['a comment in code', 'a `<!-- h -->`[@doe2020] b.', 'a `<!-- h -->`[@doe2020] b.'],
     ['a comment with no end', 'a <!-- h [@doe2020] b.', 'a \\<!-- h [@doe2020] b.'],
-    ['a comment markdown-it reads as text', 'a <!-- h --->[@doe2020] b.', 'a \\<!-- h ---> [@doe2020] b.'],
-    ['a comment\'s end alone', 'a -->[@doe2020] b.', 'a --> [@doe2020] b.'],
+    ['a comment markdown-it reads as text', 'a <!-- h --->[@doe2020] b.', 'a \\<!-- h --->[@doe2020] b.'],
+    ['a comment\'s end alone', 'a -->[@doe2020] b.', 'a -->[@doe2020] b.'],
     // After ID syntax, which is Markdown other than Word's text
-    ['a comment in an ID comment\'s range', 'x {#c1}a <!-- h -->{/c1}[@doe2020] b.\n{#c1>>@A | b<<}', 'x {#c1}a <!-- h -->{/c1} [@doe2020] b.\n{#c1>>@A | b<<}'],
+    ['a comment in an ID comment\'s range', 'x {#c1}a <!-- h -->{/c1}[@doe2020] b.\n{#c1>>@A | b<<}', 'x {#c1}a <!-- h -->{/c1}[@doe2020] b.\n{#c1>>@A | b<<}'],
     // An HTML block, which shows the comment as text (known)
     ['a comment at a paragraph\'s start', '<!-- h -->[@doe2020] b.', ''],
     ['a comment at a list item\'s start', '- <!-- h -->[@doe2020] b.', ''],
@@ -26187,10 +26177,10 @@ describe('a citation right after a hidden HTML comment', () => {
   test.each([
     // Of one comment, which Word split at an <!-- in it, and at its -->
     ['Word split at an <!-- in one', 'a ', [comment('<!-- x'), comment('<!-- y -->')], 'a <!-- x<!-- y -->[@doe2020] b'],
-    ['Word split at a -->', 'a ', [comment('<!-- x -'), comment('-> y')], 'a <!-- x --> y --> [@doe2020] b'],
+    ['Word split at a -->', 'a ', [comment('<!-- x -'), comment('-> y')], 'a <!-- x --> y -->[@doe2020] b'],
     // A space Word hides with one, which shows once export reads it
     ['with a space Word hides before one', 'a', [comment(' <!-- x -->')], 'a <!-- x -->[@doe2020] b'],
-    ['with text between two in one run', 'a ', [comment('<!-- x -->y<!-- z -->')], 'a <!-- x -->y<!-- z --> [@doe2020] b'],
+    ['with text between two in one run', 'a ', [comment('<!-- x -->y<!-- z -->')], 'a <!-- x -->y<!-- z -->[@doe2020] b'],
   ])('reads hidden comments %s as export reads them', (_name, before, comments, expected) => {
     expect(buildMarkdown([plain(before), ...comments, citation(), plain(' b')], new Map()).trim()).toBe(expected);
   });
@@ -26210,38 +26200,38 @@ describe('a citation right after a hidden HTML comment', () => {
     ['an ID comment\'s marker', '{#c1}'],
     ['text and a comment', ' x <!-- b -->'],
     ['math', '$<!-- b -->$'],
-  ])('keeps the space after a hidden run that holds %s after its comment, as before', (_name, rest) => {
+  ])('writes no space after a hidden run that holds %s after its comment', (_name, rest) => {
     // Text Word hid with the comment, which shows once export reads it,
     // and can make a later <!-- text, as code does, or show what the space
     // read past, as an insertion's text
-    expect(buildMarkdown([plain('a '), comment('<!-- a -->' + rest), citation(), plain(' b')], new Map()).trim()).toBe('a <!-- a -->' + rest + ' [@doe2020] b');
+    expect(buildMarkdown([plain('a '), comment('<!-- a -->' + rest), citation(), plain(' b')], new Map()).trim()).toBe('a <!-- a -->' + rest + '[@doe2020] b');
   });
 
   test.each([
     // Code that opens in one hidden run and closes in a later one, past
     // text between them too, and with IDs
-    ['code from one to the next', [comment('<!-- a -->` '), comment('<!-- b `x -->')], 'a <!-- a -->` <!-- b `x --> [@doe2020] b'],
-    ['code from one alone to the next', [comment('<!-- a -->'), comment('` '), comment('<!-- b `x -->')], 'a <!-- a -->` <!-- b `x --> [@doe2020] b'],
-    ['code past text between', [comment('<!-- a -->` '), plain('y '), comment('<!-- b `x -->')], 'a <!-- a -->` y <!-- b `x --> [@doe2020] b'],
-    ['code past text between, its spaces in the runs', [comment('<!-- a -->`'), plain(' y'), comment(' <!-- b `x -->')], 'a <!-- a -->` y <!-- b `x --> [@doe2020] b'],
+    ['code from one to the next', [comment('<!-- a -->` '), comment('<!-- b `x -->')], 'a <!-- a -->` <!-- b `x -->[@doe2020] b'],
+    ['code from one alone to the next', [comment('<!-- a -->'), comment('` '), comment('<!-- b `x -->')], 'a <!-- a -->` <!-- b `x -->[@doe2020] b'],
+    ['code past text between', [comment('<!-- a -->` '), plain('y '), comment('<!-- b `x -->')], 'a <!-- a -->` y <!-- b `x -->[@doe2020] b'],
+    ['code past text between, its spaces in the runs', [comment('<!-- a -->`'), plain(' y'), comment(' <!-- b `x -->')], 'a <!-- a -->` y <!-- b `x -->[@doe2020] b'],
     // Which leave a later <!-- text, or hide it, as main reads them
-    ['an insertion', [comment('<!-- a -->{++'), comment('<!-- b -->++}')], 'a <!-- a -->{++<!-- b -->++} [@doe2020] b'],
-    ['an escape', [comment('<!-- a -->\\'), comment('<!-- b -->')], 'a <!-- a -->\\<!-- b --> [@doe2020] b'],
-    ['a tag\'s attribute', [comment('<!-- a --><span title="'), comment('<!-- b -->">')], 'a <!-- a --><span title="<!-- b -->"> [@doe2020] b'],
-    ['a link', [comment('<!-- a -->[l](<'), comment('<!-- b -->>)')], 'a <!-- a -->[l](<<!-- b -->>) [@doe2020] b'],
-    ['math', [comment('<!-- a -->$'), comment('<!-- b -->$')], 'a <!-- a -->$<!-- b -->$ [@doe2020] b'],
-    ['an autolink', [comment('<!-- a --><http://x/'), comment('<!-- b -->')], 'a <!-- a --><http://x/<!-- b --> [@doe2020] b'],
-    ['a comment markdown-it reads as text', [comment('<!-- a --->`'), comment('<!-- b `x -->')], 'a <!-- a --->`<!-- b `x --> [@doe2020] b'],
-  ])('keeps the space after hidden runs that hold %s, as before', (_name, comments, expected) => {
+    ['an insertion', [comment('<!-- a -->{++'), comment('<!-- b -->++}')], 'a <!-- a -->{++<!-- b -->++}[@doe2020] b'],
+    ['an escape', [comment('<!-- a -->\\'), comment('<!-- b -->')], 'a <!-- a -->\\<!-- b -->[@doe2020] b'],
+    ['a tag\'s attribute', [comment('<!-- a --><span title="'), comment('<!-- b -->">')], 'a <!-- a --><span title="<!-- b -->">[@doe2020] b'],
+    ['a link', [comment('<!-- a -->[l](<'), comment('<!-- b -->>)')], 'a <!-- a -->[l](<<!-- b -->>)[@doe2020] b'],
+    ['math', [comment('<!-- a -->$'), comment('<!-- b -->$')], 'a <!-- a -->$<!-- b -->$[@doe2020] b'],
+    ['an autolink', [comment('<!-- a --><http://x/'), comment('<!-- b -->')], 'a <!-- a --><http://x/<!-- b -->[@doe2020] b'],
+    ['a comment markdown-it reads as text', [comment('<!-- a --->`'), comment('<!-- b `x -->')], 'a <!-- a --->`<!-- b `x -->[@doe2020] b'],
+  ])('writes no space after hidden runs that hold %s', (_name, comments, expected) => {
     // What one holds goes on into the Markdown of the next
     expect(buildMarkdown([plain('a '), ...comments, citation(), plain(' b')], new Map()).trim()).toBe(expected);
   });
 
-  test('keeps the space after hidden runs that hold code from one to the next, with IDs, as before', () => {
+  test('writes no space after hidden runs that hold code from one to the next, with IDs', () => {
     const ranged = (item: ContentItem): ContentItem => ({ ...item, commentIds: new Set(['c1']) } as ContentItem);
     const comments = new Map([['c1', { author: 'A', text: 'x', date: '2025-01-01T00:00:00Z' }]]);
     const markdown = buildMarkdown([plain('a '), ranged(comment('<!-- a -->` ')), ranged(comment('<!-- b `x -->')), ranged(citation()), plain(' b')], comments, { alwaysUseCommentIds: true });
-    expect(markdown).toContain('a {#1}<!-- a -->` <!-- b `x --> [@doe2020]{/1} b');
+    expect(markdown).toContain('a {#1}<!-- a -->` <!-- b `x -->[@doe2020]{/1} b');
   });
 
   const unembedded = (markdown: string): ContentItem => ({ type: 'image', rId: '', src: '', alt: '', widthPx: 0, heightPx: 0, commentIds: new Set(), markdown });
@@ -26251,18 +26241,18 @@ describe('a citation right after a hidden HTML comment', () => {
     ['math', { type: 'math', latex: 'x', display: false, commentIds: new Set() } as ContentItem, 'a $x$'],
     ['a link', { ...plain('l'), href: 'http://x/' } as ContentItem, 'a [l](http://x/)'],
     ['an insertion', { ...plain('i'), revision: { type: 'addition', author: '', date: '' } } as ContentItem, 'a {++i++}'],
-  ])('keeps the space after a hidden comment after %s and a space, as before', (_name, item, written) => {
+  ])('writes no space after a hidden comment after %s and a space', (_name, item, written) => {
     // Markdown other than Word's text, which can leave what a later <!--
     // is read in open, as an image's Markdown, Word's hidden text as it is,
     // can, so no comment after it is read past
-    expect(buildMarkdown([plain('a '), item, plain(' '), comment('<!-- h -->'), citation(), plain(' b')], new Map()).trim()).toBe(written + ' <!-- h --> [@doe2020] b');
+    expect(buildMarkdown([plain('a '), item, plain(' '), comment('<!-- h -->'), citation(), plain(' b')], new Map()).trim()).toBe(written + ' <!-- h -->[@doe2020] b');
   });
 
   test.each([
-    ['code', '` ', 'b `x', 'a ![i](x.png)` <!-- b `x --> [@doe2020] b.'],
-    ['an insertion', '{++ ', 'b ++}', 'a ![i](x.png){++ <!-- b ++} --> [@doe2020] b.'],
-    ['math', ' $x ', 'b$', 'a ![i](x.png) $x <!-- b$ --> [@doe2020] b.'],
-  ])('keeps the space after a hidden comment after Word\'s hidden Markdown of an image that holds %s, as before', async (_name, rest, inComment, expected) => {
+    ['code', '` ', 'b `x', 'a ![i](x.png)` <!-- b `x -->[@doe2020] b.'],
+    ['an insertion', '{++ ', 'b ++}', 'a ![i](x.png){++ <!-- b ++} -->[@doe2020] b.'],
+    ['math', ' $x ', 'b$', 'a ![i](x.png) $x <!-- b$ -->[@doe2020] b.'],
+  ])('writes no space after a hidden comment after Word\'s hidden Markdown of an image that holds %s', async (_name, rest, inComment, expected) => {
     // Import writes the image's Markdown as Word has it, so what that
     // opens goes on into the comment's, which export then shows
     const zip = await JSZip.loadAsync((await convertMdToDocx('a ![i](x.png)<!-- ' + inComment + ' -->[@doe2020] b.\n', { bibtex })).docx);
@@ -26283,34 +26273,34 @@ describe('a citation right after a hidden HTML comment', () => {
 
   test.each([
     // Which ends the paragraph, so export shows the rest of the comment
-    ['a blank line in it', [comment('<!-- a\n\nb -->')], 'a <!-- a\n\nb --> [@doe2020] b'],
-    ['a blank line across the pieces Word split it into', [comment('<!-- a\n'), comment('\nb -->')], 'a <!-- a\n\nb --> [@doe2020] b'],
-    ['a blank line in the next one', [comment('<!-- a -->'), comment('<!-- b\n\nc -->')], 'a <!-- a --><!-- b\n\nc --> [@doe2020] b'],
+    ['a blank line in it', [comment('<!-- a\n\nb -->')], 'a <!-- a\n\nb -->[@doe2020] b'],
+    ['a blank line across the pieces Word split it into', [comment('<!-- a\n'), comment('\nb -->')], 'a <!-- a\n\nb -->[@doe2020] b'],
+    ['a blank line in the next one', [comment('<!-- a -->'), comment('<!-- b\n\nc -->')], 'a <!-- a --><!-- b\n\nc -->[@doe2020] b'],
     // Whose next line could start a block
-    ['a line end in it', [comment('<!-- a\nb -->')], 'a <!-- a\nb --> [@doe2020] b'],
-    ['a line end before a quote\'s marker in it', [comment('<!-- a\n> b -->')], 'a <!-- a\n    > b --> [@doe2020] b'],
-    ['a line end ending a piece Word split it into', [comment('<!-- a\n'), comment('b -->')], 'a <!-- a\nb --> [@doe2020] b'],
-  ])('keeps the space after a hidden comment with %s, as before', (_name, comments, expected) => {
+    ['a line end in it', [comment('<!-- a\nb -->')], 'a <!-- a\nb -->[@doe2020] b'],
+    ['a line end before a quote\'s marker in it', [comment('<!-- a\n> b -->')], 'a <!-- a\n    > b -->[@doe2020] b'],
+    ['a line end ending a piece Word split it into', [comment('<!-- a\n'), comment('b -->')], 'a <!-- a\nb -->[@doe2020] b'],
+  ])('writes no space after a hidden comment with %s', (_name, comments, expected) => {
     expect(buildMarkdown([plain('a '), ...comments, citation(), plain(' b')], new Map()).trim()).toBe(expected);
   });
 
   test.each([
-    ['after a line break and spaces', [plain('a'), plain('\\\n'), plain('  '), comment('<!-- h -->')], 'a\\\n&#32;&#32;<!-- h --> [@doe2020] b'],
-    ['after a line break, the spaces in its run', [plain('a'), plain('\\\n'), comment('  <!-- h -->')], 'a\\\n&#32;&#32;<!-- h --> [@doe2020] b'],
-    ['after spaces at the paragraph\'s start', [plain('    '), comment('<!-- h -->')], '&#32;&#32;&#32;&#32;<!-- h --> [@doe2020] b'],
-  ])('keeps the space after a hidden comment at a line\'s start, %s, as before', (_name, items, expected) => {
+    ['after a line break and spaces', [plain('a'), plain('\\\n'), plain('  '), comment('<!-- h -->')], 'a\\\n&#32;&#32;<!-- h -->[@doe2020] b'],
+    ['after a line break, the spaces in its run', [plain('a'), plain('\\\n'), comment('  <!-- h -->')], 'a\\\n&#32;&#32;<!-- h -->[@doe2020] b'],
+    ['after spaces at the paragraph\'s start', [plain('    '), comment('<!-- h -->')], '&#32;&#32;&#32;&#32;<!-- h -->[@doe2020] b'],
+  ])('writes no space after a hidden comment at a line\'s start, %s', (_name, items, expected) => {
     // Where a <!-- would start a block
     expect(buildMarkdown([...items, citation(), plain(' b')], new Map()).trim()).toBe(expected);
   });
 
   test.each([
-    ['code', '&lt;!-- a --&gt;` &lt;!-- b `x --&gt;', 'a <!-- a -->` <!-- b `x --> [@doe2020] b.'],
-    ['an insertion', '&lt;!-- a --&gt;{++&lt;!-- b --&gt;++}', 'a <!-- a -->{++<!-- b -->++} [@doe2020] b.'],
+    ['code', '&lt;!-- a --&gt;` &lt;!-- b `x --&gt;', 'a <!-- a -->` <!-- b `x -->[@doe2020] b.'],
+    ['an insertion', '&lt;!-- a --&gt;{++&lt;!-- b --&gt;++}', 'a <!-- a -->{++<!-- b -->++}[@doe2020] b.'],
     // Two hidden runs, the code from one to the next
-    ['code, split', '&lt;!-- a --&gt;` </w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">\u200B&lt;!-- b `x --&gt;', 'a <!-- a -->` <!-- b `x --> [@doe2020] b.'],
+    ['code, split', '&lt;!-- a --&gt;` </w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">\u200B&lt;!-- b `x --&gt;', 'a <!-- a -->` <!-- b `x -->[@doe2020] b.'],
     // A comment with a blank line in it, which ends the paragraph
-    ['two line breaks in it', '&lt;!-- a</w:t><w:br/><w:br/><w:t xml:space="preserve">b --&gt;', 'a <!-- a\n\nb --> [@doe2020] b.'],
-  ])('keeps the space after Word\'s hidden run of a comment and %s, as before', async (_name, hiddenText, expected) => {
+    ['two line breaks in it', '&lt;!-- a</w:t><w:br/><w:br/><w:t xml:space="preserve">b --&gt;', 'a <!-- a\n\nb -->[@doe2020] b.'],
+  ])('writes no space after Word\'s hidden run of a comment and %s', async (_name, hiddenText, expected) => {
     // Export shows what follows the comment, so the citation went right
     // after its >
     const zip = await JSZip.loadAsync((await convertMdToDocx('a <!-- h -->[@doe2020] b.\n', { bibtex })).docx);
