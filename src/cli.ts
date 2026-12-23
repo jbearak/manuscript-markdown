@@ -348,7 +348,7 @@ Markdown export downloads missing CSL styles automatically and caches them for r
 
 Options:
   --help                          Show this help message
-  --version                       Show version number
+  --version                       Show the version, and a build's commit where it isn't a release
   --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
   --force                         Overwrite outputs, replacing symlinks with files
@@ -373,9 +373,16 @@ Options:
   --colors <scheme>               Alert color scheme: GitHub, Guttmacher (MD→DOCX, default: Guttmacher)`);
 }
 
-function showVersion() {
+/** The commit the binary was built from, where that's no release's (see
+ *  scripts/build-binary.ts) */
+let buildCommit: string | undefined;
+export function registerBuildCommit(commit: string | undefined): void { buildCommit = commit; }
+
+/** `2.1.0`, or `2.1.0 (92d7249a)` in a build between releases, which has
+ *  the last one's version */
+export function versionText(): string {
   const { version } = require('../package.json');
-  console.log(version);
+  return buildCommit ? version + ' (' + buildCommit + ')' : version;
 }
 
 export function deriveDocxToMdPaths(inputPath: string, outputPath?: string): { mdPath: string; bibPath: string } {
@@ -851,7 +858,7 @@ export async function main() {
   }
 
   if (options.version) {
-    showVersion();
+    console.log(versionText());
     return;
   }
 

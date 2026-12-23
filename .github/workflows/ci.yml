@@ -201,7 +201,11 @@ jobs:
           fi
 
           chmod +x "$BINARY" 2>/dev/null || true
-          "$BINARY" --version
+          # Not a release, so with its commit
+          the_version="$("$BINARY" --version | tr -d '\r')"
+          the_expected="$(node -p "require('./package.json').version") ($(git rev-parse HEAD | cut -c1-8))"
+          echo "$the_version"
+          test "$the_version" = "$the_expected" || { echo "ERROR: expected $the_expected"; exit 1; }
           "$BINARY" --help
 
           # Prove bundled CSL assets are embedded in the standalone executable.
