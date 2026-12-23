@@ -184,6 +184,8 @@ describe('a format whose parts round to zero', () => {
     // A negative number is no p-value, whatever its field's name
     ['p_diff', '-0.004', '{p_diff}', {}, '{p_diff:sig=2}', '-0.0040'],
     ['p_diff', '-0.004', '{est:1}', { est: 'p_diff' }, '{est:sig=2}', '-0.0040'],
+    // Nor is a proportion, which `< 0.001` would misreport
+    ['p_lo', '0.0004', '{p_lo}', {}, '{p_lo:sig=2}', '0.00040'],
     // {p} is the p-value, whatever its field's name
     ['q.value', '4.1e-13', 'p = {p}', { p: 'q.value' }, 'p = {p:p,3}', 'p < 0.001'],
     ['p.value', '0.0041', '{p.value:1,leading-zero=no}', {}, '{p.value:p,3,leading-zero=no}', '.004'],
@@ -196,22 +198,25 @@ describe('a format whose parts round to zero', () => {
   });
 
   test.each([
-    ['0.0%', 0.0004, '{v}', '{v:percent,sig=2}', '0.040%'],
-    ['0.0%', 0.0004, '{est:1}', '{est:percent,sig=2}', '0.040%'],
+    ['0.0%', 0.0004, '{v}', '{v:2}', '0.04%'],
+    ['0.0%', 0.0004, '{est:1}', '{est:2}', '0.04%'],
     ['"$"0.00', 0.0041, '{v}', '{v:3}', '$0.004'],
     ['0.00" kg"', 0.0041, '{v}', '{v:3}', '0.004 kg'],
     ['0.00', 1e-20, '{v}', '{v:sig=2}', '0.000000000000000000010'],
   ])('a workbook\'s number in %s keeps its format: %d in %s', (z, number, placeholder, advised, fixed) => {
-    const sheet = XLSX.utils.aoa_to_sheet([['term', 'v'], ['x', number]]);
+    const sheet = XLSX.utils.aoa_to_sheet([['term', 'v'], ['x', number], ['other', 31.25]]);
     sheet.B2.z = z;
+    sheet.B3.z = '0.00';
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, 'A');
     const files = { '/paper/w.xlsx': new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })) };
-    const shown = (template: string) => shownValue(
+    const shown = (template: string, key = 'x') => shownValue(
       readValues('---\nvalues: w.xlsx digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver(files)),
-      'x', { format: 'f', est: 'v' });
+      key, { format: 'f', est: 'v' });
     expect(shown(placeholder).warning).toEndWith('as `' + advised + '`.');
     expect(shown(advised)).toEqual({ text: fixed });
+    // Another row in the same template is never multiplied
+    expect(Number(shown(advised, 'other').text)).toBeCloseTo(31.25, -1);
   });
 
   test('the estimate is still told of the shortcode\'s digits= beside a field that isn\'t', () => {

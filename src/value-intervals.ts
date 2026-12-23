@@ -490,7 +490,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
         && (token.format?.digits === undefined || token.format.weak);
       if (zero && reached) roundsToZero.push(zero[1]);
       else if (zero) {
-        const isP = token.name === 'p' || readsAsP(result.parts.get(token.name)?.name ?? token.name);
+        const isP = token.name === 'p' || isPName(result.parts.get(token.name)?.name ?? token.name);
         const spec = specShowing(displays.get(token.name)!, token.format, shownFrom.get(token.name), isP);
         const warning = key + ': `' + zero[1] + '` rounds to zero in this format. Give it its own digits in the template, as `{' + token.name + ':' + spec + '}`.';
         if (!warnings.includes(warning)) warnings.push(warning);
@@ -522,12 +522,14 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
 
 /** The format to advise for a placeholder whose number rounds to zero: the
  *  first that shows it, keeping a percent a percent, a workbook's number
- *  format (which sig= drops) and the placeholder's own leading-zero= */
+ *  format (which sig= drops) and the placeholder's own leading-zero=.
+ *  Other rows use the template too, so a workbook's percent gets digits,
+ *  not percent, which would show their 31.25 as 3100%. */
 function specShowing(display: (own?: PlaceholderFormat) => { text?: string; warning?: string }, own: PlaceholderFormat | undefined, value: Value | undefined, isP: boolean): string {
   const excel = value?.kind === 'number' ? value.excel : undefined;
-  const specs = own?.style.style === 'percent' || excel?.kind === 'percent' ? ['percent,sig=2'] : [
-    // Not for a negative number, as in a field p_diff, which style p refuses
-    ...(isP ? ['p,3'] : []),
+  const specs = own?.style.style === 'percent' ? ['percent,sig=2'] : [
+    // Style p refuses a negative number
+    ...(isP && excel?.kind !== 'percent' ? ['p,3'] : []),
     ...(excel ? Array.from({ length: 15 }, (_, i) => String(i + 1)) : []),
   ];
   const zero = own?.style.leadingZero === undefined ? '' : ',leading-zero=' + (own.style.leadingZero ? 'yes' : 'no');
