@@ -354,6 +354,22 @@ export function valueSpanAt(src: string, start: number, max = src.length): Value
   }
 }
 
+/** A page break, Quarto's shortcode, as import writes one */
+export const PAGE_BREAK = '{{< pagebreak >}}';
+
+/** Why a page break's shortcode is text where it isn't alone in a paragraph
+ *  at the top level, which each side finds once it has the paragraph */
+export const PAGE_BREAK_PROBLEM = 'It\'s a page break only on a line of its own, with a blank line before and after it, and not in a list, quote, table or note.';
+
+const PAGE_BREAK_AT_RE = /\{\{<[ \t]*pagebreak[ \t]*>\}\}/y;
+
+/** The end of the page break's shortcode at `start`, before `max`, with the
+ *  blanks Quarto allows in one, or undefined where there's none */
+export function pageBreakEnd(src: string, start: number, max = src.length): number | undefined {
+  PAGE_BREAK_AT_RE.lastIndex = start;
+  return PAGE_BREAK_AT_RE.test(src) && PAGE_BREAK_AT_RE.lastIndex <= max ? PAGE_BREAK_AT_RE.lastIndex : undefined;
+}
+
 /** Text that is nearly a value's shortcode but isn't one (see
  *  valueNearMissAt): the offset past its `>}}`, why it isn't read, and the
  *  shortcode it may have meant, where one would be read */

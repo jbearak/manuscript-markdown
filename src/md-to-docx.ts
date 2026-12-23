@@ -1354,10 +1354,12 @@ const MAX_VALUE_FIELD_TEXT = 64 * 1_048_576;
  * someone changed it (see valueFieldPayload), and whose result is that
  * text, the value its file gives, or the shortcode where none does, with a
  * warning. Nothing refreshes the field, so a deleted one stays a field,
- * its instruction w:delInstrText, as a deleted REF field's.
+ * its instruction w:delInstrText, as a deleted REF field's. Or a page break
+ * alone in its paragraph (see markPageBreaks), as Word's Ctrl+Enter makes one.
  */
 function valueFieldXml(run: MdRun, state: DocxGenState, rPr: string, deleted = false): string {
-  const { src, shortcode, key, options, problem } = run.value!;
+  const { src, shortcode, key, options, problem, pageBreak } = run.value!;
+  if (pageBreak && !problem) return '<w:r>' + rPr + '<w:br w:type="page"/></w:r>';
   const warned = state.valueWarnings ??= new Set();
   const warn = (message: string) => {
     if (warned.has(message)) return;
