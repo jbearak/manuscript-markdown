@@ -79,6 +79,8 @@ describe('a page break', () => {
     ['in a note', 'a[^1]\n\n[^1]: b\n\n    ' + BREAK],
     ['beside a no-break space', BREAK + '&nbsp;'],
     ['in place of text', '{~~' + BREAK + '~>text~~}'],
+    ['in place of a comment', '{~~' + BREAK + '~>{#1>>c<<}~~}'],
+    ['on a line of a heading in a change', '# {++A\n' + BREAK + '++}'],
   ])('is text %s, with a warning in Word export, the preview and the editor', async (_name, markdown) => {
     const { xml, warnings } = await bodyOf(markdown);
     expect(pageBreaks(xml)).toBe(0);
@@ -103,9 +105,7 @@ describe('a page break', () => {
 describe('the preview and export find the same page breaks', () => {
   const PIECES = [
     BREAK, BREAK, BREAK, '\n\n', '\n\n', '\n', ' ', 'a', '{++', '++}', '{--', '--}', '{==', '==}', '==', '{>>c<<}', '{>>', '<<}',
-    // Not a heading's #, as the preview starts a paragraph at a line end in a
-    // change in one, where export goes on with the heading
-    '{~~', '~>', '~~}', '{#1}', '{/1}', '{#1>>c<<}', '<!-- c -->', '**', '> ', '- ', '\\', '`', '<b>', '</b>', '[', '](u)', '&nbsp;',
+    '{~~', '~>', '~~}', '{#1}', '{/1}', '{#1>>c<<}', '<!-- c -->', '**', '> ', '- ', '# ', '\\', '`', '<b>', '</b>', '[', '](u)', '&nbsp;', '&#32;',
   ];
   const countRuns = (runs: MdRun[] = []): number => runs.reduce((sum, run) => sum + (run.value?.pageBreak && !run.value.problem ? 1 : 0)
     + countRuns(run.innerRuns) + countRuns(run.oldRuns) + countRuns(run.newRuns), 0);
@@ -136,6 +136,23 @@ describe('a page break someone made in Word', () => {
     const credit = 'w:id="90" w:author="Ann" w:date="2026-01-01T00:00:00Z"';
     expect(await imported(text('One.'), '<w:p><w:ins ' + credit + '>' + PAGE + '</w:ins></w:p>', text('Two.')))
       .toBe('One.\n\n{++' + BREAK + '++}\n\nTwo.');
+  });
+
+  test('deleted and inserted is one untracked, as there\'s one however the changes are taken', async () => {
+    const credit = 'w:author="Ann" w:date="2026-01-01T00:00:00Z"';
+    expect(await imported(text('One.'), '<w:p><w:del w:id="90" ' + credit + '>' + PAGE + '</w:del><w:ins w:id="91" ' + credit + '>' + PAGE + '</w:ins></w:p>', text('Two.')))
+      .toBe('One.\n\n' + BREAK + '\n\nTwo.');
+  });
+
+  test('in a style block in a list item, or with a hidden image, is nothing, as it isn\'t alone at the top level', async () => {
+    const { docx, xml } = await bodyOf('---\nstyles:\n  Box:\n    font: Arial\n---\n\n1. a\n\n   <!-- style: Box -->\n\n   b\n\n   c\n\n   <!-- /style -->\n\n2. d\n');
+    const zip = await JSZip.loadAsync(docx);
+    zip.file('word/document.xml', xml.replace('<w:r><w:t>b</w:t></w:r>', PAGE));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).not.toContain('pagebreak');
+    expect(markdown).toContain('   c');
+    const hidden = '<w:r><w:rPr><w:vanish/></w:rPr><w:t>\u200B![a](a.png)\u200B</w:t></w:r>';
+    expect(await imported(text('One.'), '<w:p>' + PAGE + hidden + '</w:p>', text('Two.'))).toBe('One.\n\n![a](a.png)\n\nTwo.');
   });
 
   test('beside text goes as it did before, a line break between words or nothing at their edge', async () => {

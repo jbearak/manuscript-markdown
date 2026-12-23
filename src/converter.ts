@@ -3473,25 +3473,30 @@ const PAGE_BREAK_PARAGRAPH_ELEMENTS = new Set([
 ]);
 const PAGE_BREAK_PARAGRAPH_CONTAINERS = new Set(['w:r', 'w:ins', 'w:del']);
 
-/** Whether a paragraph of `children` shows a page break and nothing else,
- *  but spaces and tabs, and isn't a section's last, whose break starts a
- *  page of its own. Tracked changes and comments can hold it */
-function isPageBreakParagraph(children: XmlNode[]): boolean {
-  let found = false;
-  const showsNoOther = (nodes: XmlNode[]): boolean => nodes.every(node => Object.keys(node).every(key => {
+/** A paragraph's page break where that's all it shows, but spaces and tabs,
+ *  and it isn't a section's last, whose break starts a page of its own.
+ *  Tracked changes and comments can hold it. `tracked` where all its breaks
+ *  are inserted, or all deleted: with one of each, or one untracked, it has
+ *  a page break whether the changes are accepted or rejected */
+function pageBreakOf(children: XmlNode[]): { tracked: boolean } | undefined {
+  const changes = new Set<string>();
+  const showsNoOther = (nodes: XmlNode[], change = ''): boolean => nodes.every(node => Object.keys(node).every(key => {
     if (key === 'w:br') {
-      if (getAttr(node, 'type') !== 'page') return false;
-      return found = true;
+      changes.add(change);
+      return getAttr(node, 'type') === 'page';
     }
     if (key === 'w:pPr') return !asXmlNodes(node[key]).some(child => child['w:sectPr'] !== undefined);
     if (key === 'w:t' || key === 'w:delText') return !/[^ \t\r\n]/.test(nodeText(asXmlNodes(node[key])));
     // A hidden comment goes after the break on its line: one before it
-    // would start an HTML block with the break in it
-    if (key === 'w:r' && asXmlNodes(node[key]).some(child => child['w:rPr'] !== undefined && isToggleOn(asXmlNodes(child['w:rPr']), 'w:vanish'))) return found;
-    if (PAGE_BREAK_PARAGRAPH_CONTAINERS.has(key)) return showsNoOther(asXmlNodes(node[key]));
+    // would start an HTML block with the break in it. A hidden image (see
+    // readHiddenText) shows in Markdown
+    if (key === 'w:r' && asXmlNodes(node[key]).some(child => child['w:rPr'] !== undefined && isToggleOn(asXmlNodes(child['w:rPr']), 'w:vanish'))) {
+      return changes.size > 0 && !asXmlNodes(node[key]).some(child => /\u200B(?:!\[|<img\b)/i.test(nodeText(asXmlNodes(child['w:t'] ?? child['w:delText'] ?? []))));
+    }
+    if (PAGE_BREAK_PARAGRAPH_CONTAINERS.has(key)) return showsNoOther(asXmlNodes(node[key]), key === 'w:r' ? change : key);
     return PAGE_BREAK_PARAGRAPH_ELEMENTS.has(key);
   }));
-  return showsNoOther(children) && found;
+  return showsNoOther(children) && changes.size > 0 ? { tracked: changes.size === 1 } : undefined;
 }
 
 /** Whether `item` shows in its paragraph's text, around a page break: not
@@ -8576,8 +8581,8 @@ export async function extractDocumentContent(
   // anything before there shows, before which a page or column break shows
   // no line, and writes no item, as before (see paragraphShowsYet)
   // Nor does it in a paragraph that shows only one (see
-  // isPageBreakParagraph), whose first is its item, and whose spaces go
-  let walking: { target: ContentItem[] | undefined; scanned: number; shows: boolean; pageBreak?: 'due' | 'read' } = { target: undefined, scanned: 0, shows: false };
+  // pageBreakOf), whose first is its item, and whose spaces go
+  let walking: { target: ContentItem[] | undefined; scanned: number; shows: boolean; pageBreak?: 'tracked' | 'untracked' | 'read' } = { target: undefined, scanned: 0, shows: false };
   /** Whether the paragraph being walked into `target` shows anything yet
    *  (see showsInParagraph). Its items don't change while it's walked, but
    *  for hidden text's, which shows nothing */
@@ -9021,10 +9026,10 @@ export async function extractDocumentContent(
           // dropUnshownPageBreaks)
           const brType = getAttr(node, 'type');
           if (walking.pageBreak) {
-            if (walking.pageBreak === 'due') {
+            if (walking.pageBreak !== 'read') {
               target.push({
                 type: 'text', text: PAGE_BREAK, value: PAGE_BREAK_ALONE, commentIds: new Set(activeComments), formatting: DEFAULT_FORMATTING,
-                ...(currentRevision ? { revision: currentRevision } : {}),
+                ...(currentRevision && walking.pageBreak === 'tracked' ? { revision: currentRevision } : {}),
               });
             }
             walking.pageBreak = 'read';
@@ -9245,11 +9250,12 @@ export async function extractDocumentContent(
             continue;
           }
 
-          // One at the top level that shows only a page break, whose indent,
-          // which shows nothing, puts it in no list
+          // One at the top level that shows only a page break. Not one in a
+          // custom style with a list item's indent, which can be the item's
+          // (see annotateStructuralParagraphMetadata)
           const pageBreak = target === content && !inTableCell && !headingLevel && !listMeta && !isTitle && !blockquoteLevel && !alertType && !isCodeBlock
-            && !generatedListContinuation && taskLevel === undefined && unnumberedListLevel === undefined && isPageBreakParagraph(paraChildren);
-          if (pageBreak) paragraphLeftIndentTwips = undefined;
+            && !generatedListContinuation && taskLevel === undefined && unnumberedListLevel === undefined
+            && !(customStyle && paragraphLeftIndentTwips && paragraphLeftIndentTwips % 720 === 0) ? pageBreakOf(paraChildren) : undefined;
 
           // Always push a new para when heading/list/title/blockquote/codeblock metadata is present (so metadata
           // isn't silently dropped after empty paragraphs).  For plain paragraphs,
@@ -9326,7 +9332,7 @@ export async function extractDocumentContent(
             target.push(paraItem);
           }
           const outerWalking = walking;
-          walking = { target, scanned: targetLenBeforePara + (needsPara ? 1 : 0), shows: false, ...(pageBreak ? { pageBreak: 'due' as const } : {}) };
+          walking = { target, scanned: targetLenBeforePara + (needsPara ? 1 : 0), shows: false, ...(pageBreak ? { pageBreak: pageBreak.tracked ? 'tracked' as const : 'untracked' as const } : {}) };
           walk(paraChildren, paraFormatting, target, inTableCell, currentRevision);
           walking = outerWalking;
           dropUnshownPageBreaks(target, targetLenBeforePara + (needsPara ? 1 : 0), commentStartTargetIndex, endedRanges);

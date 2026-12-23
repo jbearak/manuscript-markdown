@@ -961,6 +961,8 @@ function splitCriticBlocksRule(state: StateCore): void {
         sourceOffsetAdjustment,
       );
       if (!segment) continue;
+      // Export reads a line end in a change in a heading as the heading's
+      if (isHeading && segmentIndex === 1 && childSplit.boundaries[0].kind === 'line') segment[0].meta = { ...segment[0].meta, manuscriptHeadingLine: true };
       markUntil(segmentIndex);
       kept = segment[0].type === 'paragraph_open' ? { close: segment[2], index: segmentIndex } : undefined;
       // eslint-disable-next-line no-restricted-syntax -- a segment's three tokens
@@ -1387,7 +1389,7 @@ function formatTagShowsNothing(html: string, openTags: string[]): boolean {
 function pageBreaksRule(state: StateCore): void {
   for (const [index, open] of state.tokens.entries()) {
     const children = state.tokens[index + 1]?.children;
-    if (open.type !== 'paragraph_open' || open.level !== 0 || !children) continue;
+    if (open.type !== 'paragraph_open' || open.level !== 0 || open.meta?.manuscriptHeadingLine || !children) continue;
     const breaks = children.filter(child => child.type === 'manuscript_value' && child.meta?.pageBreak);
     if (breaks.length !== 1) continue;
     // A change's, a highlight's and a comment's own tokens, in which a
@@ -1404,13 +1406,14 @@ function pageBreaksRule(state: StateCore): void {
       if (child.type === 'manuscript_markdown_comment_open') inComment++;
       else if (child.type === 'manuscript_markdown_comment_close') inComment--;
       if (child.type === 'manuscript_markdown_substitution_open') sides = 0;
-      if (/^manuscript_markdown_substitution_(?:old|new)_open$/.test(child.type) && children[k + 1]?.type !== child.type.replace('_open', '_close')) sides++;
+      if (/^manuscript_markdown_substitution_(?:old|new)_open$/.test(child.type)
+          && (child.meta?.manuscriptHeldComment || children[k + 1]?.type !== child.type.replace('_open', '_close'))) sides++;
       if (sides > 1 || child.type === 'manuscript_markdown_substitution_close' && sides === 0) return false;
       const change = /^manuscript_markdown_(?:addition|deletion|highlight|substitution_old|substitution_new)_(open|close)$/.exec(child.type);
       if (change?.[1] === 'open') openTags.push([]);
       else if (change && openTags.length > 1) openTags.pop();
       return inComment > 0 || child === breaks[0] || child.type === 'softbreak' && openTags.length === 1
-        || child.type === 'text' && /^[ \t\r\n]*$/.test(child.content)
+        || (child.type === 'text' || child.type === 'text_special') && /^[ \t\r\n]*$/.test(child.content)
         || child.type === 'html_inline' && (child.content.startsWith('<!--') ? openTags.length === 1 : formatTagShowsNothing(child.content, openTags[openTags.length - 1]))
         || /^(?:strong|em|s|link)_(?:open|close)$/.test(child.type)
         || child.type.startsWith('manuscript_markdown_');
@@ -1707,6 +1710,11 @@ function associateCommentsRule(state: StateCore): void {
         const commentId: string | undefined = children[i].meta?.id;
 
         const closeIdx = matchingCommentClose(children, i);
+
+        // A substitution's side that starts with a comment holds something,
+        // to export, though the comment is taken out (see pageBreaksRule)
+        const side = newChildren[newChildren.length - 1];
+        if (side && /^manuscript_markdown_substitution_(?:old|new)_open$/.test(side.type)) side.meta = { ...side.meta, manuscriptHeldComment: true };
 
         // ID-based comment — already handled by Pass 2, just remove tokens,
         // and those of the replies right after it, which Pass 1 gave its ID
