@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -66,6 +66,16 @@ test('flags a section whose own settings show a value otherwise than the open pa
   expect(await until(() => problems.get(uriOf('s.md'))?.length === 0)).toBe(true);
 }, 60_000);
 
+// Before the tests below make the folder a Quarto project
+test('compares a section with its paper when a file listing no values includes that paper', async () => {
+  writeFileSync(join(dir, 'low.md'), '---\nvalues: m.csv digits=1\n---\n\n{{< var r.estimate >}}\n');
+  writeFileSync(join(dir, 'mid.md'), '---\nvalues: m.csv digits=3\n---\n\n<!-- include: low.md -->\n');
+  await open('binder.md', '<!-- include: mid.md -->\n');
+  await open('mid.md', '---\nvalues: m.csv digits=3\n---\n\n<!-- include: low.md -->\n');
+  await open('low.md', '---\nvalues: m.csv digits=1\n---\n\n{{< var r.estimate >}}\n');
+  expect(await until(() => !!problems.get(uriOf('low.md'))?.[0]?.includes('otherwise in mid.md'))).toBe(true);
+}, 60_000);
+
 test('looks for the paper\'s _variables.yml once a var is typed in the section', async () => {
   writeFileSync(join(dir, '_quarto.yml'), '');
   writeFileSync(join(dir, '_variables.yml'), 'n: 12\n');
@@ -115,11 +125,27 @@ test('checks the sections of a file that names a paper as that paper is edited',
   expect(await until(() => problems.get(uriOf('part.md'))?.length === 1)).toBe(true);
 }, 60_000);
 
-test('compares a section with its paper when a file listing no values includes that paper', async () => {
-  writeFileSync(join(dir, 'low.md'), '---\nvalues: m.csv digits=1\n---\n\n{{< var r.estimate >}}\n');
-  writeFileSync(join(dir, 'mid.md'), '---\nvalues: m.csv digits=3\n---\n\n<!-- include: low.md -->\n');
-  await open('binder.md', '<!-- include: mid.md -->\n');
-  await open('mid.md', '---\nvalues: m.csv digits=3\n---\n\n<!-- include: low.md -->\n');
-  await open('low.md', '---\nvalues: m.csv digits=1\n---\n\n{{< var r.estimate >}}\n');
-  expect(await until(() => !!problems.get(uriOf('low.md'))?.[0]?.includes('otherwise in mid.md'))).toBe(true);
+test('offers a fix to a paper\'s format in the paper, not in its section', async () => {
+  const fixes = (name: string, line: number) => connection.sendRequest<{ title: string }[]>('textDocument/codeAction', { textDocument: { uri: uriOf(name) }, range: { start: { line, character: 0 }, end: { line, character: 1 } }, context: { diagnostics: [] } });
+  writeFileSync(join(dir, 'titled.md'), '---\ntitle: S\nauthor: Me\nlang: en\n---\n\n{{< var n >}}\n');
+  await open('formats.md', '---\nvalue-format-est: "{estimate}"\nvalue-format-b: {estimate} [{lo}]\n---\n\n<!-- include: titled.md -->\n');
+  await open('titled.md', '---\ntitle: S\nauthor: Me\nlang: en\n---\n\n{{< var n >}}\n');
+  expect(await until(() => !!problems.get(uriOf('formats.md'))?.length)).toBe(true);
+  expect(await until(() => problems.get(uriOf('titled.md'))?.length === 0)).toBe(true);
+  expect((await fixes('formats.md', 2)).map(fix => fix.title)).toEqual(['Quote the value template']);
+  expect(await fixes('titled.md', 2)).toEqual([]);
+}, 60_000);
+
+test('compares a section with an outer paper that uses _variables.yml', async () => {
+  mkdirSync(join(dir, 'q'));
+  const texts = {
+    '_quarto.yml': '', '_variables.yml': 'r:\n  estimate: 0.2149\n', 'm.csv': 'term,estimate\nr,0.2149\n',
+    'low.md': '---\nvalues: m.csv digits=1\n---\n\n{{< var r.estimate >}}\n',
+    'mid.md': '---\nvalues: m.csv digits=3\n---\n\n<!-- include: low.md -->\n',
+    'binder.md': '---\nvalue-digits: 3\n---\n\n<!-- include: mid.md -->\n',
+  };
+  for (const [name, text] of Object.entries(texts)) writeFileSync(join(dir, 'q', name), text);
+  for (const name of ['binder.md', 'mid.md', 'low.md'] as const) await open('q/' + name, texts[name]);
+  expect(await until(() => !!problems.get(uriOf('q/low.md'))?.some(message => message.includes('otherwise in binder.md')))).toBe(true);
+  expect(problems.get(uriOf('q/low.md'))).toHaveLength(1);
 }, 60_000);

@@ -666,11 +666,11 @@ connection.onCodeAction(params => {
 	const uri = params.textDocument.uri;
 	const doc = documents.get(uri);
 	if (!doc || !isMarkdownUri(uri, doc.languageId)) return [];
-	const { set, listed } = valuesFor(doc);
+	const { set, listed, own } = valuesFor(doc);
 	const text = doc.getText();
 	const nearMisses = scanValues(text).filter(usage => usage.fix);
 	if (!set.issues.some(issue => issue.fix) && !nearMisses.length) return [];
-	return findValueProblems(text, set, nearMisses, listed).flatMap(problem => {
+	return findValueProblems(text, set, nearMisses, listed, own).flatMap(problem => {
 		if (!problem.fix || problem.end < doc.offsetAt(params.range.start) || problem.start > doc.offsetAt(params.range.end)) return [];
 		const range = Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end));
 		return [{ title: problem.fixTitle ?? 'Quote the value template', kind: 'quickfix', edit: { changes: { [uri]: [{ range, newText: problem.fix }] } } }];
@@ -1524,7 +1524,7 @@ function validateValues(doc: TextDocument): void {
 	if (path && listsValueFiles(text)) for (const [parent, paper] of papers) {
 		const parentPath = parent !== doc && paper.files.has(path) && uriToFsPath(parent.uri);
 		// Not a section that includes it in turn, whose paper's settings are used
-		if (!parentPath || [...papers].some(([other, { files }]) => other !== parent && files.has(parentPath) && listsValueFiles(other.getText()))) continue;
+		if (!parentPath || [...papers].some(([other, { files }]) => other !== parent && files.has(parentPath) && valuesFor(other).listed)) continue;
 		const { resolver } = createEmbedFileCache({ rdsJson, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() });
 		const conflict = sectionConflict({ path, text }, { path: parentPath, text: parent.getText() }, valuesFor(parent).set, resolver, shownIn(paper), set);
 		if (conflict) problems.push({ start: conflict.offset, end: conflict.offset + 'values'.length, message: conflict.message, severity: 'warning' });
