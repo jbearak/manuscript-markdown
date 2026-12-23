@@ -178,6 +178,12 @@ export function computeMissingDimension(
   return intrinsic;
 }
 
+/** Whether a part of `path` between its slashes starts or ends with a space
+ *  of any kind, which Markdown drops at the path's start and end */
+export function hasEdgeSpace(path: string): boolean {
+  return path.split(/[\\/]/).some(part => part.trim() !== part);
+}
+
 /** The name Word gives an image (`docPrName`) where it ends with a format's
  *  extension after a name, as export reads the file's format from it, or
  *  else its media file's name: a name of the extension alone, as png, has
@@ -185,7 +191,7 @@ export function computeMissingDimension(
 export function resolveImageFilename(docPrName: string | undefined, mediaFilename: string): string {
   // The media's name, from the document's relationship, by the same rule as
   // its docPr name's last segment below, or else image and its extension
-  if (/[:\\%&]/.test(mediaFilename) || mediaFilename.trim() !== mediaFilename) mediaFilename = 'image' + mediaFilename.slice(mediaFilename.lastIndexOf('.'));
+  if (/[:\\%&]/.test(mediaFilename) || hasEdgeSpace(mediaFilename)) mediaFilename = 'image' + mediaFilename.slice(mediaFilename.lastIndexOf('.'));
   if (!docPrName) return mediaFilename;
   // A path in the document's folder, as export writes one, or else its last
   // segment, and none with a colon, as a scheme's or a drive's: a document's
@@ -193,10 +199,10 @@ export function resolveImageFilename(docPrName: string | undefined, mediaFilenam
   // written in the Markdown as the image's path, which the preview would
   // fetch or export read. Nor any with a % or an &, which export reads as
   // an escape or a character reference, as %2E%2E/x.png for ../x.png. Nor one
-  // that starts or ends with a space, which Markdown drops, as ` ./../x.png`.
-  const inFolder = docPrName.trim() === docPrName && !/[:\\%&]/.test(docPrName) && !docPrName.startsWith('/') && !docPrName.split('/').includes('..');
+  // with a space at an edge, which Markdown drops, as ` ./../x.png`.
+  const inFolder = !hasEdgeSpace(docPrName) && !/[:\\%&]/.test(docPrName) && !docPrName.startsWith('/') && !docPrName.split('/').includes('..');
   const name = inFolder ? docPrName : docPrName.slice(Math.max(docPrName.lastIndexOf('/'), docPrName.lastIndexOf('\\')) + 1);
-  if (/[:%&]/.test(name) || name.trim() !== name) return mediaFilename;
+  if (/[:%&]/.test(name) || hasEdgeSpace(name)) return mediaFilename;
 
   const dot = name.lastIndexOf('.');
   if (dot > 0 && isSupportedImageFormat(name.slice(dot + 1).toLowerCase())) {

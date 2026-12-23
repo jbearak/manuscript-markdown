@@ -66,7 +66,7 @@ function outputPath(directory: string, relative: string, type = MARKDOWN_FILE_RE
   if (path.startsWith('/') || !type.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
   const name = posix.join(directory, path);
   if (name.length > 1024 || name.split('/').some(part =>
-    part.startsWith('.') || Buffer.byteLength(part) > 255 || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
+    part.startsWith('.') || type !== MARKDOWN_FILE_RE && Buffer.byteLength(part) > 255 || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
   return name;
 }
 

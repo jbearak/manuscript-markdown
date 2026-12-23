@@ -5,7 +5,7 @@
 // the picture already, or import writes it there.
 import { existsSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
-import { hasImageSignature, isSupportedImageFormat } from './image-utils';
+import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 
@@ -34,10 +34,13 @@ const UNSAFE = /[\p{Cc}:%&#?]/u;
 
 /** Whether the Markdown can give `path` so that export reads that path.
  *  Markdown drops the spaces a path starts or ends with, so in one that has
- *  any, as ` ./../x.png`, the ./ or .. after them would lead elsewhere. */
-const readsBack = (path: string) => !UNSAFE.test(path) && path.trim() === path;
+ *  any, as ` ./../x.png`, the ./ or .. after them would lead elsewhere. So
+ *  with those around any /, as a section's file gives the path from its own
+ *  folder, where `a/ /etc/x.png` is ` /etc/x.png`. */
+const readsBack = (path: string) => !UNSAFE.test(path) && !hasEdgeSpace(path);
 
-const key = (path: string) => path.normalize().toLowerCase();
+// In capitals, as macOS takes s and \u017F, and \u03C3 and \u03C2, as one letter
+const key = (path: string) => path.normalize().toUpperCase();
 const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg') ?? '';
 
 /** The images export couldn't embed: their paths, and any hidden Markdown in
@@ -109,8 +112,7 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
       // file is, which import may be about to write.
       if (state === 'missing' && !saved.has(media) && !isAbsolute(path) && !path.startsWith('../') && extensionOf(path) === extension
           && !/\.(?:md|markdown|bib|png|jpe?g|gif|svg)\//i.test(path) && free(path) === true) {
-        save(path, media);
-        return { path: written, save: true };
+        return { path: save(path, media), save: true };
       }
       instead = { name: written, there: state === 'missing' ? 'missing' : 'differs' };
     }

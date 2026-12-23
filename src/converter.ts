@@ -7748,7 +7748,9 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
   for (const source of sources) {
     const tokens = parseMd(source);
     const runs = tokens.length === 1 ? tokens[0].runs : [];
-    if (runs.length === 1 && runs[0].type === 'image') { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
+    // Nor with a line after it that could start a block, as a link's or a
+    // note's definition, which the parse leaves out and the paper takes
+    if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source)) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
   return { paths, others };

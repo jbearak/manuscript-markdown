@@ -122,6 +122,19 @@ describe('an imported picture', () => {
       expect(back.warnings).not.toEqual([]);
     });
 
+  test('in a section, named by a crafted document with a space after its folder, names no file elsewhere', async () => {
+    put('secret.png', OTHER);
+    put('paper/a/x.png', PNG);
+    put('paper/a/1.md', '![A](x.png)\n');
+    const docx = await exported('<!-- include: a/1.md -->\n');
+    for (const name of ['a/\u00a0' + join(root, 'secret.png'), 'a/ x.png']) {
+      const back = await imported(await named(docx, name));
+      const file = [...back.markdownFiles!.values()][0];
+      expect(file).toMatch(/!\[A\]\(\.\.\/m\/(?:secret|image0)\.png\)/);
+      expect(back.warnings.join()).toContain('Saved a picture');
+    }
+  });
+
   test('with a name too long for a file is saved under another', async () => {
     put('paper/x.png', PNG);
     const back = await imported(await named(await exported('![A](x.png)\n'), 'gone/' + 'a'.repeat(300) + '.png'));
@@ -175,5 +188,7 @@ describe('an imported picture', () => {
     expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../gone.png.');
     const more = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png){++![S](../gone.png)++}'));
     expect((await imported(more)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
+    const defined = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png)\n\n[r]: ../gone.png\n\n'));
+    expect((await imported(defined)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
   });
 });

@@ -105,6 +105,8 @@ describe('image-roundtrip properties', () => {
     expect(resolveImageFilename(' ./../x.png', 'image1.png')).toBe('x.png');
     expect(resolveImageFilename('\u00a0/etc/x.png', 'image1.png')).toBe('x.png');
     expect(resolveImageFilename(' x.png', 'image1.png')).toBe('image1.png');
+    // As a section in the folder a would name it
+    expect(resolveImageFilename('a/\u00a0/etc/x.png', 'image1.png')).toBe('x.png');
     // Nor a media name, from the document's relationship, that would
     expect(resolveImageFilename(undefined, '..%2F..%2Fx.png')).toBe('image.png');
     expect(resolveImageFilename('a/..%2Fx.png', '%2E%2E%2Fx.jpeg')).toBe('image.jpeg');
