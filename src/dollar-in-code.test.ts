@@ -63,6 +63,7 @@ describe('a dollar sign in code', () => {
     ["$\\text{`a'}$ and $\\text{`b'}$", 2, ' and '],
     ["$\\text{`a'}$ uses `foo`", 1, ' uses foo'],
     ["$\\text{``a''}$ uses ``foo``", 1, ' uses foo'],
+    ["$\\text{`a'} \\text{``b''}$ uses `x` not ``y``", 1, ' uses x not y'],
   ])('leaves an equation with code or a backtick in it: %s', async (markdown, equations, text) => {
     expect(await word(markdown)).toEqual({ equations, text });
     expect(preview(markdown)).toEqual({ equations, text });
@@ -80,17 +81,19 @@ describe('a dollar sign in code', () => {
     expect(computeDollarMathRegions('`$` ($) `$` $x$')).toEqual([{ start: 12, end: 15 }]);
   });
 
-  test('import writes a Word equation\'s lone backtick in braces, so code after it pairs with none in it', async () => {
-    const { docx } = await convertMdToDocx('$x{`}y$ and `code`');
-    const { markdown } = await convertDocx(docx);
-    expect(markdown.trim()).toBe('$x{`}y$ and `code`');
+  test.each([
+    ['$x{`}y$ and `code`', '$x{`}y$ and `code`'],
+    ["$\\text{`a'}x{`}y{`}z$ and `code`", "$\\text{`a'}x`y{`}z$ and `code`"],
+  ])('import writes a Word equation\'s lone backtick in braces, so code after it pairs with none in it: %s', async (source, imported) => {
+    const { markdown } = await convertDocx((await convertMdToDocx(source)).docx);
+    expect(markdown.trim()).toBe(imported);
     expect(await word(markdown)).toEqual({ equations: 1, text: ' and code' });
   });
 
   test('is found in linear time', () => {
-    const pieces = ['$x$ ', 'Cost ($) `$` ', '($) `a` ', "$\\text{`a'}$ ", '$`` ` '];
+    const pieces = ['$x$ ', 'Cost ($) `$` ', '($) `a` ', "$\\text{`a'}$ ", '$`` ` ', '($) \\`` '];
     const runs = Array.from({ length: 600 }, (_, k) => '$ ' + '`'.repeat(k + 1)).join(' ');
-    for (const text of [...pieces.map(piece => piece.repeat(20000)), runs]) {
+    for (const text of [...pieces.map(piece => piece.repeat(20000)), pieces[pieces.length - 1].repeat(20000) + '`', runs]) {
       expect(fastestRun(() => { computeDollarMathRegions(text, undefined, DOCX_DOLLAR_MATH_OPTIONS); }, 1)).toBeLessThan(1000);
     }
   }, 60000);

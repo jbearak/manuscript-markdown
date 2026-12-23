@@ -79,14 +79,25 @@ function backtickRun(content: string, from: number, end: number): { start: numbe
   return { start, end: runEnd };
 }
 
+/** The last search for a run of each length, in the last text searched: from
+ *  where, and the start of the run it found, or Infinity */
+let searched: { content: string; end: number; runs: Map<number, { from: number; at: number }> } | undefined;
+
 /** Where the code span that the run of backticks `open` starts ends, or -1
- *  for a run with no other as long after it, which is text */
+ *  for a run with no other as long after it, which is text. A search from
+ *  between where the last for that length started and what it found finds
+ *  the same, as each of many runs whose first backtick is escaped, as \``,
+ *  read the rest of the text for a run as long as its rest */
 function codeSpanEnd(content: string, open: { start: number; end: number }, end: number): number {
   const length = open.end - open.start;
-  for (let run = backtickRun(content, open.end, end); run; run = backtickRun(content, run.end, end)) {
-    if (run.end - run.start === length) return run.end;
+  if (searched?.content !== content || searched.end !== end) searched = { content, end, runs: new Map() };
+  let last = searched.runs.get(length);
+  if (!last || open.end < last.from || open.end > last.at) {
+    let run = backtickRun(content, open.end, end);
+    while (run && run.end - run.start !== length) run = backtickRun(content, run.end, end);
+    searched.runs.set(length, last = { from: open.end, at: run?.start ?? Infinity });
   }
-  return -1;
+  return last.at === Infinity ? -1 : last.at + length;
 }
 
 /** An inline equation's `latex` with each run of backticks that no other in
@@ -97,19 +108,22 @@ export function groupLoneBackticks(latex: string): string {
   let out = '';
   let depth = 0;
   let from = 0;
+  // Past the last run read, or the one it pairs with, whose braces between
+  // them still count
+  let read = 0;
   for (let at = 0; at < latex.length; at++) {
     const code = latex.charCodeAt(at);
     if (code === 0x5C) at++;
     else if (code === 0x7B) depth++;
     else if (code === 0x7D) depth = Math.max(0, depth - 1);
-    else if (code === 0x60) {
+    else if (code === 0x60 && at >= read) {
       const run = backtickRun(latex, at, latex.length)!;
       const end = codeSpanEnd(latex, run, latex.length);
       if (end === -1 && depth === 0) {
         out += latex.slice(from, at) + '{' + latex.slice(at, run.end) + '}';
         from = run.end;
       }
-      at = (end === -1 ? run.end : end) - 1;
+      read = end === -1 ? run.end : end;
     }
   }
   return out + latex.slice(from);
@@ -123,19 +137,18 @@ export function groupLoneBackticks(latex: string): string {
  *  pairs with one after the equation, though it starts no code. TeX tells
  *  that one: it's in a group, whose } comes before the $. */
 function closesInCodeSpan(content: string, start: number, close: number, end: number): boolean {
-  // How many groups are open at `at`
+  // How many groups are open at `at`, and at the first of the backticks read
+  // that no } has closed the group of since
   let depth = 0;
+  let held = Infinity;
   let at = start;
-  /** Reads on to `to`, for the least depth on the way */
-  const readTo = (to: number): number => {
-    let least = depth;
+  const readTo = (to: number): void => {
     for (; at < to; at++) {
       const code = content.charCodeAt(at);
       if (code === 0x5C) at++;
       else if (code === 0x7B) depth++;
-      else if (code === 0x7D && depth > 0) least = Math.min(least, --depth);
+      else if (code === 0x7D && depth > 0 && --depth < held) held = Infinity;
     }
-    return least;
   };
   for (let run = backtickRun(content, start, close); run;) {
     // A \` is no code's, but the backticks after it can be
@@ -143,12 +156,12 @@ function closesInCodeSpan(content: string, start: number, close: number, end: nu
     const spanEnd = open.start < open.end ? codeSpanEnd(content, open, end) : -1;
     if (spanEnd > close) {
       readTo(open.start);
-      const outside = depth;
-      if (readTo(close) >= outside) return true;
+      held = Math.min(held, depth);
     }
     run = backtickRun(content, spanEnd === -1 || spanEnd > close ? run.end : spanEnd, close);
   }
-  return false;
+  readTo(close);
+  return held !== Infinity;
 }
 
 /** Classify a dollar-delimited math span beginning at `start`. */
