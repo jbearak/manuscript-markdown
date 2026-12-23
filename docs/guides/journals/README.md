@@ -1,6 +1,6 @@
 # Prepare a journal submission
 
-Find your journal below for an example manuscript you can copy and fill in. Each guide also tells you how long the manuscript and abstract can be and how many tables and figures you can include. It has citation settings and a checklist for initial submission. Follow the linked journal instructions if they differ from the guide.
+Find your journal below for an example manuscript, or starter, you can copy and fill in. Each guide also tells you, for each article type, how long the manuscript and abstract can be and how many tables and figures you can include. You’ll also find citation settings and a checklist for initial submission. Follow the linked journal instructions if they differ from the guide.
 
 - [American Economic Review (AER)](aer.md)
 - [American Journal of Public Health (AJPH)](ajph.md)
