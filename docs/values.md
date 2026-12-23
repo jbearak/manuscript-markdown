@@ -435,7 +435,7 @@ Quarto reads only `{{< var key >}}`, from `_variables.yml`, and shows a number a
 manuscript-markdown paper.md --to md
 ```
 
-This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown. Each [included section](specification.md#including-markdown-files) takes the place of its include, with its values as Word gets them. An [included table](embedded-tables.md) becomes a pipe or grid table with the numbers Word shows. These can't merge cells, so a merged cell's text goes in the first of its cells and the others are empty. Links and image paths, and the frontmatter's `bibliography` and `csl` files, are rewritten to work from the folder of the new file. An include whose file can't be read stays, with a warning.
+This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown. Each [included section](specification.md#including-markdown-files) takes the place of its include, with its values as Word gets them. An [included table](embedded-tables.md) becomes a pipe or grid table with the numbers Word shows. These can't merge cells, so a merged cell's text goes in the first of its cells and the others are empty. A table with an image in it stays HTML. Links and image paths, and the frontmatter's `bibliography` and `csl` files, are rewritten to work from the folder of the new file. An include whose file can't be read stays, with a warning.
 
 Everything else is as written. Numbers you typed in a table stay as typed, even with `table-digits`. Code keeps its shortcodes. In a grid table, a value keeps its cell's width; one wider than its cell has room for keeps its shortcode, with a warning. With `--strict`, it writes nothing while any value has a warning.
 

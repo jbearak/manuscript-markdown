@@ -144,6 +144,18 @@ describe('--to md of a paper in sections', () => {
     ].join('\n'));
   });
 
+  test('reads an equation within one block or cell, not between two dollar signs of money', async () => {
+    write('parts/a.md', '# Costs ($)\n\nSee [a](a.md) at US$5.\n\n| Cost ($) | Price ($) |\n|---|---|\n| [b](b.md) | $[c](c.md)$ |\n\n- US$ [d](d.md)\n- In ($)\n\n`$` [e](e.md) `$`\n');
+    write('t.csv', 'Item,Cost ($),Price ($)\n\\beta,1.50,3.25\n');
+    write('h.md', '| Cost ($) | Price ($) |\n|---|---|\n| $x$ | 2 |\n');
+    write('paper.md', '<!-- include: parts/a.md -->\n\n<!-- include: t.csv -->\n\n<!-- include: h.md tables-only=true -->\n');
+    await run('paper.md', '--to', 'md');
+    const text = read('paper.resolved.md');
+    expect([...text.matchAll(/\]\(([^)]*)\)/g)].map(match => match[1])).toEqual(['parts/a.md', 'parts/b.md', 'c.md', 'parts/d.md', 'parts/e.md']);
+    expect(text).toContain('| Item | Cost (\\$) | Price (\\$) |\n| --- | --- | --- |\n| \\\\beta | 1.50 | 3.25 |\n');
+    expect(text).toContain('| Cost (\\$) | Price (\\$) |\n| --- | --- |\n| \\$x\\$ | 2 |\n');
+  });
+
   test('escapes what pandoc reads as a list in a grid table\'s cell, but not in a pipe table\'s', async () => {
     write('t.csv', 'Term,(1),(2) OLS\n"a) x\nivy",(0.05),iv.\nA.,b. c,<b>\n');
     write('p.csv', 'Term,(1)\nx,a)\n');

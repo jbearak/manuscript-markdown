@@ -59,10 +59,20 @@ export function withPathsFrom(folder: string, text: string, kept: (path: string)
   // Its body, and each note's text on its own, as export reads them
   readDocumentParts(maskFrontmatter(text), (source, offset) => {
     if (!/\]\(|\]:|<(?:img|a)\s/i.test(source)) return;
-    const { codeRegions, htmlRegions } = computeMarkdownRegions(source, { html: 'all' });
+    const { codeRegions, htmlRegions, inlineBlocks } = computeMarkdownRegions(source, { html: 'all', inlineBlocks: 'separate' });
     const equations = [...source.matchAll(/\\begin\{([A-Za-z]+\*?)\}[\s\S]*?\\end\{\1\}/g)].filter(match => DISPLAY_MATH_ENVIRONMENTS.has(match[1]))
       .map(match => ({ start: match.index, end: match.index + match[0].length }));
-    const code = mergeRegions([...codeRegions, ...computeDollarMathRegions(source, codeRegions, DOCX_DOLLAR_MATH_OPTIONS), ...equations]);
+    // An equation is within one paragraph or cell, as in two of `Cost ($)`
+    let plain = '', read = 0;
+    for (const { start, end } of source.includes('$') ? mergeRegions(codeRegions) : []) {
+      plain += source.slice(read, start) + source.slice(start, end).replace(/\$/g, ' ');
+      read = end;
+    }
+    plain += source.slice(read);
+    for (const { start, end } of plain.includes('$') ? inlineBlocks : []) {
+      for (const math of computeDollarMathRegions(plain.slice(start, end), undefined, DOCX_DOLLAR_MATH_OPTIONS)) equations.push({ start: start + math.start, end: start + math.end });
+    }
+    const code = mergeRegions([...codeRegions, ...equations]);
     const shown = destinations(source);
     const add = (start: number, end: number, written: string) => {
       if (written === source.slice(start, end) || isInsideCodeRegion(start, code)) return;
@@ -114,7 +124,7 @@ const HELD = /([\u{F0021}-\u{F007E}])\u{F005C}/gu;
 const markOf = (character: string) => String.fromCodePoint(character.codePointAt(0)! - 0xF0000);
 /** A list's marker as pandoc also reads one, `(1)`, `a)` or `iv.`, that
  *  starts a cell or a line in it: its ( or, without one, its . or ) */
-const PANDOC_MARKER = /(<t[dh][^>]*>|<br>)(?:\((?=(?:[a-z]|[ivxlcdm]+|\d+)\)(?:\s|<))|([a-z]|[ivxlcdm]+)([.)])(?=\s|<))/gi;
+const PANDOC_MARKER = /(<t[dh][^>]*>|<br>)(?:\((?=(?:[a-z]|[ivxlcdm]+|\d+)\)(?:\s|<))|([a-z]|[ivxlcdm]+|#)([.)])(?=\s|<))/gi;
 
 /** `html`, the tables of an included file, each as Word shows its numbers,
  *  by the table-digits and the like in the comments `before` it or its
@@ -136,9 +146,11 @@ function writtenTables(html: string, before: string[], format: TableNumberFormat
     const table = numbers.output.slice(above.length)
       // What a file's cell holds in full, for the formatting just done
       .replace(/ data-mm-(?:kind|raw|format)="[^"]*"/g, '').replace(/<span class="mm-missing-value">(.*?)<\/span>/g, '$1');
-    // What pandoc reads as a citation, superscript, subscript or tag, in a
-    // data file's text, and this extension's escapes leave
-    const literal = data ? table.replace(/[@^~]|&lt;/g, mark => held(mark === '&lt;' ? '<' : mark)) : table;
+    // What pandoc reads as a citation, superscript, subscript, equation,
+    // command or tag, in a data file's text, which this extension's escapes
+    // leave, as two headers of `Cost ($)`. Word shows no equation in a
+    // Markdown file's table either.
+    const literal = table.replace(data ? /[@^~$\\]|&lt;/g : /[$\\]/g, mark => held(mark === '&lt;' ? '<' : mark));
     // A grid table's cells are blocks to pandoc, where a pipe table's aren't
     const plain = plainTable(literal);
     const grid = plain?.startsWith('+') ? plainTable(literal.replace(PANDOC_MARKER, (_, tag: string, name: string | undefined, end: string) => tag + (name === undefined ? held('(') : name + held(end)))) : null;
