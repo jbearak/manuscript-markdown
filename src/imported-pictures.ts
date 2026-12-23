@@ -156,7 +156,7 @@ function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages): 
     const file = resolve(root, path);
     if (isForeignNetworkPath(file, root)) continue;
     if (!existsSync(file)) missing.push(path);
-    else if (relative(root, file).startsWith('..') || isAbsolute(relative(root, file))) outside.push(path);
+    else if (/^\.\.(?:[\\/]|$)/.test(relative(root, file)) || isAbsolute(relative(root, file))) outside.push(path);
   }
   return [
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],

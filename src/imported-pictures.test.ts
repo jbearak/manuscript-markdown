@@ -186,6 +186,10 @@ describe('an imported picture', () => {
     put('gone.png', PNG);
     put('paper/my figs/x.png', PNG);
     expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../gone.png.');
+    // A folder in the paper's whose name starts with two dots is no outside one
+    const inside = await exported('![A](..figs/x.png)\n');
+    put('paper/..figs/x.png', PNG);
+    expect((await imported(inside)).warnings).toEqual([]);
     const more = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png){++![S](../gone.png)++}'));
     expect((await imported(more)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
     const defined = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png)\n\n[r]: ../gone.png\n\n'));
