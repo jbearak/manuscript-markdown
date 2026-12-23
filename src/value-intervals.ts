@@ -3,7 +3,7 @@
 import { displayPart, numberPart, parseValueCell, type ParsedCell, type Part } from './value-cell';
 import { fieldName, isScale, levelOf, pairs, type FieldName, type PairGroup } from './value-names';
 import type { PlaceholderFormat, Template } from './value-templates';
-import { specOf, styleOfOptions } from './value-styles';
+import { isPStyle, specOf, styleOfOptions } from './value-styles';
 import type { Field, FileDigits, LoadedRow, Mapping, Value, ValueFormat, ValueSet, ValueSource } from './values';
 import type { ValueShortcode } from './inline-syntax';
 
@@ -455,7 +455,7 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
     const value = from.field.value;
     shownFrom.set(name, value);
     displays.set(name, own => {
-      const base = withOwn(located ? format : defaults, own, options.digits !== undefined || options.sig !== undefined);
+      const base = withOwn(located ? format : defaults, own, options.digits !== undefined || options.sig !== undefined, !!located && options.digits !== undefined);
       return located ? displayPart(located.part, base, grouping, show) : show(value, base);
     });
     const { line, cell: address } = from.field;
@@ -599,10 +599,13 @@ function confidenceLevel(option: string | undefined, row: LoadedRow | undefined,
   return { level, ...(known !== undefined && known !== level ? { warning: 'The level is ' + level + '% but the interval is ' + known + '%.' } : {}) };
 }
 
-/** A format with a placeholder's own over it (see PlaceholderFormat) */
-function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined, shortcodeDigits = false): ValueFormat {
-  if (!own) return format;
-  const out: ValueFormat = { ...format, ...own.style };
+/** A format with a placeholder's own over it (see PlaceholderFormat).
+ *  `digitsGiven`: `format`'s digits are the shortcode's, not the file's or
+ *  the document's, which a p-value's style leaves (see isPStyle) */
+function withOwn(format: ValueFormat, own: PlaceholderFormat | undefined, shortcodeDigits: boolean, digitsGiven: boolean): ValueFormat {
+  const out: ValueFormat = { ...format, ...own?.style };
+  if (!digitsGiven && isPStyle(out.style)) delete out.digits;
+  if (!own) return out;
   if (own.weak && shortcodeDigits) return out;
   if (own.digits === 'source') delete out.digits;
   else if (own.digits !== undefined) out.digits = own.digits;

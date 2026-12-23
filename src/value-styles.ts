@@ -26,6 +26,12 @@ export interface NumberStyle {
 /** The options of a shortcode that style a number, beside digits= */
 export const STYLE_OPTIONS = ['style', 'sig', 'leading-zero'];
 
+/** Whether `style` writes a p-value. Its digits are its own, 3 for `p`, or
+ *  those given for it, never a file's digits= or the document's
+ *  value-digits, which are chosen for estimates and would write 0.034 as
+ *  `< 0.1` */
+export const isPStyle = (style: NumberStyle['style']) => style === 'p' || style === 'p2' || style === 'gtsummary';
+
 /** A shortcode's style options as a style, or why one can't be read */
 export function styleOfOptions(options: Record<string, string>): { style: NumberStyle; error?: string } {
   const style: NumberStyle = {};
@@ -37,7 +43,7 @@ export function styleOfOptions(options: Record<string, string>): { style: Number
     if (/^(?:[1-9]|1[0-5])$/.test(options.sig)) style.sig = Number(options.sig);
     else return { style, error: '`sig=' + options.sig + '` isn\'t a number from 1 to 15' };
   }
-  if ((style.style === 'p' || style.style === 'p2' || style.style === 'gtsummary') && style.sig !== undefined) return { style, error: '`sig=` doesn\'t apply with `style=' + style.style + '`, which sets its own digits' };
+  if (isPStyle(style.style) && style.sig !== undefined) return { style, error: '`sig=` doesn\'t apply with `style=' + style.style + '`, which sets its own digits' };
   if (style.sig !== undefined && options.digits !== undefined) return { style, error: 'Give `digits=` or `sig=`, not both' };
   const zero = options['leading-zero'];
   if (zero !== undefined) {

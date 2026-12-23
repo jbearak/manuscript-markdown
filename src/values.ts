@@ -32,7 +32,7 @@ import { isRds, rdsBlocked } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
-import { decimalsForSig, finishedNumber, plainDecimal, STYLE_OPTIONS, styleOfOptions, type NumberStyle } from './value-styles';
+import { decimalsForSig, finishedNumber, isPStyle, plainDecimal, STYLE_OPTIONS, styleOfOptions, type NumberStyle } from './value-styles';
 
 /** A value as a file gives it: a number, with its text as the file has
  *  it, so `1.50` shows as `1.50`, a string, or missing (JSON's null). A
@@ -3051,9 +3051,9 @@ function shownValueText(set: ValueSet | undefined, key: string, options: Record<
     return { text: value.text, warning: used.length ? '`' + key + '` is text, so ' + used.join(' and ') + ' doesn\'t apply.' : undefined };
   }
   // A use's digits and style over its file's and the document's, and
-  // `source` for as written
+  // `source` for as written. A p-value's style takes only the use's digits
   const format: ValueFormat = { ...formatOf(set!, valueSourceOf(set, key, shortcode)?.digits), ...styled.style };
-  if (digits === 'source') delete format.digits;
+  if (digits === 'source' || digits === undefined && isPStyle(format.style)) delete format.digits;
   else if (digits !== undefined) format.digits = Number(digits);
   return displayValue(value, format);
 }
@@ -3068,7 +3068,7 @@ function displayValue(value: Value, format: ValueFormat): { text?: string; warni
   // A number not zero that its digits round to zero, as 2.6e-20 to 0.00,
   // which shows, with a warning: it reads as none
   const source = value.excel ? String(value.excel.raw) : value.text;
-  if (!shown.warning && format.digits !== undefined && format.style !== 'p' && format.style !== 'p2' && format.style !== 'gtsummary'
+  if (!shown.warning && format.digits !== undefined && !isPStyle(format.style)
     && !/[1-9]/.test(shown.text) && /[1-9]/.test(source.replace(/[eE].*$/, ''))) {
     return { text: finishedNumber(shown.text, format), warning: '`' + value.text + '` rounds to ' + shown.text + ' with ' + format.digits + (format.digits === 1 ? ' digit' : ' digits') + '. Add style=sci, or style=p for a p-value, to show it.' };
   }
@@ -3093,7 +3093,7 @@ function styledNumber(value: Extract<Value, { kind: 'number' }>, format: ValueFo
   const marks: ValueFormat = { decimalMark: format.decimalMark, grouping: format.grouping };
   const source = value.excel ? String(value.excel.raw) : value.text;
   if (format.style === 'sci') return { text: scientific(source, format, marks, halfEven) };
-  if (format.style === 'p' || format.style === 'p2' || format.style === 'gtsummary') {
+  if (isPStyle(format.style)) {
     // Compared as the decimal written, not as a binary number, so
     // 1.00000000000000001 is past 1 and 0.00099999999999999999 below 0.001
     const plain = plainDecimal(source);

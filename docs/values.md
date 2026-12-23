@@ -258,7 +258,7 @@ value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
 
 `{est}`, `{lo}` and `{hi}` stand for the selected parts. Other placeholders name fields in the same row. The text is plain text. Write `{{` and `}}` for literal braces.
 
-With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`, or `digits=` on its file's line. Quarto ignores `format=` and `digits=`.
+With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`, or `digits=` on its file's line. Write `{p.value:p}` to show it as a p-value, which neither changes. Quarto ignores `format=` and `digits=`.
 
 A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings, except in the built-in journal formats below, whose two digits for the estimate and bounds are a default that `digits=` or `sig=` changes. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
 
@@ -353,11 +353,11 @@ value-digit-grouping: thin-space
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `digits=` in a shortcode | `source` or 0 to 99 | Digits after the decimal mark for this value, rounded half up. `source` keeps the file's digits even with `value-digits` set. The decimal mark and grouping still apply. |
-| `digits=` after a file in `values:` | `source` or 0 to 99 | The same for every number from that file, in place of `value-digits`. |
-| `value-digits` | `source` or 0 to 99 | The same for every number in the document. Whole numbers get decimals too, so `1250` shows as `1250.00` with 2. |
+| `digits=` after a file in `values:` | `source` or 0 to 99 | The same for every number from that file, except one shown as a p-value, in place of `value-digits`. |
+| `value-digits` | `source` or 0 to 99 | The same for every number in the document, except one shown as a p-value. Whole numbers get decimals too, so `1250` shows as `1250.00` with 2. |
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
-| `style=p` in a shortcode | | A p-value, to 3 digits or `digits=`: `0.035`, `< 0.001` below the smallest those show, and `> 0.999` where it rounds to 1, never `0.000`. A number outside 0 to 1 shows the shortcode. |
+| `style=p` in a shortcode | | A p-value, to 3 digits or the shortcode's `digits=`: `0.035`, `< 0.001` below the smallest those show, and `> 0.999` where it rounds to 1, never `0.000`. A number outside 0 to 1 shows the shortcode. |
 | `style=p2` in a shortcode | | A p-value as NEJM writes one: two decimals, three below 0.01, and `< 0.001` below that: `0.51`, `0.03`, `0.004`. |
 | `style=gtsummary` in a shortcode | | A p-value as `gtsummary::style_pvalue(digits = 2)` writes one, with a space after `<` and `>` as the other styles have, so prose matches a gtsummary table: three decimals until it rounds to 0.10, two from there, `< 0.001` and `> 0.99`: `0.51`, `0.034`, `0.004`. |
 | `style=percent` in a shortcode | | A proportion times 100, with `%`, rounded after it's scaled: `0.4123` with `digits=1` is `41.2%`. |
@@ -382,7 +382,11 @@ With `estimate` 41.237 for `age` in the first file, `{{< var age.estimate >}}` s
 
 A shortcode's own `digits=` wins, and rounds the file's number again, so `digits=2` shows 41.24. The file's `digits=` wins over `value-digits`, and `digits=source` keeps that file's digits as written. If it isn't `source` or a number from 0 to 99, it's ignored, with a warning.
 
-It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits. P-values from the file round too: with `digits=1`, a field such as `{p.value}` shows 0.034 as `0.0`, with a warning, and `style=p`, `format=p` and `format=apa` show it as below 0.1. For a p-value alone, write `{{< var age.p.value style=p digits=3 >}}`. With `format=`, a shortcode's `digits=` changes only the estimate and limits, so give the p-value its own digits in a template, as `{p.value:p,3}`.
+It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits.
+
+Neither default changes a number shown as a p-value, with `style=p`, `p2` or `gtsummary`, or by `format=p`, `format=apa` or `format=nejm`. With `digits=1`, 0.034 still shows as `0.034` and 0.0004 as `< 0.001`. To change a p-value's digits, write `{{< var age.p.value style=p digits=2 >}}`, or `{p.value:p,2}` in a template. With `format=`, a shortcode's `digits=` changes only the estimate and limits.
+
+Without a style, a p-value rounds like any other number. With `digits=1`, `{{< var age.p.value >}}` and `{p.value}` show 0.034 as `0.0`, with a warning, but 0.06 as `0.1` with none. Always give a p-value a style.
 
 ### Small numbers and text
 
