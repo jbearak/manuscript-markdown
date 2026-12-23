@@ -104,6 +104,14 @@ test('a section in a comment is passed over for one that shows the same shortcod
   expect(await run('paper.md', '--check', file('paper.docx'))).toStartWith('paper.docx: {{< var wt.estimate >}} shows 2.45');
 });
 
+test.skipIf(process.platform === 'win32')('a section included by two paths, one in a comment, keeps its place', async () => {
+  write('m.csv', 'term,estimate\nwt,2.45\n');
+  write('sub/s.md', 'A {{< var gone.x >}}\n');
+  fs.symlinkSync(file('sub/s.md'), file('link.md'));
+  write('paper.md', '---\nvalues: m.csv\n---\n\n{>>\n<!-- include: link.md -->\n<<}\n\n<!-- include: sub/s.md -->\n');
+  expect(await run('paper.md')).toStartWith('Warning: link.md:1:3: Value `gone.x`');
+});
+
 test('a section is named from the paper\'s folder, or in full where it\'s on another drive', () => {
   expect(nameBeside('a/paper.md', path.resolve('a/parts/s.md'))).toBe(path.join('a', 'parts', 's.md'));
   expect(nameBeside('paper.md', path.resolve('../s.md'))).toBe(path.join('..', 's.md'));

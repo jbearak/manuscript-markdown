@@ -922,14 +922,20 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
   const origins: LineOrigin[] = [];
   if (!HAS_EMBED.test(markdown)) return { sections: [], assembled: markdown, origins };
   const found = new Map<string, MarkdownSection>();
+  // Each path read, with its section's, the first by which its file was
+  // included, as a link to it or another case may name it too
+  const pathOf = new Map<string, string>();
   const assembled = preprocessEmbeds(markdown, {
     ...resolver,
     readFile: (path, maxBytes, target) => {
       const data = resolver.readFile(path, maxBytes, target);
       if (data && !found.has(target ?? path)) found.set(target ?? path, { path, text: normalizeNewlines(new TextDecoder().decode(data)) });
+      if (data) pathOf.set(path, found.get(target ?? path)!.path);
       return data;
     },
   }, documentPath, { markdownOnly: true, origins });
+  // forEach passes over the gaps, the lines no file has
+  origins.forEach(origin => { origin.path = pathOf.get(origin.path) ?? origin.path; });
   return { sections: [...found.values()], assembled, origins };
 }
 

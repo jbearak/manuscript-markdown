@@ -5,6 +5,7 @@
 // shows the same numbers without reading `values:`.
 // -----------------------------------------------------------
 
+import { computeLineStarts } from './code-regions';
 import type { LineOrigin, MarkdownSection, PaperInSections } from './embed-preprocess';
 import { lineCount } from './line-map';
 import { scanValues } from './lsp/crossref-language';
@@ -68,6 +69,7 @@ export function placeOf(source: NamedText, offset: number): string {
  *  of the paper itself, which has no `path` */
 export function shownIn({ assembled, origins }: Pick<PaperInSections, 'assembled' | 'origins'>): (source: { path?: string; text: string }, usage: { start: number; end: number }) => boolean {
   let shown: Set<string> | undefined;
+  const starts = new Map<string, number[]>();
   const keyOf = ({ path, line }: LineOrigin, src: string) => line + ' ' + src + ' ' + path;
   return ({ path, text }, { start, end }) => {
     if (path === undefined) return true;
@@ -80,7 +82,16 @@ export function shownIn({ assembled, origins }: Pick<PaperInSections, 'assembled
         if (origins[line]) shown.add(keyOf(origins[line], assembled.slice(usage.start, usage.end)));
       }
     }
-    return shown.has(keyOf({ path, line: lineCount(text.slice(0, start)) - 1 }, text.slice(start, end)));
+    let lines = starts.get(path);
+    if (!lines) starts.set(path, lines = computeLineStarts(text));
+    // The last line that starts at or before it
+    let low = 0, high = lines.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >> 1;
+      if (lines[middle] <= start) low = middle;
+      else high = middle;
+    }
+    return shown.has(keyOf({ path, line: low }, text.slice(start, end)));
   };
 }
 
