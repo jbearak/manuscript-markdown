@@ -94,11 +94,12 @@ values:
 Shares often take a decimal where counts take none. Save them in separate files, so you can set the digits of all the shares at once:
 
 ```r
+births <- MASS::birthwt
 write.csv(data.frame(name = "smoked", percent = 100 * mean(births$smoke)), "shares.csv", row.names = FALSE)
 write.csv(data.frame(name = "births", n = nrow(births)), "counts.csv", row.names = FALSE)
 ```
 
-Add both to your list. `prefix=` goes before a file's names, so they don't clash with those of another file.
+Add both to your list. `prefix=share` puts `share.` before each name in that file, so its names don't clash with another file's.
 
 ```yaml
   - shares.csv prefix=share digits=1
