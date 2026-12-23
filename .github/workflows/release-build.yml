@@ -43,8 +43,13 @@ jobs:
 
       - name: Try binary
         shell: bash
+        env:
+          THE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           for binary in bin/manuscript-markdown-*; do
+            # A release's version alone, without the commit another build shows
+            the_version="$("$binary" --version | tr -d '\r')"
+            test "v$the_version" = "$THE_TAG" || { echo "ERROR: $binary is version $the_version"; exit 1; }
             "$binary" sample.md --output trial.docx
             "$binary" trial.docx --output trial
             "$binary" sample.md --output trial.pdf

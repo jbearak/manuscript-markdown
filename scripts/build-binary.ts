@@ -10,6 +10,7 @@
  */
 
 import { $ } from 'bun';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -63,7 +64,22 @@ function generated_import_path(asset_path: string): string {
     return relative;
 }
 
-function generate_native_entry(): void {
+/** The commit `dir`, a checkout's top folder, is at, which `--version` shows,
+ *  or undefined for a release, whose commit has the tag of its version. Also
+ *  undefined without git, or where `dir` is a source archive's, not a
+ *  checkout, though a repository may hold it. */
+export function build_commit(dir: string, version: string): string | undefined {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    try {
+        if (git('rev-parse', '--show-prefix') !== '') return undefined;
+        if (git('tag', '--points-at', 'HEAD').split(/\s+/).includes('v' + version)) return undefined;
+        return git('rev-parse', 'HEAD').slice(0, 8) || undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function generate_native_entry(commit: string | undefined): void {
     fs.rmSync(PATHS.generated, { recursive: true, force: true });
     ensure_dir(PATHS.generated);
 
@@ -120,10 +136,11 @@ function generate_native_entry(): void {
 
     fs.writeFileSync(PATHS.generatedEntry, [
         "import { registerBundledCslAssets } from '../../src/csl-loader';",
-        "import { main } from '../../src/cli';",
+        "import { main, registerBuildCommit } from '../../src/cli';",
         "import { registerBundledPdfFonts } from '../../src/pdf/embedded-fonts';",
         "import { bundledStyles, bundledLocales } from './csl-assets';",
         '',
+        `registerBuildCommit(${JSON.stringify(commit)});`,
         'registerBundledCslAssets({ styles: bundledStyles, locales: bundledLocales });',
         '// Required on first use, so a run that makes no PDF never evaluates the fonts',
         "registerBundledPdfFonts(() => require('./pdf-assets'));",
@@ -147,14 +164,15 @@ async function main(): Promise<void> {
     }
 
     const output_path = path.join(PATHS.bin, platform_info.binary_name);
-    generate_native_entry();
+    const commit = build_commit(process.cwd(), JSON.parse(fs.readFileSync('package.json', 'utf8')).version);
+    generate_native_entry(commit);
     try {
         ensure_dir(PATHS.bin);
         await $`${process.execPath} build ${PATHS.generatedEntry} --compile --aot --minify --outfile=${output_path}`;
     } finally {
         fs.rmSync(PATHS.generated, { recursive: true, force: true });
     }
-    console.log(`\nBinary ready at: ${path.resolve(output_path)}`);
+    console.log(`\nBinary ready at: ${path.resolve(output_path)}${commit ? ` (commit ${commit})` : ''}`);
 }
 
 if (import.meta.main) {

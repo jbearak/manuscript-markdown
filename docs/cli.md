@@ -119,7 +119,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:`, or `sections/methods.md:3:10:` for one in an included section | `false` |
 | `--read-rds` | both | Read `.rds` [values files](values.md#from-an-rds-file) and [embedded tables](embedded-tables.md#r-rds) by running your own `Rscript`, from your `PATH` or where R's installers put it. Needs R 4.4.0 or later, or an older one with its fix for .rds files. Only for files you trust, as opening one can run code it holds | `false` |
 | `--help` | both | Show help message | — |
-| `--version` | both | Show version number | — |
+| `--version` | both | Show the version, as `2.1.0`. An executable built from a git checkout between releases adds its commit, as `2.1.0 (92d7249a)`, so a project can say which build it needs | — |
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
 | `--to <format>` | Export | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
