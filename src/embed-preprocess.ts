@@ -12,7 +12,7 @@ import { lineCount } from './line-map';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
 import { criticSpanAt, includeShortcode } from './inline-syntax';
 import { tableCaptionSource } from './captions';
-import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
+import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, mergeRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
@@ -153,24 +153,41 @@ function directiveBody(text: string): { body: string; start: number } | undefine
   return text.endsWith('-->') && text.length - 3 >= open[0].length ? { body: text.slice(open[0].length, -3), start: open[0].length } : undefined;
 }
 
-/** `lines` with each include shortcode on a line of its own as an HTML
- *  block of its length, so Markdown's blocks are read around it as around
- *  the comment, which ends a paragraph, a list or a quote before it. Not as
- *  a comment, whose --> would end one around it. */
-function includesAsBlocks(lines: string[]): string[] {
-  return lines.map(line => {
-    const text = line.trim();
-    return text.startsWith('{{<') && includeShortcode(text) ? line.replace(text, '<?' + ' '.repeat(text.length - 4) + '?>') : line;
+const isShortcodeLine = (line: string): boolean => /^\s*\{\{</.test(line) && !!includeShortcode(line.trim());
+
+/** `line`, an include shortcode, as an HTML block of its length, so
+ *  Markdown's blocks are read around it as around the comment, which ends a
+ *  paragraph, a list or a quote before it. Not as a comment, whose --> would
+ *  end one around it. */
+function shortcodeAsBlock(line: string): string {
+  const text = line.trim();
+  return line.replace(text, '<?' + ' '.repeat(text.length - 4) + '?>');
+}
+
+/** Whether each line is an include shortcode, but not one in a code span, or
+ *  a comment or tag in a paragraph, over lines, which is their text, as the
+ *  comment form, which starts a block, ends the paragraph instead */
+function shortcodeLines(lines: string[]): boolean[] {
+  const found = lines.map(isShortcodeLine);
+  const text = lines.join('\n');
+  if (!found.includes(true) || !/[`<](?!\s)/.test(text.replace(/\{\{</g, ''))) return found;
+  const { codeRegions, inlineHtmlRegions } = computeMarkdownRegions(text, { html: 'all', inlineHtml: true });
+  const inline = mergeRegions([...codeRegions, ...inlineHtmlRegions]);
+  let start = 0;
+  return found.map((is, i) => {
+    const at = start;
+    start += lines[i].length + 1;
+    return is && !isInsideCodeRegion(at, inline);
   });
 }
 
 /** `text` with each include shortcode export reads as an HTML block (see
- *  includesAsBlocks), its offsets kept, for the editor to parse the rest */
+ *  shortcodeAsBlock), its offsets kept, for the editor to parse the rest */
 export function withoutIncludes(text: string): string {
   if (!/\{\{<[ \t]*include/.test(text)) return text;
   const lines = text.split(/(\r\n?|\n)/);
   for (const { line, source, startCol } of documentEmbeds(text)) {
-    if (source.trim().startsWith('{{<')) lines[2 * line] = lines[2 * line].slice(0, startCol) + includesAsBlocks([source])[0];
+    if (isShortcodeLine(source)) lines[2 * line] = lines[2 * line].slice(0, startCol) + shortcodeAsBlock(source);
   }
   return lines.join('');
 }
@@ -277,7 +294,7 @@ export function withEmbedPath(comment: string, path: string): string {
   const quote = path.includes('"') ? "'" : '"';
   const requoted = (quoted ? before.slice(0, -1) : before) + quote + path + quote + (quoted ? after.slice(1) : after);
   // A shortcode takes no brace, as of a folder's name
-  return parseEmbedDirective(requoted) ? requoted : withEmbedPath(asComment(comment), path);
+  return comment.trimStart().startsWith('{{<') && !parseEmbedDirective(requoted) ? withEmbedPath(asComment(comment), path) : requoted;
 }
 
 /** An include shortcode as the comment that does the same */
@@ -464,10 +481,15 @@ function tagEmbeddedTables(html: string, index: number, path: string): { output:
  * In a list the expansion must leave the following blocks in place. */
 function embedReader(lines: string[]) {
   let literal: LiteralLines | undefined;
+  let shortcodes: boolean[] = [];
   return (line: number) => {
     const directive = parseEmbedDirective(lines[line]);
     if (!directive) return null;
-    literal ??= literalLines(includesAsBlocks(lines));
+    if (!literal) {
+      shortcodes = shortcodeLines(lines);
+      literal = literalLines(lines.map((text, i) => shortcodes[i] ? shortcodeAsBlock(text) : text));
+    }
+    if (!shortcodes[line] && isShortcodeLine(lines[line])) return null;
     const where = literal.at(line);
     return (where === undefined || where === 'alone') && literal.inPlace(line) ? directive : null;
   };

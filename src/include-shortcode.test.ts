@@ -70,12 +70,13 @@ describe('Quarto\'s include shortcode', () => {
 
   test('is read where the comment is in any text', () => {
     const PIECES = ['\n', '\n', '\n\n', '{{< include visits.csv >}}', '{{< include visits.csv >}}', '{{< include intro.md >}}', 'a', '- ', '1. ', '> ', '  ', '    ',
-      '# ', '| a |\n| - |\n', '+---+\n| a |\n+---+\n', '```\n', '$$\n', '<div>', '</div>', '<pre>', '</pre>', '<table>', '</table>', '{++', '++}', '{>>', '<<}', '[^1]', '[^1]: ', '\\', '`', '===\n', '---\n'];
+      '# ', '| a |\n| - |\n', '+---+\n| a |\n+---+\n', '```\n', '$$\n', '<div>', '</div>', '<pre>', '</pre>', '<table>', '</table>', '{++', '++}', '{>>', '<<}', '[^1]', '[^1]: ', '\\', '===\n', '---\n'];
     fc.assert(fc.property(fc.array(fc.constantFrom(...PIECES), { maxLength: 12 }), pieces => {
       const read = (text: string) => preprocessEmbedsTracked(text, embedResolver, documentPath);
       const markdown = pieces.join('');
       // Text before other text is a paragraph's, where a comment is a block
-      fc.pre(!/>\}\}[ ]*[^ \n]/.test(markdown));
+      // And one in a code span over lines, as of ``` in a line, is its text
+      fc.pre(!/>\}\}[ ]*[^ \n]|[^ \n][ ]*```/.test(markdown));
       const shortcodes = read(markdown), comments = read(asComments(markdown));
       expect(asComments(shortcodes.output)).toBe(comments.output);
       expect(shortcodes.lines).toEqual(comments.lines);
@@ -101,6 +102,15 @@ describe('Quarto\'s include shortcode', () => {
     expect((await convertDocx(docx)).markdown).toBe('One.\n\n<!-- include: gone.md -->\n');
   });
 
+  test.each([
+    ['a comment in a paragraph', 'a <!-- old\n{{< include visits.csv >}}\n--> b'],
+    ['a tag', '<span title="a\n{{< include visits.csv >}}\nb">x</span>'],
+    ['a code span', '`a\n{{< include visits.csv >}}\nb`'],
+  ])('is text over lines in %s, and one after it is read', (_name, markdown) => {
+    expect(documentEmbeds(markdown)).toEqual([]);
+    expect(documentEmbeds(markdown + '\n\n{{< include intro.md >}}').map(embed => embed.directive.path)).toEqual(['intro.md']);
+  });
+
   test('gives the editor its path and sheet to link, on lines that end either way', () => {
     const line = '{{< include "my data/r.xlsx" sheet=\'Table 1\' >}}';
     for (const end of ['\n', '\r\n']) {
@@ -116,6 +126,8 @@ describe('Quarto\'s include shortcode', () => {
     expect(withEmbedPath('  {{< include a.csv headers=2 >}}', 'b c/a.csv')).toBe('  {{< include b c/a.csv headers=2 >}}');
     expect(withEmbedPath('{{<include "a b.csv">}}', 'c d=e.csv')).toBe('{{<include "c d=e.csv">}}');
     expect(withEmbedPath('{{< include include.csv >}}', 'x.csv')).toBe('{{< include x.csv >}}');
+    // No quote fits, and it returns
+    for (const directive of ['<!-- include: a.md -->', '{{< include a.md >}}']) expect(withEmbedPath(directive, '\'90s "final"/a.md')).toContain('final');
     expect(withEmbedPath('{{< include a.csv >}}', '{x}/a.csv')).toBe('<!-- include: {x}/a.csv -->');
   });
 });
@@ -188,6 +200,35 @@ describe('an include someone typed in Word', () => {
         expect(documentEmbeds((await convertDocx(again)).markdown)).toEqual([]);
       }
     }
+  });
+
+  test('typed on after a hidden comment, but not in one', async () => {
+    const hidden = async (markdown: string, edit: (xml: string) => string) => {
+      const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+      const xml = await zip.file('word/document.xml')!.async('string');
+      expect(edit(xml)).not.toBe(xml);
+      zip.file('word/document.xml', edit(xml));
+      return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    };
+    const typed = INCLUDE.replace('<', '&lt;').replace('>', '&gt;');
+    const VANISH = '<w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>';
+    for (const markdown of ['Results. <!-- check -->\n\nNext.\n', '<!-- check -->\n\nNext.\n', 'a <!-- check --> b\n']) {
+      for (const [from, to] of [
+        ['check --&gt;</w:t>', 'check --&gt;</w:t><w:br/><w:t>' + typed + '</w:t><w:br/><w:t>x</w:t>'],
+        ['check --&gt;</w:t>', 'check --&gt;</w:t><w:br/><w:br/><w:t>' + typed + '</w:t>'],
+        ['check --&gt;</w:t></w:r>', 'check --&gt;</w:t></w:r><w:r>' + VANISH + '<w:br/><w:t>' + typed.slice(0, 12) + '</w:t></w:r><w:r>' + VANISH + '<w:t>' + typed.slice(12) + '</w:t></w:r>'],
+        ['check --&gt;</w:t>', 'check</w:t><w:br/><w:t>' + typed + '</w:t><w:br/><w:t>--&gt;</w:t>'],
+      ]) expect(documentEmbeds(await hidden(markdown, xml => xml.replace(from, to)))).toEqual([]);
+    }
+    const commentedOut = '<!--\n{{< include intro.md >}}\n-->\n\nNext.\n';
+    expect((await convertDocx((await convertMdToDocx(commentedOut)).docx)).markdown).toBe(commentedOut);
+  });
+
+  test('has no zero-width space in a comment where it isn\'t read', async () => {
+    const markdown = 'X {==y==}{>>{{< include a.csv >}}\n\nUse {{< include a.csv >}} here.\n\n{{< include >}}<<}\n';
+    const { markdown: back, warnings } = await convertDocx((await convertMdToDocx(markdown)).docx);
+    expect(back).toBe(markdown);
+    expect(warnings).toEqual([]);
   });
 
   test('wherever Word splits it into runs', async () => {

@@ -4751,7 +4751,7 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
  *  One past this is read as a point where its range ends */
 const MOST_OPEN_COMMENT_RANGES = 64;
 
-const INCLUDE_LINE_RE = /^[^\S\r\n]*(?:\{(?=\{<[ \t]*include[ \t])|<(?=!--\s*(?:embed|include):))/gm;
+const INCLUDE_LINE_RE = /(?<=[\r\n])[^\S\r\n]*(?:\{(?=\{<[ \t]*include[ \t](?![ \t]*>\}\})[^\r\n{}]*>\}\}[^\S\r\n]*(?:[\r\n]|$))|<(?=!--[^\S\r\n]*(?:embed|include):))/g;
 
 /** A comment's author or text with a zero-width space after the { of each
  *  comment's opener, {>> or {#id>>, and before the } of each <<}. Import
@@ -6333,6 +6333,17 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
   return joined ? out : items;
 }
 
+// An HTML comment, one with no end to the text's, or an include shortcode
+// outside them, not escaped
+const COMMENT_OR_INCLUDE_RE = /<!---?>|<!--[\s\S]*?(?:-->|$)|(?<!\\)\{\{<(?=[ \t]*include[ \t])/g;
+
+/** A hidden comment's text with each include shortcode after it escaped, as
+ *  one typed on in Word at the end of its run, which is hidden too, and
+ *  which import writes as it is (see escapeMarkdownChars). Not one in the
+ *  comment, as one the author commented out, which export reads as its text */
+const withoutLiveIncludes = (text: string): string => text.includes('{{<')
+  ? text.replace(COMMENT_OR_INCLUDE_RE, match => match === '{{<' ? '\\{{<' : match) : text;
+
 /**
  * The HTML comments and images export hid in a run's text, each after a
  * ZWSP: a comment up to its end, and an image export couldn't embed, as its
@@ -6392,6 +6403,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const end = afterComment(lastItem.text, lastItem.text.lastIndexOf('<!--') + 4);
     rest = end === -1 ? '' : lastItem.text.slice(end);
     if (end !== -1) lastItem.text = lastItem.text.slice(0, end);
+    lastItem.text = withoutLiveIncludes(lastItem.text);
   } else if (continues && lastItem.type === 'image' && lastItem.markdown !== undefined && !lastItem.markdown.endsWith('\u200B')) {
     const end = rest.indexOf('\u200B');
     lastItem.markdown += end === -1 ? rest : rest.slice(0, end + 1);
@@ -6401,7 +6413,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const payload = rest.replace(/^\u200B+/, '');
     if (payload.trimStart().startsWith('<!--')) {
       const end = afterComment(payload, payload.indexOf('<!--') + 4);
-      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {} });
+      target.push({ type: 'html_comment', text: withoutLiveIncludes(end === -1 ? payload : payload.slice(0, end)), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {} });
       rest = end === -1 ? '' : payload.slice(end);
     } else if (rest.startsWith('\u200B') && /^(?:!\[|<img\b)/i.test(rest.slice(1))) {
       const end = rest.indexOf('\u200B', 1);
