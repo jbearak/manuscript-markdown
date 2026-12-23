@@ -5,6 +5,7 @@
 // SheetJS misreads valid XML (see xlsx-workbook.test.ts, which compares the
 // two and lists where they differ). What a cell's number shows as is left
 // to its caller, which has its format.
+import { releaseBytes } from './release-bytes';
 import { XlsxPackage } from './xlsx-package';
 import { XmlCursor, xstring } from './xlsx-xml';
 
@@ -364,6 +365,12 @@ export class SheetCells {
       if (range) found.push(range);
     }
     return found;
+  }
+
+  /** Frees the sheet's part, once its cells, and merges, are read, after which
+   *  there are none. The strings read from it are copies */
+  release(): void {
+    releaseBytes(this.cursor.bytes);
   }
 
   /** Reads the cell whose tag the cursor is at, to its end tag; whether it

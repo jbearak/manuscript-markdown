@@ -221,7 +221,9 @@ export function openXlsx(data: Uint8Array, input?: { left: number }) {
     let sheet = read.get(i);
     if (!sheet) {
       const { name, cells } = book.sheets[i];
-      const merges = readCells(store, cells(), styles, Infinity).merges();
+      const own = readCells(store, cells(), styles, Infinity);
+      const merges = own.merges();
+      own.release();
       read.set(i, sheet = { ...store.sheet(name, Infinity), merges });
     }
     return sheet;
@@ -721,9 +723,9 @@ export function valueWorkbook(data: Uint8Array): ValueWorkbook {
   const sheets: ValueSheetIndex[] = [];
   let left = MAX_VALUE_WORKBOOK_CELLS;
   for (const { name, cells } of book.sheets) {
-    readCells(store, cells(), styles, left);
+    readCells(store, cells(), styles, left).release();
     // One with more, not in order, may have one of its first past those kept
-    if (store.full && !store.inOrder) readCells(store, cells(true), styles, Infinity, true);
+    if (store.full && !store.inOrder) readCells(store, cells(true), styles, Infinity, true).release();
     const sheet = store.sheet(name, left);
     sheets.push(sheet);
     if (store.full) return { sheets, truncated: true };
