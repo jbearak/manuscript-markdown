@@ -5,11 +5,11 @@ import { valueSpanAt } from './inline-syntax';
 
 const resolver = {
   resolveRelative: (_: string, relative: string) => '/paper/' + relative,
-  readFile: (path: string) => path === '/paper/v.json' ? new TextEncoder().encode('{"a": 0.5, "b": 1.45, "same": 7, "end": "x. Y"}') : null,
+  readFile: (path: string) => path === '/paper/v.json' ? new TextEncoder().encode('{"a": 0.5, "b": 1.45, "same": 7, "end": "x. Y", "p": ">0.9"}') : null,
 };
 const set = readValues('---\nvalues: v.json\n---\n', '/paper/p.md', resolver);
-const A = '{{< var a >}}', B = '{{< var b >}}', SAME = '{{< var same >}}';
-const stale = [A, B, '{{< var gone >}}'].map(src => ({ src, shown: '9', now: resolveValue(set, valueSpanAt(src, 0)!.key, {}).text }));
+const A = '{{< var a >}}', B = '{{< var b >}}', SAME = '{{< var same >}}', P = '{{< var p >}}';
+const stale = [A, B, P, '{{< var gone >}}'].map(src => ({ src, shown: '9', now: resolveValue(set, valueSpanAt(src, 0)!.key, {}).text }));
 /** Each sentence of `text` with a changed value, after its values' offsets' lines and shortcodes */
 const sentences = (text: string) => changedSentences({ file: 'p.md', text }, stale, set).sentences.map(({ values, sentence }) => [...values.map(({ value }) => value.src), sentence]);
 
@@ -50,6 +50,11 @@ describe('the sentence around a changed value', () => {
     expect(sentences('![Rates to ' + A + '. End.](a(1).png){#fig-b}\n')).toEqual([[A, 'Rates to 0.5.']]);
   });
 
+  test('keeps the > a value starts with, not a quote\'s', () => {
+    expect(sentences('It was not (p\n' + P + ') so.\n\n> It was not (p\n> ' + P + ') so.\n')).toEqual([[P, 'It was not (p >0.9) so.'], [P, 'It was not (p >0.9) so.']]);
+    expect(sentences('p | N\n--|--\n' + P + ' | 3\n\n> p | N\n> --|--\n> ' + P + ' | 3\n\n' + P + ' is p.\n')).toEqual([[P, '>0.9 | 3'], [P, '>0.9 | 3'], [P, '>0.9 is p.']]);
+  });
+
   test('goes on past a wrapped line that starts as a list item or a caption does', () => {
     expect(sentences('The rate rose sharply (see table\n2) to ' + A + ', either way.\n')).toEqual([[A, 'The rate rose sharply (see table 2) to 0.5, either way.']]);
     expect(sentences('The rate rose from ' + A + ' in\n2019. Then more.\n')).toEqual([[A, 'The rate rose from 0.5 in 2019.']]);
@@ -80,6 +85,6 @@ describe('the sentence around a changed value', () => {
 
   test('keeps a shortcode no file gives now, and leaves out code and values in no text', () => {
     expect(sentences('It is {{< var gone >}} here, `' + A + '`.\n')).toEqual([['{{< var gone >}}', 'It is {{< var gone >}} here, `{{< var a >}}`.']]);
-    expect(changedSentences({ file: 'p.md', text: 'It is ' + A + '.\n' }, stale, set).elsewhere.map(({ src }) => src)).toEqual([B, '{{< var gone >}}']);
+    expect(changedSentences({ file: 'p.md', text: 'It is ' + A + '.\n' }, stale, set).elsewhere.map(({ src }) => src)).toEqual([B, P, '{{< var gone >}}']);
   });
 });

@@ -173,7 +173,8 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
     const { blocks, code } = blocksOf(masked);
     mask(comments, ' ');
     mask(code.sort((a, b) => a.start - b.start), '0');
-    /** `text` from `start` to `end` without its comments */
+    /** `text` from `start` to `end` without its comments, or the > of a
+     *  quote's next line, which a value, as >0.9, can start with too */
     let nextComment = 0;
     const words = (start: number, end: number) => {
       let out = '';
@@ -185,7 +186,7 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
         start = Math.min(end, comment.end);
         if (/^[\s.,;:!?)\]]/.test(text.slice(start, start + 1))) out = out.replace(/[ \t]+$/, '');
       }
-      return out + text.slice(start, end);
+      return (out + text.slice(start, end)).replace(/\n(?:[ \t]*>)+/g, '\n');
     };
     let done = 0;
     let first = 0;
@@ -216,7 +217,7 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
       done = end;
       const values: ChangedSentence['values'] = [];
       const listed = new Set<string>();
-      let sentence = '', at = start;
+      let sentence = '', at = start + (block.row ? /^(?:[ \t]*>)*/.exec(text.slice(start, end))![0].length : 0);
       while (usages[first].start < start) first++;
       for (let k = first; k < usages.length && usages[k].end <= end; k++) {
         const other = usages[k];
@@ -229,8 +230,7 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
         if (bySrc.has(src)) found.add(src);
       }
       sentence += words(at, end);
-      sentence = sentence.replace(/\n(?:[ \t]*>)+/g, '\n');
-      sentences.push({ values, sentence: (block.row ? rowText(sentence.replace(/^(?:[ \t]*>)+/, '')) : sentence).replace(/\s+/g, ' ').replace(/ \{[#.][^{}]*\} *$/, '').trim() });
+      sentences.push({ values, sentence: (block.row ? rowText(sentence) : sentence).replace(/\s+/g, ' ').replace(/ \{[#.][^{}]*\} *$/, '').trim() });
     });
   }
   return { sentences, elsewhere: stale.filter(value => !found.has(value.src)) };
