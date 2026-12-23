@@ -260,7 +260,8 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
     else if (option?.[1] === 'header-row') file.headerRow = option[2];
     else if (option?.[1] === 'from') file.from = option[2].split(',').filter(Boolean);
     else if (option?.[1] === 'level') file.level = option[2];
-    else if (option?.[1] === 'digits') file.digits = option[2];
+    // Empty too, as in `digits= 1`, so it's warned of
+    else if (word.startsWith('digits=')) file.digits = word.slice('digits='.length);
     else if (option && /^(est|lo|hi|ci|p)$/.test(option[1])) file[option[1] as keyof Mapping] = option[2];
   }
   return file;

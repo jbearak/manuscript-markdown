@@ -32,6 +32,13 @@ describe('digits= on a values file', () => {
     expect(valueFilesOf('---\nvalues: ["e.csv" digits=source prefix=m]\n---\n')).toEqual([{ path: 'e.csv', digits: 'source', prefix: 'm', line: 1 }]);
   });
 
+  test('is warned of with a space after its =, and the number after it not read', () => {
+    const set = read('values: e.csv digits= 1 est=estimate');
+    expect(set.warnings).toEqual(['e.csv: digits= isn\'t source or a number from 0 to 99, so it\'s ignored.']);
+    expect(shownValue(set, 'age', { format: 'est' })).toEqual({ text: '41.249' });
+    expect(read('values: e.csv # digits= is off').warnings).toEqual([]);
+  });
+
   test('rounds and pads its numbers, and no other file\'s', () => {
     const set = read(LIST);
     expect(shownValue(set, 'age.estimate', {})).toEqual({ text: '41.2' });
@@ -90,7 +97,7 @@ describe('digits= on a values file', () => {
     }
   });
 
-  test.each([false, true])('is that of the file a value comes from, where two give its row (eager: %s)', eager => {
+  test.each([false, true])('is that of the file a value comes from, where two give its row (eager: %p)', eager => {
     readTablesEagerly(eager);
     try {
       const files = { '/paper/a.csv': 'id,x,y\nk,1.25,2\n', '/paper/b.csv': 'id,x,z\nk,1.25,3.456\n' };
@@ -104,7 +111,7 @@ describe('digits= on a values file', () => {
     }
   });
 
-  test.each([false, true])('reaches a modelsummary table\'s model keys (eager: %s)', eager => {
+  test.each([false, true])('reaches a modelsummary table\'s model keys (eager: %p)', eager => {
     readTablesEagerly(eager);
     try {
       const set = read('values: s.csv digits=2\nvalue-digits: 0', { '/paper/s.csv': 'part,term,statistic,(1),(2)\nestimates,age,estimate,1.23456,2.34567\nestimates,age,conf.int,"[0.98765, 1.5]","[2, 3]"\ngof,R2,,0.71234,0.8\n' });
@@ -138,7 +145,7 @@ describe('digits= on a values file', () => {
     expect(shownValue(set, 'B2', {}, 'cell').text).toBe('41.2%');
   });
 
-  test.each(['x', '100', '-1', '1.5'])('%s, which it can\'t read, is ignored, with a warning at its line', digits => {
+  test.each(['x', '100', '-1', '1.5', ''])('`%s`, which it can\'t read, is ignored, with a warning at its line', digits => {
     const markdown = '---\nvalues:\n  - n.csv prefix=n\n  - e.csv digits=' + digits + '\nvalue-digits: 2\n---\n\n{{< var age.estimate >}}\n';
     const set = readValues(markdown, DOC, resolver(FILES));
     const message = 'e.csv: digits=' + digits + ' isn\'t source or a number from 0 to 99, so it\'s ignored.';
