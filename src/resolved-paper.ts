@@ -16,6 +16,7 @@ import { escapeHtmlText } from './gfm';
 import { extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { readDocumentParts } from './lsp/notes-as-text';
 import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
+import { isCitationLabel } from './link-definitions';
 import { outOfSection } from './markdown-embed-paths';
 import { computeDollarMathRegions, DOCX_DOLLAR_MATH_OPTIONS } from './math-delimiters';
 import { createMarkdownIt } from './md-to-docx-parse';
@@ -79,9 +80,10 @@ export function withPathsFrom(folder: string, text: string, kept: (path: string)
       edits.push({ start: at, end: at + end - start, text: written });
     };
     // `](path`, and a definition's `[label]: path`
-    for (const match of source.matchAll(/\]\([ \t\n]*|^[ \t>]*\[(?!\^)(?:[^\]\\\n]|\\.)+\]:[ \t]*\n?[ \t]*/gm)) {
+    for (const match of source.matchAll(/\]\([ \t\n]*|^[ \t>]*\[((?!\^)(?:[^\]\\\n]|\\.)+)\]:[ \t]*\n?[ \t]*/gm)) {
       const start = match.index + match[0].length;
-      if (isInsideCodeRegion(start, htmlRegions)) continue;
+      // Nor what follows a citation and a colon, which is text
+      if (isInsideCodeRegion(start, htmlRegions) || match[1] !== undefined && isCitationLabel(match[1])) continue;
       const { ok, pos, str } = exportParser!.helpers.parseLinkDestination(source, start, source.length);
       if (!ok || !str || !shown.has(exportParser!.normalizeLink(str))) continue;
       if (source[start] === '<') add(start + 1, pos - 1, outOfSection(folder, source.slice(start + 1, pos - 1), false));

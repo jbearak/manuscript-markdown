@@ -7,6 +7,7 @@ import { gridCellText, preprocessGridTablesWithSourceMap, separatorAlign, type T
 import { maxOf } from './arrays';
 import { preprocessCriticMarkupWithLines } from './critic-markup';
 import { maskFrontmatter } from './frontmatter';
+import { citationsDefineNoLinks } from './link-definitions';
 import { hasNonXmlCharacter } from './xml-parser';
 
 export interface TextTransformation {
@@ -437,7 +438,7 @@ export function parseAlignment(cell: string): ColumnAlignment {
 
 /** Reads where a document's tables are, as the preview and export do, with
  * no inline parsing, which tables' places don't need */
-const tableBlockParser = new MarkdownIt({ html: true }).disable('inline');
+const tableBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).disable('inline');
 
 /** A table's lines in a document: its first, its separator's, and the one
  * after its last */

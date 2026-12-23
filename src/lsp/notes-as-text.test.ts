@@ -99,11 +99,13 @@ for (const eol of ['\n', '\r\n', '\r']) {
 	});
 
 	test('a shortcut link is local to its note, with document definitions as fallback ' + JSON.stringify(eol), () => {
+		// An equation past the ] makes each a link's text only where its label
+		// is defined (see opensLinkPast). A label with a key defines none.
 		const text = [
-			'Body [see @local] and [^a][^b]', '', '[see @global]: https://global.example', '',
-			'[^a]: [see @local] and [see @global]. [@one] [see @fig-x]', '',
-			'    [see @local]: https://local.example', '\t[see @fig-x]: https://local.example/map', '',
-			'[^b]: [see @local] and [see @global].', '', '\t[@two]',
+			'Body [see $a @local]$][l] and [^a][^b]', '', '[g]: https://global.example', '',
+			'[^a]: [see $a @local]$][l] and [see $a @global]$][g]. [@one] [see $a @fig-x]$][m]', '',
+			'    [l]: https://local.example', '\t[m]: https://local.example/map', '',
+			'[^b]: [see $a @local]$][l] and [see $a @global]$][g].', '', '\t[@two]',
 		].join(eol);
 		expect(scanCrossRefs(text)).toEqual([]);
 		expect(scanCitationUsages(text).map(u => [u.key, u.keyStart])).toEqual([

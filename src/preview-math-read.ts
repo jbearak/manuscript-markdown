@@ -32,6 +32,7 @@ import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
 import { commentEnds } from './inline-html-comments';
+import { citationsDefineNoLinks } from './link-definitions';
 
 /** An equation the preview reads, from its first line to its last, by
  *  their numbers, as markdown-it numbers the text's lines */
@@ -72,7 +73,7 @@ export function vscodeMath(md: MarkdownIt): void {
 	md.inline.ruler.after('escape', 'math_inline_block', inlineMathBlock);
 }
 
-const parser = new MarkdownIt({ html: true });
+const parser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 parser.use(vscodeMath);
 parser.inline.ruler.at('html_inline', htmlInline);
 // Each inline token on the line its text starts on, or its row's, for a
