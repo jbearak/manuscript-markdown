@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseHTML } from 'linkedom';
 import MarkdownIt from 'markdown-it';
+import { BUNDLED_STYLES } from '../src/csl-loader';
 
 const guides = join(__dirname, '..', 'docs', 'guides', 'journals');
 const markdown = new MarkdownIt();
@@ -25,6 +26,11 @@ test('the journal index links each journal name to its guide in alphabetical ord
 });
 
 for (const file of files) {
+  test(`${file} uses a bundled citation style, so its starter works without a download`, () => {
+    const style = readFileSync(join(guides, file), 'utf8').match(/^csl: (.+)$/m)?.[1];
+    expect(BUNDLED_STYLES).toContain(style!);
+  });
+
   test(`${file} gives submission limits before the manuscript starter`, () => {
     const intro = readFileSync(join(guides, file), 'utf8').split('```markdown')[0];
     const { document } = parseHTML(markdown.render(intro));

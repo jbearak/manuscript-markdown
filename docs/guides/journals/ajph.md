@@ -12,7 +12,7 @@ Count the structured abstract separately from the main text. The starter’s one
 
 Name the population, place and dates in the abstract. A reader should be able to tell what changed, by how much and who could act on the result. The outline follows a published AJPH example.
 
-Use the bundled AMA style, the [parent of the AJPH citation style](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/american-journal-of-public-health.csl). Check for a superscript number at the first citation.
+Use the AMA style, the [parent of the AJPH citation style](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/american-journal-of-public-health.csl). Check for a superscript number at the first citation.
 
 The typography and table settings below are drafting choices. Check AJPH’s current instructions for your category before keeping the 12 pt body, double spacing or smaller tables. Inspect any required separate title and figure files as well as the main document. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 

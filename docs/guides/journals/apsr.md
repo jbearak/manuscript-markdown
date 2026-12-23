@@ -11,7 +11,7 @@ The manuscript lengths are targets. The abstract maximum is firm.
 
 ## Put the count on the first page
 
-Include tables, figures and footnotes in the published text when counting. Exclude the reference list and supplemental material. Replace the count in the starter after the last edit. The bundled APSA style formats citations. The fonts, weights, double spacing and table rules below are drafting choices.
+Include tables, figures and footnotes in the published text when counting. Exclude the reference list and supplemental material. Replace the count in the starter after the last edit. The APSA style formats citations. The fonts, weights, double spacing and table rules below are drafting choices.
 
 Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
 

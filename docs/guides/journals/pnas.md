@@ -102,7 +102,7 @@ Name the funders and acknowledge contributions.
 
 ## Prepare the submission
 
-- Download the [PNAS CSL style](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/pnas.csl) if prompted. Check the numbered citations and page numbering from the title page.
+- The starter uses the PNAS style. Check the numbered citations and page numbering from the title page.
 - Check the classification, author details and competing interests. Prepare funding and data-sharing information, including code and documentation.
 - For direct submission, prepare suggestions for at least three Editorial Board members, three NAS members and three qualified reviewers. Check conflicts before entering the names.
 - Check the artwork at its final size. Keep letters, numerals and symbols between 6 and 12 pt after reduction. In each figure legend identify the panels, sample size and meaning of any error bars. If you have supporting information, use the journal’s SI Appendix template and verify every reference to it. For revision, keep a marked copy and a point-by-point response alongside the clean file.

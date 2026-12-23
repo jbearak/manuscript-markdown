@@ -11,7 +11,7 @@ Exclude the abstract, keywords, footnotes and acknowledgments from the main text
 
 ## Start with the result
 
-Write three to five highlights as complete sentences, each at most 85 characters including spaces. Use the abstract to explain the result and its importance. Save detailed methods for the paper unless the method or source is the contribution. The starter uses bundled APA as a starting point for the journal’s own author–date style.
+Write three to five highlights as complete sentences, each at most 85 characters including spaces. Use the abstract to explain the result and its importance. Save detailed methods for the paper unless the method or source is the contribution. The starter uses APA as a starting point for the journal’s own author–date style.
 
 The journal specifies 12 pt text, double spacing and three heading levels. The YAML sets those headings to 14 pt bold, 12 pt bold and 12 pt italic. Setting the table size explicitly keeps it at 12 pt. Times New Roman and the bold document title are draft choices. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 

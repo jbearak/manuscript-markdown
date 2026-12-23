@@ -11,7 +11,7 @@ Science allows the extended format for only a few articles. Explain in the cover
 
 ## Build the main file
 
-Prepare one main DOCX containing the figures and tables. Keep supplementary material separate for upload. Use US Letter pages. Keep the title within 96 characters including spaces. Write a single abstract paragraph without citations or abbreviations. The starter uses the bundled `science` style. Type the author list in the body so that it appears on the first page.
+Prepare one main DOCX containing the figures and tables. Keep supplementary material separate for upload. Use US Letter pages. Keep the title within 96 characters including spaces. Write a single abstract paragraph without citations or abbreviations. The starter uses the `science` style. Type the author list in the body so that it appears on the first page.
 
 Science recommends Times New Roman and specifies single spacing throughout, including captions, tables and references. The first three heading levels use bold, bold italic and italic. Start main sections with `#`. The 12 pt sizes and horizontal row separators are draft choices. The opening title is a bold paragraph, so it uses the body size. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 

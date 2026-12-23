@@ -10,7 +10,7 @@ Exclude tables and figures from the word count. Save the abstract separately and
 
 ## Draft the anonymous manuscript
 
-ASR specifies 12 pt Times New Roman, double spacing throughout and margins of at least one inch. Remove page numbers because the submission system adds them. The starter uses the bundled ASA style. Heading weights and horizontal table rules are drafting choices.
+ASR specifies 12 pt Times New Roman, double spacing throughout and margins of at least one inch. Remove page numbers because the submission system adds them. The starter uses the ASA style. Heading weights and horizontal table rules are drafting choices.
 
 Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
 

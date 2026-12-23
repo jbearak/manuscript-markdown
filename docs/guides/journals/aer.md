@@ -12,7 +12,7 @@ For an initial submission, prepare an **anonymous manuscript PDF** and a **separ
 
 Include tables, figures, references and in-paper appendices in the page count. Both recommendations assume 1.5 spacing and one-inch margins. Check the actual page settings in the exported file. AER gives no word limit for the main text.
 
-This starter takes the 12 pt option. The font family, heading weights and 10 pt table text are drafting choices. It follows the optional AER house style with an unheaded introduction, Roman-numbered sections and lettered subsections. Type the numbers in the headings yourself. Use bundled Chicago author–date for citations.
+This starter takes the 12 pt option. The font family, heading weights and 10 pt table text are drafting choices. It follows the optional AER house style with an unheaded introduction, Roman-numbered sections and lettered subsections. Type the numbers in the headings yourself. Use Chicago author–date for citations.
 
 Save [the sample chart](comparison.svg) beside `paper.md` as `comparison.svg`. [Replace the example displays](figures-and-tables.md) with your own before submission.
 
