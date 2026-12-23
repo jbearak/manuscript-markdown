@@ -89,6 +89,24 @@ values:
   - numbers.yml
 ```
 
+**Rounding.** Don't round numbers in R. Save every digit and let the paper round. If R rounds 0.04 to 0.0, the zero is all the file holds, and nothing can warn you. If R rounds and then a shortcode does too, 2.45 can become 2.5 and then 3.
+
+Shares often take a decimal where counts take none. Save them in separate files, so you can set the digits of all the shares at once:
+
+```r
+write.csv(data.frame(name = "smoked", percent = 100 * mean(births$smoke)), "shares.csv", row.names = FALSE)
+write.csv(data.frame(name = "births", n = nrow(births)), "counts.csv", row.names = FALSE)
+```
+
+Add both to your list. `prefix=` goes before a file's names, so they don't clash with those of another file.
+
+```yaml
+  - shares.csv prefix=share digits=1
+  - counts.csv prefix=count
+```
+
+`{{< var share.smoked >}}%` gives 39.2% and `{{< var count.births >}}` gives 189. In one file, `digits=1` would show the count as 189.0. It can't skip whole numbers, because `write.csv()` writes a share of exactly 57 as `57`, just like a count. [More about digits](../values.md#digits-for-one-file)
+
 **Odds ratios.** `exponentiate = TRUE` converts the estimate and both limits of a logistic model.
 
 ```r
