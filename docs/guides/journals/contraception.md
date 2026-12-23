@@ -95,6 +95,6 @@ Interpret the difference and address potential bias.
 
 ## Check the files
 
-- Use [Elsevier Vancouver](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/elsevier-vancouver.csl), the [parent CSL style for Contraception](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/contraception.csl). Check for bracketed numbers in citation order. Follow the [download instructions](README.md#citation-styles) if needed.
+- The starter uses Elsevier Vancouver, the [parent CSL style for Contraception](https://github.com/citation-style-language/styles-distribution/blob/master/dependent/contraception.csl). Check for bracketed numbers in citation order.
 - Check the abstract against the tables. If the denominator changes between recruitment and follow-up, name the population at each step.
 - Have the author information, funding, interests, ethics and registration details relevant to your design ready. Check the submission form for highlights and reporting checklists. Keep editable tables and original figure files available alongside the Word copy.

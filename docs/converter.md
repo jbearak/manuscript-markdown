@@ -520,9 +520,9 @@ Import reads `code-font` and `code-font-size` from the Code Block style, as it r
 
 #### Bundled CSL styles
 
-The following 18 styles are bundled and available without downloading:
+The following 23 styles are bundled and available without downloading:
 
-`apa`, `bmj`, `chicago-author-date`, `chicago-notes-bibliography`, `chicago-shortened-notes-bibliography`, `modern-language-association`, `ieee`, `nature`, `cell`, `science`, `american-medical-association`, `american-chemical-society`, `american-political-science-association`, `american-sociological-association`, `vancouver`, `nlm`, `nlm-brackets`, `harvard-cite-them-right`
+`apa`, `bmj`, `chicago-author-date`, `chicago-notes-bibliography`, `chicago-shortened-notes-bibliography`, `modern-language-association`, `ieee`, `nature`, `cell`, `science`, `american-medical-association`, `american-chemical-society`, `american-political-science-association`, `american-sociological-association`, `vancouver`, `nlm`, `nlm-brackets`, `harvard-cite-them-right`, `american-physics-society`, `elsevier-vancouver`, `journal-of-the-royal-statistical-society`, `perspectives-on-sexual-and-reproductive-health`, `pnas`
 
 The Chicago note styles use the Chicago Manual of Style 18th-edition identifiers. Existing documents may continue to use `chicago-fullnote-bibliography` (mapped to `chicago-notes-bibliography`) or `chicago-note-bibliography` (mapped to `chicago-shortened-notes-bibliography`). These legacy identifiers remain accepted but are hidden from selectors and completions, and a DOCX roundtrip normalizes them to the corresponding Chicago 18 identifier.
 

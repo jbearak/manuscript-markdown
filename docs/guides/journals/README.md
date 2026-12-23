@@ -18,7 +18,7 @@ Find your journal below for an example manuscript, or starter, you can copy and 
 ## Try a starter
 
 1. Create an empty folder. Download [comparison.svg](comparison.svg) using **Download raw file** on GitHub and save it there. Save the Markdown block from one guide as `paper.md` and the fictional entry below as `paper.bib` beside it. Each starter includes `[@rivera2025]` so you can check the style before writing.
-2. Open `paper.md` and choose **Markdown: Open Preview to the Side** from the Command Palette. Check the citation and look for Rivera in the reference list. Compare the result with the [citation style table](#citation-styles). Follow the download steps if you see the wrong format, such as an author and year instead of a number, or a raw key.
+2. Open `paper.md` and choose **Markdown: Open Preview to the Side** from the Command Palette. Check the citation and look for Rivera in the reference list. Compare the result with the [citation style table](#citation-styles). If you see the wrong format, such as an author and year instead of a number, or a raw key, check the [style and bibliography](../../zotero-roundtrip.md#troubleshooting).
 3. The sample findings, chart, table and Rivera citation are fictional. [Replace both displays and their captions and alt text](figures-and-tables.md), then update the prose and bibliography. For an existing draft, merge the settings into its **one** opening YAML block. Keep its [bibliography path](../bibliographies.md#start-with-a-zotero-collection).
 4. Choose **Export → Export to Word** for an editable copy or **Export → Export to PDF** for a page proof. Read the output beside the journal’s instructions. Headings, counts, disclosures and submission fields need your attention.
 
@@ -38,21 +38,16 @@ Find your journal below for an example manuscript, or starter, you can copy and 
 
 Each `csl:` setting controls citations and the reference list. It won’t apply a journal’s page layout or validate your submission. Some journals share a style and some starters use an approximation for drafting. Check punctuation, author lists and journal abbreviations against a recent article.
 
-| First citation in the example | Starter | Style source |
-| --- | --- | --- |
-| (Rivera, 2025) | Demography | Bundled APA |
-| (Rivera 2025) | AER, Studies in Family Planning | Bundled Chicago author–date |
-| (Rivera 2025) | ASR | Bundled ASA |
-| (Rivera 2025) | APSR | Bundled APSA |
-| Superscript 1 | AJPH | Bundled AMA |
-| (1) with an italic numeral | Science | Bundled Science |
-| (1) | PNAS | Download |
-| [1] | Contraception, Physical Review Letters | Download |
-| Superscript 1 | Perspectives | Download |
-| (Rivera, 2025) | JRSS Series A | Download |
+| First citation in the example | Starter |
+| --- | --- |
+| (Rivera, 2025) | Demography, JRSS Series A |
+| (Rivera 2025) | AER, APSR, ASR, Studies in Family Planning |
+| Superscript 1 | AJPH, Perspectives |
+| (1) with an italic numeral | Science |
+| (1) | PNAS |
+| [1] | Contraception, Physical Review Letters |
 
-- **Bundled** styles work offline. For a **download** style, type the identifier as shown. If the preview lacks the style, choose **Export → Export to Word**, accept the download prompt and reopen the preview. The **Set Citation Style** menu only lists bundled options.
-- To work offline with a download style, save the linked CSL file as `journal.csl` beside the manuscript and set `csl: journal.csl`. Use the raw XML file. If the download fails, check the [style and bibliography](../../zotero-roundtrip.md#troubleshooting) before sending.
+- To change the style, choose **Set Citation Style** from the Command Palette or edit `csl:`. For a journal without a guide here, see [CSL citation styles](../../zotero-roundtrip.md#csl-citation-styles).
 - Put `<!-- references -->` on a line by itself where the list belongs. Otherwise it goes at the end. Add your own heading if needed. The list contains cited works, so check references that appear only in tables or supplements. You can cite a work directly in a numbered figure or table caption. It appears in the reference list even if you cite it only there.
 
 ## Format the text, tables and figures

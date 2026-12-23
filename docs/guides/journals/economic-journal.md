@@ -13,7 +13,7 @@ Assemble one PDF with the main text and all appendices for referees. Keep the co
 
 ## Build a single referee copy
 
-The starter uses bundled Chicago author–date for drafting. Check the journal’s reference examples before finalising the paper. Put the appendices after the reference marker so the list stays with the main text.
+The starter uses Chicago author–date for drafting. Check the journal’s reference examples before finalising the paper. Put the appendices after the reference marker so the list stays with the main text.
 
 The typeface, heading weights, 12 pt body, 1.5 spacing and 10 pt tables below are draft choices. Keep column labels, uncertainty measures and table notes legible in the combined PDF, including the appendix. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 
