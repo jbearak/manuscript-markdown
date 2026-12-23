@@ -483,15 +483,14 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
       const shown = displays.get(token.name)!(token.format);
       // A part that rounds to zero is told of once for the format, as
       // style= doesn't apply in one
-      const zero = shown.warning && /^`([^`]*)` rounds to .+ with \d+ digits?\./.exec(shown.warning);
+      const zero = shown.warning && /^`([^`]*)` rounds to .* with \d+ digits?\./.exec(shown.warning);
       // The shortcode's digits= doesn't reach a field's placeholder, nor
       // one with digits of its own
       const reached = (token.name === 'est' || token.name === 'lo' || token.name === 'hi') && parts[token.name]
         && (token.format?.digits === undefined || token.format.weak);
       if (zero && reached) roundsToZero.push(zero[1]);
       else if (zero) {
-        const isP = token.name === 'p' || isPName(result.parts.get(token.name)?.name ?? token.name);
-        const spec = specShowing(displays.get(token.name)!, token.format, shownFrom.get(token.name), isP);
+        const spec = specShowing(displays.get(token.name)!, token.format, shownFrom.get(token.name), isPName(token.name));
         const warning = key + ': `' + zero[1] + '` rounds to zero in this format. Give it its own digits in the template, as `{' + token.name + ':' + spec + '}`.';
         if (!warnings.includes(warning)) warnings.push(warning);
       }
@@ -521,16 +520,18 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
 }
 
 /** The format to advise for a placeholder whose number rounds to zero: the
- *  first that shows it, keeping a percent a percent, a workbook's number
- *  format (which sig= drops) and the placeholder's own leading-zero=.
- *  Other rows use the template too, so a workbook's percent gets digits,
- *  not percent, which would show their 31.25 as 3100%. */
+ *  first that shows it, with the placeholder's own percent and leading-zero=.
+ *  Every row uses the template, so it must suit the others too. Digits do:
+ *  sig= rounds their 1234.5 to 1200 and drops a workbook's number format,
+ *  percent shows their 31.25 as 3100%, and p, which only a placeholder named
+ *  for a p-value gets (`isP`), an estimate of 1 as > 0.999. */
 function specShowing(display: (own?: PlaceholderFormat) => { text?: string; warning?: string }, own: PlaceholderFormat | undefined, value: Value | undefined, isP: boolean): string {
-  const excel = value?.kind === 'number' ? value.excel : undefined;
-  const specs = own?.style.style === 'percent' ? ['percent,sig=2'] : [
+  const percent = own?.style.style === 'percent' ? 'percent,' : '';
+  const excelPercent = value?.kind === 'number' && value.excel?.kind === 'percent';
+  const specs = [
     // Style p refuses a negative number
-    ...(isP && excel?.kind !== 'percent' ? ['p,3'] : []),
-    ...(excel ? Array.from({ length: 15 }, (_, i) => String(i + 1)) : []),
+    ...(isP && !percent && !excelPercent ? ['p,3'] : []),
+    ...Array.from({ length: 15 }, (_, i) => percent + (i + 1)),
   ];
   const zero = own?.style.leadingZero === undefined ? '' : ',leading-zero=' + (own.style.leadingZero ? 'yes' : 'no');
   const found = specs.find(spec => {
@@ -539,7 +540,7 @@ function specShowing(display: (own?: PlaceholderFormat) => { text?: string; warn
     const shown = display(format);
     return !shown.warning && /[1-9]/.test(shown.text ?? '');
   });
-  return (found ?? 'sig=2') + zero;
+  return (found ?? percent + 'sig=2') + zero;
 }
 
 /** A p-value field's name, as broom's `p.value`, Stata's `pvalue` or `p`,

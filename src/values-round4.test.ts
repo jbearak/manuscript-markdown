@@ -166,10 +166,10 @@ describe('a format whose parts round to zero', () => {
   test.each([
     ['{p.value}', '0.0', '0.0041', '{p.value:p,3}', '0.004'],
     ['{p}', '0.0', '0.0041', '{p:p,3}', '0.004'],
-    ['{std.error}', '0.0', '0.0021', '{std.error:sig=2}', '0.0021'],
-    ['{std.error:percent,0}', '0%', '0.0021', '{std.error:percent,sig=2}', '0.21%'],
-    ['{p.value:percent,0}', '0%', '0.0041', '{p.value:percent,sig=2}', '0.41%'],
-    ['{est:2}', '0.00', '0.0012', '{est:sig=2}', '0.0012'],
+    ['{std.error}', '0.0', '0.0021', '{std.error:3}', '0.002'],
+    ['{std.error:percent,0}', '0%', '0.0021', '{std.error:percent,1}', '0.2%'],
+    ['{p.value:percent,0}', '0%', '0.0041', '{p.value:percent,1}', '0.4%'],
+    ['{est:2}', '0.00', '0.0012', '{est:3}', '0.001'],
   ])('%s is told to take its own digits, as the shortcode\'s don\'t reach it', (placeholder, zero, number, advised, fixed) => {
     const shown = (template: string, options = {}) => shownValue(
       readValues('---\nvalues: t.csv digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error,p.value\nx,0.0012,0.0021,0.0041\n' })),
@@ -182,10 +182,10 @@ describe('a format whose parts round to zero', () => {
 
   test.each([
     // A negative number is no p-value, whatever its field's name
-    ['p_diff', '-0.004', '{p_diff}', {}, '{p_diff:sig=2}', '-0.0040'],
-    ['p_diff', '-0.004', '{est:1}', { est: 'p_diff' }, '{est:sig=2}', '-0.0040'],
+    ['p_diff', '-0.004', '{p_diff}', {}, '{p_diff:3}', '-0.004'],
+    ['p_diff', '-0.004', '{est:1}', { est: 'p_diff' }, '{est:3}', '-0.004'],
     // Nor is a proportion, which `< 0.001` would misreport
-    ['p_lo', '0.0004', '{p_lo}', {}, '{p_lo:sig=2}', '0.00040'],
+    ['p_lo', '0.0004', '{p_lo}', {}, '{p_lo:4}', '0.0004'],
     // {p} is the p-value, whatever its field's name
     ['q.value', '4.1e-13', 'p = {p}', { p: 'q.value' }, 'p = {p:p,3}', 'p < 0.001'],
     ['p.value', '0.0041', '{p.value:1,leading-zero=no}', {}, '{p.value:p,3,leading-zero=no}', '.004'],
@@ -216,7 +216,19 @@ describe('a format whose parts round to zero', () => {
     expect(shown(placeholder).warning).toEndWith('as `' + advised + '`.');
     expect(shown(advised)).toEqual({ text: fixed });
     // Another row in the same template is never multiplied
-    expect(Number(shown(advised, 'other').text)).toBeCloseTo(31.25, -1);
+    expect(Number(shown(advised, 'other').text)).toBeCloseTo(31.25, 0);
+  });
+
+  test('advice for a p-value shown as {est} suits the other rows\' estimates', () => {
+    const shown = (template: string, key: string, options = {}) => shownValue(
+      readValues('---\nvalues: t.csv\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error,p.value\nage,0.0012,0.0021,0.0041\nref,1,0,\ncons,1234.5,125.4,0.0001\n' })),
+      key, { format: 'f', ...options });
+    expect(shown('{est:2}', 'age', { est: 'p.value' }).warning).toEndWith('as `{est:3}`.');
+    expect(shown('{est:3}', 'age', { est: 'p.value' })).toEqual({ text: '0.004' });
+    expect(shown('{est:3}', 'ref')).toEqual({ text: '1.000' });
+    expect(shown('{est:3}', 'cons')).toEqual({ text: '1234.500' });
+    expect(shown('{est:0}', 'age', { est: 'p.value', style: 'percent' }).warning).toEndWith('as `{est:1}`.');
+    expect(shown('{est:1}', 'age', { est: 'p.value', style: 'percent' })).toEqual({ text: '0.4%' });
   });
 
   test('the estimate is still told of the shortcode\'s digits= beside a field that isn\'t', () => {
