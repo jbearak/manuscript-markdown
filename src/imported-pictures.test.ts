@@ -225,6 +225,28 @@ describe('an imported picture', () => {
     expect(back.written.filter(path => !path.endsWith('.md'))).toEqual([]);
   });
 
+  test.each([
+    ['a link definition that text names', 'x MARK y !\\[r] z', '<!-- a\n\n[r]: ../secret.png\n-->'],
+    ['one in a heading', '# x MARK\n\n!\\[r]', '<!-- a\n[r]: ../secret.png\n-->'],
+    ['the end of code that holds an image', 'x MARK `![S](../secret.png)` y', '<!-- a\n\n` -->'],
+  ])('brought in by %s in a hidden comment is said to be outside the folder', async (_what, markdown, hidden) => {
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported(markdown + '\n'), hidden));
+    expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
+  });
+
+  test('that is a file\'s path written as a URL is said to be outside the folder, and a URL is not', async () => {
+    put('secret.png', PNG);
+    const docx = await exported('x MARK ![U](ftp://e.com/x.png) ![V](//e.com/x.png)\n');
+    expect((await imported(docx)).warnings).toEqual([]);
+    for (const path of ['ab:/../../secret.png', ...process.platform === 'win32' ? [] : ['/' + join(root, 'secret.png')]]) {
+      for (const before of ['', '<!-- a -->']) {
+        expect((await imported(await planted(docx, before + '![S](' + path + ')\u200B'))).warnings.join()).toContain('Check that you want them there: ' + path + '.');
+      }
+    }
+  });
+
   test('that a link definition alone in hidden text could name is warned of', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n[r]: ../secret.png'));
     expect(back.warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: [R]: ../secret.png.');

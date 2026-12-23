@@ -152,10 +152,12 @@ const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(
 function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages): string[] {
   const missing: string[] = [], outside: string[] = [];
   for (const path of paths) {
-    if (/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) continue; // a URL
+    if (/^(?:https?:|data:)/i.test(path)) continue; // as export reads a URL
     const file = resolve(root, path);
     if (isForeignNetworkPath(file, root)) continue;
-    if (!existsSync(file)) missing.push(path);
+    // Export reads any other from the disk, as ab:/../x.png, but where no
+    // file is there, it's a URL, as ftp://e.com/x.png
+    if (!existsSync(file)) { if (!/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) missing.push(path); }
     else if (/^\.\.(?:[\\/]|$)/.test(relative(root, file)) || isAbsolute(relative(root, file))) outside.push(path);
   }
   return [
