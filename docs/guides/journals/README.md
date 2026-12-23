@@ -1,8 +1,6 @@
 # Prepare a journal submission
 
-Find your journal below and check the limits for your article type. Each guide lists the manuscript and abstract lengths and how many tables and figures you can include.
-
-The guides include Markdown starters, citation settings and checklists for initial submission. Follow the linked journal instructions if they differ from the guide.
+Find your journal below for an example manuscript you can copy and fill in. Each guide also tells you how long the manuscript and abstract can be and how many tables and figures you can include. It has citation settings and a checklist for initial submission. Follow the linked journal instructions if they differ from the guide.
 
 - [American Economic Review (AER)](aer.md)
 - [American Journal of Public Health (AJPH)](ajph.md)
