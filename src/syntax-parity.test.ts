@@ -145,6 +145,8 @@ describe('preview and export read the same inline syntax', () => {
     // A citation with a prefix right before one, but not in a link's text
     '[see @k][^1]',
     '[see @k][see @k][^1]',
+    // Whose key is a cross-reference's, which is read alone
+    '[see @fig-a][^1]',
     '[see @fig-a][^1]',
     '[a [see @k][^1] b](u)',
     '[a ==[see @k][^1]== b](u)',
