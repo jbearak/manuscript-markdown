@@ -8780,10 +8780,14 @@ describe('A page or column break Word puts in a paragraph', () => {
     ['at the end, before a space', '<w:t>one two</w:t>', '<w:t>one two</w:t>' + PAGE + '<w:t xml:space="preserve"> </w:t>', 'one two\n\nnext\n'],
     ['at the end, before a hidden run', '<w:t>one two</w:t></w:r>', '<w:t>one two</w:t>' + PAGE + '</w:r>' + HIDDEN, 'one two\n\nnext\n'],
     ['inserted at the end', '<w:t>one two</w:t></w:r>', '<w:t>one two</w:t></w:r>' + tracked('ins', '<w:r>' + PAGE + '</w:r>'), 'one two\n\nnext\n'],
-    ['alone in a paragraph', '<w:t>one two</w:t></w:r></w:p>', '<w:t>one two</w:t></w:r></w:p><w:p><w:r>' + PAGE + '</w:r></w:p>', 'one two\n\nnext\n'],
     ['in a hidden run', '<w:t>one two</w:t></w:r>', '<w:t>one</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>' + PAGE + '</w:r><w:r><w:t>two</w:t></w:r>', 'onetwo\n\nnext\n'],
   ])('writes no line for one %s', async (_name, from, to, expected) => {
     expect(strip(await imported('one two\n\nnext\n', from, to))).toBe(expected);
+  });
+
+  test('writes a page break alone in a paragraph as its shortcode', async () => {
+    const markdown = await imported('one two\n\nnext\n', '<w:t>one two</w:t></w:r></w:p>', '<w:t>one two</w:t></w:r></w:p><w:p><w:r>' + PAGE + '</w:r></w:p>');
+    expect(strip(markdown)).toBe('one two\n\n{{< pagebreak >}}\n\nnext\n');
   });
 
   // A comment on it alone keeps its place, as a comment on nothing, which
@@ -8793,15 +8797,13 @@ describe('A page or column break Word puts in a paragraph', () => {
     expect(strip(markdown)).toBe('one {>>c<<}\n\nnext\n');
   });
 
-  // A comment whose range starts on one alone and goes on into the next
-  // paragraph is the next paragraph's, as before. An earlier draft kept the
-  // empty item of a range that ends there in the paragraph with the break,
-  // which then held the comment's start alone
+  // A comment whose range starts on one alone in its paragraph, which goes
+  // as its shortcode, starts there and goes on into the next paragraph
   const START = '<w:commentRangeStart w:id="0"/>';
   const ON_INTO_NEXT = START + '<w:r>' + PAGE + '</w:r></w:p><w:p>';
   test.each([
-    ['its text', '{==two==}{>>c<<}\n\nnext\n', ON_INTO_NEXT, '{==two==}{>>c<<}\n\nnext\n'],
-    ['its end before any text', '{==two==}{>>c<<}\n\nnext\n', ON_INTO_NEXT + '<w:commentRangeEnd w:id="0"/>', '{>>c<<}two\n\nnext\n'],
+    ['its text', '{==two==}{>>c<<}\n\nnext\n', ON_INTO_NEXT, '{#1}{{< pagebreak >}}\n\ntwo{/1}\n{#1>>c<<}\n\nnext\n'],
+    ['its end before any text', '{==two==}{>>c<<}\n\nnext\n', ON_INTO_NEXT + '<w:commentRangeEnd w:id="0"/>', '{=={{< pagebreak >}}==}{>>c<<}\n\ntwo\n\nnext\n'],
   ])('reads a comment from one alone on into %s in the next paragraph', async (_name, md, to, expected) => {
     const markdown = await imported(md, START, to);
     expect(strip(markdown)).toBe(expected);

@@ -28,7 +28,7 @@ import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
-import { footnoteRefAt, valueSpanAt } from './inline-syntax';
+import { footnoteRefAt, PAGE_BREAK, pageBreakEnd, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
@@ -1291,6 +1291,13 @@ const TRACKED_BREAK_END_RE = /\n[> \t]*[\uE000-\uF8FF]/g;
  *  after it in its span starts a line */
 const endsLine = (text: string): boolean => text.endsWith('\n') || /\n[> \t]*[\uE000-\uF8FF]$/.test(text);
 
+/** Whether `text` is a page break's shortcode, at `at`, and nothing else, as
+ *  one a coauthor typed. Export reads one among other text as text */
+const isPageBreakText = (text: string, at: number): boolean => {
+  const end = pageBreakEnd(text, at);
+  return end !== undefined && !/\S/.test(text.slice(0, at)) && !/\S/.test(text.slice(end));
+};
+
 /**
  * Word's text as Markdown that reads as that text: a backslash goes before
  * each character Markdown would take for syntax, but only there, so most
@@ -1317,7 +1324,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     // Not text nearly one (see valueNearMissAt), which export writes as
     // text, a typo's as an escaped one's, so a typo still warns after a
     // trip through Word, and an escaped one warns, falsely, once back
-    if (c === '{' && next === '{' && text[i + 2] === '<' && valueSpanAt(text, i)) escaped.add(i);
+    if (c === '{' && next === '{' && text[i + 2] === '<' && (valueSpanAt(text, i) || isPageBreakText(text, i))) escaped.add(i);
     if (c === '\\') {
       // Not before a line feed, as a line break's, but before raw HTML's
       // line end (see RAW_LINE_END), which is a line end where the text
@@ -1719,7 +1726,7 @@ export type ContentItem =
       revision?: RevisionInfo;
       crossRef?: RefField;     // the REF field whose result it is, the same for each item of it (see resolveCrossRefs)
       crossRefResult?: ContentItem[]; // the items of the REF field's result it stands for as Markdown, as `@fig-map` (see resolveCrossRefs)
-      value?: ValueFieldPayload; // the value's field whose result it is, the same for each item of it (see resolveValueFields)
+      value?: ValueFieldPayload; // the value's field whose result it is, the same for each item of it (see resolveValueFields), or PAGE_BREAK_ALONE
     }
   // noLeadingSpace: preserve the spacing in a caption or at the start of
   // a paragraph after a tracked break, which some views join to the last
@@ -3454,6 +3461,43 @@ const isRawHtmlBreak = (item: ContentItem): boolean => item.type === 'text' && i
 // but which show no line before a paragraph's text or after it (see
 // dropUnshownPageBreaks)
 const PAGE_BREAKS = new WeakSet<ContentItem>();
+
+/** The payload of the item for a page break alone in its paragraph, as
+ *  Word's Ctrl+Enter makes one, which goes as its shortcode through a
+ *  placeholder, as a value does (see resolveValueFields) */
+const PAGE_BREAK_ALONE: ValueFieldPayload = { src: PAGE_BREAK, shown: PAGE_BREAK };
+
+const PAGE_BREAK_PARAGRAPH_ELEMENTS = new Set([
+  ':@', 'w:pPr', 'w:rPr', 'w:br', 'w:lastRenderedPageBreak', 'w:proofErr', 'w:bookmarkStart', 'w:bookmarkEnd',
+  'w:commentRangeStart', 'w:commentRangeEnd', 'w:commentReference', 'w:annotationRef',
+]);
+const PAGE_BREAK_PARAGRAPH_CONTAINERS = new Set(['w:r', 'w:ins', 'w:del']);
+
+/** A paragraph's page break where that's all it shows, but whitespace in
+ *  its text, and it isn't a section's last, whose break starts a page of its own.
+ *  Tracked changes and comments can hold it. `tracked` where all its breaks
+ *  are inserted, or all deleted: with one of each, or one untracked, it has
+ *  a page break whether the changes are accepted or rejected */
+function pageBreakOf(children: XmlNode[]): { tracked: boolean } | undefined {
+  const changes = new Set<string>();
+  const showsNoOther = (nodes: XmlNode[], change = ''): boolean => nodes.every(node => Object.keys(node).every(key => {
+    if (key === 'w:br') {
+      changes.add(change);
+      return getAttr(node, 'type') === 'page';
+    }
+    if (key === 'w:pPr') return !asXmlNodes(node[key]).some(child => child['w:sectPr'] !== undefined);
+    if (key === 'w:t' || key === 'w:delText') return !/[^ \t\r\n]/.test(nodeText(asXmlNodes(node[key])));
+    // A hidden comment goes after the break on its line: one before it
+    // would start an HTML block with the break in it. A hidden image (see
+    // readHiddenText) shows in Markdown
+    if (key === 'w:r' && asXmlNodes(node[key]).some(child => child['w:rPr'] !== undefined && isToggleOn(asXmlNodes(child['w:rPr']), 'w:vanish'))) {
+      return changes.size > 0 && !asXmlNodes(node[key]).some(child => /\u200B(?:!\[|<img\b)/i.test(nodeText(asXmlNodes(child['w:t'] ?? child['w:delText'] ?? []))));
+    }
+    if (PAGE_BREAK_PARAGRAPH_CONTAINERS.has(key)) return showsNoOther(asXmlNodes(node[key]), key === 'w:r' ? change : key);
+    return PAGE_BREAK_PARAGRAPH_ELEMENTS.has(key);
+  }));
+  return showsNoOther(children) && changes.size > 0 ? { tracked: changes.size === 1 } : undefined;
+}
 
 /** Whether `item` shows in its paragraph's text, around a page break: not
  *  whitespace alone, a page break, or an HTML comment Word hides */
@@ -8536,7 +8580,9 @@ export async function extractDocumentContent(
   // The paragraph being walked, in `target` from `scanned`, and whether
   // anything before there shows, before which a page or column break shows
   // no line, and writes no item, as before (see paragraphShowsYet)
-  let walking: { target: ContentItem[] | undefined; scanned: number; shows: boolean } = { target: undefined, scanned: 0, shows: false };
+  // Nor does it in a paragraph that shows only one (see
+  // pageBreakOf), whose first is its item, and whose spaces go
+  let walking: { target: ContentItem[] | undefined; scanned: number; shows: boolean; pageBreak?: 'tracked' | 'untracked' | 'read' } = { target: undefined, scanned: 0, shows: false };
   /** Whether the paragraph being walked into `target` shows anything yet
    *  (see showsInParagraph). Its items don't change while it's walked, but
    *  for hidden text's, which shows nothing */
@@ -8979,7 +9025,15 @@ export async function extractDocumentContent(
           // column break, as the line break it shows between text (see
           // dropUnshownPageBreaks)
           const brType = getAttr(node, 'type');
-          if (!brType || ['textWrapping', 'page', 'column'].includes(brType)) {
+          if (walking.pageBreak) {
+            if (walking.pageBreak !== 'read') {
+              target.push({
+                type: 'text', text: PAGE_BREAK, value: PAGE_BREAK_ALONE, commentIds: new Set(activeComments), formatting: DEFAULT_FORMATTING,
+                ...(currentRevision && walking.pageBreak === 'tracked' ? { revision: currentRevision } : {}),
+              });
+            }
+            walking.pageBreak = 'read';
+          } else if (!brType || ['textWrapping', 'page', 'column'].includes(brType)) {
             // Not in a field's result that writes no text, as a citation's,
             // which the citation replaces, or a cross-reference's
             // Nor a page or column break before anything the paragraph shows,
@@ -9002,7 +9056,7 @@ export async function extractDocumentContent(
           }
         } else if (key === 'w:t' || key === 'w:delText') {
           const text = nodeText(asXmlNodes(node[key]));
-          if (text) {
+          if (text && !walking.pageBreak) {
             if (inCitationField || inNoterefField) {
               fieldFormatting ??= currentFormatting;
               resultComments.text();
@@ -9196,6 +9250,13 @@ export async function extractDocumentContent(
             continue;
           }
 
+          // One at the top level that shows only a page break. Not one in a
+          // custom style with a list item's indent, which can be the item's
+          // (see annotateStructuralParagraphMetadata)
+          const pageBreak = target === content && !inTableCell && !headingLevel && !listMeta && !isTitle && !blockquoteLevel && !alertType && !isCodeBlock
+            && !generatedListContinuation && taskLevel === undefined && unnumberedListLevel === undefined
+            && !(customStyle && paragraphLeftIndentTwips && paragraphLeftIndentTwips % 720 === 0) ? pageBreakOf(paraChildren) : undefined;
+
           // Always push a new para when heading/list/title/blockquote/codeblock metadata is present (so metadata
           // isn't silently dropped after empty paragraphs).  For plain paragraphs,
           // push only when the previous item isn't already a plain para separator.
@@ -9271,7 +9332,7 @@ export async function extractDocumentContent(
             target.push(paraItem);
           }
           const outerWalking = walking;
-          walking = { target, scanned: targetLenBeforePara + (needsPara ? 1 : 0), shows: false };
+          walking = { target, scanned: targetLenBeforePara + (needsPara ? 1 : 0), shows: false, ...(pageBreak ? { pageBreak: pageBreak.tracked ? 'tracked' as const : 'untracked' as const } : {}) };
           walk(paraChildren, paraFormatting, target, inTableCell, currentRevision);
           walking = outerWalking;
           dropUnshownPageBreaks(target, targetLenBeforePara + (needsPara ? 1 : 0), commentStartTargetIndex, endedRanges);
@@ -10594,8 +10655,10 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
  *  resolveValueFields), or undefined where it stays text */
 function valueItems(group: TextItem[], payload: ValueFieldPayload, warnings: string[], written: Map<string, { src: string; shown: string }>): TextItem[] | undefined {
   const { src, shown } = payload;
-  const span = valueSpanAt(src, 0);
-  if (!span || span.end !== src.length || /[^\t\x20-\x7E]/.test(src)) return undefined;
+  if (payload !== PAGE_BREAK_ALONE) {
+    const span = valueSpanAt(src, 0);
+    if (!span || span.end !== src.length || /[^\t\x20-\x7E]/.test(src)) return undefined;
+  }
   const [first] = group;
   if (first.formatting.code || !group.every(item => formattingEquals(item.formatting, first.formatting) && item.href === first.href
     && item.link === first.link && commentSetsEqual(item.commentIds, first.commentIds))) {

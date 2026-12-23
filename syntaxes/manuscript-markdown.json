@@ -11,6 +11,7 @@
         { "include": "#format_highlight" },
         { "include": "#escaped_brace" },
         { "include": "#value" },
+        { "include": "#page_break" },
         { "include": "#addition" },
         { "include": "#deletion" },
         { "include": "#substitution" },
@@ -168,6 +169,16 @@
 				"3": {"name": "variable.other.value.manuscript-markdown"},
 				"4": {"name": "variable.parameter.value.manuscript-markdown"},
 				"5": {"name": "punctuation.definition.value.end.manuscript-markdown"}
+			}
+		},
+		"page_break": {
+			"comment": "A page break, as export reads one (see pageBreakEnd in src/inline-syntax.ts)",
+			"match": "(\\{\\{<)[ \\t]*(pagebreak)[ \\t]*(>\\}\\})",
+			"name": "meta.page-break.manuscript-markdown",
+			"captures": {
+				"1": {"name": "punctuation.definition.page-break.begin.manuscript-markdown"},
+				"2": {"name": "keyword.other.page-break.manuscript-markdown"},
+				"3": {"name": "punctuation.definition.page-break.end.manuscript-markdown"}
 			}
 		},
 		"cross_reference": {

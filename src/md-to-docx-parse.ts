@@ -20,7 +20,7 @@ import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import Token from 'markdown-it/lib/token.mjs';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
 import { codeSpansOfSpaces } from './code-spans';
 import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
@@ -190,8 +190,10 @@ export interface MdRun {
   // Cross-reference specific: text of a cross-reference's Markdown, as @fig-map, which a caption's REF field shows (see crossRefXml)
   crossRef?: { key: string; form: CrossRefSource['form'] };
   // A value's shortcode as written, as {{< var m1.age >}}, with its key and
-  // options, which Word gets a MANUSCRIPT_VALUE field for (see valueFieldXml)
-  value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string>; problem?: string };
+  // options, which Word gets a MANUSCRIPT_VALUE field for (see valueFieldXml).
+  // Or a page break's, which is text, with the problem, unless markPageBreaks
+  // finds it alone in its paragraph
+  value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string>; problem?: string; pageBreak?: true };
   // Math specific
   display?: boolean;        // display math ($$...$$) vs inline ($...$)
   // Image specific
@@ -1020,18 +1022,20 @@ function crossRefRule(state: StateInline, silent: boolean): boolean {
 
 /** A value's shortcode (see valueSpanAt), which Word gets as a field
  *  showing the value its file gives (see valueFieldXml), or text nearly
- *  one (see valueNearMissAt), which Word gets as text, with a warning */
+ *  one (see valueNearMissAt), which Word gets as text, with a warning, or a
+ *  page break's (see markPageBreaks) */
 function valueRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
   const span = valueSpanAt(state.src, start, state.posMax);
-  const nearMiss = span ? undefined : valueNearMissAt(state.src, start, state.posMax);
+  const breakEnd = pageBreakEnd(state.src, start, state.posMax);
+  const nearMiss = span ? undefined : breakEnd !== undefined ? { end: breakEnd, message: PAGE_BREAK_PROBLEM } : valueNearMissAt(state.src, start, state.posMax);
   if (!span && !nearMiss) return false;
   const end = span?.end ?? nearMiss!.end;
   if (!silent) {
     const token = pushManuscriptToken(state, 'manuscript_value', '', 0);
     token.content = state.src.slice(start, end);
     token.value = span ? { src: token.content, shortcode: span.shortcode, key: span.key, options: span.options }
-      : { src: token.content, shortcode: 'var', key: '', options: {}, problem: nearMiss!.message };
+      : { src: token.content, shortcode: 'var', key: '', options: {}, problem: nearMiss!.message, ...(breakEnd !== undefined ? { pageBreak: true as const } : {}) };
   }
   state.pos = end;
   return true;
@@ -2852,6 +2856,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     }
   }
 
+  if (!inNote) markPageBreaks(result);
   result = applySectionAndBibliographyDirectives(result, inNote, warnings);
 
   // Post-process: transfer <!-- indent --> / <!-- no-indent --> directives
@@ -2950,6 +2955,39 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
 
   if (env.references) linkDefinitionsOf.set(result, env.references);
   return result;
+}
+
+/**
+ * Makes the page break's shortcode in each paragraph at the top level that
+ * shows nothing else one, which has no problem and which Word gets as a
+ * page break (see valueFieldXml). A tracked change, a comment or its range,
+ * or formatting, which shows nothing of it, can hold it. The preview finds the same ones (see pageBreaksRule in
+ * manuscript-markdown-plugin.ts). It stays a run of its paragraph, so all
+ * that counts paragraphs, as a style block or an indent's record, counts it
+ * as the paragraph Word has.
+ */
+function markPageBreaks(tokens: MdToken[]): void {
+  for (const token of tokens) {
+    if (token.type !== 'paragraph' || token.listContinuation) continue;
+    const breaks: NonNullable<MdRun['value']>[] = [];
+    // Whether `runs` show nothing but page breaks, which go in `breaks`
+    const showsNoOther = (runs: MdRun[], inChange = false): boolean => runs.every(run => {
+      switch (run.type) {
+        case 'text':
+          // Not a no-break space, as of &nbsp;, which Word shows
+          if (!run.value) return /^[ \t\r\n]*$/.test(run.text) && !run.code;
+          if (!run.value.pageBreak) return false;
+          breaks.push(run.value);
+          return true;
+        case 'critic_add': case 'critic_del': case 'critic_highlight': return !!run.innerRuns && showsNoOther(run.innerRuns, true);
+        // A line end in a change or highlight, which the preview shows as a line
+        case 'softbreak': return !inChange;
+        case 'html_comment': case 'critic_comment': case 'comment_range_start': case 'comment_range_end': case 'comment_body_with_id': return true;
+        default: return false;
+      }
+    });
+    if (showsNoOther(token.runs) && breaks.length === 1) delete breaks[0].problem;
+  }
 }
 
 /** Replace section and bibliography directives with the tokens Word export
@@ -3804,7 +3842,7 @@ const HTML_FORMAT_TAGS: Record<string, HtmlFormat> = {
   b: 'bold', strong: 'bold', i: 'italic', em: 'italic', s: 'strikethrough', del: 'strikethrough', strike: 'strikethrough',
   u: 'underline', sup: 'superscript', sub: 'subscript',
 };
-const HTML_FORMAT_TAG_RE = /^<(\/?)(b|strong|i|em|s|del|strike|u|sup|sub)\s*>$/i;
+export const HTML_FORMAT_TAG_RE = /^<(\/?)(b|strong|i|em|s|del|strike|u|sup|sub)\s*>$/i;
 /** An opening tag of a name in HTML_FORMAT_TAGS, with attributes or without */
 const HTML_FORMAT_OPENER_RE = /^<(b|strong|i|em|s|del|strike|u|sup|sub)(?=[\s/>])/i;
 

@@ -40,8 +40,8 @@ import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
-import { linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
-import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, referencesInChange, valueNearMissAt, valueSpanAt } from '../inline-syntax';
+import { HTML_FORMAT_TAG_RE, linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
+import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueNearMiss } from '../inline-syntax';
 import { placeInFile, readValues, resolveValue, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
 import { type FootnoteEnvironment, footnotesPlugin, preprocessFootnotesWithMap, renderHtmlCellReferences } from './preview-footnotes';
@@ -961,6 +961,8 @@ function splitCriticBlocksRule(state: StateCore): void {
         sourceOffsetAdjustment,
       );
       if (!segment) continue;
+      // Export reads a line end in a change in a heading as the heading's
+      if (isHeading && segmentIndex === 1 && childSplit.boundaries[0].kind === 'line') segment[0].meta = { ...segment[0].meta, manuscriptHeadingLine: true };
       markUntil(segmentIndex);
       kept = segment[0].type === 'paragraph_open' ? { close: segment[2], index: segmentIndex } : undefined;
       // eslint-disable-next-line no-restricted-syntax -- a segment's three tokens
@@ -1333,17 +1335,19 @@ function citationRule(state: StateInline, silent: boolean): boolean {
 
 /** A value's shortcode, as export reads one (see valueSpanAt), which
  *  shows the value its file gives (see values.ts), or text nearly one
- *  (see valueNearMissAt), shown as text marked with why it isn't */
+ *  (see valueNearMissAt), shown as text marked with why it isn't, or a
+ *  page break's (see pageBreaksRule) */
 function valueRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos;
   const span = valueSpanAt(state.src, start, state.posMax);
   if (!span) {
-    const nearMiss = valueNearMissAt(state.src, start, state.posMax);
+    const breakEnd = pageBreakEnd(state.src, start, state.posMax);
+    const nearMiss: ValueNearMiss | undefined = breakEnd !== undefined ? { end: breakEnd, message: PAGE_BREAK_PROBLEM } : valueNearMissAt(state.src, start, state.posMax);
     if (!nearMiss) return false;
     if (!silent) {
       const token = state.push('manuscript_value', '', 0);
       token.content = state.src.slice(start, nearMiss.end);
-      token.meta = { offset: inlineSourceOffset(state, start), problem: nearMiss.message, fix: nearMiss.fix, title: nearMiss.message };
+      token.meta = { offset: inlineSourceOffset(state, start), problem: nearMiss.message, fix: nearMiss.fix, title: nearMiss.message, ...(breakEnd !== undefined ? { pageBreak: true } : {}) };
     }
     state.pos = nearMiss.end;
     return true;
@@ -1364,6 +1368,58 @@ function valueRule(state: StateInline, silent: boolean): boolean {
   }
   state.pos = span.end;
   return true;
+}
+
+/** Whether `html`, an HTML tag in a paragraph, is one export reads as
+ *  formatting and not as text (see applyFormatTag in md-to-docx-parse.ts),
+ *  given the names of those open, which it adds to or takes from */
+function formatTagShowsNothing(html: string, openTags: string[]): boolean {
+  const tag = HTML_FORMAT_TAG_RE.exec(html);
+  if (!tag) return false;
+  const name = tag[2].toLowerCase();
+  if (!tag[1]) return openTags.push(name) > 0;
+  const at = openTags.lastIndexOf(name);
+  if (at !== -1) openTags.splice(at, 1);
+  return at !== -1;
+}
+
+/** Makes the page break's shortcode in each paragraph at the top level that
+ *  shows nothing else a page break, where export does (see markPageBreaks
+ *  in md-to-docx-parse.ts). The others stay text, marked with why. */
+function pageBreaksRule(state: StateCore): void {
+  for (const [index, open] of state.tokens.entries()) {
+    const children = state.tokens[index + 1]?.children;
+    if (open.type !== 'paragraph_open' || open.level !== 0 || open.meta?.manuscriptHeadingLine || !children) continue;
+    const breaks = children.filter(child => child.type === 'manuscript_value' && child.meta?.pageBreak);
+    if (breaks.length !== 1) continue;
+    // A change's, a highlight's and a comment's own tokens, in which a
+    // comment's text is, show nothing of the document's
+    let inComment = 0;
+    // The formatting tags open, as one closing none is text to export, in
+    // the paragraph and in each change or highlight open in it, whose text
+    // is read apart, and in which an HTML comment is text too
+    const openTags: string[][] = [[]];
+    // The sides of the substitution open that hold anything: one with an
+    // empty side is a change of the other, as export reads it
+    let sides = 0;
+    const alone = children.every((child, k) => {
+      if (child.type === 'manuscript_markdown_comment_open') inComment++;
+      else if (child.type === 'manuscript_markdown_comment_close') inComment--;
+      if (child.type === 'manuscript_markdown_substitution_open') sides = 0;
+      if (/^manuscript_markdown_substitution_(?:old|new)_open$/.test(child.type)
+          && (child.meta?.manuscriptHeldComment || children[k + 1]?.type !== child.type.replace('_open', '_close'))) sides++;
+      if (sides > 1 || child.type === 'manuscript_markdown_substitution_close' && sides === 0) return false;
+      const change = /^manuscript_markdown_(?:addition|deletion|highlight|substitution_old|substitution_new)_(open|close)$/.exec(child.type);
+      if (change?.[1] === 'open') openTags.push([]);
+      else if (change && openTags.length > 1) openTags.pop();
+      return inComment > 0 || child === breaks[0] || child.type === 'softbreak' && openTags.length === 1
+        || (child.type === 'text' || child.type === 'text_special') && /^[ \t\r\n]*$/.test(child.content)
+        || child.type === 'html_inline' && (child.content.startsWith('<!--') ? openTags.length === 1 : formatTagShowsNothing(child.content, openTags[openTags.length - 1]))
+        || /^(?:strong|em|s|link)_(?:open|close)$/.test(child.type)
+        || child.type.startsWith('manuscript_markdown_');
+    });
+    if (alone) breaks[0].type = 'manuscript_page_break';
+  }
 }
 
 /** A cross-reference, as export reads one (see crossRefAt), which shows
@@ -1654,6 +1710,11 @@ function associateCommentsRule(state: StateCore): void {
         const commentId: string | undefined = children[i].meta?.id;
 
         const closeIdx = matchingCommentClose(children, i);
+
+        // A substitution's side that starts with a comment holds something,
+        // to export, though the comment is taken out (see pageBreaksRule)
+        const side = newChildren[newChildren.length - 1];
+        if (side && /^manuscript_markdown_substitution_(?:old|new)_open$/.test(side.type)) side.meta = { ...side.meta, manuscriptHeldComment: true };
 
         // ID-based comment — already handled by Pass 2, just remove tokens,
         // and those of the replies right after it, which Pass 1 gave its ID
@@ -3131,6 +3192,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     if (meta.shown === undefined) return '<span class="mm-missing-value" title="' + escapeHtmlAttr(meta.title) + '">' + escapeHtmlText(content) + '</span>';
     return '<span class="manuscript-markdown-value" title="' + escapeHtmlAttr(meta.title) + '">' + escapeHtmlText(meta.shown) + '</span>';
   };
+  md.renderer.rules.manuscript_page_break = () => '<span class="manuscript-markdown-page-break">Page break</span>';
   // A link to its figure or table, by its label, showing its title and
   // number, as Word's field does, or else, where none has its label, the
   // reference, marked as missing, as a value of a .dta table's is
@@ -3161,7 +3223,8 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     if (resolvedChanges(md.manuscriptPreviewMarkup)) keyElementCommentsRule(state);
   });
   md.core.ruler.after('manuscript_markdown_key_element_comments', 'manuscript_markdown_split_critic_blocks', splitCriticBlocksRule);
-  md.core.ruler.after('manuscript_markdown_split_critic_blocks', 'manuscript_markdown_task_list', taskListRule);
+  md.core.ruler.after('manuscript_markdown_split_critic_blocks', 'manuscript_page_breaks', pageBreaksRule);
+  md.core.ruler.after('manuscript_page_breaks', 'manuscript_markdown_task_list', taskListRule);
   md.core.ruler.after('manuscript_markdown_task_list', 'manuscript_markdown_alert_blockquote', alertBlockquoteRule);
 
   // Figures and tables' captions, before the style blocks' fences are divs

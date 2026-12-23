@@ -52,6 +52,7 @@ You can format a result in R, like `difference`, or in the paper, like `smoked`.
 - `[@smith2020]` citations from a `.bib` file.
 - `@fig-trend` and `@tbl-results`, with `![Caption](trend.png){#fig-trend}` for a figure and `: Caption {#tbl-results}` under a table.
 - Pipe tables, `$x$` math and `[^1]` footnotes.
+- `{{< pagebreak >}}` for a new page.
 
 ## What's different
 

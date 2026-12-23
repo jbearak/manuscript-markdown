@@ -374,6 +374,22 @@ body.vscode-dark .manuscript-markdown-highlight-gray-50 { background-color: rgba
 body.vscode-dark .manuscript-markdown-highlight-gray-25 { background-color: rgba(192, 192, 192, 0.25); }
 body.vscode-dark .manuscript-markdown-highlight-black { background-color: rgba(0, 0, 0, 0.40); }
 
+/* A page break, a dashed line with its name, and one in a printed preview */
+.manuscript-markdown-page-break {
+  display: flex;
+  align-items: center;
+  gap: 0.75em;
+  font-size: 0.8em;
+  opacity: 0.7;
+  break-after: page;
+}
+.manuscript-markdown-page-break::before,
+.manuscript-markdown-page-break::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed currentcolor;
+}
+
 /* Plain blockquotes — padded with subtle shading to match alert treatment */
 blockquote:not(.markdown-alert) {
   margin: 1em 0;

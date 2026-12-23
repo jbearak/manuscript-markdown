@@ -6,7 +6,7 @@ For a first draft, start with the [paper example](guides/research-paper.md) or [
 
 | Task | Syntax |
 | --- | --- |
-| Set up a document | [YAML](#yaml-frontmatter) · [Fonts](#heading-and-title-font-configuration) · [Spacing](#line-spacing-and-paragraph-indent) · [Custom styles](#custom-styles) · [Page orientation](#page-orientation-sections) |
+| Set up a document | [YAML](#yaml-frontmatter) · [Fonts](#heading-and-title-font-configuration) · [Spacing](#line-spacing-and-paragraph-indent) · [Custom styles](#custom-styles) · [Page breaks](#page-breaks) · [Page orientation](#page-orientation-sections) |
 | Structure a paper | [Include sections](#including-markdown-files) · [Line breaks](#line-breaks) · [Footnotes](#footnotes) · [Bibliography placement](#bibliography-placement) |
 | Cite and refer | [Citations](#citations) · [BibTeX](#bibtex-companion-file) · [Figures](#figures) · [Table captions](#table-captions) · [Cross-references](#cross-references) |
 | Present data | [Table formats](#tables) · [Table settings](#table-formatting) · [Equations](#latex-equations) · [Images](#images) · [Mermaid](#mermaid-diagrams) |
@@ -365,6 +365,24 @@ The `table-col-widths` frontmatter field controls column width ratios for all ta
 A table with set widths spans its column: the width of its section's text, between its margins and any binding gutter, or the narrowest of the template's columns, which each section takes, fitted to that text, or, in a footnote, one of the footnotes' own columns, where the template gives them some. Without set widths, the table's grid, which Word Online sizes it by, divides that same width, while Word itself sizes the table to its content.
 
 Per-table overrides and frontmatter defaults are preserved through DOCX round-trips, a per-table override even where it's the frontmatter's.
+
+### Page Breaks
+
+`{{< pagebreak >}}` on a line of its own, with a blank line before and after it, starts a new page, as in Quarto:
+
+```markdown
+The last paragraph of the paper.
+
+{{< pagebreak >}}
+
+# Appendix
+```
+
+Word gets a page break in a paragraph of its own, as `Ctrl+Enter` makes one. The preview shows a dashed line. Import writes `{{< pagebreak >}}` for a page break alone in its paragraph in Word, with any tracked change or comment on it.
+
+Among other text, or in a list, quote, table, heading or footnote, the shortcode is text, and the editor, preview and export warn of it. A page break beside text in Word comes back as [a line break or nothing](#line-breaks).
+
+Don't put one right before a landscape or portrait fence, which starts a new page itself. The two together leave a blank page.
 
 ### Page Orientation Sections
 
@@ -879,7 +897,7 @@ The `breaks: true` frontmatter setting changes the default behavior so that bare
 
 **Grid tables**: Within grid table cells, bare newlines are always treated as hard line breaks regardless of the `breaks` setting, since the grid structure makes every line placement deliberate.
 
-**DOCX→MD**: When converting from Word, line breaks (`<w:br/>`) are emitted as `\` + newline in the Markdown output, making the hard break intent explicit. So is a page or column break (`<w:br w:type="page"/>`) between a paragraph's text, as the line break it shows there, which keeps the words on either side apart. Export writes it back as a line break, not a page break.
+**DOCX→MD**: When converting from Word, line breaks (`<w:br/>`) are emitted as `\` + newline in the Markdown output, making the hard break intent explicit. So is a page or column break (`<w:br w:type="page"/>`) between a paragraph's text, as the line break it shows there, which keeps the words on either side apart. Export writes it back as a line break, not a page break. A page break alone in its paragraph is a [page break](#page-breaks).
 
 Where it shows no line, at the start or end of a paragraph, import writes nothing for it. Nor does it in a paragraph that holds an HTML tag, even one split between runs, as an HTML block, where a line break would be the HTML's line end or end the block, in a citation's or a cross-reference's text, which import writes as the citation or the reference, or between the runs of a hidden HTML comment Word split around it, which import joins.
 
