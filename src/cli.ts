@@ -609,6 +609,7 @@ async function runDocxToMd(options: CliOptions) {
   const sections = markdownFileOutput(mdPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
+    pictures: sections.pictures,
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
     trackedChangeAttribution: options.trackedChangeAttribution,
@@ -624,7 +625,7 @@ async function runDocxToMd(options: CliOptions) {
   // .md is written leaves no .md without it
   assertWritableOutput(mdPath);
   if (result.bibtex) assertWritableOutput(bibPath);
-  const written = await sections.write(result.markdownFiles, () => writeOutputFile(mdPath, result.markdown));
+  const written = await sections.write(result.markdownFiles, result.images, () => writeOutputFile(mdPath, result.markdown));
   console.log(mdPath);
   for (const file of written) console.log(file);
 

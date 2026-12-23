@@ -863,6 +863,7 @@ export function activate(context: vscode.ExtensionContext) {
 				let sections = markdownFileOutput(mdUri.fsPath);
 				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
 					markdownFileAvailable: sections.available,
+					pictures: () => sections.pictures(),
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
 					trackedChangeAttribution,
@@ -962,7 +963,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// A different parent can free a path that forced an inline
 				// import, and files may have appeared while the dialog was open.
 				sections = markdownFileOutput(mdUri.fsPath);
-				if (writeThrough && result.markdownFiles) {
+				if (writeThrough && (result.markdownFiles || result.images)) {
 					for (const [target, isLink] of targets) {
 						if (isLink) await sections.reserveLinkTarget(target.fsPath);
 					}
@@ -976,11 +977,11 @@ export function activate(context: vscode.ExtensionContext) {
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
-				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && result.markdownFiles)) {
+				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
 					result = await convert(existingBibtex);
 				}
 
-				await sections.write(result.markdownFiles, async () => {
+				await sections.write(result.markdownFiles, result.images, async () => {
 					if (unlinkBeforeWrite) {
 						// Replace only the links the dialog named. A second
 						// conversion may have left no bibliography to write.
