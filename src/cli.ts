@@ -356,7 +356,7 @@ Options:
   --check <docx>                  Check that a .docx's values match what the values files give now (MD)
   --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx or .pdf in place instead of --force
-  --to <format>                   What Markdown exports to: docx, pdf, or md with values filled in (default: docx, or pdf for a .pdf --output)
+  --to <format>                   What Markdown exports to: docx, pdf, or md with values and includes filled in (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --template <path>               Template DOCX file (MD→DOCX)
@@ -556,7 +556,8 @@ async function runCheckValues(options: CliOptions) {
   console.log(checked === 0 ? name + ' has no values.' : checked === 1 ? 'The value in ' + name + ' matches what the values files give now.' : 'The ' + checked + ' values in ' + name + ' match what the values files give now.');
 }
 
-/** --to md: the Markdown with each value as its text (see resolvedMarkdown),
+/** --to md: the Markdown with each value as its text, and each file it
+ *  includes in its place (see resolvedPaper),
  *  beside it as name.resolved.md unless --output says */
 async function runResolvedMarkdown(options: CliOptions) {
   const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
@@ -567,21 +568,27 @@ async function runResolvedMarkdown(options: CliOptions) {
   const same = (() => { try { const a = fs.statSync(outPath); const b = fs.statSync(options.inputPath); return a.dev === b.dev && a.ino === b.ino; } catch { return false; } })();
   if (same || real(outPath) === real(options.inputPath) || path.resolve(outPath) === path.resolve(options.inputPath)) throw new Error('--to md would overwrite the input: ' + options.inputPath);
   assertNoMdToDocxConflict(outPath, options.force);
-  const { readValues } = await import('./values');
-  const { resolvedMarkdown } = await import('./value-resolve');
-  const set = readValues(markdown, options.inputPath, await valuesResolver(options, markdown, options.inputPath));
-  const result = resolvedMarkdown(markdown, set);
+  const { readValues, usesVar } = await import('./values');
+  const { resolvedPaper } = await import('./resolved-paper');
   const { locatedValueWarnings } = await import('./value-resolve');
-  const problems = locatedValueWarnings(markdown, set, options.inputPath).map(warning => warning.located);
-  // A grid cell's own warning, which no value has
-  for (const warning of result.warnings) if (!problems.some(problem => problem.endsWith(': ' + warning))) problems.push(options.inputPath + ': ' + warning);
+  const resolver = await valuesResolver(options, markdown, options.inputPath, true);
+  const within = await sectionsOf(markdown, options.inputPath, resolver);
+  // Its sections' var shortcodes too, which may be its only ones
+  const set = readValues(markdown, options.inputPath, resolver, usesVar(within.assembled));
+  const result = resolvedPaper(markdown, path.resolve(options.inputPath), path.dirname(path.resolve(outPath)), set, resolver);
+  const problems = locatedValueWarnings(markdown, set, options.inputPath, within).map(warning => warning.located);
+  // A grid cell's own warning, which no value has, and an include's
+  const others: string[] = [];
+  for (const { file, message, ofValue } of result.warnings) {
+    if (!problems.some(problem => problem.endsWith(': ' + message))) (ofValue ? problems : others).push(nameBeside(options.inputPath, file) + ': ' + message);
+  }
   if ((options.strict || set.strict) && problems.length) {
     const { ValueStrictError } = await import('./md-to-docx');
     throw new ValueStrictError(problems);
   }
   writeOutputFile(outPath, new TextEncoder().encode(result.markdown));
   console.log(outPath);
-  for (const warning of problems) console.error(`Warning: ${warning}`);
+  for (const warning of [...problems, ...others]) console.error(`Warning: ${warning}`);
 }
 
 async function runDocxToMd(options: CliOptions) {

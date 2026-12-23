@@ -429,13 +429,15 @@ Rscript -e 'stopifnot(length(targets::tar_outdated()) == 0)' && manuscript-markd
 
 A Quarto project's `_variables.yml` is read without listing it, as Quarto reads it: where frontmatter has no `values:` key, the `_variables.yml` beside the project's `_quarto.yml`, in the document's folder or a folder above it, gives the keys. Outside a Quarto project none is read, as in Quarto. To use it with other files, list it under `values:` too.
 
-Quarto reads only `{{< var key >}}`, from `_variables.yml`, and shows a number as YAML reads it, so `1.50` shows as `1.5`, where this extension keeps `1.50`. It ignores the options here: `digits=1` shows the unrounded number, a `format=` on a row shows nothing, and `{{< cell >}}` stays as written, with a warning. To give Quarto, pandoc or any other tool the same numbers this extension shows, export the Markdown with the values filled in:
+Quarto reads only `{{< var key >}}`, from `_variables.yml`, and shows a number as YAML reads it, so `1.50` shows as `1.5`, where this extension keeps `1.50`. It ignores the options here: `digits=1` shows the unrounded number, a `format=` on a row shows nothing, and `{{< cell >}}` stays as written, with a warning. To give Quarto, pandoc or any other tool the same numbers this extension shows, export one Markdown file with the values and included files filled in:
 
 ```sh
 manuscript-markdown paper.md --to md
 ```
 
-This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown, and everything else as written. Code keeps its shortcodes. In a grid table, a value keeps its cell's width; one wider than its cell has room for keeps its shortcode, with a warning. With `--strict`, it writes nothing while any value has a warning.
+This writes `paper.resolved.md` beside it, with each value as its text, escaped for Markdown. Each [included section](specification.md#including-markdown-files) takes the place of its include, with its values as Word gets them. An [included table](embedded-tables.md) becomes a pipe or grid table with the numbers Word shows. These can't merge cells, so a merged cell's text goes in the first of its cells and the others are empty. A table with an image in it stays HTML. Links and image paths, and the frontmatter's `bibliography` and `csl` files, are rewritten to work from the folder of the new file. An include whose file can't be read stays, with a warning.
+
+Everything else is as written. Numbers you typed in a table stay as typed, even with `table-digits`. Code keeps its shortcodes. In a grid table, a value keeps its cell's width; one wider than its cell has room for keeps its shortcode, with a warning. With `--strict`, it writes nothing while any value has a warning.
 
 ## In Word
 

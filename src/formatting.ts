@@ -740,8 +740,9 @@ function formatGridContentRow(cells: string[], columnWidths: number[], pad: bool
  *  break, in the link of the <a> it's in, or undefined where a run is one a
  *  Word cell can't hold as it is, as code's line end, which shows as a
  *  space, or one with a character XML can't hold, in its text, its link's
- *  URL or a comment */
-function htmlCellAsWord(cell: HtmlTableCell, links: { count: number }): TableCell | undefined {
+ *  URL or a comment. With `inOne`, the gap between two of its paragraphs is
+ *  two line breaks, as a pipe or grid cell holds one paragraph. */
+function htmlCellAsWord(cell: HtmlTableCell, links: { count: number }, inOne = false): TableCell | undefined {
   const paragraphs: ContentItem[][] = [[]];
   let link = 0;
   for (const run of cell.runs) {
@@ -758,9 +759,11 @@ function htmlCellAsWord(cell: HtmlTableCell, links: { count: number }): TableCel
     // A line break's the formatting around it, as text's, which Word shows
     // on it, as an underline
     const formatting = { ...DEFAULT_FORMATTING, bold: !!run.bold, italic: !!run.italic, underline: !!run.underline, strikethrough: !!run.strikethrough, code: !!run.code, superscript: !!run.superscript, subscript: !!run.subscript };
-    if (run.type === 'paragraph') paragraphs.push([]);
+    const lineBreak = (): ContentItem => ({ type: 'text', text: '\\\n', commentIds: new Set(), formatting, ...linked });
+    if (run.type === 'paragraph' && inOne) para.push(lineBreak(), lineBreak());
+    else if (run.type === 'paragraph') paragraphs.push([]);
     else if (run.type === 'softbreak' || run.type === 'hardbreak') {
-      para.push({ type: 'text', text: '\\\n', commentIds: new Set(), formatting, ...linked });
+      para.push(lineBreak());
     } else if (run.type === 'html_comment') {
       para.push({ type: 'html_comment', text: run.text, commentIds: new Set() });
     } else if (run.note) {
@@ -783,7 +786,37 @@ function holdsCaptionOrImage(html: string): boolean {
   return false;
 }
 
-function convertHtmlTable(text: string, pad: boolean): string | null {
+/** `text`, an HTML table, as a pipe or grid table for tools that read no
+ *  HTML ones, or null where it holds a caption, an image or a comment, which
+ *  would be lost. What neither form has is left out: a merged cell's text is
+ *  in the first of its cells, the others empty, its paragraphs are apart by
+ *  line breaks, and where a grid table can't hold it, only its first header
+ *  row is one. */
+export function plainTable(text: string): string | null {
+  return convertHtmlTable(text, false, true);
+}
+
+/** The cells of a table's `rows`, each merged one in the first place it
+ *  covers, and undefined in the rest */
+function unmergedCells(rows: readonly { cells: HtmlTableCell[] }[]): (HtmlTableCell | undefined)[][] {
+  // How many more rows a cell above covers each column of
+  const covered: number[] = [];
+  return rows.map(({ cells }) => {
+    const out: (HtmlTableCell | undefined)[] = [];
+    const passCovered = () => { while (covered[out.length] > 0) { covered[out.length]--; out.push(undefined); } };
+    for (const cell of cells) {
+      passCovered();
+      for (let k = 0; k < Math.max(1, cell.colspan ?? 1); k++) {
+        covered[out.length] = Math.max(0, (cell.rowspan ?? 1) - 1);
+        out.push(k ? undefined : cell);
+      }
+    }
+    passCovered();
+    return out;
+  });
+}
+
+function convertHtmlTable(text: string, pad: boolean, plain = false): string | null {
   const trimmed = text.trim();
   if (!/^<table\b[\s\S]*<\/table>$/i.test(trimmed)) return null;
   const tables = htmlTablesWithNotes(trimmed);
@@ -800,10 +833,10 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   // Neither Markdown form carries HTML table settings or per-cell
   // alignments. A shared alignment can go on the column separator.
   const table = tables[0];
-  if (table.fontSize || table.font || table.orientation || table.colWidths || table.digits !== undefined
-    || table.decimalMark || table.digitGrouping || holdsCaptionOrImage(trimmed)) return null;
+  if (holdsCaptionOrImage(trimmed) || !plain && (table.fontSize || table.font || table.orientation || table.colWidths || table.digits !== undefined
+    || table.decimalMark || table.digitGrouping)) return null;
   for (const row of table.rows) {
-    if (row.cells.some((cell, i) => cell.source || cell.align !== table.rows[0].cells[i]?.align)) return null;
+    if (!plain && row.cells.some((cell, i) => cell.source || cell.align !== table.rows[0].cells[i]?.align)) return null;
   }
 
   // The table as Word's, as export reads the HTML, which import writes as
@@ -813,7 +846,12 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   // with merged cells or a cell of paragraphs, stays HTML.
   const links = { count: 0 };
   const cells: TableCell[][] = [];
-  for (const row of table.rows) {
+  for (const row of plain ? unmergedCells(table.rows) : []) {
+    const rowCells = row.map(cell => cell ? htmlCellAsWord(cell, links, true) : { paragraphs: [[]] });
+    if (rowCells.some(cell => cell === undefined)) return null;
+    cells.push(rowCells as TableCell[]);
+  }
+  for (const row of plain ? [] : table.rows) {
     const rowCells = row.cells.map(cell => cell.colspan && cell.colspan > 1 || cell.rowspan && cell.rowspan > 1 ? undefined : htmlCellAsWord(cell, links));
     if (rowCells.some(cell => cell === undefined)) return null;
     cells.push(rowCells as TableCell[]);
@@ -835,9 +873,9 @@ function convertHtmlTable(text: string, pad: boolean): string | null {
   const lined = cells.some(row => row.some(cell => beforeEndBreaks(cell.paragraphs[0]).some(isBreak)));
   // A pipe table makes both breaks of a blank line explicit as <br><br>.
   const blankLine = cells.some(row => row.some(cell => beforeEndBreaks(cell.paragraphs[0]).some((item, k, items) => isBreak(item) && isBreak(items[k + 1]))));
-  const pipe = () => headerEnd > 1 ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri === 0, cells: row })), 'pipe');
+  const pipe = () => headerEnd > 1 && !plain ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri === 0, cells: row })), 'pipe');
   const grid = () => blankLine ? null : markdownTable(cells.map((row, ri) => ({ isHeader: ri < headerEnd, cells: row })), 'grid');
-  const markdown = lined ? grid() ?? pipe() : pipe() ?? grid();
+  const markdown = lined || headerEnd > 1 ? grid() ?? pipe() : pipe() ?? grid();
   if (markdown === null) return null;
   // Padded as Expand Table pads a pipe table, as a grid table is
   return pad && markdown.startsWith('|') ? reflowTable(markdown).newText : markdown;
