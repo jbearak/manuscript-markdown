@@ -1,10 +1,10 @@
 # Manuscript Markdown
 
-Write in Markdown and review in Microsoft Word. Send a coauthor a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments.
+Write your paper in Markdown, spend less time formatting it, and review it with coauthors in Microsoft Word.
 
-Your Markdown survives the trip. A git diff of the returned draft shows your coauthor’s edits, and the text they left alone stays exactly as it was. That includes equations, citations, code, and links to the files your numbers and tables come from. The first time a file goes through Word, import may tidy its Markdown, for example by joining hard-wrapped lines. Later trips add no changes of their own. [See the exceptions](#known-limitations).
+**Trade drafts with coauthors in Word.** Send a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments. A git diff shows their edits, and the text they left alone stays as it was. The first trip through Word may tidy your Markdown, for example by joining hard-wrapped lines. [See the exceptions](#known-limitations).
 
-Getting a table to fit the page can take a lot of fiddling in Quarto or LaTeX. Here it takes a line or two: set its column widths, font size and page orientation just above it. Those settings stay in place when your numbers change, so you don’t have to format the table again for each draft you share or journal you submit to.
+**Spend less time on formatting.** Quarto and LaTeX can give you the document you want, but getting there can take a lot of fiddling. Here most changes take a line or two of text. Set the [fonts](docs/specification.md#font-customization-example) and [line spacing](docs/specification.md#line-spacing-and-paragraph-indent) at the top of the file, [turn a page landscape](docs/specification.md#page-orientation-sections), or give a table its [column widths](docs/specification.md#table-column-widths). Those settings stay in place as your text and numbers change, so you don’t have to redo them for the next draft.
 
 [Install for VS Code](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) · [Open VSX](https://open-vsx.org/extension/jbearak/manuscript-markdown) · [Standalone CLI](docs/cli.md) · [User guide](docs/README.md) · [Troubleshooting](docs/README.md#troubleshooting)
 
@@ -50,6 +50,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 ## Known limitations
 
 - Export drops code blocks, tables and horizontal rules inside list items, with a warning. [Put them outside the list](docs/specification.md#list-item-block-content).
+- Import drops a coauthor’s edits to a table linked to a data file, usually without a warning. [Make those changes in the data file](docs/embedded-tables.md#round-trip-behavior).
 - Word’s tracked formatting changes are accepted on import with a warning. [Check what survives conversion](docs/converter.md#known-limitations).
 - Multi-line annotations in the preview need to start at the beginning of a line. Word conversion and navigation work independently of this restriction.
 
