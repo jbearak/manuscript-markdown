@@ -28,7 +28,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
-import { rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
 import { markdownFileOutput } from './markdown-embed-import';
@@ -1360,7 +1360,7 @@ export function activate(context: vscode.ExtensionContext) {
 	let sectionRefresh: ReturnType<typeof setTimeout> | undefined;
 	const refreshSection = (document: vscode.TextDocument) => {
 		wordCountController.sectionChanged(document.uri.fsPath);
-		if (!/\.md$/i.test(document.uri.fsPath) || !embedFiles.hasRead(document.uri.fsPath)) return;
+		if (!MARKDOWN_FILE_RE.test(document.uri.fsPath) || !embedFiles.hasRead(document.uri.fsPath)) return;
 		if (sectionRefresh) clearTimeout(sectionRefresh);
 		sectionRefresh = setTimeout(() => {
 			sectionRefresh = undefined;
@@ -1377,11 +1377,11 @@ export function activate(context: vscode.ExtensionContext) {
 
 	// VS Code already refreshes a preview when its own open document
 	// changes. Refresh other previews when a file they include changes.
-	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],dta}');
+	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],[qQ][mM][dD],dta}');
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
 		const embedded = embedFiles.invalidate(uri.fsPath);
 		wordCountController.sectionChanged(uri.fsPath, true);
-		if (changed && !embedded && /\.md$/i.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
+		if (changed && !embedded && MARKDOWN_FILE_RE.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	embedWatcher.onDidChange(uri => embedFileChanged(uri, true));

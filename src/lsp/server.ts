@@ -4,7 +4,7 @@ import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
-import { documentEmbeds, HAS_EMBED, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
+import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
 import { createEmbedFileCache } from '../embed-file-cache';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
@@ -1108,14 +1108,13 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const workbooks = new Map<string, WorkbookNames>();
 	const rdsFiles = new Map<string, ReturnType<typeof rdsTables>>();
 
-	const supportedExts = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta', '.rds']);
 	for (const { directive, line, source, startCol } of documentEmbeds(text)) {
 		const range = Range.create(line, startCol, line, startCol + source.length);
 		// Validate file exists
 		const absPath = path.resolve(docDir, directive.path);
 		const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
 
-		if (!supportedExts.has(ext)) {
+		if (!EMBED_FORMATS.has(ext)) {
 			diagnostics.push({
 				severity: DiagnosticSeverity.Error,
 				range,
@@ -1237,7 +1236,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 
 				// Whole sections keep the prose around tables.
 				let content: string | undefined;
-				if (readable && ext === '.md' && directive.tablesOnly && stat.size <= input.left) {
+				if (readable && (ext === '.md' || ext === '.qmd') && directive.tablesOnly && stat.size <= input.left) {
 					// Read no further than is left, as the file can grow after its stat
 					try {
 						const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));

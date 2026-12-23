@@ -188,11 +188,12 @@ A key that isn't in your files never shows a number. A typo that happens to name
 - A key no file gives shows its shortcode, with a warning.
 - An option the shortcode doesn't know, as `digts=2`, is warned of, with the option you may have meant. The value still shows.
 - A `digits=` it can't read, as `digits=x`, shows the shortcode.
+- A shortcode other than `var`, `cell`, `include` and `pagebreak` stays as text, with a warning.
 - Text that is nearly a shortcode stays as text, marked in the preview, with a warning that says why and a quick fix to the shortcode you may have meant: an upper-case name, as `{{< VAR n >}}`, a key with other characters, as broom's `{{< var (Intercept).estimate >}}` (write `_Intercept_.estimate`), or a value in quotes, as `digits="2"`.
 
 `{{<var n>}}`, without spaces, works, as in Quarto.
 
-To stop export when anything is wrong, set `value-strict: true` in the frontmatter, or run the command line with `--strict`. Export then writes nothing while any value has a warning, and lists the warnings. It stops for a file it can't read, a key no file gives, a key two places give differently, an option it can't read and text nearly a shortcode.
+To stop export when anything is wrong, set `value-strict: true` in the frontmatter, or run the command line with `--strict`. Export then writes nothing while any value has a warning, and lists the warnings. It stops for a file it can't read, a key no file gives, a key two places give differently, an option it can't read, and a shortcode that shows as text.
 
 ```yaml
 ---

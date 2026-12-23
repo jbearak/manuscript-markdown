@@ -17,6 +17,7 @@ import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import type Token from 'markdown-it/lib/token.mjs';
 import { deLazifyBlockquotesWithLines } from '../block-preprocess';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
+import { withoutIncludes } from '../embed-preprocess';
 import { maskFrontmatter } from '../frontmatter';
 import { CROSS_REF_AFTER_RE, crossRefLabel } from '../citation-syntax';
 import type { ValueShortcode } from '../inline-syntax';
@@ -106,7 +107,8 @@ const recentParses = new LruCache<string, { length: number; parts: DocumentParse
  *  notes read separately (see readDocumentParts), and its quotes
  *  ended before a line with no >, as export ends them (see
  *  deLazifyBlockquotesWithLines in block-preprocess.ts), where markdown-it
- *  would go on with them */
+ *  would go on with them, and the includes it has out of the text (see
+ *  withoutIncludes) */
 function parseOf(text: string): DocumentParse[] {
 	const cached = recentParses.get(text);
 	if (cached) return cached.parts;
@@ -127,7 +129,7 @@ function parseOf(text: string): DocumentParse[] {
 	}
 	const parse: DocumentParse[] = [];
 	let documentLinks: Record<string, unknown> | undefined;
-	readDocumentParts(maskFrontmatter(text), (source, offset, inNote) => {
+	readDocumentParts(withoutIncludes(maskFrontmatter(text)), (source, offset, inNote) => {
 		// Not a note with no cross-reference, reference or value in it
 		if (inNote && !source.includes('@') && !source.includes('[^') && !source.includes('{{<')) return;
 		const quotes = deLazifyBlockquotesWithLines(normalizeNewlines(source));

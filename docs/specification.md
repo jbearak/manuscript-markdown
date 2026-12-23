@@ -810,7 +810,7 @@ All three settings are preserved through DOCX round-trips via custom properties 
 
 ## Including Markdown files
 
-Place a directive on its own line where the section belongs. `include:` and `embed:` are synonyms for all supported formats.
+Place a directive on its own line where the section belongs. `include:` and `embed:` are synonyms for all supported formats. So is Quarto's shortcode, `{{< include intro.md >}}`, which takes the same options.
 
 ```markdown
 <!-- include: intro.md -->
@@ -818,11 +818,11 @@ Place a directive on its own line where the section belongs. `include:` and `emb
 <!-- embed: "parts/study results.md" -->
 ```
 
-A `.md` directive inserts the file’s body as Markdown. Preview, Word export and PDF export read the assembled document using only the parent’s YAML frontmatter. Headings keep their levels. Citations, notes, captions, cross-references, comments and tracked changes work across the assembled paper.
+A `.md` or `.qmd` directive inserts the file’s body as Markdown. Quarto's code chunks show as code. Preview, Word export and PDF export read the assembled document using only the parent’s YAML frontmatter. Headings keep their levels. Citations, notes, captions, cross-references, comments and tracked changes work across the assembled paper.
 
 Use distinct note labels, caption labels and comment IDs across files. Export warns when two files define the same note label or use one ID for different comments. Only the last note definition is used. A comment spanning several paragraphs can repeat its body with the same ID.
 
-Paths are relative to the file containing the directive. Sections may include other Markdown files and data tables. A directive in frontmatter, a code example or a literal HTML block stays inactive. The preview reports missing files and circular includes at the directive. Export warns and keeps the unresolved directive for import. Nesting is limited to 32 levels and a manuscript may include up to 4,096 Markdown sections.
+Paths are relative to the file containing the directive. Sections may include other Markdown files and data tables. A directive in frontmatter, a code example or a literal HTML block stays inactive. The preview reports missing files and circular includes at the directive. Export warns and keeps the unresolved directive for import, a shortcode as `<!-- include: -->`. Nesting is limited to 32 levels and a manuscript may include up to 4,096 Markdown sections.
 
 All included files share the document’s limits of 64 million characters and 200,000 table cells and line breaks combined. A line break in a Markdown section counts toward the latter limit.
 
@@ -1175,7 +1175,7 @@ For appendix tables and continuations, add [`number` to the label](#caption-numb
 
 ### Embedded Tables
 
-Use `<!-- embed: data.csv -->` for data files and `<!-- embed: table.md tables-only=true -->` to select just the tables in a Markdown file. The spelling `include:` works too. Embedded tables support the same formatting directives as inline tables and are expanded into full tables on Word export. See [Embedded Tables](embedded-tables.md) for syntax, parameters, and examples.
+Use `<!-- embed: data.csv -->` for data files and `<!-- embed: table.md tables-only=true -->` to select just the tables in a Markdown file. The spellings `include:` and `{{< include data.csv >}}` work too. Embedded tables support the same formatting directives as inline tables and are expanded into full tables on Word export. See [Embedded Tables](embedded-tables.md) for syntax, parameters, and examples.
 
 ## Citations
 

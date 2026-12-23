@@ -370,6 +370,48 @@ export function pageBreakEnd(src: string, start: number, max = src.length): numb
   return PAGE_BREAK_AT_RE.test(src) && PAGE_BREAK_AT_RE.lastIndex <= max ? PAGE_BREAK_AT_RE.lastIndex : undefined;
 }
 
+/** Where the shortcode that `{{<` at `start` opens closes: the line's first
+ *  >}}, within a shortcode's reach, before any { or } that may start other
+ *  syntax, as a tracked change, which it leaves to read, so a run of {{<
+ *  scans each once. Or -1, and where the scan stopped. */
+function shortcodeClose(src: string, start: number, max: number): { close: number; stop: number; limit: number } {
+  const limit = Math.min(max, start + 1000);
+  for (let i = start + 3; i < limit; i++) {
+    const c = src[i];
+    if (c === '\n' || c === '\r' || c === '{' || c === '}') return { close: -1, stop: i, limit };
+    if (i + 3 <= limit && src.startsWith('>}}', i)) return { close: i, stop: i, limit };
+  }
+  return { close: -1, stop: limit, limit };
+}
+
+/** What Quarto's include shortcode, all of `text`, as
+ *  `{{< include methods.md >}}`, has after its name, and where that starts,
+ *  or undefined where `text` isn't one. parseEmbedDirective reads it. */
+export function includeShortcode(text: string): { body: string; start: number } | undefined {
+  const open = /^\{\{<[ \t]*include[ \t]+/.exec(text);
+  if (!open || shortcodeClose(text, 0, text.length).close !== text.length - 3) return undefined;
+  return { body: text.slice(open[0].length, -3), start: open[0].length };
+}
+
+/** What to write in place of a shortcode of Quarto's that isn't read */
+const INSTEAD: Record<string, string> = {
+  embed: ' Save the notebook\'s figure or table to a file, and add that.',
+  meta: ' To show a value from a file, write `{{< var key >}}`.',
+};
+
+/** A shortcode that isn't a value's, in text, which shows as written, with
+ *  why: an include or a page break that isn't read as one here, or one of
+ *  Quarto's or an extension's that never is, named in `words` */
+function otherShortcode(end: number, name: string, words: string[]): ValueNearMiss | undefined {
+  if (name === 'include') {
+    if (words[0] !== name) return { end, message: 'It isn\'t read: a shortcode\'s name is lower case, as `include`.' };
+    return { end, message: words.length < 2 ? 'It names no file to include.' : 'It includes a file only on a line of its own, not in a quote or a table, in a document saved as a file.' };
+  }
+  if (name === 'pagebreak') return { end, message: 'A page break is written `' + PAGE_BREAK + '`.', fix: PAGE_BREAK };
+  if (!/^[a-z][\w-]*$/.test(name)) return undefined;
+  return { end, message: 'The `' + words[0] + '` shortcode isn\'t supported, so it shows as typed.' + (Object.hasOwn(INSTEAD, name) ? INSTEAD[name] : '') };
+}
+
 /** Text that is nearly a value's shortcode but isn't one (see
  *  valueNearMissAt): the offset past its `>}}`, why it isn't read, and the
  *  shortcode it may have meant, where one would be read */
@@ -381,7 +423,8 @@ export interface ValueNearMiss { end: number; message: string; fix?: string }
  * case, and a `>}}` later on the line, as `{{< VAR n >}}`,
  * `{{< var (Intercept).estimate >}}` (broom's term as written) or
  * `{{< var n digits="2" >}}`, with no { or } inside. The preview and
- * export show it as text, with the reason, so a typo is never silent. Only
+ * export show it as text, with the reason, so a typo is never silent. So
+ * does any other shortcode there (see otherShortcode). Only
  * where valueSpanAt reads none. Each { or } ends the scan, so text of many
  * `{{<` takes linear time.
  */
@@ -433,23 +476,13 @@ function unfinishedAt(src: string, start: number, stop: number, limit: number): 
 
 export function valueNearMissAt(src: string, start: number, max = src.length): ValueNearMiss | undefined {
   if (!src.startsWith('{{<', start)) return undefined;
-  // The line's first >}}, within a shortcode's reach, before any { or }
-  // that may start other syntax, as a tracked change, which it leaves to
-  // read; so a run of {{< scans each once
-  const limit = Math.min(max, start + 1000);
-  let close = -1;
-  let stop = limit;
-  for (let i = start + 3; i < limit; i++) {
-    const c = src[i];
-    if (c === '\n' || c === '\r' || c === '{' || c === '}') { stop = i; break; }
-    if (i + 3 <= limit && src.startsWith('>}}', i)) { close = i; break; }
-  }
+  const { close, stop, limit } = shortcodeClose(src, start, max);
   if (close < 0) return unfinishedAt(src, start, stop, limit);
   // Words, a quoted one with its spaces, as `"age 18-24"`
   const words = src.slice(start + 3, close).match(/[^ \t"']*(?:"[^"]*"|'[^']*')[^ \t]*|[^ \t]+/g) ?? [''];
   const name = words[0].toLowerCase();
-  if (name !== 'var' && name !== 'cell') return undefined;
   const end = close + 3;
+  if (name !== 'var' && name !== 'cell') return otherShortcode(end, name, words);
   if (words.length < 2) return { end, message: 'It names no key, so it isn\'t read as a value.' };
   const reasons: string[] = [];
   if (words[0] !== name) reasons.push('a shortcode\'s name is lower case, as `' + name + '`');

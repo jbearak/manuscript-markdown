@@ -28,7 +28,7 @@ import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
-import { footnoteRefAt, PAGE_BREAK, pageBreakEnd, valueSpanAt } from './inline-syntax';
+import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
@@ -1291,12 +1291,10 @@ const TRACKED_BREAK_END_RE = /\n[> \t]*[\uE000-\uF8FF]/g;
  *  after it in its span starts a line */
 const endsLine = (text: string): boolean => text.endsWith('\n') || /\n[> \t]*[\uE000-\uF8FF]$/.test(text);
 
-/** Whether `text` is a page break's shortcode, at `at`, and nothing else, as
- *  one a coauthor typed. Export reads one among other text as text */
-const isPageBreakText = (text: string, at: number): boolean => {
-  const end = pageBreakEnd(text, at);
-  return end !== undefined && !/\S/.test(text.slice(0, at)) && !/\S/.test(text.slice(end));
-};
+/** A shortcode's opening that no value's name follows. An include on a line
+ *  of its own would read a file, and a page break would be one, and the rest
+ *  of either can be in the next run, so each is escaped, whatever it is */
+const OTHER_SHORTCODE_AT = /\{\{<(?![ \t]*(?:var|cell)(?![\w-]))/iy;
 
 /**
  * Word's text as Markdown that reads as that text: a backslash goes before
@@ -1324,7 +1322,10 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     // Not text nearly one (see valueNearMissAt), which export writes as
     // text, a typo's as an escaped one's, so a typo still warns after a
     // trip through Word, and an escaped one warns, falsely, once back
-    if (c === '{' && next === '{' && text[i + 2] === '<' && (valueSpanAt(text, i) || isPageBreakText(text, i))) escaped.add(i);
+    if (c === '{' && next === '{' && text[i + 2] === '<') {
+      OTHER_SHORTCODE_AT.lastIndex = i;
+      if (OTHER_SHORTCODE_AT.test(text) || valueSpanAt(text, i)) escaped.add(i);
+    }
     if (c === '\\') {
       // Not before a line feed, as a line break's, but before raw HTML's
       // line end (see RAW_LINE_END), which is a line end where the text
@@ -5233,7 +5234,7 @@ export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Pr
     else if (isMarkdownEmbed(directive)) {
       // This older property only ever describes tables. Before whole
       // sections were supported, .md implied tables-only.
-      mapping.set(index, raw.slice(0, start) + text.slice(0, -3).trimEnd() + ' tables-only=true -->');
+      mapping.set(index, raw.slice(0, start) + text.slice(0, -3).trimEnd() + ' tables-only=true ' + text.slice(-3));
     }
   }
   return mapping.size ? mapping : null;
@@ -15536,7 +15537,7 @@ function detachedTableHtml(html: string): string | undefined | null {
       // An embed's line goes, as export would add its table, but for the end
       // of a comment it's in, which would go on over the table without it
       if (parseEmbedDirective(line)) {
-        if (inComment[k]) texts.push(line.slice(line.indexOf('-->')));
+        if (inComment[k] && line.includes('-->')) texts.push(line.slice(line.indexOf('-->')));
         continue;
       }
       // Which starts a line of its own, an HTML block to its end
@@ -15577,7 +15578,7 @@ function detachedTableHtml(html: string): string | undefined | null {
       const kept: string[] = [];
       for (let m = 0; m < block.length; m++) {
         if (!parseEmbedDirective(block[m])) kept.push(block[m]);
-        else if (inComment[k + m]) kept.push(block[m].slice(block[m].indexOf('-->')));
+        else if (inComment[k + m] && block[m].includes('-->')) kept.push(block[m].slice(block[m].indexOf('-->')));
       }
       push(kept, block[0].trimStart().startsWith('<!--') ? 'comment' : 'html');
       inParagraph = false;

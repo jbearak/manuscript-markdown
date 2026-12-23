@@ -1,0 +1,177 @@
+import { describe, expect, test } from 'bun:test';
+import fc from 'fast-check';
+import JSZip from 'jszip';
+import { posix } from 'path';
+import { convertDocx } from './converter';
+import { findEmbedPathRanges, findEmbedSheetRanges } from './embed-link-provider';
+import { documentEmbeds, preprocessEmbedsTracked, withEmbedPath, type EmbedResolver } from './embed-preprocess';
+import { scanValues } from './lsp/crossref-language';
+import { convertMdToDocx } from './md-to-docx';
+import { createMarkdownItWithPlugin } from './test-helpers';
+
+const documentPath = '/paper/paper.md';
+const FILES: Record<string, string> = {
+  'intro.md': '# Introduction\n\nHello.\n',
+  'chapter.qmd': '---\ntitle: Own\nformat: html\n---\n\nFrom R.\n\n```{r}\nplot(1)\n```\n',
+  'parts/a.md': 'Part A.\n\n{{< include b.md >}}\n',
+  'parts/b.md': 'Part B.\n',
+  'visits.csv': 'Garden,Visits\nNorth,18\n',
+  'my data/odd.csv': 'A\n1\n',
+};
+const embedResolver: EmbedResolver = {
+  resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file),
+  readFile: path => {
+    const source = FILES[posix.relative('/paper', path)];
+    return source === undefined ? null : new TextEncoder().encode(source);
+  },
+};
+const preview = (markdown: string) => {
+  const md = createMarkdownItWithPlugin();
+  md.manuscriptEmbedResolver = embedResolver;
+  return md.render(markdown, { currentDocument: documentPath });
+};
+const exported = (markdown: string) => convertMdToDocx(markdown, { documentPath, embedResolver });
+/** `markdown` with each include shortcode as the comment that does the same */
+const asComments = (markdown: string) => markdown.replace(/\{\{< include (.*?) >\}\}/g, '<!-- include: $1 -->');
+const bodyXml = async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))
+  // The sections' markers and the revision's ID are new each time
+  .replace(/mm-section-[\w-]+/g, 'mm-section').replace(/w:rsid\w+="\w+"/g, '');
+
+describe('Quarto\'s include shortcode', () => {
+  test.each([
+    ['a section', 'One.\n\n{{< include intro.md >}}\n\nTwo.\n'],
+    ['a table', 'One.\n\n{{< include visits.csv >}}\n\nTwo.\n'],
+    ['a table with options and a quoted path', '{{< include "my data/odd.csv" headers=0 >}}\n'],
+    ['a section that includes another, from its own folder', '{{< include parts/a.md >}}\n'],
+    ['two sections and a table', '{{< include intro.md >}}\n\n{{< include visits.csv >}}\n\n{{< include parts/b.md >}}\n'],
+    ['a section in a note', 'a[^1]\n\n[^1]: {{< include parts/b.md >}}\n'],
+    ['a table after a list and in a style block', '---\nstyles:\n  Box:\n    font: Arial\n---\n\n- a\n\n<!-- style: Box -->\n\nB.\n\n{{< include visits.csv >}}\n\n<!-- /style -->\n'],
+  ])('reads as the comment does, and comes back from Word as written: %s', async (_name, markdown) => {
+    const { docx, warnings } = await exported(markdown);
+    const comment = await exported(asComments(markdown));
+    expect(warnings).toEqual([]);
+    expect(await bodyXml(docx)).toBe(await bodyXml(comment.docx));
+    expect(preview(markdown)).toBe(preview(asComments(markdown)));
+    const back = await convertDocx(docx), same = await convertDocx(comment.docx);
+    expect(asComments(back.markdown)).toBe(same.markdown);
+    expect(back.markdown).toBe(markdown);
+    for (const [path, text] of back.markdownFiles ?? []) expect(text).toBe(FILES[path]);
+  });
+
+  test.each([
+    'Text\n{{< include visits.csv >}}\nmore.', '> quote\n{{< include visits.csv >}}\nmore.', '- item\n{{< include visits.csv >}}\nmore.',
+    '- item\n\n  {{< include visits.csv >}}\n\n  more', '1. a\n{{< include visits.csv >}}\n2. b', '# H\n{{< include visits.csv >}}\n# I',
+    '| a |\n| - |\n| 1 |\n{{< include visits.csv >}}', '    {{< include visits.csv >}}', '{++a\n\n{{< include intro.md >}}\n\nb++}',
+    '<div>\n{{< include visits.csv >}}\n</div>', '```\n{{< include visits.csv >}}\n```\n\n{{< include visits.csv >}}',
+  ])('is read beside other blocks where the comment is: %j', markdown => {
+    const read = (text: string) => preprocessEmbedsTracked(text, embedResolver, documentPath).output;
+    expect(asComments(read(markdown))).toBe(read(asComments(markdown)));
+  });
+
+  test('is read where the comment is in any text', () => {
+    const PIECES = ['\n', '\n', '\n\n', '{{< include visits.csv >}}', '{{< include visits.csv >}}', '{{< include intro.md >}}', 'a', '- ', '1. ', '> ', '  ', '    ',
+      '# ', '| a |\n| - |\n', '+---+\n| a |\n+---+\n', '```\n', '$$\n', '<div>', '</div>', '<pre>', '</pre>', '<table>', '</table>', '{++', '++}', '{>>', '<<}', '[^1]', '[^1]: ', '\\', '`', '===\n', '---\n'];
+    fc.assert(fc.property(fc.array(fc.constantFrom(...PIECES), { maxLength: 12 }), pieces => {
+      const read = (text: string) => preprocessEmbedsTracked(text, embedResolver, documentPath);
+      const markdown = pieces.join('');
+      // Text before other text is a paragraph's, where a comment is a block
+      fc.pre(!/>\}\}[ ]*[^ \n]/.test(markdown));
+      const shortcodes = read(markdown), comments = read(asComments(markdown));
+      expect(asComments(shortcodes.output)).toBe(comments.output);
+      expect(shortcodes.lines).toEqual(comments.lines);
+    }), { numRuns: 2000 });
+  });
+
+  test('is text in a comment, whichever of several it is', () => {
+    const markdown = '<!--\n{{< include intro.md >}}\n\n{{< include parts/b.md >}}\n-->\n\n{{< include visits.csv >}}';
+    expect(documentEmbeds(markdown).map(embed => embed.directive.path)).toEqual(['visits.csv']);
+  });
+
+  test('takes a .qmd file, its chunks as code, and gives it back', async () => {
+    const { docx } = await exported('{{< include chapter.qmd >}}\n');
+    expect(await bodyXml(docx)).toContain('plot(1)');
+    const back = await convertDocx(docx);
+    expect(back.markdown).toBe('{{< include chapter.qmd >}}\n');
+    expect(back.markdownFiles?.get('chapter.qmd')).toBe('From R.\n\n```{r}\nplot(1)\n```\n');
+  });
+
+  test('of a missing file is hidden in Word, with a warning, as the comment is', async () => {
+    const { docx, warnings } = await exported('One.\n\n{{< include gone.md >}}\n');
+    expect(warnings.join()).toContain('gone.md');
+    expect((await convertDocx(docx)).markdown).toBe('One.\n\n<!-- include: gone.md -->\n');
+  });
+
+  test('gives the editor its path and sheet to link, on lines that end either way', () => {
+    const line = '{{< include "my data/r.xlsx" sheet=\'Table 1\' >}}';
+    for (const end of ['\n', '\r\n']) {
+      const text = 'A' + end + end + line + end;
+      const at = (range: { startCol: number; endCol: number }) => line.slice(range.startCol, range.endCol);
+      expect(findEmbedPathRanges(text).map(at)).toEqual(['my data/r.xlsx']);
+      expect(findEmbedSheetRanges(text).map(at)).toEqual(['Table 1']);
+      expect(scanValues(text + end + '{{< meta x >}}').map(usage => usage.problem)).toEqual([expect.stringContaining('`meta` shortcode isn\'t supported')]);
+    }
+  });
+
+  test('keeps its spelling with another path, but as a comment where that has a brace', () => {
+    expect(withEmbedPath('  {{< include a.csv headers=2 >}}', 'b c/a.csv')).toBe('  {{< include b c/a.csv headers=2 >}}');
+    expect(withEmbedPath('{{<include "a b.csv">}}', 'c d=e.csv')).toBe('{{<include "c d=e.csv">}}');
+    expect(withEmbedPath('{{< include include.csv >}}', 'x.csv')).toBe('{{< include x.csv >}}');
+    expect(withEmbedPath('{{< include a.csv >}}', '{x}/a.csv')).toBe('<!-- include: {x}/a.csv -->');
+  });
+});
+
+describe('a shortcode that isn\'t read', () => {
+  test.each([
+    ['an include in a sentence', 'See {{< include intro.md >}} here.', 'only on a line of its own'],
+    ['an include in a quote', '> {{< include intro.md >}}', 'only on a line of its own'],
+    ['an include in upper case', '{{< Include intro.md >}}', 'lower case'],
+    ['an include of nothing', '{{< include >}}', 'names no file'],
+    ['Quarto\'s meta', 'By {{< meta author >}}.', 'write `{{< var key >}}`'],
+    ['Quarto\'s embed', '{{< embed notebook.ipynb#fig-a >}}', 'Save the notebook\'s figure'],
+    ['any other', '{{< video https://example.org/a_b_c >}}', 'The `video` shortcode isn\'t supported'],
+    ['a page break with more in it', '{{< pagebreak now >}}', 'A page break is written'],
+  ])('is text, with a warning in Word export, the preview and the editor: %s', async (_name, markdown, reason) => {
+    const shortcode = /\{\{<.*?>\}\}/.exec(markdown)![0];
+    const { docx, warnings } = await exported(markdown);
+    expect(warnings).toEqual([expect.stringContaining(reason)]);
+    expect((await bodyXml(docx)).replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')).toContain(shortcode);
+    expect(preview(markdown)).toContain('class="mm-missing-value"');
+    expect(scanValues(markdown).map(({ start, end, problem }) => [markdown.slice(start, end), problem])).toEqual([[shortcode, expect.stringContaining(reason)]]);
+    // Import keeps it as the text it is, the same each time
+    const back = (await convertDocx(docx)).markdown;
+    expect((await convertDocx((await exported(back)).docx)).markdown).toBe(back);
+  });
+
+  test('has no warning in code or after a backslash', async () => {
+    for (const markdown of ['`{{< meta x >}}`', '\\{{< meta x >}}', '```\n{{< include intro.md >}}\n```']) {
+      expect((await exported(markdown)).warnings).toEqual([]);
+      expect(scanValues(markdown)).toEqual([]);
+    }
+  });
+});
+
+describe('an include someone typed in Word', () => {
+  const INCLUDE = '{{< include /abs/secret.csv >}}';
+  const run = (text: string, properties = '') => '<w:r><w:rPr>' + properties + '</w:rPr><w:t xml:space="preserve">'
+    + text.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</w:t></w:r>';
+  async function imported(paragraph: string): Promise<string> {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('X\n')).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace('<w:p ', '<w:p>' + paragraph + '</w:p><w:p '));
+    return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+  }
+
+  test('is text, so the next export reads no file for it', async () => {
+    expect(await imported(run(INCLUDE))).toBe('\\' + INCLUDE + '\n\nX\n');
+    expect(await imported(run('a') + '<w:r><w:br/></w:r>' + run(INCLUDE))).toContain('\n\\' + INCLUDE);
+  });
+
+  test('wherever Word splits it into runs', async () => {
+    for (let at = 1; at < INCLUDE.length; at++) {
+      for (const properties of ['<w:b/>', '<w:lang w:val="fr-FR"/>', '<w:color w:val="FF0000"/>']) {
+        const markdown = await imported(run(INCLUDE.slice(0, at)) + run(INCLUDE.slice(at), properties));
+        expect(documentEmbeds(markdown)).toEqual([]);
+      }
+    }
+  });
+});

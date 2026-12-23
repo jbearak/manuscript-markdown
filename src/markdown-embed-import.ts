@@ -5,7 +5,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'path';
 import { lstatSync, mkdirSync, writeFileSync } from 'fs';
 import { readlink, realpath } from 'fs/promises';
 import { canonicalPath } from './bibliography-paths';
-import { MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
 import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
@@ -58,7 +58,7 @@ export function sectionNoteLabels(metadata: MarkdownEmbeds): Set<string> {
  * for import. Check the joined path, so parts/a.md may include ../b.md. */
 function sectionPath(directory: string, relative: string): string | undefined {
   const path = relative.replace(/\\/g, '/');
-  if (path.startsWith('/') || !/\.md$/i.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
+  if (path.startsWith('/') || !MARKDOWN_FILE_RE.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
   const name = posix.join(directory, path);
   if (name.length > 1024 || name.split('/').some(part =>
     part.startsWith('.') || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
@@ -357,7 +357,7 @@ function splitSections(
         if (free) break;
       }
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
-      file = frame.file.slice(0, -3) + '.imported' + (occurrence > 1 ? '-' + occurrence : '') + '.md';
+      file = frame.file.replace(MARKDOWN_FILE_RE, extension => '.imported' + (occurrence > 1 ? '-' + occurrence : '') + extension.toLowerCase());
     }
     if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     files.set(file, body);
