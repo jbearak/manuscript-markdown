@@ -31,7 +31,7 @@ describe('the sentence around a changed value', () => {
   });
 
   test('goes past the period of an abbreviation of capitals, in emphasis or in brackets', () => {
-    for (const text of ['In Washington, D.C. the rate that the U.N. Population Division gives is ' + A + '.', 'Calls after 5 p.m. CET rose to ' + A + '.', 'What Smith *et al.* 2020 report is ' + A + '.', 'The rate (in the U.S.) 2020 is ' + A + '.', 'As **Fig. 2** and *Sec.* 4 show, it is ' + A + '.', 'The "Dr. Smith" rate of J.S. Mill, Ph.D. Student, is ' + A + '.', 'It fell to an avg. ' + A + '.', 'To "Do you want more?" ' + A + ' said yes.', 'As Sec. 4 shows, it is ' + A + '.', 'Run `x. Y` for ' + A + '.', 'It {--fell. Then it--} rose to ' + A + '.']) {
+    for (const text of ['In Washington, D.C. the rate that the U.N. Population Division gives is ' + A + '.', 'Calls after 5 p.m. CET rose to ' + A + '.', 'What Smith *et al.* 2020 report is ' + A + '.', 'The rate (in the U.S.) 2020 is ' + A + '.', 'As **Fig. 2** and *Sec.* 4 show, it is ' + A + '.', 'The "Dr. Smith" rate of J.S. Mill, Ph.D. Student, is ' + A + '.', 'It fell to an avg. ' + A + '.', 'Per Supp. Table 2 and Sect. 3, incl. 60 at Mt. Sinai, it is ' + A + '.', 'To "Do you want more?" ' + A + ' said yes.', 'As Sec. 4 shows, it is ' + A + '.', 'Run `x. Y` for ' + A + '.', 'It {--fell. Then it--} rose to ' + A + '.']) {
       expect(sentences('Before. ' + text + ' After.\n')).toEqual([[A, text.replace(A, '0.5')]]);
     }
   });
@@ -74,6 +74,7 @@ describe('the sentence around a changed value', () => {
     expect(sentences('+-----+---------------+\n| Old | ' + A + ' |\n+-----+---------------+\n')).toEqual([[A, 'Old | 0.5']]);
     expect(sentences('+------+------------------+\n| Old  | The rate rose to |\n|      | ' + A + ',   |\n|      | either way.      |\n+------+------------------+\n| New  | ' + B + '    |\n+------+------------------+\n: Old is ' + A + '. {#tbl-b}\n'))
       .toEqual([[A, 'Old | The rate rose to 0.5, either way.'], [B, 'New | 1.45'], [A, 'Old is 0.5.']]);
+    expect(sentences('> | Age | N |\n> |---|---|\n> | Old | ' + A + ' |\n')).toEqual([[A, 'Old | 0.5']]);
     expect(sentences('![Rates. It fell to ' + A + '. End.](a.png){#fig-a width=20%}\n')).toEqual([[A, 'It fell to 0.5.']]);
   });
 

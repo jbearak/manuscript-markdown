@@ -24,7 +24,7 @@ const GRID_BORDER = /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/;
 const MARKERS = /^(?:[ \t]*(?:>|#{1,6}[ \t]+|[-+*][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+|\[\^[^\]\s]+\]:[ \t]*|\[![A-Za-z]+\]|:[ \t]+))+/;
 /** What a period may end without ending the sentence: an abbreviation, as
  *  p.m. or Fig., or an initial */
-const ABBREVIATION = /(?:^|[\s([{*_"'\u201c\u2018\u2013\u2014/-])(?:(?:[A-Z][a-z]?\.)*[A-Z]|vs|cf|al|etc|ca|approx|avg|max|min|nos?|vol|pp?|figs?|tab|eqn?s?|refs?|secs?|chap|ch|app|suppl|eds?|est|inc|ltd|co|corp|dept|univ|govt|dr|mr|mrs|ms|prof|st|jr|sr|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$/i;
+const ABBREVIATION = /(?:^|[\s([{*_"'\u201c\u2018\u2013\u2014/-])(?:(?:[A-Z][a-z]?\.)*[A-Z]|vs|cf|al|etc|ca|approx|avg|incl|viz|resp|mt|max|min|nos?|vol|pp?|figs?|tab|eqn?s?|refs?|secs?|sect|arts?|paras?|chap|ch|app|suppl?|eds?|est|inc|ltd|co|corp|dept|univ|govt|dr|mr|mrs|ms|prof|st|jr|sr|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$/i;
 
 /** A paragraph, a cell or a table's row, as offsets, `row` with the parts of
  *  it that aren't one after another, as a grid table's cells of many lines */
@@ -230,7 +230,7 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
       }
       sentence += words(at, end);
       sentence = sentence.replace(/\n(?:[ \t]*>)+/g, '\n');
-      sentences.push({ values, sentence: (block.row ? rowText(sentence) : sentence).replace(/\s+/g, ' ').replace(/ \{[#.][^{}]*\} *$/, '').trim() });
+      sentences.push({ values, sentence: (block.row ? rowText(sentence.replace(/^(?:[ \t]*>)+/, '')) : sentence).replace(/\s+/g, ' ').replace(/ \{[#.][^{}]*\} *$/, '').trim() });
     });
   }
   return { sentences, elsewhere: stale.filter(value => !found.has(value.src)) };
