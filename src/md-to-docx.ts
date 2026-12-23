@@ -136,6 +136,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
 import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup, RESOLVED_MARKER } from './critic-markup';
 import { crossRefLabel } from './citation-syntax';
 import { readValues, resolveValue, usesVar, VALUE_FIELD, type ValueSet } from './values';
+import { paperSections, sectionName } from './value-sections';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
 import { normalizeNewlines } from './newlines';
 import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
@@ -5480,8 +5481,13 @@ export async function convertMdToDocx(
   // Its sections' var shortcodes too, which may be its only ones
   const values = readValues(normalized, options?.documentPath, options?.embedResolver, usesVar(written));
   pushAll(earlyWarnings, values.warnings);
+  // Its sections whose own settings show a value otherwise
+  const conflicts = manuscript ? paperSections({ path: resolve(options!.documentPath!), text: normalized }, values, options!.embedResolver!)
+    .flatMap(({ path, conflict }) => conflict ? [sectionName(resolve(options!.documentPath!), path) + ': ' + conflict.message] : []) : [];
+  pushAll(earlyWarnings, conflicts);
   const state: DocxGenState = {
     values,
+    ...(conflicts.length ? { valueProblems: conflicts } : {}),
     tablePaddingLeft: { left: MAX_EMBED_CELLS },
     commentId: 0,
     comments: [],

@@ -22,7 +22,8 @@ import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, 
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
-import { MAX_VALUES_FILE_BYTES, rdsFilesOf, readsDependency, SCRIPT_GLOB } from './values';
+import { MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
+import { paperRdsFiles } from './value-sections';
 import { createRdsReader, rdsAccessOf, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsFile, type RdsRead } from './rds-values';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -239,7 +240,7 @@ function rdsSettingsChanged(): void {
  *  those it embeds, showing that it does: false where the user cancels */
 async function rdsFilesRead(markdown: string, documentPath: string, embeds = false): Promise<boolean> {
 	const files: RdsFile[] = [
-		...rdsFilesOf(markdown, documentPath, embedResolver).map(path => ({ path, part: 'values' as const })),
+		...paperRdsFiles({ path: documentPath, text: markdown }, embedResolver).map(path => ({ path, part: 'values' as const })),
 		...(embeds ? rdsEmbedsOf(markdown, documentPath, embedResolver) : []).map(path => ({ path, part: 'tables' as const })),
 	];
 	const there = files.find(file => rdsStamp(file.path));
