@@ -963,7 +963,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// A different parent can free a path that forced an inline
 				// import, and files may have appeared while the dialog was open.
 				sections = markdownFileOutput(mdUri.fsPath);
-				if (writeThrough && result.markdownFiles) {
+				if (writeThrough && (result.markdownFiles || result.images)) {
 					for (const [target, isLink] of targets) {
 						if (isLink) await sections.reserveLinkTarget(target.fsPath);
 					}
