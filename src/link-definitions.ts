@@ -2,12 +2,17 @@ import type MarkdownIt from 'markdown-it';
 import type { RuleBlock } from 'markdown-it/lib/parser_block.mjs';
 import reference from 'markdown-it/lib/rules_block/reference.mjs';
 
-// A label, as markdown-it normalizes one, with a key where a citation has
-// its first (see bracketEnd in citation-syntax.ts): right after its [, or
-// after a space in its first item. Not one with a backtick, whose key may be
-// in code. By the text alone, as a document's parsers differ in their inline
-// rules but have to find the same blocks.
-const CITATION_LABEL_RE = /^-?@|^[^;`]*\s-?@[\p{L}\p{N}_]/u;
+// An escape, or a code span
+const LITERAL_RE = /\\\S|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+
+/** Whether a link definition's `label` has a key where a citation has its
+ *  first (see bracketEnd in citation-syntax.ts): right after its [, or after
+ *  a space in its first item, but not in code. By the text alone, as a
+ *  document's parsers differ in their inline rules but have to find the same
+ *  blocks. */
+export function isCitationLabel(label: string): boolean {
+  return label.includes('@') && /^\s*-?@|^[^;]*\s-?@[\p{L}\p{N}_]/u.test(label.replace(LITERAL_RE, 'x'));
+}
 
 /** markdown-it's rule for a link definition, `[label]: url`, which shows
  *  nothing, but for a label with a citation's key in it, which defines no
@@ -26,7 +31,7 @@ export const linkDefinition: RuleBlock = (state, line, end, silent) => {
   }
   if (!read) return false;
   for (const [label, definition] of Object.entries(found)) {
-    if (CITATION_LABEL_RE.test(label)) {
+    if (isCitationLabel(label)) {
       state.line = line;
       return false;
     }

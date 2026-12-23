@@ -30,6 +30,7 @@ describe('a paragraph that starts with a citation and a colon', () => {
     ['no author', '[-@smith2020]: text', '(2020): text'],
     ['a prefix', '[see @smith2020]: text', '(see Smith, 2020): text'],
     ['a prefix and a URL', '[see @smith2020]: https://example.com', '(see Smith, 2020): https://example.com'],
+    ['escaped backticks in a prefix', '[\\`x\\` in @smith2020]: text', '(`x` in Smith, 2020): text'],
     ['a locator', '[@smith2020, p. 3]: text', '(Smith, 2020, p. 3): text'],
     ['two citations', '[see @smith2020; also @doe2021]: text', '(see Smith, 2020; also Doe, 2021): text'],
     ['a list', '- [@smith2020]: text', '(Smith, 2020): text'],
@@ -48,6 +49,10 @@ describe('a paragraph that starts with a citation and a colon', () => {
     expect(scanCitationUsages(markdown)[0]?.key).toBe('smith2020');
   });
 
+  test('is kept with a lone backtick in a prefix', () => {
+    expect(renderWithPlugin('[see ` @smith2020]: text')).toContain('data-citekeys="smith2020');
+  });
+
   test('is kept with a cross-reference', () => {
     expect(renderWithPlugin('[@fig-map]: text')).toContain('@fig-map');
     expect(computeMarkdownRegions('[@fig-map]: text', { inlineBlocks: true }).inlineBlocks).toHaveLength(1);
@@ -57,11 +62,11 @@ describe('a paragraph that starts with a citation and a colon', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-citation-colon-'));
     try {
       mkdirSync(join(dir, 'out'));
-      writeFileSync(join(dir, 'paper.md'), '[@smith2020]: text\n\nA [link][lab].\n\n[lab]: page.html\n');
+      writeFileSync(join(dir, 'paper.md'), '[@smith2020]: page.html\n\nA [link][lab].\n\n[lab]: page.html\n');
       const { exitCode, stderr } = Bun.spawnSync([process.execPath, join(import.meta.dir, 'cli.ts'), join(dir, 'paper.md'), '--to', 'md', '--output', join(dir, 'out', 'paper.md')]);
       expect(stderr.toString()).toBe('');
       expect(exitCode).toBe(0);
-      expect(readFileSync(join(dir, 'out', 'paper.md'), 'utf8')).toBe('[@smith2020]: text\n\nA [link][lab].\n\n[lab]: ../page.html\n');
+      expect(readFileSync(join(dir, 'out', 'paper.md'), 'utf8')).toBe('[@smith2020]: page.html\n\nA [link][lab].\n\n[lab]: ../page.html\n');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
