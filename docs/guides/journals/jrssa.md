@@ -101,7 +101,7 @@ Credit contributors and funders.
 
 ## Prepare the files
 
-- The journal accepts readable references at submission. Try the [JRSS author–date style](https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/journal-of-the-royal-statistical-society.csl). Use UK spelling and check the output against the journal’s current style.
+- The journal accepts readable references at submission. The starter uses the JRSS author–date style. Use UK spelling and check the output against the journal’s current style.
 - In Word, confirm Table 1 is editable and the cross-reference points to it. Cite tables and figures in order. For results that change, [include a Markdown table with its caption](figures-and-tables.md#bring-in-results-from-another-file) to retain the automatic number.
 - Supply a separate file for each figure, with all its panels together. Keep the title and legend in the manuscript, followed by a description starting with **Alt text:**. Check the journal’s file types and resolution rules. It excludes Word and JPEG as figure files.
 - Prepare the data availability statement before acknowledgements. Cite persistent identifiers for data and code in the text and reference list. Deposit the specialist code needed to reproduce results in a public repository or upload it as supplementary material. Explain access restrictions.

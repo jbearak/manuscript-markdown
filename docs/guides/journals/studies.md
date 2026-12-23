@@ -11,7 +11,7 @@ Wiley’s free-format guidelines require an abstract and a legend for every tabl
 
 ## Write the anonymous draft first
 
-The journal uses double-anonymized review. Put author details on a separate title page and keep them out of the manuscript sent to reviewers. This starter uses bundled Chicago author–date for drafting. Check the final references against the journal’s current guidance.
+The journal uses double-anonymized review. Put author details on a separate title page and keep them out of the manuscript sent to reviewers. This starter uses Chicago author–date for drafting. Check the final references against the journal’s current guidance.
 
 The 12 pt body, double spacing, heading weights and 10 pt tables are draft choices. Check readability at the size reviewers will see. [Adjust text and display styles](README.md#format-the-text-tables-and-figures).
 

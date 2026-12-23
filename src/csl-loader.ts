@@ -120,6 +120,11 @@ const BUNDLED_STYLE_ENTRIES: ReadonlyArray<BundledStyleEntry> = [
     zoteroId: ZOTERO_STYLE_PREFIX + 'nlm-citation-sequence-brackets',
   },
   { name: 'harvard-cite-them-right', label: 'Harvard (Cite Them Right)' },
+  { name: 'american-physics-society', label: 'APS (American Physical Society)' },
+  { name: 'elsevier-vancouver', label: 'Elsevier (Vancouver)' },
+  { name: 'journal-of-the-royal-statistical-society', label: 'JRSS (Journal of the Royal Statistical Society)' },
+  { name: 'perspectives-on-sexual-and-reproductive-health', label: 'Perspectives on Sexual and Reproductive Health' },
+  { name: 'pnas', label: 'PNAS (Proceedings of the National Academy of Sciences)' },
 ];
 
 const BUNDLED_STYLE_BY_NAME = new Map<string, BundledStyleEntry>();
