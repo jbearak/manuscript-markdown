@@ -91,7 +91,7 @@ In `parts/results.md`, give that table a label.
 : Visits by garden {#tbl-visits}
 ```
 
-Preview or export **the parent** to see the whole paper. The sections share one bibliography, footnote numbering, and figure and table numbering. Use unique note and caption labels across the paper. Only the parent’s YAML applies. A section can have its own YAML for use when you open it alone. If the paper takes [numbers from your analysis](../values.md), put `values: ../paper.md` there, and the section shows them as the paper does.
+Preview or export **the parent** to see the whole paper. The sections share one bibliography, footnote numbering, and figure and table numbering. Use unique note and caption labels across the paper. Only the parent’s YAML applies. A section can have its own YAML for use when you open it alone. If the paper takes [numbers from your analysis](../values.md), put `values: paper.md` in `intro.md` and `values: ../paper.md` in `parts/results.md`, and each section shows them as the paper does.
 
 In VS Code, keep the parent open to get figure and table label suggestions and reference checks across sections. Lock the preview to the parent while you edit a section. Preview and export both pick up unsaved edits.
 
