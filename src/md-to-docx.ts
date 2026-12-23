@@ -1592,7 +1592,51 @@ function holdsOtherLink(run: MdRun, href: string): boolean {
     runs?.some(inner => inner.href !== undefined && inner.href !== href || holdsOtherLink(inner, href)));
 }
 
+/** Marks each citation in a paragraph's runs with whether it starts its
+ *  line or has whitespace before it, `space` being so before the first, and
+ *  returns it after the last. What's deleted, and comments, are passed
+ *  over. The runs of a tracked change or highlight are marked with the
+ *  paragraph's, so their own generateRuns call keeps those marks. The
+ *  preview's is markCitationSpaces in manuscript-markdown-plugin.ts. */
+function markCitationSpaces(runs: MdRun[], space = true): boolean {
+  const inner = (innerRuns: MdRun[] | undefined, text: string) => {
+    if (innerRuns?.length) space = markCitationSpaces(innerRuns, space);
+    else if (text) space = /\s$/.test(text);
+  };
+  for (const run of runs) {
+    switch (run.type) {
+      case 'text':
+        if (run.value || run.crossRef) space = false;
+        else if (run.text) space = /\s$/.test(run.text);
+        break;
+      case 'softbreak':
+      case 'hardbreak':
+        space = true;
+        break;
+      case 'citation':
+        run.afterSpace ??= space;
+        space = false;
+        break;
+      case 'critic_add':
+      case 'critic_highlight':
+      case 'critic_comment':
+        inner(run.innerRuns, run.text);
+        break;
+      case 'critic_sub':
+        inner(run.newRuns, run.newText || '');
+        break;
+      case 'math':
+      case 'image':
+      case 'footnote_ref':
+        space = false;
+        break;
+    }
+  }
+  return space;
+}
+
 export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: MdToDocxOptions, bibEntries?: Map<string, BibtexEntry>, citeprocEngine?: CiteprocEngine): string {
+  markCitationSpaces(inputRuns);
   let xml = '';
   for (let ri = 0; ri < inputRuns.length; ri++) {
     const run = inputRuns[ri];
