@@ -27,7 +27,8 @@ import { HashFilter, isPlace, keyHash, Meeting, NO_HASH, NodeMarks, PlaceBits, r
 import { KeysTwice } from './value-twice';
 import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
-import { embedOptionStart, type EmbedResolver } from './embed-preprocess';
+import { normalizeNewlines } from './newlines';
+import { embedOptionStart, MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import { isRds, rdsBlocked } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
 import type { ValueShortcode } from './inline-syntax';
@@ -283,11 +284,99 @@ function readListed(resolver: EmbedResolver, absolute: string): ValueFileRead {
   }
 }
 
-/** The .rds files `markdown`'s frontmatter lists, resolved, which export
- *  waits for R to read (see RdsReader) */
-export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative'>): string[] {
+/** The .rds files `markdown`'s frontmatter lists, or the paper's it names
+ *  does, resolved, which export waits for R to read (see RdsReader) */
+export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile'>): string[] {
+  const paper = paperOf(markdown, documentPath, resolver);
+  if (paper) return paper.text === undefined ? [] : rdsFilesOf(paper.text, paper.path, resolver);
   return valueFilesOf(markdown).map(file => resolver.resolveRelative(documentPath, file.path))
     .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && all.indexOf(file) === i);
+}
+
+/** The paper a section's `values:` names, as `values: ../paper.md`, whose
+ *  settings it shows its values with, so it needn't repeat them */
+export interface PaperOfSection {
+  /** Its entry in `values:`, the others beside it, and its resolved path */
+  file: ValueFile;
+  others: ValueFile[];
+  path: string;
+  /** Its text, or why it isn't read. One whose `values:` names a paper in
+   *  turn isn't followed, so what a section shows is found in one place. */
+  text?: string;
+  problem?: string;
+}
+
+/** The paper `markdown`, a section at `documentPath`, names, if any */
+export function paperOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile'>): PaperOfSection | undefined {
+  const files = valueFilesOf(markdown);
+  const file = files.find(isPaper);
+  if (!file) return undefined;
+  const path = resolver.resolveRelative(documentPath, file.path);
+  const paper: PaperOfSection = { file, others: files.filter(other => other !== file), path };
+  const no = (problem: string) => ({ ...paper, problem });
+  if (path === resolver.resolveRelative(documentPath, documentPath.replace(/^.*[\\/]/, ''))) return no('is this file, so it gives no values.');
+  if (isForeignNetworkPath(path, documentPath)) return no('is on another computer, so it wasn\'t read.');
+  let data: Uint8Array | null;
+  try { data = resolver.readFile(path, MAX_VALUES_FILE_BYTES); } catch { return no('is too large to read.'); }
+  if (!data) return no('couldn\'t be read.');
+  const text = normalizeNewlines(new TextDecoder().decode(data));
+  const next = valueFilesOf(text).find(isPaper);
+  return next ? no('takes its own values from ' + next.path + ', and only one step is followed. Name that file here.') : { ...paper, text };
+}
+
+function isPaper(file: ValueFile): boolean {
+  return MARKDOWN_FILE_RE.test(file.path);
+}
+
+/** The value-* settings in `markdown`'s frontmatter, each with its line */
+function valueSettings(markdown: string): { name: string; line: number; text: string }[] {
+  const range = frontmatterRange(markdown);
+  if (!range) return [];
+  const first = markdown.slice(0, range.yamlStart).split('\n').length - 1;
+  return markdown.slice(range.yamlStart, range.closingStart).split('\n').flatMap((text, i) => {
+    const name = /^(value-[\w-]+):/.exec(text)?.[1];
+    return name && name !== 'value-strict' ? [{ name, line: first + i, text: text.trim() }] : [];
+  });
+}
+
+/** The values of a section, `markdown`, whose `values:` names `paper`: those
+ *  the paper itself reads, in its format. What the section sets beside that
+ *  is ignored, with a warning, but value-strict, which either may turn on. */
+function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: string, resolver: EmbedResolver, uses: boolean): ValueSet {
+  const given = paper.text === undefined ? readValuesUncached('', undefined, undefined, []) : readValues(paper.text, paper.path, resolver, uses);
+  const issues: ValueIssue[] = [];
+  const { file, others } = paper;
+  const tell = (message: string, line = file.line) => { if (!issues.some(issue => issue.message === message && issue.line === line)) issues.push({ line, message }); };
+  if (paper.problem) tell(file.path + ' ' + paper.problem);
+  // Where a var may use one, as _variables.yml is looked for only then
+  else if (uses && !given.files.length) tell(file.path + ' lists no values files.');
+  const options = Object.keys(file).filter(key => key !== 'path' && key !== 'line');
+  if (options.length) tell(file.path + ' gives its own files and settings, so the options after it are ignored.');
+  for (const other of others) tell(other.path + ' isn\'t read, as ' + file.path + ' gives the values files. List it there.', other.line);
+  for (const { name, line } of valueSettings(markdown)) tell(name + ' is ignored here, as ' + file.path + ' gives the settings. Set it there.', line);
+  // The paper's own warnings, which name its files as it writes them
+  for (const warning of given.warnings) tell('In ' + file.path + ': ' + warning);
+  const own: ValueSet = { strict: undefined } as ValueSet;
+  readValueFormat(markdown, Object.assign(own, { format: {}, warnings: [] }));
+  for (const warning of own.warnings) if (warning.startsWith('value-strict')) tell(warning);
+  // The paper's set, which others may share, under what is the section's own
+  return Object.assign(Object.create(given) as ValueSet, {
+    issues,
+    warnings: issues.map(issue => issue.message),
+    dependencies: [paper.path, ...given.dependencies],
+    unread: paper.problem ? [file.path] : given.unread,
+    strict: given.strict || own.strict,
+  });
+}
+
+/** What `markdown`, at `documentPath`, shows its values by, to tell whether
+ *  two documents' settings are alike without reading their files */
+export function valueSettingsKey(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative'>): string {
+  const at = (path: string) => resolver.resolveRelative(documentPath, path);
+  return JSON.stringify([
+    valueFilesOf(markdown).map(({ path, from, line: _, ...options }) => [at(path), from?.map(at), Object.entries(options).sort()]),
+    valueSettings(markdown).map(setting => setting.text).sort(),
+  ]);
 }
 
 /** The last set read, by its frontmatter, document and files' bytes, which
@@ -317,8 +406,15 @@ let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedReso
  *  and files are the same. `uses`, whether a var shortcode is used, where
  *  `markdown` isn't all the text that may hold one, as a paper's sections
  *  or a .docx's fields, decides whether a Quarto project's _variables.yml
- *  is looked for. */
+ *  is looked for. Where `values:` names a Markdown file, the set is that
+ *  paper's (see valuesOfPaper). */
 export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, uses = usesVar(markdown)): ValueSet {
+  const paper = documentPath && resolver && paperOf(markdown, documentPath, resolver);
+  if (paper) {
+    const set = valuesOfPaper(markdown, paper, documentPath, resolver, uses);
+    noteDependencies(documentPath, set);
+    return set;
+  }
   const range = frontmatterRange(markdown);
   const frontmatter = range ? markdown.slice(0, range.closingStart) : '';
   let files = valueFilesOf(markdown);

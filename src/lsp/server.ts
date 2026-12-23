@@ -4,7 +4,7 @@ import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
-import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
+import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, preprocessEmbeds, type LineOrigin } from '../embed-preprocess';
 import { createEmbedFileCache } from '../embed-file-cache';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
@@ -47,7 +47,9 @@ import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getC
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
 import { rdsTables } from '../rds-tables';
 import { isRds, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsBlocked, rdsStamp, readingRds, type RdsAccess, type RdsFile, type RdsJson, type RdsPart, type RdsRead } from '../rds-values';
-import { FROM_FILE, readValues, resolveValue, usesVar, type ValueSet } from '../values';
+import { FROM_FILE, paperOf, readValues, resolveValue, usesVar, type ValueSet } from '../values';
+import { shownIn } from '../value-resolve';
+import { sectionConflict } from '../value-sections';
 import { frontmatterRange } from '../frontmatter';
 import { findNoteAt, findNoteReferences, scanNoteDefinitions } from './footnote-language';
 
@@ -464,6 +466,8 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 			cslChanged = true;
 		}
 		if (VALUES_FILE_URI.test(change.uri) || SCRIPT_URI.test(change.uri)) valuesFileChanged(uriToFsPath(change.uri), change.type !== FileChangeType.Changed);
+		// A paper whose values a section shows (see paperOf)
+		else if (MARKDOWN_FILE_RE.test(change.uri)) valuesFileChanged(uriToFsPath(change.uri), false);
 	}
 	if (bibChanged) openDocumentVersion++;
 	// When a CSL or bib file is added/changed, revalidate all open markdown
@@ -662,11 +666,11 @@ connection.onCodeAction(params => {
 	const uri = params.textDocument.uri;
 	const doc = documents.get(uri);
 	if (!doc || !isMarkdownUri(uri, doc.languageId)) return [];
-	const { set, listed } = valuesFor(doc);
+	const { set, listed, own } = valuesFor(doc);
 	const text = doc.getText();
 	const nearMisses = scanValues(text).filter(usage => usage.fix);
 	if (!set.issues.some(issue => issue.fix) && !nearMisses.length) return [];
-	return findValueProblems(text, set, nearMisses, listed).flatMap(problem => {
+	return findValueProblems(text, set, nearMisses, listed, own).flatMap(problem => {
 		if (!problem.fix || problem.end < doc.offsetAt(params.range.start) || problem.start > doc.offsetAt(params.range.end)) return [];
 		const range = Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end));
 		return [{ title: problem.fixTitle ?? 'Quote the value template', kind: 'quickfix', edit: { changes: { [uri]: [{ range, newText: problem.fix }] } } }];
@@ -1433,9 +1437,10 @@ function recheckStale(uri: string, set: ValueSet): void {
 	staleRecheck.set(uri, timer);
 }
 
-/** The values `doc`'s shortcodes show, and whether it, or the parent it's
- *  a section of, lists files, without which no key is checked */
-function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
+/** The values `doc`'s shortcodes show, whether it, or the parent it's a
+ *  section of, lists files, without which no key is checked, and whether
+ *  they're its own rather than that parent's */
+function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: boolean } {
 	const text = doc.getText();
 	let owner: TextDocument | undefined = listsValueFiles(text) ? doc : undefined;
 	// A section's parent listing none, whose _variables.yml export reads
@@ -1456,9 +1461,17 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
-	const frontmatter = range ? ownerText.slice(range.start, range.end) : '';
+	const { resolver } = createEmbedFileCache({ rdsJson, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() });
+	// With the frontmatter of the paper it names, if any, whose unsaved
+	// edits count
+	const naming = ownerPath ? paperOf(ownerText, ownerPath, resolver) : undefined;
+	const named = naming?.text ?? '';
+	const namedRange = frontmatterRange(named);
+	const frontmatter = (range ? ownerText.slice(range.start, range.end) : '') + (namedRange ? named.slice(namedRange.start, namedRange.end) : '');
 	// A first var shortcode starts the look for _variables.yml
-	const looks = discovering && (usesVar(ownerText) || owner !== doc && usesVar(text));
+	// (its sections' too, of a paper), for a section that names its paper
+	// too, whose _variables.yml it may use
+	const looks = (discovering || !!naming) && (usesVar(ownerText) || owner !== doc && usesVar(text) || usesVar(papers.get(owner)?.assembled ?? ''));
 	// Kept apart by whether it looks, as a paper and its section may
 	// differ, so neither displaces the other's
 	const cacheKey = owner.uri + (looks ? '#looks' : '');
@@ -1469,13 +1482,13 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean } {
 		const changed = changeTimes([...cached.set.files, ...cached.set.dependencies], ownerPath);
 		if (changed.every((time, k) => time === cached.changed[k])) {
 			recheckStale(doc.uri, cached.set);
-			return { set: cached.set, listed: !discovering || cached.set.files.length > 0 };
+			return { set: cached.set, listed: !discovering || cached.set.files.length > 0, own: owner === doc };
 		}
 	}
-	const set = readValues(ownerText, ownerPath, ownerPath ? createEmbedFileCache({ rdsJson }).resolver : undefined, looks || usesVar(ownerText));
+	const set = readValues(ownerText, ownerPath, ownerPath ? resolver : undefined, looks || usesVar(ownerText));
 	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
 	recheckStale(doc.uri, set);
-	return { set, listed: !discovering || set.files.length > 0 };
+	return { set, listed: !discovering || set.files.length > 0, own: owner === doc };
 }
 
 /** A values file changed, was made (`added`) or deleted: read it again
@@ -1503,9 +1516,19 @@ function validateMarkdown(): void {
 /** The diagnostics of the document's values (see findValueProblems) */
 function validateValues(doc: TextDocument): void {
 	const text = doc.getText();
-	const { set, listed } = valuesFor(doc);
+	const { set, listed, own } = valuesFor(doc);
 	const usages = scanValues(text);
-	const problems = findValueProblems(text, set, listed ? usages : usages.filter(usage => usage.problem), listed);
+	const problems = findValueProblems(text, set, listed ? usages : usages.filter(usage => usage.problem), listed, own);
+	const path = uriToFsPath(doc.uri);
+	// Its conflict with each open paper that includes it, which export warns of
+	if (path && listsValueFiles(text)) for (const [parent, paper] of papers) {
+		const parentPath = parent !== doc && paper.files.has(path) && uriToFsPath(parent.uri);
+		// Not a section that includes it in turn, whose paper's settings are used
+		if (!parentPath || [...papers].some(([other, { files }]) => other !== parent && files.has(parentPath) && valuesFor(other).listed)) continue;
+		const { resolver } = createEmbedFileCache({ rdsJson, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() });
+		const conflict = sectionConflict({ path, text }, { path: parentPath, text: parent.getText() }, valuesFor(parent).set, resolver, shownIn(paper), set);
+		if (conflict) problems.push({ start: conflict.offset, end: conflict.offset + 'values'.length, message: conflict.message, severity: 'warning' });
+	}
 	valueDiagnostics.set(doc.uri, problems.map(problem => ({
 		severity: problem.severity === 'warning' ? DiagnosticSeverity.Warning : DiagnosticSeverity.Information,
 		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),
@@ -1517,7 +1540,7 @@ function validateValues(doc: TextDocument): void {
 
 // A paper is in scope while its parent is open. Share the label names,
 // but keep diagnostics and completion edits in each file's own offsets.
-const papers = new Map<TextDocument, { files: Set<string>; labels: Set<string> }>();
+const papers = new Map<TextDocument, { files: Set<string>; labels: Set<string>; assembled: string; origins: LineOrigin[] }>();
 
 function paperLabels(doc: TextDocument): Set<string> | undefined {
 	const file = uriToFsPath(doc.uri);
@@ -1549,8 +1572,23 @@ function updatePaperLabels(doc: TextDocument, text?: string): void {
 			files.add(file);
 			return documents.get(fsPathToUri(file))?.getText();
 		} });
-		const paper = preprocessEmbeds(text, resolver, parent, { markdownOnly: true });
-		if (files.size) papers.set(doc, { files, labels: new Set(scanCrossRefLabels(paper).map(d => d.label)) });
+		const origins: LineOrigin[] = [];
+		const paper = preprocessEmbeds(text, resolver, parent, { markdownOnly: true, origins });
+		if (files.size) papers.set(doc, { files, labels: new Set(scanCrossRefLabels(paper).map(d => d.label)), assembled: paper, origins });
+	}
+	// Those that name this paper for their values, though it doesn't include
+	// them, and the sections of those, by its text as it is in the editor
+	const naming = new Set<TextDocument>();
+	if (parent) for (const [key, { set }] of valueSets) {
+		if (!set.dependencies.includes(parent)) continue;
+		const child = documents.get(key.replace(/#looks$/, ''));
+		const path = child && uriToFsPath(child.uri);
+		if (child && child !== doc && !(path && files.has(path))) naming.add(child);
+	}
+	for (const child of naming) validateValues(child);
+	for (const child of naming.size ? documents.all() : []) {
+		const path = uriToFsPath(child.uri);
+		if (child !== doc && !naming.has(child) && path && !files.has(path) && [...naming].some(paper => papers.get(paper)?.files.has(path))) validateValues(child);
 	}
 	// A sibling's label can change, or the parent can stop including this
 	// section. Refresh open sections without scheduling another tree read.
