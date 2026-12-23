@@ -157,6 +157,30 @@ describe('a format whose parts round to zero', () => {
     expect(shownValue(set, 'x', { format: 'apa-ci' })).toEqual({ text: '0.00, 95% CI [0.00, 0.00]', warning: 'x: `0.0012` and 2 more round to zero in this format. Add digits= or sig= to the shortcode for more digits.' });
     expect(shownValue(set, 'x', { format: 'apa-ci', sig: '2' })).toEqual({ text: '0.0012, 95% CI [0.00040, 0.0020]' });
   });
+
+  // The advice for each placeholder, and what following it shows
+  test.each([
+    ['{p.value}', '0.0', '0.034', '{p.value:p,3}', '0.034'],
+    ['{p}', '0.0', '0.034', '{p:p,3}', '0.034'],
+    ['{std.error}', '0.0', '0.0021', '{std.error:sig=2}', '0.0021'],
+    ['{std.error:percent,0}', '0%', '0.0021', '{std.error:percent,sig=2}', '0.21%'],
+    ['{est:2}', '0.00', '0.0012', '{est:sig=2}', '0.0012'],
+  ])('%s is told to take its own digits, as the shortcode\'s don\'t reach it', (placeholder, zero, number, advised, fixed) => {
+    const shown = (template: string, options = {}) => shownValue(
+      readValues('---\nvalues: t.csv digits=1\nvalue-format-f: "' + template + '"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,std.error,p.value\nx,0.0012,0.0021,0.034\n' })),
+      'x', { format: 'f', ...options });
+    const warned = { text: zero, warning: 'x: `' + number + '` rounds to zero in this format. Give it its own digits in the template, as `' + advised + '`.' };
+    expect(shown(placeholder)).toEqual(warned);
+    expect(shown(placeholder, { digits: '4' })).toEqual(warned);
+    expect(shown(advised)).toEqual({ text: fixed });
+  });
+
+  test('the estimate is still told of the shortcode\'s digits= beside a field that isn\'t', () => {
+    const set = readValues('---\nvalues: t.csv digits=1\nvalue-format-f: "{est} {p.value}"\n---\n', DOC, resolver({ '/paper/t.csv': 'term,estimate,p.value\nx,0.0012,0.034\n' }));
+    const { warning } = shownValue(set, 'x', { format: 'f' });
+    expect(warning).toContain('`0.0012` rounds to zero in this format. Add digits= or sig= to the shortcode');
+    expect(warning).toContain('`0.034` rounds to zero in this format. Give it its own digits in the template, as `{p.value:p,3}`.');
+  });
 });
 
 describe('--check', () => {

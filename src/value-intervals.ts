@@ -481,7 +481,18 @@ export function formattedValue(set: ValueSet, key: string, options: Record<strin
       // A part that rounds to zero is told of once for the format, as
       // style= doesn't apply in one
       const zero = shown.warning && /^`([^`]*)` rounds to (\S+) with (\d+) digits?\./.exec(shown.warning);
-      if (zero) roundsToZero.push(zero[1]);
+      // The shortcode's digits= and sig= don't reach a field's placeholder,
+      // nor one with digits of its own
+      const reached = (token.name === 'est' || token.name === 'lo' || token.name === 'hi') && parts[token.name]
+        && (token.format?.digits === undefined && token.format?.style.sig === undefined || token.format.weak);
+      if (zero && reached) roundsToZero.push(zero[1]);
+      else if (zero) {
+        // sig= never rounds to zero, and p,3 shows < 0.001
+        const spec = readsAsP(result.parts.get(token.name)?.name ?? token.name) ? 'p,3'
+          : (token.format?.style.style === 'percent' ? 'percent,' : '') + 'sig=2';
+        const warning = key + ': `' + zero[1] + '` rounds to zero in this format. Give it its own digits in the template, as `{' + token.name + ':' + spec + '}`.';
+        if (!warnings.includes(warning)) warnings.push(warning);
+      }
       else if (shown.warning && !warnings.includes(shown.warning)) warnings.push(shown.warning);
       if (shown.text === undefined && shown.warning) return fail('{' + token.name + '} can\'t be shown so.');
       chunk = shown.text ?? '';
