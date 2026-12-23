@@ -2,72 +2,125 @@
 // The words around a value, for the CLI's --check: the sentence that shows
 // it, or its table row, with the numbers the files give now, so its author
 // sees where the words, as "rose" or "either way", may no longer be true.
+//
+// Where a paragraph, a cell or a note starts and ends is what export's block
+// parser says (computeMarkdownRegions). Where a sentence ends is a guess that
+// prefers to join two sentences than to cut one short.
 // -----------------------------------------------------------
 
+import { computeMarkdownRegions, type CodeRegion } from './code-regions';
+import { maskFrontmatter } from './frontmatter';
+import { criticSpanAt } from './inline-syntax';
 import { scanValues } from './lsp/crossref-language';
+import { readDocumentParts } from './lsp/notes-as-text';
 import { shownIn, type NamedSections, type NamedText } from './value-resolve';
 import { resolveValue, type ValueSet } from './values';
 import type { StaleValue } from './value-staleness';
 
-/** A line that starts a block of its own: a heading, a list item, a note, a
- *  table's caption, or a container's or code's fence */
-const BLOCK_START = /^[ \t]*(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\s]+\]:|:[ \t]|:::|```|~~~|<!--|\{\{<[ \t]*(?:include|pagebreak)\b)/;
-/** A pipe or grid table's line, which no paragraph goes on from or into */
-const TABLE_LINE = /^[ \t]*(?:\||\+[-=:+]+\+[ \t]*$)/;
+/** A line that's no text of the paragraph it touches */
+const NO_TEXT = /^[ \t]*(?::::|<!--|\{\{<[ \t]*(?:include|pagebreak)\b)/;
+const GRID_BORDER = /^[ \t]*\+(?:[-=:]+\+)+[ \t]*$/;
 /** The marks before a block's words, a figure's caption's too */
-const MARKERS = /^(?:[ \t]*(?:>|#{1,6}[ \t]+|[-+*][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+|\[\^[^\]\s]+\]:[ \t]*|:[ \t]+))+/;
-/** What a period may end without ending the sentence, before a capital or a
- *  number: an abbreviation, or an initial */
-const ABBREVIATION = /(?:^|[\s([])(?:[A-Z]|vs|cf|al|e\.g|i\.e|etc|ca|approx|no|nos|vol|pp?|figs?|tab|eqs?|refs?|dr|mr|mrs|ms|prof|st|jr|sr|u\.s|u\.k|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$/i;
+const MARKERS = /^(?:[ \t]*(?:>|#{1,6}[ \t]+|[-+*][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,9}[.)][ \t]+|\[\^[^\]\s]+\]:[ \t]*|\[![A-Za-z]+\]|:[ \t]+))+/;
+/** What a period may end without ending the sentence: an abbreviation, as
+ *  p.m. or Fig., or an initial */
+const ABBREVIATION = /(?:^|[\s([{*_"'\u201c\u2018])(?:(?:[A-Z]\.)*[A-Z]|vs|cf|al|etc|ca|approx|nos?|vol|pp?|figs?|tab|eqs?|refs?|secs?|chap|ch|app|suppl|eds?|est|inc|ltd|co|corp|dept|univ|govt|dr|mr|mrs|ms|prof|st|jr|sr|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$/i;
 
-/** The block of `text` around `at`, as offsets: the lines of its paragraph,
- *  or a table row's one line */
-function blockAt(text: string, at: number): { start: number; end: number; row: boolean } {
-  const lineStart = (from: number) => from === 0 ? 0 : text.lastIndexOf('\n', from - 1) + 1;
-  const lineEnd = (from: number) => { const end = text.indexOf('\n', from); return end < 0 ? text.length : end; };
-  const words = (start: number) => text.slice(start, lineEnd(start)).replace(/^(?:[ \t]*>)+[ \t]?/, '');
-  let start = lineStart(at), end = lineEnd(at);
-  // A line with a | of its own, as a pipe or grid table's row
-  if (TABLE_LINE.test(words(start)) || isPipeRow(text, start, lineStart, words)) return { start, end, row: true };
-  while (start > 0 && !BLOCK_START.test(words(start))) {
-    const before = lineStart(start - 1);
-    if (!words(before).trim() || TABLE_LINE.test(words(before)) || /^[ \t]*(?:#{1,6}[ \t]|```|~~~|:::|<!--)/.test(words(before))) break;
-    start = before;
-  }
-  // A heading is one line
-  if (/^[ \t]*#{1,6}[ \t]/.test(words(start))) return { start, end, row: false };
-  while (end < text.length && words(end + 1).trim() && !BLOCK_START.test(words(end + 1)) && !TABLE_LINE.test(words(end + 1))) end = lineEnd(end + 1);
-  return { start, end, row: false };
+/** A paragraph, a cell or a table's row, as offsets, `row` with the parts of
+ *  it that aren't one after another, as a grid table's cells of many lines */
+interface Block { start: number; end: number; row?: boolean; sentences?: CodeRegion[] }
+
+/** The blocks of `text` that hold words, in order. `text` has its comments
+ *  and shortcodes masked, so that nothing in them ends or starts one. */
+function blocksOf(text: string): { blocks: Block[]; code: CodeRegion[] } {
+  const blocks: Block[] = [];
+  const code: CodeRegion[] = [];
+  readDocumentParts(text, (source, offset) => {
+    const regions = computeMarkdownRegions(source, { html: 'all', inlineBlocks: 'separate', includeTables: true });
+    const add = (start: number, end: number, row?: boolean) => { if (end > start) blocks.push({ start: offset(start), end: offset(end), row }); };
+    for (const { start, end } of regions.codeRegions) code.push({ start: offset(start), end: offset(end) });
+    const lineEnd = (at: number, max: number) => { const end = source.indexOf('\n', at); return end < 0 || end > max ? max : end; };
+    for (const table of regions.tableRegions) {
+      for (let at = table.start, end; at < table.end; at = end + 1) {
+        end = lineEnd(at, table.end);
+        // A caption right below its table, which export takes from it
+        add(at, end, !/^[ \t]*:[ \t]/.test(source.slice(at, end)));
+      }
+    }
+    let table = 0;
+    for (const block of regions.inlineBlocks) {
+      while (table < regions.tableRegions.length && regions.tableRegions[table].end <= block.start) table++;
+      if (regions.tableRegions[table]?.start <= block.start) continue;
+      // Its text, and each row of a grid table, which touch no others
+      let from = block.start, border = -1;
+      for (let at = block.start, end; at < block.end; at = end + 1) {
+        end = lineEnd(at, block.end);
+        const line = source.slice(at, end).replace(/^(?:[ \t]*>)+/, '');
+        const isBorder = GRID_BORDER.test(line);
+        if (!isBorder && !NO_TEXT.test(line) && !(border >= 0 && !line.trimStart().startsWith('|'))) continue;
+        if (isBorder) {
+          add(from, at, border >= 0);
+          border = at;
+          from = end + 1;
+        } else if (border >= 0) {
+          // Past the grid's last border
+          border = -1;
+          from = NO_TEXT.test(line) ? end + 1 : at;
+        } else {
+          add(from, at);
+          from = end + 1;
+        }
+      }
+      add(from, block.end);
+    }
+  });
+  return { blocks: blocks.sort((a, b) => a.start - b.start), code };
 }
 
-/** Whether the line at `start` is a row of a pipe table written without a |
- *  at its start: one with a |, whose block has a line of dashes and | */
-function isPipeRow(text: string, start: number, lineStart: (from: number) => number, words: (start: number) => string): boolean {
-  if (!words(start).includes('|')) return false;
-  for (let at = start; ;) {
-    const line = words(at);
-    if (!line.trim()) return false;
-    if (line.includes('|') && /^[ \t|:-]*-[ \t|:-]*$/.test(line)) return true;
-    if (at === 0) break;
-    at = lineStart(at - 1);
+/** The comments of `text`, and the marks of the text they're on, outside code */
+function commentsIn(text: string): CodeRegion[] {
+  const out: CodeRegion[] = [];
+  if (!/\{(?:>>|[#/])/.test(text)) return out;
+  const state = { src: text, posMax: text.length };
+  const code = computeMarkdownRegions(text, {
+    html: 'all', inlineBlocks: true,
+    onInlineMarker(at) {
+      const span = criticSpanAt(state, at);
+      return span?.kind === 'comment' ? span.end : undefined;
+    },
+  }).codeRegions;
+  let next = 0;
+  for (const { index } of text.matchAll(/\{(?=>>|[#/]|x\})/g)) {
+    if (index < (out.at(-1)?.end ?? 0)) continue;
+    while (next < code.length && code[next].end <= index) next++;
+    if (code[next]?.start <= index) continue;
+    const span = criticSpanAt(state, index);
+    if (span?.kind === 'comment' || span?.kind === 'range_end' || span?.kind === 'range_start' && !span.id.startsWith('#')) out.push({ start: index, end: span.end });
   }
-  // The header row, whose dashes are on the next line
-  const next = text.indexOf('\n', start);
-  return next >= 0 && /^[ \t|:-]*-[ \t|:-]*$/.test(words(next + 1)) && words(next + 1).includes('|');
+  return out;
+}
+
+/** A table row's cells, each joined over its lines */
+function rowText(row: string): string {
+  const cells: string[] = [];
+  for (const line of row.split('\n')) {
+    line.replace(/^[ \t]*\||(?<!\\)\|[ \t]*$/g, '').split(/(?<!\\)\|/).forEach((cell, k) => { cells[k] = ((cells[k] ?? '') + ' ' + cell.trim()).trim(); });
+  }
+  return cells.join(' | ');
 }
 
 /** The sentences of `text`, as offsets, where no period in a bracket ends
- *  one, as a citation's `p. 4` */
-function sentencesOf(text: string): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [];
+ *  one, as a citation's `p. 4` or a tracked change's */
+function sentencesOf(text: string): CodeRegion[] {
+  const out: CodeRegion[] = [];
   let start = 0;
   let from = 0;
   let depth = 0;
-  for (const match of text.matchAll(/[.!?]["'\u201d\u2019)\]*_]*(?=\s+["'\u201c\u2018([*_]*[\p{Lu}\d])/gu)) {
+  for (const match of text.matchAll(/[.!?]["'\u201d\u2019)\]}*_]*(?=\s+["'\u201c\u2018([{*_]*[\p{Lu}\d])/gu)) {
     const end = match.index + match[0].length;
-    for (const c of text.slice(from, end)) depth = c === '(' || c === '[' ? depth + 1 : c === ')' || c === ']' ? Math.max(0, depth - 1) : depth;
+    for (const c of text.slice(from, end)) depth = '([{'.includes(c) ? depth + 1 : ')]}'.includes(c) ? Math.max(0, depth - 1) : depth;
     from = end;
-    if (depth || match[0] === '.' && ABBREVIATION.test(text.slice(start, end))) continue;
+    if (depth || match[0][0] === '.' && ABBREVIATION.test(text.slice(Math.max(start, match.index - 40), match.index + 1))) continue;
     out.push({ start, end });
     start = end;
   }
@@ -91,51 +144,83 @@ export function changedSentences(paper: NamedText, stale: readonly StaleValue[],
   for (const source of [paper, ...within?.sections ?? []]) {
     const { text } = source;
     const usages = scanValues(text);
-    // Each shortcode as a number, so none of its characters end a sentence
-    let masked = '', from = 0;
-    for (const { start, end } of usages) {
-      masked += text.slice(from, start) + '0'.repeat(end - start);
-      from = end;
-    }
-    masked += text.slice(from);
+    if (!usages.some(({ start, end }) => bySrc.has(text.slice(start, end)))) continue;
+    // Each shortcode as a number, so none of its characters end a sentence,
+    // and each comment as a word, or as spaces where sentences are told apart
+    let masked = maskFrontmatter(text);
+    const mask = (regions: readonly CodeRegion[], by: string) => {
+      let out = '', from = 0;
+      for (const { start, end } of regions) {
+        if (start < from) continue;
+        out += masked.slice(from, start) + by.repeat(end - start);
+        from = end;
+      }
+      masked = out + masked.slice(from);
+    };
+    mask(usages, '0');
+    const comments = commentsIn(masked);
+    mask(comments, 'x');
+    const { blocks, code } = blocksOf(masked);
+    mask(comments, ' ');
+    mask(code.sort((a, b) => a.start - b.start), '0');
+    /** `text` from `start` to `end` without its comments */
+    let nextComment = 0;
+    const words = (start: number, end: number) => {
+      let out = '';
+      while (nextComment > 0 && comments[nextComment - 1].end > start) nextComment--;
+      for (; nextComment < comments.length && comments[nextComment].start < end; nextComment++) {
+        const comment = comments[nextComment];
+        if (comment.end <= start) continue;
+        out += text.slice(start, Math.max(start, comment.start));
+        start = Math.min(end, comment.end);
+        if (/^[\s.,;:!?)\]]/.test(text.slice(start, start + 1))) out = out.replace(/[ \t]+$/, '');
+      }
+      return out + text.slice(start, end);
+    };
     let done = 0;
-    // The last block's sentences, as a paragraph's values share them
-    let last: { start: number; end: number; sentences: { start: number; end: number }[] } | undefined;
+    let first = 0;
+    let next = 0;
     usages.forEach((usage, i) => {
       if (usage.start < done || !bySrc.has(text.slice(usage.start, usage.end)) || shown && !shown(source, usage)) return;
-      const block = blockAt(masked, usage.start);
-      const { row } = block;
+      while (next < blocks.length && blocks[next].end <= usage.start) next++;
+      // One in raw HTML has only its line
+      const block = blocks[next]?.start <= usage.start ? blocks[next]
+        : { start: text.lastIndexOf('\n', usage.start) + 1, end: text.indexOf('\n', usage.end) < 0 ? text.length : text.indexOf('\n', usage.end), row: true };
       let { start, end } = block;
-      if (!row) {
-        start += MARKERS.exec(masked.slice(start, end))?.[0].length ?? 0;
-        // A figure's caption, without its path
-        const figure = /^[ \t]*!\[([\s\S]*)\]\([^()]*\)(?:\{[^{}]*\})?[ \t]*$/.exec(masked.slice(start, end));
-        if (figure && usage.end <= masked.lastIndexOf('](', end)) {
-          start = masked.indexOf('![', start) + 2;
-          end = start + figure[1].length;
+      if (!block.row) {
+        if (!block.sentences) {
+          start += MARKERS.exec(masked.slice(start, end))?.[0].length ?? 0;
+          // A figure's caption, without its path
+          const figure = /^[ \t]*!\[([\s\S]*)\]\([^()]*\)(?:\{[^{}]*\})?\s*$/.exec(masked.slice(start, end));
+          if (figure && usage.end <= masked.lastIndexOf('](', end)) {
+            start = masked.indexOf('![', start) + 2;
+            end = start + figure[1].length;
+          }
+          const from = start;
+          // Without the > of a quote's next line
+          block.sentences = sentencesOf(masked.slice(start, end).replace(/\n(?:[ \t]*>)+/g, quote => '\n' + ' '.repeat(quote.length - 1)))
+            .map(part => ({ start: from + part.start, end: from + part.end }));
         }
-        if (last?.start !== start || last.end !== end) last = { start, end, sentences: sentencesOf(masked.slice(start, end)) };
-        const sentence = last.sentences.find(part => usage.start < start + part.end)!;
-        end = start + sentence.end;
-        start += sentence.start;
+        ({ start, end } = block.sentences.find(part => usage.start < part.end) ?? block);
       }
       done = end;
       const values: ChangedSentence['values'] = [];
       const listed = new Set<string>();
-      let words = '', at = start;
-      for (let k = usages.findIndex(other => other.start >= start); k < usages.length && usages[k].end <= end; k++) {
+      let sentence = '', at = start;
+      while (usages[first].start < start) first++;
+      for (let k = first; k < usages.length && usages[k].end <= end; k++) {
         const other = usages[k];
         const src = text.slice(other.start, other.end);
-        words += text.slice(at, other.start) + (other.problem ? src : resolveValue(set, other.key, other.options, other.shortcode).text ?? src);
+        sentence += words(at, other.start) + (other.problem ? src : resolveValue(set, other.key, other.options, other.shortcode).text ?? src);
         at = other.end;
         if (k < i || listed.has(src)) continue;
         listed.add(src);
         for (const value of bySrc.get(src) ?? []) values.push({ source, offset: other.start, value });
         if (bySrc.has(src)) found.add(src);
       }
-      words += text.slice(at, end);
-      if (row) words = words.replace(/^[ \t>]*\|?|\|[ \t]*$/g, '');
-      sentences.push({ values, sentence: words.replace(/\n(?:[ \t]*>)+/g, '\n').replace(/\s+/g, ' ').replace(/ \{[#.][^{}]*\} *$/, '').trim() });
+      sentence += words(at, end);
+      sentence = sentence.replace(/\n(?:[ \t]*>)+/g, '\n');
+      sentences.push({ values, sentence: (block.row ? rowText(sentence) : sentence).replace(/\s+/g, ' ').replace(/ \{[#.][^{}]*\} *$/, '').trim() });
     });
   }
   return { sentences, elsewhere: stale.filter(value => !found.has(value.src)) };
