@@ -12,7 +12,7 @@
 - **I use Quarto.** [See what carries over and what's different](guides/quarto.md).
 - **I maintain a bibliography.** [Start with a Zotero collection](guides/bibliographies.md), [add one new reference](guides/bibliographies.md#add-one-new-source) or [choose between Sync and Push](guides/bibliographies.md#choose-where-to-make-corrections).
 - **I’m writing a manual.** [Combine code, callouts and tables](guides/documentation.md), [draw a Mermaid diagram](specification.md#mermaid-diagrams) or [include spreadsheet data](embedded-tables.md).
-- **I need a submission copy.** [Check your journal’s requirements](guides/journals/README.md), [add numbered figures and tables](guides/journals/figures-and-tables.md), [apply a Word template](converter.md#template-support), [check conversion limits](converter.md#known-limitations) or [export a PDF](converter.md#export-to-pdf).
+- **I need a submission copy.** [Start from a journal example](guides/journals/README.md), [add numbered figures and tables](guides/journals/figures-and-tables.md), [apply a Word template](converter.md#template-support), [check conversion limits](converter.md#known-limitations) or [export a PDF](converter.md#export-to-pdf).
 
 ## Quick reference
 
