@@ -80,10 +80,10 @@ To put the whole table in the paper as well, add this on a line of its own. It [
 
 Save the workbook. The preview updates by itself. Export again for a new Word file. One you've already sent keeps its old numbers, and when it comes back, import lists the ones that have changed since.
 
-Two things can go wrong without a warning:
+Check for two things:
 
-- **Rows move.** If you insert a row above row 4, C4 is a different number. Use labels, or check your sentences.
-- **Formulas are out of date.** The paper shows the answers saved in the file. If a script wrote the formulas, they may be 0, or missing, which leaves braces. Let Excel recalculate and save before you export.
+- **Moved rows.** If you insert a row above row 4, C4 is a different number, with no warning. Use labels, or check your sentences.
+- **Out-of-date formulas.** The paper shows the answers saved in the file. If a script wrote the formulas, they may be 0, or missing, which leaves braces. Let Excel recalculate and save before you export.
 
 ## When a coauthor edits the Word file
 
