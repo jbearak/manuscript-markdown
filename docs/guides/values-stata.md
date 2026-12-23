@@ -86,6 +86,8 @@ putexcel A1 = ("name") B1 = ("value") A2 = ("births") B2 = (r(N)) A3 = ("mean_ag
 
 Then `{{< var Numbers.births >}}` gives 189 and `{{< var Numbers.mean_age digits=1 >}}` gives 23.2.
 
+**Rounding.** Don't use `round()` in Stata. Save every digit and let the paper round, so it can warn you when a small number rounds to zero. To set the decimals once for many numbers, save shares and counts in separate workbooks, each with [a `prefix=`](../values.md#listing-files) and [its own `digits=`](../values.md#digits-for-one-file).
+
 **A second model.** Save it on its own sheet with `putexcel set results.xlsx, sheet(Model2) modify`, then write `{{< var Model2.smoke format=est >}}`.
 
 **Odds ratios.** Use `logistic` with a 0/1 outcome, in a workbook of its own.

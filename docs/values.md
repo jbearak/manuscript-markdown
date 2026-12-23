@@ -382,7 +382,9 @@ With `estimate` 41.237 for `age` in the first file, `{{< var age.estimate >}}` s
 
 A shortcode's own `digits=` wins, and rounds the file's number again, so `digits=2` shows 41.24. The file's `digits=` wins over `value-digits`, and `digits=source` keeps that file's digits as written. If it isn't `source` or a number from 0 to 99, it's ignored, with a warning.
 
-It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits.
+Write the files with every digit, and leave the rounding to `digits=`. A number your analysis has rounded to zero gets no warning here, as the file holds only the zero, and a shortcode's `digits=` would round a rounded number again. Split files by the digits they need, as `digits=1` applies to whole numbers too, so a count of 189 shows as 189.0. It can't skip them: R's `write.csv()` writes a share of exactly 57 as `57`, just like a count.
+
+A file's `digits=` works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits.
 
 Neither default changes a number shown as a p-value, with `style=p`, `p2` or `gtsummary`, or by `format=p`, `format=apa` or `format=nejm`. With `digits=1`, `style=p` still shows 0.034 as `0.034` and 0.0004 as `< 0.001`. To change the digits `style=p` shows, write `{{< var age.p.value style=p digits=2 >}}`, or `{p.value:p,2}` in a template. With `format=`, a shortcode's `digits=` changes only the estimate and limits.
 
