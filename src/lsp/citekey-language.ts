@@ -296,7 +296,7 @@ function scanBlankedCitationUsages(source: string, regions: ReturnType<typeof co
 			const ranges: Array<[number, number]> = [];
 			const inline = new md.inline.State(source, md, state.env, []);
 			inline.posMax = block.end;
-			for (let k = source.indexOf('[', block.start); k !== -1 && k < block.end; k = source.indexOf('[', k + 1)) {
+			for (let k = scanText.indexOf('[', block.start); k !== -1 && k < block.end; k = scanText.indexOf('[', k + 1)) {
 				const end = isEscapedAt(source, k) ? -1 : linkTextEnd(inline, k);
 				if (end === -1) continue;
 				ranges.push([k, end]);

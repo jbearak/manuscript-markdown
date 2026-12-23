@@ -359,7 +359,15 @@ function linkAfter(state: StateInline, labelStart: number, close: number): boole
  *  markdown-it's link rule reads one, or -1 for no link */
 export function linkTextEnd(state: StateInline, start: number): number {
   const close = state.md.helpers.parseLinkLabel(state, start, true);
-  return close !== -1 && linkAfter(state, start + 1, close) ? close : -1;
+  if (close === -1) return -1;
+  // Its rule's own reading, whatever the label or address, which ends past
+  // the ] and a character after it, where a citation's or a lone [ doesn't
+  const { pos } = state;
+  state.pos = start;
+  state.md.inline.skipToken(state);
+  const end = state.pos;
+  state.pos = pos;
+  return end > close + 1 ? close : -1;
 }
 
 // What opensLinkPast reads each state's text with: a state of its own,
