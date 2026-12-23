@@ -904,19 +904,21 @@ export function rdsEmbedsOf(markdown: string, documentPath: string, resolver: Em
 export interface MarkdownSection { path: string; text: string }
 
 /** The Markdown files `markdown` includes, and those they do, once each, in
- *  the order export reads them, so a problem in one is told of there */
-export function markdownSectionsOf(markdown: string, documentPath: string, resolver: EmbedResolver): MarkdownSection[] {
-  if (!HAS_EMBED.test(markdown)) return [];
+ *  the order export reads them, so a problem in one is told of there, and
+ *  the paper with them in place, which tells what it reads of them, as an
+ *  include in a comment's text shows nothing */
+export function markdownSectionsOf(markdown: string, documentPath: string, resolver: EmbedResolver): { sections: MarkdownSection[]; assembled: string } {
+  if (!HAS_EMBED.test(markdown)) return { sections: [], assembled: markdown };
   const found = new Map<string, MarkdownSection>();
-  preprocessEmbedsTracked(markdown, {
+  const assembled = preprocessEmbeds(markdown, {
     ...resolver,
     readFile: (path, maxBytes, target) => {
       const data = resolver.readFile(path, maxBytes, target);
       if (data && !found.has(target ?? path)) found.set(target ?? path, { path, text: normalizeNewlines(new TextDecoder().decode(data)) });
       return data;
     },
-  }, documentPath, 0, { markdownOnly: true });
-  return [...found.values()];
+  }, documentPath, { markdownOnly: true });
+  return { sections: [...found.values()], assembled };
 }
 
 function errorHtml(message: string): string {

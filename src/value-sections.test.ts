@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { main } from './cli';
+import { main, nameBeside } from './cli';
 
 // A paper whose values are in files it includes, through the CLI
 let dir: string;
@@ -76,4 +76,25 @@ test('a section\'s value in a Quarto project\'s _variables.yml, which only secti
   write('paper.md', '<!-- include: s.md -->\n');
   write('s.md', 'N = {{< var n >}}\n');
   expect(await run('paper.md', '--strict')).toBe('');
+});
+
+test('a value in a section that a comment\'s text holds, or in its frontmatter, has none', async () => {
+  write('_quarto.yml', '');
+  write('_variables.yml', 'n: 1\nn: 2\n');
+  write('m.csv', 'term,estimate\nwt,2.45\n');
+  write('s.md', '---\ntitle: "{{< var n >}}"\n---\n\nText.\n');
+  write('paper.md', '<!-- include: s.md -->\n');
+  expect(await run('paper.md', '--strict')).toBe('');
+  write('s.md', 'Old {{< var gone.x >}}.\n');
+  for (const include of ['<!-- include: s.md -->', '{{< include s.md >}}']) {
+    write('paper.md', '---\nvalues: m.csv\n---\n\nMain {{< var wt.estimate >}}.\n\n{>>\n' + include + '\n<<}\n');
+    expect(await run('paper.md', '--strict', '--force')).toBe('');
+  }
+});
+
+test('a section is named from the paper\'s folder, or in full where it\'s on another drive', () => {
+  expect(nameBeside('a/paper.md', path.resolve('a/parts/s.md'))).toBe(path.join('a', 'parts', 's.md'));
+  expect(nameBeside('paper.md', path.resolve('../s.md'))).toBe(path.join('..', 's.md'));
+  expect(nameBeside('C:\\p\\paper.md', 'D:\\shared\\s.md', path.win32)).toBe('D:\\shared\\s.md');
+  expect(nameBeside('C:\\p\\paper.md', 'C:\\p\\parts\\s.md', path.win32)).toBe('C:\\p\\parts\\s.md');
 });

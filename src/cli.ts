@@ -485,12 +485,20 @@ async function staleWarning(options: CliOptions, docx: Uint8Array, markdown: str
 }
 
 /** The Markdown files `markdown`, at `inputPath`, includes, each named by
- *  its path from where the command runs, as `inputPath` is */
-async function sectionsOf(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<import('./value-resolve').NamedText[]> {
+ *  its path from where the command runs, as `inputPath` is, and the paper
+ *  with them in place (see markdownSectionsOf) */
+async function sectionsOf(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver): Promise<{ sections: import('./value-resolve').NamedText[]; assembled: string }> {
   const { markdownSectionsOf } = await import('./embed-preprocess');
-  const dir = path.dirname(inputPath);
-  return markdownSectionsOf(markdown, inputPath, resolver)
-    .map(({ path: file, text }) => ({ file: path.join(dir, path.relative(path.resolve(dir), file)), text }));
+  const { sections, assembled } = markdownSectionsOf(markdown, inputPath, resolver);
+  return { sections: sections.map(({ path: file, text }) => ({ file: nameBeside(inputPath, file), text })), assembled };
+}
+
+/** The absolute path `file`, named as `inputPath` is, from where the command
+ *  runs, or as it is where it's on another drive */
+export function nameBeside(inputPath: string, file: string, { dirname, isAbsolute, join, relative, resolve }: path.PlatformPath = path): string {
+  const dir = dirname(inputPath);
+  const from = relative(resolve(dir), file);
+  return isAbsolute(from) ? from : join(dir, from);
 }
 
 /** The warnings of `markdown`'s values, and its sections', each where it is
@@ -498,11 +506,11 @@ async function sectionsOf(markdown: string, inputPath: string, resolver: import(
 async function locatedWarnings(markdown: string, inputPath: string, resolver: import('./embed-preprocess').EmbedResolver) {
   const { readValues, usesVar } = await import('./values');
   const { locatedValueWarnings } = await import('./value-resolve');
-  const sections = await sectionsOf(markdown, inputPath, resolver);
+  const within = await sectionsOf(markdown, inputPath, resolver);
   // Its sections' var shortcodes too, which may be its only ones, as export
   // reads them
-  const set = readValues(markdown, inputPath, resolver, [markdown, ...sections.map(section => section.text)].some(usesVar));
-  return { warnings: locatedValueWarnings(markdown, set, inputPath, sections), strict: !!set.strict };
+  const set = readValues(markdown, inputPath, resolver, usesVar(within.assembled));
+  return { warnings: locatedValueWarnings(markdown, set, inputPath, within), strict: !!set.strict };
 }
 
 /** --check: whether a .docx's values match what the Markdown's files give
@@ -520,10 +528,11 @@ async function runCheckValues(options: CliOptions) {
   const { scanValues } = await import('./lsp/crossref-language');
   const { placeOf } = await import('./value-resolve');
   const places = new Map<string, string>();
-  for (const source of stale?.length ? [{ file: options.inputPath, text: markdown }, ...await sectionsOf(markdown, options.inputPath, fileResolver())] : []) {
+  const changed = new Set(stale?.map(({ src }) => src));
+  for (const source of stale?.length ? [{ file: options.inputPath, text: markdown }, ...(await sectionsOf(markdown, options.inputPath, fileResolver())).sections] : []) {
     for (const usage of scanValues(source.text)) {
       const src = source.text.slice(usage.start, usage.end);
-      if (!places.has(src)) places.set(src, placeOf(source, usage.start));
+      if (changed.has(src) && !places.has(src)) places.set(src, placeOf(source, usage.start));
     }
   }
   for (const { src, shown, now } of stale ?? []) {

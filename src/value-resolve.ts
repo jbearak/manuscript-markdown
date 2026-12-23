@@ -61,10 +61,17 @@ export function placeOf(source: NamedText, offset: number): string {
   return source.file + ':' + before.split('\n').length + ':' + (offset - before.lastIndexOf('\n'));
 }
 
-/** The warnings of `markdown`'s values in `set`, and of those in its
- *  `sections`, the files it includes, which show in the same set, each where
- *  it is, in its file, `file` for `markdown`, for the CLI and CI */
-export function locatedValueWarnings(markdown: string, set: ValueSet, file: string, sections: readonly NamedText[] = []): LocatedWarning[] {
+/** The values' shortcodes `text` shows, as written */
+export function valuesShown(text: string): Set<string> {
+  return new Set(scanValues(text).map(({ start, end }) => text.slice(start, end)));
+}
+
+/** The warnings of `markdown`'s values in `set`, and of those in the files
+ *  it includes, `within.sections`, which show in the same set, each where it
+ *  is, in its file, `file` for `markdown`, for the CLI and CI. Not one of a
+ *  section that `within.assembled`, the paper with them in place, doesn't
+ *  show, as where a comment's text holds the include. */
+export function locatedValueWarnings(markdown: string, set: ValueSet, file: string, within?: { sections: readonly NamedText[]; assembled: string }): LocatedWarning[] {
   const paper = { file, text: markdown };
   const out: LocatedWarning[] = [];
   const seen = new Set<string>();
@@ -83,8 +90,10 @@ export function locatedValueWarnings(markdown: string, set: ValueSet, file: stri
   for (const issue of set.issues) add(lineStart(issue.line), issue.message);
   const key = /^values:/m.exec(markdown);
   for (const warning of set.warnings) if (!issued.has(warning)) add(key ? key.index : 0, warning);
-  for (const source of [paper, ...sections]) {
+  const shown = within?.sections.length ? valuesShown(within.assembled) : undefined;
+  for (const source of [paper, ...within?.sections ?? []]) {
     for (const usage of scanValues(source.text)) {
+      if (source !== paper && !shown?.has(source.text.slice(usage.start, usage.end))) continue;
       if (usage.problem) { add(usage.start, source.text.slice(usage.start, usage.end) + ': ' + usage.problem, source); continue; }
       for (const warning of resolveValue(set, usage.key, usage.options, usage.shortcode).warnings) add(usage.start, warning, source);
     }
