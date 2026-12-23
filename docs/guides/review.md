@@ -12,7 +12,7 @@ We counted {~~18~>24~~} visits to the {==south garden==}{>>Check the site name.<
 
 Use **Next Change** (`Alt+Shift+J`) and **Previous Change** (`Alt+Shift+K`) to move between annotations. In the preview, **All Markup** shows both counts. **Simple Markup** shows 24 with a margin bar. **No Markup** shows 24 without the bar. **Original** shows 18. Comments remain in all four views.
 
-Sharing a single cloud document instead of exchanging attachments? [Use a OneDrive or SharePoint link on Mac](onedrive-sharepoint.md).
+Sharing a single cloud document instead of exchanging attachments? Use a OneDrive or SharePoint link on [Mac](onedrive-sharepoint-mac.md) or [Windows](onedrive-sharepoint-windows.md).
 
 ## Send the draft
 

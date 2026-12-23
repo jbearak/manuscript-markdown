@@ -33,7 +33,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 | I want to… | Start here |
 | --- | --- |
 | Learn VS Code and Markdown | [Getting started](docs/intro.md) · [Install from a VSIX](docs/intro.md#installing-the-extension) |
-| Review a draft | [Track changes and reply](docs/guides/review.md) · [Share a Word file through OneDrive or SharePoint on Mac](docs/guides/onedrive-sharepoint.md) · [CriticMarkup syntax](docs/criticmarkup.md) |
+| Review a draft | [Track changes and reply](docs/guides/review.md) · [Share a Word file through OneDrive or SharePoint](docs/guides/onedrive-sharepoint.md) · [CriticMarkup syntax](docs/criticmarkup.md) |
 | Write a paper | [Try a citation](docs/guides/research-paper.md) · [Split chapters into files](docs/guides/research-paper.md#writing-a-paper-in-separate-files) |
 | Manage references | [Start with Zotero](docs/guides/bibliographies.md) · [Add a source](docs/guides/bibliographies.md#add-one-new-source) · [Sync corrections](docs/guides/bibliographies.md#sync-corrections-from-zotero) · [Word citation fields](docs/zotero-roundtrip.md) |
 | Put numbers in the text | [From R](docs/guides/values-r.md) · [From Stata](docs/guides/values-stata.md) · [From an Excel table](docs/guides/values-excel.md) · [All options](docs/values.md) |
