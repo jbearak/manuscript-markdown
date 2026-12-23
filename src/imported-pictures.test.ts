@@ -195,4 +195,54 @@ describe('an imported picture', () => {
     const defined = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png)\n\n[r]: ../gone.png\n\n'));
     expect((await imported(defined)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
   });
+
+  /** With a crafted run of hidden text in place of MARK */
+  const planted = (docx: Uint8Array, hidden: string) => edited(docx, (_zip, xml) => xml.replace('MARK', () => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
+    + ('\u200B' + hidden).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>')
+    + '</w:r><w:r><w:t xml:space="preserve">'));
+
+  /** All but that the section's file, which is there, is kept */
+  const pictureWarnings = ({ warnings }: { warnings: string[] }) => warnings.filter(warning => !warning.startsWith('Kept figs/1.md'));
+
+  test.each([
+    ['after a comment', 'Before MARK after.', '<!-- a -->![S](../secret.png)'],
+    ['after a comment, as HTML', 'Before MARK after.', '<!-- a --><img src="../secret.png">'],
+    ['after an empty comment', 'Before MARK after.', '<!-->![S](../secret.png) -->'],
+    ['after a comment and a space', 'MARK after.', ' <!-- a --> ![S](../secret.png)'],
+    ['after a blank line, which ends the comment', 'Before MARK after.', '<!-- a\n\n![S](../secret.png) -->'],
+    ['with a link definition', 'MARK', '<!-- a -->\n\n[r]: ../secret.png\n\n![r]'],
+    ['in a tracked change', 'Before MARK after.', '<!-- a -->{++![S](../secret.png)++}'],
+    ['in a heading', '# MARK', '<!-- a -->![S](../secret.png)'],
+    ['in a table', '| a |\n| --- |\n| x MARK |', '<!-- a -->![S](../secret.png)'],
+    ['in a section', '<!-- include: figs/1.md -->', '<!-- a -->![S](../../secret.png)'],
+  ])('brought in by hidden text %s is said to be outside the folder', async (_where, markdown, hidden) => {
+    put('secret.png', PNG);
+    put('paper/figs/1.md', 'Before MARK after.\n');
+    const docx = await exported(markdown + '\n');
+    expect(pictureWarnings(await imported(docx))).toEqual([]);
+    const back = await imported(await planted(docx, hidden));
+    expect(back.warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../secret.png.');
+    expect(back.written.filter(path => !path.endsWith('.md'))).toEqual([]);
+  });
+
+  test('that a link definition alone in hidden text could name is warned of', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n[r]: ../secret.png'));
+    expect(back.warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: [R]: ../secret.png.');
+  });
+
+  test('outside the paper\'s folder keeps its path past comments that hold images, with no warning', async () => {
+    put('output/x.png', PNG);
+    put('output/my figs/y.png', OTHER);
+    const x = '![A](../output/x.png){#fig-1 width=1 height=1}';
+    const section = '<!-- Old!\n\n![O](../../output/old.png)\n\n-->\n\n![C](../../output/x.png){width=1 height=1}\n\nSee <!-- why! -->![D](<../../output/my figs/y.png>){width=1 height=1}<!-- ![O](../../output/old.png) --> here.\n';
+    const paper = 'Text by me.<!-- ![O](../output/old.png) -->\n\n' + x + '\n\n<!-- ![O](../output/old.png)\n\n[r]: ../output/old.png -->\n\n<!-- a --><img src="../output/old.png"><!-- b -->\n\n'
+      + '- <!-- a! -->![B](../output/x.png){width=1 height=1}\n\n| a |\n| --- |\n| <!-- b! -->![B](../output/x.png){width=1 height=1} |\n\nN.[^1]\n\n<!-- include: figs/1.md -->\n\n[^1]: Note <!-- c! -->![B](../output/x.png){width=1 height=1}\n';
+    put('paper/figs/1.md', section);
+    const docx = await edited(await exported(paper), (_zip, xml) => xml.replace('Text by me.', 'Text by them.'));
+    const back = await imported(docx);
+    expect(pictureWarnings(back)).toEqual([]);
+    expect(back.images).toBeUndefined();
+    expect(back.markdown).toBe(paper.replace('by me', 'by them').replace('figs/1.md', 'figs/1.imported.md'));
+    expect([...back.markdownFiles!.values()]).toEqual([section]);
+  });
 });

@@ -5023,6 +5023,37 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
+/** The paths of the images export reads in `source`, and its link
+ *  definitions, as hasCitations reads its citations */
+export function imagesRead(source: string): { images: string[]; definitions: string[] } {
+  const { cleaned, definitions: notes } = extractFootnoteDefinitions(parseFrontmatter(normalizeNewlines(source)).body);
+  const images: string[] = [];
+  const definitions: string[] = [];
+  const visit = (runs: MdRun[] | undefined): void => {
+    for (const run of runs ?? []) {
+      if (run.type === 'image' && run.imageSrc) images.push(run.imageSrc);
+      visit(run.innerRuns);
+      visit(run.oldRuns);
+      visit(run.newRuns);
+    }
+  };
+  const body = parseMd(preprocessGridTables(cleaned));
+  const links = linkDefinitionsOf.get(body);
+  const read = (tokens: MdToken[]) => {
+    for (const token of tokens) {
+      visit(token.runs);
+      visit(token.tableCaption?.runs);
+      for (const row of token.rows ?? []) for (const cell of row.cells) visit(cell.runs);
+    }
+    for (const [label, link] of Object.entries(linkDefinitionsOf.get(tokens) ?? {})) {
+      if (tokens === body || !links || !Object.hasOwn(links, label)) definitions.push('[' + label + ']: ' + (link as { href: string }).href);
+    }
+  };
+  read(body);
+  for (const note of notes.values()) read(parseMd(preprocessGridTables(note), undefined, false, undefined, links, undefined, true));
+  return { images, definitions };
+}
+
 /** A note reference or a citation that becomes a field, as generateRuns
  *  reaches it (see prescanCitations) */
 type Reached = { label: string; tracked: boolean } | { keys: string[] };
