@@ -12,6 +12,7 @@
         { "include": "#escaped_brace" },
         { "include": "#value" },
         { "include": "#page_break" },
+        { "include": "#include_shortcode" },
         { "include": "#addition" },
         { "include": "#deletion" },
         { "include": "#substitution" },
@@ -179,6 +180,17 @@
 				"1": {"name": "punctuation.definition.page-break.begin.manuscript-markdown"},
 				"2": {"name": "keyword.other.page-break.manuscript-markdown"},
 				"3": {"name": "punctuation.definition.page-break.end.manuscript-markdown"}
+			}
+		},
+		"include_shortcode": {
+			"comment": "Quarto's include, as export reads one alone on its line (see includeShortcode in src/inline-syntax.ts)",
+			"match": "(\\{\\{<)[ \\t]*(include)[ \\t]+([^{}]*?)(>\\}\\})",
+			"name": "meta.include.manuscript-markdown",
+			"captures": {
+				"1": {"name": "punctuation.definition.include.begin.manuscript-markdown"},
+				"2": {"name": "keyword.other.include.manuscript-markdown"},
+				"3": {"name": "string.unquoted.include.manuscript-markdown"},
+				"4": {"name": "punctuation.definition.include.end.manuscript-markdown"}
 			}
 		},
 		"cross_reference": {

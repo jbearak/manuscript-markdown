@@ -44,8 +44,8 @@ describe('text nearly a value\'s shortcode', () => {
     expect(valueNearMissAt('{{< var >}}', 0)).toEqual({ end: 11, message: 'It names no key, so it isn\'t read as a value.' });
   });
 
-  test('is none where no var or cell starts it, or no >}} ends it on its line', () => {
-    expect(valueNearMissAt('{{< pagebreak >}}', 0)).toBeUndefined();
+  test('is none where no name starts it, or no >}} ends it on its line', () => {
+    expect(valueNearMissAt('{{< "x" >}}', 0)).toBeUndefined();
     expect(valueNearMissAt('{{< VAR n\n>}}', 0)).toBeUndefined();
   });
 

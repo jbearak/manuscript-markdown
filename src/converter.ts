@@ -28,7 +28,7 @@ import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
-import { footnoteRefAt, PAGE_BREAK, pageBreakEnd, valueSpanAt } from './inline-syntax';
+import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
@@ -40,7 +40,7 @@ import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
-import { bibliographyHash, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
+import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
@@ -109,8 +109,8 @@ export interface Comment {
   text: string;
   date: string;
   paraId?: string;         // w14:paraId from <w:p> in comments.xml
-  /** Whether its author or text held a comment's opener or closer, which
-   *  inertCommentMarkers broke */
+  /** Whether its author or text held a comment's opener or closer, or an
+   *  include's line, which inertCommentMarkers broke */
   markersBroken?: boolean;
   resolved?: boolean;      // whether its thread is marked resolved
   replies?: CommentReply[];
@@ -1291,12 +1291,10 @@ const TRACKED_BREAK_END_RE = /\n[> \t]*[\uE000-\uF8FF]/g;
  *  after it in its span starts a line */
 const endsLine = (text: string): boolean => text.endsWith('\n') || /\n[> \t]*[\uE000-\uF8FF]$/.test(text);
 
-/** Whether `text` is a page break's shortcode, at `at`, and nothing else, as
- *  one a coauthor typed. Export reads one among other text as text */
-const isPageBreakText = (text: string, at: number): boolean => {
-  const end = pageBreakEnd(text, at);
-  return end !== undefined && !/\S/.test(text.slice(0, at)) && !/\S/.test(text.slice(end));
-};
+/** A shortcode's opening that no value's name follows. An include on a line
+ *  of its own would read a file, and a page break would be one, and the rest
+ *  of either can be in the next run, so each is escaped, whatever it is */
+const OTHER_SHORTCODE_AT = /\{\{<(?![ \t]*(?:var|cell)(?![\w-]))/iy;
 
 /**
  * Word's text as Markdown that reads as that text: a backslash goes before
@@ -1324,7 +1322,10 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
     // Not text nearly one (see valueNearMissAt), which export writes as
     // text, a typo's as an escaped one's, so a typo still warns after a
     // trip through Word, and an escaped one warns, falsely, once back
-    if (c === '{' && next === '{' && text[i + 2] === '<' && (valueSpanAt(text, i) || isPageBreakText(text, i))) escaped.add(i);
+    if (c === '{' && next === '{' && text[i + 2] === '<') {
+      OTHER_SHORTCODE_AT.lastIndex = i;
+      if (OTHER_SHORTCODE_AT.test(text) || valueSpanAt(text, i)) escaped.add(i);
+    }
     if (c === '\\') {
       // Not before a line feed, as a line break's, but before raw HTML's
       // line end (see RAW_LINE_END), which is a line end where the text
@@ -4750,14 +4751,19 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
  *  One past this is read as a point where its range ends */
 const MOST_OPEN_COMMENT_RANGES = 64;
 
+const INCLUDE_LINE_RE = /(?<=[\r\n])[^\S\r\n]*(?:\{(?=\{<[ \t]*include[ \t](?![ \t]*>\}\})[^\r\n{}]*>\}\}[^\S\r\n]*(?:[\r\n]|$))|<(?=!--[^\S\r\n]*(?:embed|include):))/g;
+
 /** A comment's author or text with a zero-width space after the { of each
  *  comment's opener, {>> or {#id>>, and before the } of each <<}. Import
  *  writes a comment's body as its text, with no escapes, which export reads
  *  back as it is, so a <<} in Word's text closed the comment early and the
  *  rest became the body's Markdown: tracked changes, citations and HTML
- *  the document never had, and an opener took a closer from the next */
+ *  the document never had, and an opener took a closer from the next. And
+ *  after the first character of an include's directive, in either spelling,
+ *  that starts a line, where the next export would read its file into the
+ *  comment */
 export function inertCommentMarkers(text: string): string {
-  return text.replace(/\{(?=(?:#[\w-]+)?>>)/g, '{\u200B').replace(/<<\}/g, '<<\u200B}');
+  return text.replace(INCLUDE_LINE_RE, '$&\u200B').replace(/\{(?=(?:#[\w-]+)?>>)/g, '{\u200B').replace(/<<\}/g, '<<\u200B}');
 }
 
 /** Parse word/commentsExtended.xml and return paraId→parentParaId map for reply comments. */
@@ -5233,7 +5239,7 @@ export async function extractEmbedDirectiveMapping(data: Uint8Array | JSZip): Pr
     else if (isMarkdownEmbed(directive)) {
       // This older property only ever describes tables. Before whole
       // sections were supported, .md implied tables-only.
-      mapping.set(index, raw.slice(0, start) + text.slice(0, -3).trimEnd() + ' tables-only=true -->');
+      mapping.set(index, raw.slice(0, start) + text.slice(0, -3).trimEnd() + ' tables-only=true ' + text.slice(-3));
     }
   }
   return mapping.size ? mapping : null;
@@ -15536,7 +15542,7 @@ function detachedTableHtml(html: string): string | undefined | null {
       // An embed's line goes, as export would add its table, but for the end
       // of a comment it's in, which would go on over the table without it
       if (parseEmbedDirective(line)) {
-        if (inComment[k]) texts.push(line.slice(line.indexOf('-->')));
+        if (inComment[k] && line.includes('-->')) texts.push(line.slice(line.indexOf('-->')));
         continue;
       }
       // Which starts a line of its own, an HTML block to its end
@@ -15577,7 +15583,7 @@ function detachedTableHtml(html: string): string | undefined | null {
       const kept: string[] = [];
       for (let m = 0; m < block.length; m++) {
         if (!parseEmbedDirective(block[m])) kept.push(block[m]);
-        else if (inComment[k + m]) kept.push(block[m].slice(block[m].indexOf('-->')));
+        else if (inComment[k + m] && block[m].includes('-->')) kept.push(block[m].slice(block[m].indexOf('-->')));
       }
       push(kept, block[0].trimStart().startsWith('<!--') ? 'comment' : 'html');
       inParagraph = false;
@@ -22917,8 +22923,16 @@ async function convertDocxWith(
     htmlCommentAfterGaps: htmlCommentAfterGapMapping,
     sentinelGaps: sentinelGapMapping,
   };
-  const render = (sectionTable?: SectionTable) => {
+  // The embeds' directives import writes, whose includes are the only live
+  // ones (see escapeOtherIncludes)
+  const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
+  const render = (tableDirective?: SectionTable) => {
     lostInEmbeds.clear();
+    const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {
+      const written = tableDirective(item, raw);
+      if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
+      return written;
+    });
     return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
@@ -23186,12 +23200,16 @@ async function convertDocxWith(
   while (end > 0 && markdown[end - 1] === '\n') end--;
   markdown = markdown.slice(0, end) + '\n';
 
+  for (const directive of restored?.directives ?? []) directives.add(directive);
+  markdown = escapeOtherIncludes(markdown, directives);
+  for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
+
   return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
     ...[...inputs.comments.values()].some(comment => comment.markersBroken)
-      ? ['A comment\'s author or text held {>> or <<}, which would end its comment in Markdown; import put a zero-width space in each.'] : [],
+      ? ['A comment\'s author or text held {>> or <<}, which would end its comment in Markdown, or an include on a line of its own, which the next export would read a file for; import put a zero-width space in each.'] : [],
     ...[...await commentCustomStyles(zip, styleLayouts, contentOptions)].map(name => 'Custom style "' + name + '" is on a comment\'s paragraph, '
       + 'which a comment can\'t keep, as it holds no style directive; import drops it there.')] };
 }

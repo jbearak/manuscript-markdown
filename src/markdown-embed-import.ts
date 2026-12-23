@@ -5,7 +5,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'path';
 import { lstatSync, mkdirSync, writeFileSync } from 'fs';
 import { readlink, realpath } from 'fs/promises';
 import { canonicalPath } from './bibliography-paths';
-import { MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
 import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
@@ -19,6 +19,8 @@ interface Restored {
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
+  /** The sections' directives, as the files have them */
+  directives?: string[];
   warnings: string[];
 }
 
@@ -58,7 +60,7 @@ export function sectionNoteLabels(metadata: MarkdownEmbeds): Set<string> {
  * for import. Check the joined path, so parts/a.md may include ../b.md. */
 function sectionPath(directory: string, relative: string): string | undefined {
   const path = relative.replace(/\\/g, '/');
-  if (path.startsWith('/') || !/\.md$/i.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
+  if (path.startsWith('/') || !MARKDOWN_FILE_RE.test(path) || /[\p{Cc}<>:"|?*]/u.test(path)) return;
   const name = posix.join(directory, path);
   if (name.length > 1024 || name.split('/').some(part =>
     part.startsWith('.') || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return;
@@ -322,6 +324,7 @@ function splitSections(
     for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
   }
   const warnings: string[] = [];
+  const directives: string[] = [];
   const seen = new Set<number>();
   const root: string[] = [];
   const stack = [{ index: -1, file: '', lines: root, prefix: '' }];
@@ -357,7 +360,7 @@ function splitSections(
         if (free) break;
       }
       if (++occurrence > MAX_MARKDOWN_EMBEDS) return;
-      file = frame.file.slice(0, -3) + '.imported' + (occurrence > 1 ? '-' + occurrence : '') + '.md';
+      file = frame.file.replace(MARKDOWN_FILE_RE, extension => '.imported' + (occurrence > 1 ? '-' + occurrence : '') + extension.toLowerCase());
     }
     if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     files.set(file, body);
@@ -367,10 +370,12 @@ function splitSections(
     const indent = parent.prefix ? '' : frame.prefix;
     const relative = file === frame.file ? parseEmbedDirective(directive)!.path.replace(/\\/g, '/')
       : posix.relative(posix.dirname(parent.file), file);
-    parent.lines.push(indent + withEmbedPath(directive, relative));
+    const written = withEmbedPath(directive, relative);
+    directives.push(written);
+    parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, bibliographyHash: metadata.bibliographyHash, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, directives, bibliographyHash: metadata.bibliographyHash, warnings };
 }
 
 /** The CLI and VS Code both choose names before replacing the parent.

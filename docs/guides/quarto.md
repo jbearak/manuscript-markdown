@@ -53,6 +53,7 @@ You can format a result in R, like `difference`, or in the paper, like `smoked`.
 - `@fig-trend` and `@tbl-results`, with `![Caption](trend.png){#fig-trend}` for a figure and `: Caption {#tbl-results}` under a table.
 - Pipe tables, `$x$` math and `[^1]` footnotes.
 - `{{< pagebreak >}}` for a new page.
+- `{{< include methods.md >}}` on a line of its own. It takes a `.qmd` file too, and a table's file, as `{{< include results.xlsx sheet=2 >}}`.
 
 ## What's different
 
@@ -62,7 +63,8 @@ You can format a result in R, like `difference`, or in the paper, like `smoked`.
 | `` `{r} x` `` | Save `x` from the script, then write `{{< var x >}}`. |
 | Figures from chunks | `ggsave("trend.png")` in the script, then `![Caption](trend.png){#fig-trend}` in the paper. |
 | Tables from chunks | [Save them from the script](#tables-from-r) and include the file. |
-| `{{< include methods.md >}}` | `<!-- include: methods.md -->` |
+| Paths in an included file start from the main document's folder | They start from the included file's own folder. |
+| Other shortcodes, as `{{< meta title >}}` and `{{< embed notebook.ipynb >}}` | Not supported. They show as typed, with a warning. |
 | `::: {.callout-note}` | `> [!NOTE]` on one line and `> Your text` on the next. Other `:::` blocks appear as typed. |
 | `@sec-methods` and `@eq-model` | Not supported. Write "see Methods" and delete `{#sec-methods}` from the heading. |
 | `^[An inline footnote]` | `[^1]`, with `[^1]: The note` on a line of its own. |
@@ -80,7 +82,7 @@ rows <- knitr::kable(means, format = "pipe", digits = 0)
 writeLines(c(rows, "", ": Mean birth weight {#tbl-means}"), "means.md")
 ```
 
-In the paper, put `<!-- include: means.md -->` on a line of its own and refer to it as `@tbl-means`. Word numbers it like any other table. For a gtsummary table, use `gtsummary::as_kable(tab, format = "pipe")` as the rows.
+In the paper, put `{{< include means.md >}}` on a line of its own and refer to it as `@tbl-means`. Word numbers it like any other table. For a gtsummary table, use `gtsummary::as_kable(tab, format = "pipe")` as the rows.
 
 ## Move a paper over
 
@@ -88,7 +90,7 @@ In the paper, put `<!-- include: means.md -->` on a line of its own and refer to
 2. Pull the code into a new script with `knitr::purl("paper.qmd", "paper-code.R")`, then delete the chunks from `paper.md`. `purl` overwrites without asking, so pick a name that isn't taken.
 3. Where a chunk made a figure or table, put the image or the include there instead. Keep its label: `#| label: fig-trend` becomes `{#fig-trend}`.
 4. `purl` leaves out inline code. For each `` `{r} ...` `` or `` `r ...` ``, add the result to the list the script saves with `yaml::write_yaml()`, and write `{{< var name >}}` in its place. Name the file under `values:` at the top of the paper.
-5. Preview the paper and look for leftover `:::`, `{{<`, `@sec-` and `@eq-`.
+5. Preview the paper and look for leftover `:::`, `@sec-` and `@eq-`. The Problems panel lists shortcodes that aren't supported.
 
 ## When a coauthor edits the Word file
 

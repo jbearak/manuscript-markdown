@@ -2,7 +2,7 @@
 // export. Apart from extension.ts so its limits can be tested without VS Code.
 import * as fs from 'fs';
 import * as path from 'path';
-import type { EmbedResolver } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedTime } from './git-times';
@@ -75,7 +75,7 @@ export function createEmbedFileCache({
 			noteRead(absolutePath);
 			// Unsaved text belongs to the editor. Never cache it as file
 			// content, so discarding the edits reveals the disk copy.
-			const text = openMarkdown && /\.md$/i.test(absolutePath)
+			const text = openMarkdown && MARKDOWN_FILE_RE.test(absolutePath)
 				? openMarkdown(absolutePath) ?? (target && target !== absolutePath ? openMarkdown(target) : undefined)
 				: undefined;
 			if (text !== undefined) {

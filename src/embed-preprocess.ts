@@ -10,9 +10,9 @@ import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
-import { criticSpanAt } from './inline-syntax';
+import { criticSpanAt, includeShortcode } from './inline-syntax';
 import { tableCaptionSource } from './captions';
-import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt } from './code-regions';
+import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, mergeRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
@@ -142,7 +142,55 @@ const TOO_MANY_CELLS = 'the document’s embeds would hold more than ' + MAX_DOC
 // `-->`, sliced rather than matched: a lazy body before `\s*-->$` retries the
 // whitespace run at each of its characters, quadratic in a long one
 const EMBED_OPEN_RE = /^<!--\s*(?:embed|include):\s*/;
-export const HAS_EMBED = /(?:embed|include):/;
+export const HAS_EMBED = /(?:embed|include):|\{\{<[ \t]*include[ \t]/;
+
+/** Where a directive's path starts in `text`, which starts with it, and
+ *  what it has from there: a comment's, or Quarto's shortcode's, as
+ *  `{{< include methods.md >}}`, which reads the same */
+function directiveBody(text: string): { body: string; start: number } | undefined {
+  const open = EMBED_OPEN_RE.exec(text);
+  if (!open) return includeShortcode(text);
+  return text.endsWith('-->') && text.length - 3 >= open[0].length ? { body: text.slice(open[0].length, -3), start: open[0].length } : undefined;
+}
+
+const isShortcodeLine = (line: string): boolean => /^\s*\{\{</.test(line) && !!includeShortcode(line.trim());
+
+/** `line`, an include shortcode, as an HTML block of its length, so
+ *  Markdown's blocks are read around it as around the comment, which ends a
+ *  paragraph, a list or a quote before it. Not as a comment, whose --> would
+ *  end one around it. */
+function shortcodeAsBlock(line: string): string {
+  const text = line.trim();
+  return line.replace(text, '<?' + ' '.repeat(text.length - 4) + '?>');
+}
+
+/** Whether each line is an include shortcode, but not one in a code span, or
+ *  a comment or tag in a paragraph, over lines, which is their text, as the
+ *  comment form, which starts a block, ends the paragraph instead */
+function shortcodeLines(lines: string[]): boolean[] {
+  const found = lines.map(isShortcodeLine);
+  const text = lines.join('\n');
+  if (!found.includes(true) || !/`|<(?!\s)/.test(text.replace(/\{\{</g, ''))) return found;
+  const { codeRegions, inlineHtmlRegions } = computeMarkdownRegions(text, { html: 'all', inlineHtml: true, inlineBlocks: 'separate' });
+  const inline = mergeRegions([...codeRegions, ...inlineHtmlRegions]);
+  let start = 0;
+  return found.map((is, i) => {
+    const at = start;
+    start += lines[i].length + 1;
+    return is && !isInsideCodeRegion(at, inline);
+  });
+}
+
+/** `text` with each include shortcode export reads as an HTML block (see
+ *  shortcodeAsBlock), its offsets kept, for the editor to parse the rest */
+export function withoutIncludes(text: string): string {
+  if (!/\{\{<[ \t]*include/.test(text)) return text;
+  const lines = text.split(/(\r\n?|\n)/);
+  for (const { line, source, startCol } of documentEmbeds(text)) {
+    if (isShortcodeLine(source)) lines[2 * line] = lines[2 * line].slice(0, startCol) + shortcodeAsBlock(source);
+  }
+  return lines.join('');
+}
 
 const isOptionKeyChar = (c: string): boolean => /[\w-]/.test(c);
 
@@ -165,16 +213,15 @@ export function embedOptionStart(text: string, from = 0): number {
 }
 
 /**
- * Parse an embed directive from an HTML comment string.
+ * Parse an embed directive from an HTML comment string, or an include
+ * shortcode's (see directiveBody).
  * Returns null if the string is not an embed directive.
  */
 export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName: string; startCol: number; endCol: number }>): EmbedDirective | null {
   const trimmed = comment.trim();
-  const open = EMBED_OPEN_RE.exec(trimmed);
-  if (!open || !trimmed.endsWith('-->') || trimmed.length - 3 < open[0].length) return null;
-
-  const body = trimmed.slice(open[0].length, trimmed.length - 3).trim();
-  if (!body) return null;
+  const written = directiveBody(trimmed);
+  const body = written?.body.trim();
+  if (!written || !body) return null;
 
   // A bare path ends at the first key=value option, not at its first space.
   // Quote paths containing text that itself looks like an option.
@@ -185,7 +232,7 @@ export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName:
 
   const result: EmbedDirective = { path };
   if (end < 0) return result;
-  const bodyStart = comment.length - comment.trimStart().length + open[0].length;
+  const bodyStart = comment.length - comment.trimStart().length + written.start;
   let i = quotedPath ? end + 1 : end;
   while (i < body.length) {
     while (i < body.length && /\s/.test(body[i])) i++;
@@ -224,9 +271,11 @@ export function parseEmbedDirective(comment: string, sheets?: Array<{ sheetName:
 }
 
 /** Before restoring a directive from Word, check that it is a single
- * comment. A browser also reads --!> as a closing delimiter. */
+ * comment, or shortcode, which is text where it isn't read. A browser
+ * also reads --!> as a comment's closing delimiter. */
 export function storedEmbedDirective(text: string): EmbedDirective | null {
   if (/[\r\n]/.test(text)) return null;
+  if (includeShortcode(text)) return parseEmbedDirective(text);
   const piece = htmlPieceAt(text, 0);
   return piece.kind === 'comment' && !piece.rest && piece.end === text.length ? parseEmbedDirective(text) : null;
 }
@@ -236,13 +285,22 @@ export function storedEmbedDirective(text: string): EmbedDirective | null {
 export function withEmbedPath(comment: string, path: string): string {
   const old = parseEmbedDirective(comment)!.path;
   if (old === path) return comment;
-  const at = comment.indexOf(old, comment.indexOf(':') + 1);
+  const indent = comment.length - comment.trimStart().length;
+  const at = comment.indexOf(old, indent + directiveBody(comment.trim())!.start);
   const before = comment.slice(0, at), after = comment.slice(at + old.length);
   const result = before + path + after;
   if (parseEmbedDirective(result)?.path === path) return result;
   const quoted = /["']$/.test(before);
   const quote = path.includes('"') ? "'" : '"';
-  return (quoted ? before.slice(0, -1) : before) + quote + path + quote + (quoted ? after.slice(1) : after);
+  const requoted = (quoted ? before.slice(0, -1) : before) + quote + path + quote + (quoted ? after.slice(1) : after);
+  // A shortcode takes no brace, as of a folder's name
+  return comment.trimStart().startsWith('{{<') && !parseEmbedDirective(requoted) ? withEmbedPath(asComment(comment), path) : requoted;
+}
+
+/** An include shortcode as the comment that does the same */
+function asComment(directive: string): string {
+  const text = directive.trim(), written = includeShortcode(text);
+  return written ? directive.replace(text, () => '<!-- include: ' + written.body.trim() + ' -->') : directive;
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +453,7 @@ function tagEmbeddedTables(html: string, index: number, path: string): { output:
   const attribute = ' data-embed-idx="' + index + '"';
   // The other readers write one table with all text and attributes
   // escaped. Count its tags directly, without parsing every cell again.
-  if (!/\.md$/i.test(path)) {
+  if (!MARKDOWN_FILE_RE.test(path)) {
     return {
       output: html.replace(/^<table>/, '<table' + attribute + '>'),
       cells: html.match(/<(?:t[dh]|br)[ >]/g)?.length ?? 0,
@@ -423,13 +481,36 @@ function tagEmbeddedTables(html: string, index: number, path: string): { output:
  * In a list the expansion must leave the following blocks in place. */
 function embedReader(lines: string[]) {
   let literal: LiteralLines | undefined;
+  let shortcodes: boolean[] = [];
   return (line: number) => {
     const directive = parseEmbedDirective(lines[line]);
     if (!directive) return null;
-    literal ??= literalLines(lines);
+    if (!literal) {
+      shortcodes = shortcodeLines(lines);
+      literal = literalLines(lines.map((text, i) => shortcodes[i] ? shortcodeAsBlock(text) : text));
+    }
+    if (!shortcodes[line] && isShortcodeLine(lines[line])) return null;
     const where = literal.at(line);
     return (where === undefined || where === 'alone') && literal.inPlace(line) ? directive : null;
   };
+}
+
+/** `markdown`, which import writes, with each include shortcode the next
+ *  export would read escaped, but those in `written`, which import wrote as
+ *  a file's. The others are Word's text, as one typed in a hidden comment,
+ *  which is written as it is, and would read a file the author never named */
+export function escapeOtherIncludes(markdown: string, written: ReadonlySet<string>): string {
+  if (!/\{\{<[ \t]*include[ \t]/.test(markdown)) return markdown;
+  const typed = (source: string) => isShortcodeLine(source) && !written.has(source.trim());
+  const live = (text: string) => documentEmbeds(text).filter(embed => typed(embed.source));
+  const found = live(markdown);
+  if (!found.length) return markdown;
+  const escape = (line: string) => line.replace('{{<', '\\{{<');
+  const lines = markdown.split(/(\r\n?|\n)/);
+  for (const { line } of found) lines[2 * line] = escape(lines[2 * line]);
+  const output = lines.join('');
+  // One that was text can be live once the one before it is
+  return live(output).length ? lines.map(line => typed(line) ? escape(line) : line).join('') : output;
 }
 
 interface DocumentEmbed {
@@ -483,10 +564,13 @@ interface CachedWorkbook {
   bytes: number;
 }
 
+/** A Markdown file, or Quarto's, whose code chunks show as code */
+export const MARKDOWN_FILE_RE = /\.q?md$/i;
+
 /** An ordinary .md file joins the manuscript before notes and citations
  * are read. Only explicit tables-only imports go through the HTML reader. */
 export function isMarkdownEmbed(directive: EmbedDirective): boolean {
-  return /\.md$/i.test(directive.path) && !directive.tablesOnly;
+  return MARKDOWN_FILE_RE.test(directive.path) && !directive.tablesOnly;
 }
 
 // Also bound repeated empty files and trees of many tiny files, which
@@ -743,7 +827,9 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           // Preserve a missing section as a hidden directive. An error
           // message should never become a new section file on import.
           if (full && options?.trackMarkdown) {
-            expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(comment, folder + '/' + directive.path) : comment;
+            // A shortcode would show in Word, so it goes as the comment
+            const hidden = asComment(comment);
+            expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(hidden, folder + '/' + directive.path) : hidden;
           } else {
             expanded = options?.wordCount ? '' : errorHtml(loaded.error);
           }
@@ -807,7 +893,7 @@ export function rdsEmbedsOf(markdown: string, documentPath: string, resolver: Em
   // As export finds them, but reading no other tables
   preprocessEmbedsTracked(markdown, {
     ...resolver,
-    readFile: (path, maxBytes, target) => /\.md$/i.test(path) ? resolver.readFile(path, maxBytes, target) : null,
+    readFile: (path, maxBytes, target) => MARKDOWN_FILE_RE.test(path) ? resolver.readFile(path, maxBytes, target) : null,
     rdsJson: path => { found.add(path); return undefined; },
   }, documentPath);
   return [...found];
@@ -817,7 +903,7 @@ function errorHtml(message: string): string {
   return '<p><strong>' + escapeHtml(message) + '</strong></p>';
 }
 
-const EMBED_FORMATS = new Set(['.csv', '.tsv', '.xlsx', '.md', '.dta', '.rds']);
+export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
 
 function resolveEmbed(context: EmbedContext, documentPath: string, directive: EmbedDirective): ResolvedEmbed {
   const { resolver, budget, workbooks, active, maxDtaFileSize } = context;
@@ -904,7 +990,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         workbooks.set(absolutePath, { table, bytes: data.byteLength });
         return { html: renderHtmlTable(table(directive), text) };
       }
-      case '.md': {
+      case '.md':
+      case '.qmd': {
         const markdown = normalizeNewlines(new TextDecoder().decode(data));
         const body = markdown.slice(frontmatterRange(markdown)?.bodyStart ?? 0);
         if (identity === undefined) return { html: resolveMdTables(body, text), absolutePath };

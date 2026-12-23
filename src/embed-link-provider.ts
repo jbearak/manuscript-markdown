@@ -30,23 +30,23 @@ export interface EmbedSheetRange {
   endCol: number;
 }
 
-const PATH_OPEN_RE = /<!--\s*(?:embed|include):\s*/;
+const PATH_OPEN_RE = /<!--\s*(?:embed|include):\s*|\{\{<[ \t]*include[ \t]+/;
 
-/** Whether `\s+[\w-]+=` or `\s*-->` matches at `at` */
-function endsPathAt(text: string, at: number): boolean {
+/** Whether `\s+[\w-]+=` or `\s*` and `closer` matches at `at` */
+function endsPathAt(text: string, at: number, closer: string): boolean {
   let i = at;
   while (i < text.length && /\s/.test(text[i])) i++;
-  if (text.startsWith('-->', i)) return true;
+  if (text.startsWith(closer, i)) return true;
   if (i === at) return false;
   let k = i;
   while (k < text.length && /[\w-]/.test(text[k])) k++;
   return k > i && text[k] === '=';
 }
 
-/** Where `-->` first ends a path in `text` at or after `from`: the start of
+/** Where `closer` first ends a path in `text` at or after `from`: the start of
  *  the whitespace before it, but not before `from`, or -1 */
-function closeStart(text: string, from: number): number {
-  const close = text.indexOf('-->', from);
+function closeStart(text: string, from: number, closer: string): number {
+  const close = text.indexOf(closer, from);
   if (close < 0) return -1;
   let i = close;
   while (i > from && /\s/.test(text[i - 1])) i--;
@@ -58,21 +58,22 @@ function closeStart(text: string, from: number): number {
  * and its column: a quoted path's text within its quotes, as
  * `<!--\s*(?:embed|include):\s*(?:"([^"]+)"|'([^']+)'|(.+?))(?=\s+[\w-]+=|\s*-->)`
  * reads it, but in one pass, where that regex retries the lookahead at each
- * character of a long whitespace run or key
+ * character of a long whitespace run or key. Or an include shortcode's.
  */
 function embedPathSpan(line: string): { text: string; start: number } | null {
   const open = PATH_OPEN_RE.exec(line);
   if (!open) return null;
   const bodyStart = open.index + open[0].length;
+  const closer = open[0][0] === '{' ? '>}}' : '-->';
   const quote = line[bodyStart];
   if (quote === '"' || quote === "'") {
     const end = line.indexOf(quote, bodyStart + 1);
-    if (end > bodyStart + 1 && endsPathAt(line, end + 1)) {
+    if (end > bodyStart + 1 && endsPathAt(line, end + 1, closer)) {
       return { text: line.slice(bodyStart + 1, end), start: bodyStart + 1 };
     }
   }
   // The first end past one character of path
-  const option = embedOptionStart(line, bodyStart + 1), close = closeStart(line, bodyStart + 1);
+  const option = embedOptionStart(line, bodyStart + 1), close = closeStart(line, bodyStart + 1, closer);
   if (option < 0 && close < 0) return null;
   const end = option < 0 ? close : close < 0 ? option : Math.min(option, close);
   // Nor past a line terminator, which the regex's . doesn't match

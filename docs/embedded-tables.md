@@ -28,7 +28,7 @@ Preview the manuscript. Look for two columns and two gardens. Change `24` in the
 
 ## Syntax
 
-`include:` and `embed:` are interchangeable. For a Markdown file, add `tables-only=true` to extract its tables. Both spellings otherwise [include the whole section](specification.md#including-markdown-files).
+`include:`, `embed:` and Quarto's `{{< include visits.csv >}}` are interchangeable, with the same options. For a Markdown file, add `tables-only=true` to extract its tables. Each spelling otherwise [includes the whole section](specification.md#including-markdown-files).
 
 ```markdown
 <!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] -->
@@ -50,7 +50,7 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `range` | .xlsx | Auto-detect bounding rectangle | Cell range (e.g. `A1:F20`) or named range |
 | `headers` | .csv, .tsv, .xlsx, .dta, .rds | `1` (.csv/.tsv/.xlsx), variable names (.dta) or column names (.rds) | Number of header rows. For .dta and .rds files, replaces the names. |
 | `text-formatting` | .xlsx | `true` | Keep bold, italics and other text formatting from Excel. `false` embeds plain text. |
-| `tables-only` | .md | `false` | Extract just the tables and their formatting directives. |
+| `tables-only` | .md, .qmd | `false` | Extract just the tables and their formatting directives. |
 
 ## File Types
 
@@ -59,7 +59,7 @@ Bare paths can also contain spaces, as in `<!-- embed: my data/results.csv heade
 | `.xlsx` | A worksheet, cell range, or named range; merged cells and text formatting are preserved |
 | `.csv` | Comma-separated rows, with configurable header rows |
 | `.tsv` | Tab-separated rows, with configurable header rows |
-| `.md` with `tables-only=true` | Pipe, Pandoc grid, and HTML tables from another Markdown file |
+| `.md` or `.qmd` with `tables-only=true` | Pipe, Pandoc grid, and HTML tables from another Markdown file |
 | `.dta` | A Stata dataset with variable names, value labels, display formats, and missing values |
 | `.rds` | An R data frame, matrix, `table()` or model, or one from a list of them |
 
