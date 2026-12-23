@@ -132,6 +132,8 @@ values:
 
 `prefix=m1` puts `m1.` before each key of that file, so two models with the same column names don't collide: `{{< var m1.age.estimate >}}` and `{{< var m2.age.estimate >}}`. Put a path with spaces in quotes, as `"my results.json"`.
 
+`digits=1` after a path shows that file's numbers with one decimal (see [Digits for one file](#digits-for-one-file)).
+
 With the [targets](https://docs.ropensci.org/targets/) package, write the file in a target, so `tar_make()` rewrites it whenever the results change:
 
 ```r
@@ -255,7 +257,7 @@ value-format-with-p: "{est} ({lo} to {hi}), p = {p.value}"
 
 `{est}`, `{lo}` and `{hi}` stand for the selected parts. Other placeholders name fields in the same row. The text is plain text. Write `{{` and `}}` for literal braces.
 
-With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`. Quarto ignores `format=` and `digits=`.
+With `format=with-p digits=2`, the estimate and bounds take two decimal places. The `p.value` field keeps the document's number settings, so a p-value of `0.003` keeps its digits unless you set `value-digits`, or `digits=` on its file's line. Quarto ignores `format=` and `digits=`.
 
 A placeholder can take its own number format after a colon: digits, as `{est:2}`, `p` or `p2` for a p-value, `percent`, `sci`, `sig=3` for significant digits, `leading-zero=no` and `source`, separated by commas, as `{p.value:p,leading-zero=no}`. Its format wins over the shortcode's `digits=` and the document's settings, except in the built-in journal formats below, whose two digits for the estimate and bounds are a default that `digits=` or `sig=` changes. Where a p-value shows as `< 0.001` or `> 0.999`, an `=` right before it in the template becomes `<` or `>`, so `p = {p.value:p}` reads `p < 0.001`.
 
@@ -336,7 +338,7 @@ Use a decimal point in the source and `value-decimal-mark: comma` for decimal co
 
 A value shows as the file writes it: `1.50` stays `1.50`, and text stays text. In YAML, a plain value that looks like a JSON number is a number. `null` (or `Null`, `NULL`), `~` and an empty value are missing, and anything else, such as `yes`, `no` or `0x10`, is text. Quote a number to keep it as text. A missing value, or JSON's `null`, shows the shortcode, with a warning.
 
-To round, add `digits=` to the shortcode, or set a default for the whole document in the frontmatter.
+To round, add `digits=` to the shortcode, or set a default for the whole document in the frontmatter. You can also set one [for each file](#digits-for-one-file).
 
 ```yaml
 ---
@@ -350,6 +352,7 @@ value-digit-grouping: thin-space
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `digits=` in a shortcode | `source` or 0 to 99 | Digits after the decimal mark for this value, rounded half up. `source` keeps the file's digits even with `value-digits` set. The decimal mark and grouping still apply. |
+| `digits=` after a file in `values:` | `source` or 0 to 99 | The same for every number from that file, in place of `value-digits`. |
 | `value-digits` | `source` or 0 to 99 | The same for every number in the document. Whole numbers get decimals too, so `1250` shows as `1250.00` with 2. |
 | `value-decimal-mark` | `source`, `point`, `comma`, `midpoint` | The decimal mark. |
 | `value-digit-grouping` | `source`, `none`, `comma`, `period`, `space`, `thin-space` | The mark between groups of three digits. |
@@ -363,6 +366,24 @@ value-digit-grouping: thin-space
 | `value-leading-zero` | `true`, `false` | The same for every number in the document. |
 | `value-minus-sign` | `source`, `hyphen`, `minus` | `minus` writes negative numbers with a true minus sign (−), as journals typeset them. |
 | `value-rounding` | `half-up`, `half-even` | How `digits=` rounds a tie in a JSON, YAML, CSV or TSV number. `half-up`, the default, rounds `1.005` to `1.01` and `0.125` to `0.13`; `half-even` rounds a tie to an even digit, `0.125` to `0.12`. The number is rounded as the file writes it, not as the computer stores it, so `1.005` and `0.15` always have a tie. R's `round()` rounds the stored binary number, so it can differ: it gives `0.1` for `0.15` and `2.67` for `2.675`, where `half-even` gives `0.2` and `2.68`. Excel and Stata numbers round as Excel does. |
+
+### Digits for one file
+
+Estimates often take a decimal where counts take none. Put `digits=` on the file's line in `values:` to set the digits its numbers show.
+
+```yaml
+values:
+  - estimates.csv digits=1
+  - counts.csv prefix=n
+```
+
+With `estimate` 41.237 for `age` in the first file, `{{< var age.estimate >}}` shows 41.2, and `format=ci`, `format=est-ci` and your own templates round the estimate and limits to one decimal too. A count of 1472 in the second file still shows as 1472.
+
+A shortcode's own `digits=` wins, and rounds the file's number again, so `digits=2` shows 41.24. The file's `digits=` wins over `value-digits`, and `digits=source` keeps that file's digits as written. If it isn't `source` or a number from 0 to 99, it's ignored, with a warning.
+
+It works as `value-digits` does everywhere else. Text doesn't change, and the journal formats keep their two decimals for the estimate and limits. P-values from the file round too: with `digits=1`, a field such as `{p.value}` shows 0.034 as `0.0`, with a warning, and `style=p`, `format=p` and `format=apa` show it as below 0.1. For a p-value alone, write `{{< var age.p.value style=p digits=3 >}}`. With `format=`, a shortcode's `digits=` changes only the estimate and limits, so give the p-value its own digits in a template, as `{p.value:p,3}`.
+
+### Small numbers and text
 
 Where `digits=` rounds a number that isn't zero to zero, as `2.6e-20` to `0.00`, it shows, with a warning; use `style=sci`, or `style=p` for a p-value. `sig=` and `digits=` can't be given together, nor `sig=` with a p-value style.
 
