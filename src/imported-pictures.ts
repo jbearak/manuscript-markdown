@@ -40,7 +40,7 @@ const UNSAFE = /[\p{Cc}:%&#?]/u;
 const readsBack = (path: string) => !UNSAFE.test(path) && !hasEdgeSpace(path);
 
 // In capitals, as macOS takes s and \u017F, and \u03C3 and \u03C2, as one letter
-const key = (path: string) => path.normalize().toUpperCase();
+const key = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
 const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg') ?? '';
 
 /** The images export couldn't embed: their paths, and any hidden Markdown in

@@ -179,7 +179,7 @@ describe('an imported picture', () => {
   });
 
   test('that export couldn\'t embed is said to be missing, or outside the folder', async () => {
-    const docx = await exported('![A](../gone.png) ![B](https://e.com/x.png) ![C](my figs/x.png)\n');
+    const docx = await exported('![A](../gone.png) ![B](https://e.com/x.png) ![C\n[1] wraps](my figs/x.png)\n');
     const gone = await imported(docx);
     expect(gone.markdown).toContain('![A](../gone.png)');
     expect(gone.warnings).toEqual(['The Word document has no picture for these images, and no file is there: ../gone.png, my figs/x.png.']);

@@ -7749,8 +7749,9 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
     const tokens = parseMd(source);
     const runs = tokens.length === 1 ? tokens[0].runs : [];
     // Nor with a line after it that could start a block, as a link's or a
-    // note's definition, which the parse leaves out and the paper takes
-    if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source)) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
+    // note's definition, which the parse leaves out and the paper takes. Its
+    // alt text can wrap onto any line.
+    if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
   return { paths, others };
