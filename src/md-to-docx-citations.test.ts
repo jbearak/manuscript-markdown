@@ -856,7 +856,7 @@ describe('citation prefixes', () => {
     ['emphasis around the key', '[*see @smith2020*]'],
     ['math around the key', '[see $x @smith2020$]'],
     ['an escaped @', '[see \\@smith2020]'],
-    ['a shortcut reference link', '[see @smith2020]\n\n[see @smith2020]: https://example.com'],
+    ['a shortcut reference link', '[see \\@smith2020]\n\n[see \\@smith2020]: https://example.com'],
   ])('does not treat %s as a citation', (_label, md) => {
     expect(findCitationRun(parseMd(md))).toBeUndefined();
   });
@@ -936,8 +936,14 @@ describe('citation prefixes', () => {
   });
 
   it('keeps the link for a shortcut reference link', () => {
-    const runs = parseMd('[see @smith2020]\n\n[see @smith2020]: https://example.com').flatMap(t => t.runs);
+    const runs = parseMd('[see \\@smith2020]\n\n[see \\@smith2020]: https://example.com').flatMap(t => t.runs);
     expect(runs.some(r => r.href === 'https://example.com')).toBe(true);
+  });
+
+  it('reads a citation, not a shortcut link, where a definition has its label', () => {
+    // As Pandoc does (see link-definitions.ts)
+    const runs = parseMd('[see @smith2020]\n\n[see @smith2020]: https://example.com').flatMap(t => t.runs);
+    expect(runs.filter(r => r.type === 'citation')).toHaveLength(2);
   });
 
   it('accepts a non-ASCII key after a prefix', () => {

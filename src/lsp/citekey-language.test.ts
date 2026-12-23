@@ -1260,7 +1260,7 @@ describe('citation lookups outside literal text', () => {
 		['a nested citation after an escaped opener', '\\[@literal [@real]]'],
 		['a link', '[follow @jane](https://example.org) [@real]'],
 		['a reference link', '[follow @jane][site] [@real]\n\n[site]: https://example.org'],
-		['a shortcut link and its definition', '[follow @jane] [@real]\n\n[follow @jane]: https://example.org'],
+		['a shortcut link and its definition', '[follow \\@jane] [@real]\n\n[follow \\@jane]: https://example.org'],
 		['an emphasized prefix', '[*follow* @jane] [@real]'],
 		['a code prefix', '[`follow` @jane] [@real]'],
 		['frontmatter', '---\r\ntitle: "[@draft]"\r\n---\r\n[@real]'],

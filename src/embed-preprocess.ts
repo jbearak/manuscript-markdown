@@ -9,6 +9,7 @@ import { realpathSync } from 'fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
+import { citationsDefineNoLinks } from './link-definitions';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
 import { criticSpanAt, includeShortcode } from './inline-syntax';
 import { tableCaptionSource } from './captions';
@@ -21,7 +22,7 @@ import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 
-const sharedMarkdownIt = new MarkdownIt({ html: true });
+const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
 // but each line break starts a new line. Keep the generated HTML on one
 // line even for consecutive breaks, which would end its Markdown block.
