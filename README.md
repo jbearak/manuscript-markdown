@@ -1,6 +1,8 @@
 # Manuscript Markdown
 
-Write in Markdown and review in Microsoft Word. Send a coauthor a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, bring their revisions into plain text.
+Write in Markdown and review in Microsoft Word. Send a coauthor a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments.
+
+Your Markdown survives the trip. A git diff of the returned draft shows your coauthor’s edits, and the text they left alone stays exactly as it was. That includes equations, citations, code, and links to the files your numbers and tables come from. The first time a file goes through Word, import may tidy its Markdown, for example by joining hard-wrapped lines. Later trips add no changes of their own. [See the exceptions](#known-limitations).
 
 [Install for VS Code](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) · [Open VSX](https://open-vsx.org/extension/jbearak/manuscript-markdown) · [Standalone CLI](docs/cli.md) · [User guide](docs/README.md) · [Troubleshooting](docs/README.md#troubleshooting)
 
@@ -45,6 +47,7 @@ Right-click a copy of your `.docx` in VS Code’s Explorer and choose **Export t
 
 ## Known limitations
 
+- Export drops code blocks, tables and horizontal rules inside list items, with a warning. [Put them outside the list](docs/specification.md#list-item-block-content).
 - Word’s tracked formatting changes are accepted on import with a warning. [Check what survives conversion](docs/converter.md#known-limitations).
 - Multi-line annotations in the preview need to start at the beginning of a line. Word conversion and navigation work independently of this restriction.
 
