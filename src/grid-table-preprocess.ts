@@ -2,7 +2,7 @@
 
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, type MarkdownRegions } from './code-regions';
 import { criticSpanAt } from './inline-syntax';
-import { countCells } from './table-cells';
+import { countBlockTokens } from './parse-limits';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;
@@ -261,7 +261,7 @@ export function preprocessGridTablesWithSourceMap(markdown: string, sources?: Gr
         const rows: GridRowSource[] | undefined = sources && [];
         const parsed = parseGridTable(tableLines, rows);
         if (parsed && parsed.rows.length > 0 && !inBlock(lineOffsets[start], lineOffsets[i - 1] + lines[i - 1].length)) {
-          countCells(result, parsed.rows.length * parsed.rows[0].cells.length);
+          countBlockTokens(result, 3 * parsed.rows.length * parsed.rows[0].cells.length);
           if (rows) sources?.set(start, rows);
           const json = JSON.stringify(parsed);
           // Base64-encode to prevent cell content containing '-->' from

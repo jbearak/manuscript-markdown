@@ -12,7 +12,7 @@ import paragraph from 'markdown-it/lib/rules_block/paragraph.mjs';
 import { parseGfmAlertMarker } from './gfm';
 import { commentEnds } from './inline-html-comments';
 import { citationsDefineNoLinks } from './link-definitions';
-import { countsCells } from './table-cells';
+import { countsTokens } from './parse-limits';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -111,8 +111,8 @@ export interface MarkdownRegionOptions {
 	exportQuotes?: boolean;
 }
 
-const blockParser = new MarkdownIt().use(citationsDefineNoLinks).use(countsCells);
-const htmlBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsCells);
+const blockParser = new MarkdownIt().use(citationsDefineNoLinks).use(countsTokens);
+const htmlBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // For containedParagraphs, the first line of each paragraph with a line
 // that goes on it lazily: less indented than its item's text, or, in a
 // quote, without the quote's marker, which the blockquote rule marks so
@@ -131,7 +131,7 @@ htmlBlockParser.block.ruler.at('paragraph', (state, startLine, endLine, silent) 
 });
 /** The same, but for a quote, which ends at each of its env's `quoteEnds`,
  *  sorted, a line markdown-it would read as going on it (see exportQuotes) */
-const exportBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsCells);
+const exportBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // markdown-it tests the blockquote terminators in table rows too (GFM
 // §4.10). Otherwise one pipe table can consume a whole grid and the pipe
 // table after it before the grid reader can check where that one starts.

@@ -38,7 +38,7 @@ import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
 import { styleFence } from './style-fence';
-import { countsCells } from './table-cells';
+import { countsTokens } from './parse-limits';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -1218,7 +1218,7 @@ export function createMarkdownIt(): MarkdownIt {
   md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(sectionReferenceLinks);
-  md.use(countsCells);
+  md.use(countsTokens);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
