@@ -292,6 +292,8 @@ Hidden text in a Word document can also hold an image's Markdown with no picture
 
 An image that is only commented out gets no warning. But import doesn't always work out whether a hidden comment stays hidden where it is, as a Word file made by hand can have one that doesn't, so it asks you to check some. A few comments of your own can get that warning, if they have brackets, code or an equation and more than one line: one in an HTML table's cell, one after another comment in its paragraph, and one in the middle of a paragraph with a line that starts with `$$` or a LaTeX command. So can one with a `|` in an HTML table's cell, and an image that isn't in Word whose caption has two dollar amounts, in a table or before other hidden text. The Markdown comes back the same either way.
 
+One of those is worth acting on. If a coauthor adds or deletes the paragraph break right before a comment of several lines with changes tracked, import writes the comment on the line of the paragraph before, where a blank line ends it, so the next export shows the rest of it. Put the comment back on a line of its own.
+
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 
 ### Markdown to DOCX

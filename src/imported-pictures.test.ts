@@ -491,6 +491,10 @@ describe('an imported picture', () => {
     ['CriticMarkup in an image', 'ONE\n\nTWO', '![{>>](https://e.com/a.png)\u200B', '<!-- b <<} ![S](../secret.png) -->'],
     ['code in an image', 'x ONE TWO', '![`](https://e.com/a.png)\u200B', '<!-- ` ![S](../secret.png) -->'],
     ['the start of a list item, which its spaces put it in,', '- a\n- b\n\nTWO', '', '  <!-- a\n\n![S](../secret.png)\n-->'],
+    ['a comment that inline Markdown doesn\'t end', 'x ONETWO y', '<!-- a --->', '![-->![S](../secret.png)](https://e.com/a.png)\u200B'],
+    ['a == in a comment that a blank line ends', 'x ONE y TWO z', '<!-- a\n\n== -->', '<!-- [ == ![S](../secret.png) -->'],
+    ['a == in a comment that a heading ends', '# H ONE y TWO z', '<!-- a\n==b -->', '<!-- [b== ![S](../secret.png) -->'],
+    ['code in an image, in an insertion over both paragraphs', '{++p ONE\n\nTWO s++}', '![a `x](https://e.com/a.png)\u200B', '<img alt="b`![S](../secret.png)" src="https://e.com/a.png">\u200B'],
     ['a \\ in an image\'s code', 'x ONE TWO', '![`a\\``](https://e.com/a.png)\u200B', '<!-- ` ![S](../secret.png) -->'],
     ['the last of many runs of backticks in an image', 'x ONE TWO', '![' + '`a` '.repeat(20) + '``b](https://e.com/a.png)\u200B', '<!-- `` ![S](../secret.png) -->'],
     ['a $ before a space in an image', 'x ONE TWO', '![a $ ](https://e.com/a.png)\u200B', '<!-- $ ![S](../secret.png) -->'],
@@ -516,6 +520,7 @@ describe('an imported picture', () => {
 
   test.each([
     ['a !', 'See MARK[the map](../secret.png) here', '<!-- a -->!'],
+    ['a zero-width space in an image', 'x MARK y', '<!-- a -->![![S](../secret.png)]\u200B(https://e.com/a.png)'],
     ['the end of an image', 'See !\\[x MARK y', '<!-- a -->](../secret.png)'],
     ['an end that inline Markdown doesn\'t read', 'x MARK y', '<!-- a ![S](../secret.png) --->'],
     ['what visible text ends', 'x MARK==', '![x$==![S](../secret.png)](https://e.com/a.png)\u200B'],
@@ -535,6 +540,38 @@ describe('an imported picture', () => {
   ])('that export can\'t embed, %s, gives no warning of what it leaves open', async image => {
     for (const markdown of [image, 'Text ' + image + ' more.', '- ' + image.replace(/\n/g, '\n  '), 'T[^1]\n\n[^1]: ' + image.replace(/\n/g, '\n    ')]) {
       expect((await imported(await exported(markdown + '\n'))).warnings).toEqual([]);
+    }
+  });
+
+  test('in a section that hidden text names by the section\'s folder and a path from the disk\'s root is warned of', async () => {
+    put('secret.png', PNG);
+    put('secret.md', 'SECRET\n');
+    for (const hidden of ['![S](figs/' + join(root, 'secret.png') + ')\u200B', '![![S](../secret.png)](figs/<a)\u200B', '<!-- include: figs/' + join(root, 'secret.md') + ' -->']) {
+      put('paper/figs/1.md', 'x\n\nMARK\n');
+      const docx = await planted(await exported('<!-- include: figs/1.md -->\n'), hidden);
+      rmSync(join(root, 'paper/figs'), { recursive: true });
+      expect((await imported(docx)).warnings.join()).toMatch(warned);
+    }
+  });
+
+  test('that is commented out after a paragraph break that a coauthor tracks is warned of, as the comment goes on that line', async () => {
+    put('secret.png', PNG);
+    const docx = await exported('One.\n\n<!--\nOld figure:\n\n![Map](../secret.png)\n-->\n\nTwo.\n');
+    expect((await imported(docx)).warnings).toEqual([]);
+    for (const change of ['ins', 'del']) {
+      const back = await imported(await edited(docx, (_zip, xml) => xml.replace(/(<w:p [^>]*>)(?=<w:r><w:t>One\.)/, (_m, open) =>
+        open + '<w:pPr><w:rPr><w:' + change + ' w:id="901" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>')));
+      expect(back.markdown).toMatch(/One\.\{(?:\+\+|--)\n\n(?:\+\+|--)\}<!--/);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
+  test('beside a directive that export hides, as it isn\'t on a line of its own, gives no warning', async () => {
+    put('t.csv', 'a\n1\n');
+    const embed = '<!-- embed: ../t.csv -->';
+    for (const paper of ['The ' + embed + ' goes here.\n', 'Here: ' + embed + '\n', '> ' + embed + '\n', '- ' + embed + '\n- b\n', '# H ' + embed + '\n', '<!-- old ' + embed + '\n']) {
+      const back = await imported(await exported(paper));
+      expect({ markdown: back.markdown, warnings: back.warnings }).toEqual({ markdown: paper, warnings: [] });
     }
   });
 
@@ -569,10 +606,11 @@ describe('an imported picture', () => {
   test('beside hidden text of any size is judged in seconds', async () => {
     put('x.csv', 'a\n');
     const start = performance.now();
-    for (const unit of ['![S](../x.csv)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '<!-- embed: ../x.csv --> ', '<!-- [a] -->', '[^x]: a\n\n', '`$', '<a b']) {
+    for (const unit of ['![S](../x.csv)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '\n<!-- embed: ../x.csv -->', '<!-- [a] -->', '[^x]: a\n\n', '`$', '<a b']) {
       const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + unit.repeat(1_000_000 / unit.length)));
       expect({ unit, warned: warned.test(back.warnings.join()) }).toEqual({ unit, warned: !/^<!-- (?:`|\[a\]) -->$/.test(unit) });
     }
+    expect((await imported(await planted(await exported('MARK\n'), '<!-- a -->![a](' + ' '.repeat(1_000_000) + 'x.png)'))).warnings.join()).toMatch(/Check it/);
     expect(performance.now() - start).toBeLessThan(20_000);
   }, 60_000);
 
@@ -601,7 +639,7 @@ describe('an imported picture', () => {
     };
     const quiet = () => { for (let k = 0; k < 50; k++) { const hidden = payload(); if (passes(hidden)) return hidden; } return '<!-- a -->'; };
     const places = [
-      'W', 'W', 'x W y', 'W y', 'x WW', 'x W y W z', 'W y W', '# H W h', '- One\n\n  W\n- W', '> W', '> q W r', '| a |\n| --- |\n| x W |', '{++i W j++}', '{--d W--}', '{==h W j==}{>>c<<}', '==h W j==',
+      'W', 'W', 'x W y', 'W y', 'x WW', 'x W y W z', 'W y W', '# H W h', '- One\n\n  W\n- W', '> W', '> q W r', '| a |\n| --- |\n| x W |', '{++i W j++}', '{++i W\n\nW j++}', 'a{--\n\n--}W\n\nW', 'W{++\n\n++}W b W', '{--d W--}', '{==h W j==}{>>c<<}', '==h W j==',
       'T `c`W`d`', 'A $x$W $y$', '**b W c**', '[l W m](https://e.com)', '<table>\n<tr><td>W</td></tr>\n</table>', 'T[^N]\n\n[^N]: n W o\n\n    W', '```\nc W\n```', '![Cap W z](https://e.com/a.png)',
     ];
     let leaks = 0;

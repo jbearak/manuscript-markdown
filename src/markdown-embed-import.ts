@@ -18,6 +18,9 @@ export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
+  /** The hidden images' Markdown and directives as their sections' files have
+   *  them, whose folder is no longer in their paths */
+  hidden?: { images: Set<string>; directives: Set<string> };
   markdown: string;
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
@@ -270,6 +273,7 @@ export function restoreMarkdownSections(
   // A destination can turn out to be unavailable only after rendering,
   // when we know which repeated sections require separate names.
   const undo: Array<() => void> = [];
+  const hidden = { images: new Set<string>(), directives: new Set<string>() };
   function change<T, K extends keyof T>(item: T, key: K, value: T[K]) {
     const original = item[key];
     if (value === original) return;
@@ -282,6 +286,7 @@ export function restoreMarkdownSections(
     if (item.type === 'image' && item.src) change(item, 'src', inSection(folder, item.src, false));
     if (metadata.parentPaths && item.type === 'image' && item.markdown) {
       change(item, 'markdown', imageWithFolder(item.markdown, folder, true));
+      hidden.images.add(item.markdown);
     }
     if (metadata.parentPaths && item.type === 'html_comment') {
       const directive = storedEmbedDirective(item.text.trim());
@@ -289,6 +294,7 @@ export function restoreMarkdownSections(
         const path = directive.path.startsWith(folder + '/')
           ? directive.path.slice(folder.length + 1) : inSection(folder, directive.path, false);
         change(item, 'text', withEmbedPath(item.text, path));
+        hidden.directives.add(item.text);
       }
     }
     const caption = item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined;
@@ -302,6 +308,7 @@ export function restoreMarkdownSections(
   const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
+    restored.hidden = hidden;
     return restored;
   }
   for (const restore of undo) restore();

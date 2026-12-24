@@ -18,6 +18,10 @@ export interface HiddenPlace {
   /** In a heading or the title */
   oneLine?: boolean;
   code?: boolean;
+  /** Its first line is after a quote's prefix or a list item's marker */
+  marked?: boolean;
+  /** Written on the line of the paragraph before, after a tracked break */
+  goesOn?: boolean;
   /** An image in a tracked change or a comment's range, which import
    *  writes no comment in */
   change?: boolean;
@@ -30,6 +34,8 @@ export interface HiddenPlace {
   /** After a comment in the paragraph, which can have started an HTML block,
    *  one that ends at its line's end */
   after?: boolean;
+  /** At a line's start, but for spaces */
+  line?: boolean;
   /** With something after it in the paragraph */
   followed?: boolean;
   /** With only plain text after it in the paragraph, with nothing in it that
@@ -74,10 +80,10 @@ const linesGoOn = (text: string): boolean => {
  *  in a paragraph's text */
 function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean, endsText: boolean): boolean {
   const content = comment.slice(4).replace(/-->$/, '');
-  if (place.code) return false;
-  if (plain(content)) return true;
   // Inline Markdown reads past a ---> to the next -->
-  if (content.endsWith('-') && !(place.alone && startsBlock)) return false;
+  if (place.code || content.endsWith('-') && !(place.alone && startsBlock)) return false;
+  // Over lines, it can end early, and leave == open
+  if (plain(content) && !(content.includes('\n') && content.includes('=='))) return true;
   if (!pairsCriticMarkup(content) || place.cell && /\||--!>/.test(content)) return false;
   if (!content.includes('\n')) return true;
   if (place.cell || place.oneLine) return false;
@@ -85,6 +91,15 @@ function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean,
   // Spaces before it can be written as &#32;, or put it in a list before
   if (place.after || place.start && !startsBlock) return false;
   return linesGoOn(content);
+}
+
+/** `text` without the whitespace and zero-width spaces around it, from each
+ *  end, as a regex would read each run of them from each of its characters */
+function trimmed(text: string): string {
+  let from = 0, to = text.length;
+  while (from < to && /[\s\u200B]/.test(text[from])) from++;
+  while (to > from && /[\s\u200B]/.test(text[to - 1])) to--;
+  return text.slice(from, to);
 }
 
 /** What of `text`, hidden comments side by side as import writes them, may
@@ -102,8 +117,8 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
   const lastLine = text.lastIndexOf('\n');
   for (let at = 0; at < text.length;) {
     const open = text.indexOf('<!--', at);
-    const space = text.slice(at, open === -1 ? text.length : open), between = space.replace(/\u200B/g, '').trim();
-    if (/^(?:!\[|<img\b)/i.test(between)) images.push(between);
+    const space = text.slice(at, open === -1 ? text.length : open), between = trimmed(space);
+    if (/^(?:!\[|<img\b)[^\u200B]*$/i.test(between)) images.push(between);
     // Nor a line end, after which a comment starts a block
     else if (between || space.includes('\n')) others.push(between || text);
     if (open === -1) break;
@@ -112,15 +127,15 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
     const end = empty ? open + empty[0].length : close === -1 ? text.length : close + 3;
     const comment = text.slice(open, end);
     // A directive ends with its line, whatever --> is before that
-    const directive = DIRECTIVE.test(comment) && (place.followed || /^[^\S\n]*\S/.test(text.slice(end)));
+    const directive = at === 0 && place.line && DIRECTIVE.test(comment) && (place.followed || /^[^\S\n]*\S/.test(text.slice(end)));
     if (!empty && (close === -1 || directive || !commentStays(comment, at === 0 ? place : { ...place, after: true }, !!place.first && open === 0, lastLine < end))) others.push(comment);
     at = end;
   }
   return { images, others };
 }
 
-/** What export may read a directive in */
-const DIRECTIVE = /<!--\s*(?:embed|include):/;
+/** What export reads as a directive, on a line of its own */
+const DIRECTIVE = /^<!--\s*(?:embed|include):/;
 
 /** The runs export reads in `markdown`, those in its spans in their place */
 function runsRead(markdown: string): MdRun[][] {
@@ -172,7 +187,7 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
   };
   return (source, place, loose = false) => {
     // One between comments is parsed after this, as export writes none there
-    if (loose && (left -= source.length + 100) < 0) return false;
+    if (loose && (source.length > LONGEST_READ || (left -= source.length + 100) < 0)) return false;
     const key = [place.cell, place.oneLine, place.code, place.change, place.after, place.last].map(Number).join() + source;
     const known = judged.get(key) ?? stays(source, place);
     judged.set(key, known);
@@ -181,21 +196,17 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
 }
 
 /** The files that directives in hidden `text` name, which export puts in the
- *  paper: each comment's, and each line's, whose directive ends with it */
-export function filesNamed(text: string): string[] {
+ *  paper: those that start a line of it, the first if that starts the line it
+ *  goes on (`line`), to its first --> or the line's end */
+export function filesNamed(text: string, line = true): string[] {
   const files: string[] = [];
-  const add = (comment: string) => {
-    const path = parseEmbedDirective(comment)?.path;
-    if (path) files.push(path);
-  };
-  for (const line of text.split('\n')) {
-    let from = line.search(DIRECTIVE);
-    if (from === -1) continue;
-    add(line.slice(from).trimEnd().replace(/(?:-->)?$/, '-->'));
-    while (from !== -1) {
-      const next = line.slice(from + 4).search(/-->|<!--/);
-      add((next === -1 ? line.slice(from) : line.slice(from, from + 4 + next)) + '-->');
-      from = next === -1 ? -1 : line.indexOf('<!--', from + 4 + next);
+  for (const written of (line ? text : text.slice((text.indexOf('\n') + 1 || text.length))).split('\n')) {
+    const directive = written.trim();
+    if (!DIRECTIVE.test(directive)) continue;
+    const close = directive.indexOf('-->');
+    for (const comment of new Set([(close === -1 ? directive : directive.slice(0, close)) + '-->', directive.replace(/(?:-->)?$/, '-->')])) {
+      const path = parseEmbedDirective(comment)?.path;
+      if (path) files.push(path);
     }
   }
   return files;

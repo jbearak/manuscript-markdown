@@ -7726,6 +7726,17 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
+/** Adds the path of the image that `source` is alone, or `source` itself */
+function addHiddenImage(source: string, { paths, others }: Pick<UnembeddedImages, 'paths' | 'others'>): void {
+  const tokens = parseMd(source);
+  const runs = tokens.length === 1 ? tokens[0].runs : [];
+  // Nor with a line after it that could start a block, as a link's or a
+  // note's definition, which the parse leaves out and the paper takes. Its
+  // alt text can wrap onto any line.
+  if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
+  else others.push(source);
+}
+
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder */
 function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): UnembeddedImages {
@@ -7734,12 +7745,14 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
   const imageStays = imageJudge();
   const isPlainAfter = (item: ContentItem) => item.type === 'text' && !/[`$=>]/.test(item.text) && !item.revision && !item.href && !item.value && !item.crossRef && !Object.values(item.formatting).some(Boolean);
   const files = new Set<string>();
-  const paragraph = (items: ContentItem[], place: HiddenPlace): void => {
+  /** `joined`, to the next paragraph, by a tracked break, as {++\n\n++}, or
+   *  one in a change over both */
+  const paragraph = (items: ContentItem[], place: HiddenPlace, joined: boolean): void => {
     if (!items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
     const at: HiddenPlace = {
-      ...place, alone: items.every(item => item.type === 'html_comment' || isBlankText(item)),
+      ...place, alone: !place.goesOn && items.every(item => item.type === 'html_comment' || isBlankText(item)),
     };
-    let after = false;
+    let after = !!place.goesOn;
     // The last item but plain text, after which a piece can leave a $ open
     let end = items.length;
     while (end > 0 && !place.cell && isPlainAfter(items[end - 1])) end--;
@@ -7747,12 +7760,14 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
       (imageStays(source, { ...at, ...more }, loose) ? sources : exposed).add(source);
       for (const file of filesNamed(source)) files.add(file);
     };
-    // Whether nothing but spaces is before the item, or nothing at all
-    let start = true, first = true;
+    // Whether nothing but spaces is before the item, or nothing at all, and
+    // nothing but spaces on its line
+    let start = !place.goesOn, first = start, line = start && !place.marked && !place.cell && !place.oneLine;
     for (let k = 0; k < items.length; k++) {
       const item = items[k];
       if (item.type === 'image' && item.markdown !== undefined) {
-        addImage(unembeddedImageMarkdown(item.markdown), { after, last: !place.cell && k === end - 1, change: !!item.revision || item.commentIds.size > 0 });
+        const change = !!item.revision || item.commentIds.size > 0;
+        addImage(unembeddedImageMarkdown(item.markdown), { after, last: !place.cell && !joined && k === end - 1 && !change, change });
       } else if (item.type === 'html_comment') {
         // Side by side, as Word splits one
         const texts: string[] = [];
@@ -7760,14 +7775,15 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
           texts.push(markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell));
         }
         const text = texts.join('');
-        const { images, others } = exposedText(text, { ...at, after, start, first, followed: k < items.length });
+        const { images, others } = exposedText(text, { ...at, after, start, first, line, followed: k < items.length });
         after = true;
         for (const image of images) addImage(image, { after }, true);
         for (const other of others) exposed.add(other);
-        for (const file of filesNamed(text)) files.add(file);
+        for (const file of filesNamed(text, line)) files.add(file);
         k--;
       }
       start &&= isBlankText(item);
+      line = item.type === 'text' && !place.cell && /\n[ \t]*$/.test(item.text) || item.type === 'math' && item.display || line && isBlankText(item);
       first &&= item.type === 'text' && item.text === '';
     }
   };
@@ -7777,9 +7793,9 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
       const item = content[k];
       if (item && (item.type === 'text' || item.type === 'citation' || item.type === 'footnote_ref' || item.type === 'html_comment' || item.type === 'image'
         || item.type === 'math' && (!item.display || item.inParagraph))) continue;
-      paragraph(content.slice(from, k), at);
+      paragraph(content.slice(from, k), at, item?.type === 'para' && !!item.breakRevision);
       from = k + 1;
-      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock };
+      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, marked: !!(item.blockquoteLevel || item.listMeta), goesOn: !!item.breakRevision };
       else if (item?.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p, { ...place, cell: true });
     }
   };
@@ -7787,15 +7803,7 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
   for (const note of notes) collect(note, {});
   const paths = new Set<string>();
   const others: string[] = [...exposed];
-  for (const source of sources) {
-    const tokens = parseMd(source);
-    const runs = tokens.length === 1 ? tokens[0].runs : [];
-    // Nor with a line after it that could start a block, as a link's or a
-    // note's definition, which the parse leaves out and the paper takes. Its
-    // alt text can wrap onto any line.
-    if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
-    else others.push(source);
-  }
+  for (const source of sources) addHiddenImage(source, { paths, others });
   return { paths, others, files };
 }
 
@@ -22945,6 +22953,11 @@ async function convertDocxWith(
       images.set(entry.outputFilename, data);
     }
     if (images.size === 0) images = undefined;
+  }
+  // As the sections' files have them too
+  if (unembedded) {
+    for (const source of restored?.hidden?.images ?? []) addHiddenImage(unembeddedImageMarkdown(source), unembedded);
+    for (const directive of restored?.hidden?.directives ?? []) for (const file of filesNamed(directive)) unembedded.files.add(file);
   }
   const pictureWarnings = unembedded ? pictures!.unembedded({ ...unembedded, sections: [...restored?.markdownFiles?.keys() ?? []] }) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
