@@ -5065,13 +5065,22 @@ export function imagesRead(source: string, root: string, files?: ReadonlyMap<str
   };
   const byKey = new Map<string, string[]>();
   for (const path of sections.keys()) byKey.set(anyDiskKey(path), [...byKey.get(anyDiskKey(path)) ?? [], path]);
+  // The include or embed export reads, and the section it follows
+  let written = '';
   let following: string | undefined;
+  // The text of sections whose tables alone are embedded, which are read at
+  // each embed, as HTML with a blank line in it can end there. Those are
+  // cheap to write, so after each section's first, past this in all, they're
+  // reported, not read.
+  let tablesLeft = 300_000;
+  const tablesRead = new Set<string>();
   const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
     // By a name no section has, as a paper can't include itself
     documentPath: resolve(root, crypto.randomUUID() + '.md'),
     embedResolver: {
-      resolveRelative: (base, path) => resolve(dirname(base), path),
-      follows: (path, written, within) => {
+      // No disk opens a longer path, which takes Node long to resolve
+      resolveRelative: (base, path) => (written = path).length > 32_767 ? root : resolve(dirname(base), path),
+      follows: (path, within) => {
         const section = sections.get(path);
         following = section && section.left-- > 0 ? path : undefined;
         // But not one that can only be circular, which export doesn't read
@@ -5079,8 +5088,17 @@ export function imagesRead(source: string, root: string, files?: ReadonlyMap<str
         if (following === undefined && (section || byKey.get(anyDiskKey(path))?.some(file => !within.has(file)))) others.add('<!-- include: ' + written + ' -->');
         return following !== undefined;
       },
-      // No table, as an embedded one's images are text
-      readFile: path => path === following ? new TextEncoder().encode(sections.get(path)!.text) : null,
+      readFile: path => {
+        const section = sections.get(path);
+        const tables = path !== following;
+        following = undefined;
+        if (section && (!tables || !tablesRead.has(path) || (tablesLeft -= section.text.length) >= 0)) {
+          if (tables) tablesRead.add(path);
+          return new TextEncoder().encode(section.text);
+        }
+        if (section || byKey.has(anyDiskKey(path))) others.add('<!-- embed: ' + written + ' tables-only=true -->');
+        return null;
+      },
     },
   });
   read(tokens);

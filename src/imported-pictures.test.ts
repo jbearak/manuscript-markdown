@@ -310,6 +310,32 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual([]);
   });
 
+  test.each([
+    ['an image in a table', '![S](../secret.png)\n\n</td></tr>\n</table>', ''],
+    ['the end of a comment', '<<}</td></tr>\n</table>', '![S](../secret.png)\n\n<<}'],
+  ])('brought in by %s that only an embed of a section\'s tables shows is said to be outside the folder', async (_what, table, after) => {
+    put('secret.png', PNG);
+    put('paper/a.md', 'ONE\n');
+    const docx = await plantedAt(await exported('TWO\n\n<!-- include: a.md -->\n'), {
+      ONE: '<!-- a -->\n\n{>>\n<table>\n<tr><td>\n\n' + table + '\n<<}',
+      TWO: '<!-- a -->\n\n' + (after && '{>>\n\n') + '<!-- embed: a.md tables-only=true -->\n\n' + after,
+    });
+    rmSync(join(root, 'paper/a.md'));
+    const back = await imported(docx);
+    for (const [path, text] of back.markdownFiles!) put('paper/' + path, text);
+    const again = Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name)).length;
+    expect({ again, warned: /them there: \.\.\/secret\.png/.test(back.warnings.join()) }).toEqual({ again: 1, warned: true });
+  });
+
+  test('beside hundreds of embeds of a section\'s tables is read within a budget', async () => {
+    put('paper/a.md', '| a |\n| --- |\n' + '| b |\n'.repeat(4000));
+    const docx = await planted(await exported('<!-- include: a.md -->\n\nMARK\n'), '<!-- a -->' + '\n\n<!-- embed: a.md tables-only=true -->'.repeat(1000));
+    rmSync(join(root, 'paper/a.md'));
+    const start = performance.now();
+    expect((await imported(docx)).warnings.join()).toContain('Check it: <!-- embed: a.md tables-only=true -->.');
+    expect(performance.now() - start).toBeLessThan(10000);
+  });
+
   test('in sections that hidden includes repeat many times over is not read over and over', async () => {
     const names = Array.from({ length: 12 }, (_, i) => 's' + i + '.md');
     names.forEach((name, i) => put('paper/' + name, 'W' + i + 'W\n'));
