@@ -8,7 +8,6 @@ import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { dirname, resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
-import { fileKey } from './imported-pictures';
 import { RESOLVED, type SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
@@ -5024,14 +5023,25 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
+/** A key two names have if any disk may open one file by both: with their
+ *  letters in one case and without accents, characters that don't show, or a
+ *  folder's last dots, which Windows drops. Names a disk keeps apart can have
+ *  one too. */
+const anyDiskKey = (path: string) => path.normalize('NFKD').replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, '').toUpperCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[. ]+(?=[\\/]|$)/g, '');
+
 /** The paths of the images export reads in `source`, a paper import writes,
- *  from its folder, and its link definitions, with its sections in place,
- *  `files` by their paths from that folder, `root`. Only those files' text
- *  is read, from here, and no file on the disk. */
-export function imagesRead(source: string, root: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: Set<string> } {
-  const sections = new Map([...files ?? []].map(([path, text]) => [resolve(root, path), text]));
+ *  from its folder, `root`, with its sections in place, `files` by their
+ *  paths from that folder. And other Markdown export reads that import never
+ *  writes, which hidden text brought in: link definitions, and includes of a
+ *  section by another spelling, as S/1.md for s/1.md, or more often than its
+ *  `uses`, the times import wrote it. Those aren't followed, as what they
+ *  open depends on the disk, and a few that each repeat the next would make
+ *  gigabytes. Only those files' text is read, from here, and no file on the
+ *  disk. */
+export function imagesRead(source: string, root: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): { images: Set<string>; others: Set<string> } {
+  const sections = new Map([...files ?? []].map(([path, text]) => [resolve(root, path), { text, left: uses?.get(path) ?? 1 }]));
   const images = new Set<string>();
-  const definitions = new Set<string>();
+  const others = new Set<string>();
   const visit = (runs: MdRun[] | undefined): void => {
     for (const run of runs ?? []) {
       if (run.type === 'image' && run.imageSrc) images.add(run.imageSrc);
@@ -5048,45 +5058,46 @@ export function imagesRead(source: string, root: string, files?: ReadonlyMap<str
     }
     for (const [label, link] of Object.entries(linkDefinitionsOf.get(parsed) ?? {})) {
       const { href } = link as { href: string };
-      if (!links || !Object.hasOwn(links, label)) definitions.add('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
+      if (!links || !Object.hasOwn(links, label)) others.add('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
     }
   };
-  // As export would read the paper with its files on a disk that takes `key`
-  // of two paths as one file. Whether an include names a section by another
-  // spelling, as S/1.md for s/1.md, on any disk
-  const anyKeys = new Set([...sections.keys()].map(fileKey));
-  let respelled = false;
-  const readPaper = (key: (path: string) => string) => {
-    const byKey = new Map([...sections.keys()].map(path => [key(path), path]));
-    const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
-      // By a name no section has, as a paper can't include itself
-      documentPath: resolve(root, crypto.randomUUID() + '.md'),
-      embedResolver: {
-        readFile: path => {
-          const text = sections.get(path);
-          return text === undefined ? null : new TextEncoder().encode(text);
-        },
-        resolveRelative: (base, path) => {
-          const target = resolve(dirname(base), path);
-          if (sections.has(target)) return target;
-          respelled ||= anyKeys.has(fileKey(target));
-          return byKey.get(key(target)) ?? target;
-        },
+  const byKey = new Map<string, string[]>();
+  for (const path of sections.keys()) byKey.set(anyDiskKey(path), [...byKey.get(anyDiskKey(path)) ?? [], path]);
+  // The include export reads, and the file each section it's in is included by
+  let include = { base: '', path: '' };
+  const includedBy = new Map<string, string>();
+  const report = () => { others.add('<!-- include: ' + include.path + ' -->'); };
+  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
+    // By a name no section has, as a paper can't include itself
+    documentPath: resolve(root, crypto.randomUUID() + '.md'),
+    embedResolver: {
+      readFile: path => {
+        const section = sections.get(path);
+        if (!section) return null;
+        if (section.left-- <= 0) { report(); return null; }
+        includedBy.set(path, include.base);
+        return new TextEncoder().encode(section.text);
       },
-    });
-    read(tokens);
-    const links = linkDefinitionsOf.get(tokens);
-    for (const [label, note] of footnoteDefs) {
-      read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
-    }
-  };
-  readPaper(path => path);
-  // Then as each kind of disk does, by case, by accents' code points, or by
-  // both. No one reading does for all: each include counts toward export's
-  // limits, and is circular or not, by the file it opens, so one a disk
-  // doesn't open could keep a later section from being read here alone.
-  if (respelled) for (const key of [(path: string) => path.normalize(), (path: string) => path.toLowerCase(), (path: string) => path.normalize().toLowerCase(), fileKey]) readPaper(key);
-  return { images, definitions };
+      resolveRelative: (base, path) => {
+        include = { base, path };
+        const target = resolve(dirname(base), path);
+        if (!sections.has(target)) {
+          // But not one that can only be circular, which export doesn't read
+          // and import writes back
+          const around = new Set<string>();
+          for (let file: string | undefined = base; file !== undefined; file = includedBy.get(file)) around.add(file);
+          if (byKey.get(anyDiskKey(target))?.some(section => !around.has(section))) report();
+        }
+        return target;
+      },
+    },
+  });
+  read(tokens);
+  const links = linkDefinitionsOf.get(tokens);
+  for (const [label, note] of footnoteDefs) {
+    read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
+  }
+  return { images, others };
 }
 
 /** A note reference or a citation that becomes a field, as generateRuns

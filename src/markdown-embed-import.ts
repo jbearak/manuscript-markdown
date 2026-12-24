@@ -18,6 +18,8 @@ export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
+  /** How many times the paper and its sections include each file */
+  uses?: ReadonlyMap<string, number>;
   markdown: string;
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
@@ -318,6 +320,7 @@ function splitSections(
   const { sections } = metadata;
   const lines = linesWithNotes(markdown, sections, markers);
   const files = new Map<string, string>();
+  const uses = new Map<string, number>();
   const names = new Set<string>();
   // An alternate name such as intro.imported.md may be another section
   // or its directory. Only repeated uses of the same file can share it.
@@ -367,6 +370,7 @@ function splitSections(
     }
     if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     files.set(file, body);
+    uses.set(file, (uses.get(file) ?? 0) + 1);
     names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.
     // Only the outermost directive goes back into that indented body.
@@ -378,7 +382,7 @@ function splitSections(
     parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, directives, bibliographyHash: metadata.bibliographyHash, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, uses, directives, bibliographyHash: metadata.bibliographyHash, warnings };
 }
 
 /** The CLI and VS Code both choose names before replacing the parent.

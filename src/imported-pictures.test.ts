@@ -269,38 +269,51 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
-  test.each(['S/1.md', '\u017F/1.md', '../paper/s/1.md'])('brought in by hidden text in a section that a hidden include names %s is said to be outside the folder', async name => {
+  test('brought in by hidden text in a section that a hidden include names from another folder is said to be outside the folder', async () => {
     put('secret.png', PNG);
     put('paper/s/1.md', 'x THREE y\n');
     // The section's own include goes in code, which nothing reads
     const docx = await plantedAt(await exported('ONE\n\n<!-- include: s/1.md -->\n\nTWO\n\nend\n'),
-      { ONE: '<!-- a -->\n\n```', TWO: '<!-- b -->\n```\n\n<!-- include: ' + name + ' -->', THREE: '<!-- a -->![S](../../secret.png)' });
+      { ONE: '<!-- a -->\n\n```', TWO: '<!-- b -->\n```\n\n<!-- include: ../paper/s/1.md -->', THREE: '<!-- a -->![S](../../secret.png)' });
     rmSync(join(root, 'paper/s'), { recursive: true });
     const back = await imported(docx);
     expect(back.written).toEqual(['paper/s/1.md']);
     expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
-  test('brought in by hidden text in one of two sections whose names some disks take as one is said to be outside the folder', async () => {
-    put('secret.png', PNG);
-    put('paper/i/1.md', 'x THREE y\n');
-    put('paper/\u0131/1.md', 'Plain.\n');
-    const docx = await plantedAt(await exported('ONE\n\n<!-- include: i/1.md -->\n\n<!-- include: \u0131/1.md -->\n\nTWO\n\nend\n'),
-      { ONE: '<!-- a -->\n\n```', TWO: '<!-- b -->\n```\n\n<!-- include: I/1.md -->', THREE: '<!-- a -->![S](../../secret.png)' });
-    rmSync(join(root, 'paper/i'), { recursive: true });
-    rmSync(join(root, 'paper/\u0131'), { recursive: true });
-    expect((await imported(docx)).warnings.join()).toContain('Check that you want them there: ../secret.png.');
+  // Which disks open the section by each differs, and so does what export
+  // reads after it
+  test.each([['s', 'S'], ['s', '\u017F'], ['i', '\u0131'], ['\u00e9', 'e\u0301'], ['\u00e9', 'E\u0301'], ['\u1fb7', '\u1fbc\u0342'], ['stra\u00dfe', 'STRASSE'], ['s', 's\u200d'], ['s', 's.']])('in a section %s that a hidden include names %s are warned of by the include', async (name, other) => {
+    put('paper/' + name + '/1.md', 'x\n');
+    const docx = await exported('<!-- include: ' + name + '/1.md -->\n\nONE\n');
+    rmSync(join(root, 'paper', name), { recursive: true });
+    const include = '<!-- include: ' + other + '/1.md -->';
+    expect((await imported(await plantedAt(docx, { ONE: '<!-- a -->\n\n' + include }))).warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: ' + include + '.');
   });
 
-  test('brought in by hidden text after includes that only a disk where case doesn\'t count reads as circular is said to be outside the folder', async () => {
-    put('secret.png', PNG);
-    put('paper/a.md', 'x ONE y\n');
-    put('paper/b.md', 'x TWO y\n');
-    const spellings = ['A.md', 'a.MD', 'A.MD', 'a.Md', 'a.mD', 'A.Md', 'A.mD'].map(name => '\n\n<!-- include: ' + name + ' -->').join('');
-    const docx = await plantedAt(await exported('<!-- include: a.md -->\n\n<!-- include: b.md -->\n'), { ONE: '<!-- a -->' + spellings, TWO: '<!-- a -->![S](../secret.png)' });
+  test('in sections that hidden includes repeat many times over is not read over and over', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => 's' + i + '.md');
+    names.forEach((name, i) => put('paper/' + name, 'W' + i + 'W\n'));
+    const docx = await exported(names.map(name => '<!-- include: ' + name + ' -->').join('\n\n') + '\n');
+    names.forEach(name => rmSync(join(root, 'paper', name)));
+    const twice = Object.fromEntries(names.map((_, i) => ['W' + i + 'W', '<!-- a -->' + (i < 11 ? ('\n\n<!-- include: s' + (i + 1) + '.md -->').repeat(2) : ' ' + '*a* '.repeat(5000))]));
+    const start = performance.now();
+    expect((await imported(await plantedAt(docx, twice))).warnings.join()).toContain('Check it: <!-- include: s');
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
+  test('beside sections included twice, one in another, or in themselves by another spelling, gives no warning', async () => {
+    put('output/x.png', PNG);
+    const image = '![A](../output/x.png){width=1 height=1}';
+    put('paper/a.md', '<!-- c -->\n\n' + image + '\n\n<!-- include: b.md -->\n\n<!-- include: a.md -->\n');
+    put('paper/b.md', 'B.\n\n<!-- include: A.md -->\n');
+    const paper = '<!-- include: a.md -->\n\nP.\n\n<!-- include: b.md -->\n\n<!-- include: a.md -->\n';
+    const docx = await exported(paper.replace('b.md', 'c.md'));
     rmSync(join(root, 'paper/a.md'));
     rmSync(join(root, 'paper/b.md'));
-    expect((await imported(docx)).warnings.join()).toContain('Check that you want them there: ../secret.png.');
+    const back = await imported(docx);
+    expect(back.warnings).toEqual([]);
+    expect(back.markdown).toBe(paper.replace('b.md', 'c.md'));
   });
 
   test('brought in by hidden text is warned of by the path Windows reads, whatever another path would lead to', async () => {

@@ -39,9 +39,8 @@ const UNSAFE = /[\p{Cc}:%&#?]/u;
  *  folder, where `a/ /etc/x.png` is ` /etc/x.png`. */
 const readsBack = (path: string) => !UNSAFE.test(path) && !hasEdgeSpace(path);
 
-/** Paths that open one file where case doesn't count have one key. In
- *  capitals, as macOS takes s and \u017F, and \u03C3 and \u03C2, as one letter */
-export const fileKey = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
+// In capitals, as macOS takes s and \u017F, and \u03C3 and \u03C2, as one letter
+const key = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
 const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg') ?? '';
 
 /** The images export couldn't embed: their paths, and any hidden Markdown in
@@ -92,7 +91,7 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
     }
   };
   const save = (path: string, media: string): string => {
-    planned.set(fileKey(path), media);
+    planned.set(key(path), media);
     saved.set(media, path);
     return path;
   };
@@ -106,7 +105,7 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
     let instead: PlacedPicture['instead'];
     if (named && readsBack(written) && !written.startsWith('//')) {
       const path = posix.normalize(written);
-      const holder = planned.get(fileKey(path));
+      const holder = planned.get(key(path));
       // As import writes it, as it may differ in case
       if (holder === media) return { path: saved.get(media)! };
       const state = holder === undefined ? there(path, media, data) : 'differs';
@@ -129,13 +128,13 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
     for (const dir of readsBack(folder) ? [folder + '/', ''] : ['']) {
       for (const stem of stems) {
         const first = dir + stem + '.' + extension;
-        for (let n = reached.get(fileKey(first)) ?? 1; ; n++) {
+        for (let n = reached.get(key(first)) ?? 1; ; n++) {
           const path = n === 1 ? first : dir + stem + '-' + n + '.' + extension;
-          const holder = planned.get(fileKey(path));
+          const holder = planned.get(key(path));
           const state = holder !== undefined ? false : free(path);
           if (state === 'blocked') break;
           if (state || holder === undefined && there(path, media, data) === 'same') {
-            reached.set(fileKey(first), n + 1);
+            reached.set(key(first), n + 1);
             save(path, media);
             return state ? { path, save: true, instead } : { path, instead };
           }
