@@ -38,7 +38,7 @@ import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
 import { styleFence } from './style-fence';
-import { countsTokens } from './parse-limits';
+import { couldNotRead, countsTokens } from './parse-limits';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -3621,8 +3621,8 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         const kind = htmlBlockKind(htmlContent);
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
+          const gridData = decodeGridPlaceholder(b64);
           try {
-            const gridData = decodeGridPlaceholder(b64);
             if (!gridData) throw new Error('Not a grid table');
             const gridRows: MdTableRow[] = gridData.rows.map(row => ({
               cells: row.cells.map((cellText, ci) => ({
@@ -3640,6 +3640,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             if (gridData.colWidths) gridToken.gridSourceColWidths = gridData.colWidths;
             result.push(gridToken);
           } catch {
+            if (gridData) couldNotRead();
             // Invalid JSON — emit as regular HTML comment
             result.push({
               type: 'paragraph',

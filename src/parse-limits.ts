@@ -19,13 +19,20 @@ export interface ParseLimits { block: number; blocks: number; inline: number }
 
 let limits: ParseLimits & { parses: WeakMap<object, number>; passed?: true } | undefined;
 
+/** Says some of what `withParseLimits` reads couldn't be, where its error is
+ *  caught. Another run of the same export might read it, as V8 and Bun's
+ *  engine differ in how much a regex takes. */
+export function couldNotRead(): void {
+  if (limits) limits.passed = true;
+}
+
 function tooMuch(): never {
-  limits!.passed = true;
+  couldNotRead();
   throw new TooMuchMarkdown();
 }
 
 /** What `read` returns. Throws TooMuchMarkdown past the limits, also where
- *  `read` caught it itself, as it does what else a table's cells throw. */
+ *  `read` caught that itself, or another error (see couldNotRead). */
 export function withParseLimits<T>({ block, blocks, inline }: ParseLimits, read: () => T): T {
   const outer = limits;
   const own: typeof limits = limits = { block, blocks, inline, parses: new WeakMap() };

@@ -1,3 +1,4 @@
+import { couldNotRead, withParseLimits } from './parse-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -435,6 +436,40 @@ describe('an imported picture', () => {
     const back = await imported(await edited(await zip.generateAsync({ type: 'uint8array' }), (_zip, xml) => xml.replace(/<\/w:p>/, ranges + '</w:p>')));
     expect(back.markdown.length).toBeGreaterThan(1_500_000);
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test.each([
+    ['rows in a code block', '```\n', '|' + 'a'.repeat(98) + '|\n+-+\n', '```'],
+    ['lines of one row', '', '|' + ' '.repeat(98) + '|\n', '+-+'],
+  ])('beside a grid table of hundreds of columns and thousands of %s is warned of by them', async (_what, before, line, after) => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + before + '+' + '-+'.repeat(400) + '\n' + line.repeat(15_000) + after));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  // Bun reads the low byte of each character as base64, and Node none
+  test('in a grid table\'s placeholder of no base64 is no image', async () => {
+    const placeholder = Buffer.from(JSON.stringify({ rows: [{ cells: ['![S](../secret.png)'], header: false }] })).toString('base64');
+    const wide = [...placeholder].map(character => String.fromCharCode(character.charCodeAt(0) + 0x100)).join('');
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<!-- MANUSCRIPT_GRID_TABLE:' + wide + ' -->'));
+    const zip = await JSZip.loadAsync(await exported(back.markdown));
+    expect(Object.keys(zip.files).filter(name => /media\/./.test(name))).toEqual([]);
+    expect(back.warnings).toEqual([]);
+  });
+
+  // As where V8 has an error in a cell that Bun's engine hasn't
+  test('is warned of where the reading back caught an error itself', () => {
+    expect(withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => 1)).toBe(1);
+    expect(() => withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => { couldNotRead(); return 1; })).toThrow('more than');
+    couldNotRead();
+    expect(withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => 1)).toBe(1);
+  });
+
+  test('of a data URI of millions of characters gives no warning', async () => {
+    const markdown = '![A](data:image/png;base64,' + 'iVBORw0K'.repeat(1_300_000) + ')\n';
+    const back = await imported(await exported(markdown));
+    expect(back.markdown).toBe(markdown);
+    expect(back.warnings).toEqual([]);
   });
 
   test('beside a comment of more than a million characters, with its replies, gives no warning', async () => {

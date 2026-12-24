@@ -7730,17 +7730,18 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), and
- *  how many paragraphs, table cells and items it has */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number } {
+ *  how many paragraphs, table cells and items it has, and characters in its
+ *  hidden images, as a data URI's */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number; length: number } {
   const sources = new Set<string>();
   let hidden = false;
-  let paragraphs = 0, cells = 0, count = 0;
+  let paragraphs = 0, cells = 0, count = 0, length = 0;
   const collect = (items: ContentItem[]): void => {
     count += items.length;
     for (const item of items) {
       if (item.type === 'para') paragraphs++;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
-      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
+      if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); length += item.markdown.length; }
       else if (item.type === 'table') {
         for (const row of item.rows) {
           cells += row.cells.length;
@@ -7761,7 +7762,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden, paragraphs, cells, items: count };
+  return { paths, others, hidden, paragraphs, cells, items: count, length };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7791,7 +7792,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
     length += text.length * times;
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
   }
-  if (length > 10_000_000 + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)) {
+  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)) {
     unembedded.unread = true;
     return;
   }

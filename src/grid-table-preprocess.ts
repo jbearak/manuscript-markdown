@@ -21,6 +21,8 @@ export interface GridTableData {
  * shape is checked here, once, for every reader: a row without cells, or a
  * cell that isn't a string, threw out of the preview's render */
 export function decodeGridPlaceholder(b64: string): GridTableData | null {
+  // Node skips any other character, and Bun reads some as base64's
+  if (/[^\0-\x7f]/.test(b64)) return null;
   let data: unknown;
   try {
     data = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
@@ -259,6 +261,9 @@ export function preprocessGridTablesWithSourceMap(markdown: string, sources?: Gr
       // Validate: must start and end with separator, have at least 3 lines
       if (tableLines.length >= 3 && GRID_TABLE_SEPARATOR_RE.test(tableLines[tableLines.length - 1].trim())) {
         const rows: GridRowSource[] | undefined = sources && [];
+        // Before it's read, in a code block too, as each of its lines takes a
+        // string for each column, about four of them as much as a token
+        countBlockTokens(result, tableLines.filter(line => line.trimStart().startsWith('|')).length * (tableLines[0].split('+').length - 2) / 4);
         const parsed = parseGridTable(tableLines, rows);
         if (parsed && parsed.rows.length > 0 && !inBlock(lineOffsets[start], lineOffsets[i - 1] + lines[i - 1].length)) {
           countBlockTokens(result, 3 * parsed.rows.length * parsed.rows[0].cells.length);

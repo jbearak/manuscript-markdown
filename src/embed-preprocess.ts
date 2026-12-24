@@ -21,7 +21,7 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
-import { countsTokens } from './parse-limits';
+import { couldNotRead, countsTokens } from './parse-limits';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -1080,6 +1080,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         return { error: 'Error: unsupported embed format: ' + ext };
     }
   } catch (e) {
+    if (e instanceof RangeError) couldNotRead();
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);
   } finally {

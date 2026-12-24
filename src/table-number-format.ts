@@ -1,3 +1,4 @@
+import { couldNotRead } from './parse-limits';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
@@ -1328,6 +1329,7 @@ function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings
     for (const row of data.rows) row.cells = row.cells.map(cell => formatMarkdownCell(cell, format, warnings, definitions, documentDefinitions));
     return line.slice(0, start) + GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
   } catch {
+    couldNotRead();
     return line;
   }
 }
