@@ -1,4 +1,4 @@
-import { couldNotRead, countNumbers, countValue } from './read-limits';
+import { couldNotRead, countNumbers, countTable, countValue } from './read-limits';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
@@ -888,27 +888,36 @@ function unreadLength(reference: string, value: string): number {
 }
 
 function decodeHtmlTextWithOffsets(raw: string, stats?: TableNumberFormatScanStats): { decoded: string; decodedToRaw: Uint32Array } {
-	const offsets = [0];
-	let decoded = '';
-	const tokenRe = new RegExp(HTML_CHARACTER_REFERENCE + '|[\\s\\S]', 'g');
-	let match: RegExpExecArray | null;
-	while ((match = tokenRe.exec(raw)) !== null) {
+	// Each piece has an object and an array of its own
+	countTable(0.5);
+	// At most as many as `raw` has, as no reference reads as more than it has
+	const offsets = new Uint32Array(raw.length + 1);
+	const parts: string[] = [];
+	let length = 0;
+	let from = 0;
+	const append = (to: number) => {
+		if (to > from) parts.push(raw.slice(from, to));
+		while (from < to) offsets[++length] = ++from;
+	};
+	for (const match of raw.matchAll(new RegExp(HTML_CHARACTER_REFERENCE, 'g'))) {
+		append(match.index);
 		const token = match[0];
 		const value = decodeHtmlCharacterReferences(token);
-		decoded += value;
+		parts.push(value);
+		from += token.length;
 		// The rest of a name read in part keeps its characters' places, so an
 		// edit to them lands before the ;
 		const rest = unreadLength(token, value);
-		const read = value.length - rest;
-		const readEnd = tokenRe.lastIndex - rest;
-		for (let index = 0; index < read; index++) offsets.push(readEnd);
-		for (let index = 1; index <= rest; index++) offsets.push(readEnd + index);
+		const readEnd = from - rest;
+		for (let index = value.length - rest; index > 0; index--) offsets[++length] = readEnd;
+		for (let index = 1; index <= rest; index++) offsets[++length] = readEnd + index;
 	}
+	append(raw.length);
 	if (stats) {
 		stats.decodedPiecesMapped++;
 		stats.decodedRawCharactersMapped += raw.length;
 	}
-	return { decoded, decodedToRaw: Uint32Array.from(offsets) };
+	return { decoded: parts.join(''), decodedToRaw: offsets.subarray(0, length + 1) };
 }
 
 function htmlVisibleSegments(source: string, index: HtmlStructuralIndex, ownerTable: IndexedHtmlTable,

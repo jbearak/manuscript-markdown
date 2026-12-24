@@ -7734,19 +7734,18 @@ const IMAGE_DATA = /\bdata:[\w/.+;=-]{0,200};base64,([\w+/=]+)/gi;
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), and
- *  how many paragraphs, table cells and items it has, and characters in the
- *  data of its hidden images' data URIs */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number; length: number } {
+ *  how many paragraphs, table cells and items it has */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number } {
   const sources = new Set<string>();
   let hidden = false;
-  let paragraphs = 0, cells = 0, count = 0, length = 0;
+  let paragraphs = 0, cells = 0, count = 0;
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
       // Not whitespace alone, as tabs that end a paragraph, which aren't written
       if (item.type !== 'text' || /\S/.test(item.text)) count++;
       if (item.type === 'para') paragraphs++;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
-      if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); for (const [, data] of item.markdown.matchAll(IMAGE_DATA)) length += data.length; }
+      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') {
         for (const row of item.rows) {
           cells += row.cells.length;
@@ -7767,7 +7766,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden, paragraphs, cells, items: count, length };
+  return { paths, others, hidden, paragraphs, cells, items: count };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7796,19 +7795,20 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // In the lines export reads, as what it stored can hold a \r
   const texts = [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]
     .map(([text, times]) => [normalizeNewlines(text), times] as const);
-  let length = 0, marks = 0;
+  let length = 0, marks = 0, images = 0;
   for (const [text, times] of texts) {
     length += text.length * times;
+    for (const [, data] of text.matchAll(IMAGE_DATA)) images += data.length * times;
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
   }
-  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 350_000 + 6 * (items + cells)) {
+  if (length > 10_000_000 + images + 100 * (items + cells) || marks > 350_000 + 6 * (items + cells)) {
     unembedded.unread = true;
     return;
   }
   let read: ReturnType<typeof imagesRead>;
   try {
     if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
-    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells, tables: 350_000 + 4 * items + 24 * cells, characters: Math.max(0, length - unembedded.length) }, () => imagesRead(markdown, parent, files, uses));
+    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells, tables: 350_000 + 4 * items + 24 * cells, characters: length }, () => imagesRead(markdown, parent, files, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
     // millions of attributes, whose regex takes V8 past its call stack
