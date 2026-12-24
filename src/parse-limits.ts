@@ -32,36 +32,40 @@ export function couldNotRead(): void {
  *  match, and V8's has an error, or reads on. */
 const LONGEST_READ_ALIKE = 300_000;
 
-const DATA_URI_RE = /\bdata:[\w/+.;=-]{0,100},[\w+/=%]*/g;
+// An image's data URI in Markdown or a quoted src, none of whose characters
+// starts math, code or a tag
+const IMAGE_DATA_RE = /(\]\(<?|<img\b[^<>]{0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
 
-/** Whether a line of `text` is longer than any paper's but for data URIs, as
- *  a grid table's border of a million columns, which only V8 reads as one */
+/** Whether a line of `text` is longer than that but for images' data URIs, as
+ *  a long equation or a grid table's border, which only V8 reads as one */
 export function hasEndlessLine(text: string): boolean {
-  return text.length > 1_000_000 && text.replace(DATA_URI_RE, '').split('\n').some(line => line.length > 1_000_000);
+  return text.length > LONGEST_READ_ALIKE && text.replace(IMAGE_DATA_RE, '$1').split('\n').some(line => line.length > LONGEST_READ_ALIKE);
 }
 
-/** Whether `text` may have an HTML tag longer than that, over any lines,
- *  besides its quoted values and data URIs, which both read whole.
+/** Whether `text` may have an HTML tag longer than that, over any lines, each
+ *  of its quoted values counted as one character, as both read one whole.
  *  How far each tag that starts at an offset goes, to a > outside quotes, is
  *  found from the text's end back. */
 export function mayReadUnlike(text: string): boolean {
-  if (text.length <= LONGEST_READ_ALIKE) return false;
-  // Nor with a quote's > before each line
-  const src = text.replace(DATA_URI_RE, '').replace(/^[ \t]*>[ \t>]*(?=[^\s>])/gm, '');
-  if (!/<[A-Za-z/]/.test(src)) return false;
+  if (text.length <= LONGEST_READ_ALIKE || !/<[A-Za-z/]/.test(text)) return false;
+  // A > before a line's text, here \0, is a quote's marker or a tag's end
+  const src = text.replace(/^[ \t]*>[ \t>]*(?=[^\s>])/gm, markers => markers.replace(/>/g, '\0'));
   // The characters outside quotes from each offset to that >, or -1 for none
   const lengths = new Int32Array(src.length + 1).fill(-1);
   const next: Record<string, number> = { '"': -1, "'": -1 };
+  // Where a tag's name that starts before an offset ends. A quote in it
+  // is one of its characters, or starts a value, as each regex has it.
+  let nameEnd = src.length;
   for (let at = src.length - 1; at >= 0; at--) {
     const character = src[at];
+    if (character === '<' && /[A-Za-z/]/.test(src[at + 1] ?? '') && Math.max(lengths[at + 1], lengths[nameEnd]) > LONGEST_READ_ALIKE) return true;
     if (character === '>') lengths[at] = 0;
+    else if (character === '\0') lengths[at] = Math.max(0, lengths[at + 1]);
     else if (character === '"' || character === "'") {
-      if (next[character] !== -1) lengths[at] = lengths[next[character] + 1];
+      if (next[character] !== -1 && lengths[next[character] + 1] !== -1) lengths[at] = lengths[next[character] + 1] + 1;
       next[character] = at;
-    } else if (lengths[at + 1] !== -1) {
-      lengths[at] = lengths[at + 1] + 1;
-      if (character === '<' && lengths[at] > LONGEST_READ_ALIKE && /[A-Za-z/]/.test(src[at + 1])) return true;
-    }
+    } else if (lengths[at + 1] !== -1) lengths[at] = lengths[at + 1] + 1;
+    if (character === '/' ? src[at - 1] !== '<' : /[\s<>\0]/.test(character)) nameEnd = at;
   }
   return false;
 }
