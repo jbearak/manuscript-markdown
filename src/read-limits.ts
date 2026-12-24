@@ -108,9 +108,10 @@ export function countBlockTokens(parse: object, tokens: number): void {
   if (counted > limits.block || limits.blocks < 0) tooMuch();
 }
 
-/** Counts one more of the tokens of text */
-export function countInlineToken(): void {
-  if (limits && --limits.inline < 0) tooMuch();
+/** Counts one more of the tokens of text, or `tokens`: 1.5 for a cell, and
+ *  half of one for a run, each time its HTML table is read, some four times */
+export function countInlineToken(tokens = 1): void {
+  if (limits && (limits.inline -= tokens) < 0) tooMuch();
 }
 
 /** Counts a path or a URL made of `length` characters, as each link in a
@@ -128,12 +129,15 @@ export function countCopied(length: number): void {
   if (limits && (limits.inline -= length / COPIED) < 0) tooMuch();
 }
 
-/** Counts the HTML an embed writes: each tag takes as much as a token */
+/** Counts the HTML an embed writes: each line and each tag takes as much as a
+ *  token */
 export function countHtml(html: string): void {
   if (!limits) return;
-  let tags = 0;
-  for (let k = 0; k < html.length; k++) if (html[k] === '<') tags++;
-  countCopied(html.length + COPIED * tags);
+  let tokens = 0;
+  for (let k = 0; k < html.length; k++) {
+    if (html[k] === '<' || html[k] === '\n') tokens++;
+  }
+  countCopied(html.length + COPIED * tokens);
 }
 
 /** How many more characters countCopied takes */
@@ -145,9 +149,9 @@ export function countValue(length: number): void {
 }
 
 /** Counts the numbers of a table's cell, `text`, before each is formatted to
- *  `digits`, which can be 1,000. One takes as much as a token, and so do
- *  about eight characters, before or after. Regexes repeat a group for each
- *  number too. */
+ *  `digits`, which can be 1,000. Two take as much as a token, and so do some
+ *  sixteen characters before, or eight digits after. Regexes repeat a group
+ *  for each number too. */
 export function countNumbers(text: string, digits: number): void {
   if (!limits) return;
   let numbers = 0;
@@ -156,6 +160,6 @@ export function countNumbers(text: string, digits: number): void {
     digit = text[k] >= '0' && text[k] <= '9';
     if (digit && !was) numbers++;
   }
-  limits.inline -= numbers * (1 + digits / 8) + text.length / 8;
+  limits.inline -= numbers * (0.5 + digits / 8) + text.length / 16;
   if (numbers > LONGEST_READ_ALIKE || limits.inline < 0) tooMuch();
 }

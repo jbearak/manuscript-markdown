@@ -1306,12 +1306,13 @@ export function hasNonTableEmbedContent(content: string): boolean {
  * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
  */
 function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
-  // Before import's reading back writes it, by the least it takes
-  if (readingBack() && tableContent.length + 3 * (tableContent.match(/["&<>]/g)?.length ?? 0) > copiesLeft()) tooMuch();
   // If already HTML, return as-is
   if (TABLE_START.test(tableContent.trim())) {
     return tableContent.trim();
   }
+
+  // Before import's reading back writes it, by the least it takes
+  if (readingBack() && tableContent.length + 3 * (tableContent.match(/["&<>]/g)?.length ?? 0) > copiesLeft()) tooMuch();
 
   // Run through grid table preprocessor (converts grid tables to placeholders)
   const processed = preprocessGridTables(tableContent);

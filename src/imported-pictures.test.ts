@@ -545,12 +545,34 @@ describe('an imported picture', () => {
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
-  test('beside embeds again and again of a table of thousands of empty cells is warned of by them', async () => {
+  test.each([
+    ['empty cells', '<td>'.repeat(70_000)],
+    ['blank lines', '<td>\n' + '\n'.repeat(100_000) + '</td>'],
+  ])('beside embeds again and again of a table of thousands of %s is warned of by them', async (_what, cells) => {
     put('paper/s/1.md', 'MARK\n');
     const docx = await plantedAt(await exported('ONE\n\n<!-- include: s/1.md -->\n'), {
-      ONE: '<!-- a -->\n\n' + '<!-- embed: s/1.md tables-only=true -->\n\n'.repeat(19), MARK: '<!-- a -->\n\n<table><tr>' + '<td>'.repeat(70_000) + '</tr></table>' });
+      ONE: '<!-- a -->\n\n' + '<!-- embed: s/1.md tables-only=true -->\n\n'.repeat(19), MARK: '<!-- a -->\n\n<table><tr>' + cells + '</tr></table>' });
     rmSync(join(root, 'paper/s'), { recursive: true });
     expect((await imported(docx)).warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside an HTML table of hundreds of thousands of cells is warned of by them', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<table><tr>' + ('<td>'.repeat(60_000) + '\n').repeat(5) + '</tr></table>'));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a table\'s cell of hundreds of thousands of lines by their character references is warned of by them', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<table><tr><td><pre>' + ('x&amp;#10;'.repeat(40_000) + '\n').repeat(5) + '</pre></td></tr></table>'));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('in a note nothing refers to allows the paper no more hidden text', async () => {
+    const docx = await planted(await exported('MARK\n\nA[^1].\n\n[^1]: n\n'), '<!-- a -->\n\n' + Array.from({ length: 41 }, () => '<!-- ' + randomBytes(2000).toString('hex') + 'a'.repeat(246_000) + ' -->\n\n').join(''));
+    const zip = await JSZip.loadAsync(docx);
+    const part = 'word/footnotes.xml';
+    const note = '<w:footnote w:id="99"><w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>\u200B![A](data:image/png;base64,' + randomBytes(750_000).toString('base64') + ')\u200B</w:t></w:r></w:p></w:footnote>';
+    zip.file(part, (await zip.file(part)!.async('string')).replace('</w:footnotes>', () => note + '</w:footnotes>'));
+    expect((await imported(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('beside a long table of a section embedded again gives no warning', async () => {

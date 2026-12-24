@@ -1,4 +1,4 @@
-import { readsTagFrom, readsTags } from './read-limits';
+import { countInlineToken, readsTagFrom, readsTags } from './read-limits';
 import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
 import { decodeHtmlAttribute, decodeHtmlCharacterReferences as decodeHtmlEntities } from './html-entities';
 import {
@@ -347,6 +347,7 @@ function extractHtmlTableCells(rowHtml: string, comments: string[], base: number
   // Nested table-cell tags are not supported; this matches flat <th>/<td> content only.
   // Not one in a comment, as for a table (see extractHtmlTables).
   for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments, NEXT_CELL)) {
+    countInlineToken(1.5);
     const isHeader = cell.name.toLowerCase() === 'th';
     const attrs = cell.attrs;
     const style = extractAttr(attrs, 'style');
@@ -481,6 +482,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base
   // which don't, kept as each run is added, as a cell can hold many comments
   let shown = -1;
   const pushRun = (run: HtmlTableRun) => {
+    countInlineToken(0.5);
     runs.push(run);
     if (run.type !== 'html_comment') shown = runs.length - 1;
   };

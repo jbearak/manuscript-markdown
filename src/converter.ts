@@ -22440,7 +22440,9 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]);
+  // The other notes aren't written, so nothing they hide is
+  const written = ([[footnotes, shown.footnote], [endnotes, shown.endnote]] as const).flatMap(([notes, ids]) => [...notes].filter(([id]) => ids.has(id)).map(([, note]) => note.content));
+  const unembedded = pictures && unembeddedImages([docContent, ...written]);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
