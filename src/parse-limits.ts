@@ -32,15 +32,38 @@ export function couldNotRead(): void {
  *  match, and V8's has an error, or reads on. */
 const LONGEST_READ_ALIKE = 300_000;
 
-/** Whether `text`, a line or a paragraph's text, may have an HTML tag longer
- *  than that, besides its quoted values and data URIs, which both read whole.
- *  A quoted value can have a < or a >, which end the tag here, so text with
- *  one is taken for a tag's too. */
+const DATA_URI_RE = /\bdata:[\w/+.;=-]{0,100},[\w+/=%]*/g;
+
+/** Whether a line of `text` is longer than any paper's but for data URIs, as
+ *  a grid table's border of a million columns, which only V8 reads as one */
+export function hasEndlessLine(text: string): boolean {
+  return text.length > 1_000_000 && text.replace(DATA_URI_RE, '').split('\n').some(line => line.length > 1_000_000);
+}
+
+/** Whether `text` may have an HTML tag longer than that, over any lines,
+ *  besides its quoted values and data URIs, which both read whole.
+ *  How far each tag that starts at an offset goes, to a > outside quotes, is
+ *  found from the text's end back. */
 export function mayReadUnlike(text: string): boolean {
   if (text.length <= LONGEST_READ_ALIKE) return false;
-  const rest = text.replace(/=\s*(?:"[^"<>]*"|'[^'<>]*')|\bdata:[\w/+.;=-]{0,100},[\w+/=%]*/g, '');
-  const quoted = /=\s*["']/.test(rest);
-  return rest.split('<').some((run, k) => (k > 0 || quoted) && (quoted ? run.split('>') : [run.split('>', 1)[0]]).some(tag => tag.length > LONGEST_READ_ALIKE));
+  // Nor with a quote's > before each line
+  const src = text.replace(DATA_URI_RE, '').replace(/^[ \t]*>[ \t>]*(?=[^\s>])/gm, '');
+  if (!/<[A-Za-z/]/.test(src)) return false;
+  // The characters outside quotes from each offset to that >, or -1 for none
+  const lengths = new Int32Array(src.length + 1).fill(-1);
+  const next: Record<string, number> = { '"': -1, "'": -1 };
+  for (let at = src.length - 1; at >= 0; at--) {
+    const character = src[at];
+    if (character === '>') lengths[at] = 0;
+    else if (character === '"' || character === "'") {
+      if (next[character] !== -1) lengths[at] = lengths[next[character] + 1];
+      next[character] = at;
+    } else if (lengths[at + 1] !== -1) {
+      lengths[at] = lengths[at + 1] + 1;
+      if (character === '<' && lengths[at] > LONGEST_READ_ALIKE && /[A-Za-z/]/.test(src[at + 1])) return true;
+    }
+  }
+  return false;
 }
 
 /** Whether `text`, a paragraph's, has an HTML comment longer than that */

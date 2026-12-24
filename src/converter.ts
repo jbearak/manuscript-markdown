@@ -24,7 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { mayReadUnlike, withParseLimits } from './parse-limits';
+import { hasEndlessLine, mayReadUnlike, withParseLimits } from './parse-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7787,13 +7787,14 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // most make none.
   const { paragraphs, cells, items } = unembedded;
   const block = 8 * paragraphs + 4 * cells;
-  let length = 0, marks = 0, unlike = false;
-  for (const [text, times] of [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]) {
+  const texts = [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)];
+  let length = 0, marks = 0;
+  for (const [text, times] of texts) {
     length += text.length * times;
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
-    unlike ||= mayReadUnlike(text) && text.split('\n').some(mayReadUnlike);
   }
-  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells) || unlike) {
+  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)
+    || texts.some(([text]) => mayReadUnlike(text) || hasEndlessLine(text))) {
     unembedded.unread = true;
     return;
   }

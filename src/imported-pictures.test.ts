@@ -452,6 +452,11 @@ describe('an imported picture', () => {
   test.each([
     ['a tag of hundreds of thousands of attributes', '<b' + ' a'.repeat(700_000) + ' x="`">![S](../secret.png)`'],
     ['a tag of them, with a < and a > in a value', '<b x="<>"' + ' a'.repeat(700_000) + ' y="`">![S](../secret.png)`'],
+    ['a tag of them, with a > in values between', '<b' + (' a'.repeat(140_000) + ' x=">"').repeat(6) + ' y="`">![S](../secret.png)`'],
+    ['a tag of them, with an = and a quote in a value', '<b x=">=\'"' + ' a'.repeat(700_000) + ' y="\'" z="`">![S](../secret.png)`'],
+    ['a tag of them, on lines of an embedded table', '\n\n<table>\n<tr><td><xmp' + (' a'.repeat(500) + '\n').repeat(1100) + '></table></xmp>\n\n` ![S](../secret.png) </td></tr></table>\n` z\n\n<!-- embed: m.md tables-only=true -->'],
+    ['a tag of them, on lines of an embedded table in a quote', '\n\n> <table>\n> <tr><td><xmp' + (' a'.repeat(500) + '\n> ').repeat(1100) + '></table></xmp>\n>\n> ` ![S](../secret.png) </td></tr></table>\n> ` z\n\n<!-- embed: m.md tables-only=true -->'],
+    ['a grid table\'s border of a million columns', '\n\n+' + '-+'.repeat(1_000_000) + '\n| ` ![S](../secret.png) |\n+-+\n\n`'],
     ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
   ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);
@@ -495,7 +500,7 @@ describe('an imported picture', () => {
   });
 
   test('beside a comment of more than a million characters, with its replies, gives no warning', async () => {
-    const reply = '\n  {>>@bob (2024-01-01 12:00) | ' + 'word '.repeat(120_000).trim() + '<<}';
+    const reply = '\n  {>>@bob (2024-01-01 12:00) | ' + 'p < 0.05 and a <b>word</b> '.repeat(25_000).trim() + '<<}';
     const markdown = '<!-- c -->\n\n{==a==}{>>@ann (2024-01-01 12:00) | b' + reply + reply + '\n<<}\n';
     expect((await imported(await exported(markdown))).warnings).toEqual([]);
   });
