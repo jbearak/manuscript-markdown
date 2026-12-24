@@ -57,8 +57,8 @@ function tagLengths(text: string, repeats: TagRepeats): Int32Array {
 }
 
 /** Says a tag of `text` whose attributes start at `from` couldn't be read
- *  where its regex repeats a group more than both engines read. Each regex that repeats a group
- *  for a tag's attributes needs this. */
+ *  where its regex repeats a group more than both engines read. Each regex
+ *  that repeats a group for a tag's attributes needs this. */
 export function readsTagFrom(text: string, from: number, repeats: TagRepeats): void {
   if (!limits || text.length - from <= LONGEST_READ_ALIKE) return;
   let tags = limits.tags[repeats];

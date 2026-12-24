@@ -231,7 +231,7 @@ const LINE_MATH_RE = /(?<![\w$\\])\$(?!\d)(?![^$]*?(?:\{(?:\+\+|--|~~|==|>>|#)|(
 
 // An image's data URI in Markdown or a quoted src, whose tag can have a
 // quote's > at its lines' starts
-const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"'\n]|\n(?:[ \t]*>)*|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
+const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"'\n]|\n(?:[ \t>]*>)?|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
 
 /** Whether a line of `text` is longer than both V8 and Bun's engine read the
  *  same, as a grid table's border, but for images' data URIs. No other regex

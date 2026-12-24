@@ -1,4 +1,6 @@
+import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
+import { build } from 'esbuild';
 import { couldNotRead, withParseLimits } from './read-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
@@ -521,6 +523,16 @@ describe('an imported picture', () => {
     const zip = await JSZip.loadAsync(await exported(back.markdown));
     expect(Object.keys(zip.files).filter(name => /media\/./.test(name))).toEqual([]);
     expect(back.warnings).toEqual([]);
+  });
+
+  // Bun's regexes repeat a group as often without an error, so under Node
+  test.skipIf(!Bun.which('node'))('beside a tag with millions of > on lines is read under Node', async () => {
+    const contents = 'import { hasEndlessLine } from \'./code-regions\';\n'
+      + 'console.log(hasEndlessLine(\'<img\\n\' + \'>\'.repeat(4_000_000)), hasEndlessLine(\'<img\' + (\'\\n\' + \'>\'.repeat(280_000)).repeat(33)));';
+    const { outputFiles } = await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'error' });
+    const { stdout, stderr } = spawnSync('node', ['-'], { input: outputFiles[0].text, encoding: 'utf8' });
+    expect(stderr).toBe('');
+    expect(stdout.trim()).toBe('true false');
   });
 
   // As where V8 has an error in a cell that Bun's engine hasn't

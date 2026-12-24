@@ -25,7 +25,7 @@ import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './ima
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { normalizeNewlines } from './newlines';
-import { withParseLimits } from './read-limits';
+import { TooMuchMarkdown, withParseLimits } from './read-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7796,13 +7796,13 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
     length += text.length * times;
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
   }
-  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)
-    || texts.some(([text]) => hasEndlessLine(text))) {
+  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)) {
     unembedded.unread = true;
     return;
   }
   let read: ReturnType<typeof imagesRead>;
   try {
+    if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
     read = withParseLimits({ block: 700_000 + block, blocks: 10_000_000 + 40 * block, inline: 700_000 + 4 * items + 8 * cells }, () => imagesRead(markdown, parent, files, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
