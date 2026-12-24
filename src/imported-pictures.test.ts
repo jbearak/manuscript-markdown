@@ -226,10 +226,12 @@ describe('an imported picture', () => {
   });
 
   test.each([
-    ['a link definition that text names', 'x MARK y !\\[r] z', '<!-- a\n\n[r]: ../secret.png\n-->'],
+    ['a hidden link definition that text names', 'x MARK y !\\[r] z', '<!-- a\n\n[r]: ../secret.png\n-->'],
     ['one in a heading', '# x MARK\n\n!\\[r]', '<!-- a\n[r]: ../secret.png\n-->'],
-    ['the end of code that holds an image', 'x MARK `![S](../secret.png)` y', '<!-- a\n\n` -->'],
-  ])('brought in by %s in a hidden comment is said to be outside the folder', async (_what, markdown, hidden) => {
+    ['a hidden end of code that holds an image', 'x MARK `![S](../secret.png)` y', '<!-- a\n\n` -->'],
+    ['a path a hidden URL would lead to', 'x MARK y', '![a](https://e.com/../../../secret.png)\u200B<!-- a -->![S](../secret.png)'],
+    ['a hidden image whose alt text ends code', 'x MARK `![S](../secret.png)` y', '![`](https://e.com/a.png)\u200B'],
+  ])('brought in by %s is said to be outside the folder', async (_what, markdown, hidden) => {
     put('secret.png', PNG);
     const back = await imported(await planted(await exported(markdown + '\n'), hidden));
     expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);

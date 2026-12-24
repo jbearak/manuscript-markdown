@@ -7727,15 +7727,16 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 }
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and whether it
- *  hides comments, which may hold others (see addCommentImages) */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comments: boolean } {
+ *  readHiddenText), their paths from the paper's folder, and whether the
+ *  document has hidden text, which may bring in others (see
+ *  addHiddenImages) */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean } {
   const sources = new Set<string>();
-  let comments = false;
+  let hidden = false;
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
+      hidden ||= item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined;
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'html_comment') comments = true;
       else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
@@ -7751,20 +7752,22 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comme
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, comments };
+  return { paths, others, hidden };
 }
 
-/** Adds to `unembedded` what a crafted document's hidden comments bring into
+/** Adds to `unembedded` what else a crafted document's hidden text brings into
  *  the Markdown import writes, `markdown` and the sections' `files`: each
  *  image but those at `placed`, the paths import gave pictures, and each
  *  link definition, which import never writes itself. Read from the
  *  Markdown, as where the hidden text is decides whether export reads an
  *  image in it: a block that starts with a comment, as a figure commented
- *  out, hides what a paragraph or a heading shows. The text of the comments
- *  can't tell, as one can end early, at a blank line, and define a link that
- *  other text names, or close code that holds an image. */
-function addCommentImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
-  const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
+ *  out, hides what a paragraph or a heading shows. The hidden text alone
+ *  can't tell, as a comment can end early, at a blank line, and define a
+ *  link that other text names, and an image's alt text can hold a ` that
+ *  closes code with an image in it. */
+function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
+  // Not a URL, as https://e.com/../../../x.png, which would be ../x.png
+  const known = new Set([...placed, ...paths].filter(path => !/^(?:https?:|data:)/i.test(path)).map(path => posix.normalize(path)));
   for (const [file, text] of [['', markdown], ...files ?? []]) {
     const { images, definitions } = imagesRead(text);
     for (const image of images) {
@@ -22933,7 +22936,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  if (unembedded?.comments) addCommentImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, restored?.markdownFiles);
+  if (unembedded?.hidden) addHiddenImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, restored?.markdownFiles);
   const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');

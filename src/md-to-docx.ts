@@ -5025,13 +5025,13 @@ export function hasCitations(source: string): boolean {
 
 /** The paths of the images export reads in `source`, and its link
  *  definitions, as hasCitations reads its citations */
-export function imagesRead(source: string): { images: string[]; definitions: string[] } {
+export function imagesRead(source: string): { images: Set<string>; definitions: string[] } {
   const { cleaned, definitions: notes } = extractFootnoteDefinitions(parseFrontmatter(normalizeNewlines(source)).body);
-  const images: string[] = [];
+  const images = new Set<string>();
   const definitions: string[] = [];
   const visit = (runs: MdRun[] | undefined): void => {
     for (const run of runs ?? []) {
-      if (run.type === 'image' && run.imageSrc) images.push(run.imageSrc);
+      if (run.type === 'image' && run.imageSrc) images.add(run.imageSrc);
       visit(run.innerRuns);
       visit(run.oldRuns);
       visit(run.newRuns);
