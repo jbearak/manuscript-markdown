@@ -570,7 +570,7 @@ function maskSourceRanges(source: string, ranges: SourceRange[]): string {
 		if (range.end <= cursor) continue;
 		const start = Math.max(cursor, range.start);
 		parts.push(source.slice(cursor, start));
-		parts.push(source.slice(start, range.end).replace(/[^\r\n]/g, ' '));
+		parts.push(source.slice(start, range.end).replace(/[^\r\n]+/g, run => ' '.repeat(run.length)));
 		cursor = range.end;
 	}
 	parts.push(source.slice(cursor));
@@ -1346,7 +1346,7 @@ function maskedSourceRange(source: string, start: number, end: number, ranges: S
 		const overlapStart = Math.max(cursor, range.start);
 		const overlapEnd = Math.min(end, range.end);
 		output += source.slice(cursor, overlapStart);
-		output += source.slice(overlapStart, overlapEnd).replace(/[^\r\n]/g, ' ');
+		output += source.slice(overlapStart, overlapEnd).replace(/[^\r\n]+/g, run => ' '.repeat(run.length));
 		cursor = Math.max(cursor, overlapEnd);
 		index++;
 	}

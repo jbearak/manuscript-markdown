@@ -16,8 +16,9 @@ export class TooMuchMarkdown extends Error {
  *  time, `inline`, of all the text in them, which export parses up to twice,
  *  and `tables`, of what reading tables, and writing text again, takes. Those
  *  are apart, as a table's cell takes some 20 of these to read as an embed,
- *  whose room text would take a gigabyte more in. */
-export interface ParseLimits { block: number; blocks: number; inline: number; tables: number }
+ *  whose room text would take a gigabyte more in. And `characters`, how long
+ *  the Markdown is. */
+export interface ParseLimits { block: number; blocks: number; inline: number; tables: number; characters?: number }
 
 /** What a tag's regex repeats a group for: each of its characters, a quoted
  *  value as one, or each attribute, as markdown-it's do */
@@ -91,10 +92,11 @@ export function tooMuch(): never {
 
 /** What `read` returns. Throws TooMuchMarkdown past the limits, also where
  *  `read` caught that itself, or another error (see couldNotRead). */
-export function withParseLimits<T>({ block, blocks, inline, tables }: ParseLimits, read: () => T): T {
+export function withParseLimits<T>({ block, blocks, inline, tables, characters = 0 }: ParseLimits, read: () => T): T {
   const outer = limits;
-  const own: typeof limits = limits = { block, blocks, inline, tables, left: MOST, largest: 0, parses: new WeakMap(), tags: {} };
+  const own: typeof limits = limits = { block, blocks, inline, tables, left: MOST - characters * TEXT_TOKENS.character, largest: 0, parses: new WeakMap(), tags: {} };
   try {
+    if (own.left < 0) tooMuch();
     const out = read();
     if (own.passed) throw new TooMuchMarkdown();
     return out;
@@ -104,9 +106,9 @@ export function withParseLimits<T>({ block, blocks, inline, tables }: ParseLimit
 /** The most tokens read back together, however much the document shows: some
  *  2 GB, of the 4 GB Node has. A token of text takes as much as four of a
  *  table's, or two of text that's written again, or of blocks, of which the
- *  largest parse's count. */
+ *  largest parse's count, or 32 characters, as export keeps several copies. */
 const MOST = 2_000_000;
-const TEXT_TOKENS = { text: 1, table: 0.25, block: 0.5, copy: 0.5 };
+const TEXT_TOKENS = { text: 1, table: 0.25, block: 0.5, copy: 0.5, character: 1 / 32 };
 
 /** Counts `tokens` more of a parse of blocks, `parse`, any object that is
  *  that parse's alone, before they're made */

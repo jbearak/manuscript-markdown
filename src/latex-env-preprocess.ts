@@ -415,7 +415,7 @@ function readParagraphOnItsOwn(text: string, unit: Zone, environments: BareEnvir
 	const masked: string[] = [];
 	let from = 0;
 	for (const { contentStart, contentEnd } of environments) {
-		masked.push(source.slice(from, at(contentStart)), source.slice(at(contentStart), at(contentEnd)).replace(/[^\n]/g, 'x'));
+		masked.push(source.slice(from, at(contentStart)), source.slice(at(contentStart), at(contentEnd)).replace(/[^\n]+/g, run => 'x'.repeat(run.length)));
 		from = at(contentEnd);
 	}
 	masked.push(source.slice(from));
@@ -1264,7 +1264,7 @@ function readContainedParagraph(text: string, paragraph: ContainedParagraph, env
 	for (const e of environments) {
 		const contentStart = toContent(e.contentStart);
 		const contentEnd = toContent(e.contentEnd);
-		masked.push(content.slice(from, contentStart), content.slice(contentStart, contentEnd).replace(/[^\n]/g, 'x'));
+		masked.push(content.slice(from, contentStart), content.slice(contentStart, contentEnd).replace(/[^\n]+/g, run => 'x'.repeat(run.length)));
 		from = contentEnd;
 	}
 	masked.push(content.slice(from));

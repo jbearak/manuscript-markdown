@@ -1,7 +1,7 @@
 import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { build } from 'esbuild';
-import { couldNotRead, countBlockTokens, countInlineToken, countTable, withParseLimits } from './read-limits';
+import { couldNotRead, countBlockTokens, countCopied, countInlineToken, countTable, withParseLimits } from './read-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -585,6 +585,10 @@ describe('an imported picture', () => {
     const cells = { block: 40_000_000, blocks: 400_000_000, inline: 1, tables: 1 };
     expect(() => withParseLimits(cells, () => { for (let k = 0; k < 40; k++) countBlockTokens({}, 1_000_000); })).not.toThrow();
     expect(() => withParseLimits(cells, () => countBlockTokens({}, 5_000_000))).toThrow('more than');
+    expect(() => withParseLimits(limits, () => countCopied(47_000_000))).not.toThrow();
+    expect(() => withParseLimits(limits, () => countCopied(49_000_000))).toThrow('more than');
+    expect(() => withParseLimits({ ...limits, characters: 60_000_000 }, () => {})).not.toThrow();
+    expect(() => withParseLimits({ ...limits, characters: 70_000_000 }, () => {})).toThrow('more than');
   });
 
   test('counts as two tokens of text', () => {
