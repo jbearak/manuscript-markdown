@@ -6,6 +6,7 @@
 import { existsSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
+import { filesRead, type Written } from './hidden-text';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 
@@ -43,13 +44,10 @@ const readsBack = (path: string) => !UNSAFE.test(path) && !hasEdgeSpace(path);
 const key = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
 const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg') ?? '';
 
-/** Paths, or directives, each with the folders of the files import writes it
- *  in, the paper ('.') and its sections' */
-export type WrittenPaths = Map<string, Set<string>>;
-/** The images export couldn't embed: their paths, and any other hidden
- *  Markdown that may not stay hidden, as export never writes, and the files
- *  that hidden directives name */
-export interface UnembeddedImages { paths: WrittenPaths; others: string[]; files: WrittenPaths }
+/** The images export couldn't embed: their paths, and any hidden Markdown in
+ *  their place that is more than one image, as export never writes; with all
+ *  the text it hid, and what import wrote with it */
+export interface UnembeddedImages { paths: Set<string>; others: string[]; hidden: string[]; written: Written }
 
 export interface ImportedPictures {
   place: PlacePicture;
@@ -61,7 +59,16 @@ export interface ImportedPictures {
 
 /** The pictures of one import, whose Markdown is `parent`. */
 export function importedPictures(parent: string, free: PathFree): ImportedPictures {
-  return { place: placePictures(parent, free), warnings: pictureWarnings, unembedded: images => unembeddedWarnings(dirname(parent), images) };
+  const own = new Set<string>();
+  const place = placePictures(parent, free);
+  return {
+    place: (...picture) => {
+      const placed = place(...picture);
+      own.add(resolve(dirname(parent), placed.path));
+      return placed;
+    },
+    warnings: pictureWarnings, unembedded: images => unembeddedWarnings(parent, images, own),
+  };
 }
 
 function placePictures(parent: string, free: PathFree): PlacePicture {
@@ -149,38 +156,42 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
 }
 
 const MOST_LISTED = 10;
-const MOST_LOOKUPS = 100_000;
-/** A path that a folder doesn't go before: from a disk's root, or a URL */
-const ROOTED = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i;
 
 const shortened = (path: string) => path.length > 100 ? path.slice(0, 50) + '\u2026' + path.slice(-49) : path;
 const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(', ') + (all.length > MOST_LISTED ? ' and ' + (all.length - MOST_LISTED) + ' more' : '');
 
-function unembeddedWarnings(root: string, { paths, others: exposed, files }: UnembeddedImages): string[] {
-  const others = [...exposed];
-  const missing: string[] = [], outside: string[] = [], named: string[] = [];
-  let lookups = 0;
-  const lookUp = (written: WrittenPaths, onFile: (shown: string, there: boolean, isOutside: boolean, path: string) => void, isUrl?: RegExp) => {
-    for (const [path, folders] of written) if (!isUrl?.test(path)) for (const folder of folders) {
-      const shown = folder === '.' || ROOTED.test(path) ? path : folder + '/' + path;
-      const file = resolve(root, folder, path);
-      // Past the most import looks up, one is named with what may not stay hidden
-      if (++lookups > MOST_LOOKUPS) others.push(shown);
-      else if (!isForeignNetworkPath(file, root)) onFile(shown, existsSync(file), /^\.\.(?:[\\/]|$)/.test(relative(root, file)) || isAbsolute(relative(root, file)), path);
-    }
+/** What import says of the images and files that hidden text names, but for
+ *  the document's `own` pictures, at their absolute paths */
+function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden, written }: UnembeddedImages, own: ReadonlySet<string>): string[] {
+  if (hidden.length === 0) return [];
+  const root = dirname(parent);
+  const read = filesRead(written, parent, hidden);
+  // Not those export reads as URLs
+  const paths = [...new Set([...unembedded, ...read?.images ?? []])].filter(path => !/^(?:https?:|data:)/i.test(path) && (unembedded.has(path) || !own.has(resolve(root, path))));
+  // Where import didn't look, it says to check all the text, that with images first
+  const unread = read ? others : [...new Set([...others, ...hidden.filter(text => /!\[|<img/i.test(text)), ...hidden])];
+  const isThere = (path: string) => {
+    const file = resolve(root, path);
+    return isForeignNetworkPath(file, root) ? undefined : existsSync(file);
   };
-  lookUp(paths, (shown, there, isOutside, path) => {
-    if (there && isOutside) outside.push(shown);
+  const isOutside = (path: string) => {
+    const from = relative(root, resolve(root, path));
+    return /^\.\.(?:[\\/]|$)/.test(from) || isAbsolute(from);
+  };
+  const missing: string[] = [], outside: string[] = [];
+  for (const path of paths) {
+    const there = isThere(path);
+    if (there && isOutside(path)) outside.push(path);
     // Export reads any other from the disk, as ab:/../x.png, but where no
     // file is there, it's a URL, as ftp://e.com/x.png
-    else if (!there && !/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) missing.push(shown);
-  }, /^(?:https?:|data:)/i); // as export reads a URL
-  lookUp(files, (shown, there, isOutside) => { if (there && isOutside) named.push(shown); });
+    else if (there === false && !/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) missing.push(path);
+  }
+  const named = [...read?.files ?? []].filter(path => isOutside(path) && isThere(path));
   return [
     ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
-    ...others.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export may read. Check it: ' + listed(others) + '.'] : [],
+    ...unread.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export may read. Check it: ' + listed(unread) + '.'] : [],
   ];
 }
 

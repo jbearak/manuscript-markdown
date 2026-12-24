@@ -10,7 +10,7 @@ import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
 import { tableCaptionSource } from './captions';
-import { importedPictures, type ImportedPictures, type WrittenPaths } from './imported-pictures';
+import { importedPictures, type ImportedPictures } from './imported-pictures';
 
 const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|svg)$/i;
 
@@ -18,18 +18,14 @@ export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
-  /** The folders of the files an image, a table or a hidden comment may go in,
-   *  one but for what's in a line that can go out of its section (see
-   *  linesWithNotes) */
-  foldersOf?: (item: ContentItem) => string[];
-  /** Takes the sections' marks out of Markdown, where it keeps them inline */
-  withoutMarkers?: (markdown: string) => string;
   markdown: string;
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
-  /** The sections' directives, as the files have them, with those files' folders */
-  directives?: WrittenPaths;
+  /** The sections' directives, as the files have them, by those files' folders */
+  directives?: Map<string, Set<string>>;
+  /** The folder of the file a table goes in */
+  folderOf?: (table: ContentItem) => string | undefined;
   warnings: string[];
 }
 
@@ -189,7 +185,7 @@ export function restoreMarkdownSections(
     tableFolders.clear();
     keptTable = false;
     const warnings = [reason + ' The imported manuscript keeps the sections inline.'];
-    const withoutMarkers = (text: string) => text.split('\n').flatMap(line => {
+    const markdown = render(tableDirective).split('\n').flatMap(line => {
       // A note's opening marker can share its line with the label.
       const label = /^\[\^[\w-]+\]:/.exec(line)?.[0] ?? '';
       if (SECTION_MARKER.test(line.slice(label.length).trim())) return label ? [label] : [];
@@ -199,9 +195,8 @@ export function restoreMarkdownSections(
       const text = line.replace(inlineMarker, (raw, marker) => markers.has(marker) ? '' : raw);
       return text ? [text] : [];
     }).join('\n');
-    const markdown = withoutMarkers(render(tableDirective));
     if (keptTable) warnings.push(tableWarning);
-    return { markdown, warnings, withoutMarkers };
+    return { markdown, warnings };
   };
   if (!metadata) return combined('The Markdown section information could not be read.');
   const { sections } = metadata;
@@ -218,7 +213,6 @@ export function restoreMarkdownSections(
   const defined = sectionNoteLabels(metadata);
   const noteFolders = new Map<string, string>();
   const links = new Map<ContentItem, string>();
-  const movedTo = new Map<ContentItem, string>();
   function collect(item: ContentItem, folder: string, index: number) {
     if (item.type === 'table') {
       tableFolders.set(item, folder);
@@ -245,22 +239,11 @@ export function restoreMarkdownSections(
   function scan(items: ContentItem[], base: string): string | undefined {
     const stack = [{ index: -1, folder: base }];
     let table: ContentItem | undefined;
-    // The items of the paragraph before, and of this one so far, and those of
-    // a line that goes past the markers after it
-    let before: ContentItem[] = [], paragraph: ContentItem[] = [], moving: ContentItem[] = [];
-    const moved = () => {
-      for (const item of moving) movedTo.set(item, stack[stack.length - 1].folder);
-      moving = [];
-    };
     for (const item of items) {
       const current = stack[stack.length - 1];
       const marker = item.type === 'html_comment' ? markers.get(item.text.trim()) : undefined;
-      if (marker ? !marker.beforeCaption : item.type !== 'para') moved();
-      else if (marker && !moving.length) { moving = [...before, ...paragraph]; before = []; paragraph = []; }
       if (!marker) {
         if (item.type === 'table') table = item;
-        if (item.type !== 'para') paragraph.push(item);
-        else if (paragraph.length) { before = paragraph; paragraph = []; }
         collect(item, current.folder, current.index);
       } else if (marker.close) {
         if (marker.index !== current.index) return missing;
@@ -281,7 +264,6 @@ export function restoreMarkdownSections(
       // that linesWithNotes moves back in front of it.
       if (marker?.beforeCaption && table) links.set(table, stack[stack.length - 1].folder);
     }
-    moved();
     return stack.length > 1 ? missing : undefined;
   }
   let problem = scan(content, '.');
@@ -322,7 +304,7 @@ export function restoreMarkdownSections(
   const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
-    restored.foldersOf = item => [tableFolders.get(item) ?? links.get(item) ?? '.', ...movedTo.has(item) ? [movedTo.get(item)!] : []];
+    restored.folderOf = table => tableFolders.get(table);
     return restored;
   }
   for (const restore of undo) restore();
@@ -348,7 +330,7 @@ function splitSections(
     for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
   }
   const warnings: string[] = [];
-  const directives: WrittenPaths = new Map();
+  const directives = new Map<string, Set<string>>();
   const seen = new Set<number>();
   const root: string[] = [];
   const stack = [{ index: -1, file: '', lines: root, prefix: '' }];
@@ -395,7 +377,8 @@ function splitSections(
     const relative = file === frame.file ? parseEmbedDirective(directive)!.path.replace(/\\/g, '/')
       : posix.relative(posix.dirname(parent.file), file);
     const written = withEmbedPath(directive, relative);
-    directives.set(written, (directives.get(written) ?? new Set()).add(posix.dirname(parent.file)));
+    const folder = posix.dirname(parent.file);
+    directives.set(folder, (directives.get(folder) ?? new Set()).add(written));
     parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;

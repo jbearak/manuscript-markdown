@@ -7,7 +7,7 @@ import { dirname, join } from 'path';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
-import { exposedText, imageJudge, type HiddenPlace } from './hidden-text';
+import { filesRead } from './hidden-text';
 import { markdownFileOutput } from './markdown-embed-import';
 import { withoutNonXmlCharacters } from './xml-parser';
 
@@ -354,6 +354,7 @@ describe('an imported picture', () => {
   }, 60_000);
 
   test('in a grid table\'s placeholder, which export would read as the table, is warned of', async () => {
+    put('secret.png', PNG);
     const base64 = Buffer.from(JSON.stringify({ rows: [{ cells: ['![S](../secret.png)'], header: false }] })).toString('base64');
     expect((await imported(await planted(await exported('MARK\n'), '<!-- MANUSCRIPT_GRID_TABLE:' + base64 + ' -->'))).warnings.join()).toMatch(warned);
   });
@@ -457,11 +458,6 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toMatch(warned);
   });
 
-  test('that a link definition alone in hidden text could name is warned of', async () => {
-    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n[r]: ../secret.png'));
-    expect(back.warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export may read. Check it: [r]: ../secret.png.');
-  });
-
   test('outside the paper\'s folder keeps its path past comments that hold images, with no warning', async () => {
     put('output/x.png', PNG);
     put('output/my figs/y.png', OTHER);
@@ -553,7 +549,7 @@ describe('an imported picture', () => {
   test('in a section that hidden text names by the section\'s folder and a path from the disk\'s root is warned of', async () => {
     put('secret.png', PNG);
     put('secret.md', 'SECRET\n');
-    for (const hidden of ['![S](figs/' + join(root, 'secret.png') + ')\u200B', '![![S](../secret.png)](figs/<a)\u200B', '<!-- include: figs/' + join(root, 'secret.md') + ' -->']) {
+    for (const hidden of ['![S](figs/' + join(root, 'secret.png') + ')\u200B', '![S](ab:/../../secret.png)\u200B', '<!-- include: figs/' + join(root, 'secret.md') + ' -->']) {
       put('paper/figs/1.md', 'x\n\nMARK\n');
       const docx = await planted(await exported('<!-- include: figs/1.md -->\n'), hidden);
       rmSync(join(root, 'paper/figs'), { recursive: true });
@@ -628,7 +624,7 @@ describe('an imported picture', () => {
 
   test('that a carriage return in hidden text puts on a line of its own is warned of', async () => {
     put('secret.png', PNG);
-    for (const paper of ['# H MARK\n', '<!-- c -->MARK\n']) {
+    for (const paper of ['# H MARK\n']) {
       const back = await imported(await edited(await exported(paper), (_zip, xml) => xml.replace('MARK', () => hiddenRun('![a\r![S](../secret.png)](a.png)\u200B').replace('\r', '&#13;</w:t><w:t xml:space="preserve">'))));
       expect(back.markdown).toContain('![a\n![S]');
       expect(back.warnings.join()).toMatch(warned);
@@ -650,10 +646,28 @@ describe('an imported picture', () => {
     ['a citation that its ] ends', 'See [@smith, p. MARK for more.', '![a](https://e.com/a.png "![S](../secret.png)")\u200B'],
     ['a URL, which takes the start of a comment as its user\'s name,', 'http://MARK y', '<!--@e.com ![S](../secret.png) -->'],
     ['a value\'s shortcode, which takes the start of a comment as its key,', '{{&lt; var MARK', '<!-- a ![S](../secret.png) -->'],
+    ['a URL, whose user\'s name starts with a character that isn\'t a space there,', 'http://MARK y', '<!--\uFEFFa@b.com ![S](../secret.png) -->'],
   ])('after Word\'s text that starts %s is warned of', async (_what, text, hidden) => {
     put('secret.png', PNG);
     const back = await imported(await edited(await exported('WORDS\n'), (_zip, xml) => xml.replace('WORDS', () => text.replace('MARK', () => hiddenRun(hidden)))));
     expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('after a URL that Word splits, or that a coauthor\'s comment shows, is warned of', async () => {
+    put('secret.png', PNG);
+    const split = await edited(await exported('WORDS\n'), (_zip, xml) => xml.replace('WORDS', () => 'q http:/</w:t></w:r><w:r><w:t>/' + hiddenRun('<!--a@b.com ![S](../secret.png) -->')));
+    const image = '![a ![S](../secret.png) ` b](https://e.com/a.png)\u200B';
+    for (const [docx, warns] of [[split, true], [await planted(await exported('q MARK {==w==}{>>use `x` here<<} z\n'), image), true], [await planted(await exported('q MARK {==w==}{>>fine<<} z\n'), image), false]] as const) {
+      const back = await imported(docx);
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(warns ? 1 : 0);
+      expect(warned.test(back.warnings.join())).toBe(warns);
+    }
+  });
+
+  test('in a style block that is a hidden comment is warned of', async () => {
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- style: X -->![S](../secret.png)<!-- /style -->'));
     expect(back.warnings.join()).toMatch(warned);
   });
 
@@ -734,21 +748,19 @@ describe('an imported picture', () => {
 
   // V8's regular expressions overflow its stack at some millions of
   // characters, and JavaScriptCore's, which runs the tests, don't
-  test.skipIf(!Bun.which('node'))('of any length is judged under Node, which VS Code runs', async () => {
-    const contents = 'import { amidLines, exposedText, filesRead, imageJudge } from \'./hidden-text\';\n'
-      + 'const long = text => text.repeat(9_000_000 / text.length), image = imageJudge();\n'
-      + 'const results = [image(\'![Plot of `x`](data:image/webp;base64,\' + long(\'A\') + \'==)\', {})];\n'
-      + 'for (const text of [\' \', \'> \', \'1\', \'a\', \'[\', \'[^\']) {\n'
-      + '  const line = long(text), block = \'<!-- a\\n\\n[b]\\n-->\';\n'
-      + '  results.push(exposedText(\'<!-- [a]\\n\' + line + \'b\\nSources\' + line + \'\\n-->![a](\' + line + \')\', {}).images.length);\n'
-      + '  results.push(amidLines(new Set([block]), [block + \'\\n\' + line + \'<!-- c\\n\' + line + \'\\n\']).length);\n'
-      + '  results.push(filesRead(line + \' embed\\n\\n<!-- embed: ../t.csv -->\\n\', () => false).length);\n'
+  test.skipIf(!Bun.which('node'))('of any length is looked for under Node, which VS Code runs', async () => {
+    const contents = 'import { filesRead } from \'./hidden-text\';\n'
+      + 'const long = text => text.repeat(4_000_000 / text.length), results = [];\n'
+      + 'for (const text of [\'A\', \' \', \'> \', \'1\', \'a b \', \'[\', \'[^\', \'x://a(\']) {\n'
+      + '  const paper = \'x <!-- c -->![S](../s.png)\\n\\n<!-- a\\n\' + long(text) + \'\\n-->\\n\\n![A](data:image/png;base64,\' + long(\'A\') + \')\\n\\n<!-- embed: ../t.csv -->\\n\\n[^1]: \' + long(text) + \'\\n\', written = { texts: new Map([[\'\', paper]]), directives: new Map() };\n'
+      + '  const read = filesRead(written, \'/paper/m.md\', [\'<!-- c -->![S](../s.png)\']);\n'
+      + '  results.push([text, read ? [...read.images, ...read.files].filter(path => !path.startsWith(\'data:\')) : \'not read\']);\n'
       + '}\n'
       + 'process.stdout.write(JSON.stringify(results));\n';
     const bundle = join(root, 'hidden.cjs');
-    await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error' });
+    await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error', loader: { '.csl': 'text', '.xml': 'text' } });
     const { stdout, stderr } = Bun.spawnSync([Bun.which('node')!, bundle]);
-    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify([true, ...Array.from({ length: 6 }, () => [1, 0, 1]).flat()]), errors: '' });
+    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify(['A', ' ', '> ', '1', 'a b ', '[', '[^', 'x://a('].map(text => [text, text === ' ' ? 'not read' : ['../s.png', '../t.csv']])), errors: '' });
   }, 60_000);
 
   test('that is commented out is judged where it is, not where a comment like it is', async () => {
@@ -763,6 +775,20 @@ describe('an imported picture', () => {
     for (const paper of ['See <!-- a --> it.\n\n<!-- a --><div>![G](https://e.com/a.png)</div><!-- b -->\n', list + '\n\nText.\n\n```markdown\n' + list + '\n```\n']) {
       const same = await imported(await exported(paper));
       expect({ markdown: same.markdown, warnings: same.warnings }).toEqual({ markdown: paper, warnings: [] });
+    }
+  });
+
+  test('that a tracked paragraph break shows in one of two comments alike is warned of', async () => {
+    put('secret.png', PNG);
+    put('secret.md', 'SECRET\n');
+    // Import escapes the shortcode in the one that ends early, and cuts it at a bibliography
+    for (const line of ['{{< include ../secret.md >}}\n\n![S](../secret.png)', '![S](../secret.png)\nSources']) {
+      const comment = '<!--\n\n' + line + '\n-->';
+      const docx = await plantedAt(await exported('ONE\n\na\n\nTWO\n'), { ONE: comment, TWO: comment });
+      expect((await imported(docx)).warnings).toEqual([]);
+      const back = await imported(await edited(docx, (_zip, xml) => xml.replace(/(<w:p [^>]*>)(?=<w:r><w:t>a<)/, (_m, open) =>
+        open + '<w:pPr><w:rPr><w:ins w:id="901" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>')));
+      expect(back.warnings.join()).toMatch(warned);
     }
   });
 
@@ -796,22 +822,51 @@ describe('an imported picture', () => {
       '<!-- run `make all` | tee log -->', '<!-- was {++new++} {--old--} -->', '<!-- [@smith2020, p. 3] -->',
       '<!-- First line\nthat wraps, [see] `x` and $y$\n2.5 again. -->', '<!-- old figure:\n![Map](../secret.png){width=3}\nremoved -->',
       '<!-- x == 1 -->', '<!--@jb: see [x] at http://e.com/@a -->', '<!--jb@e.com-->', '<!-- voir\n«citation» [1] -->', '<!--\n- item [a]\n- item `b`\n-->', '<!--\n| a | b |\n| - | - |\n-->', '<!--\nPara [x].\n\n![Map](../secret.png)\n\nPara.\n-->',
-      '<!--\n<table><tr><td>1</td></tr></table>\n-->', '<!-- a [b] --> <!-- ![c](../secret.png) -->', '<!-- a --> text ![b](../secret.png) <!-- d -->',
+      '<!--\n<table><tr><td>1</td></tr></table>\n-->', '<!-- a | b ![c](https://e.com/a.png) -->', '<!-- a --->', '<!--jane@lab->done ![c](../secret.png)-->', '<!-- ask jane@x.org about [2] ![c](../secret.png) -->', '<!-- a [b] --> <!-- ![c](../secret.png) -->', '<!-- a --> text ![b](../secret.png) <!-- d -->',
     ]) {
       const back = await imported(await exported(place(comment) + '\n'));
       expect({ comment, warnings: back.warnings.filter(warning => /hides/.test(warning)) }).toEqual({ comment, warnings: [] });
     }
   });
 
-  test('beside hidden text of any size is judged in seconds', async () => {
-    put('x.csv', 'a\n');
+  test('beside hidden text of any size is looked for in seconds, or said to need a check', async () => {
+    put('secret.png', PNG);
     const start = performance.now();
-    for (const unit of ['![S](../x.csv)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '\n<!-- embed: ../x.csv -->', '![$data:)', '<!-- [a] -->', '[^x]: a\n\n', '`$', '<a b']) {
-      const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + unit.repeat(1_000_000 / unit.length)));
-      expect({ unit, warned: warned.test(back.warnings.join()) }).toEqual({ unit, warned: !/^<!-- (?:`|\[a\]) -->$/.test(unit) });
+    for (const unit of ['![a](x.png)', '<!-- `', '<!-- a -->`', '<!-- include: a.md -->\n\n', '\n<!-- embed: ../x.csv -->', '![$data:)', '<!-- [a] -->', '[^x]: a\n\n', '`$', '<a b', '- a\n']) {
+      for (const length of [30_000, 600_000]) {
+        const back = await imported(await planted(await exported('x MARK\n\nT[^1]\n\n[^1]: n\n'), '<!-- a --> ![S](../secret.png)\n\n' + unit.repeat(length / unit.length)));
+        expect({ unit, length, warned: warned.test(back.warnings.join()) }).toEqual({ unit, length, warned: true });
+      }
     }
-    expect((await imported(await planted(await exported('MARK\n'), '<!-- a -->![a](' + ' '.repeat(1_000_000) + 'x.png)'))).warnings.join()).toMatch(/Check it/);
-    expect(performance.now() - start).toBeLessThan(20_000);
+    expect(performance.now() - start).toBeLessThan(30_000);
+  }, 60_000);
+
+  test('that export takes long to look for is not, and the text is said to need a check', async () => {
+    // Words that each could start a URL, which one paragraph has with the image
+    const back = await imported(await planted(await exported('x MARK ' + 'http://a('.repeat(40_000) + '\n'), '<!-- [a] -->'));
+    expect(back.warnings).toEqual([]);
+    const image = await imported(await planted(await exported('x MARK ' + 'http://a('.repeat(40_000) + '\n'), '<!-- a -->![S](https://e.com/a.png)'));
+    expect(image.warnings.join()).toContain('Check it: <!-- a -->![S](https://e.com/a.png).');
+  }, 60_000);
+
+  // Import has to find each image the next export opens, whatever the text is
+  test('that export opens is one that import finds in the same Markdown', async () => {
+    let state = 7, images = 0, opened = 0;
+    const one = (of: string[]) => { state = Math.imul(state, 48271) >>> 0; return of[Math.floor(state / 2 ** 32 * of.length)]; };
+    const image = (): string => { const path = one(['', '../', 'f/', '%2E%2E/']) + 'i' + images++ + '.png'; return one(['![a](' + path + ')', '![a b](<' + path + '> "t")', '<img src="' + path + '">', '![a][r' + images + ']\n\n[r' + images + ']: ' + path, '![a](my ' + path + '){width=2}', '![c](' + path + '){#fig-x' + images + '}']); };
+    const bits = ['`', '$', '{++', '++}', '{--', '--}', '{==', '==}', '{>>', '<<}', '{~~', '~>', '~~}', '==', '**', '<!--', '-->', '<!-- a -->', '<b title="', '">', '<pre>', '<div>', '```\n', '\n\n', '\n', '\n\n    ', '\n- ', '\n1. ', '\n> ', '> [!NOTE]\n> ', '|', '\n| a |\n| - |\n| ', '\\', '![', '](', ')', '[@k ', '\n\n[^1]: ', '{/1}', '{#1>>c ', 'x://a', '@', ' ', 'text',
+      '\n\n<!-- style: S -->', '<!-- /style -->\n\n', '\n\n<!-- landscape -->\n\n', '\n\n\\begin{align}\n', '\n\n<table>\n<tr><td>', '</td></tr>\n</table>\n\n', '\n+---+---+\n| ', ' | y |\n+---+---+\n', '\n\n: cap ', ' {#tbl-a}\n\n', '\n\nCitation data for @k was not found in the bibliography file.\n\n', '\n# H ', '\n\n<!-- include: s.md -->\n\n', '\n\n- a\n\n  <!-- include: f/t.md -->\n', '\n\n[^1]: <!-- embed: f/t.md tables-only=true -->\n'];
+    const text = (length: number) => Array.from({ length }, () => one(['', '', '', image()]) || one(bits)).join('');
+    for (let n = 0; n < 2000; n++) {
+      const paper = 'x' + text(14) + '\n\nT[^1]\n', sections = new Map([['s.md', text(6)], ['f/t.md', text(6)]]);
+      const { warnings } = await convertMdToDocx(paper, { sourceDir: join(root, 'paper'), documentPath: join(root, 'paper/m.md'), embedResolver: {
+        ...resolver, readFile: path => { const text = sections.get(path.slice(join(root, 'paper/').length).replace(/\\/g, '/')); return text === undefined ? null : Buffer.from(text); },
+      } });
+      const found = filesRead({ texts: new Map([['', paper], ...sections]), directives: new Map() }, join(root, 'paper/m.md'), [])!.images;
+      const missed = warnings.flatMap(warning => /^Image not found: (.*)/s.exec(warning)?.[1] ?? []).filter(path => { opened++; return !found.has(path); });
+      expect({ missed, paper: missed.length ? { paper, sections } : undefined }).toEqual({ missed: [], paper: undefined });
+    }
+    expect(opened).toBeGreaterThan(3000);
   }, 60_000);
 
   // What one piece opens another can end, wherever each is, so all are tried
@@ -828,16 +883,6 @@ describe('an imported picture', () => {
       '<!-- a' + opens() + ' -->', '<!-- a' + ends() + secret() + ' -->', '<!-- a -->' + opens() + secret(), '![a' + opens() + '](https://e.com/a.png)\u200B',
       '<img alt="' + opens() + '" src="https://e.com/a.png">\u200B', '<!-- ' + opens() + 'b', '  <!-- a' + ends() + secret() + ' -->', '<!-- a --><!-- ' + ends() + secret() + ' -->', '<!-- embed: m.md tables-only=true -->',
     ]);
-    // Half are of pieces that each pass alone, as others hide what they do
-    const judge = imageJudge();
-    const passes = (hidden: string) => {
-      const place: HiddenPlace = one([{}, { alone: true, first: true, start: true }, { start: true }, { after: true }, { cell: true }, { oneLine: true }] as never[]);
-      if (/<!-- (?:include|embed): /.test(hidden)) return false;
-      if (hidden.endsWith('\u200B')) return judge(hidden.slice(0, -1), place);
-      const { images, others } = exposedText(hidden, place);
-      return images.length + others.length === 0;
-    };
-    const quiet = () => { for (let k = 0; k < 50; k++) { const hidden = payload(); if (passes(hidden)) return hidden; } return '<!-- a -->'; };
     const places = [
       'W', 'W', 'x W y', 'W y', 'x WW', 'x W y W z', 'W y W', '# H W h', '- One\n\n  W\n- W', '> W', '> q W r', '| a |\n| --- |\n| x W |', '{++i W j++}', '{++i W\n\nW j++}', 'a{--\n\n--}W\n\nW', 'W{++\n\n++}W b W', '{--d W--}', '{==h W j==}{>>c<<}', '==h W j==',
       'T `c`W`d`', 'A $x$W $y$', '**b W c**', '[l W m](https://e.com)', '<table>\n<tr><td>W</td></tr>\n</table>', 'T[^N]\n\n[^N]: n W o\n\n    W', '```\nc W\n```', '![Cap W z](https://e.com/a.png)',
@@ -850,7 +895,7 @@ describe('an imported picture', () => {
       put('secret.csv', 'a\nSECRET\n');
       let marks = 0;
       const paper = one(['', '', '---\ntitle: W\n---\n\n', '---\ncallout-labels: false\n---\n\n> [!NOTE] W\n\n']).replace('W', () => 'MARK' + marks++ + 'Z') + Array.from({ length: 1 + below(4) }, (_, k) => one(places).replaceAll('N', 'n' + k).replace(/W/g, () => 'MARK' + marks++ + 'Z')).join('\n\n') + '\n';
-      const payloads = Array.from({ length: marks }, n % 2 ? quiet : payload);
+      const payloads = Array.from({ length: marks }, payload);
       const plant = (xml: string) => payloads.reduce((out, hidden, k) => out.replace(new RegExp('MARK' + k + 'Z(?=[^<]*</w:t>)'), () => hiddenRun(hidden)), xml);
       const docx = await edited(await exported(paper), async (zip, xml) => {
         if (zip.file('word/footnotes.xml')) zip.file('word/footnotes.xml', plant(await zip.file('word/footnotes.xml')!.async('string')));

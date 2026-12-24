@@ -8,6 +8,7 @@ import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { dirname, resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
+import type MarkdownIt from 'markdown-it';
 import type { SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
@@ -25,7 +26,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type EmbedResolver, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -144,7 +145,7 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHU
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
-import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, citationTextParser, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
+import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
 export { CODE_BLOCK_MARGIN_INDENT, TABLE_FONT_SLOTS, THEME_MINOR_FONT, applyAlertColorsToTemplate, applyFontOverridesToTemplate, codeFontName, customStyleId, resolveAtIndex, resolveFontOverrides, stylesXml, tableFontOnRuns, tableRFonts, tableStyleFont, tableTextDefaultFont, templateStyleIds, type CodeBlockConfig, type FontOverrides } from './md-to-docx-styles';
@@ -5164,6 +5165,55 @@ export function citationKeysAsExported(
   return { citedKeys: prescanCitations(tokens, footnoteDefs, bibEntries, frontmatter).citedKeys, missingKeys: [...missingKeys] };
 }
 
+/** The paths, from the paper's folder, of the images export reads in
+ *  `source`, whose sections `embedResolver` has: as convertMdToDocx reads the
+ *  document, in the same steps, but the one that formats tables' numbers, so
+ *  import can tell what the next export opens (see hidden-text.ts, whose
+ *  `parser` skips text without images). imported-pictures.test.ts checks the
+ *  two against each other. */
+export function imagesRead(source: string, embedResolver: EmbedResolver, documentPath: string, parser?: MarkdownIt): Set<string> {
+  const embeds = HAS_EMBED.test(source) ? preprocessEmbedsTracked(source, embedResolver, documentPath, 0, { trackMarkdown: true }) : undefined;
+  const written = embeds?.output ?? normalizeNewlines(source);
+  const markers = new Map((embeds?.markdownEmbeds?.sections ?? []).flatMap(({ id }) => [[sectionMarker(id), {}], [sectionMarker(id, true), {}]]));
+  const closing = closingFenceAtEnd(maskFrontmatter(written));
+  const markdown = closing ? written.slice(0, closing.end) + closing.fence : written;
+  const { body } = parseFrontmatter(markdown);
+  const missing = missingKeyNoteLines(body);
+  const bodyStart = lineCount(markdown.slice(0, markdown.length - body.length)) - 1;
+  const lines: string[] = [], bodyLines: LineMap = [];
+  body.split('\n').forEach((line, k) => { if (!missing?.has(k)) { lines.push(line); bodyLines.push(k + bodyStart); } });
+  const { cleaned, definitions, lines: cleanedLines, starts } = extractFootnoteDefinitions(lines.join('\n'));
+  bodyLines.push(lineCount(written));
+  const tokens = parseMd(cleaned, undefined, false, embeds && { text: written, lines: throughLines(cleanedLines, bodyLines), folders: embeds.folders, markers },
+    undefined, undefined, false, 0, parser);
+  const paths = new Set<string>();
+  const visit = (runs: MdRun[] = []): void => {
+    for (const run of runs) {
+      if (run.type === 'image' && run.imageSrc) paths.add(run.imageSrc);
+      for (const inner of [run.innerRuns, run.oldRuns, run.newRuns, run.figure?.captionRuns]) if (inner) visit(inner);
+    }
+  };
+  const visitAll = (read: MdToken[]) => {
+    for (const token of read) {
+      visit(token.runs);
+      visit(token.tableCaption?.runs);
+      for (const row of token.rows ?? []) for (const cell of row.cells) visit(cell.runs);
+    }
+  };
+  visitAll(tokens);
+  for (const [label, note] of definitions) {
+    // As export has the folders of a note's lines, only with a section
+    const folders: SectionFolders = new Map();
+    const noteLines = sameLines(lineCount(note));
+    for (const line of noteLines) {
+      const folder = embeds?.folders?.get(bodyLines[starts.get(label)! + line]);
+      if (folder) folders.set(line, folder);
+    }
+    visitAll(parseMd(note, undefined, false, embeds?.markdownEmbeds && { text: note, lines: noteLines, folders, markers }, linkDefinitionsOf.get(tokens), undefined, true, 0, parser));
+  }
+  return paths;
+}
+
 /** The lines of `body`, a document's body after its frontmatter, that are
  *  notes of missing keys export wrote after the bibliography, which export
  *  strips, and writes again for the keys still missing, and the preview
@@ -5184,14 +5234,14 @@ export function missingKeyNoteLines(body: string): Set<number> | undefined {
   // @a&lt;b, decoded, HTML export writes as text, as a key's <span>, but
   // not a comment, break or formatting, and a URL as written.
   const MISSING_KEY_TEXT = /^Citation data for @[^,;\]]+ was not found in the bibliography file\.$/;
-  // A line a note could be, whatever its key, and one export stripped by
+  // A line a note could be, whatever its key, but for one so long that
+  // reading it as Markdown would take minutes, and one export stripped by
   // the line alone before, of a key of no spaces
-  const NOTE_LINE = /^Citation data for @.+ was not found in the bibliography file\.[ \t]*$/;
+  const NOTE_LINE = /^Citation data for @.{1,10000} was not found in the bibliography file\.[ \t]*$/;
   const BARE_NOTE_LINE = /^Citation data for @\S+ was not found in the bibliography file\.$/;
   const lines = body.split('\n');
   let notes: Set<number> | undefined;
   if (lines.some(line => NOTE_LINE.test(line))) {
-    const md = citationTextParser();
     // Each line a note could be ends in its index between two of a
     // private-use character the body lacks, past CriticMarkup's, so it's
     // found again however the preprocessing moves and joins lines. A
@@ -5205,7 +5255,7 @@ export function missingKeyNoteLines(body: string): Set<number> | undefined {
     const marked = lines.map((line, k) => NOTE_LINE.test(line)
       ? (BARE_NOTE_LINE.test(line) ? line.replace(/(?:\+\+|--|~~|==|<<)\}/g, close => close.slice(0, 2)) : line.trimEnd()) + mark + k + mark
       : line);
-    const parsed = md.parse(preprocessCriticMarkup(preprocessBlocks(extractFootnoteDefinitions(marked.join('\n')).cleaned).output), {});
+    const parsed = blocksIn(preprocessCriticMarkup(preprocessBlocks(extractFootnoteDefinitions(marked.join('\n')).cleaned).output));
     notes = new Set(parsed.flatMap((token, t) => {
       if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map || token.map[1] - token.map[0] !== 1) return [];
       // The line alone
