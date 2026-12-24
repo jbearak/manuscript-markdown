@@ -119,14 +119,25 @@ export function countPath(length: number): void {
   if (limits && (limits.inline -= length / 64) < 0) tooMuch();
 }
 
-/** Counts `length` characters that are written again before the parse, which
- *  takes some 20 times as much as they do */
+/** Characters written again that take as much as a token, as the parse takes
+ *  some 20 times as much as they do */
+const COPIED = 12;
+
+/** Counts `length` characters that are written again before the parse */
 export function countCopied(length: number): void {
-  if (limits && (limits.inline -= length / 16) < 0) tooMuch();
+  if (limits && (limits.inline -= length / COPIED) < 0) tooMuch();
+}
+
+/** Counts the HTML an embed writes: each tag takes as much as a token */
+export function countHtml(html: string): void {
+  if (!limits) return;
+  let tags = 0;
+  for (let k = 0; k < html.length; k++) if (html[k] === '<') tags++;
+  countCopied(html.length + COPIED * tags);
 }
 
 /** How many more characters countCopied takes */
-export const copiesLeft = (): number => limits ? 16 * limits.inline : Infinity;
+export const copiesLeft = (): number => limits ? COPIED * limits.inline : Infinity;
 
 /** Counts a table's cell of a value, formatted as `length` characters */
 export function countValue(length: number): void {

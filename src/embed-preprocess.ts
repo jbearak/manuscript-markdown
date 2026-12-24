@@ -22,7 +22,7 @@ import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 import { countsTokens } from './parse-limits';
-import { couldNotRead, countCopied } from './read-limits';
+import { copiesLeft, couldNotRead, countCopied, countHtml, readingBack, tooMuch } from './read-limits';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -46,9 +46,10 @@ interface TableEnvironment {
 }
 
 // One short reference can copy a long URL and title into every cell.
-// Charge those attributes before the renderer escapes and copies them.
+// Charge those attributes before the renderer escapes and copies them, for
+// import's reading back as long as they're escaped.
 sharedMarkdownIt.renderer.rules.link_open = (tokens, idx, options, env: TableEnvironment, renderer) => {
-  for (const [, value] of tokens[idx].attrs ?? []) env.linkCharsLeft -= value.length;
+  for (const [, value] of tokens[idx].attrs ?? []) env.linkCharsLeft -= (readingBack() ? escapeHtml(value) : value).length;
   if (env.linkCharsLeft < 0) throw new Error(TOO_MUCH_EMBED_TEXT);
   return renderer.renderToken(tokens, idx, options);
 };
@@ -886,7 +887,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
-        countCopied(expanded.length);
+        countHtml(expanded);
         expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
@@ -1124,7 +1125,8 @@ function resolveMdTables(content: string, text: TextBudget): string {
   // Phase 2: Convert each block's table content to HTML.
   // CommonMark §§4.7 and 6.3. A definition anywhere in the embedded
   // file can supply a cell's link, even after the last table.
-  const env: TableEnvironment = { references, linkCharsLeft: text.left };
+  const linkCharsLeft = Math.min(text.left, copiesLeft());
+  const env: TableEnvironment = { references, linkCharsLeft };
   const outputParts: string[] = [];
   for (const block of blocks) {
     if (GRID_TABLE_SEPARATOR_RE.test(block.tableLines[0].trim()) && gridPaddingOutgrowsContent(block.tableLines)) {
@@ -1140,7 +1142,7 @@ function resolveMdTables(content: string, text: TextBudget): string {
     }
   }
 
-  text.left = env.linkCharsLeft;
+  text.left -= linkCharsLeft - env.linkCharsLeft;
   return outputParts.join('\n\n');
 }
 
@@ -1304,6 +1306,8 @@ export function hasNonTableEmbedContent(content: string): boolean {
  * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
  */
 function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
+  // Before import's reading back writes it, by the least it takes
+  if (readingBack() && tableContent.length + 3 * (tableContent.match(/["&<>]/g)?.length ?? 0) > copiesLeft()) tooMuch();
   // If already HTML, return as-is
   if (TABLE_START.test(tableContent.trim())) {
     return tableContent.trim();
@@ -1320,6 +1324,7 @@ function tableContentToHtml(tableContent: string, env: TableEnvironment): string
 
   // Must be a pipe table — render via markdown-it
   const html = sharedMarkdownIt.render(processed, env);
+  if (html.length > copiesLeft()) tooMuch();
 
   // A cell's inline HTML may include </table> in a comment or a
   // quoted value, just as in an embedded HTML table.

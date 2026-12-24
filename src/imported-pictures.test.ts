@@ -536,12 +536,21 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toMatch(/hides more Markdown than import checks|<!-- embed: s/);
   });
 
-  test('beside a table of quotes in a link\'s title, which take six times the text, is read in little memory', async () => {
-    const files = new Map([['s/1.md', '[k]: a \'' + '"'.repeat(30_000) + '\'\n\n| a |\n| - |\n' + '| [a][k] |\n'.repeat(2900)]]);
+  // With the most text a document with a table of 100,000 cells allows
+  test.each([['a paper', 0, 2900], ['a paper with a large table', 100_000, 600]])('beside a table of quotes in a link\'s title, which take six times the text, is read in little memory in %s', async (_what, cells, rows) => {
+    const files = new Map([['s/1.md', '[k]: a \'' + '"'.repeat(30_000) + '\'\n\n| a |\n| - |\n' + '| [a][k] |\n'.repeat(rows)]]);
     const paper = '<!-- embed: s/1.md tables-only=true -->\n\n' + ('<!-- ' + 'a'.repeat(250_000) + ' -->\n\n').repeat(38);
     const start = performance.now();
-    expect(withParseLimits({ block: 350_000, blocks: 5_000_000, inline: 350_000 }, () => imagesRead(paper, join(root, 'paper/m.md'), files)).others.size).toBeGreaterThan(0);
+    expect(withParseLimits({ block: 350_000 + 4 * cells, blocks: 5_000_000 + 160 * cells, inline: 350_000 + 8 * cells }, () => imagesRead(paper, join(root, 'paper/m.md'), files)).others.size).toBeGreaterThan(0);
     expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  test('beside embeds again and again of a table of thousands of empty cells is warned of by them', async () => {
+    put('paper/s/1.md', 'MARK\n');
+    const docx = await plantedAt(await exported('ONE\n\n<!-- include: s/1.md -->\n'), {
+      ONE: '<!-- a -->\n\n' + '<!-- embed: s/1.md tables-only=true -->\n\n'.repeat(19), MARK: '<!-- a -->\n\n<table><tr>' + '<td>'.repeat(70_000) + '</tr></table>' });
+    rmSync(join(root, 'paper/s'), { recursive: true });
+    expect((await imported(docx)).warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('beside a long table of a section embedded again gives no warning', async () => {
