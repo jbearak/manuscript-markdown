@@ -283,12 +283,31 @@ describe('an imported picture', () => {
 
   // Which disks open the section by each differs, and so does what export
   // reads after it
-  test.each([['s', 'S'], ['s', '\u017F'], ['i', '\u0131'], ['\u00e9', 'e\u0301'], ['\u00e9', 'E\u0301'], ['\u1fb7', '\u1fbc\u0342'], ['stra\u00dfe', 'STRASSE'], ['s', 's\u200d'], ['s', 's.']])('in a section %s that a hidden include names %s are warned of by the include', async (name, other) => {
+  test.each([['s', 'S'], ['s', '\u017F'], ['i', '\u0131'], ['\u00e9', 'e\u0301'], ['\u00e9', 'E\u0301'], ['\u1fb7', '\u1fbc\u0342'], ['stra\u00dfe', 'STRASSE'], ['stra\u00dfe', 'stra\u1e9ee'], ['discussion', 'discu\u1e9eion'], ['\u1fb3', '\u03b1\u03b9'], ['s', 's\u200d'], ['s', 's.'], ['s', 'x\\..\\s'], ['s', 'C:s']])('in a section %s that a hidden include names %s are warned of by the include', async (name, other) => {
     put('paper/' + name + '/1.md', 'x\n');
     const docx = await exported('<!-- include: ' + name + '/1.md -->\n\nONE\n');
     rmSync(join(root, 'paper', name), { recursive: true });
     const include = '<!-- include: ' + other + '/1.md -->';
     expect((await imported(await plantedAt(docx, { ONE: '<!-- a -->\n\n' + include }))).warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: ' + include + '.');
+  });
+
+  test('beside an include of a path of many dots is read without going over them again and again', async () => {
+    const docx = await planted(await exported('MARK\n'), '<!-- a -->\n\n<!-- include: ' + '.'.repeat(200000) + 'x.md -->');
+    const start = performance.now();
+    await imported(docx);
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
+  test('in a section whose tables the paper embeds too gives no warning', async () => {
+    put('output/x.png', PNG);
+    // Which embeds its own too, as only an include in itself is circular
+    put('paper/a.md', '![A](../output/x.png){width=1 height=1}\n\n| a |\n| --- |\n| b |\n\n<!-- embed: a.md tables-only=true -->\n\n<!-- include: A.md -->\n');
+    const paper = '<!-- embed: a.md tables-only=true -->\n\nP.\n\n<!-- include: a.md -->\n\nQ.\n\n<!-- embed: a.md tables-only=true -->\n';
+    const docx = await exported(paper);
+    rmSync(join(root, 'paper/a.md'));
+    const back = await imported(docx);
+    expect(back.markdown).toBe(paper);
+    expect(back.warnings).toEqual([]);
   });
 
   test('in sections that hidden includes repeat many times over is not read over and over', async () => {

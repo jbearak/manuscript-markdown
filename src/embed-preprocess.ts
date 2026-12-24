@@ -93,6 +93,9 @@ export interface EmbedResolver {
    *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
+  /** Whether to put a Markdown section in place, where not all are (see
+   *  imagesRead): the path as written, and the files it's in */
+  follows?(absolutePath: string, written: string, within: ReadonlySet<string>): boolean;
   /** When the file was last changed, in milliseconds, or undefined where
    *  it can't be found, for a values file's from= (see values.ts) */
   modifiedTime?(absolutePath: string): number | undefined;
@@ -989,6 +992,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
     if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
+    if (resolver.follows && !resolver.follows(absolutePath, directive.path, active)) return embedError(directive, 'file not found');
   }
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
   // Each read charged, before it's parsed, whatever it gives, a workbook as

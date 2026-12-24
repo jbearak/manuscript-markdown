@@ -288,7 +288,7 @@ When importing a Word document, the converter:
 
 A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in an Image Folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each, so if yours is the one you want, change the path back. It never replaces a file, writes outside the paper's folder, or points a picture at a file outside it that isn't the one in the Word document.
 
-Hidden text in a Word document can also hold an image's Markdown with no picture, as export writes for an image it can't embed. Import keeps that Markdown, also after a hidden HTML comment, and warns if its file is missing or outside the paper's folder, as the next export would copy that file into Word. An image that is only commented out gets no warning.
+Hidden text in a Word document can also hold an image's Markdown with no picture, as export writes for an image it can't embed. Import keeps that Markdown, also after a hidden HTML comment, and warns if its file is missing or outside the paper's folder, as the next export would copy that file into Word. An image that is only commented out gets no warning. Import also warns of a link definition, or a second include of one of the paper's sections, that only hidden text could have added.
 
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 

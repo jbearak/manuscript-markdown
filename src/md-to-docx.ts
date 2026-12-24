@@ -6,7 +6,7 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { dirname, resolve } from 'path';
+import { dirname, posix, resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
 import { RESOLVED, type SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
@@ -5023,11 +5023,13 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
-/** A key two names have if any disk may open one file by both: with their
- *  letters in one case and without accents, characters that don't show, or a
- *  folder's last dots, which Windows drops. Names a disk keeps apart can have
- *  one too. */
-const anyDiskKey = (path: string) => path.normalize('NFKD').replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, '').toUpperCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[. ]+(?=[\\/]|$)/g, '');
+/** A key two paths have if any disk may open one file by both: in one case
+ *  and Unicode form, without characters that don't show, and as Windows
+ *  reads them, with a \ as a /, and no drive, as in C:x.md, or last dots of a
+ *  name. Paths a disk keeps apart can have one too. In lowercase first, as
+ *  \u1e9e, which has no other capital, is \u00df, whose capitals are SS. */
+const anyDiskKey = (path: string) => posix.normalize(path.replace(/\\/g, '/').replace(/(?<=^|\/)[a-z]:/gi, '')).normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD')
+  .replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/(?<![. ])[. ]+(?=\/|$)/g, '');
 
 /** The paths of the images export reads in `source`, a paper import writes,
  *  from its folder, `root`, with its sections in place, `files` by their
@@ -5063,33 +5065,22 @@ export function imagesRead(source: string, root: string, files?: ReadonlyMap<str
   };
   const byKey = new Map<string, string[]>();
   for (const path of sections.keys()) byKey.set(anyDiskKey(path), [...byKey.get(anyDiskKey(path)) ?? [], path]);
-  // The include export reads, and the file each section it's in is included by
-  let include = { base: '', path: '' };
-  const includedBy = new Map<string, string>();
-  const report = () => { others.add('<!-- include: ' + include.path + ' -->'); };
+  let following: string | undefined;
   const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
     // By a name no section has, as a paper can't include itself
     documentPath: resolve(root, crypto.randomUUID() + '.md'),
     embedResolver: {
-      readFile: path => {
+      resolveRelative: (base, path) => resolve(dirname(base), path),
+      follows: (path, written, within) => {
         const section = sections.get(path);
-        if (!section) return null;
-        if (section.left-- <= 0) { report(); return null; }
-        includedBy.set(path, include.base);
-        return new TextEncoder().encode(section.text);
+        following = section && section.left-- > 0 ? path : undefined;
+        // But not one that can only be circular, which export doesn't read
+        // and import writes back
+        if (following === undefined && (section || byKey.get(anyDiskKey(path))?.some(file => !within.has(file)))) others.add('<!-- include: ' + written + ' -->');
+        return following !== undefined;
       },
-      resolveRelative: (base, path) => {
-        include = { base, path };
-        const target = resolve(dirname(base), path);
-        if (!sections.has(target)) {
-          // But not one that can only be circular, which export doesn't read
-          // and import writes back
-          const around = new Set<string>();
-          for (let file: string | undefined = base; file !== undefined; file = includedBy.get(file)) around.add(file);
-          if (byKey.get(anyDiskKey(target))?.some(section => !around.has(section))) report();
-        }
-        return target;
-      },
+      // No table, as an embedded one's images are text
+      readFile: path => path === following ? new TextEncoder().encode(sections.get(path)!.text) : null,
     },
   });
   read(tokens);
