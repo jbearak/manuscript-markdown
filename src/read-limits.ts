@@ -13,8 +13,11 @@ export class TooMuchMarkdown extends Error {
 
 /** `block`, the most tokens of one parse of blocks, `blocks`, of all of them,
  *  as export parses a paper's blocks up to about 40 times, which bounds the
- *  time, and `inline`, of all the text in them, which export parses up to twice */
-export interface ParseLimits { block: number; blocks: number; inline: number }
+ *  time, `inline`, of all the text in them, which export parses up to twice,
+ *  and `tables`, of what reading tables, and writing text again, takes. Those
+ *  are apart, as a table's cell takes some 20 of these to read as an embed,
+ *  whose room text would take a gigabyte more in. */
+export interface ParseLimits { block: number; blocks: number; inline: number; tables: number }
 
 /** What a tag's regex repeats a group for: each of its characters, a quoted
  *  value as one, or each attribute, as markdown-it's do */
@@ -88,9 +91,9 @@ export function tooMuch(): never {
 
 /** What `read` returns. Throws TooMuchMarkdown past the limits, also where
  *  `read` caught that itself, or another error (see couldNotRead). */
-export function withParseLimits<T>({ block, blocks, inline }: ParseLimits, read: () => T): T {
+export function withParseLimits<T>({ block, blocks, inline, tables }: ParseLimits, read: () => T): T {
   const outer = limits;
-  const own: typeof limits = limits = { block, blocks, inline, parses: new WeakMap(), tags: {} };
+  const own: typeof limits = limits = { block, blocks, inline, tables, parses: new WeakMap(), tags: {} };
   try {
     const out = read();
     if (own.passed) throw new TooMuchMarkdown();
@@ -108,16 +111,21 @@ export function countBlockTokens(parse: object, tokens: number): void {
   if (counted > limits.block || limits.blocks < 0) tooMuch();
 }
 
-/** Counts one more of the tokens of text, or `tokens`: 1.5 for a cell, and
- *  half of one for a run, each time its HTML table is read, some four times */
-export function countInlineToken(tokens = 1): void {
-  if (limits && (limits.inline -= tokens) < 0) tooMuch();
+/** Counts one more of the tokens of text */
+export function countInlineToken(): void {
+  if (limits && --limits.inline < 0) tooMuch();
+}
+
+/** Counts `tokens` more for a table: 1.5 for a cell, and half of one for a
+ *  run in it, each time its HTML is read, some four times */
+export function countTable(tokens: number): void {
+  if (limits && (limits.tables -= tokens) < 0) tooMuch();
 }
 
 /** Counts a path or a URL made of `length` characters, as each link in a
  *  section takes a copy of its folder's name */
 export function countPath(length: number): void {
-  if (limits && (limits.inline -= length / 64) < 0) tooMuch();
+  if (limits && (limits.tables -= length / 64) < 0) tooMuch();
 }
 
 /** Characters written again that take as much as a token, as the parse takes
@@ -126,7 +134,7 @@ const COPIED = 12;
 
 /** Counts `length` characters that are written again before the parse */
 export function countCopied(length: number): void {
-  if (limits && (limits.inline -= length / COPIED) < 0) tooMuch();
+  if (limits && (limits.tables -= length / COPIED) < 0) tooMuch();
 }
 
 /** Counts the HTML an embed writes: each line and each tag takes as much as a
@@ -141,11 +149,11 @@ export function countHtml(html: string): void {
 }
 
 /** How many more characters countCopied takes */
-export const copiesLeft = (): number => limits ? COPIED * limits.inline : Infinity;
+export const copiesLeft = (): number => limits ? COPIED * limits.tables : Infinity;
 
 /** Counts a table's cell of a value, formatted as `length` characters */
 export function countValue(length: number): void {
-  if (limits && (limits.inline -= 1 + length / 8) < 0) tooMuch();
+  if (limits && (limits.tables -= 1 + length / 8) < 0) tooMuch();
 }
 
 /** Counts the numbers of a table's cell, `text`, before each is formatted to
@@ -160,6 +168,6 @@ export function countNumbers(text: string, digits: number): void {
     digit = text[k] >= '0' && text[k] <= '9';
     if (digit && !was) numbers++;
   }
-  limits.inline -= numbers * (0.5 + digits / 8) + text.length / 16;
-  if (numbers > LONGEST_READ_ALIKE || limits.inline < 0) tooMuch();
+  limits.tables -= numbers * (0.5 + digits / 8) + text.length / 16;
+  if (numbers > LONGEST_READ_ALIKE || limits.tables < 0) tooMuch();
 }

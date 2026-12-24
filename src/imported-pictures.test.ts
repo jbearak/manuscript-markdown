@@ -541,7 +541,7 @@ describe('an imported picture', () => {
     const files = new Map([['s/1.md', '[k]: a \'' + '"'.repeat(30_000) + '\'\n\n| a |\n| - |\n' + '| [a][k] |\n'.repeat(rows)]]);
     const paper = '<!-- embed: s/1.md tables-only=true -->\n\n' + ('<!-- ' + 'a'.repeat(250_000) + ' -->\n\n').repeat(38);
     const start = performance.now();
-    expect(withParseLimits({ block: 350_000 + 4 * cells, blocks: 5_000_000 + 160 * cells, inline: 350_000 + 8 * cells }, () => imagesRead(paper, join(root, 'paper/m.md'), files)).others.size).toBeGreaterThan(0);
+    expect(withParseLimits({ block: 350_000 + 4 * cells, blocks: 5_000_000 + 160 * cells, inline: 350_000 + 8 * cells, tables: 350_000 + 24 * cells }, () => imagesRead(paper, join(root, 'paper/m.md'), files)).others.size).toBeGreaterThan(0);
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
@@ -564,6 +564,11 @@ describe('an imported picture', () => {
   test('beside a table\'s cell of hundreds of thousands of lines by their character references is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<table><tr><td><pre>' + ('x&amp;#10;'.repeat(40_000) + '\n').repeat(5) + '</pre></td></tr></table>'));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a table of thousands of empty cells leaves no more room for text than they take', async () => {
+    const docx = await planted(await exported('MARK\n\n' + ('|' + '  |'.repeat(50) + '\n|' + ' - |'.repeat(50) + '\n' + ('|' + '  |'.repeat(50) + '\n').repeat(400))), '<!-- a -->\n\n' + ('[a](b) '.repeat(1000) + '\n\n').repeat(320));
+    expect((await imported(docx)).warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('in a note nothing refers to allows the paper no more hidden text', async () => {
@@ -630,10 +635,10 @@ describe('an imported picture', () => {
 
   // As where V8 has an error in a cell that Bun's engine hasn't
   test('is warned of where the reading back caught an error itself', () => {
-    expect(withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => 1)).toBe(1);
-    expect(() => withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => { couldNotRead(); return 1; })).toThrow('more than');
+    expect(withParseLimits({ block: 1, blocks: 1, inline: 1, tables: 1 }, () => 1)).toBe(1);
+    expect(() => withParseLimits({ block: 1, blocks: 1, inline: 1, tables: 1 }, () => { couldNotRead(); return 1; })).toThrow('more than');
     couldNotRead();
-    expect(withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => 1)).toBe(1);
+    expect(withParseLimits({ block: 1, blocks: 1, inline: 1, tables: 1 }, () => 1)).toBe(1);
   });
 
   test.each([

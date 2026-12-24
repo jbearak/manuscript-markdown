@@ -7787,7 +7787,8 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // More than any paper has, for what its document has, as a few kilobytes
   // of a crafted one can hide, or name again and again, what takes gigabytes
   // to read. Each line and each HTML tag takes as much as a token does, and
-  // most make none.
+  // most make none. And no more than Node has room for, as a million empty
+  // cells take a few kilobytes too.
   const { paragraphs, cells, items } = unembedded;
   const block = 8 * paragraphs + 4 * cells;
   // In the lines export reads, as what it stored can hold a \r
@@ -7805,7 +7806,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   let read: ReturnType<typeof imagesRead>;
   try {
     if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
-    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 24 * cells }, () => imagesRead(markdown, parent, files, uses));
+    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: Math.min(3_000_000, 350_000 + 4 * items + 8 * cells), tables: Math.min(10_000_000, 350_000 + 4 * items + 24 * cells) }, () => imagesRead(markdown, parent, files, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
     // millions of attributes, whose regex takes V8 past its call stack
