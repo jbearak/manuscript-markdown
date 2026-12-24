@@ -708,7 +708,7 @@ describe('an imported picture', () => {
 
   test('beside images of tens of millions of characters of data gives no warning', async () => {
     const image = (bytes: number) => '![A](data:image/png;base64,' + randomBytes(bytes).toString('base64') + ')';
-    const markdown = image(3000) + '\n' + ('\n<!-- ' + image(9_000_000) + ' -->\n').repeat(4);
+    const markdown = image(3000) + '\n' + ('\n<!-- ' + image(3_000_000) + ' -->\n').repeat(12);
     const back = await imported(await exported(markdown));
     // Not toBe on them, whose difference would be printed
     expect(back.markdown === markdown).toBe(true);
@@ -730,8 +730,7 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual([]);
   }, 60_000);
 
-  // Bun and V8 read these differently, so their length counts, though their
-  // data is left out of what import reads back
+  // Bun and V8 read these differently, so their data's length counts
   test.each([
     ['in a comment', 'b <!-- DATA --> ![S](../secret.png)'],
     ['in a tag', 'b <a DATA> ![S](../secret.png)'],

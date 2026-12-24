@@ -22,7 +22,7 @@ import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 import { countsTokens } from './parse-limits';
-import { copiesLeft, couldNotRead, countCopied, countHtml, readingBack, tooMuch } from './read-limits';
+import { copiedLength, copiesLeft, couldNotRead, countCopied, countHtml, readingBack, tooMuch } from './read-limits';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -1312,7 +1312,7 @@ function tableContentToHtml(tableContent: string, env: TableEnvironment): string
   }
 
   // Before import's reading back writes it, by the least it takes
-  if (readingBack() && tableContent.length + 3 * (tableContent.match(/["&<>]/g)?.length ?? 0) > copiesLeft()) tooMuch();
+  if (readingBack() && copiedLength(tableContent) + 3 * (tableContent.match(/["&<>]/g)?.length ?? 0) > copiesLeft()) tooMuch();
 
   // Run through grid table preprocessor (converts grid tables to placeholders)
   const processed = preprocessGridTables(tableContent);
@@ -1325,7 +1325,7 @@ function tableContentToHtml(tableContent: string, env: TableEnvironment): string
 
   // Must be a pipe table — render via markdown-it
   const html = sharedMarkdownIt.render(processed, env);
-  if (html.length > copiesLeft()) tooMuch();
+  if (copiedLength(html) > copiesLeft()) tooMuch();
 
   // A cell's inline HTML may include </table> in a comment or a
   // quoted value, just as in an embedded HTML table.

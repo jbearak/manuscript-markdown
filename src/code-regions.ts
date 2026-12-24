@@ -13,7 +13,6 @@ import { parseGfmAlertMarker } from './gfm';
 import { commentEnds } from './inline-html-comments';
 import { citationsDefineNoLinks } from './link-definitions';
 import { countsTokens } from './parse-limits';
-import { fullLength } from './image-data';
 import { LONGEST_READ_ALIKE, couldNotRead, readingBack, readsTags } from './read-limits';
 import { normalizeNewlines } from './newlines';
 
@@ -239,12 +238,12 @@ const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"'\n]|\n(?:[ \t>]*>)?|"[^"]{0,
  *  that repeats a group goes over one than LINE_MATH_RE, as from a $ in an
  *  image's alt text. */
 export function hasEndlessLine(text: string): boolean {
-	if (fullLength(text) <= LONGEST_READ_ALIKE) return false;
+	if (text.length <= LONGEST_READ_ALIKE) return false;
 	// Each data URI as one character, which the text has no other of
 	const data = '\0';
 	const lengths: number[] = [];
 	const short = text.replace(/\0/g, ' ').replace(IMAGE_DATA_RE, (image, before: string) => {
-		lengths.push(fullLength(image) - before.length);
+		lengths.push(image.length - before.length);
 		return before + data;
 	});
 	let next = 0;

@@ -27,7 +27,7 @@ import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDime
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
-import { LONGEST_PATH, copiesLeft, countNotes } from './read-limits';
+import { LONGEST_PATH, copiedLength, copiesLeft, countNotes, dataLength } from './read-limits';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -5081,10 +5081,14 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   let tables = false;
   let stopped = false;
   const reportTables = () => { others.add('<!-- embed: ' + written + ' tables-only=true -->'); };
-  let textLength = 0;
-  for (const { text, left } of sections.values()) textLength += text.length * Math.max(1, left);
-  // What each file's text takes, as an include, and what tables write
-  const embedsLeft = textLength - source.length + copiesLeft();
+  let textLength = 0, data = 0;
+  for (const { text, left } of sections.values()) {
+    textLength += text.length * Math.max(1, left);
+    data += dataLength(text);
+  }
+  // What each file's text takes, as an include, and what tables write, with
+  // their images' data again and again, which countHtml counts
+  const embedsLeft = textLength - source.length + copiesLeft() + 100 * data;
   const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
     documentPath: paper,
     embedResolver: {
@@ -5107,7 +5111,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
         const section = sections.get(path);
         tables = path !== following;
         following = undefined;
-        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= section.text.length) >= 0))) {
+        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= copiedLength(section.text)) >= 0))) {
           if (tables) tablesRead.add(path);
           return new TextEncoder().encode(section.text);
         }
@@ -5126,7 +5130,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   // What the tables write can be thousands of times their text, as a link's
   // definition in each cell. Those import writes are a few times theirs, and
   // have no more cells and lines than characters.
-  }, { left: 100_000 + 10 * textLength, text: Math.min(2_000_000 + 10 * textLength, embedsLeft), scan: 50_000_000 });
+  }, { left: 100_000 + 10 * textLength, text: Math.min(2_000_000 + 10 * textLength + 100 * data, embedsLeft), scan: 50_000_000 });
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
   countNotes(footnoteDefs.size);

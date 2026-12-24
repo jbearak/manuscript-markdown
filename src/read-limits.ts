@@ -6,8 +6,6 @@
 // the preview parse any amount, as before. parse-limits.ts counts the tokens.
 // This has no markdown-it, as the bundles that read embeds have none.
 
-import { BASE64_LINE, cutsOf, fullLength } from './image-data';
-
 /** Thrown past a limit, with a message that reads as an embed's limits */
 export class TooMuchMarkdown extends Error {
   constructor() { super('it would have more than the Markdown import reads'); }
@@ -20,15 +18,16 @@ export class TooMuchMarkdown extends Error {
  *  are apart, as a table's cell takes some 20 of these to read as an embed,
  *  whose room text would take a gigabyte more in. And `notes`, the most
  *  notes, each of which takes a parser of its own, so as long as some 200
- *  tokens, and `characters`, how long the Markdown is, where a line end takes
- *  as much as some more. */
-export interface ParseLimits { block: number; blocks: number; inline: number; tables: number; notes?: number; characters?: number }
+ *  tokens, `data`, how much base64 of images the Markdown has, and
+ *  `characters`, how long the rest is, where a line end takes as much as some
+ *  more. */
+export interface ParseLimits { block: number; blocks: number; inline: number; tables: number; notes?: number; data?: number; characters?: number }
 
 /** What a tag's regex repeats a group for: each of its characters, a quoted
  *  value as one, or each attribute, as markdown-it's do */
 type TagRepeats = 'characters' | 'attributes';
 
-let limits: ParseLimits & { left: number; largest: number; parses: WeakMap<object, number>; passed?: true; last?: { text: string; length: number }; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
+let limits: ParseLimits & { left: number; largest: number; parses: WeakMap<object, number>; passed?: true; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
 
 /** Whether this is within withParseLimits */
 export const readingBack = (): boolean => limits !== undefined;
@@ -56,8 +55,6 @@ export const LONGEST_READ_ALIKE = 300_000;
 function tagLengths(text: string, repeats: TagRepeats): Int32Array {
   const lengths = new Int32Array(text.length + 1).fill(-1);
   const next: Record<string, number> = { '"': -1, "'": -1 };
-  // Base64 wrapped to lines can read as an attribute for each
-  const cuts = new Map(cutsOf(text).map(({ at, length }) => [at, repeats === 'characters' ? length : Math.ceil(length / BASE64_LINE)]));
   for (let at = text.length - 1; at >= 0; at--) {
     const character = text[at];
     let after = at + 1;
@@ -66,7 +63,7 @@ function tagLengths(text: string, repeats: TagRepeats): Int32Array {
       next[character] = at;
     }
     if (character === '>') lengths[at] = 0;
-    else if (lengths[after] !== -1) lengths[at] = Math.min(2 ** 30, lengths[after] + (repeats === 'characters' || /\s/.test(character) ? 1 : 0) + (cuts.get(at) ?? 0));
+    else if (lengths[after] !== -1) lengths[at] = lengths[after] + (repeats === 'characters' || /\s/.test(character) ? 1 : 0);
   }
   return lengths;
 }
@@ -75,11 +72,7 @@ function tagLengths(text: string, repeats: TagRepeats): Int32Array {
  *  where its regex repeats a group more than both engines read. Each regex
  *  that repeats a group for a tag's attributes needs this. */
 export function readsTagFrom(text: string, from: number, repeats: TagRepeats): void {
-  if (!limits) return;
-  // At each tag of a text, so found once
-  if (limits.last?.text !== text) limits.last = { text, length: fullLength(text) };
-  else limits.last.text = text;
-  if (limits.last.length - from <= LONGEST_READ_ALIKE) return;
+  if (!limits || text.length - from <= LONGEST_READ_ALIKE) return;
   let tags = limits.tags[repeats];
   if (tags?.text !== text) tags = limits.tags[repeats] = { text, lengths: tagLengths(text, repeats) };
   // An equal string that's another object takes the time of all its text to
@@ -90,7 +83,7 @@ export function readsTagFrom(text: string, from: number, repeats: TagRepeats): v
 
 /** readsTagFrom for each tag of `text`, whose name `name` matches */
 export function readsTags(text: string, name: RegExp, repeats: TagRepeats): void {
-  if (!limits || fullLength(text) <= LONGEST_READ_ALIKE) return;
+  if (!limits || text.length <= LONGEST_READ_ALIKE) return;
   for (const tag of text.matchAll(name)) readsTagFrom(text, tag.index + tag[0].length, repeats);
 }
 
@@ -102,9 +95,9 @@ export function tooMuch(): never {
 
 /** What `read` returns. Throws TooMuchMarkdown past the limits, also where
  *  `read` caught that itself, or another error (see couldNotRead). */
-export function withParseLimits<T>({ block, blocks, inline, tables, notes, characters = 0 }: ParseLimits, read: () => T): T {
+export function withParseLimits<T>({ block, blocks, inline, tables, notes, data = 0, characters = 0 }: ParseLimits, read: () => T): T {
   const outer = limits;
-  const own: typeof limits = limits = { block, blocks, inline, tables, notes, left: MOST - characters * TEXT_TOKENS.character, largest: 0, parses: new WeakMap(), tags: {} };
+  const own: typeof limits = limits = { block, blocks, inline, tables, notes, left: MOST - characters * TEXT_TOKENS.character - data * TEXT_TOKENS.data, largest: 0, parses: new WeakMap(), tags: {} };
   try {
     if (own.left < 0) tooMuch();
     const out = read();
@@ -118,7 +111,7 @@ export function withParseLimits<T>({ block, blocks, inline, tables, notes, chara
  *  table's, or two of text that's written again, or of blocks, of which the
  *  largest parse's count, or 20 characters, as export keeps several copies. */
 const MOST = 2_000_000;
-const TEXT_TOKENS = { text: 1, table: 0.25, block: 0.5, copy: 0.5, character: 0.05 };
+const TEXT_TOKENS = { text: 1, table: 0.25, block: 0.5, copy: 0.5, character: 0.05, data: 0.01 };
 
 /** Counts `tokens` more of a parse of blocks, `parse`, any object that is
  *  that parse's alone, before they're made */
@@ -172,6 +165,22 @@ export function countCopied(length: number): void {
   count('tables', length / COPIED, 'copy');
 }
 
+/** The base64 of a data URI, on one line or more, which reads as one word.
+ *  Not the = at its end, as text such as ==a== takes more. */
+const IMAGE_DATA = /\bdata:[\w/.+;=-]{0,200};base64,([A-Za-z0-9+/\n]+)/gi;
+
+/** How much base64 of data URIs `text` has. It takes far less to read than
+ *  other text does, and a paper's images can have tens of millions. */
+export function dataLength(text: string): number {
+  let length = 0;
+  for (const [, data] of text.matchAll(IMAGE_DATA)) length += data.length;
+  return length;
+}
+
+/** How many characters `text` counts as where it's written again, 20 of its
+ *  base64 as one */
+export const copiedLength = (text: string): number => limits ? text.length - 0.95 * dataLength(text) : text.length;
+
 /** Counts the HTML an embed writes: each line and each tag takes as much as a
  *  token */
 export function countHtml(html: string): void {
@@ -181,7 +190,8 @@ export function countHtml(html: string): void {
     if (html[k] === '<' || html[k] === '\n') tokens++;
   }
   count('tables', tokens, 'table');
-  countCopied(html.length);
+  limits.left -= dataLength(html) * TEXT_TOKENS.data;
+  countCopied(copiedLength(html));
 }
 
 /** How many more characters countCopied takes */
