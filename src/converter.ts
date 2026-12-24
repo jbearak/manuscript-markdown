@@ -24,6 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
+import { normalizeNewlines } from './newlines';
 import { withParseLimits } from './read-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
@@ -7787,7 +7788,9 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // most make none.
   const { paragraphs, cells, items } = unembedded;
   const block = 8 * paragraphs + 4 * cells;
-  const texts = [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)];
+  // In the lines export reads, as what it stored can hold a \r
+  const texts = [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]
+    .map(([text, times]) => [normalizeNewlines(text), times] as const);
   let length = 0, marks = 0;
   for (const [text, times] of texts) {
     length += text.length * times;

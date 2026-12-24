@@ -477,6 +477,20 @@ describe('an imported picture', () => {
     expect(performance.now() - start).toBeLessThan(4000);
   });
 
+  test.each([
+    ['an equation over an image\'s data URI', '\r\r<img t="$ \r\r- > b $ " src="data:,' + 'a'.repeat(900_000) + '"$ c\\\rplain\r\r     ![S](../secret.png)\r\rx'],
+    ['hundreds of thousands of lines', '\r' + ('\r'.repeat(250_000) + '\n').repeat(4) + 'y'],
+  ])('beside a stored frontmatter entry with %s that \\r ends is warned of by them', async (_what, entry) => {
+    const docx = await planted(await exported('---\nzz: b\ntitle: T\n---\n\nMARK\n'), '<!-- a -->');
+    const zip = await JSZip.loadAsync(docx);
+    const part = 'docProps/custom.xml';
+    const text = JSON.stringify(entry).slice(1, -1).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    zip.file(part, (await zip.file(part)!.async('string')).replace('zz: b', () => text));
+    const back = await imported(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.markdown.length).toBeGreaterThan(entry.length);
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
   test('beside a grid table of one column and millions of other bars is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n+-+\n' + '|'.repeat(2_000_000) + '\n+-+'));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');

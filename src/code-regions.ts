@@ -262,6 +262,7 @@ export function hasEndlessLine(text: string): boolean {
 		return false;
 	});
 }
+
 /** Brackets that end on their line, with nothing NO_LINE_BREAK_RE matches
  *  between them, and no ( after them that a link's may be, nor a
  *  definition's : */
