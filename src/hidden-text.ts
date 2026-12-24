@@ -6,9 +6,12 @@
 // import put it. The paper isn't read back to find out, as a parse of what
 // someone else wrote can take gigabytes: a comment is judged by its text,
 // and an image by what export reads of it in a paragraph of a few words. Only
-// what turns on the start of a line is looked for in the lines import wrote.
+// what turns on the start of a line is looked for in the lines import wrote,
+// which are parsed only where one has a hidden directive (see filesRead).
 // imported-pictures.test.ts plants such text at random, and checks that
-// export opens no file it names without a warning.
+// export opens no file it names without a warning. No regular expression
+// here repeats over text of any length, as over a picture's data, which
+// overflows the stack of V8, which VS Code runs, at some millions.
 import { documentEmbeds, parseEmbedDirective } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { parseMd, type MdRun } from './md-to-docx-parse';
@@ -18,12 +21,17 @@ export interface HiddenPlace {
   cell?: boolean;
   /** In a heading or the title */
   oneLine?: boolean;
+  /** In a code block, or after a {{< of Word's text that isn't closed, which
+   *  takes what's after it as a shortcode's key, where it's read as text */
   code?: boolean;
   /** An image in a tracked change or a comment's range, which import
    *  writes no comment in */
   change?: boolean;
   /** With no text in the paragraph but comments */
   alone?: boolean;
+  /** After Word's text with a [ that it doesn't close, which can start a
+   *  citation that ends at an image's own ] */
+  bracket?: boolean;
   /** At the paragraph's start, but for spaces */
   start?: boolean;
   /** At the paragraph's start, with no spaces before it */
@@ -61,7 +69,10 @@ function pairsCriticMarkup(text: string): boolean {
  *  before the paragraph, as a note's definition, can take that. Nor the
  *  heading that import takes a bibliography from (see SOURCES_HEADING_RE). */
 function goesOn(line: string): boolean {
-  return !/^Sources\s*$/.test(line) && /^[ \t]*(?:[A-Za-z!("']|\[(?![^\]]*\]:)|[^\p{ASCII}\s]|\d+(?:[.,)]\S|(?![\d.)]))|-->|$)/u.test(line);
+  let at = 0;
+  while (line[at] === ' ' || line[at] === '\t') at++;
+  if (line[at] === '[') return !line.startsWith(']:', line.indexOf(']', at));
+  return line.trimEnd() !== 'Sources' && /^(?:[A-Za-z!("']|[^\p{ASCII}\s]|\d{1,15}(?:[.,)]\S|(?![\d.)]))|-->|$)/u.test(line.slice(at, at + 20));
 }
 const linesGoOn = (text: string): boolean => {
   const lines = text.split('\n').slice(1);
@@ -99,8 +110,9 @@ function trimmed(text: string): string {
  *  writes (see amidLines). */
 export function exposedText(text: string, place: HiddenPlace): { images: string[]; others: string[]; block?: string } {
   const images: string[] = [], others: string[] = [];
-  // Which export reads as the table it stands for, or which can end a fence
-  if (place.code || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) return { images, others: [text] };
+  // Which export reads as the table it stands for, or which can end a fence,
+  // or which is written with a line end that isn't here
+  if (place.code || text.includes('\r') || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) return { images, others: [text] };
   // An HTML block, which export hides whole where it ends with a comment (see
   // htmlBlockKind), to the end of the line its first comment ends on
   if (place.alone && place.first && !place.cell && !place.oneLine && pairsCriticMarkup(text) && /^<!--(?!-?>)/.test(text)) {
@@ -113,7 +125,7 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
   for (let at = 0; at < text.length;) {
     const open = text.indexOf('<!--', at);
     const space = text.slice(at, open === -1 ? text.length : open), between = trimmed(space);
-    if (/^(?:!\[|<img\b)[^\u200B]*$/i.test(between)) images.push(between);
+    if (/^(?:!\[|<img\b)/i.test(between) && !between.includes('\u200B')) images.push(between);
     // Nor a line end, after which a comment starts a block
     else if (between || space.includes('\n')) others.push(between || text);
     if (open === -1) break;
@@ -139,6 +151,18 @@ const SPECIAL = /[`$\n]|==|\{(?:\+\+|--|~~|>>|#|\/)|(?:\+\+|--|~~|<<)\}|~>|<[A-Z
  *  all, some seconds */
 const LONGEST_READ = 5000, MOST_READ = 2_000_000;
 
+/** `source` with an image's data as one word, but for the = at its end */
+function withoutData(source: string): string {
+  let out = '', from = 0;
+  for (let at = source.indexOf(';base64,'); at !== -1; at = source.indexOf(';base64,', from)) {
+    let end = at + 8;
+    while (/[A-Za-z0-9+/]/.test(source[end] ?? '')) end++;
+    out += source.slice(from, at + 8) + (end > at + 8 ? 'A' : '');
+    from = end;
+  }
+  return out + source.slice(from);
+}
+
 /** Judges images' Markdown, for one import: whether each leaves nothing open
  *  that hidden text after it could end, and ends nothing it's in, by what
  *  export reads of it in a paragraph with a comment after it that holds such
@@ -146,9 +170,14 @@ const LONGEST_READ = 5000, MOST_READ = 2_000_000;
 export function imageJudge(): (source: string, place: HiddenPlace, loose?: boolean) => boolean {
   let left = MOST_READ;
   const judged = new Map<string, boolean>();
+  const spent = (length: number) => (left -= length + 100) < 0;
+  // As in a citation that ends at its ], whose text after that is the paper's
+  const readsCited = (image: string, comment: string) => ['[@', '[@x '].every(start => {
+    const runs = spent(image.length) ? [] : runsRead(start + image + comment + 'y').flat();
+    return runs.some(run => run.type === 'html_comment' && run.text === comment);
+  });
   const reads = (markdown: string, comment?: string) => {
-    left -= markdown.length + 100;
-    if (left < 0) return false;
+    if (spent(markdown.length)) return false;
     const paragraphs = runsRead(markdown);
     const runs = paragraphs.flat().filter(run => run.type !== 'comment_range_start' && run.type !== 'comment_range_end');
     const shown = runs.filter(run => run.type === 'text').map(run => run.text).join('').replace(/\s+/g, '');
@@ -157,11 +186,11 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
       && (comment ? others.length === 2 && others[1].type === 'html_comment' && others[1].text === comment : others.length === 1);
   };
   const stays = (source: string, place: HiddenPlace): boolean => {
-    if (place.code || (place.cell || place.oneLine) && source.includes('\n') || place.cell && source.includes('|') || place.after && source.includes('\n')
+    if (place.code || source.includes('\r') || (place.cell || place.oneLine) && source.includes('\n') || place.cell && source.includes('|') || place.after && source.includes('\n')
       || !linesGoOn(source) || !pairsCriticMarkup(source)) return false;
+    if (place.bracket && /!\[|<img\b/i.test(source.slice(1))) return false;
     if (!SPECIAL.test(source.slice(1))) return true;
-    // An image's data is one word, but for the = at its end
-    const image = source.replace(/(;base64,)[A-Za-z0-9+/]{100,}/g, '$1A');
+    const image = withoutData(source);
     if (image.length > LONGEST_READ) return false;
     const ends = new Set(image.match(/`+/g));
     if (ends.size > 20) return false;
@@ -171,14 +200,14 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
     if (/<[A-Za-z/!?]/.test(image.slice(1))) for (const end of ['">', "'>", ' >', '?>', ']]>']) ends.add(end);
     for (const end of ends) {
       const comment = '<!-- ' + [end, 'a' + end, end + 'b', end].join(' ') + ' -->';
-      if (!place.last && !reads('x' + image + comment + 'y', comment) || !reads('x\n\n' + image + '\n\ny' + comment, comment)) return false;
+      if (!place.last && !reads('x' + image + comment + 'y', comment) || place.bracket && !readsCited(image, comment) || !reads('x\n\n' + image + '\n\ny' + comment, comment)) return false;
     }
     return !place.change || ['{++ ++}', '{-- --}', '{== ==}', '{~~a~> ~~}'].every(span => { const [start, end] = span.split(' '); return reads(start + 'x' + image + 'y' + end); });
   };
   return (source, place, loose = false) => {
     // One between comments is parsed after this, as export writes none there
-    if (loose && (source.length > LONGEST_READ || (left -= source.length + 100) < 0)) return false;
-    const key = [place.cell, place.oneLine, place.code, place.change, place.after, place.last].map(Number).join() + source;
+    if (loose && (source.length > LONGEST_READ || spent(source.length))) return false;
+    const key = [place.cell, place.oneLine, place.code, place.change, place.bracket, place.after, place.last].map(Number).join() + source;
     const known = judged.get(key) ?? stays(source, place);
     judged.set(key, known);
     return known;
@@ -186,7 +215,12 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
 }
 
 /** A line without the prefixes of the quotes, lists and notes it's in */
-const unprefixed = (line: string): string => line.replace(/^(?:[ \t>]|(?:[-*+]|\d+[.)]|\[\^[^\]]+\]:)(?=[ \t]))*/, '').trimEnd();
+function unprefixed(line: string): string {
+  const prefix = /[ \t>]{1,1000}|(?:[-*+]|\d{1,9}[.)]|\[\^[^\]]{1,1000}\]:)(?=[ \t])/y;
+  let at = 0;
+  while (prefix.test(line)) at = prefix.lastIndex;
+  return line.slice(at).trimEnd();
+}
 
 /** How much of a block tells it from others, over how many lines */
 const START = 200, START_LINES = 4;
@@ -224,15 +258,14 @@ export function amidLines(blocks: ReadonlySet<string>, texts: Iterable<string>):
 
 /** The files that the include and embed directives in hidden text name, of
  *  those export reads in `text`, the paper or a section's file as import wrote
- *  it, where import's own are `written`. `hidden` are the hidden comments, as
- *  one can be written as import's own in a file of another folder. */
-export function filesRead(text: string, written: ReadonlySet<string>, hidden: ReadonlySet<string>): string[] {
-  const isHidden = (source: string) => !written.has(source.trim()) || hidden.has(source.trim());
+ *  it, where `isOwn` tells import's own */
+export function filesRead(text: string, isOwn: (directive: string) => boolean): string[] {
   // Most papers have none, so aren't parsed for it
   const mayRead = (line: string) => {
-    const source = line.replace(/^\[\^[^\]]+\]:\s*/, '');
-    return /embed|include/i.test(source) && isHidden(source) && parseEmbedDirective(source) !== null;
+    const note = line.startsWith('[^') ? line.indexOf(']') + 1 : 0;
+    const source = line[note] === ':' ? line.slice(note + 1) : line;
+    return /embed|include/i.test(source) && !isOwn(source.trim()) && parseEmbedDirective(source) !== null;
   };
   if (!text.split('\n').some(mayRead)) return [];
-  return documentEmbeds(text).filter(({ source }) => isHidden(source)).map(({ directive }) => directive.path);
+  return documentEmbeds(text).filter(({ source }) => !isOwn(source.trim())).map(({ directive }) => directive.path);
 }

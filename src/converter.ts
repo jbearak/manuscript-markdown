@@ -26,7 +26,7 @@ import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './ima
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
-import { xmlBuilder, xmlParser } from './xml-parser';
+import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
@@ -3047,11 +3047,14 @@ async function loadZip(data: Uint8Array): Promise<JSZip> {
 }
 
 /** A part's text, in the encoding its BOM or declaration names, as UTF-16,
- *  which some tools write, or else UTF-8; or undefined for no such part */
+ *  which some tools write, or else UTF-8; or undefined for no such part.
+ *  Without the characters XML excludes, which Word writes in none, as import
+ *  marks text with some for itself (see EMPHASIS_OPEN): from a file, they
+ *  took the end off a hidden comment, and brought its text into the paper. */
 async function readZipText(zip: JSZip, path: string): Promise<string | undefined> {
   // None the budget counted as binary (see readsAsText)
   const file = readsAsText(path) ? zip.file(path) : null;
-  return file ? decodeXml(await file.async('uint8array')) : undefined;
+  return file ? withoutNonXmlCharacters(decodeXml(await file.async('uint8array'))).text : undefined;
 }
 
 /** A .docx's custom properties, read and parsed once per package however
@@ -7727,6 +7730,11 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
+/** Adds that `key` is in a file in `folder` */
+function addTo(map: Map<string, Set<string>>, key: string, folder: string): void {
+  map.set(key, (map.get(key) ?? new Set()).add(folder));
+}
+
 /** The path of the image that `source` is alone, or undefined */
 function hiddenImagePath(source: string): string | undefined {
   const tokens = parseMd(source);
@@ -7741,27 +7749,30 @@ function hiddenImagePath(source: string): string | undefined {
  *  readHiddenText), and what other hidden text may not stay hidden in the
  *  Markdown import wrote of `body` and `notes`: `texts`, each file's by its
  *  path from the paper's folder, '' for the paper, where the directives of
- *  import's own are `written`, and `folders` are those of the items in a
- *  section */
-function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: ReadonlyMap<string, string>, written: ReadonlySet<string>,
+ *  import's own are `written`, with the folders of the files each is in, and
+ *  `folders` are those of the items in a section */
+function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: ReadonlyMap<string, string>, written: WrittenPaths,
   folders?: ReadonlyMap<ContentItem, string>): UnembeddedImages {
   const sources = new Map<string, Set<string>>();
-  const addTo = (map: Map<string, Set<string>>, key: string, folder: string) => { map.set(key, (map.get(key) ?? new Set()).add(folder)); };
   const exposed = new Set<string>();
   const imageStays = imageJudge();
   const isPlainAfter = (item: ContentItem) => item.type === 'text' && !/[`$=>]/.test(item.text) && !item.revision && !item.href && !item.value && !item.crossRef && !Object.values(item.formatting).some(Boolean);
-  const blocks = new Set<string>(), comments = new Set<string>();
+  const blocks = new Set<string>();
+  // How many of the [ of Word's text aren't closed so far, whether its last
+  // {{< isn't, and its last characters, which can start one
+  let brackets = 0, shortcode = false, tail = '';
   /** `joined`, to the next paragraph, by a tracked break, as {++\n\n++}, or
    *  one in a change over both */
   const paragraph = (items: ContentItem[], place: HiddenPlace, joined: boolean): void => {
-    if (!items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
+    if (!place.after) { brackets = 0; shortcode = false; tail = ''; }
+    if (!joined && !items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
     const at: HiddenPlace = { ...place, alone: items.every(item => item.type === 'html_comment' || isBlankText(item)) };
     let after = !!place.after;
     // The last item but plain text, after which a piece can leave a $ open
     let end = items.length;
     while (end > 0 && !place.cell && isPlainAfter(items[end - 1])) end--;
     const addImage = (item: ContentItem, source: string, more: HiddenPlace, loose?: boolean) => {
-      if (imageStays(source, { ...at, ...more }, loose)) addTo(sources, source, folders?.get(item) ?? '.');
+      if (imageStays(source, { ...at, code: place.code || shortcode, bracket: brackets > 0, ...more }, loose)) addTo(sources, source, folders?.get(item) ?? '.');
       else exposed.add(source);
     };
     // Whether nothing but spaces is before the item, or nothing at all
@@ -7778,13 +7789,18 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
           texts.push(markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell));
         }
         const text = texts.join('');
-        const { images, others, block } = exposedText(text, { ...at, after, start, first });
+        const { images, others, block } = exposedText(text, { ...at, code: place.code || shortcode, after, start, first });
         if (block !== undefined) blocks.add(block);
-        comments.add(text.trim());
         after = true;
         for (const image of images) addImage(item, image, { after }, true);
         for (const other of others) exposed.add(other);
         k--;
+      }
+      if (item.type === 'text') {
+        for (const [bracket] of item.text.matchAll(/[[\]]/g)) brackets = bracket === '[' ? brackets + 1 : Math.max(0, brackets - 1);
+        const shown = tail + item.text, open = shown.lastIndexOf('{{<');
+        shortcode = open === -1 ? shortcode && !shown.includes('}}') : !shown.includes('}}', open);
+        tail = shown.slice(-2);
       }
       start &&= isBlankText(item);
       first &&= item.type === 'text' && item.text === '';
@@ -7811,7 +7827,10 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
     if (path === undefined) others.push(source);
     else if (path) for (const folder of at) addTo(paths, path, folder);
   }
-  for (const [file, text] of texts) for (const path of filesRead(text, written, comments)) addTo(files, path, posix.dirname(file));
+  for (const [file, text] of texts) {
+    const folder = posix.dirname(file);
+    for (const path of filesRead(text, directive => !!written.get(directive)?.has(folder))) addTo(files, path, folder);
+  }
   return { paths, others, files };
 }
 
@@ -22693,13 +22712,16 @@ async function convertDocxWith(
   // The embeds' directives import writes, whose includes are the only live
   // ones (see escapeOtherIncludes)
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
-  const render = (tableDirective?: SectionTable) => {
+  // And those it writes, each by its table
+  const tableDirectives = new Map<ContentItem, string>();
+  const render = (tableDirective: SectionTable = (_item, raw) => raw) => {
     lostInEmbeds.clear();
-    const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {
+    tableDirectives.clear();
+    const sectionTable: SectionTable = (item, raw) => {
       const written = tableDirective(item, raw);
-      if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
+      if (written) tableDirectives.set(item, written.slice(written.indexOf('\t') + 1).trim());
       return written;
-    });
+    };
     return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
@@ -22968,11 +22990,13 @@ async function convertDocxWith(
   while (end > 0 && markdown[end - 1] === '\n') end--;
   markdown = markdown.slice(0, end) + '\n';
 
-  for (const directive of restored?.directives ?? []) directives.add(directive);
+  const written: WrittenPaths = new Map(restored?.directives);
+  for (const [item, directive] of tableDirectives) addTo(written, directive, restored?.folders?.get(item) ?? '.');
+  for (const directive of written.keys()) directives.add(directive);
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
   const pictureWarnings = pictures?.unembedded(unembeddedImages(docContent, [...notesMap.values()].map(({ body }) => body),
-    new Map([['', markdown], ...restored?.markdownFiles ?? []]), directives, restored?.folders)) ?? [];
+    new Map([['', markdown], ...restored?.markdownFiles ?? []]), written, restored?.folders)) ?? [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 

@@ -43,8 +43,8 @@ const readsBack = (path: string) => !UNSAFE.test(path) && !hasEdgeSpace(path);
 const key = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
 const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg') ?? '';
 
-/** Paths, each with the folders of the files import writes it in, the paper
- *  ('.') and its sections' */
+/** Paths, or directives, each with the folders of the files import writes it
+ *  in, the paper ('.') and its sections' */
 export type WrittenPaths = Map<string, Set<string>>;
 /** The images export couldn't embed: their paths, and any other hidden
  *  Markdown that may not stay hidden, as export never writes, and the files

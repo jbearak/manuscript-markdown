@@ -10,7 +10,7 @@ import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
 import { tableCaptionSource } from './captions';
-import { importedPictures, type ImportedPictures } from './imported-pictures';
+import { importedPictures, type ImportedPictures, type WrittenPaths } from './imported-pictures';
 
 const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|svg)$/i;
 
@@ -18,14 +18,15 @@ export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
-  /** The folder of the file each image and hidden comment in a section goes in */
+  /** The folder of the file each image, table and hidden comment in a section
+   *  goes in */
   folders?: ReadonlyMap<ContentItem, string>;
   markdown: string;
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
-  /** The sections' directives, as the files have them */
-  directives?: string[];
+  /** The sections' directives, as the files have them, with those files' folders */
+  directives?: WrittenPaths;
   warnings: string[];
 }
 
@@ -304,7 +305,7 @@ export function restoreMarkdownSections(
   const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
-    restored.folders = links;
+    restored.folders = new Map([...links, ...tableFolders]);
     return restored;
   }
   for (const restore of undo) restore();
@@ -330,7 +331,7 @@ function splitSections(
     for (let dir = posix.dirname(pathKey(file)); dir !== '.' && !names.has(dir); dir = posix.dirname(dir)) names.add(dir);
   }
   const warnings: string[] = [];
-  const directives: string[] = [];
+  const directives: WrittenPaths = new Map();
   const seen = new Set<number>();
   const root: string[] = [];
   const stack = [{ index: -1, file: '', lines: root, prefix: '' }];
@@ -377,7 +378,7 @@ function splitSections(
     const relative = file === frame.file ? parseEmbedDirective(directive)!.path.replace(/\\/g, '/')
       : posix.relative(posix.dirname(parent.file), file);
     const written = withEmbedPath(directive, relative);
-    directives.push(written);
+    directives.set(written, (directives.get(written) ?? new Set()).add(posix.dirname(parent.file)));
     parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;

@@ -1,4 +1,3 @@
-import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -10,6 +9,7 @@ import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { exposedText, imageJudge, type HiddenPlace } from './hidden-text';
 import { markdownFileOutput } from './markdown-embed-import';
+import { withoutNonXmlCharacters } from './xml-parser';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 /** Another picture of the same size in bytes */
@@ -618,6 +618,70 @@ describe('an imported picture', () => {
     expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toContain('SECRET');
     expect(back.warnings.join()).toMatch(/names these files outside the paper's folder/);
   });
+
+  test('that a carriage return in hidden text puts on a line of its own is warned of', async () => {
+    put('secret.png', PNG);
+    for (const paper of ['# H MARK\n', '<!-- c -->MARK\n']) {
+      const back = await imported(await edited(await exported(paper), (_zip, xml) => xml.replace('MARK', () => hiddenRun('![a\r![S](../secret.png)](a.png)\u200B').replace('\r', '&#13;</w:t><w:t xml:space="preserve">'))));
+      expect(back.markdown).toContain('![a\n![S]');
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
+  test('that is commented out stays so by characters XML excludes, which import marks its own text with', async () => {
+    put('secret.png', PNG);
+    const docx = await exported('x MARK y\n');
+    for (const [before, hidden, after] of [['', '\u0003 ![S](../secret.png) \u0004', ''], ['', '--\u0007>\u0007>\u0007\u0007 ![S](../secret.png)', ''], ['', '![S](../secret.png)', '\u0005'], ['\u0005', '![S](../secret.png)', '\u0006']]) {
+      const back = await imported(await edited(docx, (_zip, xml) => xml.replace('MARK', () => before + hiddenRun('<!-- ' + hidden + ' -->') + after)));
+      const { text } = withoutNonXmlCharacters(hidden);
+      expect(back.markdown).toBe('x <!-- ' + text + ' --> y\n');
+      expect(warned.test(back.warnings.join())).toBe(text.startsWith('--'));
+    }
+  });
+
+  test.each([
+    ['a citation that its ] ends', 'See [@smith, p. MARK for more.', '![a](https://e.com/a.png "![S](../secret.png)")\u200B'],
+    ['a value\'s shortcode, which takes the start of a comment as its key,', '{{&lt; var MARK', '<!-- a ![S](../secret.png) -->'],
+  ])('after Word\'s text that starts %s is warned of', async (_what, text, hidden) => {
+    put('secret.png', PNG);
+    const back = await imported(await edited(await exported('WORDS\n'), (_zip, xml) => xml.replace('WORDS', () => text.replace('MARK', () => hiddenRun(hidden)))));
+    expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('beside a directive like one the paper has, which export reads, is judged by its own', async () => {
+    put('t.csv', 'a\n1\n');
+    put('paper/t.csv', 'a\n1\n');
+    const embed = '<!-- embed: ../t.csv -->';
+    const paper = embed + '\n\n> ' + embed + '\n';
+    const same = await imported(await exported(paper));
+    expect({ markdown: same.markdown, warnings: same.warnings }).toEqual({ markdown: paper, warnings: [] });
+    // One a section has, whose folder it's in, names another file there
+    put('paper/figs/1.md', embed + '\n');
+    const docx = await exported('MARK\n\n<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    expect((await imported(await planted(docx, '<!-- a -->'))).warnings).toEqual([]);
+    expect((await imported(await planted(docx, embed))).warnings.join()).toMatch(/names these files outside the paper's folder.*: \.\.\/t\.csv\./);
+  });
+
+  // V8's regular expressions overflow its stack at some millions of
+  // characters, and JavaScriptCore's, which runs the tests, don't
+  test.skipIf(!Bun.which('node'))('of any length is judged under Node, which VS Code runs', async () => {
+    const contents = 'import { amidLines, exposedText, filesRead, imageJudge } from \'./hidden-text\';\n'
+      + 'const long = text => text.repeat(9_000_000 / text.length), image = imageJudge();\n'
+      + 'const results = [image(\'![Plot of `x`](data:image/webp;base64,\' + long(\'A\') + \'==)\', {})];\n'
+      + 'for (const text of [\' \', \'> \', \'1\', \'a\', \'[\', \'[^\']) {\n'
+      + '  const line = long(text), block = \'<!-- a\\n\\n[b]\\n-->\';\n'
+      + '  results.push(exposedText(\'<!-- [a]\\n\' + line + \'b\\nSources\' + line + \'\\n-->![a](\' + line + \')\', {}).images.length);\n'
+      + '  results.push(amidLines(new Set([block]), [block + \'\\n\' + line + \'<!-- c\\n\' + line + \'\\n\']).length);\n'
+      + '  results.push(filesRead(line + \' embed\\n\\n<!-- embed: ../t.csv -->\\n\', () => false).length);\n'
+      + '}\n'
+      + 'process.stdout.write(JSON.stringify(results));\n';
+    const bundle = join(root, 'hidden.cjs');
+    await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error' });
+    const { stdout, stderr } = Bun.spawnSync([Bun.which('node')!, bundle]);
+    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify([true, ...Array.from({ length: 6 }, () => [1, 0, 1]).flat()]), errors: '' });
+  }, 60_000);
 
   test('that is commented out is judged where it is, not where a comment like it is', async () => {
     put('secret.png', PNG);
