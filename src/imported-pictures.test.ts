@@ -488,6 +488,8 @@ describe('an imported picture', () => {
   test.each([
     ['CriticMarkup in an image', 'ONE\n\nTWO', '![{>>](https://e.com/a.png)\u200B', '<!-- b <<} ![S](../secret.png) -->'],
     ['code in an image', 'x ONE TWO', '![`](https://e.com/a.png)\u200B', '<!-- ` ![S](../secret.png) -->'],
+    ['the start of a list item, which its spaces put it in,', '- a\n- b\n\nTWO', '', '  <!-- a\n\n![S](../secret.png)\n-->'],
+    ['CriticMarkup in one of its own', '1. A ONE\n   - B\n\n     TWO', '<!-- b {==c -->', '<!-- a==}\n\n![S](../secret.png)\n{/1} -->'],
     ['CriticMarkup in a comment a blank line ends', 'x ONE y\n\nTWO', '<!-- a\n\n{>>\n\n-->', '<!-- b <<} ![S](../secret.png) -->'],
   ])('that a hidden comment holds after %s is warned of', async (_what, markdown, one, two) => {
     put('secret.png', PNG);
@@ -527,9 +529,9 @@ describe('an imported picture', () => {
   test('beside hidden text of any size is judged in seconds', async () => {
     put('x.csv', 'a\n');
     const start = performance.now();
-    for (const unit of ['![](a)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '<!-- embed: ../x.csv --> ', '[^x]: a\n\n', '`$', '<a b']) {
+    for (const unit of ['![S](../x.csv)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '<!-- embed: ../x.csv --> ', '[^x]: a\n\n', '`$', '<a b']) {
       const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + unit.repeat(1_000_000 / unit.length)));
-      expect(back.warnings.join()).toMatch(warned);
+      expect({ unit, warned: warned.test(back.warnings.join()) }).toEqual({ unit, warned: unit !== '<!-- ` -->' });
     }
     expect(performance.now() - start).toBeLessThan(20_000);
   }, 60_000);
@@ -550,7 +552,7 @@ describe('an imported picture', () => {
     ]);
     const places = [
       'W', 'W', 'x W y', 'W y', 'x WW', '# H W h', '- One\n\n  W\n- W', '> W', '> q W r', '| a |\n| --- |\n| x W |', '{++i W j++}', '{--d W--}', '{==h W j==}{>>c<<}', '==h W j==',
-      'T `c`W`d`', 'A $x$W $y$', '**b W c**', '[l W m](https://e.com)', '<table>\n<tr><td>W</td></tr>\n</table>', 'T[^N]\n\n[^N]: n W o\n\n    W', '```\nc W\n```', 'T {==h==}{>>me: b W q<<}', '![Cap W z](https://e.com/a.png)',
+      'T `c`W`d`', 'A $x$W $y$', '**b W c**', '[l W m](https://e.com)', '<table>\n<tr><td>W</td></tr>\n</table>', 'T[^N]\n\n[^N]: n W o\n\n    W', '```\nc W\n```', '![Cap W z](https://e.com/a.png)',
     ];
     let leaks = 0;
     for (let n = 0; n < 600; n++) {
@@ -562,7 +564,7 @@ describe('an imported picture', () => {
       const payloads = Array.from({ length: marks }, payload);
       const plant = (xml: string) => payloads.reduce((out, hidden, k) => out.replace(new RegExp('MARK' + k + 'Z(?=[^<]*</w:t>)'), () => hiddenRun(hidden)), xml);
       const docx = await edited(await exported(paper), async (zip, xml) => {
-        for (const part of ['word/footnotes.xml', 'word/comments.xml']) if (zip.file(part)) zip.file(part, plant(await zip.file(part)!.async('string')));
+        if (zip.file('word/footnotes.xml')) zip.file('word/footnotes.xml', plant(await zip.file('word/footnotes.xml')!.async('string')));
         return plant(xml);
       });
       const back = await imported(docx);

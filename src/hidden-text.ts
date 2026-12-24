@@ -15,8 +15,8 @@ export interface HiddenPlace {
   /** In a heading or the title */
   oneLine?: boolean;
   code?: boolean;
-  /** In a note, a list item or a quote, where import writes the spaces a
-   *  paragraph starts with as &#32; */
+  /** In a note, a list item or a quote, or after one, where the spaces a
+   *  paragraph starts with are written as &#32;, or put it in the item */
   indented?: boolean;
   /** In a paragraph with a tracked change, a highlight or a comment's range */
   change?: boolean;
@@ -32,6 +32,22 @@ const plain = (text: string): boolean => !/[`${<[|\\]|==|~~~/.test(text);
 /** What ends a tracked change, a highlight or a comment's range */
 const CLOSER = /(?:\+\+|--|~~|==|<<)\}|~>|\{\/|==/;
 
+/** Whether `text` ends each CriticMarkup span it starts, and starts each it
+ *  ends, as export can pair one's start with an end in another paragraph
+ *  before it reads the comments they're in */
+function pairsCriticMarkup(text: string): boolean {
+  const open: string[] = [];
+  let ranges = 0;
+  for (const [, start, end] of text.matchAll(/\{(\+\+|--|~~|==|>>|#|\/)|(\+\+|--|~~|==|<<)\}/g)) {
+    // A heading's {#sec-x} starts no range
+    if (start === '#') ranges++;
+    else if (start === '/') { if (--ranges < 0) return false; }
+    else if (start) open.push(start === '>>' ? '<<' : start);
+    else if (open.pop() !== end) return false;
+  }
+  return open.length === 0;
+}
+
 /** A line of a comment amid a paragraph's text that starts no block, table,
  *  definition or equation. import indents one that would end the paragraph
  *  (see keepCommentInParagraph), but what reads lines before the paragraph,
@@ -44,7 +60,7 @@ const GOES_ON = /^[ \t]*(?:[\p{L}!("'\u2018\u201c]|\d+(?:[.,)]\S|(?![\d.)]))|-->
 function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean, endsText: boolean): boolean {
   const content = comment.slice(4).replace(/-->$/, '');
   if (plain(content)) return true;
-  if (place.code || place.change && CLOSER.test(content) || place.cell && /\||--!>/.test(content)) return false;
+  if (!pairsCriticMarkup(content) || place.code || place.change && CLOSER.test(content) || place.cell && /\||--!>/.test(content)) return false;
   if (!content.includes('\n')) return true;
   if (place.cell || place.oneLine) return false;
   if (place.alone && startsBlock && endsText) return true;
@@ -63,7 +79,7 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
   const starts = place.indented ? /^<!--/ : /^ {0,3}<!--/;
   // An HTML block, which export hides whole where it ends with a comment (see
   // htmlBlockKind), to the end of the line its first comment ends on
-  if (place.alone && !place.cell && !place.oneLine && !place.code && !(place.change && CLOSER.test(text)) && starts.test(text) && !/^\s*<!---?>/.test(text)) {
+  if (place.alone && !place.cell && !place.oneLine && !place.code && !(place.change && CLOSER.test(text)) && pairsCriticMarkup(text) && starts.test(text) && !/^\s*<!---?>/.test(text)) {
     const end = text.indexOf('-->', text.indexOf('<!--') + 4);
     if (end !== -1 && !text.includes('\n', end) && text.trimEnd().endsWith('-->')) return { images, others };
   }

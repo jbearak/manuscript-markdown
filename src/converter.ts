@@ -7760,13 +7760,14 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
     }
   };
   const collect = (content: ContentItem[], place: HiddenPlace): void => {
-    let from = 0, at = place;
+    // After a list, whose last item takes a line with spaces before it, too
+    let from = 0, at = place, indented = !!place.indented;
     for (let k = 0; k <= content.length; k++) {
       const item = content[k];
       if (item && item.type !== 'para' && item.type !== 'table') continue;
       paragraph(content.slice(from, k), at);
       from = k + 1;
-      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, indented: place.indented || !!(item.listMeta || item.listContinuation || item.blockquoteLevel) };
+      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, indented: indented ||= !!(item.listMeta || item.listContinuation || item.blockquoteLevel) };
       else if (item?.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p, { ...place, cell: true });
     }
   };
