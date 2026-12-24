@@ -18,9 +18,12 @@ export type MarkdownFileAvailable = (path: string) => boolean | 'blocked';
 export type SectionTable = (item: ContentItem, raw: string) => string | undefined;
 
 interface Restored {
-  /** The folder of the file each image, table and hidden comment in a section
-   *  goes in */
-  folders?: ReadonlyMap<ContentItem, string>;
+  /** The folders of the files an image, a table or a hidden comment may go in,
+   *  one but for what's in a line that can go out of its section (see
+   *  linesWithNotes) */
+  foldersOf?: (item: ContentItem) => string[];
+  /** Takes the sections' marks out of Markdown, where it keeps them inline */
+  withoutMarkers?: (markdown: string) => string;
   markdown: string;
   bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
@@ -186,7 +189,7 @@ export function restoreMarkdownSections(
     tableFolders.clear();
     keptTable = false;
     const warnings = [reason + ' The imported manuscript keeps the sections inline.'];
-    const markdown = render(tableDirective).split('\n').flatMap(line => {
+    const withoutMarkers = (text: string) => text.split('\n').flatMap(line => {
       // A note's opening marker can share its line with the label.
       const label = /^\[\^[\w-]+\]:/.exec(line)?.[0] ?? '';
       if (SECTION_MARKER.test(line.slice(label.length).trim())) return label ? [label] : [];
@@ -196,8 +199,9 @@ export function restoreMarkdownSections(
       const text = line.replace(inlineMarker, (raw, marker) => markers.has(marker) ? '' : raw);
       return text ? [text] : [];
     }).join('\n');
+    const markdown = withoutMarkers(render(tableDirective));
     if (keptTable) warnings.push(tableWarning);
-    return { markdown, warnings };
+    return { markdown, warnings, withoutMarkers };
   };
   if (!metadata) return combined('The Markdown section information could not be read.');
   const { sections } = metadata;
@@ -214,6 +218,7 @@ export function restoreMarkdownSections(
   const defined = sectionNoteLabels(metadata);
   const noteFolders = new Map<string, string>();
   const links = new Map<ContentItem, string>();
+  const movedTo = new Map<ContentItem, string>();
   function collect(item: ContentItem, folder: string, index: number) {
     if (item.type === 'table') {
       tableFolders.set(item, folder);
@@ -240,11 +245,22 @@ export function restoreMarkdownSections(
   function scan(items: ContentItem[], base: string): string | undefined {
     const stack = [{ index: -1, folder: base }];
     let table: ContentItem | undefined;
+    // The items of the paragraph before, and of this one so far, and those of
+    // a line that goes past the markers after it
+    let before: ContentItem[] = [], paragraph: ContentItem[] = [], moving: ContentItem[] = [];
+    const moved = () => {
+      for (const item of moving) movedTo.set(item, stack[stack.length - 1].folder);
+      moving = [];
+    };
     for (const item of items) {
       const current = stack[stack.length - 1];
       const marker = item.type === 'html_comment' ? markers.get(item.text.trim()) : undefined;
+      if (marker ? !marker.beforeCaption : item.type !== 'para') moved();
+      else if (marker && !moving.length) moving = [...before, ...paragraph];
       if (!marker) {
         if (item.type === 'table') table = item;
+        if (item.type !== 'para') paragraph.push(item);
+        else if (paragraph.length) { before = paragraph; paragraph = []; }
         collect(item, current.folder, current.index);
       } else if (marker.close) {
         if (marker.index !== current.index) return missing;
@@ -265,6 +281,7 @@ export function restoreMarkdownSections(
       // that linesWithNotes moves back in front of it.
       if (marker?.beforeCaption && table) links.set(table, stack[stack.length - 1].folder);
     }
+    moved();
     return stack.length > 1 ? missing : undefined;
   }
   let problem = scan(content, '.');
@@ -305,7 +322,7 @@ export function restoreMarkdownSections(
   const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
-    restored.folders = new Map([...links, ...tableFolders]);
+    restored.foldersOf = item => [tableFolders.get(item) ?? links.get(item) ?? '.', ...movedTo.has(item) ? [movedTo.get(item)!] : []];
     return restored;
   }
   for (const restore of undo) restore();

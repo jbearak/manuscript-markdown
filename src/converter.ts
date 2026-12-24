@@ -7750,9 +7750,11 @@ function hiddenImagePath(source: string): string | undefined {
  *  Markdown import wrote of `body` and `notes`: `texts`, each file's by its
  *  path from the paper's folder, '' for the paper, where the directives of
  *  import's own are `written`, with the folders of the files each is in, and
- *  `folders` are those of the items in a section */
+ *  `foldersOf` gives those of an item's. `asWritten` puts in
+ *  Markdown what import puts in all it writes, as a cross-reference for what
+ *  stands for it, which hidden text can hold, and export writes in none. */
 function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: ReadonlyMap<string, string>, written: WrittenPaths,
-  folders?: ReadonlyMap<ContentItem, string>): UnembeddedImages {
+  asWritten: (markdown: string) => string, foldersOf: (item: ContentItem) => string[] = () => ['.']): UnembeddedImages {
   const sources = new Map<string, Set<string>>();
   const exposed = new Set<string>();
   const imageStays = imageJudge();
@@ -7766,13 +7768,15 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
   const paragraph = (items: ContentItem[], place: HiddenPlace, joined: boolean): void => {
     if (!place.after) { brackets = 0; shortcode = false; tail = ''; }
     if (!joined && !items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
-    const at: HiddenPlace = { ...place, alone: items.every(item => item.type === 'html_comment' || isBlankText(item)) };
+    // Side by side but where a Word comment starts or ends, as its {#1} goes there
+    const [comment] = items.filter(item => item.type === 'html_comment');
+    const at: HiddenPlace = { ...place, alone: items.every(item => item.type === 'html_comment' && commentSetsEqual(item.commentIds, comment.commentIds) || isBlankText(item)) };
     let after = !!place.after;
     // The last item but plain text, after which a piece can leave a $ open
     let end = items.length;
     while (end > 0 && !place.cell && isPlainAfter(items[end - 1])) end--;
     const addImage = (item: ContentItem, source: string, more: HiddenPlace, loose?: boolean) => {
-      if (imageStays(source, { ...at, code: place.code || shortcode, bracket: brackets > 0, ...more }, loose)) addTo(sources, source, folders?.get(item) ?? '.');
+      if (asWritten(source) === source && imageStays(source, { ...at, code: place.code || shortcode, bracket: brackets > 0, ...more }, loose)) for (const folder of foldersOf(item)) addTo(sources, source, folder);
       else exposed.add(source);
     };
     // Whether nothing but spaces is before the item, or nothing at all
@@ -7785,10 +7789,13 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
       } else if (item.type === 'html_comment') {
         // Side by side, as Word splits one
         const texts: string[] = [];
-        for (let comment: ContentItem | undefined = item; comment?.type === 'html_comment'; comment = items[++k]) {
-          texts.push(markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell));
+        for (let comment: ContentItem | undefined = item; comment?.type === 'html_comment' && commentSetsEqual(comment.commentIds, item.commentIds); comment = items[++k]) {
+          const text = markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell);
+          // Not a section's mark, which import takes out whole
+          if (asWritten(text)) texts.push(text);
         }
         const text = texts.join('');
+        if (asWritten(text) !== text) exposed.add(text);
         const { images, others, block } = exposedText(text, { ...at, code: place.code || shortcode, after, start, first });
         if (block !== undefined) blocks.add(block);
         after = true;
@@ -22714,6 +22721,7 @@ async function convertDocxWith(
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
   // And those it writes, each by its table
   const tableDirectives = new Map<ContentItem, string>();
+  const withReferences = (text: string) => restoreValueFields(restoreCrossRefs(text, crossRefPlaceholders), valuesWritten);
   const render = (tableDirective: SectionTable = (_item, raw) => raw) => {
     lostInEmbeds.clear();
     tableDirectives.clear();
@@ -22722,7 +22730,7 @@ async function convertDocxWith(
       if (written) tableDirectives.set(item, written.slice(written.indexOf('\t') + 1).trim());
       return written;
     };
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
+    return withReferences(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }));
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
@@ -22991,12 +22999,13 @@ async function convertDocxWith(
   markdown = markdown.slice(0, end) + '\n';
 
   const written: WrittenPaths = new Map(restored?.directives);
-  for (const [item, directive] of tableDirectives) addTo(written, directive, restored?.folders?.get(item) ?? '.');
+  for (const [item, directive] of tableDirectives) addTo(written, directive, restored?.foldersOf?.(item)[0] ?? '.');
   for (const directive of written.keys()) directives.add(directive);
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
   const pictureWarnings = pictures?.unembedded(unembeddedImages(docContent, [...notesMap.values()].map(({ body }) => body),
-    new Map([['', markdown], ...restored?.markdownFiles ?? []]), written, restored?.folders)) ?? [];
+    new Map([['', markdown], ...restored?.markdownFiles ?? []]), written,
+    text => (restored?.withoutMarkers ?? String)(withReferences(text)), restored?.foldersOf)) ?? [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 

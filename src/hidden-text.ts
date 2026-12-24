@@ -3,18 +3,22 @@
 // other hidden text was made by hand, and is reported. So is a piece that may
 // not be closed: one that holds what a later piece could end, or what ends
 // the text it's in. As each piece before is closed, the next is read where
-// import put it. The paper isn't read back to find out, as a parse of what
-// someone else wrote can take gigabytes: a comment is judged by its text,
-// and an image by what export reads of it in a paragraph of a few words. Only
-// what turns on the start of a line is looked for in the lines import wrote,
-// which are parsed only where one has a hidden directive (see filesRead).
+// import put it. The text of the paper isn't read back to find out, as a
+// parse of what someone else wrote can take gigabytes: a comment is judged by
+// its own text, and an image by what export reads of it in a paragraph of a
+// few words. Only what turns on the start of a line is looked for in what
+// import wrote, and only its blocks are read, by export's parser: a hidden
+// directive (filesRead), or a comment that may stay hidden only as an HTML
+// block (amidLines).
 // imported-pictures.test.ts plants such text at random, and checks that
 // export opens no file it names without a warning. No regular expression
 // here repeats over text of any length, as over a picture's data, which
 // overflows the stack of V8, which VS Code runs, at some millions.
+import { restoreCriticLineBreaks } from './critic-markup';
 import { documentEmbeds, parseEmbedDirective } from './embed-preprocess';
+import { frontmatterRange } from './frontmatter';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
-import { parseMd, type MdRun } from './md-to-docx-parse';
+import { htmlBlocksRead, parseMd, type MdRun } from './md-to-docx-parse';
 
 /** Where a paragraph's hidden text goes */
 export interface HiddenPlace {
@@ -43,6 +47,10 @@ export interface HiddenPlace {
    *  could end what the piece leaves open */
   last?: boolean;
 }
+
+/** Whether export takes some of `text` for a mark of its own, as a grid
+ *  table or a line end, or it's written with a line end that isn't here */
+const holdsMark = (text: string): boolean => text.includes('\r') || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || restoreCriticLineBreaks(text) !== text;
 
 /** Text that opens nothing and names nothing, wherever it's read */
 const plain = (text: string): boolean => !/[`${<[|\\]|~~~/.test(text);
@@ -79,6 +87,21 @@ const linesGoOn = (text: string): boolean => {
   return lines.every((line, k) => goesOn(line) && (/\S/.test(line) || k === lines.length - 1));
 };
 
+/** Whether each line of an image starts nothing that what's after it, what
+ *  reads lines before the paragraph or a list it's in, as import indents none
+ *  of them there, could make of it. Whether one ends a paragraph anywhere, as
+ *  a - does, export's parser says (see imageJudge). */
+const imageLinesGoOn = (source: string): boolean => {
+  const lines = source.split('\n').slice(1);
+  return lines.every((line, k) => {
+    const text = line.trim();
+    if (!text) return k === lines.length - 1;
+    // Nor a table's border, or all its columns' lines
+    return /[^|:+=\- \t]/.test(text) && text !== 'Sources'
+      && !/^(?:\[[^\]]{0,1000}\]:|\\(?:begin|end)\{|\$\$|:::|~~~|```|\{\{<|<!--|\d{1,9}[.)](?:\s|$))/.test(text);
+  });
+};
+
 /** Whether `comment` hides what's in it amid a paragraph's text, or at the
  *  paragraph's start, where it `startsBlock` */
 function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean): boolean {
@@ -110,9 +133,8 @@ function trimmed(text: string): string {
  *  writes (see amidLines). */
 export function exposedText(text: string, place: HiddenPlace): { images: string[]; others: string[]; block?: string } {
   const images: string[] = [], others: string[] = [];
-  // Which export reads as the table it stands for, or which can end a fence,
-  // or which is written with a line end that isn't here
-  if (place.code || text.includes('\r') || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) return { images, others: [text] };
+  // Which can end a fence
+  if (place.code || holdsMark(text)) return { images, others: [text] };
   // An HTML block, which export hides whole where it ends with a comment (see
   // htmlBlockKind), to the end of the line its first comment ends on
   if (place.alone && place.first && !place.cell && !place.oneLine && pairsCriticMarkup(text) && /^<!--(?!-?>)/.test(text)) {
@@ -148,19 +170,30 @@ function runsRead(markdown: string): MdRun[][] {
 /** Text that could open or end something after an image's own start */
 const SPECIAL = /[`$\n]|==|\{(?:\+\+|--|~~|>>|#|\/)|(?:\+\+|--|~~|<<)\}|~>|<[A-Za-z/!?]/;
 /** The longest image import reads so, but for its data, and the most text in
- *  all, some seconds */
-const LONGEST_READ = 5000, MOST_READ = 2_000_000;
+ *  all, some seconds, where a parse can take time in the square of the text */
+const LONGEST_READ = 20_000, MOST_READ = 2_000_000;
 
-/** `source` with an image's data as one word, but for the = at its end */
-function withoutData(source: string): string {
+/** What a data URI can hold that opens or ends something out of it */
+const LOUD_DATA = /[`$[\]\\\n]|==|\{[-+~=>#/{]|[-+~=<]\}|~>|-->|<(?:[!?]|img\b)/i;
+
+/** `source` with each data URI's data as one word, but for the = at its end,
+ *  where it can't open or end anything, and long stretches of words shorter */
+function shortened(source: string): string {
   let out = '', from = 0;
-  for (let at = source.indexOf(';base64,'); at !== -1; at = source.indexOf(';base64,', from)) {
-    let end = at + 8;
-    while (/[A-Za-z0-9+/]/.test(source[end] ?? '')) end++;
-    out += source.slice(from, at + 8) + (end > at + 8 ? 'A' : '');
+  for (let at = source.indexOf('data:'); at !== -1; at = source.indexOf('data:', from)) {
+    const quote = /["']/.test(source[at - 1] ?? '') ? source[at - 1] : undefined;
+    let end = quote ? source.indexOf(quote, at) : at;
+    if (end === -1) break;
+    if (!quote) while (end < source.length && !/[\s)>]/.test(source[end])) end++;
+    const data = source.indexOf(',', at) + 1;
+    let last = end;
+    while (source[last - 1] === '=') last--;
+    const quiet = data > 0 && data < last && !LOUD_DATA.test(source.slice(data, last));
+    out += quiet ? source.slice(from, data) + 'A' + source.slice(last, end) : source.slice(from, end);
     from = end;
   }
-  return out + source.slice(from);
+  out += source.slice(from);
+  return out.replace(/([\w .,;:%+/-]{20})[\w .,;:%+/-]{60,1000}(?=[\w .,;:%+/-]{20})/g, '$1');
 }
 
 /** Judges images' Markdown, for one import: whether each leaves nothing open
@@ -170,7 +203,7 @@ function withoutData(source: string): string {
 export function imageJudge(): (source: string, place: HiddenPlace, loose?: boolean) => boolean {
   let left = MOST_READ;
   const judged = new Map<string, boolean>();
-  const spent = (length: number) => (left -= length + 100) < 0;
+  const spent = (length: number) => (left -= 100 + length + length * length / 5000) < 0;
   // As in a citation that ends at its ], whose text after that is the paper's
   const readsCited = (image: string, comment: string) => ['[@', '[@x '].every(start => {
     const runs = spent(image.length) ? [] : runsRead(start + image + comment + 'y').flat();
@@ -186,11 +219,11 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
       && (comment ? others.length === 2 && others[1].type === 'html_comment' && others[1].text === comment : others.length === 1);
   };
   const stays = (source: string, place: HiddenPlace): boolean => {
-    if (place.code || source.includes('\r') || (place.cell || place.oneLine) && source.includes('\n') || place.cell && source.includes('|') || place.after && source.includes('\n')
-      || !linesGoOn(source) || !pairsCriticMarkup(source)) return false;
+    if (place.code || holdsMark(source) || (place.cell || place.oneLine) && source.includes('\n') || place.cell && source.includes('|') || place.after && source.includes('\n')
+      || !imageLinesGoOn(source) || !pairsCriticMarkup(source)) return false;
     if (place.bracket && /!\[|<img\b/i.test(source.slice(1))) return false;
     if (!SPECIAL.test(source.slice(1))) return true;
-    const image = withoutData(source);
+    const image = shortened(source);
     if (image.length > LONGEST_READ) return false;
     const ends = new Set(image.match(/`+/g));
     if (ends.size > 20) return false;
@@ -225,35 +258,45 @@ function unprefixed(line: string): string {
 /** How much of a block tells it from others, over how many lines */
 const START = 200, START_LINES = 4;
 
-/** Which of `blocks` may start no line of `texts`, the paper and its sections'
- *  files as import wrote them, so may not stay hidden (see exposedText): as
- *  where a tracked break puts one after the text of the paragraph before.
- *  Each has to start every line that has its start, as another like it can be
- *  harmless, or a block where it isn't. */
+/** Which of `blocks` export doesn't read as an HTML block, wherever they are
+ *  in `texts`, the paper and its sections' files as import wrote them, so may
+ *  not stay hidden (see exposedText): as where a tracked break puts one after
+ *  the text of the paragraph before. Each has to be read as one as often as
+ *  its start is there, as another like it can be a block where it isn't. */
 export function amidLines(blocks: ReadonlySet<string>, texts: Iterable<string>): string[] {
   if (!blocks.size) return [];
   const linesAfter = (lines: string[], k: number) => lines.slice(k + 1, k + START_LINES).map(line => '\n' + unprefixed(line).slice(0, START)).join('');
   const startOf = (line: string, after: string) => (line.slice(0, START).trimEnd() + after).slice(0, START);
-  const starts = new Map([...blocks].map(block => { const lines = block.split('\n', START_LINES); return [block, startOf(lines[0], linesAfter(lines, 0))]; }));
-  const looked = new Set(starts.values()), lengths = new Set([...looked].map(start => start.length));
-  const atStart = new Set<string>(), amid = new Set<string>();
+  const lookedFor = new Map([...blocks].map(block => { const lines = block.split('\n', START_LINES); return [block, startOf(lines[0], linesAfter(lines, 0))]; }));
+  // How many more of each start export reads as a block's than are there
+  const starts = new Map([...lookedFor.values()].map(start => [start, 0]));
+  const lengths = new Set([...starts.keys()].map(start => start.length));
+  const count = (line: string, after: string, by: number) => {
+    const start = startOf(line, after);
+    const found = new Set([start]);
+    // Or where more is after its end, as a Word comment on it
+    for (let end = start.indexOf('-->'); end !== -1; end = start.indexOf('-->', end + 3)) if (lengths.has(end + 3)) found.add(start.slice(0, end + 3));
+    for (const one of found) if (starts.has(one)) starts.set(one, starts.get(one)! + by);
+  };
+  const read = new Set<string>();
   for (const text of texts) {
-    const lines = text.split('\n');
-    lines.forEach((line, k) => {
+    const body = text.slice(frontmatterRange(text)?.bodyStart ?? 0);
+    body.split('\n').forEach((line, k, lines) => {
       let at = line.indexOf('<!--');
       if (at === -1) return;
       const after = linesAfter(lines, k);
-      for (let into = unprefixed(line.slice(0, at)) ? amid : atStart; at !== -1; at = line.indexOf('<!--', at + 4), into = amid) {
-        const start = startOf(line.slice(at), after);
-        if (looked.has(start)) into.add(start);
-        // Or where more is after its end, as a Word comment on it
-        for (let end = start.indexOf('-->'); end !== -1; end = start.indexOf('-->', end + 3)) {
-          if (lengths.has(end + 3) && looked.has(start.slice(0, end + 3))) into.add(start.slice(0, end + 3));
-        }
-      }
+      for (; at !== -1; at = line.indexOf('<!--', at + 4)) count(line.slice(at), after, -1);
     });
+    for (const block of htmlBlocksRead(body)) {
+      const lines = block.trimEnd().split('\n').map(unprefixed);
+      if (!lines[0].startsWith('<!--')) continue;
+      count(lines[0], linesAfter(lines, 0), 1);
+      const whole = lines.join('\n');
+      // To its end, and where a Word comment on it holds a --> too
+      for (const end of [whole.indexOf('-->', 4), whole.lastIndexOf('-->')]) read.add(whole.slice(0, end + 3));
+    }
   }
-  return [...blocks].filter(block => amid.has(starts.get(block)!) || !atStart.has(starts.get(block)!));
+  return [...blocks].filter(block => starts.get(lookedFor.get(block)!)! < 0 || !read.has(block.split('\n').map(unprefixed).join('\n')));
 }
 
 /** The files that the include and embed directives in hidden text name, of

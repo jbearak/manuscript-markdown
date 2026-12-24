@@ -505,6 +505,8 @@ describe('an imported picture', () => {
     ['spaces Word shows', '&#32;&#32;&#32;&#32;ONE\n\nTWO', '<!-- b\n\n![S](../secret.png)\n-->', '<!-- c -->'],
     ['a fence it ends', '```\nc\nONE\n```\n\n```\n![S](../secret.png)\n```\n\nTWO', '<!--->', '<!-- c -->'],
     ['a zero-width space in its start', 'x ONE y TWO', '<!-- a --><\u200B!-- ![S](../secret.png) -->', '<!-- c -->'],
+    ['a comment that a blank line ends, before a list\'s item that can\'t start one,', '1. a ONE\n2. TWO', '<!-- b\n\n-->', '<!-- c\n\n![S](../secret.png)\n-->'],
+    ['what export marks a line end with', 'x ONE y[^1]\n\nTWO\n\n[^1]: note', '<!-- a \uE000PARA\uE000 -->', '<!--\n[^1]: ![S](../secret.png)\n-->'],
     ['a line that starts a bibliography', 'x ONE y TWO', '<!-- a ![S](../secret.png)\nSources\n-->', '<!-- c -->'],
     ['a line end and a comment, which starts a block,', 'x ONETWO', '\n<!-- a -->', '  <!-- b\nc ![S](../secret.png) -->'],
     ['an orientation marker', '<!-- landscape -->\n\nONE\n\nTWO\n\n<!-- /landscape -->', '<!-- a --><!-- \nb ![S](../secret.png) -->', '<!-- c -->'],
@@ -537,6 +539,8 @@ describe('an imported picture', () => {
     '![Cost $5 to $10](https://e.com/a.png)', '![A <b>bold</b> map](https://e.com/a.png "Map of <region> with `c`"){width=300}', '![The `\\` key](https://e.com/a.png)',
     '![A](data:image/webp;base64,UklGRiQAAABXRUJQ==)', '![A == B](https://e.com/a.png)', '![Fig\n[1] wraps, with $x$\nand `c`](https://e.com/a.png)',
     '<img src="https://e.com/a.png?a=$b&c==" alt="US$ `x` {a} == b" width="30">',
+    '![Mean change by arm, where\n*p* < .05\n**and** `x`\n$\\beta$ was\n.05, @smith2020\n#1 of _all_](https://e.com/a.png)', '<img alt="Where\n$p$ is small" src="https://e.com/a.png"\n/>',
+    '<img alt="Logo" src="data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\'>' + '<path d=\'M1 2 L3 4\' fill=\'#abc\'/>'.repeat(300) + '</svg>">',
   ])('that export can\'t embed, %s, gives no warning of what it leaves open', async image => {
     for (const markdown of [image, 'Text ' + image + ' more.', '- ' + image.replace(/\n/g, '\n  '), 'T[^1]\n\n[^1]: ' + image.replace(/\n/g, '\n    ')]) {
       expect((await imported(await exported(markdown + '\n'))).warnings).toEqual([]);
@@ -647,6 +651,51 @@ describe('an imported picture', () => {
     const back = await imported(await edited(await exported('WORDS\n'), (_zip, xml) => xml.replace('WORDS', () => text.replace('MARK', () => hiddenRun(hidden)))));
     expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
     expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('in hidden runs that a coauthor\'s comment starts between is warned of, as its mark goes there', async () => {
+    put('secret.png', PNG);
+    const one = '<!-- a -->![S](../secret.png)', two = '<!-- b -->';
+    const docx = await exported('THREE\n\nx\n\n{#1}ONE{#2}TWO{/1}{/2}\n{#1>>n<<}\n{#2>>m<<}\n');
+    const back = await imported(await plantedAt(docx, { ONE: one, TWO: two, THREE: one + two }));
+    expect(back.markdown).toContain(one + two + '\n\nx\n\n{#1}' + one + '{#2}' + two);
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('in a caption that goes out of the section its table is in is looked for from there too', async () => {
+    put('secret.png', PNG);
+    put('paper/sub/s.md', '| a |\n| --- |\n| 1 |\n');
+    const docx = await exported('---\ntbl-cap-location: bottom\n---\n\n<!-- include: sub/s.md -->\n\n: MARK {#tbl-x}\n');
+    rmSync(join(root, 'paper/sub'), { recursive: true });
+    const back = await imported(await edited(docx, (_zip, xml) => xml.replace(/(<w:p [^>]*>(?:(?!<\/w:p>).)*?)<w:r>(?:(?!<\/w:p>).)*MARK(?:(?!<\/w:p>).)*(?=<\/w:p>)/s,
+      (_all, start) => start + '<w:r><w:t xml:space="preserve">: ' + hiddenRun('<img src="secret.png">\u200B') + ' {#tbl-x}</w:t></w:r>')));
+    expect(back.markdown).toContain(': <img src="../secret.png">');
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('that holds what import puts a cross-reference for is warned of', async () => {
+    put('secret.png', OTHER);
+    put('fig-a.png', OTHER);
+    put('paper/a.png', PNG);
+    const docx = await exported('![Map](a.png){#fig-a-x}\n\nSee @fig-a-x here.\n\nx MARK y\n');
+    const reference = [...'fig-a-'].map(c => String.fromCharCode(0xE100 + c.charCodeAt(0))).join('');
+    for (const [hidden, written] of [['<!-- a ' + reference + '-> ![S](../secret.png) -->', '<!-- a fig-a--> ![S]'], ['![S](../' + reference + 'x/../fig-a.png)\u200B', '](../fig-a-x/../fig-a.png)']]) {
+      const back = await imported(await planted(docx, hidden));
+      expect(back.markdown).toContain(written);
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(2);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
+  test('that ends with a section\'s mark, which import takes out, is warned of', async () => {
+    put('secret.png', PNG);
+    put('shared/s.md', 'Shared.\n');
+    const docx = await exported('<!-- include: ../shared/s.md -->\n\nx MARK y\n');
+    const [mark] = /<!-- mm-section-[^ ]+ -->/.exec((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).replace(/&lt;/g, '<').replace(/&gt;/g, '>'))!;
+    const back = await imported(await planted(docx, '<!-- a ![S](../secret.png) ' + mark));
+    expect(back.markdown).toContain('x <!-- a ![S](../secret.png)  y');
+    expect(back.warnings.join()).toMatch(warned);
+    expect((await imported(await planted(docx, '<!-- a ![S](../secret.png) -->'))).warnings.join()).not.toMatch(warned);
   });
 
   test('beside a directive like one the paper has, which export reads, is judged by its own', async () => {
