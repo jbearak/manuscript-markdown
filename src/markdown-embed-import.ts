@@ -256,7 +256,7 @@ export function restoreMarkdownSections(
       const current = stack[stack.length - 1];
       const marker = item.type === 'html_comment' ? markers.get(item.text.trim()) : undefined;
       if (marker ? !marker.beforeCaption : item.type !== 'para') moved();
-      else if (marker && !moving.length) moving = [...before, ...paragraph];
+      else if (marker && !moving.length) { moving = [...before, ...paragraph]; before = []; paragraph = []; }
       if (!marker) {
         if (item.type === 'table') table = item;
         if (item.type !== 'para') paragraph.push(item);

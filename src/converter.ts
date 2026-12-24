@@ -7750,9 +7750,9 @@ function hiddenImagePath(source: string): string | undefined {
  *  Markdown import wrote of `body` and `notes`: `texts`, each file's by its
  *  path from the paper's folder, '' for the paper, where the directives of
  *  import's own are `written`, with the folders of the files each is in, and
- *  `foldersOf` gives those of an item's. `asWritten` puts in
- *  Markdown what import puts in all it writes, as a cross-reference for what
- *  stands for it, which hidden text can hold, and export writes in none. */
+ *  `foldersOf` gives an item's. `asWritten` puts in Markdown what import puts
+ *  in all it writes, as a cross-reference for what stands for it, which
+ *  hidden text can hold, and export writes in none. */
 function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: ReadonlyMap<string, string>, written: WrittenPaths,
   asWritten: (markdown: string) => string, foldersOf: (item: ContentItem) => string[] = () => ['.']): UnembeddedImages {
   const sources = new Map<string, Set<string>>();
