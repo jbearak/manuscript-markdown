@@ -625,6 +625,18 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual([]);
   }, 60_000);
 
+  test.each([
+    ['notes nothing refers to, beside thousands of paragraphs,', '<w:p><w:r><w:t>a</w:t></w:r></w:p>'.repeat(20_000), Array.from({ length: 15_000 }, (_, n) => '[^n' + n + ']: x').join('\n')],
+    ['lines of code, beside a code block of as many,', '<w:p><w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr><w:r><w:t>a</w:t>' + '<w:br/>'.repeat(900_000) + '</w:r></w:p>', '```\n' + 'a\n'.repeat(4_600_000) + '```'],
+  ])('beside %s is warned of by them', async (_what, visible, hidden) => {
+    const docx = await edited(await planted(await exported('MARK\n'), '<!-- a -->\n\nHIDDEN'), (zip, xml) => {
+      // Past import's guard on how far a file decompresses
+      zip.file('docProps/pad.xml', '<a>' + randomBytes(200_000).toString('base64') + '</a>');
+      return xml.replace('HIDDEN', () => hidden).replace('<w:sectPr', () => visible + '<w:sectPr');
+    });
+    expect((await imported(docx)).warnings.join()).toContain('hides more Markdown than import checks');
+  }, 60_000);
+
   test('beside tens of thousands of notes nothing refers to is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + Array.from({ length: 60_000 }, (_, n) => '[^n' + n + ']: x').join('\n')));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
@@ -693,6 +705,43 @@ describe('an imported picture', () => {
     expect(back.markdown).toBe(markdown);
     expect(back.warnings).toEqual([]);
   });
+
+  test('beside images of tens of millions of characters of data gives no warning', async () => {
+    const image = (bytes: number) => '![A](data:image/png;base64,' + randomBytes(bytes).toString('base64') + ')';
+    const markdown = image(3000) + '\n' + ('\n<!-- ' + image(9_000_000) + ' -->\n').repeat(4);
+    const back = await imported(await exported(markdown));
+    // Not toBe on them, whose difference would be printed
+    expect(back.markdown === markdown).toBe(true);
+    expect(back.warnings).toEqual([]);
+  }, 60_000);
+
+  test('beside an image of data wrapped to lines, commented out, gives no warning', async () => {
+    const markdown = '![A](https://e.com/a.png)\n\n<!-- <img src="data:image/png;base64,' + randomBytes(9_000_000).toString('base64').replace(/.{76}/g, '$&\n') + '"> -->\n';
+    const back = await imported(await exported(markdown));
+    expect(back.markdown === markdown).toBe(true);
+    expect(back.warnings).toEqual([]);
+  }, 60_000);
+
+  test('beside tables of a section with an image of data, embedded again and again, gives no warning', async () => {
+    put('paper/s.md', '| a |\n| - |\n| ![A](data:image/png;base64,' + randomBytes(3_000_000).toString('base64') + ') |\n');
+    const docx = await exported('<!-- c -->\n\n<!-- include: s.md -->\n\n' + '<!-- embed: s.md tables-only=true -->\n\nP.\n\n'.repeat(10));
+    rmSync(join(root, 'paper/s.md'));
+    const back = await imported(docx);
+    expect(back.warnings).toEqual([]);
+  }, 60_000);
+
+  // Bun and V8 read these differently, so their length counts, though their
+  // data is left out of what import reads back
+  test.each([
+    ['in a comment', 'b <!-- DATA --> ![S](../secret.png)'],
+    ['in a tag', 'b <a DATA> ![S](../secret.png)'],
+    ['on the lines of a tag', 'b <a x=LINES> ![S](../secret.png)'],
+  ])('after a long data URI %s is warned of', async (_what, text) => {
+    put('secret.png', PNG);
+    const data = 'data:image/png;base64,' + randomBytes(6_000_000).toString('base64');
+    const hidden = text.replace('DATA', () => data).replace('LINES', () => data.replace(/.{20}/g, '$&\n'));
+    expect((await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + hidden))).warnings.join()).toContain('hides more Markdown than import checks');
+  }, 60_000);
 
   test('beside a comment of more than a million characters, with its replies, gives no warning', async () => {
     const reply = '\n  {>>@bob (2024-01-01 12:00) | ' + 'p < 0.05 and a <b>word</b> '.repeat(10_000).trim() + '<<}';

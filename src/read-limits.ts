@@ -6,6 +6,8 @@
 // the preview parse any amount, as before. parse-limits.ts counts the tokens.
 // This has no markdown-it, as the bundles that read embeds have none.
 
+import { BASE64_LINE, cutsOf, fullLength } from './image-data';
+
 /** Thrown past a limit, with a message that reads as an embed's limits */
 export class TooMuchMarkdown extends Error {
   constructor() { super('it would have more than the Markdown import reads'); }
@@ -16,15 +18,17 @@ export class TooMuchMarkdown extends Error {
  *  time, `inline`, of all the text in them, which export parses up to twice,
  *  and `tables`, of what reading tables, and writing text again, takes. Those
  *  are apart, as a table's cell takes some 20 of these to read as an embed,
- *  whose room text would take a gigabyte more in. And `characters`, how long
- *  the Markdown is. */
-export interface ParseLimits { block: number; blocks: number; inline: number; tables: number; characters?: number }
+ *  whose room text would take a gigabyte more in. And `notes`, the most
+ *  notes, each of which takes a parser of its own, so as long as some 200
+ *  tokens, and `characters`, how long the Markdown is, where a line end takes
+ *  as much as some more. */
+export interface ParseLimits { block: number; blocks: number; inline: number; tables: number; notes?: number; characters?: number }
 
 /** What a tag's regex repeats a group for: each of its characters, a quoted
  *  value as one, or each attribute, as markdown-it's do */
 type TagRepeats = 'characters' | 'attributes';
 
-let limits: ParseLimits & { left: number; largest: number; parses: WeakMap<object, number>; passed?: true; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
+let limits: ParseLimits & { left: number; largest: number; parses: WeakMap<object, number>; passed?: true; last?: { text: string; length: number }; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
 
 /** Whether this is within withParseLimits */
 export const readingBack = (): boolean => limits !== undefined;
@@ -52,6 +56,8 @@ export const LONGEST_READ_ALIKE = 300_000;
 function tagLengths(text: string, repeats: TagRepeats): Int32Array {
   const lengths = new Int32Array(text.length + 1).fill(-1);
   const next: Record<string, number> = { '"': -1, "'": -1 };
+  // Base64 wrapped to lines can read as an attribute for each
+  const cuts = new Map(cutsOf(text).map(({ at, length }) => [at, repeats === 'characters' ? length : Math.ceil(length / BASE64_LINE)]));
   for (let at = text.length - 1; at >= 0; at--) {
     const character = text[at];
     let after = at + 1;
@@ -60,7 +66,7 @@ function tagLengths(text: string, repeats: TagRepeats): Int32Array {
       next[character] = at;
     }
     if (character === '>') lengths[at] = 0;
-    else if (lengths[after] !== -1) lengths[at] = lengths[after] + (repeats === 'characters' || /\s/.test(character) ? 1 : 0);
+    else if (lengths[after] !== -1) lengths[at] = Math.min(2 ** 30, lengths[after] + (repeats === 'characters' || /\s/.test(character) ? 1 : 0) + (cuts.get(at) ?? 0));
   }
   return lengths;
 }
@@ -69,7 +75,11 @@ function tagLengths(text: string, repeats: TagRepeats): Int32Array {
  *  where its regex repeats a group more than both engines read. Each regex
  *  that repeats a group for a tag's attributes needs this. */
 export function readsTagFrom(text: string, from: number, repeats: TagRepeats): void {
-  if (!limits || text.length - from <= LONGEST_READ_ALIKE) return;
+  if (!limits) return;
+  // At each tag of a text, so found once
+  if (limits.last?.text !== text) limits.last = { text, length: fullLength(text) };
+  else limits.last.text = text;
+  if (limits.last.length - from <= LONGEST_READ_ALIKE) return;
   let tags = limits.tags[repeats];
   if (tags?.text !== text) tags = limits.tags[repeats] = { text, lengths: tagLengths(text, repeats) };
   // An equal string that's another object takes the time of all its text to
@@ -80,7 +90,7 @@ export function readsTagFrom(text: string, from: number, repeats: TagRepeats): v
 
 /** readsTagFrom for each tag of `text`, whose name `name` matches */
 export function readsTags(text: string, name: RegExp, repeats: TagRepeats): void {
-  if (!limits || text.length <= LONGEST_READ_ALIKE) return;
+  if (!limits || fullLength(text) <= LONGEST_READ_ALIKE) return;
   for (const tag of text.matchAll(name)) readsTagFrom(text, tag.index + tag[0].length, repeats);
 }
 
@@ -92,9 +102,9 @@ export function tooMuch(): never {
 
 /** What `read` returns. Throws TooMuchMarkdown past the limits, also where
  *  `read` caught that itself, or another error (see couldNotRead). */
-export function withParseLimits<T>({ block, blocks, inline, tables, characters = 0 }: ParseLimits, read: () => T): T {
+export function withParseLimits<T>({ block, blocks, inline, tables, notes, characters = 0 }: ParseLimits, read: () => T): T {
   const outer = limits;
-  const own: typeof limits = limits = { block, blocks, inline, tables, left: MOST - characters * TEXT_TOKENS.character, largest: 0, parses: new WeakMap(), tags: {} };
+  const own: typeof limits = limits = { block, blocks, inline, tables, notes, left: MOST - characters * TEXT_TOKENS.character, largest: 0, parses: new WeakMap(), tags: {} };
   try {
     if (own.left < 0) tooMuch();
     const out = read();
@@ -129,6 +139,11 @@ function count(limit: 'inline' | 'tables', tokens: number, of: keyof typeof TEXT
   limits[limit] -= tokens;
   limits.left -= tokens * TEXT_TOKENS[of];
   if (limits[limit] < 0 || limits.left < 0) tooMuch();
+}
+
+/** Says there's too much to read where there are more than `notes` */
+export function countNotes(notes: number): void {
+  if (notes > (limits?.notes ?? Infinity)) tooMuch();
 }
 
 /** Counts `tokens` more of the tokens of text */

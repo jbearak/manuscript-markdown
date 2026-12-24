@@ -27,7 +27,7 @@ import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDime
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
-import { LONGEST_PATH, copiesLeft, countBlockTokens } from './read-limits';
+import { LONGEST_PATH, copiesLeft, countNotes } from './read-limits';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -5129,8 +5129,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   }, { left: 100_000 + 10 * textLength, text: Math.min(2_000_000 + 10 * textLength, embedsLeft), scan: 50_000_000 });
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
-  // A parser of its own for each note takes as long as some 200 tokens
-  for (let k = footnoteDefs.size; k > 0; k--) countBlockTokens({}, 200);
+  countNotes(footnoteDefs.size);
   for (const [label, note] of footnoteDefs) {
     read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
   }

@@ -26,6 +26,7 @@ import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { normalizeNewlines } from './newlines';
 import { LONGEST_PATH, TooMuchMarkdown, withParseLimits } from './read-limits';
+import { withoutBase64 } from './image-data';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7728,14 +7729,11 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
-/** The data of a data URI, which reads as one word */
-const IMAGE_DATA = /\bdata:[\w/.+;=-]{0,200};base64,([\w+/=]+)/gi;
-
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), and
- *  how many paragraphs, table cells and items it has */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number } {
+ *  how many paragraphs, table cells, items and notes it has */
+function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number; notes: number } {
   const sources = new Set<string>();
   let hidden = false;
   let paragraphs = 0, cells = 0, count = 0;
@@ -7754,7 +7752,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
       }
     }
   };
-  for (const items of contents) collect(items);
+  for (const items of [body, ...notes]) collect(items);
   const paths = new Set<string>();
   const others: string[] = [];
   for (const source of sources) {
@@ -7766,7 +7764,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden, paragraphs, cells, items: count };
+  return { paths, others, hidden, paragraphs, cells, items: count, notes: notes.length };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7790,25 +7788,26 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // of a crafted one can hide, or name again and again, what takes gigabytes
   // to read. Each line and each HTML tag takes as much as a token does, and
   // most make none.
-  const { paragraphs, cells, items } = unembedded;
+  const { paragraphs, cells, items, notes } = unembedded;
   const block = 8 * paragraphs + 4 * cells;
-  // In the lines export reads, as what it stored can hold a \r
-  const texts = [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]
-    .map(([text, times]) => [normalizeNewlines(text), times] as const);
-  let length = 0, marks = 0, images = 0;
+  // In the lines export reads, as what it stored can hold a \r, and
+  // without its images' data, which names no file
+  const paper = withoutBase64(normalizeNewlines(markdown));
+  const sections = new Map([...files ?? []].map(([path, text]) => [path, withoutBase64(normalizeNewlines(text))]));
+  const texts = [[paper, 1] as const, ...[...sections].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)];
+  let length = 0, lines = 0, tags = 0;
   for (const [text, times] of texts) {
     length += text.length * times;
-    for (const [, data] of text.matchAll(IMAGE_DATA)) images += data.length * times;
-    for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
+    for (let k = 0; k < text.length; k++) if (text[k] === '\n') lines += times; else if (text[k] === '<') tags += times;
   }
-  if (length > 10_000_000 + images + 100 * (items + cells) || marks > 350_000 + 6 * (items + cells)) {
+  if (length > 10_000_000 + 100 * (items + cells) || lines + tags > 350_000 + 6 * (items + cells)) {
     unembedded.unread = true;
     return;
   }
   let read: ReturnType<typeof imagesRead>;
   try {
     if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
-    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells, tables: 350_000 + 4 * items + 24 * cells, characters: length }, () => imagesRead(markdown, parent, files, uses));
+    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells, tables: 350_000 + 4 * items + 24 * cells, notes: 10_000 + notes, characters: length + 6 * lines }, () => imagesRead(paper, parent, sections, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
     // millions of attributes, whose regex takes V8 past its call stack
@@ -22446,7 +22445,7 @@ async function convertDocxWith(
   endnoteParts.withImages(shown.endnote);
   // The other notes aren't written, so nothing they hide is
   const written = ([[footnotes, shown.footnote], [endnotes, shown.endnote]] as const).flatMap(([notes, ids]) => [...notes].filter(([id]) => ids.has(id)).map(([, note]) => note.content));
-  const unembedded = pictures && unembeddedImages([docContent, ...written]);
+  const unembedded = pictures && unembeddedImages(docContent, written);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
