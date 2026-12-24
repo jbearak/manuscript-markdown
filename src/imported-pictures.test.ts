@@ -506,6 +506,11 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
+  test('beside tens of thousands of notes nothing refers to is warned of by them', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + Array.from({ length: 60_000 }, (_, n) => '[^n' + n + ']: x').join('\n')));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  }, 30_000);
+
   test('beside a grid table of one column and millions of other bars is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n+-+\n' + '|'.repeat(2_000_000) + '\n+-+'));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
@@ -533,6 +538,13 @@ describe('an imported picture', () => {
     const { stdout, stderr } = spawnSync('node', ['-'], { input: outputFiles[0].text, encoding: 'utf8' });
     expect(stderr).toBe('');
     expect(stdout.trim()).toBe('true false');
+  });
+
+  test.each([['after a comment', '<!-- a -->\n\n'], ['alone', '']])('of a path longer than any disk takes, %s, is named and not resolved', async (_what, before) => {
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported('MARK\n'), before + '![S](' + 'a/../'.repeat(1000) + '../secret.png)'));
+    expect(back.warnings).toHaveLength(1);
+    expect(back.warnings[0]).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: a/../a/../');
   });
 
   // As where V8 has an error in a cell that Bun's engine hasn't

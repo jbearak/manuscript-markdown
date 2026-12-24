@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
+import { LONGEST_PATH } from './read-limits';
 
 export interface PlacedPicture {
   /** The path the Markdown gives, from the paper's folder */
@@ -156,10 +157,12 @@ const MOST_LISTED = 10;
 const shortened = (path: string) => path.length > 100 ? path.slice(0, 50) + '\u2026' + path.slice(-49) : path;
 const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(', ') + (all.length > MOST_LISTED ? ' and ' + (all.length - MOST_LISTED) + ' more' : '');
 
-function unembeddedWarnings(root: string, { paths, others, unread }: UnembeddedImages): string[] {
+function unembeddedWarnings(root: string, { paths, others: markdown, unread }: UnembeddedImages): string[] {
+  const others = [...markdown];
   const missing: string[] = [], outside: string[] = [];
   for (const path of paths) {
     if (/^(?:https?:|data:)/i.test(path)) continue; // as export reads a URL
+    if (path.length > LONGEST_PATH) { others.push(path); continue; }
     const file = resolve(root, path);
     if (isForeignNetworkPath(file, root)) continue;
     // Export reads any other from the disk, as ab:/../x.png, but where no

@@ -25,7 +25,7 @@ import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './ima
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { normalizeNewlines } from './newlines';
-import { TooMuchMarkdown, withParseLimits } from './read-limits';
+import { LONGEST_PATH, TooMuchMarkdown, withParseLimits } from './read-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7781,7 +7781,8 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
-  const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
+  const plain = (path: string) => path.length > LONGEST_PATH ? path : posix.normalize(path);
+  const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(plain));
   // More than any paper has, for what its document has, as a few kilobytes
   // of a crafted one can hide, or name again and again, what takes gigabytes
   // to read. Each line and each HTML tag takes as much as a token does, and
@@ -7810,7 +7811,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
     unembedded.unread = true;
     return;
   }
-  for (const path of read.images) if (other.test(path) || !known.has(posix.normalize(path))) paths.add(path);
+  for (const path of read.images) if (other.test(path) || !known.has(plain(path))) paths.add(path);
   for (const source of read.others) others.push(source);
 }
 

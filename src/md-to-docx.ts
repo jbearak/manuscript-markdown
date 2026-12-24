@@ -27,6 +27,7 @@ import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDime
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
+import { LONGEST_PATH, countBlockTokens } from './read-limits';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -5087,8 +5088,8 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
     embedResolver: {
       resolveRelative: (base, path) => {
         written = path;
-        // Which takes Node long to resolve, and import never writes
-        if (path.length <= 32_767) return resolve(dirname(base), path);
+        // Import never writes a longer one
+        if (path.length <= LONGEST_PATH) return resolve(dirname(base), path);
         others.add('<!-- include: ' + path + ' -->');
         return dirname(paper);
       },
@@ -5127,6 +5128,8 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
   for (const [label, note] of footnoteDefs) {
+    // A parser of its own takes as long as some 200 tokens
+    countBlockTokens({}, 200);
     read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
   }
   return { images, others };

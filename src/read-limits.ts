@@ -32,6 +32,11 @@ export function couldNotRead(): void {
   if (limits) limits.passed = true;
 }
 
+/** The longest path import resolves of what hidden text brings in, more than
+ *  most disks take. Node takes as long as the square of one's length, as of
+ *  x/../x/../ again and again. */
+export const LONGEST_PATH = 4096;
+
 /** The longest text both V8 and Bun's engine surely read the same with a
  *  regex that repeats a group. Past about 455,000 repeats Bun's finds no
  *  match, and V8's has an error, or reads on. */
@@ -114,7 +119,8 @@ export function countValue(length: number): void {
 
 /** Counts the numbers of a table's cell, `text`, before each is formatted to
  *  `digits`, which can be 1,000. One takes as much as a token, and so do
- *  about eight characters, before or after. Regexes repeat a group for each number too. */
+ *  about eight characters, before or after. Regexes repeat a group for each
+ *  number too. */
 export function countNumbers(text: string, digits: number): void {
   if (!limits) return;
   let numbers = 0;
