@@ -3,7 +3,7 @@
 import MarkdownIt from 'markdown-it';
 import Token, { type Nesting } from 'markdown-it/lib/token.mjs';
 import { commentEnds } from './inline-html-comments';
-import { LONGEST_READ_ALIKE, couldNotRead, countBlockTokens, countInlineToken, readsTags } from './read-limits';
+import { LONGEST_READ_ALIKE, couldNotRead, countBlockTokens, countInlineToken, readingBack, readsTags } from './read-limits';
 
 /** Whether `text`, a paragraph's, has an HTML comment longer than both
  *  engines surely read */
@@ -35,11 +35,9 @@ class CountedInline extends Inline {
   constructor(...args: ConstructorParameters<typeof Inline>) {
     super(...args);
     const [text] = args;
-    if (text.length <= LONGEST_READ_ALIKE) return;
+    if (!readingBack() || text.length <= LONGEST_READ_ALIKE) return;
     if (hasLongComment(text)) couldNotRead();
-    // markdown-it's regex of a tag repeats a group for each attribute, and
-    // reads a data URI as one value
-    readsTags(text.replace(/\bdata:[^\s"'<>]*/g, ''), /<[A-Za-z][A-Za-z0-9-]*(?=\s)/g);
+    readsTags(text, /<[A-Za-z][A-Za-z0-9-]*(?=\s)/g, 'attributes');
   }
   push(type: string, tag: string, nesting: Nesting) {
     countInlineToken();

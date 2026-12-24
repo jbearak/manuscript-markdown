@@ -466,6 +466,8 @@ describe('an imported picture', () => {
     ['an equation of them, whose image\'s tag starts lines before', '\n\n<img t="\n\n- > b "$ src="data:,' + 'a'.repeat(900_000) + '"$ c\\\nplain\n\n     ![S](../secret.png)'],
     ['an equation that a table\'s numbers formatted make as long', '\n\nx <table data-digits="4"><tr><td>\n<b\n\n- > 5  \n$ ' + '1 '.repeat(140_000) + '$\n\n  </td></tr></table>\n\n     ![S](../secret.png)'],
     ['a list of hundreds of thousands of numbers in a table', '\n\nx <table data-digits="2"><tr><td>\n\n1) 5' + (',1'.repeat(90) + '\n').repeat(4000) + '\n</td></tr></table>\n\n   ![S](../secret.png)'],
+    ['a tag of them, whose value opens CriticMarkup', '\n\nx <b' + (' a'.repeat(50_000) + '\n').repeat(14) + 'x="{>>\n" a> ![S](../secret.png) <<}'],
+    ['a value\'s number of hundreds of thousands of groups', '\n\nx <table data-digits="0"><tr><td data-mm-kind="number" data-mm-raw="5">\n\n1' + (' 234'.repeat(50_000) + '<b\n>').repeat(26) + ' 567<b\n\n> 999      ![S](../secret.png)\n</td></tr></table>'],
     ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
   ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);
@@ -490,6 +492,15 @@ describe('an imported picture', () => {
     zip.file(part, (await zip.file(part)!.async('string')).replace('zz: b', () => text));
     const back = await imported(await zip.generateAsync({ type: 'uint8array' }));
     expect(back.markdown.length).toBeGreaterThan(entry.length);
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test.each([
+    ['numbers', '<table data-digits="1000">\n<tr><td>\n' + ('1 '.repeat(1000) + '\n').repeat(20) + '</td></tr>\n</table>'],
+    ['long numbers', '<table data-digit-grouping="comma">\n<tr><td>\n' + (('1'.repeat(800) + ' ').repeat(249) + '\n').repeat(49) + '</td></tr>\n</table>'],
+    ['cells of a value', '<table data-digits="1000">\n' + '<tr><td data-mm-kind="number" data-mm-raw="1">1</td></tr>\n'.repeat(20_000) + '</table>'],
+  ])('beside a table of thousands of %s, whose text is far longer than its tokens, is warned of by them', async (_what, table) => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + table));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
@@ -526,6 +537,7 @@ describe('an imported picture', () => {
     ['in a tag with a $ and code in a value', '<!-- c -->\n\n<img alt="Cost (US$) of `x`" width="300" src="DATA">\n'],
     ['in a tag with a $, before another', '<!-- c -->\n\n<img alt="Cost (US$)" width="300" src="DATA"> costs $5, as `x` and $x$ show.\n'],
     ['in a tag with a < and a > in a value', '<!-- c -->\n\n<img alt="Children < 5 years, p > 0.05" width="300" src="DATA">\n'],
+    ['in a tag on lines of a quote', '<!-- c -->\n\n> Text <img alt="A"\n> src="DATA"\n> width="300"> more.\n'],
   ])('of a long data URI %s gives no warning', async (_what, markdown) => {
     const back = await imported(await exported(markdown.replace('DATA', () => 'data:image/png;base64,' + randomBytes(300_000).toString('base64'))));
     expect(back.warnings).toEqual([]);

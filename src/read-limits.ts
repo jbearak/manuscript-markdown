@@ -16,7 +16,11 @@ export class TooMuchMarkdown extends Error {
  *  time, and `inline`, of all the text in them, which export parses up to twice */
 export interface ParseLimits { block: number; blocks: number; inline: number }
 
-let limits: ParseLimits & { parses: WeakMap<object, number>; passed?: true; tags?: { text: string; lengths: Int32Array } } | undefined;
+/** What a tag's regex repeats a group for: each of its characters, a quoted
+ *  value as one, or each attribute, as markdown-it's do */
+type TagRepeats = 'characters' | 'attributes';
+
+let limits: ParseLimits & { parses: WeakMap<object, number>; passed?: true; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
 
 /** Whether this is within withParseLimits */
 export const readingBack = (): boolean => limits !== undefined;
@@ -33,10 +37,10 @@ export function couldNotRead(): void {
  *  match, and V8's has an error, or reads on. */
 export const LONGEST_READ_ALIKE = 300_000;
 
-/** How many characters there are outside quotes from each offset of `text`
- *  to the next > outside them, each quoted value counted as one, as the
- *  regexes of a tag's attributes repeat a group, or -1 where there's none */
-function tagLengths(text: string): Int32Array {
+/** How many times at most a tag's regex repeats a group from each offset of
+ *  `text`, outside quotes, to the next > outside them, or -1 where there's
+ *  none. Whitespace is before each attribute. */
+function tagLengths(text: string, repeats: TagRepeats): Int32Array {
   const lengths = new Int32Array(text.length + 1).fill(-1);
   const next: Record<string, number> = { '"': -1, "'": -1 };
   for (let at = text.length - 1; at >= 0; at--) {
@@ -47,27 +51,28 @@ function tagLengths(text: string): Int32Array {
       next[character] = at;
     }
     if (character === '>') lengths[at] = 0;
-    else if (lengths[after] !== -1) lengths[at] = lengths[after] + 1;
+    else if (lengths[after] !== -1) lengths[at] = lengths[after] + (repeats === 'characters' || /\s/.test(character) ? 1 : 0);
   }
   return lengths;
 }
 
 /** Says a tag of `text` whose attributes start at `from` couldn't be read
- *  where it's longer than both engines read. Each regex that repeats a group
+ *  where its regex repeats a group more than both engines read. Each regex that repeats a group
  *  for a tag's attributes needs this. */
-export function readsTagFrom(text: string, from: number): void {
+export function readsTagFrom(text: string, from: number, repeats: TagRepeats): void {
   if (!limits || text.length - from <= LONGEST_READ_ALIKE) return;
-  if (limits.tags?.text !== text) limits.tags = { text, lengths: tagLengths(text) };
+  let tags = limits.tags[repeats];
+  if (tags?.text !== text) tags = limits.tags[repeats] = { text, lengths: tagLengths(text, repeats) };
   // An equal string that's another object takes the time of all its text to
   // compare, at each of its tags, so the next is compared to this one
-  else limits.tags.text = text;
-  if (limits.tags.lengths[from] > LONGEST_READ_ALIKE) couldNotRead();
+  else tags.text = text;
+  if (tags.lengths[from] > LONGEST_READ_ALIKE) couldNotRead();
 }
 
 /** readsTagFrom for each tag of `text`, whose name `name` matches */
-export function readsTags(text: string, name: RegExp): void {
+export function readsTags(text: string, name: RegExp, repeats: TagRepeats): void {
   if (!limits || text.length <= LONGEST_READ_ALIKE) return;
-  for (const tag of text.matchAll(name)) readsTagFrom(text, tag.index + tag[0].length);
+  for (const tag of text.matchAll(name)) readsTagFrom(text, tag.index + tag[0].length, repeats);
 }
 
 function tooMuch(): never {
@@ -79,7 +84,7 @@ function tooMuch(): never {
  *  `read` caught that itself, or another error (see couldNotRead). */
 export function withParseLimits<T>({ block, blocks, inline }: ParseLimits, read: () => T): T {
   const outer = limits;
-  const own: typeof limits = limits = { block, blocks, inline, parses: new WeakMap() };
+  const own: typeof limits = limits = { block, blocks, inline, parses: new WeakMap(), tags: {} };
   try {
     const out = read();
     if (own.passed) throw new TooMuchMarkdown();
@@ -102,9 +107,15 @@ export function countInlineToken(): void {
   if (limits && --limits.inline < 0) tooMuch();
 }
 
-/** Counts the numbers of a table's cell, `text`, before each is formatted,
- *  which takes as much as a token, and which regexes repeat a group for */
-export function countNumbers(text: string): void {
+/** Counts a table's cell of a value, formatted as `length` characters */
+export function countValue(length: number): void {
+  if (limits && (limits.inline -= 1 + length / 8) < 0) tooMuch();
+}
+
+/** Counts the numbers of a table's cell, `text`, before each is formatted to
+ *  `digits`, which can be 1,000. One takes as much as a token, and so do
+ *  about eight characters, before or after. Regexes repeat a group for each number too. */
+export function countNumbers(text: string, digits: number): void {
   if (!limits) return;
   let numbers = 0;
   for (let k = 0, digit = false; k < text.length; k++) {
@@ -112,6 +123,6 @@ export function countNumbers(text: string): void {
     digit = text[k] >= '0' && text[k] <= '9';
     if (digit && !was) numbers++;
   }
-  limits.inline -= numbers;
+  limits.inline -= numbers * (1 + digits / 8) + text.length / 8;
   if (numbers > LONGEST_READ_ALIKE || limits.inline < 0) tooMuch();
 }

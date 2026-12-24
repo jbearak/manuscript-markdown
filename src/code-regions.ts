@@ -13,7 +13,7 @@ import { parseGfmAlertMarker } from './gfm';
 import { commentEnds } from './inline-html-comments';
 import { citationsDefineNoLinks } from './link-definitions';
 import { countsTokens } from './parse-limits';
-import { LONGEST_READ_ALIKE, couldNotRead, readingBack } from './read-limits';
+import { LONGEST_READ_ALIKE, couldNotRead, readingBack, readsTags } from './read-limits';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -229,8 +229,9 @@ const NO_LINE_BREAK_RE = /[<`$[\]|]/;
  *  before no word or $ */
 const LINE_MATH_RE = /(?<![\w$\\])\$(?!\d)(?![^$]*?(?:\{(?:\+\+|--|~~|==|>>|#)|(?:\+\+|--|~~|==|<<)\}))(?:[^$\\`<[\]|]|<(?![A-Za-z/!?])|\\[^$`<[\]|])+\$(?![\w$])/g;
 
-// An image's data URI in Markdown or a quoted src
-const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"']|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
+// An image's data URI in Markdown or a quoted src, whose tag can have a
+// quote's > at its lines' starts
+const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"'\n]|\n(?:[ \t]*>)*|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
 
 /** Whether a line of `text` is longer than both V8 and Bun's engine read the
  *  same, as a grid table's border, but for images' data URIs. No other regex
@@ -658,6 +659,7 @@ function pushInlineHtml(token: Token, text: string, lineStarts: number[], region
 	nextEnd[content.length] = content.length;
 	for (let at = content.length - 1; at >= 0; at--) nextEnd[at] = constructEndsAt(content, at) ? at : nextEnd[at + 1];
 	const ends = content.includes('<!--') ? commentEnds(content) : undefined;
+	readsTags(content, /<[A-Za-z][A-Za-z0-9-]*(?=\s)/g, 'attributes');
 	let line = 0;
 	const source = (at: number) => {
 		while (line + 1 < lines.length && lines[line + 1].content <= at) line++;

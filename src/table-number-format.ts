@@ -1,4 +1,4 @@
-import { couldNotRead, countNumbers } from './read-limits';
+import { couldNotRead, countNumbers, countValue } from './read-limits';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
@@ -304,7 +304,7 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   if (format.digits === undefined && format.decimalMark === undefined && format.digitGrouping === undefined) return text;
   const wrapper = text.match(/^(\*\*|__|\*|_|~~)([\s\S]+)\1$/);
   if (wrapper) return wrapper[1] + formatTextCell(wrapper[2], format, warnings) + wrapper[1];
-  countNumbers(text);
+  countNumbers(text, typeof format.digits === 'number' ? format.digits : 0);
   // A comma without a preceding digit may start a fraction. As with
   // .25, leave it alone instead of formatting just the digits after it.
   if (/(?:^|\D),\d/.test(text)) return text;
@@ -352,6 +352,7 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
   const rawNumber = raw;
   if (!Number.isFinite(rawNumber)) return display;
   const plainDisplay = display;
+  countNumbers(display, 0);
   const allTokens = plainDisplay.match(TYPED_TOKEN_RE) ?? [];
   const sourceFormat = sourceMeta?.sourceFormat ?? '';
   // A literal can look like part of a number: 0"/100" shows a score,
@@ -1194,6 +1195,7 @@ function formatSingleIndexedTable(table: IndexedHtmlTable, source: string, baseF
 			const segment = segments[segmentIndex];
 			const formatted = segments.length === 1 ? formatTypedCell(cellSource, segment.text, effective, warnings)
 				: formatTextCell(segment.text, effective, warnings);
+			if (cellSource?.rawValue !== undefined) countValue(formatted.length);
 			if (formatted !== segment.text) {
 				pushAll(edits, terminateReferencesBefore(source, segment, planHtmlVisibleChange(segment, formatted, index.stats)));
 			}

@@ -188,7 +188,7 @@ export function htmlPieceAt(html: string, at: number): { end: number; kind: 'com
   if (COMMENT_AT.test(html)) return { end: COMMENT_AT.lastIndex, kind: 'comment' };
   if (html.startsWith('<!--', at)) return { end: html.length, kind: 'comment', rest: true };
   TAG_NAME_AT.lastIndex = at;
-  if (TAG_NAME_AT.test(html)) readsTagFrom(html, TAG_NAME_AT.lastIndex);
+  if (TAG_NAME_AT.test(html)) readsTagFrom(html, TAG_NAME_AT.lastIndex, 'characters');
   RAW_TEXT_AT.lastIndex = at;
   if (RAW_TEXT_AT.test(html)) return { end: RAW_TEXT_AT.lastIndex, kind: 'raw' };
   RAW_TEXT_START_AT.lastIndex = at;
@@ -583,7 +583,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base
   // Tokenize the HTML into tags, comments, and text segments. A tag's
   // quoted attribute can hold a > or a <!--. An element whose text is no
   // HTML, as a <script>, is text, as its tags were, and a <!-- in it too.
-  readsTags(cellHtml, /<\/?\w+/g);
+  readsTags(cellHtml, /<\/?\w+/g, 'characters');
   const tagRegex = new RegExp(HTML_COMMENT_OR_REST + '|' + RAW_TEXT_START + '([\\s\\S]*?)(?:<\\/\\1\\s*>|$)|<(\\/?)(\\w+)\\b(' + HTML_ATTRS + ')>', 'gi');
   let lastIndex = 0;
   let match: RegExpExecArray | null;
