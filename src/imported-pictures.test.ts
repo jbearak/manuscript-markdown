@@ -269,6 +269,19 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
+  test.each(['S/1.md', '\u017F/1.md', '../paper/s/1.md'])('brought in by hidden text in a section that a hidden include names %s is said to be outside the folder', async name => {
+    put('secret.png', PNG);
+    put('paper/s/1.md', 'x THREE y\n');
+    const run = (hidden: string) => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>' + ('\u200B' + hidden).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>') + '</w:r><w:r><w:t>';
+    // The section's own include goes in code, which nothing reads
+    const docx = await edited(await exported('ONE\n\n<!-- include: s/1.md -->\n\nTWO\n\nend\n'), (_zip, xml) => xml
+      .replace('ONE', run('<!-- a -->\n\n```')).replace('TWO', run('<!-- b -->\n```\n\n<!-- include: ' + name + ' -->')).replace('THREE', run('<!-- a -->![S](../../secret.png)')));
+    rmSync(join(root, 'paper/s'), { recursive: true });
+    const back = await imported(docx);
+    expect(back.written).toEqual(['paper/s/1.md']);
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
+  });
+
   test('brought in by hidden text is warned of by the path Windows reads, whatever another path would lead to', async () => {
     const back = await imported(await planted(await exported('x MARK y\n'), '![a](ab:x\\y/../..\\secret.png)\u200B<!-- a -->![S](..\\secret.png)'));
     expect(back.warnings.join()).toContain('no file is there: ..\\secret.png.');

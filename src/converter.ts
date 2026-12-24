@@ -7765,12 +7765,12 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  can't tell, as a comment can end early, at a blank line, and define a
  *  link that other text names, and an image's alt text can hold a ` that
  *  closes code with an image in it. */
-function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
+function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, root: string, files: ReadonlyMap<string, string> | undefined): void {
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
-  const { images, definitions } = imagesRead(markdown, files);
+  const { images, definitions } = imagesRead(markdown, root, files);
   for (const path of images) if (other.test(path) || !known.has(posix.normalize(path))) paths.add(path);
   pushAll(others, definitions);
 }
@@ -22933,7 +22933,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  if (unembedded?.hidden) addHiddenImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, restored?.markdownFiles);
+  if (unembedded?.hidden) addHiddenImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, pictures!.root, restored?.markdownFiles);
   const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');

@@ -6,8 +6,9 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { dirname, relative, resolve, sep } from 'path';
+import { dirname, resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
+import { fileKey } from './imported-pictures';
 import { RESOLVED, type SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
@@ -5025,17 +5026,19 @@ export function hasCitations(source: string): boolean {
 
 /** The paths of the images export reads in `source`, a paper import writes,
  *  from its folder, and its link definitions, with its sections in place,
- *  `files` by their paths from that folder. Only those files' text
+ *  `files` by their paths from that folder, `root`. Only those files' text
  *  is read, from here, and no file on the disk. */
-export function imagesRead(source: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: string[] } {
-  // A folder of its own, as reading an include follows links on the disk
-  const root = resolve('/' + crypto.randomUUID());
+export function imagesRead(source: string, root: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: string[] } {
+  // By any spelling that opens the file, as S/1.md does s/1.md on most Macs
+  // and on Windows
+  const sections = new Map([...files ?? []].map(([path, text]) => [resolve(root, path), text]));
+  const byKey = new Map([...sections].map(([path, text]) => [fileKey(path), text]));
   const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
     // By a name no section has, as a paper can't include itself
     documentPath: resolve(root, crypto.randomUUID() + '.md'),
     embedResolver: {
       readFile: path => {
-        const text = files?.get(relative(root, path).split(sep).join('/'));
+        const text = sections.get(path) ?? byKey.get(fileKey(path));
         return text === undefined ? null : new TextEncoder().encode(text);
       },
       resolveRelative: (base, path) => resolve(dirname(base), path),
