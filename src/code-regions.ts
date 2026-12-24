@@ -13,7 +13,7 @@ import { parseGfmAlertMarker } from './gfm';
 import { commentEnds } from './inline-html-comments';
 import { citationsDefineNoLinks } from './link-definitions';
 import { countsTokens } from './parse-limits';
-import { LONGEST_READ_ALIKE } from './read-limits';
+import { LONGEST_READ_ALIKE, couldNotRead, readingBack } from './read-limits';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -275,6 +275,8 @@ const CITATION_OR_NOTE_RE = /^\^[\w-]+$|(?:^|\s)-?@/;
  *  a citation or a note's reference that ends on its line */
 function holdsNoLineBreak(text: string): boolean {
 	if (!NO_LINE_BREAK_RE.test(text)) return false;
+	// As a table's numbers formatted can make a line longer than it was
+	if (readingBack() && hasEndlessLine(text)) couldNotRead();
 	return NO_LINE_BREAK_RE.test(text.replace(LINE_MATH_RE, ' ')
 		.replace(LINE_BRACKETS_RE, (brackets, inner: string) => CITATION_OR_NOTE_RE.test(inner) ? ' ' : brackets));
 }

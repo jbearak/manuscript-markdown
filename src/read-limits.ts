@@ -18,6 +18,9 @@ export interface ParseLimits { block: number; blocks: number; inline: number }
 
 let limits: ParseLimits & { parses: WeakMap<object, number>; passed?: true; tags?: { text: string; lengths: Int32Array } } | undefined;
 
+/** Whether this is within withParseLimits */
+export const readingBack = (): boolean => limits !== undefined;
+
 /** Says some of what `withParseLimits` reads couldn't be, where its error is
  *  caught. Another run of the same export might read it, as V8 and Bun's
  *  engine differ in how much a regex takes. */
@@ -97,4 +100,18 @@ export function countBlockTokens(parse: object, tokens: number): void {
 /** Counts one more of the tokens of text */
 export function countInlineToken(): void {
   if (limits && --limits.inline < 0) tooMuch();
+}
+
+/** Counts the numbers of a table's cell, `text`, before each is formatted,
+ *  which takes as much as a token, and which regexes repeat a group for */
+export function countNumbers(text: string): void {
+  if (!limits) return;
+  let numbers = 0;
+  for (let k = 0, digit = false; k < text.length; k++) {
+    const was = digit;
+    digit = text[k] >= '0' && text[k] <= '9';
+    if (digit && !was) numbers++;
+  }
+  limits.inline -= numbers;
+  if (numbers > LONGEST_READ_ALIKE || limits.inline < 0) tooMuch();
 }

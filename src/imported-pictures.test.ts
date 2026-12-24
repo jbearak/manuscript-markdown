@@ -464,6 +464,8 @@ describe('an imported picture', () => {
     ['a grid table\'s border of a million columns', '\n\n+' + '-+'.repeat(1_000_000) + '\n| ` ![S](../secret.png) |\n+-+\n\n`'],
     ['an equation of them that starts in an image\'s tag', '\n\nx <img alt="$" src="data:,' + 'a'.repeat(900_000) + '">$ ![S](../secret.png)'],
     ['an equation of them, whose image\'s tag starts lines before', '\n\n<img t="\n\n- > b "$ src="data:,' + 'a'.repeat(900_000) + '"$ c\\\nplain\n\n     ![S](../secret.png)'],
+    ['an equation that a table\'s numbers formatted make as long', '\n\nx <table data-digits="4"><tr><td>\n<b\n\n- > 5  \n$ ' + '1 '.repeat(140_000) + '$\n\n  </td></tr></table>\n\n     ![S](../secret.png)'],
+    ['a list of hundreds of thousands of numbers in a table', '\n\nx <table data-digits="2"><tr><td>\n\n1) 5' + (',1'.repeat(90) + '\n').repeat(4000) + '\n</td></tr></table>\n\n   ![S](../secret.png)'],
     ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
   ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);

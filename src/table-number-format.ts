@@ -1,4 +1,4 @@
-import { couldNotRead } from './read-limits';
+import { couldNotRead, countNumbers } from './read-limits';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
@@ -304,6 +304,7 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   if (format.digits === undefined && format.decimalMark === undefined && format.digitGrouping === undefined) return text;
   const wrapper = text.match(/^(\*\*|__|\*|_|~~)([\s\S]+)\1$/);
   if (wrapper) return wrapper[1] + formatTextCell(wrapper[2], format, warnings) + wrapper[1];
+  countNumbers(text);
   // A comma without a preceding digit may start a fraction. As with
   // .25, leave it alone instead of formatting just the digits after it.
   if (/(?:^|\D),\d/.test(text)) return text;

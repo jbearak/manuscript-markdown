@@ -7803,7 +7803,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   }
   let read: ReturnType<typeof imagesRead>;
   try {
-    read = withParseLimits({ block: 700_000 + block, blocks: 10_000_000 + 40 * block, inline: 700_000 + 4 * items }, () => imagesRead(markdown, parent, files, uses));
+    read = withParseLimits({ block: 700_000 + block, blocks: 10_000_000 + 40 * block, inline: 700_000 + 4 * items + 8 * cells }, () => imagesRead(markdown, parent, files, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
     // millions of attributes, whose regex takes V8 past its call stack
