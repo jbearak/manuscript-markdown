@@ -370,14 +370,40 @@ describe('an imported picture', () => {
   test.each([
     ['an orientation directive', '<!-- landscape -->\n\n' + ('|'.repeat(181) + '\n' + '|-'.repeat(180) + '|\n' + 'x\n'.repeat(362) + '\n').repeat(100)],
     ['rows of bars alone', '|' + 'a|'.repeat(1000) + '\n|' + '-|'.repeat(1000) + '\n' + ('|'.repeat(1002) + '\n').repeat(1500)],
+    ['the borders of grid tables', ('+' + '-+'.repeat(1000) + '\n' + '|\n+-+\n'.repeat(200) + '\n').repeat(3)],
   ])('beside tables of far more cells than text after %s is warned of by them', async (_what, tables) => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + tables));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside sparse tables, in a document whose own table has one wide row, is warned of by them', async () => {
+    const cells = (count: number) => '<w:tr>' + '<w:tc><w:p/></w:tc>'.repeat(count) + '</w:tr>';
+    const docx = await planted(await exported('MARK\n'), '<!-- a -->\n\n' + ('|'.repeat(256) + '\n' + '|-'.repeat(255) + '|\n' + 'x\n'.repeat(255) + '\n').repeat(10));
+    const back = await imported(await edited(docx, (_zip, xml) => xml.replace('<w:body>', '<w:body><w:tbl>' + cells(600) + cells(1).repeat(600) + '</w:tbl>')));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('beside more than a million characters of hidden text is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + '- a\n'.repeat(260_000)));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test.each([
+    ['a comment', 'word/comments.xml', 'MARK {==a==}{>>me (2024-01-01T00:00:00Z): LONG<<}\n', '```'],
+    ['code', 'word/document.xml', 'MARK\n\n```\nLONG\n```\n', '````\n````\n\n```'],
+  ])('that can end %s of more than a million characters early is warned of by them', async (_what, part, markdown, opener) => {
+    const zip = await JSZip.loadAsync(await planted(await exported(markdown), '<!-- a -->\n\n' + opener));
+    zip.file(part, (await zip.file(part)!.async('string')).replace('LONG', '```</w:t>' + '<w:br/><w:t>- a</w:t>'.repeat(260_000) + '<w:t>'));
+    const back = await imported(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('in a paper of tables that export parses many times gives no warning', async () => {
+    const table = '|' + ' h |'.repeat(100) + '\n|' + ' --- |'.repeat(100) + '\n' + ('|' + ' 1.23 |'.repeat(100) + '\n').repeat(140);
+    put('paper/a.md', 'Methods.\n');
+    const docx = await exported('<!-- c -->\n\n<!-- landscape -->\n\nWide.\n\n<!-- /landscape -->\n\nA claim.[^n]\n\n\\begin{align}\na &= b\n\\end{align}\n\nAs said [@smith2020]. A {++new++} word.\n\n<!-- include: a.md -->\n\n' + table + '\n[^n]: The note.\n');
+    rmSync(join(root, 'paper/a.md'));
+    expect((await imported(docx)).warnings).toEqual([]);
   });
 
   test('in a paper of large, sparse tables gives no warning', async () => {

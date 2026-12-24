@@ -24,7 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { TooManyCells, withCellLimit } from './table-cells';
+import { TooManyCells, withCellLimits } from './table-cells';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7728,25 +7728,30 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 }
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and how much text
- *  the document hides, which may bring in others (see addHiddenImages), and
- *  how many table cells it has */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: number; cells: number } {
+ *  readHiddenText), their paths from the paper's folder, and whether the
+ *  document hides text, which may bring in others (see addHiddenImages), how
+ *  much text it has that import writes unescaped, as what it hides, Word
+ *  comments, code and equations, and how many table cells it has */
+function unembeddedImages(contents: ContentItem[][], comments: ReadonlyMap<string, Comment>): UnembeddedImages & { hidden: boolean; unescaped: number; cells: number } {
   const sources = new Set<string>();
-  let hidden = 0;
+  let hidden = false;
+  let unescaped = 0;
   let cells = 0;
+  for (const { text, replies } of comments.values()) for (const comment of [{ text }, ...replies ?? []]) unescaped += comment.text.length;
   const collect = (items: ContentItem[]): void => {
+    let code = false;
     for (const item of items) {
-      if (item.type === 'html_comment') hidden += item.text.length;
-      else if (item.type === 'image') hidden += item.markdown?.length ?? 0;
+      if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
+      if (item.type === 'para') code = !!item.isCodeBlock;
+      else if (item.type === 'html_comment' || item.type === 'text' && (code || item.formatting.code)) unescaped += item.text.length;
+      else if (item.type === 'math') unescaped += item.latex.length;
+      else if (item.type === 'image') unescaped += (item.markdown ?? item.alt).length + (item.diagram?.code.length ?? 0);
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') {
-        let columns = 0;
         for (const row of item.rows) {
-          columns = Math.max(columns, row.cells.length);
+          cells += row.cells.length;
           for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
         }
-        cells += columns * item.rows.length;
       }
     }
   };
@@ -7762,7 +7767,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden, cells };
+  return { paths, others, hidden, unescaped, cells };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7781,16 +7786,20 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
-  // More than any paper hides, as reading Markdown takes about a thousand
-  // times its length in memory
-  if (unembedded.hidden > 1_000_000) {
+  // More than any paper has, as reading Markdown takes about a thousand
+  // times its length in memory. Hidden text can end code or a comment early,
+  // and bring in what it says as Markdown.
+  if (unembedded.unescaped > 1_000_000) {
     unembedded.unread = true;
     return;
   }
   let read: ReturnType<typeof imagesRead>;
   try {
-    // Each of the document's own is parsed a few times, up to about 14
-    read = withCellLimit(100_000 + 20 * unembedded.cells, () => imagesRead(markdown, parent, files, uses));
+    // Twice the document's own in each parse, as import can write some for
+    // those that merged ones cover. The limit on all the parses only bounds
+    // the time, as a paper can have hundreds of notes, and export parses its
+    // body up to about 40 times.
+    read = withCellLimits(100_000 + 2 * unembedded.cells, 4_000_000 + 80 * unembedded.cells, () => imagesRead(markdown, parent, files, uses));
   } catch (error) {
     if (!(error instanceof TooManyCells)) throw error;
     unembedded.unread = true;
@@ -22425,7 +22434,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]);
+  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)], comments);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
