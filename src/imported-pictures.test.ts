@@ -575,14 +575,17 @@ describe('an imported picture', () => {
     expect((await imported(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))).warnings.join()).toContain('hides more Markdown than import checks');
   });
 
-  test('beside a long table of a section embedded again gives no warning', async () => {
-    put('paper/s.md', '| a | b |\n| --- | --- |\n' + '| A row of a long table | of some eighty characters, as most have |\n'.repeat(5000));
+  test.each([
+    ['a long table', '| a | b |\n| --- | --- |\n' + '| A row of a long table | of some eighty characters, as most have |\n'.repeat(5000), 2],
+    ['an HTML table of 10,000 cells', '<table>\n' + ('  <tr>\n' + '    <td>\n      <p>1</p>\n    </td>\n'.repeat(10) + '  </tr>\n').repeat(1000) + '</table>\n', 6],
+  ])('beside %s of a section embedded again gives no warning', async (_what, table, times) => {
+    put('paper/s.md', table);
     const embed = '<!-- embed: s.md tables-only=true -->\n\n';
-    const docx = await exported('<!-- c -->\n\n<!-- include: s.md -->\n\n' + embed + 'P.\n\n' + embed + 'Q.\n');
+    const docx = await exported('<!-- c -->\n\n<!-- include: s.md -->\n\n' + (embed + 'P.\n\n').repeat(times));
     rmSync(join(root, 'paper/s.md'));
     const back = await imported(docx);
     expect(back.warnings).toEqual([]);
-  });
+  }, 60_000);
 
   test('beside tens of thousands of notes nothing refers to is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + Array.from({ length: 60_000 }, (_, n) => '[^n' + n + ']: x').join('\n')));

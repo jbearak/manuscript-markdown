@@ -7738,8 +7738,9 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
   let hidden = false;
   let paragraphs = 0, cells = 0, count = 0, length = 0;
   const collect = (items: ContentItem[]): void => {
-    count += items.length;
     for (const item of items) {
+      // Not whitespace alone, as tabs that end a paragraph, which aren't written
+      if (item.type !== 'text' || /\S/.test(item.text)) count++;
       if (item.type === 'para') paragraphs++;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
       if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); if (/\bdata:/i.test(item.markdown)) length += item.markdown.length; }
@@ -7804,7 +7805,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   let read: ReturnType<typeof imagesRead>;
   try {
     if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
-    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells }, () => imagesRead(markdown, parent, files, uses));
+    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 24 * cells }, () => imagesRead(markdown, parent, files, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
     // millions of attributes, whose regex takes V8 past its call stack
