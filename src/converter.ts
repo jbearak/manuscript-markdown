@@ -7731,27 +7731,33 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), how
  *  much text it has that import writes unescaped but for Word comments, as
- *  what it hides, code, equations, links' targets and what export `stored`
- *  for it, and how many table cells it has */
-function unembeddedImages(contents: ContentItem[][], stored: string[]): UnembeddedImages & { hidden: boolean; unescaped: number; cells: number } {
+ *  what it hides, code, equations, links' targets and captions, which hold
+ *  each, and how many table cells it has */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; unescaped: number; cells: number } {
   const sources = new Set<string>();
   let hidden = false;
-  let unescaped = stored.reduce((length, text) => length + text.length, 0);
+  let unescaped = 0;
   let cells = 0;
   const collect = (items: ContentItem[]): void => {
     let code = false;
-    let link: number | undefined;
+    let value: ValueFieldPayload | undefined;
     for (const item of items) {
-      // A link's once, which each item of it has
-      const target = 'href' in item ? item : undefined;
-      if (target?.href !== undefined && (link === undefined || target.link !== link)) unescaped += target.href.length;
-      link = target?.link;
+      // Of each item, as a comment's range or formatting in a link can make
+      // more of it, each with its target
+      if ('href' in item) unescaped += item.href?.length ?? 0;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
+      // Its shortcode's once, for all the items of its field
+      const field = item.type === 'text' ? item.value : undefined;
+      if (field && field !== value) unescaped += field.src.length;
+      value = field;
+      const caption = item.type === 'table' ? item.caption : item.type === 'image' ? item.figure : undefined;
+      if (caption) unescaped += caption.caption.length + caption.label.length + (caption.number?.length ?? 0);
       if (item.type === 'para') code = !!item.isCodeBlock;
       else if (item.type === 'html_comment' || item.type === 'text' && (code || item.formatting.code)) unescaped += item.text.length;
       else if (item.type === 'citation') for (const key of item.pandocKeys) unescaped += key.length;
       else if (item.type === 'math') unescaped += item.latex.length;
-      else if (item.type === 'image') unescaped += (item.markdown ?? item.alt).length + (item.diagram ? item.diagram.info.length + item.diagram.code.length : 0);
+      else if (item.type === 'custom_style_open') unescaped += item.styleName.length;
+      else if (item.type === 'image') unescaped += item.src.length + (item.markdown ?? item.alt).length + (item.diagram ? item.diagram.info.length + item.diagram.code.length : 0);
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') {
         for (const row of item.rows) {
@@ -7776,18 +7782,18 @@ function unembeddedImages(contents: ContentItem[][], stored: string[]): Unembedd
   return { paths, others, hidden, unescaped, cells };
 }
 
-/** How much of `markdown` is Word comments, with their authors and dates.
- *  Counted there, as import writes one again in each note that has its range.
- *  None holds a <<} but its own (see inertCommentMarkers). */
+/** How much of `markdown` is Word comments, with their authors, dates and
+ *  IDs. Counted there, as import writes one again at each of its ranges. Each
+ *  goes on to a <<}, or to its first reply's {>>, which its text can't hold
+ *  (see inertCommentMarkers and formatCommentBody). */
 function commentsLength(markdown: string): number {
   let length = 0;
-  const opener = /\{(?:#[^\s{}>]*)?>>/g;
-  while (opener.exec(markdown)) {
-    const start = opener.lastIndex;
-    const end = markdown.indexOf('<<}', start);
-    if (end === -1) return length + markdown.length - start;
-    length += end - start;
-    opener.lastIndex = end;
+  let from: number | undefined;
+  for (const { 0: marker, index } of markdown.matchAll(/\{[#/][\w-]+\}|(?:\{#[\w-]+|(?:\n[ \t>]*)?\{)>>|<<\}/g)) {
+    if (from !== undefined && (marker === '<<}' || marker.startsWith('\n'))) length += index - from;
+    if (marker.endsWith('>>')) from = index + marker.length;
+    else if (marker === '<<}') from = undefined;
+    length += marker.length;
   }
   return length;
 }
@@ -7802,7 +7808,7 @@ function commentsLength(markdown: string): number {
  *  can't tell, as a comment can end early, at a blank line, and define a
  *  link that other text names, and an image's alt text can hold a ` that
  *  closes code with an image in it. */
-function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
+function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, stored: string[], placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
   const { paths, others } = unembedded;
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
@@ -7812,6 +7818,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // times its length in memory. Hidden text can end code or a comment early,
   // and bring in what it says as Markdown.
   let unescaped = unembedded.unescaped + commentsLength(markdown);
+  for (const text of stored) unescaped += text.length;
   for (const [path, text] of files ?? []) unescaped += commentsLength(text) * (uses?.get(path) ?? 1);
   if (unescaped > 1_000_000) {
     unembedded.unread = true;
@@ -17974,10 +17981,11 @@ function buildMarkdownOnce(
   // written with its ID, which took the next free number, so its ID changed
   // from one trip to the next.
   // A name that's a caption's label, as fig-map, isn't one, as its {#fig-map}
-  // starts no range (see captions.ts), so the comment takes a number
+  // starts no range (see captions.ts), nor is one export wouldn't read as one,
+  // so the comment takes a number
   for (const id of commentsInOrder) {
     const mapped = options?.commentIdMapping?.get(id);
-    if (mapped && !usedRemapIds.has(mapped) && !isCaptionLabelId(mapped)) {
+    if (mapped && /^[\w-]+$/.test(mapped) && !usedRemapIds.has(mapped) && !isCaptionLabelId(mapped)) {
       usedRemapIds.add(mapped);
       commentIdRemap.set(id, mapped);
     }
@@ -22458,8 +22466,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)],
-    [...codeBlockLangMapping?.values() ?? [], ...embedDirectiveMapping?.values() ?? [], ...[...tableHtmlAroundMapping?.values() ?? []].flatMap(([before, after]) => [before, after])]);
+  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
@@ -22992,7 +22999,11 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  if (unembedded?.hidden) addHiddenImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, pictures!.parent, restored?.markdownFiles, restored?.uses);
+  // What export stored of the Markdown that Word doesn't show, as the text
+  // before and after a table's HTML, and a table's font
+  const stored = [embedDirectiveMapping, ...Object.values(renderOptions)].flatMap(value => value instanceof Map ? [...value.values() as Iterable<unknown>] : [])
+    .flatMap(text => Array.isArray(text) ? text.slice(0, 2) as unknown[] : [text]).filter(text => typeof text === 'string');
+  if (unembedded?.hidden) addHiddenImages(unembedded, stored, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, pictures!.parent, restored?.markdownFiles, restored?.uses);
   const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');

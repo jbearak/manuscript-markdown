@@ -427,6 +427,54 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
+  test.each([
+    ['table\'s caption', 'MARK\n\n| a |\n| - |\n| b |\n\n: Tab `LONG` {#tbl-a}\n'],
+    ['figure\'s caption', 'MARK\n\n![Fig `LONG`](x.png){#fig-a fig-alt="b"}\n'],
+    ['value\'s shortcode', 'MARK {{< var LONG >}}\n'],
+  ])('beside a %s of more than a million characters is warned of by them', async (_what, markdown) => {
+    put('paper/x.png', PNG);
+    put('paper/v.yml', 'LONG: 5\n');
+    const back = await imported(await edited(await planted(await exported('---\nvalues: v.yml\n---\n\n' + markdown), '<!-- a -->'), (_zip, xml) => {
+      expect(xml).toContain('LONG');
+      return xml.replace(/LONG/g, 'a_b_'.repeat(260_000));
+    }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside code that shows a comment\'s opener gives no warning', async () => {
+    const markdown = '<!-- c -->\n\nReviewers type `{>>` or \\{>> for one.\n\n' + ('Prose of a paper goes on. '.repeat(40).trim() + '\n\n').repeat(1000) + '{==a==}{>>@me (2024-01-01 12:00) | b<<}\n';
+    const back = await imported(await exported(markdown));
+    expect(back.warnings).toEqual([]);
+  });
+
+  test('beside a link that a comment\'s ranges make hundreds of is warned of by them', async () => {
+    const docx = await planted(await exported('MARK [a](https://e.com/LONG) {==b==}{>>@me (2024-01-01 12:00) | c<<}\n'), '<!-- a -->');
+    const zip = await JSZip.loadAsync(docx);
+    const rels = 'word/_rels/document.xml.rels';
+    zip.file(rels, (await zip.file(rels)!.async('string')).replace('LONG', '*a*'.repeat(500)));
+    const ranges = '<w:commentRangeStart w:id="0"/><w:r><w:t>q</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:t>r</w:t></w:r>'.repeat(400);
+    const back = await imported(await edited(await zip.generateAsync({ type: 'uint8array' }), (_zip, xml) => xml.replace('</w:hyperlink>', ranges + '</w:hyperlink>')));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a picture with a long path shown hundreds of times is warned of by them', async () => {
+    const path = ('*a*'.repeat(60) + '/').repeat(5) + 'x.png';
+    put('paper/' + path, PNG);
+    const docx = await planted(await exported('MARK ![A](' + path + ')\n'), '<!-- a -->');
+    const back = await imported(await edited(docx, (_zip, xml) => xml.replace(/<w:drawing>[\s\S]*?<\/w:drawing>/, drawing => drawing.repeat(1200))));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a comment whose stored ID is no ID gives the comment another', async () => {
+    const docx = await planted(await exported('{#one}a {#two}b{/one} c{/two}. MARK\n\n{#one>>d<<}\n\n{#two>>e<<}\n'), '<!-- a -->');
+    const zip = await JSZip.loadAsync(docx);
+    const part = 'docProps/custom.xml';
+    zip.file(part, (await zip.file(part)!.async('string')).replace(/(?<=&quot;|")one(?=&quot;|")/, 'o *n* e'));
+    const { markdown } = await imported(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).not.toContain('*n*');
+    expect(markdown).toMatch(/\{#\d+\}a \{#two\}b/);
+  });
+
   test('in a paper of tables that export parses many times gives no warning', async () => {
     const table = '|' + ' h |'.repeat(100) + '\n|' + ' --- |'.repeat(100) + '\n' + ('|' + ' 1.23 |'.repeat(100) + '\n').repeat(140);
     put('paper/a.md', 'Methods.\n');
