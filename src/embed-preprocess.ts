@@ -148,9 +148,6 @@ export interface EmbedBudget {
   left: number;
   input?: number;
   text?: number;
-  /** The characters of HTML tables in HTML blocks looked through for their
-   *  ends, each from its start. Import limits these (see imagesRead) */
-  scan?: number;
 }
 
 /** The most table cells and line breaks all of a document's embeds
@@ -1005,7 +1002,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // it inflates (see readWorkbook), and none read past what's left: twice
   // the largest .dta, where a setting allows a larger one
   const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (maxDtaFileSize ?? 0)) };
-  const text: TextBudget = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT, scan: budget.scan };
+  const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
   // that runs out of space partway through inflation.
@@ -1083,7 +1080,6 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   } finally {
     budget.input = input.left;
     budget.text = text.left;
-    budget.scan = text.scan;
   }
 }
 
@@ -1105,11 +1101,11 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
  *
  * Returns a string of directive comments and HTML tables.
  */
-function resolveMdTables(content: string, text: TextBudget): string {
+function resolveMdTables(content: string, text: { left: number }): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const { blocks, references } = extractTableBlocks(content, text);
+  const { blocks, references } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
@@ -1153,7 +1149,7 @@ function resolveMdTables(content: string, text: TextBudget): string {
  *  HTML blocks. And whether an embed, at a line's start, in place of a
  *  line, which ends the list the line is in, leaves the code and HTML
  *  blocks after it as they are (see endsListInPlace) */
-function literalLines(lines: string[], includeTables = false, budget?: TextBudget): LiteralLines {
+function literalLines(lines: string[], includeTables = false): LiteralLines {
   const text = lines.join('\n');
   const regions = computeMarkdownRegions(text,
     { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, includeTables, exportQuotes: true,
@@ -1165,7 +1161,6 @@ function literalLines(lines: string[], includeTables = false, budget?: TextBudge
     if (isInsideCodeRegion(starts[line], blockCodeRegions)) return 'code';
     const region = regionAt(starts[line], literalHtmlRegions);
     if (region && TABLE_START.test(lines[line].trim())) {
-      if (budget?.scan !== undefined && (budget.scan -= region.end - starts[line]) < 0) throw new Error('more than import looks through');
       // An end tag as the table reader finds one, not one in a comment
       if (!region.endsAtItsEnd && htmlTableEnd(text.slice(starts[line], region.end), 0) === undefined) return 'table';
     }
@@ -1188,9 +1183,6 @@ function literalLines(lines: string[], includeTables = false, budget?: TextBudge
   return { at, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
-/** What an embed can still write, and look through (see EmbedBudget) */
-interface TextBudget { left: number; scan?: number }
-
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
 interface LiteralLines {
   references?: Record<string, unknown>;
@@ -1208,11 +1200,11 @@ interface TableBlock {
 /**
  * Scan markdown content and extract table blocks with their preceding directives.
  */
-function extractTableBlocks(content: string, budget?: TextBudget): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
+function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
   const lines = content.split('\n');
   const blocks: TableBlock[] = [];
   let pendingDirectives: string[] = [];
-  const literal = literalLines(lines, true, budget);
+  const literal = literalLines(lines, true);
   let hasNonTableContent = false;
   let i = 0;
 

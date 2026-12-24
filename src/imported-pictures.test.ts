@@ -333,12 +333,20 @@ describe('an imported picture', () => {
     expect((await imported(docx)).warnings.join()).toMatch(name === 'm.md' ? /them there: \.\.\/secret\.png/ : /Check it: <!-- (?:embed: M\.md|include: \.\/\.\/)/);
   });
 
-  test('beside tables whose rows lack most of their cells is read without them all', async () => {
+  test('beside more hidden Markdown than anyone hides is warned of by that, and commented out figures are not', async () => {
+    const figures = '<!--\n\n' + '![O](../output/old.png)\n\n'.repeat(5000) + '-->';
+    const paper = 'Text.\n\n' + figures + '\n';
+    const back = await imported(await exported(paper));
+    expect(back.markdown).toBe(paper);
+    expect(back.warnings).toEqual([]);
+    for (const markdown of ['x MARK\n', '# MARK\n']) expect((await imported(await planted(await exported(markdown), figures))).warnings.join()).toContain('Check it: <!-- ![O]');
+  });
+
+  test('beside tables whose rows lack most of their cells is warned of by them', async () => {
     put('secret.png', PNG);
     const bare = '\n\n' + '|'.repeat(256) + '\n' + '|-'.repeat(255) + '|\n' + 'x\n'.repeat(255);
-    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + bare.repeat(100) + '\n![S](../secret.png)'));
-    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
-    expect(back.warnings.join()).toContain('Check it: |-|-|-');
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + bare.repeat(30) + '\n![S](../secret.png)'));
+    expect(back.warnings.join()).toContain('Check it: <!-- a --> ||||');
   });
 
   test.each([
@@ -351,6 +359,22 @@ describe('an imported picture', () => {
     const start = performance.now();
     expect((await imported(docx)).warnings.join()).toContain('Check it: ');
     expect(performance.now() - start).toBeLessThan(5000);
+  });
+
+  // The tables' links take all but some of what import lets tables write, or
+  // pass it, so a.md may not fit after them
+  test.each([800, 812, 816, 820, 824, 828, 840])('in a section after a table of %d long links is warned of', async rows => {
+    put('secret.png', PNG);
+    put('paper/a.md', 'ONE\n');
+    put('paper/b.md', 'THREE\n');
+    const docx = await plantedAt(await exported('TWO\n\n<!-- include: a.md -->\n\n<!-- include: b.md -->\n'), {
+      ONE: '<!-- a -->\n\n![S](../secret.png)\n\n' + 'w '.repeat(20000),
+      TWO: '<!-- a -->\n\n<!-- embed: b.md tables-only=true -->',
+      THREE: '<!-- a -->\n\n[r]: http://' + 'a'.repeat(3000) + '\n\n| a |\n| --- |\n' + '|[r]|\n'.repeat(rows),
+    });
+    rmSync(join(root, 'paper/a.md'));
+    rmSync(join(root, 'paper/b.md'));
+    expect((await imported(docx)).warnings.join()).toMatch(/Check it: .*<!-- include: a\.md -->|them there: \.\.\/secret/);
   });
 
   test('beside hundreds of embeds of a section\'s tables is read within a budget', async () => {

@@ -25,7 +25,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -5031,33 +5031,13 @@ export function hasCitations(source: string): boolean {
 const anyDiskKey = (path: string) => posix.normalize(path.replace(/\\/g, '/').replace(/(?<=^|\/)[a-z]:/gi, '')).normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD')
   .replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/(?<![. ])[. ]+(?=\/|$)/g, '');
 
-/** `text` with no more pipe tables whose rows are short than `left` allows
- *  the empty cells of, which markdown-it adds to them, up to 65,536 for a
- *  table of a kilobyte. The rows import writes have all theirs. Past that a
- *  table's line of dashes goes, to `report`, and the table is text. */
-function withoutBareTables(text: string, left: { cells: number }, report: (line: string) => void): string {
+/** The most cells the pipe tables of `text` can have, which can be many
+ *  times its length, as a row is filled up to its table's columns */
+export function mostTableCells(text: string): number {
+  let bars = 0;
   const lines = text.split('\n');
-  let cut = false;
-  for (let k = 0; k < lines.length; k++) {
-    // The lines up to a blank one, as if the widest line of dashes were for
-    // all from the first
-    const dashes: number[] = [];
-    let widest = 0;
-    let row = k;
-    for (; row < lines.length && /[^\s>]/.test(lines[row]); row++) {
-      if (!lines[row].includes('|') || !lines[row].includes('-') || !/^[\s>|:*+.)\d-]*$/.test(lines[row])) continue;
-      dashes.push(row);
-      widest = Math.max(widest, lines[row].split('|').length);
-    }
-    let added = 0;
-    if (dashes.length) for (let at = dashes[0]; at < row; at++) added += Math.max(0, widest - lines[at].split('|').length);
-    k = row;
-    if (added <= left.cells) { left.cells -= added; continue; }
-    report(lines[dashes[0]].trim());
-    for (const at of dashes) lines[at] = 'x';
-    cut = true;
-  }
-  return cut ? lines.join('\n') : text;
+  for (const line of lines) bars = Math.max(bars, line.split('|').length - 1);
+  return bars * lines.length;
 }
 
 /** The paths of the images export reads in `source`, a paper import writes
@@ -5100,19 +5080,18 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   // The include or embed export reads, and the section it follows
   let written = '';
   let following: string | undefined;
-  const left = { cells: 100_000 };
-  const bounded = (text: string) => withoutBareTables(text, left, line => others.add(line));
   // The text of files whose tables alone are embedded, which are read at each
   // embed, as HTML with a blank line in it can end there. Those are cheap to
   // write, so after each file's first, past this in all, they're reported,
   // not read.
-  let tablesLeft = 300_000;
+  let tablesLeft = 500_000;
   const tablesRead = new Set<string>();
   let tables = false;
+  let stopped = false;
   const reportTables = () => { others.add('<!-- embed: ' + written + ' tables-only=true -->'); };
   let textLength = 0;
   for (const { text, left } of sections.values()) textLength += text.length * Math.max(1, left);
-  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(bounded(source), {
+  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
     documentPath: paper,
     embedResolver: {
       resolveRelative: (base, path) => {
@@ -5134,19 +5113,25 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
         const section = sections.get(path);
         tables = path !== following;
         following = undefined;
-        if (section && (!tables || !tablesRead.has(path) || (tablesLeft -= section.text.length) >= 0)) {
+        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= Math.max(section.text.length, mostTableCells(section.text))) >= 0))) {
           if (tables) tablesRead.add(path);
-          return new TextEncoder().encode(bounded(section.text));
+          return new TextEncoder().encode(section.text);
         }
         if (section || byKey.has(anyDiskKey(path))) reportTables();
         return null;
       },
-      // Past the limits below
-      unread: error => { if (tables && /more than/.test(error)) reportTables(); },
+      // Past the limits below, which a section's text counts toward too
+      unread: error => {
+        if (!/more than/.test(error)) return;
+        stopped = true;
+        if (tables) reportTables();
+        else others.add('<!-- include: ' + written + ' -->');
+      },
     },
   // What the tables write can be thousands of times their text, as a link's
-  // definition in each cell. Those import writes are a few times theirs.
-  }, { left: MAX_DOCUMENT_EMBED_CELLS, text: 2_000_000 + 10 * textLength, scan: 50_000_000 });
+  // definition in each cell. Those import writes are a few times theirs, and
+  // have no more cells and lines than characters.
+  }, { left: 100_000 + 10 * textLength, text: 2_000_000 + 10 * textLength });
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
   for (const [label, note] of footnoteDefs) {
@@ -5417,8 +5402,9 @@ function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolve
     // A note's line, and the line end after it
     .filter((_part, k) => !notes?.has((k - k % 2) / 2))
     .join('');
-  const trailingBlankLines = /\n{3,}$/.exec(joinedBody);
-  const bodyStripped = joinedBody.replace(/\n{3,}$/, '\n'); // trim trailing excess blank lines from removed block
+  // From each run's first line end alone, not from each of them
+  const trailingBlankLines = /(?<!\n)\n{3,}$/.exec(joinedBody);
+  const bodyStripped = joinedBody.replace(/(?<!\n)\n{3,}$/, '\n'); // trim trailing excess blank lines from removed block
   // For each line of the body as it goes to parseMd, and one past the last,
   // the line of the Markdown it comes from (see line-map.ts), after the
   // frontmatter, without the notes' lines, the notes' definitions, and the

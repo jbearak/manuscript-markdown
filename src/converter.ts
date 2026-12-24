@@ -41,7 +41,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, mostTableCells, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
@@ -7728,16 +7728,22 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
- *  document has hidden text, which may bring in others (see
- *  addHiddenImages) */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean } {
+ *  document has hidden text, which may bring in others, and all of it that
+ *  isn't a comment Markdown keeps hidden (see addHiddenImages) */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; live: string[] } {
   const sources = new Set<string>();
   let hidden = false;
-  const collect = (items: ContentItem[]): void => {
-    for (const item of items) {
+  const live: string[] = [];
+  const collect = (items: ContentItem[], cell = false): void => {
+    for (const [k, item] of items.entries()) {
       hidden ||= item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined;
+      // One comment, with no blank line, at which a paragraph's ends, or
+      // alone in a paragraph of the text's
+      const before = items[k - 1];
+      if (item.type === 'html_comment' && !(/^\s*<!--(?!-?>)(?:(?!-->)[^])*-->\s*$/.test(item.text)
+        && (!/\n[ \t]*\n/.test(item.text) || !cell && isMarkdownBlockEdge(before) && !(before?.type === 'para' && before.headingLevel) && isMarkdownBlockEdge(items[k + 1])))) live.push(item.text);
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+      else if (item.type === 'table') for (const row of item.rows) for (const { paragraphs } of row.cells) for (const p of paragraphs) collect(p, true);
     }
   };
   for (const items of contents) collect(items);
@@ -7752,7 +7758,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden };
+  return { paths, others, hidden, live: [...live, ...others] };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7764,12 +7770,21 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  out, hides what a paragraph or a heading shows. The hidden text alone
  *  can't tell, as a comment can end early, at a blank line, and define a
  *  link that other text names, and an image's alt text can hold a ` that
- *  closes code with an image in it. */
-function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
+ *  closes code with an image in it. Not where there's more of it than
+ *  anyone hides, as Markdown can take time and memory far past its length,
+ *  as a kilobyte of a table's bars and lines has 65,000 cells. */
+function addHiddenImages({ paths, others, live }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
+  const text = live.join('\n');
+  const lines = [markdown, ...files?.values() ?? []].reduce((sum, part) => sum + part.split('\n').length, 0);
+  // Its bars can be of a table whose rows are text Word shows
+  if (text.length > 50_000 || mostTableCells(text + '\n'.repeat(lines)) > 200_000) {
+    others.push(live.reduce((longest, part) => part.length > longest.length ? part : longest).slice(0, 200).replace(/\s+/g, ' ').trim() + '\u2026');
+    return;
+  }
   const read = imagesRead(markdown, parent, files, uses);
   for (const path of read.images) if (other.test(path) || !known.has(posix.normalize(path))) paths.add(path);
   for (const source of read.others) others.push(source);
