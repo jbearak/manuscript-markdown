@@ -45,7 +45,12 @@ const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase
 
 /** The images export couldn't embed: their paths, and any hidden Markdown in
  *  their place that is more than one image, as export never writes */
-export interface UnembeddedImages { paths: Set<string>; others: string[] }
+export interface UnembeddedImages {
+  paths: Set<string>;
+  others: string[];
+  /** All the hidden Markdown, where it's too much for import to check */
+  unread?: string[];
+}
 
 export interface ImportedPictures {
   /** The file the paper is written to */
@@ -151,7 +156,7 @@ const MOST_LISTED = 10;
 const shortened = (path: string) => path.length > 100 ? path.slice(0, 50) + '\u2026' + path.slice(-49) : path;
 const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(', ') + (all.length > MOST_LISTED ? ' and ' + (all.length - MOST_LISTED) + ' more' : '');
 
-function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages): string[] {
+function unembeddedWarnings(root: string, { paths, others, unread }: UnembeddedImages): string[] {
   const missing: string[] = [], outside: string[] = [];
   for (const path of paths) {
     if (/^(?:https?:|data:)/i.test(path)) continue; // as export reads a URL
@@ -165,6 +170,7 @@ function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages): 
   return [
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
+    ...unread ? ['The Word document hides more Markdown than import checks, which the next export would read, and which can name files outside the paper\'s folder. Check all of it: ' + listed(unread.map(text => text.replace(/\s+/g, ' ').trim())) + '.'] : [],
     ...others.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export would read. Check it: ' + listed(others) + '.'] : [],
   ];
 }

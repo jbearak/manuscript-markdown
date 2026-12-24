@@ -339,14 +339,48 @@ describe('an imported picture', () => {
     const back = await imported(await exported(paper));
     expect(back.markdown).toBe(paper);
     expect(back.warnings).toEqual([]);
-    for (const markdown of ['x MARK\n', '# MARK\n']) expect((await imported(await planted(await exported(markdown), figures))).warnings.join()).toContain('Check it: <!-- ![O]');
+    for (const markdown of ['x MARK\n', '# MARK\n']) expect((await imported(await planted(await exported(markdown), figures))).warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a long decoy is listed among all the hidden Markdown to check', async () => {
+    put('secret.png', PNG);
+    const back = await imported(await plantedAt(await exported('ONE\n\nTWO\n'), { ONE: '<!-- a --> ' + 'Notes. '.repeat(8000), TWO: '<!-- a -->\n\n![S](../secret.png)' }));
+    expect(back.warnings.join()).toMatch(/Check all of it: <!-- a --> Notes.*![[]S[\]][(][.][.][/]secret[.]png[)]/);
+  });
+
+  test.each([
+    ['one by one in a paragraph', '<!-- c' + ' c'.repeat(80) + ' -->', 400, ' '],
+    ['with more after its end', '<!--\n\n' + 'Left out.\n\n'.repeat(6000) + '--> <!-- end -->', 1, '\n\n'],
+    ['run together', '<!-- c' + ' c'.repeat(80) + ' -->', 400, ''],
+    ['of many lines', '<!--\n\n| a |\n\n' + '<div>x</div>\n\n'.repeat(300) + '-->', 30, '\n\n'],
+  ])('beside many comments %s gives no warning', async (_how, comment, times, between) => {
+    const paper = 'P. ' + (between === ' ' ? '' : '\n\n').trimStart() + 'Q.' + between + Array(times).fill(comment).join(between) + '\n';
+    const back = await imported(await exported(paper));
+    expect(back.warnings).toEqual([]);
+  });
+
+  test.each(['```', '<pre>', '<?', '{>>'])('beside comments that end what hidden text opens with %s is warned of by them', async opener => {
+    const cells = '|'.repeat(181) + '\n' + '|-'.repeat(180) + '|\n' + 'x\n'.repeat(362) + '\n';
+    const back = await imported(await plantedAt(await exported('ONE\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + opener, TWO: '<!--\n' + (opener === '<pre>' ? '</pre>' : opener) + '\n\n' + cells.repeat(25) + '-->' }));
+    expect(back.warnings.join()).toContain('Check all of it: ');
+  });
+
+  test('that embedded tables past import\'s cells but not export\'s bring in is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/a.md', 'ONE\n');
+    const wide = '\n\n' + '| a '.repeat(100) + '|\n' + '|---'.repeat(100) + '|\n' + ('| b '.repeat(100) + '|\n').repeat(40);
+    const table = '\n\n<table>\n<tr><td>\n\n![S](../secret.png)\n\n</td></tr>\n</table>\n';
+    const embed = '<!-- embed: a.md tables-only=true -->';
+    const docx = await plantedAt(await exported('TWO\n\n<!-- include: a.md -->\n'), { ONE: '<!-- a -->\n\n{>>' + wide + wide + table + '<<}', TWO: '<!-- a -->\n\n' + ('{>>\n\n' + embed + '\n\n<<}\n\n').repeat(20) + embed });
+    rmSync(join(root, 'paper/a.md'));
+    expect((await imported(docx)).warnings.join()).toMatch(/Check it: |them there: \.\.\/secret/);
   });
 
   test('beside tables whose rows lack most of their cells is warned of by them', async () => {
     put('secret.png', PNG);
     const bare = '\n\n' + '|'.repeat(256) + '\n' + '|-'.repeat(255) + '|\n' + 'x\n'.repeat(255);
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + bare.repeat(30) + '\n![S](../secret.png)'));
-    expect(back.warnings.join()).toContain('Check it: <!-- a --> ||||');
+    expect(back.warnings.join()).toContain('Check all of it: <!-- a --> ||||');
   });
 
   test.each([
@@ -357,7 +391,7 @@ describe('an imported picture', () => {
     const docx = await plantedAt(await exported('<!-- include: a.md -->\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + tables, TWO: '<!-- a -->\n\n<!-- embed: a.md tables-only=true -->' });
     rmSync(join(root, 'paper/a.md'));
     const start = performance.now();
-    expect((await imported(docx)).warnings.join()).toContain('Check it: ');
+    expect((await imported(docx)).warnings.join()).toMatch(/Check (?:it|all of it): /);
     expect(performance.now() - start).toBeLessThan(5000);
   });
 

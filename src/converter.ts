@@ -7734,14 +7734,19 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
   const sources = new Set<string>();
   let hidden = false;
   const live: string[] = [];
+  const kept: string[] = [];
   const collect = (items: ContentItem[], cell = false): void => {
     for (const [k, item] of items.entries()) {
       hidden ||= item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined;
-      // One comment, with no blank line, at which a paragraph's ends, or
-      // alone in a paragraph of the text's
-      const before = items[k - 1];
-      if (item.type === 'html_comment' && !(/^\s*<!--(?!-?>)(?:(?!-->)[^])*-->\s*$/.test(item.text)
-        && (!/\n[ \t]*\n/.test(item.text) || !cell && isMarkdownBlockEdge(before) && !(before?.type === 'para' && before.headingLevel) && isMarkdownBlockEdge(items[k + 1])))) live.push(item.text);
+      if (item.type === 'html_comment') {
+        // Comments on one line, or one that starts a paragraph of the
+        // text's, whose block goes on to the end of its last line. Else a
+        // line of it can start a block, or a blank one end it
+        const before = items[k - 1];
+        const starts = !cell && isMarkdownBlockEdge(before) && !(before?.type === 'para' && before.headingLevel);
+        const comments = !/[\r\n]/.test(item.text.trim()) ? /^\s*(?:<!--(?!-?>)(?:(?!-->)[^])*-->\s*)+$/ : starts && /^ {0,3}<!--(?!-?>)(?:(?!-->)[^])*-->[^\r\n]*$/;
+        (comments && comments.test(item.text) ? kept : live).push(item.text);
+      }
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') for (const row of item.rows) for (const { paragraphs } of row.cells) for (const p of paragraphs) collect(p, true);
     }
@@ -7758,7 +7763,10 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden, live: [...live, ...others] };
+  // A comment after hidden text that opens what a line of the comment's can
+  // end, as a fence, isn't kept hidden
+  const opens = [...live, ...others].some(text => /`{3}|~{3}|<(?:pre|script|style|textarea|\?|!(?!--))|\{[-+~=>#]|\\begin|\$\$/i.test(text) || text.lastIndexOf('<!--') > text.lastIndexOf('-->'));
+  return { paths, others, hidden, live: [...live, ...others, ...opens ? kept : []] };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7773,7 +7781,8 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  closes code with an image in it. Not where there's more of it than
  *  anyone hides, as Markdown can take time and memory far past its length,
  *  as a kilobyte of a table's bars and lines has 65,000 cells. */
-function addHiddenImages({ paths, others, live }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
+function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
+  const { paths, others, live } = unembedded;
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
@@ -7782,7 +7791,7 @@ function addHiddenImages({ paths, others, live }: ReturnType<typeof unembeddedIm
   const lines = [markdown, ...files?.values() ?? []].reduce((sum, part) => sum + part.split('\n').length, 0);
   // Its bars can be of a table whose rows are text Word shows
   if (text.length > 50_000 || mostTableCells(text + '\n'.repeat(lines)) > 200_000) {
-    others.push(live.reduce((longest, part) => part.length > longest.length ? part : longest).slice(0, 200).replace(/\s+/g, ' ').trim() + '\u2026');
+    unembedded.unread = live;
     return;
   }
   const read = imagesRead(markdown, parent, files, uses);

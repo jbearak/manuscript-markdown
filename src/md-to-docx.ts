@@ -5052,7 +5052,7 @@ export function mostTableCells(text: string): number {
 export function imagesRead(source: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): { images: Set<string>; others: Set<string> } {
   // The paper too, whose own tables it can embed. No section has its name.
   const paper = resolve(parent);
-  const sections = new Map([...files ?? []].map(([path, text]) => [resolve(dirname(paper), path), { text, left: uses?.get(path) ?? 1 }]));
+  const sections = new Map<string, { text: string; left: number; cost?: number }>([...files ?? []].map(([path, text]) => [resolve(dirname(paper), path), { text, left: uses?.get(path) ?? 1 }]));
   sections.set(paper, { text: source, left: 0 });
   const images = new Set<string>();
   const others = new Set<string>();
@@ -5113,7 +5113,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
         const section = sections.get(path);
         tables = path !== following;
         following = undefined;
-        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= Math.max(section.text.length, mostTableCells(section.text))) >= 0))) {
+        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= section.cost ??= Math.max(section.text.length, mostTableCells(section.text))) >= 0))) {
           if (tables) tablesRead.add(path);
           return new TextEncoder().encode(section.text);
         }
@@ -5131,7 +5131,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   // What the tables write can be thousands of times their text, as a link's
   // definition in each cell. Those import writes are a few times theirs, and
   // have no more cells and lines than characters.
-  }, { left: 100_000 + 10 * textLength, text: 2_000_000 + 10 * textLength });
+  }, { left: 100_000 + 10 * textLength, text: 2_000_000 + 10 * textLength, scan: 50_000_000 });
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
   for (const [label, note] of footnoteDefs) {
