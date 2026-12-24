@@ -24,7 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { TooMuchMarkdown, withParseLimits } from './parse-limits';
+import { withParseLimits } from './parse-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7782,20 +7782,25 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
   // More than any paper has, for what its document has, as a few kilobytes
   // of a crafted one can hide, or name again and again, what takes gigabytes
-  // to read
+  // to read. Each line and each HTML tag takes as much as a token does, and
+  // most make none.
   const { paragraphs, cells, items } = unembedded;
   const block = 8 * paragraphs + 4 * cells;
-  let length = markdown.length;
-  for (const [path, text] of files ?? []) length += text.length * (uses?.get(path) ?? 1);
-  if (length > 10_000_000 + 100 * (items + cells)) {
+  let length = 0, marks = 0;
+  for (const [text, times] of [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]) {
+    length += text.length * times;
+    for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
+  }
+  if (length > 10_000_000 + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)) {
     unembedded.unread = true;
     return;
   }
   let read: ReturnType<typeof imagesRead>;
   try {
-    read = withParseLimits({ block: 1_000_000 + block, blocks: 12_000_000 + 40 * block, inline: 1_500_000 + 4 * items }, () => imagesRead(markdown, parent, files, uses));
-  } catch (error) {
-    if (!(error instanceof TooMuchMarkdown)) throw error;
+    read = withParseLimits({ block: 700_000 + block, blocks: 10_000_000 + 40 * block, inline: 700_000 + 4 * items }, () => imagesRead(markdown, parent, files, uses));
+  } catch {
+    // Past the limits, or what the parse can't read, as an HTML tag of
+    // millions of attributes, whose regex takes V8 past its call stack
     unembedded.unread = true;
     return;
   }

@@ -412,6 +412,31 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
+  test('beside hundreds of thousands of addresses, which make links, is warned of by them', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + 'a@b.co '.repeat(400_000)));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('in a grid table after a cell of thousands of escapes is warned of', async () => {
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n+-+\n| ' + '\\*'.repeat(1_600_000) + ' |\n+-+\n| ![S](../secret.png) |\n+-+'));
+    expect(back.warnings.join()).toMatch(/them there: \.\.\/secret|hides more Markdown than import checks/);
+  });
+
+  test.each([
+    ['lines', '</w:t><w:br/><w:t>'.repeat(5_000)],
+    ['HTML cells', '&lt;table&gt;&lt;tr&gt;' + '&lt;td&gt;'.repeat(5_000)],
+  ])('beside a comment of thousands of %s, in hundreds of ranges, is warned of by them', async (_what, text) => {
+    const docx = await planted(await exported('MARK {==a==}{>>@me (2024-01-01 12:00) | LONG<<}\n'), '<!-- a -->');
+    const zip = await JSZip.loadAsync(docx);
+    const comments = 'word/comments.xml';
+    zip.file(comments, (await zip.file(comments)!.async('string')).replace('LONG', () => text));
+    const ranges = '<w:r><w:t>b</w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>a</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'.repeat(300);
+    const back = await imported(await edited(await zip.generateAsync({ type: 'uint8array' }), (_zip, xml) => xml.replace(/<\/w:p>/, ranges + '</w:p>')));
+    expect(back.markdown.length).toBeGreaterThan(1_500_000);
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
   test('beside a comment of more than a million characters, with its replies, gives no warning', async () => {
     const reply = '\n  {>>@bob (2024-01-01 12:00) | ' + 'word '.repeat(120_000).trim() + '<<}';
     const markdown = '<!-- c -->\n\n{==a==}{>>@ann (2024-01-01 12:00) | b' + reply + reply + '\n<<}\n';
