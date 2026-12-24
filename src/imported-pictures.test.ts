@@ -367,6 +367,26 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual([]);
   });
 
+  test.each([
+    ['an orientation directive', '<!-- landscape -->\n\n' + ('|'.repeat(181) + '\n' + '|-'.repeat(180) + '|\n' + 'x\n'.repeat(362) + '\n').repeat(100)],
+    ['rows of bars alone', '|' + 'a|'.repeat(1000) + '\n|' + '-|'.repeat(1000) + '\n' + ('|'.repeat(1002) + '\n').repeat(1500)],
+  ])('beside tables of far more cells than text after %s is warned of by them', async (_what, tables) => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + tables));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside more than a million characters of hidden text is warned of by them', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + '- a\n'.repeat(260_000)));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('in a paper of large, sparse tables gives no warning', async () => {
+    put('output/x.png', PNG);
+    const table = '| ' + 'h | '.repeat(60).trimEnd() + '\n|' + ' --- |'.repeat(60) + '\n' + ('|' + '  |'.repeat(59) + ' 1 |\n').repeat(150);
+    const back = await imported(await exported('<!-- c -->\n\n![A](../output/x.png){width=1 height=1}\n\n' + table + '\n<!-- landscape -->\n\n' + table + '\n<!-- /landscape -->\n'));
+    expect(back.warnings).toEqual([]);
+  });
+
   test.each([['```', '```'], ['<pre>', '</pre>'], ['<?', '?>'], ['{>>', '<<}']])('beside comments that end what hidden text opens with %s is warned of by them', async (opener, end) => {
     const cells = '|'.repeat(181) + '\n' + '|-'.repeat(180) + '|\n' + 'x\n'.repeat(362) + '\n';
     const back = await imported(await plantedAt(await exported('ONE\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + opener, TWO: '<!--\n' + end + '\n\n' + cells.repeat(25) + '-->' }));
@@ -381,7 +401,7 @@ describe('an imported picture', () => {
     const embed = '<!-- embed: a.md tables-only=true -->';
     const docx = await plantedAt(await exported('TWO\n\n<!-- include: a.md -->\n'), { ONE: '<!-- a -->\n\n{>>' + wide + wide + table + '<<}', TWO: '<!-- a -->\n\n' + ('{>>\n\n' + embed + '\n\n<<}\n\n').repeat(20) + embed });
     rmSync(join(root, 'paper/a.md'));
-    expect((await imported(docx)).warnings.join()).toMatch(/Check it: |them there: \.\.\/secret/);
+    expect((await imported(docx)).warnings.join()).toMatch(/Check it: |them there: \.\.\/secret|hides more Markdown than import checks/);
   });
 
   test('beside tables whose rows lack most of their cells is warned of by them', async () => {
@@ -399,7 +419,7 @@ describe('an imported picture', () => {
     const docx = await plantedAt(await exported('<!-- include: a.md -->\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + tables, TWO: '<!-- a -->\n\n<!-- embed: a.md tables-only=true -->' });
     rmSync(join(root, 'paper/a.md'));
     const start = performance.now();
-    expect((await imported(docx)).warnings.join()).toContain('Check it: ');
+    expect((await imported(docx)).warnings.join()).toMatch(/Check it: |hides more Markdown than import checks/);
     expect(performance.now() - start).toBeLessThan(5000);
   });
 
@@ -424,7 +444,7 @@ describe('an imported picture', () => {
     const docx = await planted(await exported('<!-- include: a.md -->\n\nMARK\n'), '<!-- a -->' + '\n\n<!-- embed: a.md tables-only=true -->'.repeat(1000));
     rmSync(join(root, 'paper/a.md'));
     const start = performance.now();
-    expect((await imported(docx)).warnings.join()).toContain('Check it: <!-- embed: a.md tables-only=true -->.');
+    expect((await imported(docx)).warnings.join()).toMatch(/Check it: <!-- embed: a\.md tables-only=true -->|hides more Markdown than import checks/);
     expect(performance.now() - start).toBeLessThan(10000);
   });
 

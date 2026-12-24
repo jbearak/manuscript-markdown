@@ -21,8 +21,9 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
+import { countsCells } from './table-cells';
 
-const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
+const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsCells);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
 // but each line break starts a new line. Keep the generated HTML on one
 // line even for consecutive breaks, which would end its Markdown block.

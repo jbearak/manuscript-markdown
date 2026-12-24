@@ -24,7 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { TooManyEmptyCells, withEmptyCellLimit } from './table-cells';
+import { TooManyCells, withCellLimit } from './table-cells';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7728,17 +7728,26 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 }
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and whether the
- *  document has hidden text, which may bring in others (see
- *  addHiddenImages) */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean } {
+ *  readHiddenText), their paths from the paper's folder, and how much text
+ *  the document hides, which may bring in others (see addHiddenImages), and
+ *  how many table cells it has */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: number; cells: number } {
   const sources = new Set<string>();
-  let hidden = false;
+  let hidden = 0;
+  let cells = 0;
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
-      hidden ||= item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined;
+      if (item.type === 'html_comment') hidden += item.text.length;
+      else if (item.type === 'image') hidden += item.markdown?.length ?? 0;
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+      else if (item.type === 'table') {
+        let columns = 0;
+        for (const row of item.rows) {
+          columns = Math.max(columns, row.cells.length);
+          for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+        }
+        cells += columns * item.rows.length;
+      }
     }
   };
   for (const items of contents) collect(items);
@@ -7753,7 +7762,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden };
+  return { paths, others, hidden, cells };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7766,17 +7775,24 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  can't tell, as a comment can end early, at a blank line, and define a
  *  link that other text names, and an image's alt text can hold a ` that
  *  closes code with an image in it. */
-function addHiddenImages(unembedded: UnembeddedImages, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
+function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
   const { paths, others } = unembedded;
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
+  // More than any paper hides, as reading Markdown takes about a thousand
+  // times its length in memory
+  if (unembedded.hidden > 1_000_000) {
+    unembedded.unread = true;
+    return;
+  }
   let read: ReturnType<typeof imagesRead>;
   try {
-    read = withEmptyCellLimit(100_000, () => imagesRead(markdown, parent, files, uses));
+    // Each of the document's own is parsed a few times, up to about 14
+    read = withCellLimit(100_000 + 20 * unembedded.cells, () => imagesRead(markdown, parent, files, uses));
   } catch (error) {
-    if (!(error instanceof TooManyEmptyCells)) throw error;
+    if (!(error instanceof TooManyCells)) throw error;
     unembedded.unread = true;
     return;
   }

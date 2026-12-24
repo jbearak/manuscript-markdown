@@ -7,6 +7,7 @@ import { preprocessBlocks } from './block-preprocess';
 import { citationsDefineNoLinks } from './link-definitions';
 import { pushAll } from './arrays';
 import { normalizeNewlines } from './newlines';
+import { countsCells } from './table-cells';
 
 export interface OrientationDiagnostic {
   /** list-item: in a list item, which export drops it from; note: in a
@@ -36,7 +37,7 @@ interface Directive {
   where: 'top' | 'list-item' | 'note';
 }
 
-const blockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
+const blockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsCells);
 // A comment that is all of its HTML block, as export reads a directive (see
 // ORIENTATION_OPEN_RE in md-to-docx.ts)
 const DIRECTIVE_BLOCK_RE = /^<!--\s*(\/?)(landscape|portrait)\s*-->$/i;

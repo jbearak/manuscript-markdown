@@ -38,7 +38,7 @@ import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
 import { styleFence } from './style-fence';
-import { countsEmptyCells } from './table-cells';
+import { countsCells } from './table-cells';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -1218,7 +1218,7 @@ export function createMarkdownIt(): MarkdownIt {
   md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(sectionReferenceLinks);
-  md.use(countsEmptyCells);
+  md.use(countsCells);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
@@ -2682,6 +2682,7 @@ function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
  * resolves its reference links and images with, after its own definitions.
  */
 export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0): MdToken[] {
+  filePaths.clear();
   // Each line end as markdown-it reads it, a \r alone too, so the steps
   // before it, and the lines quotes' and comments' spacing reads, split
   // lines where its token maps do (see newlines.ts): the source's, where
@@ -4642,17 +4643,19 @@ export function decodeXmlText(text: string): string {
 /** Markdown and HTML both use URLs, including when import has moved a
  * picture to another folder. Decode once, only for the file lookup. */
 function imageFilePath(src: string): string {
-  if (src === lastPath?.src) return lastPath.path;
-  let path = src;
-  try { path = decodeURIComponent(src); }
-  catch { /* Keep malformed escapes literal. */ }
-  lastPath = { src, path };
+  let path = filePaths.get(src);
+  if (path === undefined) {
+    path = src;
+    try { path = decodeURIComponent(src); }
+    catch { /* Keep malformed escapes literal. */ }
+    filePaths.set(src, path);
+  }
   return path;
 }
 
-/** The last path read, as thousands of images can name one long definition,
- *  whose path would be a copy for each */
-let lastPath: { src: string; path: string } | undefined;
+/** The paths read in a parse, as thousands of images can name a few long
+ *  definitions, whose path would be a copy for each */
+const filePaths = new Map<string, string>();
 
 /** Read a single tag's own attributes, as for table cells. An apostrophe
  *  in double quotes is text, and data-src or a title containing "width="
