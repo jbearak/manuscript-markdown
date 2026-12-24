@@ -6,7 +6,7 @@ import * as path from 'path';
 import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
-import { isCitableKey, isCitationKeyChar, isCrossRefKey, readCitationItems } from '../citation-syntax';
+import { isCitableKey, isCitationKeyChar, isCrossRefKey, linkTextEnd, readCitationItems } from '../citation-syntax';
 import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
 import { commentEnds } from '../inline-html-comments';
 import { citationSpanAt, criticSpanAt } from '../inline-syntax';
@@ -288,6 +288,24 @@ function scanBlankedCitationUsages(source: string, regions: ReturnType<typeof co
 	const md = citationTextParser();
 	const state = new md.inline.State(source, md, { references: regions.linkDefinitions }, []);
 	const usages: CitekeyUsage[] = [];
+	// Whether `at` is in a link's text in `block`, whose links are found once,
+	// in a state of its own that ends where the block does
+	let linkTexts: { block: object; ranges: Array<[number, number]> } | undefined;
+	const inLinkIn = (block: { start: number; end: number }, at: number): boolean => {
+		if (linkTexts?.block !== block) {
+			const ranges: Array<[number, number]> = [];
+			const inline = new md.inline.State(source, md, state.env, []);
+			inline.posMax = block.end;
+			for (let k = scanText.indexOf('[', block.start); k !== -1 && k < block.end; k = scanText.indexOf('[', k + 1)) {
+				const end = isEscapedAt(source, k) ? -1 : linkTextEnd(inline, k);
+				if (end === -1) continue;
+				ranges.push([k, end]);
+				k = end;
+			}
+			linkTexts = { block, ranges };
+		}
+		return linkTexts.ranges.some(([start, end]) => start < at && at < end);
+	};
 	for (let found = nextCitationSegment(scanText, 0); found; found = nextCitationSegment(scanText, found[1])) {
 		const inner = scanText.slice(found[0] + 1, found[1] - 1);
 		const open = found[0] + citationStart(inner, 0);
@@ -302,6 +320,8 @@ function scanBlankedCitationUsages(source: string, regions: ReturnType<typeof co
 		if (block && found[1] <= block.end) {
 			if (isEscapedAt(source, open)) continue;
 			if (!/^-?@/.test(source.slice(open + 1, open + 3)) && citationSpanAt(state, open, false, true) !== found[1] - 1) continue;
+			// One export reads as text in a link's text alone, before a note's reference
+			if (!/^-?@/.test(source.slice(open + 1, open + 3)) && citationSpanAt(state, open, true, true) === -1 && inLinkIn(block, open)) continue;
 		}
 		let offset = found[0] + 1;
 		for (const line of inner.split(/[\r\n]/)) {

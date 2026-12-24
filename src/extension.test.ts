@@ -605,6 +605,18 @@ describe('Syntax grammar citation keys', () => {
     expect(coloredKeys(line).length).toBeGreaterThan(0);
   });
 
+  // Which read any [ after one with a prefix as a link reference's label
+  it.each([
+    ['a note\'s reference', '[see @a][^1]', true],
+    ['another citation', '[see @a][@b]', true],
+    ['another citation, its author left out', '[see @a][-@b]', true],
+    ['a link reference\'s label', '[see @a][x]', false],
+    ['a ^ and a label no note can have', '[see @a][^not a note]', false],
+    ['a link\'s address', '[see @a](u)', false],
+  ])('colors a citation with a prefix before %s: %s', (_name, line, colored) => {
+    expect(coloredKeys(line)[0]).toEqual(colored ? [6, 'a'] : undefined);
+  });
+
   /**
    * The grammar colors each key of a citation on one line as export reads
    * it (see readCitationItem): after the @ at its item's start or after a
