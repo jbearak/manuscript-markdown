@@ -1,7 +1,7 @@
 import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { build } from 'esbuild';
-import { couldNotRead, countInlineToken, countTable, withParseLimits } from './read-limits';
+import { couldNotRead, countBlockTokens, countInlineToken, countTable, withParseLimits } from './read-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -582,6 +582,15 @@ describe('an imported picture', () => {
     expect(read(1_900_000, 0)).not.toThrow();
     expect(read(0, 7_900_000)).not.toThrow();
     expect(read(1_900_000, 7_900_000)).toThrow('more than');
+    const cells = { block: 40_000_000, blocks: 400_000_000, inline: 1, tables: 1 };
+    expect(() => withParseLimits(cells, () => { for (let k = 0; k < 40; k++) countBlockTokens({}, 1_000_000); })).not.toThrow();
+    expect(() => withParseLimits(cells, () => countBlockTokens({}, 5_000_000))).toThrow('more than');
+  });
+
+  test('counts as two tokens of text', () => {
+    const read = (inline: number) => () => withParseLimits({ block: 1000, blocks: 10_000, inline, tables: 1 }, () => imagesRead('![](a) '.repeat(100), join(root, 'paper/m.md')));
+    expect(read(199)).toThrow('more than');
+    expect(read(200)().images).toEqual(new Set(['a']));
   });
 
   test('in a note nothing refers to allows the paper no more hidden text', async () => {
