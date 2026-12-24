@@ -11,6 +11,7 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
+import { posix } from 'path';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -19,8 +20,8 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
-import { exposedText, filesNamed, imageJudge, type HiddenPlace } from './hidden-text';
-import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
+import { amidLines, exposedText, filesRead, imageJudge, type HiddenPlace } from './hidden-text';
+import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages, WrittenPaths } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
@@ -7726,48 +7727,50 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
-/** Adds the path of the image that `source` is alone, or `source` itself */
-function addHiddenImage(source: string, { paths, others }: Pick<UnembeddedImages, 'paths' | 'others'>): void {
+/** The path of the image that `source` is alone, or undefined */
+function hiddenImagePath(source: string): string | undefined {
   const tokens = parseMd(source);
   const runs = tokens.length === 1 ? tokens[0].runs : [];
   // Nor with a line after it that could start a block, as a link's or a
   // note's definition, which the parse leaves out and the paper takes. Its
   // alt text can wrap onto any line.
-  if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
-  else others.push(source);
+  return runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source)))) ? runs[0].imageSrc ?? '' : undefined;
 }
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder */
-function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): UnembeddedImages {
-  const sources = new Set<string>();
+ *  readHiddenText), and what other hidden text may not stay hidden in the
+ *  Markdown import wrote of `body` and `notes`: `texts`, each file's by its
+ *  path from the paper's folder, '' for the paper, where the directives of
+ *  import's own are `written`, and `folders` are those of the items in a
+ *  section */
+function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: ReadonlyMap<string, string>, written: ReadonlySet<string>,
+  folders?: ReadonlyMap<ContentItem, string>): UnembeddedImages {
+  const sources = new Map<string, Set<string>>();
+  const addTo = (map: Map<string, Set<string>>, key: string, folder: string) => { map.set(key, (map.get(key) ?? new Set()).add(folder)); };
   const exposed = new Set<string>();
   const imageStays = imageJudge();
   const isPlainAfter = (item: ContentItem) => item.type === 'text' && !/[`$=>]/.test(item.text) && !item.revision && !item.href && !item.value && !item.crossRef && !Object.values(item.formatting).some(Boolean);
-  const files = new Set<string>();
+  const blocks = new Set<string>(), comments = new Set<string>();
   /** `joined`, to the next paragraph, by a tracked break, as {++\n\n++}, or
    *  one in a change over both */
   const paragraph = (items: ContentItem[], place: HiddenPlace, joined: boolean): void => {
     if (!items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
-    const at: HiddenPlace = {
-      ...place, alone: !place.goesOn && items.every(item => item.type === 'html_comment' || isBlankText(item)),
-    };
-    let after = !!place.goesOn;
+    const at: HiddenPlace = { ...place, alone: items.every(item => item.type === 'html_comment' || isBlankText(item)) };
+    let after = !!place.after;
     // The last item but plain text, after which a piece can leave a $ open
     let end = items.length;
     while (end > 0 && !place.cell && isPlainAfter(items[end - 1])) end--;
-    const addImage = (source: string, more: HiddenPlace, loose?: boolean) => {
-      (imageStays(source, { ...at, ...more }, loose) ? sources : exposed).add(source);
-      for (const file of filesNamed(source)) files.add(file);
+    const addImage = (item: ContentItem, source: string, more: HiddenPlace, loose?: boolean) => {
+      if (imageStays(source, { ...at, ...more }, loose)) addTo(sources, source, folders?.get(item) ?? '.');
+      else exposed.add(source);
     };
-    // Whether nothing but spaces is before the item, or nothing at all, and
-    // nothing but spaces on its line
-    let start = !place.goesOn, first = start, line = start && !place.marked && !place.cell && !place.oneLine;
+    // Whether nothing but spaces is before the item, or nothing at all
+    let start = true, first = true;
     for (let k = 0; k < items.length; k++) {
       const item = items[k];
       if (item.type === 'image' && item.markdown !== undefined) {
         const change = !!item.revision || item.commentIds.size > 0;
-        addImage(unembeddedImageMarkdown(item.markdown), { after, last: !place.cell && !joined && k === end - 1 && !change, change });
+        addImage(item, unembeddedImageMarkdown(item.markdown), { after, last: !place.cell && !joined && k === end - 1 && !change, change });
       } else if (item.type === 'html_comment') {
         // Side by side, as Word splits one
         const texts: string[] = [];
@@ -7775,15 +7778,15 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
           texts.push(markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell));
         }
         const text = texts.join('');
-        const { images, others } = exposedText(text, { ...at, after, start, first, line, followed: k < items.length });
+        const { images, others, block } = exposedText(text, { ...at, after, start, first });
+        if (block !== undefined) blocks.add(block);
+        comments.add(text.trim());
         after = true;
-        for (const image of images) addImage(image, { after }, true);
+        for (const image of images) addImage(item, image, { after }, true);
         for (const other of others) exposed.add(other);
-        for (const file of filesNamed(text, line)) files.add(file);
         k--;
       }
       start &&= isBlankText(item);
-      line = item.type === 'text' && !place.cell && /\n[ \t]*$/.test(item.text) || item.type === 'math' && item.display || line && isBlankText(item);
       first &&= item.type === 'text' && item.text === '';
     }
   };
@@ -7795,15 +7798,20 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
         || item.type === 'math' && (!item.display || item.inParagraph))) continue;
       paragraph(content.slice(from, k), at, item?.type === 'para' && !!item.breakRevision);
       from = k + 1;
-      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, marked: !!(item.blockquoteLevel || item.listMeta), goesOn: !!item.breakRevision };
+      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, after: !!item.breakRevision };
       else if (item?.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p, { ...place, cell: true });
     }
   };
   collect(body, {});
   for (const note of notes) collect(note, {});
-  const paths = new Set<string>();
-  const others: string[] = [...exposed];
-  for (const source of sources) addHiddenImage(source, { paths, others });
+  const paths: WrittenPaths = new Map(), files: WrittenPaths = new Map();
+  const others: string[] = [...exposed, ...amidLines(blocks, texts.values())];
+  for (const [source, at] of sources) {
+    const path = hiddenImagePath(source);
+    if (path === undefined) others.push(source);
+    else if (path) for (const folder of at) addTo(paths, path, folder);
+  }
+  for (const [file, text] of texts) for (const path of filesRead(text, written, comments)) addTo(files, path, posix.dirname(file));
   return { paths, others, files };
 }
 
@@ -22432,7 +22440,6 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages(docContent, ([[footnotes, shown.footnote], [endnotes, shown.endnote]] as const).flatMap(([notes, ids]) => [...notes].filter(([id]) => ids.has(id)).map(([, note]) => note.content)));
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
@@ -22954,14 +22961,6 @@ async function convertDocxWith(
     }
     if (images.size === 0) images = undefined;
   }
-  // As the sections' files have them too
-  if (unembedded) {
-    for (const source of restored?.hidden?.images ?? []) addHiddenImage(unembeddedImageMarkdown(source), unembedded);
-    for (const directive of restored?.hidden?.directives ?? []) for (const file of filesNamed(directive)) unembedded.files.add(file);
-  }
-  const pictureWarnings = unembedded ? pictures!.unembedded({ ...unembedded, sections: [...restored?.markdownFiles?.keys() ?? []] }) : [];
-  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
-  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   // Ensure the output ends with exactly one newline (POSIX convention),
   // from the end, as a regex would read each run of line ends from each
@@ -22972,6 +22971,10 @@ async function convertDocxWith(
   for (const directive of restored?.directives ?? []) directives.add(directive);
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
+  const pictureWarnings = pictures?.unembedded(unembeddedImages(docContent, [...notesMap.values()].map(({ body }) => body),
+    new Map([['', markdown], ...restored?.markdownFiles ?? []]), directives, restored?.folders)) ?? [];
+  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
+  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),

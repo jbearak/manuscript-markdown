@@ -5,10 +5,11 @@
 // the text it's in. As each piece before is closed, the next is read where
 // import put it. The paper isn't read back to find out, as a parse of what
 // someone else wrote can take gigabytes: a comment is judged by its text,
-// and an image by what export reads of it in a paragraph of a few words.
+// and an image by what export reads of it in a paragraph of a few words. Only
+// what turns on the start of a line is looked for in the lines import wrote.
 // imported-pictures.test.ts plants such text at random, and checks that
 // export opens no file it names without a warning.
-import { parseEmbedDirective } from './embed-preprocess';
+import { documentEmbeds, parseEmbedDirective } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { parseMd, type MdRun } from './md-to-docx-parse';
 
@@ -18,10 +19,6 @@ export interface HiddenPlace {
   /** In a heading or the title */
   oneLine?: boolean;
   code?: boolean;
-  /** Its first line is after a quote's prefix or a list item's marker */
-  marked?: boolean;
-  /** Written on the line of the paragraph before, after a tracked break */
-  goesOn?: boolean;
   /** An image in a tracked change or a comment's range, which import
    *  writes no comment in */
   change?: boolean;
@@ -32,12 +29,8 @@ export interface HiddenPlace {
   /** At the paragraph's start, with no spaces before it */
   first?: boolean;
   /** After a comment in the paragraph, which can have started an HTML block,
-   *  one that ends at its line's end */
+   *  one that ends at its line's end, or after a tracked paragraph break */
   after?: boolean;
-  /** At a line's start, but for spaces */
-  line?: boolean;
-  /** With something after it in the paragraph */
-  followed?: boolean;
   /** With only plain text after it in the paragraph, with nothing in it that
    *  could end what the piece leaves open */
   last?: boolean;
@@ -75,19 +68,17 @@ const linesGoOn = (text: string): boolean => {
   return lines.every((line, k) => goesOn(line) && (/\S/.test(line) || k === lines.length - 1));
 };
 
-/** Whether `comment` hides what's in it: as an HTML block, where it
- *  `startsBlock` and is on the text's last line at its end (`endsText`), or
- *  in a paragraph's text */
-function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean, endsText: boolean): boolean {
+/** Whether `comment` hides what's in it amid a paragraph's text, or at the
+ *  paragraph's start, where it `startsBlock` */
+function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean): boolean {
   const content = comment.slice(4).replace(/-->$/, '');
   // Inline Markdown reads past a ---> to the next -->
-  if (place.code || content.endsWith('-') && !(place.alone && startsBlock)) return false;
+  if (place.code || content.endsWith('-')) return false;
   // Over lines, it can end early, and leave == open
   if (plain(content) && !(content.includes('\n') && content.includes('=='))) return true;
   if (!pairsCriticMarkup(content) || place.cell && /\||--!>/.test(content)) return false;
   if (!content.includes('\n')) return true;
   if (place.cell || place.oneLine) return false;
-  if (place.alone && startsBlock && endsText) return true;
   // Spaces before it can be written as &#32;, or put it in a list before
   if (place.after || place.start && !startsBlock) return false;
   return linesGoOn(content);
@@ -103,18 +94,22 @@ function trimmed(text: string): string {
 }
 
 /** What of `text`, hidden comments side by side as import writes them, may
- *  not stay hidden: the images between them, and other pieces */
-export function exposedText(text: string, place: HiddenPlace): { images: string[]; others: string[] } {
+ *  not stay hidden: the images between them, and other pieces. Or `block`, all
+ *  of it, where it stays hidden only if it starts a line of what import
+ *  writes (see amidLines). */
+export function exposedText(text: string, place: HiddenPlace): { images: string[]; others: string[]; block?: string } {
   const images: string[] = [], others: string[] = [];
   // Which export reads as the table it stands for, or which can end a fence
   if (place.code || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) return { images, others: [text] };
   // An HTML block, which export hides whole where it ends with a comment (see
   // htmlBlockKind), to the end of the line its first comment ends on
-  if (place.alone && place.first && !place.cell && !place.oneLine && !DIRECTIVE.test(text) && pairsCriticMarkup(text) && /^<!--(?!-?>)/.test(text)) {
+  if (place.alone && place.first && !place.cell && !place.oneLine && pairsCriticMarkup(text) && /^<!--(?!-?>)/.test(text)) {
     const end = text.indexOf('-->', 4);
-    if (end !== -1 && !text.includes('\n', end) && text.trimEnd().endsWith('-->')) return { images, others };
+    if (end !== -1 && !text.includes('\n', end) && text.trimEnd().endsWith('-->')) {
+      const amid = exposedText(text, { ...place, alone: false });
+      return amid.images.length || amid.others.length ? { images, others, block: text } : amid;
+    }
   }
-  const lastLine = text.lastIndexOf('\n');
   for (let at = 0; at < text.length;) {
     const open = text.indexOf('<!--', at);
     const space = text.slice(at, open === -1 ? text.length : open), between = trimmed(space);
@@ -126,16 +121,11 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
     const close = text.indexOf('-->', open + 4);
     const end = empty ? open + empty[0].length : close === -1 ? text.length : close + 3;
     const comment = text.slice(open, end);
-    // A directive ends with its line, whatever --> is before that
-    const directive = at === 0 && place.line && DIRECTIVE.test(comment) && (place.followed || /^[^\S\n]*\S/.test(text.slice(end)));
-    if (!empty && (close === -1 || directive || !commentStays(comment, at === 0 ? place : { ...place, after: true }, !!place.first && open === 0, lastLine < end))) others.push(comment);
+    if (!empty && (close === -1 || !commentStays(comment, at === 0 ? place : { ...place, after: true }, !!place.first && open === 0))) others.push(comment);
     at = end;
   }
   return { images, others };
 }
-
-/** What export reads as a directive, on a line of its own */
-const DIRECTIVE = /^<!--\s*(?:embed|include):/;
 
 /** The runs export reads in `markdown`, those in its spans in their place */
 function runsRead(markdown: string): MdRun[][] {
@@ -195,19 +185,54 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
   };
 }
 
-/** The files that directives in hidden `text` name, which export puts in the
- *  paper: those that start a line of it, the first if that starts the line it
- *  goes on (`line`), to its first --> or the line's end */
-export function filesNamed(text: string, line = true): string[] {
-  const files: string[] = [];
-  for (const written of (line ? text : text.slice((text.indexOf('\n') + 1 || text.length))).split('\n')) {
-    const directive = written.trim();
-    if (!DIRECTIVE.test(directive)) continue;
-    const close = directive.indexOf('-->');
-    for (const comment of new Set([(close === -1 ? directive : directive.slice(0, close)) + '-->', directive.replace(/(?:-->)?$/, '-->')])) {
-      const path = parseEmbedDirective(comment)?.path;
-      if (path) files.push(path);
-    }
+/** A line without the prefixes of the quotes, lists and notes it's in */
+const unprefixed = (line: string): string => line.replace(/^(?:[ \t>]|(?:[-*+]|\d+[.)]|\[\^[^\]]+\]:)(?=[ \t]))*/, '').trimEnd();
+
+/** How much of a block tells it from others, over how many lines */
+const START = 200, START_LINES = 4;
+
+/** Which of `blocks` may start no line of `texts`, the paper and its sections'
+ *  files as import wrote them, so may not stay hidden (see exposedText): as
+ *  where a tracked break puts one after the text of the paragraph before.
+ *  Each has to start every line that has its start, as another like it can be
+ *  harmless, or a block where it isn't. */
+export function amidLines(blocks: ReadonlySet<string>, texts: Iterable<string>): string[] {
+  if (!blocks.size) return [];
+  const linesAfter = (lines: string[], k: number) => lines.slice(k + 1, k + START_LINES).map(line => '\n' + unprefixed(line).slice(0, START)).join('');
+  const startOf = (line: string, after: string) => (line.slice(0, START).trimEnd() + after).slice(0, START);
+  const starts = new Map([...blocks].map(block => { const lines = block.split('\n', START_LINES); return [block, startOf(lines[0], linesAfter(lines, 0))]; }));
+  const looked = new Set(starts.values()), lengths = new Set([...looked].map(start => start.length));
+  const atStart = new Set<string>(), amid = new Set<string>();
+  for (const text of texts) {
+    const lines = text.split('\n');
+    lines.forEach((line, k) => {
+      let at = line.indexOf('<!--');
+      if (at === -1) return;
+      const after = linesAfter(lines, k);
+      for (let into = unprefixed(line.slice(0, at)) ? amid : atStart; at !== -1; at = line.indexOf('<!--', at + 4), into = amid) {
+        const start = startOf(line.slice(at), after);
+        if (looked.has(start)) into.add(start);
+        // Or where more is after its end, as a Word comment on it
+        for (let end = start.indexOf('-->'); end !== -1; end = start.indexOf('-->', end + 3)) {
+          if (lengths.has(end + 3) && looked.has(start.slice(0, end + 3))) into.add(start.slice(0, end + 3));
+        }
+      }
+    });
   }
-  return files;
+  return [...blocks].filter(block => amid.has(starts.get(block)!) || !atStart.has(starts.get(block)!));
+}
+
+/** The files that the include and embed directives in hidden text name, of
+ *  those export reads in `text`, the paper or a section's file as import wrote
+ *  it, where import's own are `written`. `hidden` are the hidden comments, as
+ *  one can be written as import's own in a file of another folder. */
+export function filesRead(text: string, written: ReadonlySet<string>, hidden: ReadonlySet<string>): string[] {
+  const isHidden = (source: string) => !written.has(source.trim()) || hidden.has(source.trim());
+  // Most papers have none, so aren't parsed for it
+  const mayRead = (line: string) => {
+    const source = line.replace(/^\[\^[^\]]+\]:\s*/, '');
+    return /embed|include/i.test(source) && isHidden(source) && parseEmbedDirective(source) !== null;
+  };
+  if (!text.split('\n').some(mayRead)) return [];
+  return documentEmbeds(text).filter(({ source }) => isHidden(source)).map(({ directive }) => directive.path);
 }

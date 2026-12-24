@@ -8,7 +8,7 @@ import { dirname, join } from 'path';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
-import { exposedText, filesNamed, imageJudge, type HiddenPlace } from './hidden-text';
+import { exposedText, imageJudge, type HiddenPlace } from './hidden-text';
 import { markdownFileOutput } from './markdown-embed-import';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -478,7 +478,7 @@ describe('an imported picture', () => {
     expect([...back.markdownFiles!.values()]).toEqual([section]);
   });
 
-  test.each(['<!-- include: ../secret.md -->', '<!-- embed: ../secret.csv -->', '<!-- embed: "../secret.csv" -->', '<!-- a\n<!-- embed: ../secret.csv -->', '<!-- include: \'../secret.md\' -->', '<!-- embed: x --><!-- /../../secret.csv -->', '<!-- embed: "../secret.csv -->', '<!-- embed: ' + './'.repeat(3000) + '../secret.csv -->', '<!-- embed:\u00A0../secret.csv -->',
+  test.each(['<!-- include: ../secret.md -->', '<!-- embed: ../secret.csv -->', '<!-- embed: "../secret.csv" -->', '<!-- include: \'../secret.md\' -->', '<!-- embed: x --><!-- /../../secret.csv -->', '<!-- embed: "../secret.csv -->', '<!-- embed: ' + './'.repeat(3000) + '../secret.csv -->', '<!-- embed:\u00A0../secret.csv -->',
     '<img alt="\n    <!-- include: ../secret.md -->\n" src="a.png">\u200B', '![`x\n    <!-- embed: ../secret.csv -->\n`](a.png)\u200B'])('beside a hidden directive, %s, that names a file outside the folder is warned of by it', async directive => {
     put('secret.md', 'SECRET\n');
     put('secret.csv', 'a\nSECRET\n');
@@ -554,6 +554,39 @@ describe('an imported picture', () => {
     }
   });
 
+  test('is looked for in the folder of its own file, the paper or a section', async () => {
+    put('map.webp', PNG);
+    put('paper/map.webp', PNG);
+    put('t.md', 'x\n');
+    put('paper/figs/1.md', '![Map](../map.webp)\n\n<!-- include: ../t.md -->\n\n![B](b.png)\n');
+    put('paper/figs/a.png', PNG);
+    const docx = await exported('![A](a.png)\n\n<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    expect((await imported(docx)).warnings).toEqual(['The Word document has no picture for these images, and no file is there: a.png, figs/b.png.']);
+  });
+
+  test('that is commented out where a coauthor\'s comment starts, or in an alert with no label, is warned of', async () => {
+    put('secret.png', PNG);
+    const docx = await exported('One.\n\n<!--\nOld figure:\n\n![Map](../secret.png)\n-->\n\nTwo.{>>why<<}\n');
+    expect((await imported(docx)).warnings).toEqual([]);
+    const from = await imported(await edited(docx, (_zip, xml) => {
+      const [start] = /<w:commentRangeStart[^>]*>/.exec(xml)!;
+      return xml.replace(start, '').replace(/<w:r><w:rPr><w:vanish\/>/, run => start + run);
+    }));
+    expect(from.markdown).toContain('{#1}<!--\nOld figure:');
+    // One on it alone is written after it, which hides it still
+    const on = await imported(await edited(docx, (_zip, xml) => {
+      const [all, start, , end] = /(<w:commentRangeStart[^>]*>)(.*?)(<w:commentRangeEnd[^>]*>.*?<w:commentReference[^>]*><\/w:r>)/s.exec(xml)!;
+      return xml.replace(all, all.slice(start.length, -end.length)).replace(/<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:p>).)*(?=<\/w:p>)/s, run => start + run + end);
+    }));
+    expect({ markdown: on.markdown, warnings: on.warnings }).toEqual({ markdown: 'One.\n\n<!--\nOld figure:\n\n![Map](../secret.png)\n-->{>>why<<}\n\nTwo.\n', warnings: [] });
+    const alert = await imported(await planted(await exported('---\ncallout-labels: false\n---\n\n> [!NOTE] MARK\n'), '<!-- a -->![S](../secret.png)<!-- b -->'));
+    for (const back of [from, alert]) {
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
   test('that is commented out after a paragraph break that a coauthor tracks is warned of, as the comment goes on that line', async () => {
     put('secret.png', PNG);
     const docx = await exported('One.\n\n<!--\nOld figure:\n\n![Map](../secret.png)\n-->\n\nTwo.\n');
@@ -566,10 +599,43 @@ describe('an imported picture', () => {
     }
   });
 
+  test.each([
+    ['in the title', '---\ntitle: The MARK\n---\n\nBody.\n', ''],
+    ['alone in the title', '---\ntitle: MARK\n---\n\nBody.\n', ''],
+    ['after a line break and a space that isn\'t ASCII', 'a\\\n&nbsp;MARK\n', ''],
+    ['after a quote, whose paragraph break is tracked,', '> a\n\nMARK\n', 'a'],
+    ['after a list, whose paragraph break is tracked,', '- b\n- a\n\nMARK\n', 'a'],
+    ['after a hidden comment, whose paragraph break is tracked,', 'a <!-- z -->{++\n\n++}MARK\n', ''],
+    ['in a section', '<!-- include: figs/1.md -->\n', ''],
+  ])('beside a directive %s that import puts on a line of its own is warned of', async (_where, markdown, tracked) => {
+    put('secret.csv', 'a\nSECRET\n');
+    put('paper/figs/1.md', 'x\n\nMARK\n');
+    const docx = await edited(await planted(await exported(markdown), markdown.includes('figs') ? '<!-- embed: ../../secret.csv -->' : '<!-- embed: ../secret.csv -->'), (_zip, xml) =>
+      tracked ? xml.replace(/<w:p( [^>]*)?>(<w:pPr>(?:(?!<\/w:pPr>).)*)<\/w:pPr>(<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t[^>]*>a<\/w:t>)/s, '<w:p$1>$2<w:rPr><w:ins w:id="901" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>$3') : xml);
+    rmSync(join(root, 'paper/figs'), { recursive: true });
+    const back = await imported(docx);
+    if (tracked) expect(back.markdown).toContain('++}');
+    expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toContain('SECRET');
+    expect(back.warnings.join()).toMatch(/names these files outside the paper's folder/);
+  });
+
+  test('that is commented out is judged where it is, not where a comment like it is', async () => {
+    put('secret.png', PNG);
+    const comment = '<!-- c\nd ![S](../secret.png) -->';
+    const docx = await exported('# One\n\n' + comment + '\n\n' + comment + '\n');
+    expect((await imported(docx)).warnings).toEqual([]);
+    const back = await imported(await edited(docx, (_zip, xml) => xml.replace('</w:pPr>', '<w:rPr><w:ins w:id="901" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>')));
+    expect(back.markdown).toContain('# One{++\n\n++}<!-- c');
+    expect(back.warnings.join()).toMatch(warned);
+    const paper = 'See <!-- a --> it.\n\n<!-- a --><div>![G](https://e.com/a.png)</div><!-- b -->\n';
+    const same = await imported(await exported(paper));
+    expect({ markdown: same.markdown, warnings: same.warnings }).toEqual({ markdown: paper, warnings: [] });
+  });
+
   test('beside a directive that export hides, as it isn\'t on a line of its own, gives no warning', async () => {
     put('t.csv', 'a\n1\n');
     const embed = '<!-- embed: ../t.csv -->';
-    for (const paper of ['The ' + embed + ' goes here.\n', 'Here: ' + embed + '\n', '> ' + embed + '\n', '- ' + embed + '\n- b\n', '# H ' + embed + '\n', '<!-- old ' + embed + '\n']) {
+    for (const paper of ['The ' + embed + ' goes here.\n', 'Here: ' + embed + '\n', '> ' + embed + '\n', '- ' + embed + '\n- b\n', '# H ' + embed + '\n', '<!-- old ' + embed + '\n', '<!-- old\n' + embed + '\n', 'a<br>' + embed + '\n', 'T\n$$\nx\n$$&#32;' + embed + '\n', '```\n' + embed + '\n```\n']) {
       const back = await imported(await exported(paper));
       expect({ markdown: back.markdown, warnings: back.warnings }).toEqual({ markdown: paper, warnings: [] });
     }
@@ -632,7 +698,7 @@ describe('an imported picture', () => {
     const judge = imageJudge();
     const passes = (hidden: string) => {
       const place: HiddenPlace = one([{}, { alone: true, first: true, start: true }, { start: true }, { after: true }, { cell: true }, { oneLine: true }] as never[]);
-      if (filesNamed(hidden).length) return false;
+      if (/<!-- (?:include|embed): /.test(hidden)) return false;
       if (hidden.endsWith('\u200B')) return judge(hidden.slice(0, -1), place);
       const { images, others } = exposedText(hidden, place);
       return images.length + others.length === 0;
@@ -641,6 +707,7 @@ describe('an imported picture', () => {
     const places = [
       'W', 'W', 'x W y', 'W y', 'x WW', 'x W y W z', 'W y W', '# H W h', '- One\n\n  W\n- W', '> W', '> q W r', '| a |\n| --- |\n| x W |', '{++i W j++}', '{++i W\n\nW j++}', 'a{--\n\n--}W\n\nW', 'W{++\n\n++}W b W', '{--d W--}', '{==h W j==}{>>c<<}', '==h W j==',
       'T `c`W`d`', 'A $x$W $y$', '**b W c**', '[l W m](https://e.com)', '<table>\n<tr><td>W</td></tr>\n</table>', 'T[^N]\n\n[^N]: n W o\n\n    W', '```\nc W\n```', '![Cap W z](https://e.com/a.png)',
+      '{#cN}W\n\ny{/cN}{#cN>>why<<}', 'a W{++\n\n++}W', '> a{++\n>\n> ++}W\n\nW', 'a\\\n&nbsp;W', 'T $$x$$ W',
     ];
     let leaks = 0;
     for (let n = 0; n < 900; n++) {
@@ -648,7 +715,7 @@ describe('an imported picture', () => {
       put('secret.md', 'SECRET\n');
       put('secret.csv', 'a\nSECRET\n');
       let marks = 0;
-      const paper = Array.from({ length: 1 + below(4) }, (_, k) => one(places).replaceAll('N', 'n' + k).replace(/W/g, () => 'MARK' + marks++ + 'Z')).join('\n\n') + '\n';
+      const paper = one(['', '', '---\ntitle: W\n---\n\n', '---\ncallout-labels: false\n---\n\n> [!NOTE] W\n\n']).replace('W', () => 'MARK' + marks++ + 'Z') + Array.from({ length: 1 + below(4) }, (_, k) => one(places).replaceAll('N', 'n' + k).replace(/W/g, () => 'MARK' + marks++ + 'Z')).join('\n\n') + '\n';
       const payloads = Array.from({ length: marks }, n % 2 ? quiet : payload);
       const plant = (xml: string) => payloads.reduce((out, hidden, k) => out.replace(new RegExp('MARK' + k + 'Z(?=[^<]*</w:t>)'), () => hiddenRun(hidden)), xml);
       const docx = await edited(await exported(paper), async (zip, xml) => {
@@ -658,7 +725,8 @@ describe('an imported picture', () => {
       const back = await imported(docx);
       const zip = await JSZip.loadAsync(await exported(back.markdown));
       const media = await Promise.all(Object.keys(zip.files).filter(name => /media\/./.test(name)).map(name => zip.file(name)!.async('nodebuffer')));
-      if (!media.some(file => file.equals(SECRET)) && !(await zip.file('word/document.xml')!.async('string')).includes('SECRET')) continue;
+      const texts = await Promise.all(['document', 'footnotes'].map(async part => await zip.file('word/' + part + '.xml')?.async('string') ?? ''));
+      if (!media.some(file => file.equals(SECRET)) && !texts.some(text => text.includes('SECRET'))) continue;
       leaks++;
       expect({ paper, payloads, warned: warned.test(back.warnings.join()) }).toEqual({ paper, payloads, warned: true });
     }

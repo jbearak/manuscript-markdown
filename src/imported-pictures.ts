@@ -43,10 +43,13 @@ const readsBack = (path: string) => !UNSAFE.test(path) && !hasEdgeSpace(path);
 const key = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
 const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase().replace('jpeg', 'jpg') ?? '';
 
+/** Paths, each with the folders of the files import writes it in, the paper
+ *  ('.') and its sections' */
+export type WrittenPaths = Map<string, Set<string>>;
 /** The images export couldn't embed: their paths, and any other hidden
- *  Markdown that may not stay hidden, as export never writes, the files that
- *  hidden directives name, and the sections' files import writes */
-export interface UnembeddedImages { paths: Set<string>; others: string[]; files: Set<string>; sections?: string[] }
+ *  Markdown that may not stay hidden, as export never writes, and the files
+ *  that hidden directives name */
+export interface UnembeddedImages { paths: WrittenPaths; others: string[]; files: WrittenPaths }
 
 export interface ImportedPictures {
   place: PlacePicture;
@@ -147,34 +150,32 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
 
 const MOST_LISTED = 10;
 const MOST_LOOKUPS = 100_000;
+/** A path that a folder doesn't go before: from a disk's root, or a URL */
+const ROOTED = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i;
 
 const shortened = (path: string) => path.length > 100 ? path.slice(0, 50) + '\u2026' + path.slice(-49) : path;
 const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(', ') + (all.length > MOST_LISTED ? ' and ' + (all.length - MOST_LISTED) + ' more' : '');
 
-function unembeddedWarnings(root: string, { paths, others: exposed, files, sections = [] }: UnembeddedImages): string[] {
+function unembeddedWarnings(root: string, { paths, others: exposed, files }: UnembeddedImages): string[] {
   const others = [...exposed];
-  const missing: string[] = [];
-  // From each section's folder too, as hidden text can be in any
-  const folders = [...new Set(['.', ...sections.map(section => dirname(section))])];
-  // Past the most import looks up, one is named with what may not stay hidden
+  const missing: string[] = [], outside: string[] = [], named: string[] = [];
   let lookups = 0;
-  const from = (path: string) => (lookups += folders.length) > MOST_LOOKUPS ? undefined : folders.map(folder => resolve(root, folder, path)).filter(file => !isForeignNetworkPath(file, root) && existsSync(file));
-  const isOutside = (file: string) => /^\.\.(?:[\\/]|$)/.test(relative(root, file)) || isAbsolute(relative(root, file));
-  const outside: string[] = [];
-  for (const path of paths) {
-    if (/^(?:https?:|data:)/i.test(path)) continue; // as export reads a URL
-    const there = from(path);
-    if (!there) others.push(path);
-    else if (there.some(isOutside)) outside.push(path);
+  const lookUp = (written: WrittenPaths, onFile: (shown: string, there: boolean, isOutside: boolean, path: string) => void, isUrl?: RegExp) => {
+    for (const [path, folders] of written) if (!isUrl?.test(path)) for (const folder of folders) {
+      const shown = folder === '.' || ROOTED.test(path) ? path : folder + '/' + path;
+      const file = resolve(root, folder, path);
+      // Past the most import looks up, one is named with what may not stay hidden
+      if (++lookups > MOST_LOOKUPS) others.push(shown);
+      else if (!isForeignNetworkPath(file, root)) onFile(shown, existsSync(file), /^\.\.(?:[\\/]|$)/.test(relative(root, file)) || isAbsolute(relative(root, file)), path);
+    }
+  };
+  lookUp(paths, (shown, there, isOutside, path) => {
+    if (there && isOutside) outside.push(shown);
     // Export reads any other from the disk, as ab:/../x.png, but where no
     // file is there, it's a URL, as ftp://e.com/x.png
-    else if (there.length === 0 && !/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) missing.push(path);
-  }
-  const named = [...files].filter(path => {
-    const there = from(path);
-    if (!there) others.push(path);
-    return there?.some(isOutside);
-  });
+    else if (!there && !/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) missing.push(shown);
+  }, /^(?:https?:|data:)/i); // as export reads a URL
+  lookUp(files, (shown, there, isOutside) => { if (there && isOutside) named.push(shown); });
   return [
     ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
