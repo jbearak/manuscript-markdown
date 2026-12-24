@@ -21,8 +21,9 @@ export interface GridTableData {
  * shape is checked here, once, for every reader: a row without cells, or a
  * cell that isn't a string, threw out of the preview's render */
 export function decodeGridPlaceholder(b64: string): GridTableData | null {
-  // Node skips any other character, and Bun reads some as base64's
-  if (/[^\0-\x7f]/.test(b64)) return null;
+  // Only as base64 is written: Node and Bun skip or read other characters
+  // differently, so an import in one could miss an image the other exports
+  if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return null;
   let data: unknown;
   try {
     data = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
@@ -262,8 +263,10 @@ export function preprocessGridTablesWithSourceMap(markdown: string, sources?: Gr
       if (tableLines.length >= 3 && GRID_TABLE_SEPARATOR_RE.test(tableLines[tableLines.length - 1].trim())) {
         const rows: GridRowSource[] | undefined = sources && [];
         // Before it's read, in a code block too, as each of its lines takes a
-        // string for each column, about four of them as much as a token
-        countBlockTokens(result, tableLines.filter(line => line.trimStart().startsWith('|')).length * (tableLines[0].split('+').length - 2) / 4);
+        // string for each column, about four of them as much as a token, as
+        // much as one for each other | in it, and some for each character
+        const columns = tableLines[0].split('+').length - 2;
+        for (const line of tableLines) if (line.trimStart().startsWith('|')) countBlockTokens(result, columns / 4 + line.length / 8 + Math.max(0, line.split('|').length - 2 - columns));
         const parsed = parseGridTable(tableLines, rows);
         if (parsed && parsed.rows.length > 0 && !inBlock(lineOffsets[start], lineOffsets[i - 1] + lines[i - 1].length)) {
           countBlockTokens(result, 3 * parsed.rows.length * parsed.rows[0].cells.length);

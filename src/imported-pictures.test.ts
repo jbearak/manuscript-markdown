@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { couldNotRead, withParseLimits } from './parse-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
@@ -446,12 +447,32 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
-  // Bun reads the low byte of each character as base64, and Node none
-  test('in a grid table\'s placeholder of no base64 is no image', async () => {
-    const placeholder = Buffer.from(JSON.stringify({ rows: [{ cells: ['![S](../secret.png)'], header: false }] })).toString('base64');
-    const wide = [...placeholder].map(character => String.fromCharCode(character.charCodeAt(0) + 0x100)).join('');
+  // Bun's engine reads as text what V8 reads as a tag or a comment, so an
+  // import in one may miss an image an export in the other copies
+  test.each([
+    ['a tag of hundreds of thousands of attributes', '<b' + ' a'.repeat(700_000) + ' x="`">![S](../secret.png)`'],
+    ['a tag of them, with a < and a > in a value', '<b x="<>"' + ' a'.repeat(700_000) + ' y="`">![S](../secret.png)`'],
+    ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
+  ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);
-    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<!-- MANUSCRIPT_GRID_TABLE:' + wide + ' -->'));
+    const back = await imported(await planted(await exported('Intro MARK\n'), '<!-- a -->' + hidden));
+    expect(back.warnings.join()).toMatch(/them there: \.\.\/secret|hides more Markdown than import checks/);
+  });
+
+  test('beside a grid table of one column and millions of other bars is warned of by them', async () => {
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n+-+\n' + '|'.repeat(2_000_000) + '\n+-+'));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  // Bun reads the low byte of each character as base64, and in a long text
+  // a [, and Node neither
+  test.each([
+    ['past ASCII', (base64: string) => [...base64].map(character => String.fromCharCode(character.charCodeAt(0) + 0x100)).join('')],
+    ['after a [', (base64: string) => '[' + base64],
+  ])('in a grid table\'s placeholder of characters %s is no image', async (_what, change) => {
+    const base64 = Buffer.from(JSON.stringify({ rows: [{ cells: ['![S](../secret.png)'], header: false }] })).toString('base64');
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<!-- MANUSCRIPT_GRID_TABLE:' + change(base64) + ' -->'));
     const zip = await JSZip.loadAsync(await exported(back.markdown));
     expect(Object.keys(zip.files).filter(name => /media\/./.test(name))).toEqual([]);
     expect(back.warnings).toEqual([]);
@@ -466,7 +487,8 @@ describe('an imported picture', () => {
   });
 
   test('of a data URI of millions of characters gives no warning', async () => {
-    const markdown = '![A](data:image/png;base64,' + 'iVBORw0K'.repeat(1_300_000) + ')\n';
+    // Of random bytes, as import opens no file its text is hundreds of times
+    const markdown = '![A](data:image/png;base64,' + randomBytes(7_800_000).toString('base64') + ')\n';
     const back = await imported(await exported(markdown));
     expect(back.markdown).toBe(markdown);
     expect(back.warnings).toEqual([]);

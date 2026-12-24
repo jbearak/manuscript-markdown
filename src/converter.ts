@@ -24,7 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { withParseLimits } from './parse-limits';
+import { mayReadUnlike, withParseLimits } from './parse-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7731,7 +7731,7 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), and
  *  how many paragraphs, table cells and items it has, and characters in its
- *  hidden images, as a data URI's */
+ *  hidden images of data URIs */
 function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number; length: number } {
   const sources = new Set<string>();
   let hidden = false;
@@ -7741,7 +7741,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     for (const item of items) {
       if (item.type === 'para') paragraphs++;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
-      if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); length += item.markdown.length; }
+      if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); if (/\bdata:/i.test(item.markdown)) length += item.markdown.length; }
       else if (item.type === 'table') {
         for (const row of item.rows) {
           cells += row.cells.length;
@@ -7787,12 +7787,13 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // most make none.
   const { paragraphs, cells, items } = unembedded;
   const block = 8 * paragraphs + 4 * cells;
-  let length = 0, marks = 0;
+  let length = 0, marks = 0, unlike = false;
   for (const [text, times] of [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]) {
     length += text.length * times;
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
+    unlike ||= mayReadUnlike(text) && text.split('\n').some(mayReadUnlike);
   }
-  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)) {
+  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells) || unlike) {
     unembedded.unread = true;
     return;
   }

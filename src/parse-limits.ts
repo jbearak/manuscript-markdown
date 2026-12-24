@@ -5,6 +5,7 @@
 // can be written, and then read as Markdown, hundreds of times. Export and
 // the preview parse any amount, as before.
 import MarkdownIt from 'markdown-it';
+import { commentEnds } from './inline-html-comments';
 import Token, { type Nesting } from 'markdown-it/lib/token.mjs';
 
 /** Thrown past a limit, with a message that reads as an embed's limits */
@@ -24,6 +25,30 @@ let limits: ParseLimits & { parses: WeakMap<object, number>; passed?: true } | u
  *  engine differ in how much a regex takes. */
 export function couldNotRead(): void {
   if (limits) limits.passed = true;
+}
+
+/** The longest text both V8 and Bun's engine surely read the same with a
+ *  regex that repeats a group. Past about 455,000 repeats Bun's finds no
+ *  match, and V8's has an error, or reads on. */
+const LONGEST_READ_ALIKE = 300_000;
+
+/** Whether `text`, a line or a paragraph's text, may have an HTML tag longer
+ *  than that, besides its quoted values and data URIs, which both read whole.
+ *  A quoted value can have a < or a >, which end the tag here, so text with
+ *  one is taken for a tag's too. */
+export function mayReadUnlike(text: string): boolean {
+  if (text.length <= LONGEST_READ_ALIKE) return false;
+  const rest = text.replace(/=\s*(?:"[^"<>]*"|'[^'<>]*')|\bdata:[\w/+.;=-]{0,100},[\w+/=%]*/g, '');
+  const quoted = /=\s*["']/.test(rest);
+  return rest.split('<').some((run, k) => (k > 0 || quoted) && (quoted ? run.split('>') : [run.split('>', 1)[0]]).some(tag => tag.length > LONGEST_READ_ALIKE));
+}
+
+/** Whether `text`, a paragraph's, has an HTML comment longer than that */
+function hasLongComment(text: string): boolean {
+  if (text.length <= LONGEST_READ_ALIKE || !text.includes('<!--')) return false;
+  const ends = commentEnds(text);
+  for (let at = text.indexOf('<!--'); at !== -1; at = text.indexOf('<!--', at + 4)) if (ends[at + 4] - at > LONGEST_READ_ALIKE) return true;
+  return false;
 }
 
 function tooMuch(): never {
@@ -76,6 +101,10 @@ class CountedBlock extends Block {
   }
 }
 class CountedInline extends Inline {
+  constructor(...args: ConstructorParameters<typeof Inline>) {
+    super(...args);
+    if (limits && (mayReadUnlike(args[0]) || hasLongComment(args[0]))) couldNotRead();
+  }
   push(type: string, tag: string, nesting: Nesting) {
     countInlineToken();
     return super.push(type, tag, nesting);
