@@ -166,8 +166,6 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   if (hidden.length === 0) return [];
   const root = dirname(parent);
   const read = filesRead(written, parent, hidden);
-  // Not those export reads as URLs
-  const paths = [...new Set([...unembedded, ...read?.images ?? []])].filter(path => !/^(?:https?:|data:)/i.test(path) && (unembedded.has(path) || !own.has(resolve(root, path))));
   // Where import didn't look, it says to check all the text, that with images first
   const unread = read ? others : [...new Set([...others, ...hidden.filter(text => /!\[|<img/i.test(text)), ...hidden])];
   const isThere = (path: string) => {
@@ -179,14 +177,21 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
     return /^\.\.(?:[\\/]|$)/.test(from) || isAbsolute(from);
   };
   const missing: string[] = [], outside: string[] = [];
-  for (const path of paths) {
+  const said = new Set<string>();
+  for (const path of new Set([...unembedded, ...read?.images ?? []])) {
+    if (/^(?:https?:|data:)/i.test(path)) continue; // as export reads a URL
+    // Each file once, however it's spelled
+    const file = resolve(root, path);
+    if (said.has(file) || own.has(file) && !unembedded.has(path)) continue;
     const there = isThere(path);
     if (there && isOutside(path)) outside.push(path);
     // Export reads any other from the disk, as ab:/../x.png, but where no
     // file is there, it's a URL, as ftp://e.com/x.png
     else if (there === false && !/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) missing.push(path);
+    else continue;
+    said.add(file);
   }
-  const named = [...read?.files ?? []].filter(path => isOutside(path) && isThere(path));
+  const named = [...read?.files ?? []].filter(path => isOutside(path) && isThere(path)).map(path => relative(root, path).replace(/\\/g, '/'));
   return [
     ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],

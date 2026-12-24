@@ -568,6 +568,22 @@ describe('an imported picture', () => {
     expect((await imported(docx)).warnings).toEqual(['The Word document has no picture for these images, and no file is there: a.png, figs/b.png.']);
   });
 
+  test('that a section and the paper spell differently is said to be missing once', async () => {
+    put('paper/figs/s.md', '![Map](../../gone.png)\n');
+    const docx = await exported('<!-- include: figs/s.md -->\n\n![Map](../gone.png)\n');
+    rmSync(join(root, 'paper/figs'), { recursive: true });
+    expect((await imported(docx)).warnings).toEqual(['The Word document has no picture for these images, and no file is there: figs/../../gone.png.']);
+  });
+
+  test('in a section that a hidden include names by a letter macOS takes as its own is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/s.md', 'x THREE y\n');
+    // The section's own include goes in code, which nothing reads
+    const docx = await plantedAt(await exported('ONE\n\n<!-- include: s.md -->\n\nTWO\n'), { ONE: '<!-- a -->\n\n```', TWO: '<!-- b -->\n```\n\n<!-- include: \u017F.md -->', THREE: '<!-- a -->![S](../secret.png)' });
+    rmSync(join(root, 'paper/s.md'));
+    expect((await imported(docx)).warnings.join()).toMatch(warned);
+  });
+
   test('that is commented out where a coauthor\'s comment starts, or in an alert with no label, is warned of', async () => {
     put('secret.png', PNG);
     const docx = await exported('One.\n\n<!--\nOld figure:\n\n![Map](../secret.png)\n-->\n\nTwo.{>>why<<}\n');
@@ -754,13 +770,13 @@ describe('an imported picture', () => {
       + 'for (const text of [\'A\', \' \', \'> \', \'1\', \'a b \', \'[\', \'[^\', \'x://a(\']) {\n'
       + '  const paper = \'x <!-- c -->![S](../s.png)\\n\\n<!-- a\\n\' + long(text) + \'\\n-->\\n\\n![A](data:image/png;base64,\' + long(\'A\') + \')\\n\\n<!-- embed: ../t.csv -->\\n\\n[^1]: \' + long(text) + \'\\n\', written = { texts: new Map([[\'\', paper]]), directives: new Map() };\n'
       + '  const read = filesRead(written, \'/paper/m.md\', [\'<!-- c -->![S](../s.png)\']);\n'
-      + '  results.push([text, read ? [...read.images, ...read.files].filter(path => !path.startsWith(\'data:\')) : \'not read\']);\n'
+      + '  results.push([text, read ? [[...read.images].filter(path => !path.startsWith(\'data:\')), read.files.size] : \'not read\']);\n'
       + '}\n'
       + 'process.stdout.write(JSON.stringify(results));\n';
     const bundle = join(root, 'hidden.cjs');
     await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error', loader: { '.csl': 'text', '.xml': 'text' } });
     const { stdout, stderr } = Bun.spawnSync([Bun.which('node')!, bundle]);
-    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify(['A', ' ', '> ', '1', 'a b ', '[', '[^', 'x://a('].map(text => [text, text === ' ' ? 'not read' : ['../s.png', '../t.csv']])), errors: '' });
+    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify(['A', ' ', '> ', '1', 'a b ', '[', '[^', 'x://a('].map(text => [text, text === ' ' ? 'not read' : [['../s.png'], 1]])), errors: '' });
   }, 60_000);
 
   test('that is commented out is judged where it is, not where a comment like it is', async () => {
@@ -839,6 +855,19 @@ describe('an imported picture', () => {
       }
     }
     expect(performance.now() - start).toBeLessThan(30_000);
+  }, 60_000);
+
+  test('beside more hidden text than import reads is not looked for, and the text is said to need a check', async () => {
+    put('secret.csv', 'a\n1\n');
+    // Markers of lists in lists, each of which the parse makes blocks of
+    const lists = '- - - - - - - - - - a\n'.repeat(30_000);
+    for (const [last, warning] of [['![S](x.png)', 'Check it: '], ['<!-- embed: ../secret.csv -->', 'Check it: '], ['c', undefined]] as const) {
+      const { warnings } = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + lists + '\n' + last));
+      if (warning) expect(warnings.join()).toContain(warning);
+      else expect(warnings).toEqual([]);
+    }
+    const few = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + lists.slice(0, 22 * 1000) + '\n<!-- embed: ../secret.csv -->'));
+    expect(few.warnings.join()).toMatch(/hides text that names these files outside the paper's folder/);
   }, 60_000);
 
   test('that export takes long to look for is not, and the text is said to need a check', async () => {
