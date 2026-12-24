@@ -12,11 +12,13 @@
 // parser skips each paragraph and cell that holds no image, and reads none
 // past MOST_STEPS, nor a paper that hides more than MOST_MARKS. Import then
 // says it didn't look.
+import type MarkdownIt from 'markdown-it';
 import { dirname, posix, resolve } from 'path';
-import { documentEmbeds, parseEmbedDirective } from './embed-preprocess';
+import { documentEmbeds, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { imagesRead } from './md-to-docx';
 import { createMarkdownIt } from './md-to-docx-parse';
+import { normalizeNewlines } from './newlines';
 
 /** What every image starts with */
 const IMAGE_START = /!\[|<img/i;
@@ -38,37 +40,38 @@ function marksIn(text: string): number {
   return count;
 }
 
-/** What `text`'s runs of spaces and line ends take a pattern that looks for
- *  the end of one from each space in it, as those of directives do */
+/** What `text`'s runs of spaces and line ends take the few patterns that look
+ *  for the end of one from each space in it, as those of directives do */
 function spaceSteps(text: string): number {
   let steps = 0, run = 0;
   for (let at = 0; at <= text.length; at++) {
     const code = text.charCodeAt(at);
     if (code <= 32 || code > 127 && /\s/.test(text[at])) run++;
-    else { steps += run * run; run = 0; }
+    else { steps += 3 * run * run; run = 0; }
   }
   return steps;
 }
 
-/** The most marks a paper hides that import reads, some megabytes of prose */
+/** The most marks import reads that a paper hides, some megabytes of prose,
+ *  and that sections have where the paper includes one again */
 const MOST_MARKS = 250_000;
 /** The most a paper's parse can go over, some seconds: each mark of a
  *  paragraph with an image by its length, and spaceSteps */
 const MOST_STEPS = 3e9;
 
-/** Export's parser, but for paragraphs and cells without images, and
- *  whether it skipped one that would take more than the steps `left` */
-function imageParser(left: number) {
+/** Takes from the work reading a paper may be, and throws past that */
+type Spend = (steps: number, marks: number) => void;
+
+/** Export's parser, but for paragraphs and cells without images */
+function imageParser(spend: Spend): MarkdownIt {
   const md = createMarkdownIt();
   const parse = md.inline.parse.bind(md.inline);
-  const parser = { md, skipped: false };
   md.inline.parse = (text, ...rest) => {
     if (!IMAGE_START.test(text)) return;
-    left -= text.length * marksIn(text);
-    if (left < 0) parser.skipped = true;
-    else parse(text, ...rest);
+    spend(text.length * marksIn(text), 0);
+    parse(text, ...rest);
   };
-  return parser;
+  return md;
 }
 
 /** What import wrote: the paper, by '', and its sections' files, by their
@@ -77,29 +80,27 @@ function imageParser(left: number) {
 export interface Written { texts: ReadonlyMap<string, string>; directives: ReadonlyMap<string, ReadonlySet<string>> }
 
 /** The files of the paper at `parent`, as export reads them, but no other
- *  from the disk */
-function sectionsIn(texts: Written['texts'], parent: string) {
-  // As macOS and Windows take a path (see key in imported-pictures.ts)
+ *  from the disk. A small file can have thousands of includes of one, so each
+ *  read of it after the first takes work, for its length too. */
+function sectionsIn(texts: Written['texts'], parent: string, spend: Spend): EmbedResolver {
+  const files = new Map([...texts].map(([path, text]) => [path ? resolve(dirname(parent), path) : parent, { text, again: undefined as Parameters<Spend> | undefined, read: !path }]));
+  // As macOS and Windows take a path (see key in imported-pictures.ts), but
+  // for those of two files, as i.md and \u0131.md, where the disk decides
   const keyOf = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
-  const files = new Map([...texts].map(([path, text]) => [keyOf(path ? resolve(dirname(parent), path) : parent), text]));
-  // Each a few times, as a small file can have thousands of includes of one
-  const cost = (text: string) => marksIn(text) + text.length / 100;
-  let left = 500_000;
-  for (const text of texts.values()) left += 4 * cost(text);
-  const sections = {
-    skipped: false,
-    resolver: {
-      resolveRelative: (base: string, path: string) => resolve(dirname(base), path),
-      readFile: (path: string) => {
-        const text = files.get(keyOf(path));
-        if (text === undefined) return null;
-        left -= cost(text);
-        if (left < 0) sections.skipped = true;
-        return left < 0 ? null : Buffer.from(text);
-      },
+  const spelled = new Map<string, string[]>();
+  for (const path of files.keys()) spelled.set(keyOf(path), [...spelled.get(keyOf(path)) ?? [], path]);
+  return {
+    resolveRelative: (base, path) => resolve(dirname(base), path),
+    readFile: path => {
+      const paths = files.has(path) ? [path] : spelled.get(keyOf(path)) ?? [];
+      if (paths.length > 1) spend(Infinity, 0);
+      const file = files.get(paths[0]);
+      if (!file) return null;
+      if (file.read) spend(...file.again ??= [spaceSteps(file.text), marksIn(file.text) + file.text.length / 50]);
+      file.read = true;
+      return Buffer.from(file.text);
     },
   };
-  return sections;
 }
 
 /** The images and other files the next export of the paper at `parent` reads
@@ -111,27 +112,31 @@ export function filesRead({ texts, directives }: Written, parent: string, hidden
   const isOwn = (file: string, directive: string) => !!directives.get(posix.dirname(file))?.has(directive.trim());
   const holdsImage = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX));
   // Most papers have none, so aren't parsed for them
-  const withDirectives = [...texts].filter(([file, text]) => text.split('\n').some(line => {
+  const withDirectives = [...texts].filter(([file, text]) => normalizeNewlines(text).split('\n').some(line => {
     const note = line.startsWith('[^') ? line.indexOf(']') + 1 : 0;
     const source = line[note] === ':' ? line.slice(note + 1) : line;
     return /embed|include/i.test(source) && !isOwn(file, source) && parseEmbedDirective(source) !== null;
   }));
   if (!holdsImage && !withDirectives.length) return { images: new Set(), files: new Set() };
 
-  let marks = 0, left = MOST_STEPS;
-  for (const text of hidden) marks += marksIn(text);
-  for (const text of texts.values()) left -= spaceSteps(text);
-  if (marks > MOST_MARKS || left < 0) return undefined;
+  let steps = MOST_STEPS, marks = MOST_MARKS;
+  const spend: Spend = (someSteps, someMarks) => {
+    steps -= someSteps;
+    marks -= someMarks;
+    if (steps < 0 || marks < 0) throw new RangeError('Too much to read');
+  };
   try {
-    const parser = imageParser(left), sections = sectionsIn(texts, parent);
-    const images = holdsImage ? imagesRead(texts.get('')!, sections.resolver, parent, parser.md) : new Set<string>();
-    if (parser.skipped || sections.skipped) return undefined;
+    for (const text of hidden) spend(0, marksIn(text));
+    for (const text of texts.values()) spend(spaceSteps(text), 0);
+    const images = holdsImage ? imagesRead(texts.get('')!, sectionsIn(texts, parent, spend), parent, imageParser(spend)) : new Set<string>();
+    // Where export's parser goes on past an error, as in a grid table
+    if (steps < 0 || marks < 0) return undefined;
     const files = withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
       .map(({ directive }) => resolve(dirname(parent), posix.dirname(file), directive.path)));
     return { images, files: new Set(files) };
   } catch {
-    // As at the stack's end, which V8's regular expressions reach at some
-    // millions of characters. Export fails there too, but import needn't.
+    // Too much, or the stack's end, which V8's regular expressions reach at
+    // some millions of characters. Export fails there too, but import needn't.
     return undefined;
   }
 }

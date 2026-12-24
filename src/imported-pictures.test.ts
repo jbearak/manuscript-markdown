@@ -395,9 +395,9 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual([]);
   }, 60_000);
 
-  test('beside tables of a section with an image of data, embedded again and again, gives no warning', async () => {
+  test('beside tables of a section with an image of data, embedded again, gives no warning', async () => {
     put('paper/s.md', '| a |\n| - |\n| ![A](data:image/png;base64,' + randomBytes(3_000_000).toString('base64') + ') |\n');
-    const docx = await exported('<!-- c -->\n\n<!-- include: s.md -->\n\n' + '<!-- embed: s.md tables-only=true -->\n\nP.\n\n'.repeat(10));
+    const docx = await exported('<!-- c -->\n\n<!-- include: s.md -->\n\n' + '<!-- embed: s.md tables-only=true -->\n\nP.\n\n'.repeat(3));
     rmSync(join(root, 'paper/s.md'));
     const back = await imported(docx);
     expect(back.warnings).toEqual([]);
@@ -566,6 +566,18 @@ describe('an imported picture', () => {
     const docx = await exported('![A](a.png)\n\n<!-- include: figs/1.md -->\n');
     rmSync(join(root, 'paper/figs/1.md'));
     expect((await imported(docx)).warnings).toEqual(['The Word document has no picture for these images, and no file is there: a.png, figs/b.png.']);
+  });
+
+  test('in one of two sections whose names macOS could take as one is warned of', async () => {
+    put('secret.png', PNG);
+    for (const [one, two, again] of [['i', '\u0131', 'c'], ['\u0131', 'i', 'c'], ['x', 'y', 'c'], ['i', '\u0131', '<!-- include: I.md -->']]) {
+      put('paper/' + one + '.md', 'x MARK y\n');
+      put('paper/' + two + '.md', 'Other.\n');
+      const docx = await exported('AGAIN\n\n<!-- include: ' + one + '.md -->\n\n<!-- include: ' + two + '.md -->\n');
+      for (const name of [one, two]) rmSync(join(root, 'paper', name + '.md'));
+      const { warnings } = await imported(await plantedAt(docx, { MARK: '<!-- a -->![S](../secret.png)', AGAIN: '<!-- a -->\n\n' + again }));
+      expect(warnings.join()).toMatch(warned);
+    }
   });
 
   test('that a section and the paper spell differently is said to be missing once', async () => {
@@ -869,6 +881,18 @@ describe('an imported picture', () => {
     const few = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + lists.slice(0, 22 * 1000) + '\n<!-- embed: ../secret.csv -->'));
     expect(few.warnings.join()).toMatch(/hides text that names these files outside the paper's folder/);
   }, 60_000);
+
+  test('beside a section that hidden text includes again and again is looked for in seconds, or said to need a check', async () => {
+    // Spaces that a pattern reads from each of them, each time
+    put('paper/s.md', 'ONE\n\n| a |\n| --- |\n| b |\n\nTWO\n');
+    const docx = await plantedAt(await exported('MARK\n\n<!-- include: s.md -->\n'), {
+      ONE: '<!-- table-font: X' + ' '.repeat(20_000) + 'y -->', TWO: '<!-- ![ -->', MARK: '<!-- a -->\n\n' + '<!-- include: s.md -->\n\n'.repeat(300),
+    });
+    rmSync(join(root, 'paper/s.md'));
+    const start = performance.now();
+    expect((await imported(docx)).warnings.join()).toContain('Check it: ');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
 
   test('that export takes long to look for is not, and the text is said to need a check', async () => {
     // Words that each could start a URL, which one paragraph has with the image
