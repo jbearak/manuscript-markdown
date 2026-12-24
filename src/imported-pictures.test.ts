@@ -462,11 +462,18 @@ describe('an imported picture', () => {
     ['a tag of them in a quote, with no-break spaces', '\n\n> <img src="https://e.com/a.png">\n> <b' + (' a'.repeat(450) + '\n>\u00a0').repeat(400) + ' x="<!--"> <img src="../secret.png">'],
     ['an equation of hundreds of thousands of characters', '\n\n- > b $' + 'a'.repeat(900_000) + '$ c\\\nplain\n\n     ![S](../secret.png)'],
     ['a grid table\'s border of a million columns', '\n\n+' + '-+'.repeat(1_000_000) + '\n| ` ![S](../secret.png) |\n+-+\n\n`'],
+    ['an equation of them that starts in an image\'s tag', '\n\nx <img alt="$" src="data:,' + 'a'.repeat(900_000) + '">$ ![S](../secret.png)'],
     ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
   ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);
     const back = await imported(await planted(await exported(hidden.startsWith('\n') ? 'MARK\n' : 'Intro MARK\n'), '<!-- a -->' + hidden));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside an HTML block of hundreds of thousands of tags is read in seconds', async () => {
+    const start = performance.now();
+    await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n<div>\n' + '<b>xxxxxxxxxx</b>\n'.repeat(60_000) + '</div>'));
+    expect(performance.now() - start).toBeLessThan(4000);
   });
 
   test('beside a grid table of one column and millions of other bars is warned of by them', async () => {
@@ -499,6 +506,7 @@ describe('an imported picture', () => {
   test.each([
     ['after a <', 'Where $a<b$ holds and n<N.\n\n![A](DATA)\n\n<!-- c -->\n\nThe *p* > 0.05.\n'],
     ['in a line with a <', '<!-- c -->\n\nWhere a<b ![A](DATA) > c\n'],
+    ['in a tag with a $ and code in a value', '<!-- c -->\n\n<img alt="Cost (US$) of `x`" width="300" src="DATA">\n'],
     ['in a tag with a < and a > in a value', '<!-- c -->\n\n<img alt="Children < 5 years, p > 0.05" width="300" src="DATA">\n'],
   ])('of a long data URI %s gives no warning', async (_what, markdown) => {
     const back = await imported(await exported(markdown.replace('DATA', () => 'data:image/png;base64,' + randomBytes(300_000).toString('base64'))));
