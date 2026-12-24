@@ -125,6 +125,9 @@ export function countCopied(length: number): void {
   if (limits && (limits.inline -= length / 16) < 0) tooMuch();
 }
 
+/** How many more characters countCopied takes */
+export const copiesLeft = (): number => limits ? 16 * limits.inline : Infinity;
+
 /** Counts a table's cell of a value, formatted as `length` characters */
 export function countValue(length: number): void {
   if (limits && (limits.inline -= 1 + length / 8) < 0) tooMuch();

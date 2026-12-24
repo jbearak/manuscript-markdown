@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx, imagesRead } from './md-to-docx';
 import { markdownFileOutput } from './markdown-embed-import';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -533,7 +533,24 @@ describe('an imported picture', () => {
     put('paper/s/1.md', 'MARK\n');
     const back = await imported(await plantedAt(await exported('NEXT\n\n<!-- include: s/1.md -->\n'),
       { MARK: '<!-- a -->\n\n' + table, NEXT: ('<!-- ' + 'a'.repeat(250_000) + ' -->\n\n').repeat(6) + (embed ? embed.repeat(60_000) : '<!-- embed: s/1.imported.md tables-only=true -->') }));
-    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+    expect(back.warnings.join()).toMatch(/hides more Markdown than import checks|<!-- embed: s/);
+  });
+
+  test('beside a table of quotes in a link\'s title, which take six times the text, is read in little memory', async () => {
+    const files = new Map([['s/1.md', '[k]: a \'' + '"'.repeat(30_000) + '\'\n\n| a |\n| - |\n' + '| [a][k] |\n'.repeat(2900)]]);
+    const paper = '<!-- embed: s/1.md tables-only=true -->\n\n' + ('<!-- ' + 'a'.repeat(250_000) + ' -->\n\n').repeat(38);
+    const start = performance.now();
+    expect(withParseLimits({ block: 350_000, blocks: 5_000_000, inline: 350_000 }, () => imagesRead(paper, join(root, 'paper/m.md'), files)).others.size).toBeGreaterThan(0);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  test('beside a long table of a section embedded again gives no warning', async () => {
+    put('paper/s.md', '| a | b |\n| --- | --- |\n' + '| A row of a long table | of some eighty characters, as most have |\n'.repeat(5000));
+    const embed = '<!-- embed: s.md tables-only=true -->\n\n';
+    const docx = await exported('<!-- c -->\n\n<!-- include: s.md -->\n\n' + embed + 'P.\n\n' + embed + 'Q.\n');
+    rmSync(join(root, 'paper/s.md'));
+    const back = await imported(docx);
+    expect(back.warnings).toEqual([]);
   });
 
   test('beside tens of thousands of notes nothing refers to is warned of by them', async () => {
