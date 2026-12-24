@@ -5031,7 +5031,8 @@ export function imagesRead(source: string, files?: ReadonlyMap<string, string>):
   // A folder of its own, as reading an include follows links on the disk
   const root = resolve('/' + crypto.randomUUID());
   const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
-    documentPath: resolve(root, 'paper.md'),
+    // By a name no section has, as a paper can't include itself
+    documentPath: resolve(root, crypto.randomUUID() + '.md'),
     embedResolver: {
       readFile: path => {
         const text = files?.get(relative(root, path).split(sep).join('/'));

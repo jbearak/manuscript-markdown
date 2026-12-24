@@ -259,6 +259,16 @@ describe('an imported picture', () => {
     expect(defined.warnings.join()).toContain('Check it: [R]: ../secret.png.');
   });
 
+  test('brought in by hidden text in a section of any name is said to be outside the folder', async () => {
+    put('secret.png', PNG);
+    put('paper/paper.md', 'Before MARK after.\n');
+    const docx = await planted(await exported('<!-- include: paper.md -->\n'), '<!-- a -->![S](../secret.png)');
+    rmSync(join(root, 'paper/paper.md'));
+    const back = await imported(docx);
+    expect(back.written).toContain('paper/paper.md');
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
+  });
+
   test('brought in by hidden text is warned of by the path Windows reads, whatever another path would lead to', async () => {
     const back = await imported(await planted(await exported('x MARK y\n'), '![a](ab:x\\y/../..\\secret.png)\u200B<!-- a -->![S](..\\secret.png)'));
     expect(back.warnings.join()).toContain('no file is there: ..\\secret.png.');
