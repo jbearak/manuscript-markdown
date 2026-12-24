@@ -526,6 +526,16 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
+  test.each([
+    ['tables that take far more text than they are written in', '[k]: ' + 'x'.repeat(4000) + '\n\n| a |\n| - |\n' + '| [a][k] |\n'.repeat(3300), ''],
+    ['embeds of names that take far more text to say they can\'t be read', '', '<!-- embed: a' + '"'.repeat(80) + '.csv -->\n'],
+  ])('beside %s is warned of by them', async (_what, table, embed) => {
+    put('paper/s/1.md', 'MARK\n');
+    const back = await imported(await plantedAt(await exported('NEXT\n\n<!-- include: s/1.md -->\n'),
+      { MARK: '<!-- a -->\n\n' + table, NEXT: ('<!-- ' + 'a'.repeat(250_000) + ' -->\n\n').repeat(6) + (embed ? embed.repeat(60_000) : '<!-- embed: s/1.imported.md tables-only=true -->') }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
   test('beside tens of thousands of notes nothing refers to is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + Array.from({ length: 60_000 }, (_, n) => '[^n' + n + ']: x').join('\n')));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');

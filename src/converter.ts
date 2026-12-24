@@ -7797,14 +7797,14 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
     length += text.length * times;
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
   }
-  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)) {
+  if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 350_000 + 6 * (items + cells)) {
     unembedded.unread = true;
     return;
   }
   let read: ReturnType<typeof imagesRead>;
   try {
     if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
-    read = withParseLimits({ block: 700_000 + block, blocks: 10_000_000 + 40 * block, inline: 700_000 + 4 * items + 8 * cells }, () => imagesRead(markdown, parent, files, uses));
+    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells }, () => imagesRead(markdown, parent, files, uses));
   } catch {
     // Past the limits, or what the parse can't read, as an HTML tag of
     // millions of attributes, whose regex takes V8 past its call stack

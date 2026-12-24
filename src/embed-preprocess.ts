@@ -886,6 +886,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
+        countCopied(expanded.length);
         expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
