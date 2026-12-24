@@ -7730,22 +7730,28 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), how
- *  much text it has that import writes unescaped, as what it hides, Word
- *  comments, code and equations, and how many table cells it has */
-function unembeddedImages(contents: ContentItem[][], comments: ReadonlyMap<string, Comment>): UnembeddedImages & { hidden: boolean; unescaped: number; cells: number } {
+ *  much text it has that import writes unescaped but for Word comments, as
+ *  what it hides, code, equations, links' targets and what export `stored`
+ *  for it, and how many table cells it has */
+function unembeddedImages(contents: ContentItem[][], stored: string[]): UnembeddedImages & { hidden: boolean; unescaped: number; cells: number } {
   const sources = new Set<string>();
   let hidden = false;
-  let unescaped = 0;
+  let unescaped = stored.reduce((length, text) => length + text.length, 0);
   let cells = 0;
-  for (const { text, replies } of comments.values()) for (const comment of [{ text }, ...replies ?? []]) unescaped += comment.text.length;
   const collect = (items: ContentItem[]): void => {
     let code = false;
+    let link: number | undefined;
     for (const item of items) {
+      // A link's once, which each item of it has
+      const target = 'href' in item ? item : undefined;
+      if (target?.href !== undefined && (link === undefined || target.link !== link)) unescaped += target.href.length;
+      link = target?.link;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
       if (item.type === 'para') code = !!item.isCodeBlock;
       else if (item.type === 'html_comment' || item.type === 'text' && (code || item.formatting.code)) unescaped += item.text.length;
+      else if (item.type === 'citation') for (const key of item.pandocKeys) unescaped += key.length;
       else if (item.type === 'math') unescaped += item.latex.length;
-      else if (item.type === 'image') unescaped += (item.markdown ?? item.alt).length + (item.diagram?.code.length ?? 0);
+      else if (item.type === 'image') unescaped += (item.markdown ?? item.alt).length + (item.diagram ? item.diagram.info.length + item.diagram.code.length : 0);
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') {
         for (const row of item.rows) {
@@ -7770,6 +7776,22 @@ function unembeddedImages(contents: ContentItem[][], comments: ReadonlyMap<strin
   return { paths, others, hidden, unescaped, cells };
 }
 
+/** How much of `markdown` is Word comments, with their authors and dates.
+ *  Counted there, as import writes one again in each note that has its range.
+ *  None holds a <<} but its own (see inertCommentMarkers). */
+function commentsLength(markdown: string): number {
+  let length = 0;
+  const opener = /\{(?:#[^\s{}>]*)?>>/g;
+  while (opener.exec(markdown)) {
+    const start = opener.lastIndex;
+    const end = markdown.indexOf('<<}', start);
+    if (end === -1) return length + markdown.length - start;
+    length += end - start;
+    opener.lastIndex = end;
+  }
+  return length;
+}
+
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
  *  the Markdown import writes, `markdown` and the sections' `files`: each
  *  image but those at `placed`, the paths import gave pictures, and what
@@ -7789,7 +7811,9 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
   // More than any paper has, as reading Markdown takes about a thousand
   // times its length in memory. Hidden text can end code or a comment early,
   // and bring in what it says as Markdown.
-  if (unembedded.unescaped > 1_000_000) {
+  let unescaped = unembedded.unescaped + commentsLength(markdown);
+  for (const [path, text] of files ?? []) unescaped += commentsLength(text) * (uses?.get(path) ?? 1);
+  if (unescaped > 1_000_000) {
     unembedded.unread = true;
     return;
   }
@@ -22434,7 +22458,8 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)], comments);
+  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)],
+    [...codeBlockLangMapping?.values() ?? [], ...embedDirectiveMapping?.values() ?? [], ...[...tableHtmlAroundMapping?.values() ?? []].flatMap(([before, after]) => [before, after])]);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {

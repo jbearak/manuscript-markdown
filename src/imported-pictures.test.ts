@@ -398,6 +398,35 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
+  test.each([
+    ['the author of', /(?<=w:author=")[^"]*/, 'me', 300_000, 0],
+    ['each note\'s copy of', /LONG/, '', 30_000, 10],
+  ])('that can end %s a long comment early is warned of by them', async (_what, long, start, count, notes) => {
+    const numbers = Array.from({ length: notes }, (_, k) => k + 1);
+    const docx = await planted(await exported('MARK {==a==}{>>@me (2024-01-01 12:00) | LONG<<}' + numbers.map(k => '[^' + k + ']').join('') + '\n\n' + numbers.map(k => '[^' + k + ']: NOTE\n').join('\n')), '<!-- a -->\n\n```');
+    const zip = await JSZip.loadAsync(docx);
+    const replaced = async (part: string, from: RegExp, to: string) => zip.file(part, (await zip.file(part)!.async('string')).replace(from, () => to));
+    await replaced('word/comments.xml', long, start + '&#10;- a'.repeat(count));
+    if (notes) await replaced('word/footnotes.xml', /NOTE/g, '</w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>q</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t>');
+    const back = await imported(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a comment whose replies are long gives no warning', async () => {
+    const reply = '\n  {>>@bob (2024-01-01 12:00) | ' + 'word '.repeat(60_000).trim() + '<<}';
+    const markdown = '<!-- c -->\n\n{==a==}{>>@ann (2024-01-01 12:00) | b' + reply + reply + '\n<<}\n';
+    expect((await imported(await exported(markdown))).warnings).toEqual([]);
+  });
+
+  test('beside links to more than a million characters is warned of by them', async () => {
+    const docx = await planted(await exported('MARK' + ' [a](https://e.com/LONG) b'.repeat(700) + '\n'), '<!-- a -->');
+    const zip = await JSZip.loadAsync(docx);
+    const part = 'word/_rels/document.xml.rels';
+    zip.file(part, (await zip.file(part)!.async('string')).replace(/LONG/g, '*a*'.repeat(500)));
+    const back = await imported(await zip.generateAsync({ type: 'uint8array' }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
   test('in a paper of tables that export parses many times gives no warning', async () => {
     const table = '|' + ' h |'.repeat(100) + '\n|' + ' --- |'.repeat(100) + '\n' + ('|' + ' 1.23 |'.repeat(100) + '\n').repeat(140);
     put('paper/a.md', 'Methods.\n');
