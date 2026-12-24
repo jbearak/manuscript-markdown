@@ -5024,30 +5024,22 @@ export function hasCitations(source: string): boolean {
 }
 
 /** The paths of the images export reads in `source`, a paper import writes,
- *  from its folder, and its link definitions, as convertMdToDocx parses it:
- *  with its sections, `files` by their paths from that folder, in place, as
- *  one that goes on a list item reads as code by itself. Only those files
- *  are read, from here, none from the disk. */
+ *  from its folder, and its link definitions, with its sections in place,
+ *  `files` by their paths from that folder. Only those files' text
+ *  is read, from here, and no file on the disk. */
 export function imagesRead(source: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: string[] } {
   // A folder of its own, as reading an include follows links on the disk
   const root = resolve('/' + crypto.randomUUID());
-  const embeds = files?.size ? preprocessEmbedsTracked(source, {
-    readFile: path => {
-      const text = files.get(relative(root, path).split(sep).join('/'));
-      return text === undefined ? null : new TextEncoder().encode(text);
+  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
+    documentPath: resolve(root, 'paper.md'),
+    embedResolver: {
+      readFile: path => {
+        const text = files?.get(relative(root, path).split(sep).join('/'));
+        return text === undefined ? null : new TextEncoder().encode(text);
+      },
+      resolveRelative: (base, path) => resolve(dirname(base), path),
     },
-    resolveRelative: (base, path) => resolve(dirname(base), path),
-  }, resolve(root, 'paper.md'), 0, { trackMarkdown: true }) : undefined;
-  const text = embeds?.output ?? normalizeNewlines(source);
-  const markers = new Map((embeds?.markdownEmbeds?.sections ?? []).flatMap(({ id }) => [[sectionMarker(id), {}], [sectionMarker(id, true), {}]]));
-  const { body } = parseFrontmatter(text);
-  const { cleaned, definitions: notes, lines, starts } = extractFootnoteDefinitions(body);
-  // The line of `text` each line of the body comes from
-  const bodyLine = lineCount(text.slice(0, text.length - body.length)) - 1;
-  const parse = (part: string, from: LineMap, inNote: boolean, links?: Record<string, unknown>) => {
-    const grid = preprocessGridTablesWithSourceMap(part);
-    return parseMd(grid.output, undefined, false, embeds && { text, lines: throughLines(withEnd(grid.lines, lineCount(part)), from), folders: embeds.folders, markers }, links, undefined, inNote);
-  };
+  });
   const images = new Set<string>();
   const definitions: string[] = [];
   const visit = (runs: MdRun[] | undefined): void => {
@@ -5058,21 +5050,22 @@ export function imagesRead(source: string, files?: ReadonlyMap<string, string>):
       visit(run.newRuns);
     }
   };
-  const read = (tokens: MdToken[], links?: Record<string, unknown>) => {
-    for (const token of tokens) {
+  const read = (parsed: MdToken[], links?: Record<string, unknown>) => {
+    for (const token of parsed) {
       visit(token.runs);
       visit(token.tableCaption?.runs);
       for (const row of token.rows ?? []) for (const cell of row.cells) visit(cell.runs);
     }
-    for (const [label, link] of Object.entries(linkDefinitionsOf.get(tokens) ?? {})) {
+    for (const [label, link] of Object.entries(linkDefinitionsOf.get(parsed) ?? {})) {
       const { href } = link as { href: string };
       if (!links || !Object.hasOwn(links, label)) definitions.push('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
     }
   };
-  const tokens = parse(cleaned, lines.map(line => line + bodyLine), false);
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
-  for (const [label, note] of notes) read(parse(note, sameLines(lineCount(note)).map(line => line + starts.get(label)! + bodyLine), true, links), links);
+  for (const [label, note] of footnoteDefs) {
+    read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
+  }
   return { images, definitions };
 }
 
@@ -5284,10 +5277,10 @@ const MAX_DOCUMENT_IMAGE_BYTES = 512 * 1_048_576;
 /** The longest template sectPr export copies into its sections (see convertMdToDocx) */
 export const MAX_TEMPLATE_SECTPR = 8192;
 
-export async function convertMdToDocx(
-  source: string,
-  options?: MdToDocxOptions
-): Promise<MdToDocxResult> {
+/** The paper as export parses it, its sections and tables in place, before
+ *  it writes anything. Import reads the Markdown it wrote so too (see
+ *  imagesRead). */
+function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolver' | 'documentPath' | 'maxDtaFileSize'> | undefined) {
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
   const normalized = normalizeNewlines(source);
@@ -5415,6 +5408,14 @@ export async function convertMdToDocx(
     : 0;
   const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
+  return { normalized, written, manuscript, markers, frontmatter, fieldOrder, frontmatterWarnings, unusedFrontmatter, frontmatterBlankLines, fontOverrides, isInsetMode, codeBlockConfig, bodyWithoutFootnotes, footnoteDefs, parseWarnings, embedDirectives, noteSources, unformattedNotes, tokens };
+}
+
+export async function convertMdToDocx(
+  source: string,
+  options?: MdToDocxOptions
+): Promise<MdToDocxResult> {
+  const { normalized, written, manuscript, markers, frontmatter, fieldOrder, frontmatterWarnings, unusedFrontmatter, frontmatterBlankLines, fontOverrides, isInsetMode, codeBlockConfig, bodyWithoutFootnotes, footnoteDefs, parseWarnings, embedDirectives, noteSources, unformattedNotes, tokens } = parsePaper(source, options);
   promoteMermaidDiagrams(tokens, parseWarnings, frontmatter.diagramFont);
 
   // Number quote groups and collect the source spacing parseMd recorded on them

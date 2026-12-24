@@ -7768,9 +7768,10 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
 function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
-  const known = new Set([...placed, ...paths].filter(path => !/[\\:]|^\/\//.test(path)).map(path => posix.normalize(path)));
+  const other = /[\\:]|^\/\//;
+  const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
   const { images, definitions } = imagesRead(markdown, files);
-  for (const path of images) if (!known.has(posix.normalize(path))) paths.add(path);
+  for (const path of images) if (other.test(path) || !known.has(posix.normalize(path))) paths.add(path);
   pushAll(others, definitions);
 }
 

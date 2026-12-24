@@ -262,6 +262,21 @@ describe('an imported picture', () => {
   test('brought in by hidden text is warned of by the path Windows reads, whatever another path would lead to', async () => {
     const back = await imported(await planted(await exported('x MARK y\n'), '![a](ab:x\\y/../..\\secret.png)\u200B<!-- a -->![S](..\\secret.png)'));
     expect(back.warnings.join()).toContain('no file is there: ..\\secret.png.');
+    // On Windows the first is the x.png above the folder, not the picture in it
+    put('x.png', PNG);
+    put('paper/x.png', PNG);
+    const same = await imported(await planted(await exported('![A](x.png)\n\nx MARK y\n'), '<!-- a --><img src="..\\a/../x.png">'));
+    if (process.platform === 'win32') expect(same.warnings.join()).toContain('Check that you want them there: ..\\a/../x.png.');
+    else expect(same.warnings).toEqual([]);
+  });
+
+  test.each([
+    ['takes out the note of a missing key', '- i\n\nCitation data for @k was not found in the bibliography file.\n\n    ![S](../secret.png)'],
+    ['puts a table in', '<table><tr><td>x</td></tr></table>\n<!-- embed: none.csv -->\n![S](../secret.png)'],
+  ])('brought in by hidden text once export %s before it is said to be outside the folder', async (_step, hidden) => {
+    put('secret.png', PNG);
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + hidden));
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
   test('that a link definition alone in hidden text could name is warned of', async () => {
