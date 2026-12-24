@@ -2,7 +2,7 @@
 
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, type MarkdownRegions } from './code-regions';
 import { criticSpanAt } from './inline-syntax';
-import { countBlockTokens } from './parse-limits';
+import { countBlockTokens } from './read-limits';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;

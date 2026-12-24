@@ -1,4 +1,4 @@
-import { couldNotRead } from './parse-limits';
+import { couldNotRead } from './read-limits';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';

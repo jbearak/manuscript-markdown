@@ -1,3 +1,4 @@
+import { readsTagFrom, readsTags } from './read-limits';
 import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
 import { decodeHtmlAttribute, decodeHtmlCharacterReferences as decodeHtmlEntities } from './html-entities';
 import {
@@ -170,6 +171,8 @@ function linkHref(attrs: string): string | undefined {
 const RAW_TEXT_AT = new RegExp(RAW_TEXT_START + '[\\s\\S]*?<\\/\\1\\s*>', 'iy');
 const RAW_TEXT_START_AT = new RegExp(RAW_TEXT_START, 'iy');
 const TAG_AT = new RegExp(HTML_TAG, 'y');
+// Its name, as HTML_TAG_BODY's
+const TAG_NAME_AT = /<\/?[A-Za-z][^\s/<>]*/y;
 
 /** The piece of `html` at `at`, as the browser reads it: a comment, or an
  *  element whose text is no HTML, whole, to its end, so that a tag in it is
@@ -184,6 +187,8 @@ export function htmlPieceAt(html: string, at: number): { end: number; kind: 'com
   COMMENT_AT.lastIndex = at;
   if (COMMENT_AT.test(html)) return { end: COMMENT_AT.lastIndex, kind: 'comment' };
   if (html.startsWith('<!--', at)) return { end: html.length, kind: 'comment', rest: true };
+  TAG_NAME_AT.lastIndex = at;
+  if (TAG_NAME_AT.test(html)) readsTagFrom(html, TAG_NAME_AT.lastIndex);
   RAW_TEXT_AT.lastIndex = at;
   if (RAW_TEXT_AT.test(html)) return { end: RAW_TEXT_AT.lastIndex, kind: 'raw' };
   RAW_TEXT_START_AT.lastIndex = at;
@@ -578,6 +583,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base
   // Tokenize the HTML into tags, comments, and text segments. A tag's
   // quoted attribute can hold a > or a <!--. An element whose text is no
   // HTML, as a <script>, is text, as its tags were, and a <!-- in it too.
+  readsTags(cellHtml, /<\/?\w+/g);
   const tagRegex = new RegExp(HTML_COMMENT_OR_REST + '|' + RAW_TEXT_START + '([\\s\\S]*?)(?:<\\/\\1\\s*>|$)|<(\\/?)(\\w+)\\b(' + HTML_ATTRS + ')>', 'gi');
   let lastIndex = 0;
   let match: RegExpExecArray | null;

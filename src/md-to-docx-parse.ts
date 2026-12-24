@@ -38,7 +38,8 @@ import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
 import { styleFence } from './style-fence';
-import { couldNotRead, countsTokens } from './parse-limits';
+import { countsTokens } from './parse-limits';
+import { couldNotRead } from './read-limits';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---

@@ -24,7 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { hasEndlessLine, mayReadUnlike, withParseLimits } from './parse-limits';
+import { hasEndlessLine, withParseLimits } from './read-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -7794,7 +7794,7 @@ function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed
     for (let k = 0; k < text.length; k++) if (text[k] === '\n' || text[k] === '<') marks += times;
   }
   if (length > 10_000_000 + unembedded.length + 100 * (items + cells) || marks > 700_000 + 6 * (items + cells)
-    || texts.some(([text]) => mayReadUnlike(text) || hasEndlessLine(text))) {
+    || texts.some(([text]) => hasEndlessLine(text))) {
     unembedded.unread = true;
     return;
   }

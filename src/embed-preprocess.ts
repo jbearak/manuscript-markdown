@@ -21,7 +21,8 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
-import { couldNotRead, countsTokens } from './parse-limits';
+import { countsTokens } from './parse-limits';
+import { couldNotRead } from './read-limits';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,

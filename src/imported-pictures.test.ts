@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { couldNotRead, withParseLimits } from './parse-limits';
+import { couldNotRead, withParseLimits } from './read-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -454,18 +454,19 @@ describe('an imported picture', () => {
     ['a tag of them, with a < and a > in a value', '<b x="<>"' + ' a'.repeat(700_000) + ' y="`">![S](../secret.png)`'],
     ['a tag of them, with a > in values between', '<b' + (' a'.repeat(140_000) + ' x=">"').repeat(6) + ' y="`">![S](../secret.png)`'],
     ['a tag of them, with an = and a quote in a value', '<b x=">=\'"' + ' a'.repeat(700_000) + ' y="\'" z="`">![S](../secret.png)`'],
-    ['a tag of them, on lines of an embedded table', '\n\n<table>\n<tr><td><xmp' + (' a'.repeat(500) + '\n').repeat(1100) + '></table></xmp>\n\n` ![S](../secret.png) </td></tr></table>\n` z\n\n<!-- embed: m.md tables-only=true -->'],
+    ['a tag of them, on lines of an embedded table', '\n\n<table>\n<tr><td><xmp' + (' a'.repeat(500) + '\n').repeat(400) + '></table></xmp>\n\n` ![S](../secret.png) </td></tr></table>\n` z\n\n<!-- embed: m.md tables-only=true -->'],
     ['a tag of them, whose > starts a line', '\n\nx <b' + (' a'.repeat(250_000) + '\n').repeat(3) + 'y="`"\n    >![S](../secret.png)`'],
     ['a tag of them in a quote, whose > starts a line', '\n\n> x <b' + (' a'.repeat(250_000) + '\n> ').repeat(3) + 'y="`"\n>     >![S](../secret.png)`'],
     ['a tag of a data URI outside quotes', '\n\n<img a=data:,' + 'a'.repeat(1_400_000) + ' src="../secret.png">'],
-    ['a tag of them, with a quote in its name', '\n\n<table>\n<tr><td><b\'' + (' a'.repeat(450) + '\n').repeat(1300) + ' x="</table>">\n\n` ![S](../secret.png) </td></tr></table>\n` z\n\n<!-- embed: m.md tables-only=true -->'],
+    ['a tag of them, with a quote in its name', '\n\n<table>\n<tr><td><b\'' + (' a'.repeat(450) + '\n').repeat(400) + ' x="</table>">\n\n` ![S](../secret.png) </td></tr></table>\n` z\n\n<!-- embed: m.md tables-only=true -->'],
+    ['a tag of them in a quote, with no-break spaces', '\n\n> <img src="https://e.com/a.png">\n> <b' + (' a'.repeat(450) + '\n>\u00a0').repeat(400) + ' x="<!--"> <img src="../secret.png">'],
     ['an equation of hundreds of thousands of characters', '\n\n- > b $' + 'a'.repeat(900_000) + '$ c\\\nplain\n\n     ![S](../secret.png)'],
     ['a grid table\'s border of a million columns', '\n\n+' + '-+'.repeat(1_000_000) + '\n| ` ![S](../secret.png) |\n+-+\n\n`'],
     ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
   ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);
-    const back = await imported(await planted(await exported('Intro MARK\n'), '<!-- a -->' + hidden));
-    expect(back.warnings.join()).toMatch(/them there: \.\.\/secret|hides more Markdown than import checks/);
+    const back = await imported(await planted(await exported(hidden.startsWith('\n') ? 'MARK\n' : 'Intro MARK\n'), '<!-- a -->' + hidden));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('beside a grid table of one column and millions of other bars is warned of by them', async () => {
@@ -493,6 +494,15 @@ describe('an imported picture', () => {
     expect(() => withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => { couldNotRead(); return 1; })).toThrow('more than');
     couldNotRead();
     expect(withParseLimits({ block: 1, blocks: 1, inline: 1 }, () => 1)).toBe(1);
+  });
+
+  test.each([
+    ['after a <', 'Where $a<b$ holds and n<N.\n\n![A](DATA)\n\n<!-- c -->\n\nThe *p* > 0.05.\n'],
+    ['in a line with a <', '<!-- c -->\n\nWhere a<b ![A](DATA) > c\n'],
+    ['in a tag with a < and a > in a value', '<!-- c -->\n\n<img alt="Children < 5 years, p > 0.05" width="300" src="DATA">\n'],
+  ])('of a long data URI %s gives no warning', async (_what, markdown) => {
+    const back = await imported(await exported(markdown.replace('DATA', () => 'data:image/png;base64,' + randomBytes(300_000).toString('base64'))));
+    expect(back.warnings).toEqual([]);
   });
 
   test('of a data URI of millions of characters gives no warning', async () => {
