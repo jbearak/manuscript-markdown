@@ -1,4 +1,3 @@
-import { countTable, readsTagFrom, readsTags } from './read-limits';
 import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
 import { decodeHtmlAttribute, decodeHtmlCharacterReferences as decodeHtmlEntities } from './html-entities';
 import {
@@ -171,8 +170,6 @@ function linkHref(attrs: string): string | undefined {
 const RAW_TEXT_AT = new RegExp(RAW_TEXT_START + '[\\s\\S]*?<\\/\\1\\s*>', 'iy');
 const RAW_TEXT_START_AT = new RegExp(RAW_TEXT_START, 'iy');
 const TAG_AT = new RegExp(HTML_TAG, 'y');
-// Its name, as HTML_TAG_BODY's
-const TAG_NAME_AT = /<\/?[A-Za-z][^\s/<>]*/y;
 
 /** The piece of `html` at `at`, as the browser reads it: a comment, or an
  *  element whose text is no HTML, whole, to its end, so that a tag in it is
@@ -187,8 +184,6 @@ export function htmlPieceAt(html: string, at: number): { end: number; kind: 'com
   COMMENT_AT.lastIndex = at;
   if (COMMENT_AT.test(html)) return { end: COMMENT_AT.lastIndex, kind: 'comment' };
   if (html.startsWith('<!--', at)) return { end: html.length, kind: 'comment', rest: true };
-  TAG_NAME_AT.lastIndex = at;
-  if (TAG_NAME_AT.test(html)) readsTagFrom(html, TAG_NAME_AT.lastIndex, 'characters');
   RAW_TEXT_AT.lastIndex = at;
   if (RAW_TEXT_AT.test(html)) return { end: RAW_TEXT_AT.lastIndex, kind: 'raw' };
   RAW_TEXT_START_AT.lastIndex = at;
@@ -347,7 +342,6 @@ function extractHtmlTableCells(rowHtml: string, comments: string[], base: number
   // Nested table-cell tags are not supported; this matches flat <th>/<td> content only.
   // Not one in a comment, as for a table (see extractHtmlTables).
   for (const cell of htmlElements(rowHtml, /^<(th|td)(?=[\s/>])/i, comments, NEXT_CELL)) {
-    countTable(1.5);
     const isHeader = cell.name.toLowerCase() === 'th';
     const attrs = cell.attrs;
     const style = extractAttr(attrs, 'style');
@@ -482,7 +476,6 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base
   // which don't, kept as each run is added, as a cell can hold many comments
   let shown = -1;
   const pushRun = (run: HtmlTableRun) => {
-    countTable(0.5);
     runs.push(run);
     if (run.type !== 'html_comment') shown = runs.length - 1;
   };
@@ -585,7 +578,6 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base
   // Tokenize the HTML into tags, comments, and text segments. A tag's
   // quoted attribute can hold a > or a <!--. An element whose text is no
   // HTML, as a <script>, is text, as its tags were, and a <!-- in it too.
-  readsTags(cellHtml, /<\/?\w+/g, 'characters');
   const tagRegex = new RegExp(HTML_COMMENT_OR_REST + '|' + RAW_TEXT_START + '([\\s\\S]*?)(?:<\\/\\1\\s*>|$)|<(\\/?)(\\w+)\\b(' + HTML_ATTRS + ')>', 'gi');
   let lastIndex = 0;
   let match: RegExpExecArray | null;

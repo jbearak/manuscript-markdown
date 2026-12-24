@@ -2,7 +2,6 @@
 
 import { computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, type MarkdownRegions } from './code-regions';
 import { criticSpanAt } from './inline-syntax';
-import { countBlockTokens } from './read-limits';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;
@@ -21,9 +20,6 @@ export interface GridTableData {
  * shape is checked here, once, for every reader: a row without cells, or a
  * cell that isn't a string, threw out of the preview's render */
 export function decodeGridPlaceholder(b64: string): GridTableData | null {
-  // Only as base64 is written: Node and Bun skip or read other characters
-  // differently, so an import in one could miss an image the other exports
-  if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return null;
   let data: unknown;
   try {
     data = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
@@ -262,14 +258,8 @@ export function preprocessGridTablesWithSourceMap(markdown: string, sources?: Gr
       // Validate: must start and end with separator, have at least 3 lines
       if (tableLines.length >= 3 && GRID_TABLE_SEPARATOR_RE.test(tableLines[tableLines.length - 1].trim())) {
         const rows: GridRowSource[] | undefined = sources && [];
-        // Before it's read, in a code block too, as each of its lines takes a
-        // string for each column, about four of them as much as a token, as
-        // much as one for each other | in it, and some for each character
-        const columns = tableLines[0].split('+').length - 2;
-        for (const line of tableLines) if (line.trimStart().startsWith('|')) countBlockTokens(result, columns / 4 + line.length / (/[^\0-\x7f]/.test(line) ? 8 : 16) + Math.max(0, line.split('|').length - 2 - columns));
         const parsed = parseGridTable(tableLines, rows);
         if (parsed && parsed.rows.length > 0 && !inBlock(lineOffsets[start], lineOffsets[i - 1] + lines[i - 1].length)) {
-          countBlockTokens(result, 3 * parsed.rows.length * parsed.rows[0].cells.length);
           if (rows) sources?.set(start, rows);
           const json = JSON.stringify(parsed);
           // Base64-encode to prevent cell content containing '-->' from

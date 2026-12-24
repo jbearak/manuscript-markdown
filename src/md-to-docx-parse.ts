@@ -38,8 +38,6 @@ import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
 import { styleFence } from './style-fence';
-import { countsTokens } from './parse-limits';
-import { couldNotRead } from './read-limits';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -1219,7 +1217,6 @@ export function createMarkdownIt(): MarkdownIt {
   md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(sectionReferenceLinks);
-  md.use(countsTokens);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
@@ -2683,7 +2680,6 @@ function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
  * resolves its reference links and images with, after its own definitions.
  */
 export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0): MdToken[] {
-  filePaths.clear();
   // Each line end as markdown-it reads it, a \r alone too, so the steps
   // before it, and the lines quotes' and comments' spacing reads, split
   // lines where its token maps do (see newlines.ts): the source's, where
@@ -3622,8 +3618,8 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         const kind = htmlBlockKind(htmlContent);
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
-          const gridData = decodeGridPlaceholder(b64);
           try {
+            const gridData = decodeGridPlaceholder(b64);
             if (!gridData) throw new Error('Not a grid table');
             const gridRows: MdTableRow[] = gridData.rows.map(row => ({
               cells: row.cells.map((cellText, ci) => ({
@@ -3641,7 +3637,6 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             if (gridData.colWidths) gridToken.gridSourceColWidths = gridData.colWidths;
             result.push(gridToken);
           } catch {
-            if (gridData) couldNotRead();
             // Invalid JSON — emit as regular HTML comment
             result.push({
               type: 'paragraph',
@@ -4645,19 +4640,9 @@ export function decodeXmlText(text: string): string {
 /** Markdown and HTML both use URLs, including when import has moved a
  * picture to another folder. Decode once, only for the file lookup. */
 function imageFilePath(src: string): string {
-  let path = filePaths.get(src);
-  if (path === undefined) {
-    path = src;
-    try { path = decodeURIComponent(src); }
-    catch { /* Keep malformed escapes literal. */ }
-    filePaths.set(src, path);
-  }
-  return path;
+  try { return decodeURIComponent(src); }
+  catch { return src; } // Keep malformed escapes literal.
 }
-
-/** The paths read in a parse, as thousands of images can name a few long
- *  definitions, whose path would be a copy for each */
-const filePaths = new Map<string, string>();
 
 /** Read a single tag's own attributes, as for table cells. An apostrophe
  *  in double quotes is text, and data-src or a title containing "width="

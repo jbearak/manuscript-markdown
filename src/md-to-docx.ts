@@ -6,9 +6,9 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { dirname, posix, resolve } from 'path';
+import { dirname, resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
-import { RESOLVED, type SectionFolders } from './markdown-embed-paths';
+import type { SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
@@ -25,9 +25,8 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
-import { LONGEST_PATH, copiedLength, copiesLeft, countNotes, dataLength } from './read-limits';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -5024,122 +5023,6 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
-/** A key two paths have if any disk may open one file by both: in one case
- *  and Unicode form, without characters that don't show, and as Windows
- *  reads them, with a \ as a /, and no drive, as in C:x.md, or last dots of a
- *  name. Paths a disk keeps apart can have one too. In lowercase first, as
- *  \u1e9e, which has no other capital, is \u00df, whose capitals are SS. */
-const anyDiskKey = (path: string) => posix.normalize(path.replace(/\\/g, '/').replace(/(?<=^|\/)[a-z]:/gi, '')).normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD')
-  .replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/(?<![. ])[. ]+(?=\/|$)/g, '');
-
-/** The paths of the images export reads in `source`, a paper import writes
- *  to `parent`, from its folder, with its sections in place, `files` by their
- *  paths from that folder. And other Markdown export reads that import never
- *  writes, which hidden text brought in: link definitions, and includes of a
- *  section by another spelling, as S/1.md for s/1.md, or more often than its
- *  `uses`, the times import wrote it. Those aren't followed, as what they
- *  open depends on the disk, and a few that each repeat the next would make
- *  gigabytes. Only those files' text is read, from here, and no file on the
- *  disk. */
-export function imagesRead(source: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): { images: Set<string>; others: Set<string> } {
-  // The paper too, whose own tables it can embed. No section has its name.
-  const paper = resolve(parent);
-  const sections = new Map<string, { text: string; left: number }>([...files ?? []].map(([path, text]) => [resolve(dirname(paper), path), { text, left: uses?.get(path) ?? 1 }]));
-  sections.set(paper, { text: source, left: 0 });
-  const images = new Set<string>();
-  const others = new Set<string>();
-  const visit = (runs: MdRun[] | undefined): void => {
-    for (const run of runs ?? []) {
-      if (run.type === 'image' && run.imageSrc) images.add(run.imageSrc);
-      visit(run.innerRuns);
-      visit(run.oldRuns);
-      visit(run.newRuns);
-    }
-  };
-  const read = (parsed: MdToken[], links?: Record<string, unknown>) => {
-    for (const token of parsed) {
-      visit(token.runs);
-      visit(token.tableCaption?.runs);
-      for (const row of token.rows ?? []) for (const cell of row.cells) visit(cell.runs);
-    }
-    for (const [label, link] of Object.entries(linkDefinitionsOf.get(parsed) ?? {})) {
-      const { href } = link as { href: string };
-      if (!links || !Object.hasOwn(links, label)) others.add('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
-    }
-  };
-  const byKey = new Map<string, string[]>();
-  for (const path of sections.keys()) byKey.set(anyDiskKey(path), [...byKey.get(anyDiskKey(path)) ?? [], path]);
-  // The include or embed export reads, and the section it follows
-  let written = '';
-  let following: string | undefined;
-  // The text of files whose tables alone are embedded, which are read at each
-  // embed, as HTML with a blank line in it can end there. Those are cheap to
-  // write, so after each file's first, past this in all, they're reported,
-  // not read.
-  let tablesLeft = copiesLeft();
-  const tablesRead = new Set<string>();
-  let tables = false;
-  let stopped = false;
-  const reportTables = () => { others.add('<!-- embed: ' + written + ' tables-only=true -->'); };
-  let textLength = 0, data = 0;
-  for (const { text, left } of sections.values()) {
-    textLength += text.length * Math.max(1, left);
-    data += dataLength(text);
-  }
-  // What each file's text takes, as an include, and what tables write, with
-  // their images' data again and again, which countHtml counts
-  const embedsLeft = textLength - source.length + copiesLeft() + 100 * data;
-  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
-    documentPath: paper,
-    embedResolver: {
-      resolveRelative: (base, path) => {
-        written = path;
-        // Import never writes a longer one
-        if (path.length <= LONGEST_PATH) return resolve(dirname(base), path);
-        others.add('<!-- include: ' + path + ' -->');
-        return dirname(paper);
-      },
-      follows: (path, within) => {
-        const section = sections.get(path);
-        following = section && section.left-- > 0 ? path : undefined;
-        // But not one that can only be circular, which export doesn't read
-        // and import writes back
-        if (following === undefined && (section || byKey.get(anyDiskKey(path))?.some(file => file !== paper && !within.has(file)))) others.add('<!-- include: ' + written + ' -->');
-        return following !== undefined;
-      },
-      readFile: path => {
-        const section = sections.get(path);
-        tables = path !== following;
-        following = undefined;
-        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= copiedLength(section.text)) >= 0))) {
-          if (tables) tablesRead.add(path);
-          return new TextEncoder().encode(section.text);
-        }
-        if (section || byKey.has(anyDiskKey(path))) reportTables();
-        return null;
-      },
-      // Past the limits below, which a section's text counts toward too
-      unread: error => {
-        // By the reason, after the path, which can have any words in it
-        if (!error.slice(error.lastIndexOf(' \u2014 ')).includes('more than')) return;
-        stopped = true;
-        if (tables) reportTables();
-        else others.add('<!-- include: ' + written + ' -->');
-      },
-    },
-  // What the tables write can be thousands of times their text, as a link's
-  // definition in each cell. Those import writes are a few times theirs, and
-  // have no more cells and lines than characters.
-  }, { left: 100_000 + 10 * textLength, text: Math.min(2_000_000 + 10 * textLength + 100 * data, embedsLeft), scan: 50_000_000 });
-  read(tokens);
-  const links = linkDefinitionsOf.get(tokens);
-  countNotes(footnoteDefs.size);
-  for (const [label, note] of footnoteDefs) {
-    read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
-  }
-  return { images, others };
-}
-
 /** A note reference or a citation that becomes a field, as generateRuns
  *  reaches it (see prescanCitations) */
 type Reached = { label: string; tracked: boolean } | { keys: string[] };
@@ -5348,17 +5231,17 @@ const MAX_DOCUMENT_IMAGE_BYTES = 512 * 1_048_576;
 /** The longest template sectPr export copies into its sections (see convertMdToDocx) */
 export const MAX_TEMPLATE_SECTPR = 8192;
 
-/** The paper as export parses it, its sections and tables in place, before
- *  it writes anything. Import reads the Markdown it wrote so too (see
- *  imagesRead). */
-function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolver' | 'documentPath' | 'maxDtaFileSize'> | undefined, cellBudget?: EmbedBudget) {
+export async function convertMdToDocx(
+  source: string,
+  options?: MdToDocxOptions
+): Promise<MdToDocxResult> {
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
   const normalized = normalizeNewlines(source);
   // Read the assembled paper once, before collecting notes, citations,
   // captions or section fences. Only the parent contributes frontmatter.
   const embeds = options?.embedResolver && options.documentPath && HAS_EMBED.test(normalized)
-    ? preprocessEmbedsTracked(normalized, options.embedResolver, options.documentPath, 0, { maxDtaFileSize: options.maxDtaFileSize, trackMarkdown: true, cellBudget })
+    ? preprocessEmbedsTracked(normalized, options.embedResolver, options.documentPath, 0, { maxDtaFileSize: options.maxDtaFileSize, trackMarkdown: true })
     : undefined;
   const written = embeds?.output ?? normalized;
   const manuscript = embeds?.markdownEmbeds;
@@ -5402,9 +5285,8 @@ function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolve
     // A note's line, and the line end after it
     .filter((_part, k) => !notes?.has((k - k % 2) / 2))
     .join('');
-  // From each run's first line end alone, not from each of them
-  const trailingBlankLines = /(?<!\n)\n{3,}$/.exec(joinedBody);
-  const bodyStripped = joinedBody.replace(/(?<!\n)\n{3,}$/, '\n'); // trim trailing excess blank lines from removed block
+  const trailingBlankLines = /\n{3,}$/.exec(joinedBody);
+  const bodyStripped = joinedBody.replace(/\n{3,}$/, '\n'); // trim trailing excess blank lines from removed block
   // For each line of the body as it goes to parseMd, and one past the last,
   // the line of the Markdown it comes from (see line-map.ts), after the
   // frontmatter, without the notes' lines, the notes' definitions, and the
@@ -5480,14 +5362,6 @@ function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolve
     : 0;
   const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
-  return { normalized, written, manuscript, markers, frontmatter, fieldOrder, frontmatterWarnings, unusedFrontmatter, frontmatterBlankLines, fontOverrides, isInsetMode, codeBlockConfig, bodyWithoutFootnotes, footnoteDefs, parseWarnings, embedDirectives, noteSources, unformattedNotes, tokens };
-}
-
-export async function convertMdToDocx(
-  source: string,
-  options?: MdToDocxOptions
-): Promise<MdToDocxResult> {
-  const { normalized, written, manuscript, markers, frontmatter, fieldOrder, frontmatterWarnings, unusedFrontmatter, frontmatterBlankLines, fontOverrides, isInsetMode, codeBlockConfig, bodyWithoutFootnotes, footnoteDefs, parseWarnings, embedDirectives, noteSources, unformattedNotes, tokens } = parsePaper(source, options);
   promoteMermaidDiagrams(tokens, parseWarnings, frontmatter.diagramFont);
 
   // Number quote groups and collect the source spacing parseMd recorded on them

@@ -21,10 +21,8 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
-import { countsTokens } from './parse-limits';
-import { copiedLength, copiesLeft, couldNotRead, countCopied, countHtml, readingBack, tooMuch } from './read-limits';
 
-const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
+const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
 // but each line break starts a new line. Keep the generated HTML on one
 // line even for consecutive breaks, which would end its Markdown block.
@@ -46,10 +44,9 @@ interface TableEnvironment {
 }
 
 // One short reference can copy a long URL and title into every cell.
-// Charge those attributes before the renderer escapes and copies them, for
-// import's reading back as long as they're escaped.
+// Charge those attributes before the renderer escapes and copies them.
 sharedMarkdownIt.renderer.rules.link_open = (tokens, idx, options, env: TableEnvironment, renderer) => {
-  for (const [, value] of tokens[idx].attrs ?? []) env.linkCharsLeft -= (readingBack() ? escapeHtml(value) : value).length;
+  for (const [, value] of tokens[idx].attrs ?? []) env.linkCharsLeft -= value.length;
   if (env.linkCharsLeft < 0) throw new Error(TOO_MUCH_EMBED_TEXT);
   return renderer.renderToken(tokens, idx, options);
 };
@@ -96,11 +93,6 @@ export interface EmbedResolver {
    *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
-  /** Whether to put a Markdown section in place, where not all are (see
-   *  imagesRead), by the files the include is in */
-  follows?(absolutePath: string, within: ReadonlySet<string>): boolean;
-  /** Told why an embed can't be read */
-  unread?(error: string): void;
   /** When the file was last changed, in milliseconds, or undefined where
    *  it can't be found, for a values file's from= (see values.ts) */
   modifiedTime?(absolutePath: string): number | undefined;
@@ -151,9 +143,6 @@ export interface EmbedBudget {
   left: number;
   input?: number;
   text?: number;
-  /** The characters looked through for the ends of HTML tables in HTML
-   *  blocks, from the start of each. Import limits these (see imagesRead) */
-  scan?: number;
 }
 
 /** The most table cells and line breaks all of a document's embeds
@@ -728,8 +717,6 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
       } else {
         // A one-sided substitution reads as a deletion or insertion.
         const separator = span.kind === 'substitution' ? span.separator : undefined;
-        // Its end can have the name of whose change it is
-        countCopied(span.contentStart - start + span.end - span.contentEnd);
         output.push(src.slice(start, span.contentStart), separator !== undefined && separator < piece.from ? '~>' : '',
           text, separator !== undefined && separator >= piece.to ? '~>' : '', src.slice(span.contentEnd, span.end));
       }
@@ -854,7 +841,6 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       } else {
         let expanded: string;
         if ('error' in loaded) {
-          resolver.unread?.(loaded.error);
           // R not being allowed is easily missed in a long paper
           if ((full || isRds(directive.path)) && !options?.forOtherTools) warnings.push(loaded.error);
           // Preserve a missing section as a hidden directive. An error
@@ -864,14 +850,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           } else if (full && options?.trackMarkdown) {
             // A shortcode would show in Word, so it goes as the comment
             const hidden = asComment(comment);
-            countCopied(folder.length);
             expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(hidden, folder + '/' + directive.path) : hidden;
           } else {
             expanded = options?.wordCount ? '' : errorHtml(loaded.error);
           }
         } else {
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
-          countCopied(folder.length);
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
           const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
@@ -879,7 +863,6 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             // None of this file's rendered text enters the document.
             budget.text = textBefore;
             const { error } = embedError(directive, TOO_MANY_CELLS);
-            resolver.unread?.(error);
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
@@ -887,7 +870,6 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
-        countHtml(expanded);
         expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
@@ -1007,14 +989,13 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
     if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
-    if (resolver.follows && !resolver.follows(absolutePath, active)) return embedError(directive, 'file not found');
   }
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
   // the largest .dta, where a setting allows a larger one
   const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (maxDtaFileSize ?? 0)) };
-  const text: TextBudget = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT, scan: budget.scan };
+  const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
   // that runs out of space partway through inflation.
@@ -1087,13 +1068,11 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         return { error: 'Error: unsupported embed format: ' + ext };
     }
   } catch (e) {
-    if (e instanceof RangeError) couldNotRead();
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);
   } finally {
     budget.input = input.left;
     budget.text = text.left;
-    budget.scan = text.scan;
   }
 }
 
@@ -1115,18 +1094,17 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
  *
  * Returns a string of directive comments and HTML tables.
  */
-function resolveMdTables(content: string, text: TextBudget): string {
+function resolveMdTables(content: string, text: { left: number }): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const { blocks, references } = extractTableBlocks(content, text);
+  const { blocks, references } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
   // CommonMark §§4.7 and 6.3. A definition anywhere in the embedded
   // file can supply a cell's link, even after the last table.
-  const linkCharsLeft = Math.min(text.left, copiesLeft());
-  const env: TableEnvironment = { references, linkCharsLeft };
+  const env: TableEnvironment = { references, linkCharsLeft: text.left };
   const outputParts: string[] = [];
   for (const block of blocks) {
     if (GRID_TABLE_SEPARATOR_RE.test(block.tableLines[0].trim()) && gridPaddingOutgrowsContent(block.tableLines)) {
@@ -1142,7 +1120,7 @@ function resolveMdTables(content: string, text: TextBudget): string {
     }
   }
 
-  text.left -= linkCharsLeft - env.linkCharsLeft;
+  text.left = env.linkCharsLeft;
   return outputParts.join('\n\n');
 }
 
@@ -1164,7 +1142,7 @@ function resolveMdTables(content: string, text: TextBudget): string {
  *  HTML blocks. And whether an embed, at a line's start, in place of a
  *  line, which ends the list the line is in, leaves the code and HTML
  *  blocks after it as they are (see endsListInPlace) */
-function literalLines(lines: string[], includeTables = false, budget?: TextBudget): LiteralLines {
+function literalLines(lines: string[], includeTables = false): LiteralLines {
   const text = lines.join('\n');
   const regions = computeMarkdownRegions(text,
     { inlineCode: false, html: 'all', literalHtml: exportsLiterally, includeLists: true, includeTables, exportQuotes: true,
@@ -1176,7 +1154,6 @@ function literalLines(lines: string[], includeTables = false, budget?: TextBudge
     if (isInsideCodeRegion(starts[line], blockCodeRegions)) return 'code';
     const region = regionAt(starts[line], literalHtmlRegions);
     if (region && TABLE_START.test(lines[line].trim())) {
-      if (budget?.scan !== undefined && (budget.scan -= region.end - starts[line]) < 0) throw new Error('its tables nest more than import looks through');
       // An end tag as the table reader finds one, not one in a comment
       if (!region.endsAtItsEnd && htmlTableEnd(text.slice(starts[line], region.end), 0) === undefined) return 'table';
     }
@@ -1199,9 +1176,6 @@ function literalLines(lines: string[], includeTables = false, budget?: TextBudge
   return { at, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
-/** What an embed can still write, and look through (see EmbedBudget) */
-interface TextBudget { left: number; scan?: number }
-
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
 interface LiteralLines {
   references?: Record<string, unknown>;
@@ -1219,11 +1193,11 @@ interface TableBlock {
 /**
  * Scan markdown content and extract table blocks with their preceding directives.
  */
-function extractTableBlocks(content: string, budget?: TextBudget): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
+function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
   const lines = content.split('\n');
   const blocks: TableBlock[] = [];
   let pendingDirectives: string[] = [];
-  const literal = literalLines(lines, true, budget);
+  const literal = literalLines(lines, true);
   let hasNonTableContent = false;
   let i = 0;
 
@@ -1311,9 +1285,6 @@ function tableContentToHtml(tableContent: string, env: TableEnvironment): string
     return tableContent.trim();
   }
 
-  // Before import's reading back writes it, by the least it takes
-  if (readingBack() && copiedLength(tableContent) + 3 * (tableContent.match(/["&<>]/g)?.length ?? 0) > copiesLeft()) tooMuch();
-
   // Run through grid table preprocessor (converts grid tables to placeholders)
   const processed = preprocessGridTables(tableContent);
 
@@ -1325,7 +1296,6 @@ function tableContentToHtml(tableContent: string, env: TableEnvironment): string
 
   // Must be a pipe table — render via markdown-it
   const html = sharedMarkdownIt.render(processed, env);
-  if (copiedLength(html) > copiesLeft()) tooMuch();
 
   // A cell's inline HTML may include </table> in a comment or a
   // quoted value, just as in an embedded HTML table.

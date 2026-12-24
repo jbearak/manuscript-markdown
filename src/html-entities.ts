@@ -24,13 +24,11 @@ import { decodeHTML, decodeHTMLAttribute } from 'entities';
  *  a ; after them, which the browser reads by the longest name they start */
 export const HTML_CHARACTER_REFERENCE = '&#(?:[0-9]+|[xX][0-9a-fA-F]+);?|&[A-Za-z][A-Za-z0-9]*;?';
 
-// A numeric reference's digits, decimal, or hexadecimal after an x or X,
-// where there are more than seven, as fewer always fit the package's numbers.
-// Each match takes some 150 bytes, and a text can be millions of short ones.
-const NUMERIC_DIGITS_RE = /&#(?:([0-9]{8,})|([xX])([0-9a-fA-F]{8,}))/g;
+// A numeric reference's digits, decimal, or hexadecimal after an x or X
+const NUMERIC_DIGITS_RE = /&#(?:([0-9]+)|([xX])([0-9a-fA-F]+))/g;
 
-/** `text` with each long numeric reference's digits as few as read the same,
- *  which the entities package can take as a number, as it reads hundreds of digits
+/** `text` with each numeric reference's digits as few as read the same, which
+ *  the entities package can take as a number, as it reads hundreds of digits
  *  as past JavaScript's, so as no number, and throws: without its leading
  *  zeros, which don't count, and as one just past U+10FFFF where the rest
  *  would be past it, as the browser reads any such number as U+FFFD (the
@@ -39,6 +37,7 @@ function withBoundedNumbers(text: string): string {
 	if (!text.includes('&#')) return text;
 	return text.replace(NUMERIC_DIGITS_RE, (reference: string, decimal: string | undefined, x: string | undefined, hex: string | undefined) => {
 		const digits = (decimal ?? hex ?? '').replace(/^0+(?=.)/, '');
+		// Seven digits are fewer than the package's numbers hold, in either base
 		if (digits.length <= 7) return '&#' + (x ?? '') + digits;
 		return '&#' + (x ?? '') + (decimal === undefined ? '110000' : '1114112');
 	});

@@ -11,7 +11,6 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { posix } from 'path';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -20,18 +19,17 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
+import { closesItself, exposedText, filesNamed, type HiddenPlace } from './hidden-text';
 import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
-import { normalizeNewlines } from './newlines';
-import { LONGEST_PATH, TooMuchMarkdown, dataLength, withParseLimits } from './read-limits';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
-import { computeCodeRegions, computeMarkdownRegions, hasEndlessLine, isInsideCodeRegion } from './code-regions';
+import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
@@ -43,7 +41,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
@@ -1774,7 +1772,7 @@ export type ContentItem =
   // otherLineEnds: its hidden runs held a line end that isn't a line break
   // of Word's, as a line feed in their text, which Word shows as a space, or
   // a page or column break (see breakCommentLines)
-  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true }
+  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; changed?: true }
   // href and link: as text's, of a w:hyperlink around the picture or its
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
@@ -6398,7 +6396,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const payload = rest.replace(/^\u200B+/, '');
     if (payload.trimStart().startsWith('<!--')) {
       const end = afterComment(payload, payload.indexOf('<!--') + 4);
-      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {} });
+      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {}, ...revision ? { changed: true as const } : {} });
       rest = end === -1 ? '' : payload.slice(end);
     } else if (rest.startsWith('\u200B') && /^(?:!\[|<img\b)/i.test(rest.slice(1))) {
       const end = rest.indexOf('\u200B', 1);
@@ -7729,31 +7727,53 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 }
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and whether the
- *  document hides text, which may bring in others (see addHiddenImages), and
- *  how many paragraphs, table cells, items and notes it has */
-function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number; notes: number } {
+ *  readHiddenText), their paths from the paper's folder */
+function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): UnembeddedImages {
   const sources = new Set<string>();
-  let hidden = false;
-  let paragraphs = 0, cells = 0, count = 0;
-  const collect = (items: ContentItem[]): void => {
-    for (const item of items) {
-      // Not whitespace alone, as tabs that end a paragraph, which aren't written
-      if (item.type !== 'text' || /\S/.test(item.text)) count++;
-      if (item.type === 'para') paragraphs++;
-      if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
-      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'table') {
-        for (const row of item.rows) {
-          cells += row.cells.length;
-          for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+  const exposed = new Set<string>();
+  const files = new Set<string>();
+  const paragraph = (items: ContentItem[], place: HiddenPlace): void => {
+    if (!items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
+    const at: HiddenPlace = {
+      ...place, alone: items.every(item => item.type === 'html_comment' || isBlankText(item)),
+      change: items.some(item => 'revision' in item && !!item.revision || 'commentIds' in item && item.commentIds.size > 0
+        || item.type === 'html_comment' && !!item.changed || item.type === 'text' && !!item.formatting.highlight),
+    };
+    const addImage = (source: string) => { (closesItself(source, place) ? sources : exposed).add(source); };
+    for (let k = 0, first = true; k < items.length; k++) {
+      const item = items[k];
+      if (item.type === 'image' && item.markdown !== undefined) addImage(unembeddedImageMarkdown(item.markdown));
+      if (item.type === 'html_comment') {
+        // Side by side, as Word splits one
+        const texts: string[] = [];
+        for (let comment: ContentItem | undefined = item; comment?.type === 'html_comment'; comment = items[++k]) {
+          texts.push(markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell));
         }
+        k--;
+        const text = texts.join('').replace(/\u200B/g, '');
+        const { images, others } = exposedText(text, { ...at, first });
+        images.forEach(addImage);
+        for (const other of others) exposed.add(other);
+        for (const file of filesNamed(text)) files.add(file);
       }
+      first &&= isBlankText(item);
     }
   };
-  for (const items of [body, ...notes]) collect(items);
+  const collect = (content: ContentItem[], place: HiddenPlace): void => {
+    let from = 0, at = place;
+    for (let k = 0; k <= content.length; k++) {
+      const item = content[k];
+      if (item && item.type !== 'para' && item.type !== 'table') continue;
+      paragraph(content.slice(from, k), at);
+      from = k + 1;
+      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, indented: place.indented || !!(item.listMeta || item.listContinuation || item.blockquoteLevel) };
+      else if (item?.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p, { ...place, cell: true });
+    }
+  };
+  collect(body, {});
+  for (const note of notes) collect(note, { indented: true });
   const paths = new Set<string>();
-  const others: string[] = [];
+  const others: string[] = [...exposed];
   for (const source of sources) {
     const tokens = parseMd(source);
     const runs = tokens.length === 1 ? tokens[0].runs : [];
@@ -7763,59 +7783,7 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): Unembedd
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden, paragraphs, cells, items: count, notes: notes.length };
-}
-
-/** Adds to `unembedded` what else a crafted document's hidden text brings into
- *  the Markdown import writes, `markdown` and the sections' `files`: each
- *  image but those at `placed`, the paths import gave pictures, and what
- *  import never writes itself (see imagesRead). Read from the
- *  Markdown, as where the hidden text is decides whether export reads an
- *  image in it: a block that starts with a comment, as a figure commented
- *  out, hides what a paragraph or a heading shows. The hidden text alone
- *  can't tell, as a comment can end early, at a blank line, and define a
- *  link that other text names, and an image's alt text can hold a ` that
- *  closes code with an image in it. */
-function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
-  const { paths, others } = unembedded;
-  // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
-  // a path Windows reads otherwise, as one with a \ or on another machine
-  const other = /[\\:]|^\/\//;
-  const plain = (path: string) => path.length > LONGEST_PATH ? path : posix.normalize(path);
-  const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(plain));
-  // More than any paper has, for what its document has, as a few kilobytes
-  // of a crafted one can hide, or name again and again, what takes gigabytes
-  // to read. Each line and each HTML tag takes as much as a token does, and
-  // most make none.
-  const { paragraphs, cells, items, notes } = unembedded;
-  const block = 8 * paragraphs + 4 * cells;
-  // In the lines export reads, as what it stored can hold a \r. Its images'
-  // data takes far less to read than other text does.
-  const texts = [[markdown, 1] as const, ...[...files ?? []].map(([path, text]) => [text, uses?.get(path) ?? 1] as const)]
-    .map(([text, times]) => [normalizeNewlines(text), times] as const);
-  let length = 0, data = 0, lines = 0, tags = 0;
-  for (const [text, times] of texts) {
-    length += text.length * times;
-    data += dataLength(text) * times;
-    for (let k = 0; k < text.length; k++) if (text[k] === '\n') lines += times; else if (text[k] === '<') tags += times;
-  }
-  length -= data;
-  if (length > 10_000_000 + 100 * (items + cells) || lines + tags > 350_000 + 6 * (items + cells)) {
-    unembedded.unread = true;
-    return;
-  }
-  let read: ReturnType<typeof imagesRead>;
-  try {
-    if (texts.some(([text]) => hasEndlessLine(text))) throw new TooMuchMarkdown();
-    read = withParseLimits({ block: 350_000 + block, blocks: 5_000_000 + 40 * block, inline: 350_000 + 4 * items + 8 * cells, tables: 350_000 + 4 * items + 24 * cells, notes: 10_000 + notes, data, characters: length + 6 * lines }, () => imagesRead(markdown, parent, files, uses));
-  } catch {
-    // Past the limits, or what the parse can't read, as an HTML tag of
-    // millions of attributes, whose regex takes V8 past its call stack
-    unembedded.unread = true;
-    return;
-  }
-  for (const path of read.images) if (other.test(path) || !known.has(plain(path))) paths.add(path);
-  for (const source of read.others) others.push(source);
+  return { paths, others, files };
 }
 
 /**
@@ -22443,9 +22411,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  // The other notes aren't written, so nothing they hide is
-  const written = ([[footnotes, shown.footnote], [endnotes, shown.endnote]] as const).flatMap(([notes, ids]) => [...notes].filter(([id]) => ids.has(id)).map(([, note]) => note.content));
-  const unembedded = pictures && unembeddedImages(docContent, written);
+  const unembedded = pictures && unembeddedImages(docContent, ([[footnotes, shown.footnote], [endnotes, shown.endnote]] as const).flatMap(([notes, ids]) => [...notes].filter(([id]) => ids.has(id)).map(([, note]) => note.content)));
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
@@ -22967,6 +22933,9 @@ async function convertDocxWith(
     }
     if (images.size === 0) images = undefined;
   }
+  const pictureWarnings = unembedded ? pictures!.unembedded({ ...unembedded, sections: [...restored?.markdownFiles?.keys() ?? []] }) : [];
+  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
+  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   // Ensure the output ends with exactly one newline (POSIX convention),
   // from the end, as a regex would read each run of line ends from each
@@ -22977,11 +22946,6 @@ async function convertDocxWith(
   for (const directive of restored?.directives ?? []) directives.add(directive);
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
-
-  if (unembedded?.hidden) addHiddenImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, pictures!.parent, restored?.markdownFiles, restored?.uses);
-  const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
-  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
-  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),

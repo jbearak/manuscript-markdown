@@ -12,8 +12,6 @@ import paragraph from 'markdown-it/lib/rules_block/paragraph.mjs';
 import { parseGfmAlertMarker } from './gfm';
 import { commentEnds } from './inline-html-comments';
 import { citationsDefineNoLinks } from './link-definitions';
-import { countsTokens } from './parse-limits';
-import { LONGEST_READ_ALIKE, couldNotRead, readingBack, readsTags } from './read-limits';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -112,8 +110,8 @@ export interface MarkdownRegionOptions {
 	exportQuotes?: boolean;
 }
 
-const blockParser = new MarkdownIt().use(citationsDefineNoLinks).use(countsTokens);
-const htmlBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
+const blockParser = new MarkdownIt().use(citationsDefineNoLinks);
+const htmlBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // For containedParagraphs, the first line of each paragraph with a line
 // that goes on it lazily: less indented than its item's text, or, in a
 // quote, without the quote's marker, which the blockquote rule marks so
@@ -132,7 +130,7 @@ htmlBlockParser.block.ruler.at('paragraph', (state, startLine, endLine, silent) 
 });
 /** The same, but for a quote, which ends at each of its env's `quoteEnds`,
  *  sorted, a line markdown-it would read as going on it (see exportQuotes) */
-const exportBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
+const exportBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // markdown-it tests the blockquote terminators in table rows too (GFM
 // §4.10). Otherwise one pipe table can consume a whole grid and the pipe
 // table after it before the grid reader can check where that one starts.
@@ -228,42 +226,6 @@ const NO_LINE_BREAK_RE = /[<`$[\]|]/;
  *  NO_LINE_BREAK_RE matches but a < that opens no HTML, and its last $
  *  before no word or $ */
 const LINE_MATH_RE = /(?<![\w$\\])\$(?!\d)(?![^$]*?(?:\{(?:\+\+|--|~~|==|>>|#)|(?:\+\+|--|~~|==|<<)\}))(?:[^$\\`<[\]|]|<(?![A-Za-z/!?])|\\[^$`<[\]|])+\$(?![\w$])/g;
-
-// An image's data URI in Markdown or a quoted src, whose tag can have a
-// quote's > at its lines' starts
-const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"'\n]|\n(?:[ \t>]*>)?|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
-
-/** Whether a line of `text` is longer than both V8 and Bun's engine read the
- *  same, as a grid table's border, but for images' data URIs. No other regex
- *  that repeats a group goes over one than LINE_MATH_RE, as from a $ in an
- *  image's alt text. */
-export function hasEndlessLine(text: string): boolean {
-	if (text.length <= LONGEST_READ_ALIKE) return false;
-	// Each data URI as one character, which the text has no other of
-	const data = '\0';
-	const lengths: number[] = [];
-	const short = text.replace(/\0/g, ' ').replace(IMAGE_DATA_RE, (image, before: string) => {
-		lengths.push(image.length - before.length);
-		return before + data;
-	});
-	let next = 0;
-	return short.split('\n').some(line => {
-		if (line.length > LONGEST_READ_ALIKE) return true;
-		const first = next;
-		next += line.split(data).length - 1;
-		if (next === first || !line.includes('$')) return false;
-		let at = 0, uri = first;
-		for (const math of line.matchAll(LINE_MATH_RE)) {
-			uri += line.slice(at, math.index).split(data).length - 1;
-			at = math.index + math[0].length;
-			let length = math[0].length;
-			for (let k = math[0].split(data).length - 1; k > 0; k--) length += lengths[uri++];
-			if (length > LONGEST_READ_ALIKE) return true;
-		}
-		return false;
-	});
-}
-
 /** Brackets that end on their line, with nothing NO_LINE_BREAK_RE matches
  *  between them, and no ( after them that a link's may be, nor a
  *  definition's : */
@@ -276,8 +238,6 @@ const CITATION_OR_NOTE_RE = /^\^[\w-]+$|(?:^|\s)-?@/;
  *  a citation or a note's reference that ends on its line */
 function holdsNoLineBreak(text: string): boolean {
 	if (!NO_LINE_BREAK_RE.test(text)) return false;
-	// As a table's numbers formatted can make a line longer than it was
-	if (readingBack() && hasEndlessLine(text)) couldNotRead();
 	return NO_LINE_BREAK_RE.test(text.replace(LINE_MATH_RE, ' ')
 		.replace(LINE_BRACKETS_RE, (brackets, inner: string) => CITATION_OR_NOTE_RE.test(inner) ? ' ' : brackets));
 }
@@ -659,7 +619,6 @@ function pushInlineHtml(token: Token, text: string, lineStarts: number[], region
 	nextEnd[content.length] = content.length;
 	for (let at = content.length - 1; at >= 0; at--) nextEnd[at] = constructEndsAt(content, at) ? at : nextEnd[at + 1];
 	const ends = content.includes('<!--') ? commentEnds(content) : undefined;
-	readsTags(content, /<[A-Za-z][A-Za-z0-9-]*(?=\s)/g, 'attributes');
 	let line = 0;
 	const source = (at: number) => {
 		while (line + 1 < lines.length && lines[line + 1].content <= at) line++;

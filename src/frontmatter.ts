@@ -653,7 +653,7 @@ export function frontmatterRange(markdown: string) {
 export function maskFrontmatter(markdown: string): string {
   const bodyStart = frontmatterRange(markdown)?.bodyStart;
   if (bodyStart === undefined) return markdown;
-  return markdown.slice(0, bodyStart).replace(/[^\r\n]+/g, run => ' '.repeat(run.length)) + markdown.slice(bodyStart);
+  return markdown.slice(0, bodyStart).replace(/[^\r\n]/g, ' ') + markdown.slice(bodyStart);
 }
 
 /** Parse a col-widths value: "2 1 1", "2,1,1", "[2, 1, 1]", "equal", "auto". */

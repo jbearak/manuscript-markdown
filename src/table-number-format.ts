@@ -1,4 +1,3 @@
-import { couldNotRead, countNumbers, countTable, countValue } from './read-limits';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
 import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
@@ -304,7 +303,6 @@ function formatTextCell(text: string, format: TableNumberFormat, warnings: strin
   if (format.digits === undefined && format.decimalMark === undefined && format.digitGrouping === undefined) return text;
   const wrapper = text.match(/^(\*\*|__|\*|_|~~)([\s\S]+)\1$/);
   if (wrapper) return wrapper[1] + formatTextCell(wrapper[2], format, warnings) + wrapper[1];
-  countNumbers(text, typeof format.digits === 'number' ? format.digits : 0);
   // A comma without a preceding digit may start a fraction. As with
   // .25, leave it alone instead of formatting just the digits after it.
   if (/(?:^|\D),\d/.test(text)) return text;
@@ -352,7 +350,6 @@ function formatTypedCell(sourceMeta: HtmlTableCellSource | undefined, display: s
   const rawNumber = raw;
   if (!Number.isFinite(rawNumber)) return display;
   const plainDisplay = display;
-  countNumbers(display, 0);
   const allTokens = plainDisplay.match(TYPED_TOKEN_RE) ?? [];
   const sourceFormat = sourceMeta?.sourceFormat ?? '';
   // A literal can look like part of a number: 0"/100" shows a score,
@@ -570,7 +567,7 @@ function maskSourceRanges(source: string, ranges: SourceRange[]): string {
 		if (range.end <= cursor) continue;
 		const start = Math.max(cursor, range.start);
 		parts.push(source.slice(cursor, start));
-		parts.push(source.slice(start, range.end).replace(/[^\r\n]+/g, run => ' '.repeat(run.length)));
+		parts.push(source.slice(start, range.end).replace(/[^\r\n]/g, ' '));
 		cursor = range.end;
 	}
 	parts.push(source.slice(cursor));
@@ -888,36 +885,27 @@ function unreadLength(reference: string, value: string): number {
 }
 
 function decodeHtmlTextWithOffsets(raw: string, stats?: TableNumberFormatScanStats): { decoded: string; decodedToRaw: Uint32Array } {
-	// Each piece has an object and an array of its own
-	countTable(0.5);
-	// At most as many as `raw` has, as no reference reads as more than it has
-	const offsets = new Uint32Array(raw.length + 1);
-	const parts: string[] = [];
-	let length = 0;
-	let from = 0;
-	const append = (to: number) => {
-		if (to > from) parts.push(raw.slice(from, to));
-		while (from < to) offsets[++length] = ++from;
-	};
-	for (const match of raw.matchAll(new RegExp(HTML_CHARACTER_REFERENCE, 'g'))) {
-		append(match.index);
+	const offsets = [0];
+	let decoded = '';
+	const tokenRe = new RegExp(HTML_CHARACTER_REFERENCE + '|[\\s\\S]', 'g');
+	let match: RegExpExecArray | null;
+	while ((match = tokenRe.exec(raw)) !== null) {
 		const token = match[0];
 		const value = decodeHtmlCharacterReferences(token);
-		parts.push(value);
-		from += token.length;
+		decoded += value;
 		// The rest of a name read in part keeps its characters' places, so an
 		// edit to them lands before the ;
 		const rest = unreadLength(token, value);
-		const readEnd = from - rest;
-		for (let index = value.length - rest; index > 0; index--) offsets[++length] = readEnd;
-		for (let index = 1; index <= rest; index++) offsets[++length] = readEnd + index;
+		const read = value.length - rest;
+		const readEnd = tokenRe.lastIndex - rest;
+		for (let index = 0; index < read; index++) offsets.push(readEnd);
+		for (let index = 1; index <= rest; index++) offsets.push(readEnd + index);
 	}
-	append(raw.length);
 	if (stats) {
 		stats.decodedPiecesMapped++;
 		stats.decodedRawCharactersMapped += raw.length;
 	}
-	return { decoded: parts.join(''), decodedToRaw: offsets.subarray(0, length + 1) };
+	return { decoded, decodedToRaw: Uint32Array.from(offsets) };
 }
 
 function htmlVisibleSegments(source: string, index: HtmlStructuralIndex, ownerTable: IndexedHtmlTable,
@@ -1204,7 +1192,6 @@ function formatSingleIndexedTable(table: IndexedHtmlTable, source: string, baseF
 			const segment = segments[segmentIndex];
 			const formatted = segments.length === 1 ? formatTypedCell(cellSource, segment.text, effective, warnings)
 				: formatTextCell(segment.text, effective, warnings);
-			if (cellSource?.rawValue !== undefined) countValue(formatted.length);
 			if (formatted !== segment.text) {
 				pushAll(edits, terminateReferencesBefore(source, segment, planHtmlVisibleChange(segment, formatted, index.stats)));
 			}
@@ -1341,7 +1328,6 @@ function formatGridPlaceholder(line: string, format: TableNumberFormat, warnings
     for (const row of data.rows) row.cells = row.cells.map(cell => formatMarkdownCell(cell, format, warnings, definitions, documentDefinitions));
     return line.slice(0, start) + GRID_TABLE_PLACEHOLDER_PREFIX + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
   } catch {
-    couldNotRead();
     return line;
   }
 }
@@ -1355,7 +1341,7 @@ function maskedSourceRange(source: string, start: number, end: number, ranges: S
 		const overlapStart = Math.max(cursor, range.start);
 		const overlapEnd = Math.min(end, range.end);
 		output += source.slice(cursor, overlapStart);
-		output += source.slice(overlapStart, overlapEnd).replace(/[^\r\n]+/g, run => ' '.repeat(run.length));
+		output += source.slice(overlapStart, overlapEnd).replace(/[^\r\n]/g, ' ');
 		cursor = Math.max(cursor, overlapEnd);
 		index++;
 	}

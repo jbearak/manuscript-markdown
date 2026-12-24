@@ -6,7 +6,6 @@ import { escapeHtmlText } from './gfm';
 import type MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
 import { linkDefinition } from './link-definitions';
-import { LONGEST_PATH, countPath, readingBack, tooMuch } from './read-limits';
 import type { MdRun, MdToken } from './md-to-docx-parse';
 
 /** Folder of each line in the assembled paper, relative to the parent.
@@ -17,7 +16,7 @@ export type SectionFolders = Map<number, string>;
 // come from different files. Mark a reference's already resolved URL
 // until we visit its uses. Markdown-it replaces NUL in the source and
 // percent-encodes it in URLs, so no authored URL has this prefix.
-export const RESOLVED = '\0';
+const RESOLVED = '\0';
 const ABSOLUTE = /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i;
 
 /** Let markdown-it read the definition, including its title and any
@@ -49,10 +48,7 @@ export function sectionReferenceLinks(md: MarkdownIt): void {
  * paths alone. A fragment or query may contain slashes of its own. */
 function relativeTo(folder: string, value: string, url: boolean, back = false): string {
   if (!back && value.startsWith(RESOLVED)) return value.slice(1);
-  if (!value || !folder || folder === '.') return value;
-  // Each of a link's words has its URL, which can be as long as a line
-  if (value.length > LONGEST_PATH && readingBack() && !ABSOLUTE.test(value.slice(0, 100))) tooMuch();
-  if (ABSOLUTE.test(value)) return value;
+  if (!value || !folder || folder === '.' || ABSOLUTE.test(value)) return value;
   const dir = url ? folder.split('/').map(encodeURIComponent).join('/') : folder;
   const at = url ? value.search(/[?#]/) : -1;
   const path = at === -1 ? value : value.slice(0, at);
@@ -67,9 +63,7 @@ function relativeTo(folder: string, value: string, url: boolean, back = false): 
       : posix.relative('/' + dir, '/' + target) || '.';
     if (url && path.endsWith('/') && !result.endsWith('/')) result += '/';
   }
-  if (at !== -1) result += value.slice(at);
-  countPath(result.length);
-  return result;
+  return result + (at === -1 ? '' : value.slice(at));
 }
 
 export function inSection(folder: string, value: string, url: boolean): string {
