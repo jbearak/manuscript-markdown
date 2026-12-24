@@ -80,7 +80,8 @@ export function readsTags(text: string, name: RegExp, repeats: TagRepeats): void
   for (const tag of text.matchAll(name)) readsTagFrom(text, tag.index + tag[0].length, repeats);
 }
 
-function tooMuch(): never {
+/** Says there's too much to read, and stops */
+export function tooMuch(): never {
   couldNotRead();
   throw new TooMuchMarkdown();
 }
@@ -110,6 +111,18 @@ export function countBlockTokens(parse: object, tokens: number): void {
 /** Counts one more of the tokens of text */
 export function countInlineToken(): void {
   if (limits && --limits.inline < 0) tooMuch();
+}
+
+/** Counts a path or a URL made of `length` characters, as each link in a
+ *  section takes a copy of its folder's name */
+export function countPath(length: number): void {
+  if (limits && (limits.inline -= length / 64) < 0) tooMuch();
+}
+
+/** Counts `length` characters that are written again before the parse, which
+ *  takes some 20 times as much as they do */
+export function countCopied(length: number): void {
+  if (limits && (limits.inline -= length / 16) < 0) tooMuch();
 }
 
 /** Counts a table's cell of a value, formatted as `length` characters */

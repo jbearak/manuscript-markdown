@@ -5127,9 +5127,9 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   }, { left: 100_000 + 10 * textLength, text: 2_000_000 + 10 * textLength, scan: 50_000_000 });
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
+  // A parser of its own for each note takes as long as some 200 tokens
+  for (let k = footnoteDefs.size; k > 0; k--) countBlockTokens({}, 200);
   for (const [label, note] of footnoteDefs) {
-    // A parser of its own takes as long as some 200 tokens
-    countBlockTokens({}, 200);
     read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
   }
   return { images, others };

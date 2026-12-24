@@ -506,6 +506,26 @@ describe('an imported picture', () => {
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
+  // A folder's name is thrice as long in a URL
+  test.each([
+    ['links', ('[a](b) '.repeat(1000) + '\n').repeat(100)],
+    ['link definitions', '\n\n' + Array.from({ length: 100_000 }, (_, n) => '[' + n + ']:b').join('\n')],
+    ['includes', '\n\n' + '<!-- include: a.md -->\n'.repeat(60_000)],
+    ['an image\'s long path', '\n\n![S](' + 'a/../'.repeat(1000) + '../x.png)'],
+  ])('beside %s in a section of a long folder is warned of by them', async (_what, hidden) => {
+    const section = Array(3).fill('\u6f22'.repeat(79)).join('/') + '/1.md';
+    put('paper/' + section, 'MARK\n');
+    const back = await imported(await planted(await exported('<!-- include: ' + section + ' -->\n'), '<!-- a -->' + hidden));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('beside a long name of whose change goes on over hundreds of paragraphs and a section is warned of by it', async () => {
+    put('paper/s/1.md', 'One.\n');
+    const back = await imported(await plantedAt(await exported('P MARK\n\n<!-- include: s/1.md -->\n\nQ NEXT\n'),
+      { MARK: '<!-- a -->\n\n{++x', NEXT: '<!-- a -->\n\n' + 'a\n\n'.repeat(600) + 'y++}{@' + 'N'.repeat(290_000) + '}' }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
   test('beside tens of thousands of notes nothing refers to is warned of by them', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + Array.from({ length: 60_000 }, (_, n) => '[^n' + n + ']: x').join('\n')));
     expect(back.warnings.join()).toContain('hides more Markdown than import checks');

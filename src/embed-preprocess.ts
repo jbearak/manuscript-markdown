@@ -22,7 +22,7 @@ import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 import { countsTokens } from './parse-limits';
-import { couldNotRead } from './read-limits';
+import { couldNotRead, countCopied } from './read-limits';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).use(countsTokens);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -727,6 +727,8 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
       } else {
         // A one-sided substitution reads as a deletion or insertion.
         const separator = span.kind === 'substitution' ? span.separator : undefined;
+        // Its end can have the name of whose change it is
+        countCopied(span.contentStart - start + span.end - span.contentEnd);
         output.push(src.slice(start, span.contentStart), separator !== undefined && separator < piece.from ? '~>' : '',
           text, separator !== undefined && separator >= piece.to ? '~>' : '', src.slice(span.contentEnd, span.end));
       }
@@ -861,12 +863,14 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           } else if (full && options?.trackMarkdown) {
             // A shortcode would show in Word, so it goes as the comment
             const hidden = asComment(comment);
+            countCopied(folder.length);
             expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(hidden, folder + '/' + directive.path) : hidden;
           } else {
             expanded = options?.wordCount ? '' : errorHtml(loaded.error);
           }
         } else {
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
+          countCopied(folder.length);
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
           const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
