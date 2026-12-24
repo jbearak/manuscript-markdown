@@ -1,13 +1,16 @@
 // Whether the hidden text of a Word document stays hidden in the Markdown
-// import writes. Judged by what it holds and where it goes, without a parse:
-// export hides only an HTML comment or an image's Markdown, so other hidden
-// text was made by hand. What makes one piece at a time enough is that each
-// is closed: it holds nothing that a later one could end, or that ends what
-// it's in, so the next is read where import put it. A piece that may not be
-// is reported, not parsed to find out, as a parse of what someone else wrote
-// can take gigabytes. imported-pictures.test.ts plants such text at random,
-// and checks that export opens no file it names without a warning.
+// import writes. Export hides only an HTML comment or an image's Markdown, so
+// other hidden text was made by hand, and is reported. So is a piece that may
+// not be closed: one that holds what a later piece could end, or what ends
+// the text it's in. As each piece before is closed, the next is read where
+// import put it. The paper isn't read back to find out, as a parse of what
+// someone else wrote can take gigabytes: a comment is judged by its text,
+// and an image by what export reads of it in a paragraph of a few words.
+// imported-pictures.test.ts plants such text at random, and checks that
+// export opens no file it names without a warning.
+import { parseEmbedDirective } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
+import { parseMd, type MdRun } from './md-to-docx-parse';
 
 /** Where a paragraph's hidden text goes */
 export interface HiddenPlace {
@@ -15,22 +18,27 @@ export interface HiddenPlace {
   /** In a heading or the title */
   oneLine?: boolean;
   code?: boolean;
-  /** In a note, a list item or a quote, or after one, where the spaces a
-   *  paragraph starts with are written as &#32;, or put it in the item */
-  indented?: boolean;
-  /** In a paragraph with a tracked change, a highlight or a comment's range */
+  /** An image in a tracked change or a comment's range, which import
+   *  writes no comment in */
   change?: boolean;
   /** With no text in the paragraph but comments */
   alone?: boolean;
-  /** At the paragraph's start */
+  /** At the paragraph's start, but for spaces */
+  start?: boolean;
+  /** At the paragraph's start, with no spaces before it */
   first?: boolean;
+  /** After a comment in the paragraph, which can have started an HTML block,
+   *  one that ends at its line's end */
+  after?: boolean;
+  /** With something after it in the paragraph */
+  followed?: boolean;
+  /** With only plain text after it in the paragraph, with nothing in it that
+   *  could end what the piece leaves open */
+  last?: boolean;
 }
 
-/** Text that opens and ends nothing, wherever it's read */
-const plain = (text: string): boolean => !/[`${<[|\\]|==|~~~/.test(text);
-
-/** What ends a tracked change, a highlight or a comment's range */
-const CLOSER = /(?:\+\+|--|~~|==|<<)\}|~>|\{\/|==/;
+/** Text that opens nothing and names nothing, wherever it's read */
+const plain = (text: string): boolean => !/[`${<[|\\]|~~~/.test(text);
 
 /** Whether `text` ends each CriticMarkup span it starts, and starts each it
  *  ends, as export can pair one's start with an end in another paragraph
@@ -48,78 +56,147 @@ function pairsCriticMarkup(text: string): boolean {
   return open.length === 0;
 }
 
-/** A line of a comment amid a paragraph's text that starts no block, table,
- *  definition or equation. import indents one that would end the paragraph
- *  (see keepCommentInParagraph), but what reads lines before the paragraph,
- *  as a note's definition, can take that. */
-const GOES_ON = /^[ \t]*(?:[\p{L}!("'\u2018\u201c]|\d+(?:[.,)]\S|(?![\d.)]))|-->|$)/u;
+/** Whether a line amid a paragraph's text, in a comment or an image, starts
+ *  no block, table, definition or equation. import indents a comment's that
+ *  would end the paragraph (see keepCommentInParagraph), but what reads lines
+ *  before the paragraph, as a note's definition, can take that. Nor the
+ *  heading that import takes a bibliography from (see SOURCES_HEADING_RE). */
+function goesOn(line: string): boolean {
+  return !/^Sources\s*$/.test(line) && /^[ \t]*(?:[A-Za-z!("']|\[(?![^\]]*\]:)|[^\p{ASCII}\s]|\d+(?:[.,)]\S|(?![\d.)]))|-->|$)/u.test(line);
+}
+const linesGoOn = (text: string): boolean => {
+  const lines = text.split('\n').slice(1);
+  return lines.every((line, k) => goesOn(line) && (/\S/.test(line) || k === lines.length - 1));
+};
 
 /** Whether `comment` hides what's in it: as an HTML block, where it
  *  `startsBlock` and is on the text's last line at its end (`endsText`), or
  *  in a paragraph's text */
 function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean, endsText: boolean): boolean {
   const content = comment.slice(4).replace(/-->$/, '');
+  if (place.code) return false;
   if (plain(content)) return true;
-  if (!pairsCriticMarkup(content) || place.code || place.change && CLOSER.test(content) || place.cell && /\||--!>/.test(content)) return false;
+  // Inline Markdown reads past a ---> to the next -->
+  if (content.endsWith('-') && !(place.alone && startsBlock)) return false;
+  if (!pairsCriticMarkup(content) || place.cell && /\||--!>/.test(content)) return false;
   if (!content.includes('\n')) return true;
   if (place.cell || place.oneLine) return false;
   if (place.alone && startsBlock && endsText) return true;
-  // After a comment that starts the line, whose block ends at the line's end
-  if (place.first && !startsBlock) return false;
-  const lines = content.split('\n').slice(1);
-  return lines.every((line, k) => GOES_ON.test(line) && (/\S/.test(line) || k === lines.length - 1));
+  // Spaces before it can be written as &#32;, or put it in a list before
+  if (place.after || place.start && !startsBlock) return false;
+  return linesGoOn(content);
 }
 
 /** What of `text`, hidden comments side by side as import writes them, may
  *  not stay hidden: the images between them, and other pieces */
 export function exposedText(text: string, place: HiddenPlace): { images: string[]; others: string[] } {
   const images: string[] = [], others: string[] = [];
-  // Which export reads as the table it stands for
-  if (text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) return { images, others: [text] };
-  const starts = place.indented ? /^<!--/ : /^ {0,3}<!--/;
+  // Which export reads as the table it stands for, or which can end a fence
+  if (place.code || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) return { images, others: [text] };
   // An HTML block, which export hides whole where it ends with a comment (see
   // htmlBlockKind), to the end of the line its first comment ends on
-  if (place.alone && !place.cell && !place.oneLine && !place.code && !(place.change && CLOSER.test(text)) && pairsCriticMarkup(text) && starts.test(text) && !/^\s*<!---?>/.test(text)) {
-    const end = text.indexOf('-->', text.indexOf('<!--') + 4);
+  if (place.alone && place.first && !place.cell && !place.oneLine && !DIRECTIVE.test(text) && pairsCriticMarkup(text) && /^<!--(?!-?>)/.test(text)) {
+    const end = text.indexOf('-->', 4);
     if (end !== -1 && !text.includes('\n', end) && text.trimEnd().endsWith('-->')) return { images, others };
   }
   const lastLine = text.lastIndexOf('\n');
   for (let at = 0; at < text.length;) {
     const open = text.indexOf('<!--', at);
-    const between = text.slice(at, open === -1 ? text.length : open).trim();
+    const space = text.slice(at, open === -1 ? text.length : open), between = space.replace(/\u200B/g, '').trim();
     if (/^(?:!\[|<img\b)/i.test(between)) images.push(between);
-    else if (!plain(between) || between.includes('\n')) others.push(between);
+    // Nor a line end, after which a comment starts a block
+    else if (between || space.includes('\n')) others.push(between || text);
     if (open === -1) break;
     const empty = /^<!---?>/.exec(text.slice(open, open + 6));
     const close = text.indexOf('-->', open + 4);
     const end = empty ? open + empty[0].length : close === -1 ? text.length : close + 3;
     const comment = text.slice(open, end);
-    if (!empty && (close === -1 ? !plain(comment.slice(4)) : !commentStays(comment, place, at === 0 && starts.test(text), lastLine < end))) others.push(comment);
+    // A directive ends with its line, whatever --> is before that
+    const directive = DIRECTIVE.test(comment) && (place.followed || /^[^\S\n]*\S/.test(text.slice(end)));
+    if (!empty && (close === -1 || directive || !commentStays(comment, at === 0 ? place : { ...place, after: true }, !!place.first && open === 0, lastLine < end))) others.push(comment);
     at = end;
   }
   return { images, others };
 }
 
-/** Whether an image's Markdown, `source`, leaves nothing open that hidden
- *  text after it could end */
-export function closesItself(source: string, { cell, oneLine }: HiddenPlace): boolean {
-  if ((cell || oneLine) && source.includes('\n') || cell && source.includes('|')) return false;
-  if (/\{(?:\+\+|--|~~|==|>>|#)/.test(source)) return false;
-  // Its attributes are its own
-  if (/^<img\b/i.test(source)) return true;
-  const left = source.replace(/\\[!-/:-@[-`{-~]/g, '').replace(/(?<!`)(`+)(?!`)[^`]*(?<!`)\1(?!`)/g, '')
-    .replace(/(?<![\w$])\$(?![\s\d$])[^$]*\$(?![\w$])/g, '').replace(/\]\(\s*<[^<>\n]*>/, '');
-  return !/`|(?<![\w$])\$(?![\s\d])|\$\$|==|<[A-Za-z/!?]/.test(left);
+/** What export may read a directive in */
+const DIRECTIVE = /<!--\s*(?:embed|include):/;
+
+/** The runs export reads in `markdown`, those in its spans in their place */
+function runsRead(markdown: string): MdRun[][] {
+  const flat = (runs: MdRun[] = []): MdRun[] => runs.flatMap(run => run.type.startsWith('critic_') && run.type !== 'critic_comment' ? [...flat(run.innerRuns), ...flat(run.newRuns)] : [run]);
+  return parseMd(markdown, []).map(token => token.type === 'paragraph' ? flat(token.runs) : []);
+}
+
+/** Text that could open or end something after an image's own start */
+const SPECIAL = /[`$\n]|==|\{(?:\+\+|--|~~|>>|#|\/)|(?:\+\+|--|~~|<<)\}|~>|<[A-Za-z/!?]/;
+/** The longest image import reads so, but for its data, and the most text in
+ *  all, some seconds */
+const LONGEST_READ = 5000, MOST_READ = 2_000_000;
+
+/** Judges images' Markdown, for one import: whether each leaves nothing open
+ *  that hidden text after it could end, and ends nothing it's in, by what
+ *  export reads of it in a paragraph with a comment after it that holds such
+ *  an end */
+export function imageJudge(): (source: string, place: HiddenPlace, loose?: boolean) => boolean {
+  let left = MOST_READ;
+  const judged = new Map<string, boolean>();
+  const reads = (markdown: string, comment?: string) => {
+    left -= markdown.length + 100;
+    if (left < 0) return false;
+    const paragraphs = runsRead(markdown);
+    const runs = paragraphs.flat().filter(run => run.type !== 'comment_range_start' && run.type !== 'comment_range_end');
+    const shown = runs.filter(run => run.type === 'text').map(run => run.text).join('').replace(/\s+/g, '');
+    const others = runs.filter(run => run.type !== 'text');
+    return paragraphs.length === markdown.split('\n\n').length && shown === 'xy' && others[0]?.type === 'image'
+      && (comment ? others.length === 2 && others[1].type === 'html_comment' && others[1].text === comment : others.length === 1);
+  };
+  const stays = (source: string, place: HiddenPlace): boolean => {
+    if (place.code || (place.cell || place.oneLine) && source.includes('\n') || place.cell && source.includes('|') || place.after && source.includes('\n')
+      || !linesGoOn(source) || !pairsCriticMarkup(source)) return false;
+    if (!SPECIAL.test(source.slice(1))) return true;
+    // An image's data is one word, but for the = at its end
+    const image = source.replace(/(;base64,)[A-Za-z0-9+/]{100,}/g, '$1A');
+    if (image.length > LONGEST_READ) return false;
+    const ends = new Set(image.match(/`+/g));
+    if (ends.size > 20) return false;
+    if (image.includes('$')) ends.add('$').add('$$');
+    if (image.includes('==')) ends.add('==');
+    if (/[{}]|~>/.test(image)) for (const end of ['++}', '--}', '~~}', '==}', '<<}', '~>', '{/1}']) ends.add(end);
+    if (/<[A-Za-z/!?]/.test(image.slice(1))) for (const end of ['">', "'>", ' >', '?>', ']]>']) ends.add(end);
+    for (const end of ends) {
+      const comment = '<!-- ' + [end, 'a' + end, end + 'b', end].join(' ') + ' -->';
+      if (!place.last && !reads('x' + image + comment + 'y', comment) || !reads('x\n\n' + image + '\n\ny' + comment, comment)) return false;
+    }
+    return !place.change || ['{++ ++}', '{-- --}', '{== ==}', '{~~a~> ~~}'].every(span => { const [start, end] = span.split(' '); return reads(start + 'x' + image + 'y' + end); });
+  };
+  return (source, place, loose = false) => {
+    // One between comments is parsed after this, as export writes none there
+    if (loose && (left -= source.length + 100) < 0) return false;
+    const key = [place.cell, place.oneLine, place.code, place.change, place.after, place.last].map(Number).join() + source;
+    const known = judged.get(key) ?? stays(source, place);
+    judged.set(key, known);
+    return known;
+  };
 }
 
 /** The files that directives in hidden `text` name, which export puts in the
- *  paper, by each name a directive's options could end */
+ *  paper: each comment's, and each line's, whose directive ends with it */
 export function filesNamed(text: string): string[] {
   const files: string[] = [];
-  for (const [, quoted, bare] of text.matchAll(/<!--\s*(?:include|embed):[ \t]*(?:"([^"\n]{1,4096})"|([^\s">][^\n]{0,4096}))/gi)) {
-    if (quoted) { files.push(quoted); continue; }
-    const rest = bare.split('-->')[0].trim();
-    files.push(rest, rest.split(/\s+(?=[\w-]+=)/)[0], rest.split(/\s/)[0]);
+  const add = (comment: string) => {
+    const path = parseEmbedDirective(comment)?.path;
+    if (path) files.push(path);
+  };
+  for (const line of text.split('\n')) {
+    let from = line.search(DIRECTIVE);
+    if (from === -1) continue;
+    add(line.slice(from).trimEnd().replace(/(?:-->)?$/, '-->'));
+    while (from !== -1) {
+      const next = line.slice(from + 4).search(/-->|<!--/);
+      add((next === -1 ? line.slice(from) : line.slice(from, from + 4 + next)) + '-->');
+      from = next === -1 ? -1 : line.indexOf('<!--', from + 4 + next);
+    }
   }
   return files;
 }

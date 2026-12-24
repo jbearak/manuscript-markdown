@@ -19,7 +19,7 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
-import { closesItself, exposedText, filesNamed, type HiddenPlace } from './hidden-text';
+import { exposedText, filesNamed, imageJudge, type HiddenPlace } from './hidden-text';
 import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
@@ -1772,7 +1772,7 @@ export type ContentItem =
   // otherLineEnds: its hidden runs held a line end that isn't a line break
   // of Word's, as a line feed in their text, which Word shows as a space, or
   // a page or column break (see breakCommentLines)
-  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; changed?: true }
+  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true }
   // href and link: as text's, of a w:hyperlink around the picture or its
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
@@ -6396,7 +6396,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const payload = rest.replace(/^\u200B+/, '');
     if (payload.trimStart().startsWith('<!--')) {
       const end = afterComment(payload, payload.indexOf('<!--') + 4);
-      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {}, ...revision ? { changed: true as const } : {} });
+      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {} });
       rest = end === -1 ? '' : payload.slice(end);
     } else if (rest.startsWith('\u200B') && /^(?:!\[|<img\b)/i.test(rest.slice(1))) {
       const end = rest.indexOf('\u200B', 1);
@@ -7731,48 +7731,60 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 function unembeddedImages(body: ContentItem[], notes: ContentItem[][]): UnembeddedImages {
   const sources = new Set<string>();
   const exposed = new Set<string>();
+  const imageStays = imageJudge();
+  const isPlainAfter = (item: ContentItem) => item.type === 'text' && !/[`$=>]/.test(item.text) && !item.revision && !item.href && !item.value && !item.crossRef && !Object.values(item.formatting).some(Boolean);
   const files = new Set<string>();
   const paragraph = (items: ContentItem[], place: HiddenPlace): void => {
     if (!items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
     const at: HiddenPlace = {
       ...place, alone: items.every(item => item.type === 'html_comment' || isBlankText(item)),
-      change: items.some(item => 'revision' in item && !!item.revision || 'commentIds' in item && item.commentIds.size > 0
-        || item.type === 'html_comment' && !!item.changed || item.type === 'text' && !!item.formatting.highlight),
     };
-    const addImage = (source: string) => { (closesItself(source, place) ? sources : exposed).add(source); };
-    for (let k = 0, first = true; k < items.length; k++) {
+    let after = false;
+    // The last item but plain text, after which a piece can leave a $ open
+    let end = items.length;
+    while (end > 0 && !place.cell && isPlainAfter(items[end - 1])) end--;
+    const addImage = (source: string, more: HiddenPlace, loose?: boolean) => {
+      (imageStays(source, { ...at, ...more }, loose) ? sources : exposed).add(source);
+      for (const file of filesNamed(source)) files.add(file);
+    };
+    // Whether nothing but spaces is before the item, or nothing at all
+    let start = true, first = true;
+    for (let k = 0; k < items.length; k++) {
       const item = items[k];
-      if (item.type === 'image' && item.markdown !== undefined) addImage(unembeddedImageMarkdown(item.markdown));
-      if (item.type === 'html_comment') {
+      if (item.type === 'image' && item.markdown !== undefined) {
+        addImage(unembeddedImageMarkdown(item.markdown), { after, last: !place.cell && k === end - 1, change: !!item.revision || item.commentIds.size > 0 });
+      } else if (item.type === 'html_comment') {
         // Side by side, as Word splits one
         const texts: string[] = [];
         for (let comment: ContentItem | undefined = item; comment?.type === 'html_comment'; comment = items[++k]) {
           texts.push(markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell));
         }
-        k--;
-        const text = texts.join('').replace(/\u200B/g, '');
-        const { images, others } = exposedText(text, { ...at, first });
-        images.forEach(addImage);
+        const text = texts.join('');
+        const { images, others } = exposedText(text, { ...at, after, start, first, followed: k < items.length });
+        after = true;
+        for (const image of images) addImage(image, { after }, true);
         for (const other of others) exposed.add(other);
         for (const file of filesNamed(text)) files.add(file);
+        k--;
       }
-      first &&= isBlankText(item);
+      start &&= isBlankText(item);
+      first &&= item.type === 'text' && item.text === '';
     }
   };
   const collect = (content: ContentItem[], place: HiddenPlace): void => {
-    // After a list, whose last item takes a line with spaces before it, too
-    let from = 0, at = place, indented = !!place.indented;
+    let from = 0, at = place;
     for (let k = 0; k <= content.length; k++) {
       const item = content[k];
-      if (item && item.type !== 'para' && item.type !== 'table') continue;
+      if (item && (item.type === 'text' || item.type === 'citation' || item.type === 'footnote_ref' || item.type === 'html_comment' || item.type === 'image'
+        || item.type === 'math' && (!item.display || item.inParagraph))) continue;
       paragraph(content.slice(from, k), at);
       from = k + 1;
-      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock, indented: indented ||= !!(item.listMeta || item.listContinuation || item.blockquoteLevel) };
+      if (item?.type === 'para') at = { ...place, oneLine: !!item.headingLevel || !!item.isTitle, code: !!item.isCodeBlock };
       else if (item?.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p, { ...place, cell: true });
     }
   };
   collect(body, {});
-  for (const note of notes) collect(note, { indented: true });
+  for (const note of notes) collect(note, {});
   const paths = new Set<string>();
   const others: string[] = [...exposed];
   for (const source of sources) {
