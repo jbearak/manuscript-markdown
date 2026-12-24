@@ -7728,11 +7728,14 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
+/** The data of a data URI, which reads as one word */
+const IMAGE_DATA = /\bdata:[\w/.+;=-]{0,200};base64,([\w+/=]+)/gi;
+
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
  *  document hides text, which may bring in others (see addHiddenImages), and
- *  how many paragraphs, table cells and items it has, and characters in its
- *  hidden images of data URIs */
+ *  how many paragraphs, table cells and items it has, and characters in the
+ *  data of its hidden images' data URIs */
 function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; paragraphs: number; cells: number; items: number; length: number } {
   const sources = new Set<string>();
   let hidden = false;
@@ -7743,7 +7746,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
       if (item.type !== 'text' || /\S/.test(item.text)) count++;
       if (item.type === 'para') paragraphs++;
       if (item.type === 'html_comment' || item.type === 'image' && item.markdown) hidden = true;
-      if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); if (/\bdata:/i.test(item.markdown)) length += item.markdown.length; }
+      if (item.type === 'image' && item.markdown !== undefined) { sources.add(unembeddedImageMarkdown(item.markdown)); for (const [, data] of item.markdown.matchAll(IMAGE_DATA)) length += data.length; }
       else if (item.type === 'table') {
         for (const row of item.rows) {
           cells += row.cells.length;

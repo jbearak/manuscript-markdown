@@ -106,9 +106,9 @@ export function withParseLimits<T>({ block, blocks, inline, tables, characters =
 /** The most tokens read back together, however much the document shows: some
  *  2 GB, of the 4 GB Node has. A token of text takes as much as four of a
  *  table's, or two of text that's written again, or of blocks, of which the
- *  largest parse's count, or 32 characters, as export keeps several copies. */
+ *  largest parse's count, or 20 characters, as export keeps several copies. */
 const MOST = 2_000_000;
-const TEXT_TOKENS = { text: 1, table: 0.25, block: 0.5, copy: 0.5, character: 1 / 32 };
+const TEXT_TOKENS = { text: 1, table: 0.25, block: 0.5, copy: 0.5, character: 0.05 };
 
 /** Counts `tokens` more of a parse of blocks, `parse`, any object that is
  *  that parse's alone, before they're made */

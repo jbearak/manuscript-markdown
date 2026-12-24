@@ -587,14 +587,21 @@ describe('an imported picture', () => {
     expect(() => withParseLimits(cells, () => countBlockTokens({}, 5_000_000))).toThrow('more than');
     expect(() => withParseLimits(limits, () => countCopied(47_000_000))).not.toThrow();
     expect(() => withParseLimits(limits, () => countCopied(49_000_000))).toThrow('more than');
-    expect(() => withParseLimits({ ...limits, characters: 60_000_000 }, () => {})).not.toThrow();
-    expect(() => withParseLimits({ ...limits, characters: 70_000_000 }, () => {})).toThrow('more than');
+    expect(() => withParseLimits({ ...limits, characters: 39_000_000 }, () => {})).not.toThrow();
+    expect(() => withParseLimits({ ...limits, characters: 41_000_000 }, () => {})).toThrow('more than');
   });
 
   test('counts as two tokens of text', () => {
     const read = (inline: number) => () => withParseLimits({ block: 1000, blocks: 10_000, inline, tables: 1 }, () => imagesRead('![](a) '.repeat(100), join(root, 'paper/m.md')));
     expect(read(199)).toThrow('more than');
     expect(read(200)().images).toEqual(new Set(['a']));
+  });
+
+  test('of the word data: alone allows the paper no more hidden text', async () => {
+    const lines = ('<!-- ' + 'a'.repeat(250_000) + ' -->\n\n').repeat(41);
+    const docx = await edited(await exported('MARK\n'), (_zip, xml) => xml.replace('MARK', () => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">\u200B![data:](b.png)\n\n'
+      + lines.replace(/</g, '&lt;').replace(/a{250000}/g, () => randomBytes(2000).toString('hex') + 'a'.repeat(246_000)) + '</w:t></w:r><w:r><w:t>'));
+    expect((await imported(docx)).warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('in a note nothing refers to allows the paper no more hidden text', async () => {
