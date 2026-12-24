@@ -48,8 +48,8 @@ const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase
 export interface UnembeddedImages {
   paths: Set<string>;
   others: string[];
-  /** All the hidden Markdown, where it's too much for import to check */
-  unread?: string[];
+  /** Whether the hidden Markdown is too much for import to check */
+  unread?: boolean;
 }
 
 export interface ImportedPictures {
@@ -170,7 +170,7 @@ function unembeddedWarnings(root: string, { paths, others, unread }: UnembeddedI
   return [
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
-    ...unread ? ['The Word document hides more Markdown than import checks, which the next export would read, and which can name files outside the paper\'s folder. Check all of it: ' + listed(unread.map(text => text.replace(/\s+/g, ' ').trim())) + '.'] : [],
+    ...unread ? ['The Word document hides more Markdown than import checks, which the next export would read, and which can name files outside the paper\'s folder. Check all the Markdown that Word doesn\'t show.'] : [],
     ...others.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export would read. Check it: ' + listed(others) + '.'] : [],
   ];
 }

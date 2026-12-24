@@ -298,6 +298,14 @@ describe('an imported picture', () => {
     expect(performance.now() - start).toBeLessThan(5000);
   });
 
+  test('beside an embed of a file named as a limit reads gives no warning', async () => {
+    put('paper/more than one.csv', 'a,b\n1,2\n');
+    const paper = '<!-- c -->\n\n<!-- embed: more than one.csv -->\n';
+    const back = await imported(await exported(paper));
+    expect(back.markdown).toBe(paper);
+    expect(back.warnings).toEqual([]);
+  });
+
   test('in a section whose tables the paper embeds too gives no warning', async () => {
     put('output/x.png', PNG);
     // Which embeds its own too, as only an include in itself is circular
@@ -333,19 +341,19 @@ describe('an imported picture', () => {
     expect((await imported(docx)).warnings.join()).toMatch(name === 'm.md' ? /them there: \.\.\/secret\.png/ : /Check it: <!-- (?:embed: M\.md|include: \.\/\.\/)/);
   });
 
-  test('beside more hidden Markdown than anyone hides is warned of by that, and commented out figures are not', async () => {
+  test('in thousands of commented out figures gives no warning, but where a paragraph or heading ends the comment', async () => {
     const figures = '<!--\n\n' + '![O](../output/old.png)\n\n'.repeat(5000) + '-->';
     const paper = 'Text.\n\n' + figures + '\n';
     const back = await imported(await exported(paper));
     expect(back.markdown).toBe(paper);
     expect(back.warnings).toEqual([]);
-    for (const markdown of ['x MARK\n', '# MARK\n']) expect((await imported(await planted(await exported(markdown), figures))).warnings.join()).toContain('hides more Markdown than import checks');
+    for (const markdown of ['x MARK\n', '# MARK\n']) expect((await imported(await planted(await exported(markdown), figures))).warnings.join()).toContain('no file is there: ../output/old.png.');
   });
 
-  test('beside a long decoy is listed among all the hidden Markdown to check', async () => {
+  test('after a great deal of other hidden text is said to be outside the folder', async () => {
     put('secret.png', PNG);
     const back = await imported(await plantedAt(await exported('ONE\n\nTWO\n'), { ONE: '<!-- a --> ' + 'Notes. '.repeat(8000), TWO: '<!-- a -->\n\n![S](../secret.png)' }));
-    expect(back.warnings.join()).toMatch(/Check all of it: <!-- a --> Notes.*![[]S[\]][(][.][.][/]secret[.]png[)]/);
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
   test.each([
@@ -359,10 +367,10 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual([]);
   });
 
-  test.each(['```', '<pre>', '<?', '{>>'])('beside comments that end what hidden text opens with %s is warned of by them', async opener => {
+  test.each([['```', '```'], ['<pre>', '</pre>'], ['<?', '?>'], ['{>>', '<<}']])('beside comments that end what hidden text opens with %s is warned of by them', async (opener, end) => {
     const cells = '|'.repeat(181) + '\n' + '|-'.repeat(180) + '|\n' + 'x\n'.repeat(362) + '\n';
-    const back = await imported(await plantedAt(await exported('ONE\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + opener, TWO: '<!--\n' + (opener === '<pre>' ? '</pre>' : opener) + '\n\n' + cells.repeat(25) + '-->' }));
-    expect(back.warnings.join()).toContain('Check all of it: ');
+    const back = await imported(await plantedAt(await exported('ONE\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + opener, TWO: '<!--\n' + end + '\n\n' + cells.repeat(25) + '-->' }));
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test('that embedded tables past import\'s cells but not export\'s bring in is warned of', async () => {
@@ -380,7 +388,7 @@ describe('an imported picture', () => {
     put('secret.png', PNG);
     const bare = '\n\n' + '|'.repeat(256) + '\n' + '|-'.repeat(255) + '|\n' + 'x\n'.repeat(255);
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + bare.repeat(30) + '\n![S](../secret.png)'));
-    expect(back.warnings.join()).toContain('Check all of it: <!-- a --> ||||');
+    expect(back.warnings.join()).toContain('hides more Markdown than import checks');
   });
 
   test.each([
@@ -391,7 +399,7 @@ describe('an imported picture', () => {
     const docx = await plantedAt(await exported('<!-- include: a.md -->\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + tables, TWO: '<!-- a -->\n\n<!-- embed: a.md tables-only=true -->' });
     rmSync(join(root, 'paper/a.md'));
     const start = performance.now();
-    expect((await imported(docx)).warnings.join()).toMatch(/Check (?:it|all of it): /);
+    expect((await imported(docx)).warnings.join()).toContain('Check it: ');
     expect(performance.now() - start).toBeLessThan(5000);
   });
 

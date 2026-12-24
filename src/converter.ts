@@ -24,6 +24,7 @@ import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } 
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
+import { TooManyEmptyCells, withEmptyCellLimit } from './table-cells';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
@@ -41,7 +42,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, mostTableCells, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
@@ -7728,27 +7729,16 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and whether the
- *  document has hidden text, which may bring in others, and all of it that
- *  isn't a comment Markdown keeps hidden (see addHiddenImages) */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean; live: string[] } {
+ *  document has hidden text, which may bring in others (see
+ *  addHiddenImages) */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: boolean } {
   const sources = new Set<string>();
   let hidden = false;
-  const live: string[] = [];
-  const kept: string[] = [];
-  const collect = (items: ContentItem[], cell = false): void => {
-    for (const [k, item] of items.entries()) {
+  const collect = (items: ContentItem[]): void => {
+    for (const item of items) {
       hidden ||= item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined;
-      if (item.type === 'html_comment') {
-        // Comments on one line, or one that starts a paragraph of the
-        // text's, whose block goes on to the end of its last line. Else a
-        // line of it can start a block, or a blank one end it
-        const before = items[k - 1];
-        const starts = !cell && isMarkdownBlockEdge(before) && !(before?.type === 'para' && before.headingLevel);
-        const comments = !/[\r\n]/.test(item.text.trim()) ? /^\s*(?:<!--(?!-?>)(?:(?!-->)[^])*-->\s*)+$/ : starts && /^ {0,3}<!--(?!-?>)(?:(?!-->)[^])*-->[^\r\n]*$/;
-        (comments && comments.test(item.text) ? kept : live).push(item.text);
-      }
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'table') for (const row of item.rows) for (const { paragraphs } of row.cells) for (const p of paragraphs) collect(p, true);
+      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
   for (const items of contents) collect(items);
@@ -7763,10 +7753,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  // A comment after hidden text that opens what a line of the comment's can
-  // end, as a fence, isn't kept hidden
-  const opens = [...live, ...others].some(text => /`{3}|~{3}|<(?:pre|script|style|textarea|\?|!(?!--))|\{[-+~=>#]|\\begin|\$\$/i.test(text) || text.lastIndexOf('<!--') > text.lastIndexOf('-->'));
-  return { paths, others, hidden, live: [...live, ...others, ...opens ? kept : []] };
+  return { paths, others, hidden };
 }
 
 /** Adds to `unembedded` what else a crafted document's hidden text brings into
@@ -7778,23 +7765,21 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  out, hides what a paragraph or a heading shows. The hidden text alone
  *  can't tell, as a comment can end early, at a blank line, and define a
  *  link that other text names, and an image's alt text can hold a ` that
- *  closes code with an image in it. Not where there's more of it than
- *  anyone hides, as Markdown can take time and memory far past its length,
- *  as a kilobyte of a table's bars and lines has 65,000 cells. */
-function addHiddenImages(unembedded: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
-  const { paths, others, live } = unembedded;
+ *  closes code with an image in it. */
+function addHiddenImages(unembedded: UnembeddedImages, placed: string[], markdown: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): void {
+  const { paths, others } = unembedded;
   // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
   // a path Windows reads otherwise, as one with a \ or on another machine
   const other = /[\\:]|^\/\//;
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
-  const text = live.join('\n');
-  const lines = [markdown, ...files?.values() ?? []].reduce((sum, part) => sum + part.split('\n').length, 0);
-  // Its bars can be of a table whose rows are text Word shows
-  if (text.length > 50_000 || mostTableCells(text + '\n'.repeat(lines)) > 200_000) {
-    unembedded.unread = live;
+  let read: ReturnType<typeof imagesRead>;
+  try {
+    read = withEmptyCellLimit(100_000, () => imagesRead(markdown, parent, files, uses));
+  } catch (error) {
+    if (!(error instanceof TooManyEmptyCells)) throw error;
+    unembedded.unread = true;
     return;
   }
-  const read = imagesRead(markdown, parent, files, uses);
   for (const path of read.images) if (other.test(path) || !known.has(posix.normalize(path))) paths.add(path);
   for (const source of read.others) others.push(source);
 }

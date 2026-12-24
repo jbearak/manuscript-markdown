@@ -5031,15 +5031,6 @@ export function hasCitations(source: string): boolean {
 const anyDiskKey = (path: string) => posix.normalize(path.replace(/\\/g, '/').replace(/(?<=^|\/)[a-z]:/gi, '')).normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD')
   .replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/(?<![. ])[. ]+(?=\/|$)/g, '');
 
-/** The most cells the pipe tables of `text` can have, which can be many
- *  times its length, as a row is filled up to its table's columns */
-export function mostTableCells(text: string): number {
-  let bars = 0;
-  const lines = text.split('\n');
-  for (const line of lines) bars = Math.max(bars, line.split('|').length - 1);
-  return bars * lines.length;
-}
-
 /** The paths of the images export reads in `source`, a paper import writes
  *  to `parent`, from its folder, with its sections in place, `files` by their
  *  paths from that folder. And other Markdown export reads that import never
@@ -5052,7 +5043,7 @@ export function mostTableCells(text: string): number {
 export function imagesRead(source: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): { images: Set<string>; others: Set<string> } {
   // The paper too, whose own tables it can embed. No section has its name.
   const paper = resolve(parent);
-  const sections = new Map<string, { text: string; left: number; cost?: number }>([...files ?? []].map(([path, text]) => [resolve(dirname(paper), path), { text, left: uses?.get(path) ?? 1 }]));
+  const sections = new Map<string, { text: string; left: number }>([...files ?? []].map(([path, text]) => [resolve(dirname(paper), path), { text, left: uses?.get(path) ?? 1 }]));
   sections.set(paper, { text: source, left: 0 });
   const images = new Set<string>();
   const others = new Set<string>();
@@ -5084,7 +5075,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
   // embed, as HTML with a blank line in it can end there. Those are cheap to
   // write, so after each file's first, past this in all, they're reported,
   // not read.
-  let tablesLeft = 500_000;
+  let tablesLeft = 300_000;
   const tablesRead = new Set<string>();
   let tables = false;
   let stopped = false;
@@ -5113,7 +5104,7 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
         const section = sections.get(path);
         tables = path !== following;
         following = undefined;
-        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= section.cost ??= Math.max(section.text.length, mostTableCells(section.text))) >= 0))) {
+        if (section && (!tables || !stopped && (!tablesRead.has(path) || (tablesLeft -= section.text.length) >= 0))) {
           if (tables) tablesRead.add(path);
           return new TextEncoder().encode(section.text);
         }
@@ -5122,7 +5113,8 @@ export function imagesRead(source: string, parent: string, files?: ReadonlyMap<s
       },
       // Past the limits below, which a section's text counts toward too
       unread: error => {
-        if (!/more than/.test(error)) return;
+        // By the reason, after the path, which can have any words in it
+        if (!error.slice(error.lastIndexOf(' \u2014 ')).includes('more than')) return;
         stopped = true;
         if (tables) reportTables();
         else others.add('<!-- include: ' + written + ' -->');

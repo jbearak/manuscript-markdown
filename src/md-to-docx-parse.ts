@@ -38,6 +38,7 @@ import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
 import { styleFence } from './style-fence';
+import { countsEmptyCells } from './table-cells';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -1217,6 +1218,7 @@ export function createMarkdownIt(): MarkdownIt {
   md.use(linkifyInPiecesRule);
   md.use(imagePathsWithSpaces);
   md.use(sectionReferenceLinks);
+  md.use(countsEmptyCells);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
@@ -4640,9 +4642,17 @@ export function decodeXmlText(text: string): string {
 /** Markdown and HTML both use URLs, including when import has moved a
  * picture to another folder. Decode once, only for the file lookup. */
 function imageFilePath(src: string): string {
-  try { return decodeURIComponent(src); }
-  catch { return src; } // Keep malformed escapes literal.
+  if (src === lastPath?.src) return lastPath.path;
+  let path = src;
+  try { path = decodeURIComponent(src); }
+  catch { /* Keep malformed escapes literal. */ }
+  lastPath = { src, path };
+  return path;
 }
+
+/** The last path read, as thousands of images can name one long definition,
+ *  whose path would be a copy for each */
+let lastPath: { src: string; path: string } | undefined;
 
 /** Read a single tag's own attributes, as for table cells. An apostrophe
  *  in double quotes is text, and data-src or a title containing "width="
