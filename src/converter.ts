@@ -7772,7 +7772,7 @@ function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], 
   const known = new Set([...placed, ...paths].filter(path => !other.test(path)).map(path => posix.normalize(path)));
   const { images, definitions } = imagesRead(markdown, root, files);
   for (const path of images) if (other.test(path) || !known.has(posix.normalize(path))) paths.add(path);
-  pushAll(others, definitions);
+  for (const definition of definitions) others.push(definition);
 }
 
 /**

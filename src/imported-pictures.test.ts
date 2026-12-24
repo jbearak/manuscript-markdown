@@ -196,10 +196,10 @@ describe('an imported picture', () => {
     expect((await imported(defined)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
   });
 
-  /** With a crafted run of hidden text in place of MARK */
-  const planted = (docx: Uint8Array, hidden: string) => edited(docx, (_zip, xml) => xml.replace('MARK', () => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
-    + ('\u200B' + hidden).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>')
-    + '</w:r><w:r><w:t xml:space="preserve">'));
+  /** With crafted runs of hidden text in place of words */
+  const plantedAt = (docx: Uint8Array, hidden: Record<string, string>) => edited(docx, (_zip, xml) => Object.entries(hidden).reduce((out, [word, text]) => out.replace(word, () => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
+    + ('\u200B' + text).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>') + '</w:r><w:r><w:t xml:space="preserve">'), xml));
+  const planted = (docx: Uint8Array, hidden: string) => plantedAt(docx, { MARK: hidden });
 
   /** All but that the section's file, which is there, is kept */
   const pictureWarnings = ({ warnings }: { warnings: string[] }) => warnings.filter(warning => !warning.startsWith('Kept figs/1.md'));
@@ -272,14 +272,35 @@ describe('an imported picture', () => {
   test.each(['S/1.md', '\u017F/1.md', '../paper/s/1.md'])('brought in by hidden text in a section that a hidden include names %s is said to be outside the folder', async name => {
     put('secret.png', PNG);
     put('paper/s/1.md', 'x THREE y\n');
-    const run = (hidden: string) => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>' + ('\u200B' + hidden).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>') + '</w:r><w:r><w:t>';
     // The section's own include goes in code, which nothing reads
-    const docx = await edited(await exported('ONE\n\n<!-- include: s/1.md -->\n\nTWO\n\nend\n'), (_zip, xml) => xml
-      .replace('ONE', run('<!-- a -->\n\n```')).replace('TWO', run('<!-- b -->\n```\n\n<!-- include: ' + name + ' -->')).replace('THREE', run('<!-- a -->![S](../../secret.png)')));
+    const docx = await plantedAt(await exported('ONE\n\n<!-- include: s/1.md -->\n\nTWO\n\nend\n'),
+      { ONE: '<!-- a -->\n\n```', TWO: '<!-- b -->\n```\n\n<!-- include: ' + name + ' -->', THREE: '<!-- a -->![S](../../secret.png)' });
     rmSync(join(root, 'paper/s'), { recursive: true });
     const back = await imported(docx);
     expect(back.written).toEqual(['paper/s/1.md']);
     expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
+  });
+
+  test('brought in by hidden text in one of two sections whose names some disks take as one is said to be outside the folder', async () => {
+    put('secret.png', PNG);
+    put('paper/i/1.md', 'x THREE y\n');
+    put('paper/\u0131/1.md', 'Plain.\n');
+    const docx = await plantedAt(await exported('ONE\n\n<!-- include: i/1.md -->\n\n<!-- include: \u0131/1.md -->\n\nTWO\n\nend\n'),
+      { ONE: '<!-- a -->\n\n```', TWO: '<!-- b -->\n```\n\n<!-- include: I/1.md -->', THREE: '<!-- a -->![S](../../secret.png)' });
+    rmSync(join(root, 'paper/i'), { recursive: true });
+    rmSync(join(root, 'paper/\u0131'), { recursive: true });
+    expect((await imported(docx)).warnings.join()).toContain('Check that you want them there: ../secret.png.');
+  });
+
+  test('brought in by hidden text after includes that only a disk where case doesn\'t count reads as circular is said to be outside the folder', async () => {
+    put('secret.png', PNG);
+    put('paper/a.md', 'x ONE y\n');
+    put('paper/b.md', 'x TWO y\n');
+    const spellings = ['A.md', 'a.MD', 'A.MD', 'a.Md', 'a.mD', 'A.Md', 'A.mD'].map(name => '\n\n<!-- include: ' + name + ' -->').join('');
+    const docx = await plantedAt(await exported('<!-- include: a.md -->\n\n<!-- include: b.md -->\n'), { ONE: '<!-- a -->' + spellings, TWO: '<!-- a -->![S](../secret.png)' });
+    rmSync(join(root, 'paper/a.md'));
+    rmSync(join(root, 'paper/b.md'));
+    expect((await imported(docx)).warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
   test('brought in by hidden text is warned of by the path Windows reads, whatever another path would lead to', async () => {

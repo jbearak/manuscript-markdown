@@ -5028,24 +5028,10 @@ export function hasCitations(source: string): boolean {
  *  from its folder, and its link definitions, with its sections in place,
  *  `files` by their paths from that folder, `root`. Only those files' text
  *  is read, from here, and no file on the disk. */
-export function imagesRead(source: string, root: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: string[] } {
-  // By any spelling that opens the file, as S/1.md does s/1.md on most Macs
-  // and on Windows
+export function imagesRead(source: string, root: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: Set<string> } {
   const sections = new Map([...files ?? []].map(([path, text]) => [resolve(root, path), text]));
-  const byKey = new Map([...sections].map(([path, text]) => [fileKey(path), text]));
-  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
-    // By a name no section has, as a paper can't include itself
-    documentPath: resolve(root, crypto.randomUUID() + '.md'),
-    embedResolver: {
-      readFile: path => {
-        const text = sections.get(path) ?? byKey.get(fileKey(path));
-        return text === undefined ? null : new TextEncoder().encode(text);
-      },
-      resolveRelative: (base, path) => resolve(dirname(base), path),
-    },
-  });
   const images = new Set<string>();
-  const definitions: string[] = [];
+  const definitions = new Set<string>();
   const visit = (runs: MdRun[] | undefined): void => {
     for (const run of runs ?? []) {
       if (run.type === 'image' && run.imageSrc) images.add(run.imageSrc);
@@ -5062,14 +5048,44 @@ export function imagesRead(source: string, root: string, files?: ReadonlyMap<str
     }
     for (const [label, link] of Object.entries(linkDefinitionsOf.get(parsed) ?? {})) {
       const { href } = link as { href: string };
-      if (!links || !Object.hasOwn(links, label)) definitions.push('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
+      if (!links || !Object.hasOwn(links, label)) definitions.add('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
     }
   };
-  read(tokens);
-  const links = linkDefinitionsOf.get(tokens);
-  for (const [label, note] of footnoteDefs) {
-    read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
-  }
+  // As export would read the paper with its files on a disk that takes `key`
+  // of two paths as one file. Whether an include names a section by another
+  // spelling, as S/1.md for s/1.md, on any disk
+  const anyKeys = new Set([...sections.keys()].map(fileKey));
+  let respelled = false;
+  const readPaper = (key: (path: string) => string) => {
+    const byKey = new Map([...sections.keys()].map(path => [key(path), path]));
+    const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
+      // By a name no section has, as a paper can't include itself
+      documentPath: resolve(root, crypto.randomUUID() + '.md'),
+      embedResolver: {
+        readFile: path => {
+          const text = sections.get(path);
+          return text === undefined ? null : new TextEncoder().encode(text);
+        },
+        resolveRelative: (base, path) => {
+          const target = resolve(dirname(base), path);
+          if (sections.has(target)) return target;
+          respelled ||= anyKeys.has(fileKey(target));
+          return byKey.get(key(target)) ?? target;
+        },
+      },
+    });
+    read(tokens);
+    const links = linkDefinitionsOf.get(tokens);
+    for (const [label, note] of footnoteDefs) {
+      read(parseMd(note, undefined, frontmatter.breaks ?? false, noteSources.get(label), links, unformattedNotes.get(label), true), links);
+    }
+  };
+  readPaper(path => path);
+  // Then as each kind of disk does, by case, by accents' code points, or by
+  // both. No one reading does for all: each include counts toward export's
+  // limits, and is circular or not, by the file it opens, so one a disk
+  // doesn't open could keep a later section from being read here alone.
+  if (respelled) for (const key of [(path: string) => path.normalize(), (path: string) => path.toLowerCase(), (path: string) => path.normalize().toLowerCase(), fileKey]) readPaper(key);
   return { images, definitions };
 }
 
