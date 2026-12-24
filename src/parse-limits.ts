@@ -40,7 +40,8 @@ class CountedInline extends Inline {
     readsTags(text, /<[A-Za-z][A-Za-z0-9-]*(?=\s)/g, 'attributes');
   }
   push(type: string, tag: string, nesting: Nesting) {
-    countInlineToken();
+    // An image has its alt text's tokens too, in a list of their own
+    countInlineToken(type === 'image' ? 2 : 1);
     return super.push(type, tag, nesting);
   }
 }

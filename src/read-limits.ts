@@ -23,7 +23,7 @@ export interface ParseLimits { block: number; blocks: number; inline: number; ta
  *  value as one, or each attribute, as markdown-it's do */
 type TagRepeats = 'characters' | 'attributes';
 
-let limits: ParseLimits & { parses: WeakMap<object, number>; passed?: true; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
+let limits: ParseLimits & { left: number; parses: WeakMap<object, number>; passed?: true; tags: Partial<Record<TagRepeats, { text: string; lengths: Int32Array }>> } | undefined;
 
 /** Whether this is within withParseLimits */
 export const readingBack = (): boolean => limits !== undefined;
@@ -93,7 +93,7 @@ export function tooMuch(): never {
  *  `read` caught that itself, or another error (see couldNotRead). */
 export function withParseLimits<T>({ block, blocks, inline, tables }: ParseLimits, read: () => T): T {
   const outer = limits;
-  const own: typeof limits = limits = { block, blocks, inline, tables, parses: new WeakMap(), tags: {} };
+  const own: typeof limits = limits = { block, blocks, inline, tables, left: MOST, parses: new WeakMap(), tags: {} };
   try {
     const out = read();
     if (own.passed) throw new TooMuchMarkdown();
@@ -111,21 +111,34 @@ export function countBlockTokens(parse: object, tokens: number): void {
   if (counted > limits.block || limits.blocks < 0) tooMuch();
 }
 
-/** Counts one more of the tokens of text */
-export function countInlineToken(): void {
-  if (limits && --limits.inline < 0) tooMuch();
+/** The most text and tables read back together, however much the document
+ *  shows: some 2 GB, of the 4 GB Node has. A token of text takes as much as
+ *  four of a table's. */
+const MOST = 2_000_000;
+const TEXT_TOKENS = { inline: 1, tables: 0.25 };
+
+function count(kind: 'inline' | 'tables', tokens: number): void {
+  if (!limits) return;
+  limits[kind] -= tokens;
+  limits.left -= tokens * TEXT_TOKENS[kind];
+  if (limits[kind] < 0 || limits.left < 0) tooMuch();
+}
+
+/** Counts `tokens` more of the tokens of text */
+export function countInlineToken(tokens = 1): void {
+  count('inline', tokens);
 }
 
 /** Counts `tokens` more for a table: 1.5 for a cell, and half of one for a
  *  run in it, each time its HTML is read, some four times */
 export function countTable(tokens: number): void {
-  if (limits && (limits.tables -= tokens) < 0) tooMuch();
+  count('tables', tokens);
 }
 
 /** Counts a path or a URL made of `length` characters, as each link in a
  *  section takes a copy of its folder's name */
 export function countPath(length: number): void {
-  if (limits && (limits.tables -= length / 64) < 0) tooMuch();
+  count('tables', length / 64);
 }
 
 /** Characters written again that take as much as a token, as the parse takes
@@ -134,7 +147,7 @@ const COPIED = 12;
 
 /** Counts `length` characters that are written again before the parse */
 export function countCopied(length: number): void {
-  if (limits && (limits.tables -= length / COPIED) < 0) tooMuch();
+  count('tables', length / COPIED);
 }
 
 /** Counts the HTML an embed writes: each line and each tag takes as much as a
@@ -149,11 +162,11 @@ export function countHtml(html: string): void {
 }
 
 /** How many more characters countCopied takes */
-export const copiesLeft = (): number => limits ? COPIED * limits.tables : Infinity;
+export const copiesLeft = (): number => limits ? COPIED * Math.min(limits.tables, limits.left / TEXT_TOKENS.tables) : Infinity;
 
 /** Counts a table's cell of a value, formatted as `length` characters */
 export function countValue(length: number): void {
-  if (limits && (limits.tables -= 1 + length / 8) < 0) tooMuch();
+  count('tables', 1 + length / 8);
 }
 
 /** Counts the numbers of a table's cell, `text`, before each is formatted to
@@ -168,6 +181,6 @@ export function countNumbers(text: string, digits: number): void {
     digit = text[k] >= '0' && text[k] <= '9';
     if (digit && !was) numbers++;
   }
-  limits.tables -= numbers * (0.5 + digits / 8) + text.length / 16;
-  if (numbers > LONGEST_READ_ALIKE || limits.tables < 0) tooMuch();
+  if (numbers > LONGEST_READ_ALIKE) tooMuch();
+  count('tables', numbers * (0.5 + digits / 8) + text.length / 16);
 }

@@ -1,7 +1,7 @@
 import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { build } from 'esbuild';
-import { couldNotRead, withParseLimits } from './read-limits';
+import { couldNotRead, countInlineToken, countTable, withParseLimits } from './read-limits';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -569,6 +569,19 @@ describe('an imported picture', () => {
   test('beside a table of thousands of empty cells leaves no more room for text than they take', async () => {
     const docx = await planted(await exported('MARK\n\n' + ('|' + '  |'.repeat(50) + '\n|' + ' - |'.repeat(50) + '\n' + ('|' + '  |'.repeat(50) + '\n').repeat(400))), '<!-- a -->\n\n' + ('[a](b) '.repeat(1000) + '\n\n').repeat(320));
     expect((await imported(docx)).warnings.join()).toContain('hides more Markdown than import checks');
+  });
+
+  test('is read back with no more text and tables together than Node has room for', () => {
+    const limits = { block: 3_000_000, blocks: 60_000_000, inline: 3_000_000, tables: 10_000_000 };
+    const read = (text: number, cells: number) => () => {
+      withParseLimits(limits, () => {
+        for (let k = 0; k < text; k++) countInlineToken();
+        countTable(cells);
+      });
+    };
+    expect(read(1_900_000, 0)).not.toThrow();
+    expect(read(0, 7_900_000)).not.toThrow();
+    expect(read(1_900_000, 7_900_000)).toThrow('more than');
   });
 
   test('in a note nothing refers to allows the paper no more hidden text', async () => {
