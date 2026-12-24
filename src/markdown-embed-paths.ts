@@ -16,7 +16,7 @@ export type SectionFolders = Map<number, string>;
 // come from different files. Mark a reference's already resolved URL
 // until we visit its uses. Markdown-it replaces NUL in the source and
 // percent-encodes it in URLs, so no authored URL has this prefix.
-const RESOLVED = '\0';
+export const RESOLVED = '\0';
 const ABSOLUTE = /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i;
 
 /** Let markdown-it read the definition, including its title and any

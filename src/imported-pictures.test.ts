@@ -249,6 +249,21 @@ describe('an imported picture', () => {
     }
   });
 
+  test('brought in by hidden text in a section that goes on a list, or by a definition in another, is said to be outside the folder', async () => {
+    put('secret.png', PNG);
+    put('paper/figs/1.md', '    Cont MARK z\n\n!\\[r]\n');
+    const docx = await exported('- One\n  - Two\n\n<!-- include: figs/1.md -->\n\nx LAST y\n');
+    expect((await imported(await planted(docx, '<!-- a -->![S](../../secret.png)'))).warnings.join()).toContain('Check that you want them there: ../secret.png.');
+    const defined = await imported(await planted(await edited(docx, (_zip, xml) => xml.replace('MARK', '').replace('LAST', 'MARK')), '<!-- a\n\n[r]: ../secret.png\n-->'));
+    expect(defined.warnings.join()).toContain('Check that you want them there: ');
+    expect(defined.warnings.join()).toContain('Check it: [R]: ../secret.png.');
+  });
+
+  test('brought in by hidden text is warned of by the path Windows reads, whatever another path would lead to', async () => {
+    const back = await imported(await planted(await exported('x MARK y\n'), '![a](ab:x\\y/../..\\secret.png)\u200B<!-- a -->![S](..\\secret.png)'));
+    expect(back.warnings.join()).toContain('no file is there: ..\\secret.png.');
+  });
+
   test('that a link definition alone in hidden text could name is warned of', async () => {
     const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n[r]: ../secret.png'));
     expect(back.warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: [R]: ../secret.png.');

@@ -6,9 +6,9 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { dirname, resolve } from 'path';
+import { dirname, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
-import type { SectionFolders } from './markdown-embed-paths';
+import { RESOLVED, type SectionFolders } from './markdown-embed-paths';
 import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
@@ -5023,10 +5023,31 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
-/** The paths of the images export reads in `source`, and its link
- *  definitions, as hasCitations reads its citations */
-export function imagesRead(source: string): { images: Set<string>; definitions: string[] } {
-  const { cleaned, definitions: notes } = extractFootnoteDefinitions(parseFrontmatter(normalizeNewlines(source)).body);
+/** The paths of the images export reads in `source`, a paper import writes,
+ *  from its folder, and its link definitions, as convertMdToDocx parses it:
+ *  with its sections, `files` by their paths from that folder, in place, as
+ *  one that goes on a list item reads as code by itself. Only those files
+ *  are read, from here, none from the disk. */
+export function imagesRead(source: string, files?: ReadonlyMap<string, string>): { images: Set<string>; definitions: string[] } {
+  // A folder of its own, as reading an include follows links on the disk
+  const root = resolve('/' + crypto.randomUUID());
+  const embeds = files?.size ? preprocessEmbedsTracked(source, {
+    readFile: path => {
+      const text = files.get(relative(root, path).split(sep).join('/'));
+      return text === undefined ? null : new TextEncoder().encode(text);
+    },
+    resolveRelative: (base, path) => resolve(dirname(base), path),
+  }, resolve(root, 'paper.md'), 0, { trackMarkdown: true }) : undefined;
+  const text = embeds?.output ?? normalizeNewlines(source);
+  const markers = new Map((embeds?.markdownEmbeds?.sections ?? []).flatMap(({ id }) => [[sectionMarker(id), {}], [sectionMarker(id, true), {}]]));
+  const { body } = parseFrontmatter(text);
+  const { cleaned, definitions: notes, lines, starts } = extractFootnoteDefinitions(body);
+  // The line of `text` each line of the body comes from
+  const bodyLine = lineCount(text.slice(0, text.length - body.length)) - 1;
+  const parse = (part: string, from: LineMap, inNote: boolean, links?: Record<string, unknown>) => {
+    const grid = preprocessGridTablesWithSourceMap(part);
+    return parseMd(grid.output, undefined, false, embeds && { text, lines: throughLines(withEnd(grid.lines, lineCount(part)), from), folders: embeds.folders, markers }, links, undefined, inNote);
+  };
   const images = new Set<string>();
   const definitions: string[] = [];
   const visit = (runs: MdRun[] | undefined): void => {
@@ -5037,20 +5058,21 @@ export function imagesRead(source: string): { images: Set<string>; definitions: 
       visit(run.newRuns);
     }
   };
-  const body = parseMd(preprocessGridTables(cleaned));
-  const links = linkDefinitionsOf.get(body);
-  const read = (tokens: MdToken[]) => {
+  const read = (tokens: MdToken[], links?: Record<string, unknown>) => {
     for (const token of tokens) {
       visit(token.runs);
       visit(token.tableCaption?.runs);
       for (const row of token.rows ?? []) for (const cell of row.cells) visit(cell.runs);
     }
     for (const [label, link] of Object.entries(linkDefinitionsOf.get(tokens) ?? {})) {
-      if (tokens === body || !links || !Object.hasOwn(links, label)) definitions.push('[' + label + ']: ' + (link as { href: string }).href);
+      const { href } = link as { href: string };
+      if (!links || !Object.hasOwn(links, label)) definitions.push('[' + label + ']: ' + (href.startsWith(RESOLVED) ? href.slice(1) : href));
     }
   };
-  read(body);
-  for (const note of notes.values()) read(parseMd(preprocessGridTables(note), undefined, false, undefined, links, undefined, true));
+  const tokens = parse(cleaned, lines.map(line => line + bodyLine), false);
+  read(tokens);
+  const links = linkDefinitionsOf.get(tokens);
+  for (const [label, note] of notes) read(parse(note, sameLines(lineCount(note)).map(line => line + starts.get(label)! + bodyLine), true, links), links);
   return { images, definitions };
 }
 

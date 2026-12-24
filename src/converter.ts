@@ -7766,16 +7766,12 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  link that other text names, and an image's alt text can hold a ` that
  *  closes code with an image in it. */
 function addHiddenImages({ paths, others }: UnembeddedImages, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
-  // Not a URL, as https://e.com/../../../x.png, which would be ../x.png
-  const known = new Set([...placed, ...paths].filter(path => !/^(?:https?:|data:)/i.test(path)).map(path => posix.normalize(path)));
-  for (const [file, text] of [['', markdown], ...files ?? []]) {
-    const { images, definitions } = imagesRead(text);
-    for (const image of images) {
-      const path = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(image) ? image : posix.join(posix.dirname(file), image);
-      if (!known.has(posix.normalize(path))) paths.add(path);
-    }
-    pushAll(others, definitions);
-  }
+  // Not a URL, as https://e.com/../../../x.png, which would be ../x.png, nor
+  // a path Windows reads otherwise, as one with a \ or on another machine
+  const known = new Set([...placed, ...paths].filter(path => !/[\\:]|^\/\//.test(path)).map(path => posix.normalize(path)));
+  const { images, definitions } = imagesRead(markdown, files);
+  for (const path of images) if (!known.has(posix.normalize(path))) paths.add(path);
+  pushAll(others, definitions);
 }
 
 /**
