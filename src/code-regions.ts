@@ -13,6 +13,7 @@ import { parseGfmAlertMarker } from './gfm';
 import { commentEnds } from './inline-html-comments';
 import { citationsDefineNoLinks } from './link-definitions';
 import { countsTokens } from './parse-limits';
+import { LONGEST_READ_ALIKE } from './read-limits';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -227,6 +228,40 @@ const NO_LINE_BREAK_RE = /[<`$[\]|]/;
  *  NO_LINE_BREAK_RE matches but a < that opens no HTML, and its last $
  *  before no word or $ */
 const LINE_MATH_RE = /(?<![\w$\\])\$(?!\d)(?![^$]*?(?:\{(?:\+\+|--|~~|==|>>|#)|(?:\+\+|--|~~|==|<<)\}))(?:[^$\\`<[\]|]|<(?![A-Za-z/!?])|\\[^$`<[\]|])+\$(?![\w$])/g;
+
+// An image's data URI in Markdown or a quoted src
+const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"']|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
+
+/** Whether a line of `text` is longer than both V8 and Bun's engine read the
+ *  same, as a grid table's border, but for images' data URIs. No other regex
+ *  that repeats a group goes over one than LINE_MATH_RE, as from a $ in an
+ *  image's alt text. */
+export function hasEndlessLine(text: string): boolean {
+	if (text.length <= LONGEST_READ_ALIKE) return false;
+	// Each data URI as one character, which the text has no other of
+	const data = '\0';
+	const lengths: number[] = [];
+	const short = text.replace(/\0/g, ' ').replace(IMAGE_DATA_RE, (image, before: string) => {
+		lengths.push(image.length - before.length);
+		return before + data;
+	});
+	let next = 0;
+	return short.split('\n').some(line => {
+		if (line.length > LONGEST_READ_ALIKE) return true;
+		const first = next;
+		next += line.split(data).length - 1;
+		if (next === first || !line.includes('$')) return false;
+		let at = 0, uri = first;
+		for (const math of line.matchAll(LINE_MATH_RE)) {
+			uri += line.slice(at, math.index).split(data).length - 1;
+			at = math.index + math[0].length;
+			let length = math[0].length;
+			for (let k = math[0].split(data).length - 1; k > 0; k--) length += lengths[uri++];
+			if (length > LONGEST_READ_ALIKE) return true;
+		}
+		return false;
+	});
+}
 /** Brackets that end on their line, with nothing NO_LINE_BREAK_RE matches
  *  between them, and no ( after them that a link's may be, nor a
  *  definition's : */

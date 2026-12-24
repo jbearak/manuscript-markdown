@@ -30,27 +30,6 @@ export function couldNotRead(): void {
  *  match, and V8's has an error, or reads on. */
 export const LONGEST_READ_ALIKE = 300_000;
 
-// An image's data URI in Markdown or a quoted src
-const IMAGE_DATA_RE = /(\]\([ \t]*<?|<img\b(?:[^<>"']|"[^"]{0,2000}"|'[^']{0,2000}'){0,1000}?=\s*["'])data:[\w+/=%.;,:~!*'&?@#-]*/gi;
-
-/** `text` without its images' data URIs, but for one that math or code may
- *  go on over, from its tag to the rest of its line */
-function withoutImageData(text: string): string {
-  const signOrLineEnd = /[$`\n]/g;
-  return text.replace(IMAGE_DATA_RE, (image, before: string, at: number) => {
-    if (!/[$`]/.test(before)) return before;
-    signOrLineEnd.lastIndex = at + image.length;
-    const [next] = signOrLineEnd.exec(text) ?? [];
-    return next === '$' || next === '`' ? image : before;
-  });
-}
-
-/** Whether a line of `text` is longer than that but for images' data URIs, as
- *  a long equation or a grid table's border, which only V8 reads as one */
-export function hasEndlessLine(text: string): boolean {
-  return text.length > LONGEST_READ_ALIKE && withoutImageData(text).split('\n').some(line => line.length > LONGEST_READ_ALIKE);
-}
-
 /** How many characters there are outside quotes from each offset of `text`
  *  to the next > outside them, each quoted value counted as one, as the
  *  regexes of a tag's attributes repeat a group, or -1 where there's none */

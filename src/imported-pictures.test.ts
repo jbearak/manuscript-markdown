@@ -463,6 +463,7 @@ describe('an imported picture', () => {
     ['an equation of hundreds of thousands of characters', '\n\n- > b $' + 'a'.repeat(900_000) + '$ c\\\nplain\n\n     ![S](../secret.png)'],
     ['a grid table\'s border of a million columns', '\n\n+' + '-+'.repeat(1_000_000) + '\n| ` ![S](../secret.png) |\n+-+\n\n`'],
     ['an equation of them that starts in an image\'s tag', '\n\nx <img alt="$" src="data:,' + 'a'.repeat(900_000) + '">$ ![S](../secret.png)'],
+    ['an equation of them, whose image\'s tag starts lines before', '\n\n<img t="\n\n- > b "$ src="data:,' + 'a'.repeat(900_000) + '"$ c\\\nplain\n\n     ![S](../secret.png)'],
     ['a comment of hundreds of thousands of characters', 'y <!--' + 'a'.repeat(500_000) + '`-->![S](../secret.png)`'],
   ])('after %s is warned of', async (_what, hidden) => {
     put('secret.png', PNG);
@@ -507,6 +508,7 @@ describe('an imported picture', () => {
     ['after a <', 'Where $a<b$ holds and n<N.\n\n![A](DATA)\n\n<!-- c -->\n\nThe *p* > 0.05.\n'],
     ['in a line with a <', '<!-- c -->\n\nWhere a<b ![A](DATA) > c\n'],
     ['in a tag with a $ and code in a value', '<!-- c -->\n\n<img alt="Cost (US$) of `x`" width="300" src="DATA">\n'],
+    ['in a tag with a $, before another', '<!-- c -->\n\n<img alt="Cost (US$)" width="300" src="DATA"> costs $5, as `x` and $x$ show.\n'],
     ['in a tag with a < and a > in a value', '<!-- c -->\n\n<img alt="Children < 5 years, p > 0.05" width="300" src="DATA">\n'],
   ])('of a long data URI %s gives no warning', async (_what, markdown) => {
     const back = await imported(await exported(markdown.replace('DATA', () => 'data:image/png;base64,' + randomBytes(300_000).toString('base64'))));
