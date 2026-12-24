@@ -525,6 +525,9 @@ describe('an imported picture', () => {
     ['a zero-width space in an image', 'x MARK y', '<!-- a -->![![S](../secret.png)]\u200B(https://e.com/a.png)'],
     ['the end of an image', 'See !\\[x MARK y', '<!-- a -->](../secret.png)'],
     ['an end that inline Markdown doesn\'t read', 'x MARK y', '<!-- a ![S](../secret.png) --->'],
+    ['an email\'s autolink', 'x MARK y', '<!--@x>![S](../secret.png)-->'],
+    ['a paragraph that CriticMarkup starts', 'x MARK y', '<!--{--\n![S](../secret.png)--}-->'],
+    ['a citation that an image\'s attributes start', 'x MARK y', '![](https://e.com/a.png){[@}\u200B<!-- ]![S](../secret.png) -->'],
     ['what visible text ends', 'x MARK==', '![x$==![S](../secret.png)](https://e.com/a.png)\u200B'],
     ['the end of the change it\'s in, in an image', '{++a MARK b++}', '<img alt="++} ~~} ![S](../secret.png)" src="a.png">\u200B'],
   ])('that hidden text makes with %s is warned of', async (_what, markdown, hidden) => {
@@ -645,6 +648,7 @@ describe('an imported picture', () => {
 
   test.each([
     ['a citation that its ] ends', 'See [@smith, p. MARK for more.', '![a](https://e.com/a.png "![S](../secret.png)")\u200B'],
+    ['a URL, which takes the start of a comment as its user\'s name,', 'http://MARK y', '<!--@e.com ![S](../secret.png) -->'],
     ['a value\'s shortcode, which takes the start of a comment as its key,', '{{&lt; var MARK', '<!-- a ![S](../secret.png) -->'],
   ])('after Word\'s text that starts %s is warned of', async (_what, text, hidden) => {
     put('secret.png', PNG);
@@ -698,6 +702,21 @@ describe('an imported picture', () => {
     expect((await imported(await planted(docx, '<!-- a ![S](../secret.png) -->'))).warnings.join()).not.toMatch(warned);
   });
 
+  test('that Word\'s text makes once import takes out a section\'s mark amid it is warned of', async () => {
+    put('secret.png', PNG);
+    put('shared/s.md', 'Shared.\n');
+    const docx = await exported('<!-- include: ../shared/s.md -->\n\nWORDS\n');
+    const [mark] = /<!-- mm-section-[^ ]+ -->/.exec((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).replace(/&lt;/g, '<').replace(/&gt;/g, '>'))!;
+    for (const [one, two] of [['![S]', '(../secret.png)'], ['&lt;', 'img src="../secret.png">']]) {
+      const back = await imported(await edited(docx, (_zip, xml) => xml.replace('WORDS', () => one + hiddenRun(mark) + two)));
+      expect(back.markdown).toContain((one + two).replace('&lt;', '<'));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+    // As where a coauthor joins the mark's paragraph to the one before
+    expect((await imported(await edited(docx, (_zip, xml) => xml.replace('WORDS', () => 'Text.' + hiddenRun(mark))))).warnings.join()).not.toMatch(warned);
+  });
+
   test('beside a directive like one the paper has, which export reads, is judged by its own', async () => {
     put('t.csv', 'a\n1\n');
     put('paper/t.csv', 'a\n1\n');
@@ -740,9 +759,11 @@ describe('an imported picture', () => {
     const back = await imported(await edited(docx, (_zip, xml) => xml.replace('</w:pPr>', '<w:rPr><w:ins w:id="901" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>')));
     expect(back.markdown).toContain('# One{++\n\n++}<!-- c');
     expect(back.warnings.join()).toMatch(warned);
-    const paper = 'See <!-- a --> it.\n\n<!-- a --><div>![G](https://e.com/a.png)</div><!-- b -->\n';
-    const same = await imported(await exported(paper));
-    expect({ markdown: same.markdown, warnings: same.warnings }).toEqual({ markdown: paper, warnings: [] });
+    const list = '<!--\n- [ ] check n\n- [ ] check p\n-->';
+    for (const paper of ['See <!-- a --> it.\n\n<!-- a --><div>![G](https://e.com/a.png)</div><!-- b -->\n', list + '\n\nText.\n\n```markdown\n' + list + '\n```\n']) {
+      const same = await imported(await exported(paper));
+      expect({ markdown: same.markdown, warnings: same.warnings }).toEqual({ markdown: paper, warnings: [] });
+    }
   });
 
   test('beside a directive that export hides, as it isn\'t on a line of its own, gives no warning', async () => {
@@ -774,7 +795,7 @@ describe('an imported picture', () => {
       '<!-- TODO: check with J. (p. 5) -->', '<!-- see [Smith](https://e.com) & $p<0.05$ -->', '<!-- ![Map](../secret.png){width=3} -->',
       '<!-- run `make all` | tee log -->', '<!-- was {++new++} {--old--} -->', '<!-- [@smith2020, p. 3] -->',
       '<!-- First line\nthat wraps, [see] `x` and $y$\n2.5 again. -->', '<!-- old figure:\n![Map](../secret.png){width=3}\nremoved -->',
-      '<!-- x == 1 -->', '<!-- voir\n«citation» [1] -->', '<!--\n- item [a]\n- item `b`\n-->', '<!--\n| a | b |\n| - | - |\n-->', '<!--\nPara [x].\n\n![Map](../secret.png)\n\nPara.\n-->',
+      '<!-- x == 1 -->', '<!--@jb: see [x] at http://e.com/@a -->', '<!--jb@e.com-->', '<!-- voir\n«citation» [1] -->', '<!--\n- item [a]\n- item `b`\n-->', '<!--\n| a | b |\n| - | - |\n-->', '<!--\nPara [x].\n\n![Map](../secret.png)\n\nPara.\n-->',
       '<!--\n<table><tr><td>1</td></tr></table>\n-->', '<!-- a [b] --> <!-- ![c](../secret.png) -->', '<!-- a --> text ![b](../secret.png) <!-- d -->',
     ]) {
       const back = await imported(await exported(place(comment) + '\n'));
@@ -785,7 +806,7 @@ describe('an imported picture', () => {
   test('beside hidden text of any size is judged in seconds', async () => {
     put('x.csv', 'a\n');
     const start = performance.now();
-    for (const unit of ['![S](../x.csv)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '\n<!-- embed: ../x.csv -->', '<!-- [a] -->', '[^x]: a\n\n', '`$', '<a b']) {
+    for (const unit of ['![S](../x.csv)', '<!-- `', '<!-- a -->`', '<!-- include: ', '<!-- ` -->', '\n<!-- embed: ../x.csv -->', '![$data:)', '<!-- [a] -->', '[^x]: a\n\n', '`$', '<a b']) {
       const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + unit.repeat(1_000_000 / unit.length)));
       expect({ unit, warned: warned.test(back.warnings.join()) }).toEqual({ unit, warned: !/^<!-- (?:`|\[a\]) -->$/.test(unit) });
     }

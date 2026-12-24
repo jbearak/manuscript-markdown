@@ -338,7 +338,9 @@ function computeCriticBlockAnalysis(
   return includeLists ? { ...analysis, listRegions } : analysis;
 }
 
-const LEADING_CRITIC_BREAK_RE = /(?:\{\+\+|\{--|\{~~|\{==|\{>>)\n/;
+/** An opener at a line's end, which export starts a paragraph before (see
+ *  moveLeadingBreakOutsideCritic) */
+export const LEADING_CRITIC_BREAK_RE = /(?:\{\+\+|\{--|\{~~|\{==|\{>>)\n/;
 
 /** The analysis of the Markdown with each opener stranded at a line's end
  *  moved, and the edits that moved them */

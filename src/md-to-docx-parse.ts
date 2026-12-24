@@ -981,16 +981,17 @@ export function htmlBlocksIn(text: string): Array<{ start: number; end: number; 
     ? [{ start: token.map[0], end: token.map[1], content: token.content }] : []);
 }
 
-/** The text of each HTML block export reads in `markdown`, the paper or a
- *  section's file, and in its notes, without the prefixes of the quote or list
- *  it's in. Reads the blocks alone, not what's in them. */
-export function htmlBlocksRead(markdown: string): string[] {
+/** The text of each HTML block and block of code export reads in `markdown`,
+ *  the paper or a section's file, and in its notes, without the prefixes of
+ *  the quote or list it's in. Reads the blocks alone, not what's in them. */
+export function literalBlocksRead(markdown: string): Array<{ code: boolean; text: string }> {
   const { cleaned, definitions } = extractFootnoteDefinitions(markdown);
   const md = citationTextMd ??= createMarkdownIt();
   return [cleaned, ...definitions.values()].flatMap((text, k) => {
     const tokens: Token[] = [];
     md.block.parse(preprocessCriticMarkup(preprocessBlocks(text, k > 0).output), md, {}, tokens);
-    return tokens.flatMap(token => token.type === 'html_block' ? [restoreCriticLineBreaks(token.content)] : []);
+    return tokens.flatMap(({ type, content }) => type === 'html_block' || type === 'fence' || type === 'code_block'
+      ? [{ code: type !== 'html_block', text: restoreCriticLineBreaks(content) }] : []);
   });
 }
 

@@ -20,7 +20,7 @@ import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
-import { amidLines, exposedText, filesRead, imageJudge, type HiddenPlace } from './hidden-text';
+import { amidLines, endsInUrl, exposedText, filesRead, imageJudge, type HiddenPlace } from './hidden-text';
 import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages, WrittenPaths } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
@@ -7763,10 +7763,13 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
   // How many of the [ of Word's text aren't closed so far, whether its last
   // {{< isn't, and its last characters, which can start one
   let brackets = 0, shortcode = false, tail = '';
+  // Whether the word before has a // in it, and whether there's an @ since
+  // the first of those [
+  let url = false, cited = false;
   /** `joined`, to the next paragraph, by a tracked break, as {++\n\n++}, or
    *  one in a change over both */
   const paragraph = (items: ContentItem[], place: HiddenPlace, joined: boolean): void => {
-    if (!place.after) { brackets = 0; shortcode = false; tail = ''; }
+    if (!place.after) { brackets = 0; shortcode = false; tail = ''; url = cited = false; }
     if (!joined && !items.some(item => item.type === 'html_comment' || item.type === 'image' && item.markdown !== undefined)) return;
     // Side by side but where a Word comment starts or ends, as its {#1} goes there
     const [comment] = items.filter(item => item.type === 'html_comment');
@@ -7781,6 +7784,9 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
     };
     // Whether nothing but spaces is before the item, or nothing at all
     let start = true, first = true;
+    // Word's text before a section's mark, which import takes out, so that
+    // it can make an image with the text after it, as neither is alone
+    let shown = '', parted: string | undefined;
     for (let k = 0; k < items.length; k++) {
       const item = items[k];
       if (item.type === 'image' && item.markdown !== undefined) {
@@ -7793,18 +7799,32 @@ function unembeddedImages(body: ContentItem[], notes: ContentItem[][], texts: Re
           const text = markdownComment(comment.text, items[k + 1]?.type === 'html_comment', place.cell);
           // Not a section's mark, which import takes out whole
           if (asWritten(text)) texts.push(text);
+          else if (shown) parted = shown;
         }
         const text = texts.join('');
         if (asWritten(text) !== text) exposed.add(text);
-        const { images, others, block } = exposedText(text, { ...at, code: place.code || shortcode, after, start, first });
+        const { images, others, block } = exposedText(text, { ...at, code: place.code || shortcode, bracket: brackets > 0, cited, url, after, start, first });
+        url = endsInUrl(text, url);
+        cited ||= brackets > 0 && text.includes('@');
         if (block !== undefined) blocks.add(block);
         after = true;
         for (const image of images) addImage(item, image, { after }, true);
         for (const other of others) exposed.add(other);
         k--;
       }
+      const text = item.type === 'text' ? item.text : item.type === 'image' && item.markdown || '\u2026';
+      if (item.type !== 'html_comment' && /\S/.test(text)) {
+        if (parted !== undefined) exposed.add(parted + text.slice(0, 50));
+        parted = undefined;
+        shown = text.slice(-50);
+      }
+      if (item.type !== 'html_comment') url = endsInUrl(text, url) || url && text === '/';
       if (item.type === 'text') {
-        for (const [bracket] of item.text.matchAll(/[[\]]/g)) brackets = bracket === '[' ? brackets + 1 : Math.max(0, brackets - 1);
+        for (const [mark] of item.text.matchAll(/[[\]@]/g)) {
+          if (mark === '@') cited ||= brackets > 0;
+          else brackets = mark === '[' ? brackets + 1 : Math.max(0, brackets - 1);
+          if (brackets === 0) cited = false;
+        }
         const shown = tail + item.text, open = shown.lastIndexOf('{{<');
         shortcode = open === -1 ? shortcode && !shown.includes('}}') : !shown.includes('}}', open);
         tail = shown.slice(-2);

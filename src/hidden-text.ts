@@ -14,11 +14,11 @@
 // export opens no file it names without a warning. No regular expression
 // here repeats over text of any length, as over a picture's data, which
 // overflows the stack of V8, which VS Code runs, at some millions.
-import { restoreCriticLineBreaks } from './critic-markup';
+import { LEADING_CRITIC_BREAK_RE, restoreCriticLineBreaks } from './critic-markup';
 import { documentEmbeds, parseEmbedDirective } from './embed-preprocess';
 import { frontmatterRange } from './frontmatter';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
-import { htmlBlocksRead, parseMd, type MdRun } from './md-to-docx-parse';
+import { literalBlocksRead, parseMd, type MdRun } from './md-to-docx-parse';
 
 /** Where a paragraph's hidden text goes */
 export interface HiddenPlace {
@@ -34,8 +34,13 @@ export interface HiddenPlace {
   /** With no text in the paragraph but comments */
   alone?: boolean;
   /** After Word's text with a [ that it doesn't close, which can start a
-   *  citation that ends at an image's own ] */
+   *  citation that ends at a ] in what's hidden */
   bracket?: boolean;
+  /** With an @ since that [ */
+  cited?: boolean;
+  /** Right after a word with a // in it, as a URL's, which can take the start
+   *  of a comment for its user's name, up to an @ */
+  url?: boolean;
   /** At the paragraph's start, but for spaces */
   start?: boolean;
   /** At the paragraph's start, with no spaces before it */
@@ -102,17 +107,29 @@ const imageLinesGoOn = (source: string): boolean => {
   });
 };
 
+/** Whether `text`'s last word, after others as `url` says, has a // in it */
+export function endsInUrl(text: string, url = false): boolean {
+  let from = text.length;
+  while (from > 0 && /\S/.test(text[from - 1])) from--;
+  return from === 0 && url || text.includes('//', from);
+}
+
 /** Whether `comment` hides what's in it amid a paragraph's text, or at the
  *  paragraph's start, where it `startsBlock` */
 function commentStays(comment: string, place: HiddenPlace, startsBlock: boolean): boolean {
   const content = comment.slice(4).replace(/-->$/, '');
-  // Inline Markdown reads past a ---> to the next -->
-  if (place.code || content.endsWith('-')) return false;
+  // Inline Markdown reads past a ---> to the next -->, and reads a <!--a@b.c>
+  // as an email's address
+  const address = comment.slice(4, comment.indexOf('>'));
+  if (place.code || content.endsWith('-') || address.length < content.length && address.includes('@') && !/[\s<]/.test(address)) return false;
+  if (place.url && comment.split(/\s/, 1)[0].includes('@')) return false;
+  const bracket = place.bracket ? comment.lastIndexOf(']') : -1;
+  if (bracket !== -1 && (place.cited || comment.slice(0, bracket).includes('@'))) return false;
   // Over lines, it can end early, and leave == open
   if (plain(content) && !(content.includes('\n') && content.includes('=='))) return true;
   if (!pairsCriticMarkup(content) || place.cell && /\||--!>/.test(content)) return false;
   if (!content.includes('\n')) return true;
-  if (place.cell || place.oneLine) return false;
+  if (place.cell || place.oneLine || LEADING_CRITIC_BREAK_RE.test(content)) return false;
   // Spaces before it can be written as &#32;, or put it in a list before
   if (place.after || place.start && !startsBlock) return false;
   return linesGoOn(content);
@@ -144,8 +161,10 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
       return amid.images.length || amid.others.length ? { images, others, block: text } : amid;
     }
   }
+  let { url, cited } = place;
   for (let at = 0; at < text.length;) {
     const open = text.indexOf('<!--', at);
+    if (open !== -1) url = endsInUrl(text.slice(at, open), url);
     const space = text.slice(at, open === -1 ? text.length : open), between = trimmed(space);
     if (/^(?:!\[|<img\b)/i.test(between) && !between.includes('\u200B')) images.push(between);
     // Nor a line end, after which a comment starts a block
@@ -155,7 +174,9 @@ export function exposedText(text: string, place: HiddenPlace): { images: string[
     const close = text.indexOf('-->', open + 4);
     const end = empty ? open + empty[0].length : close === -1 ? text.length : close + 3;
     const comment = text.slice(open, end);
-    if (!empty && (close === -1 || !commentStays(comment, at === 0 ? place : { ...place, after: true }, !!place.first && open === 0))) others.push(comment);
+    if (!empty && (close === -1 || !commentStays(comment, { ...place, url, cited, after: place.after || at > 0 }, !!place.first && open === 0))) others.push(comment);
+    url = endsInUrl(comment, url);
+    cited ||= comment.includes('@');
     at = end;
   }
   return { images, others };
@@ -168,7 +189,7 @@ function runsRead(markdown: string): MdRun[][] {
 }
 
 /** Text that could open or end something after an image's own start */
-const SPECIAL = /[`$\n]|==|\{(?:\+\+|--|~~|>>|#|\/)|(?:\+\+|--|~~|<<)\}|~>|<[A-Za-z/!?]/;
+const SPECIAL = /[`$\n]|\[-?@|==|\{(?:\+\+|--|~~|>>|#|\/)|(?:\+\+|--|~~|<<)\}|~>|<[A-Za-z/!?]/;
 /** The longest image import reads so, but for its data, and the most text in
  *  all, some seconds, where a parse can take time in the square of the text */
 const LONGEST_READ = 20_000, MOST_READ = 2_000_000;
@@ -185,10 +206,10 @@ function shortened(source: string): string {
     let end = quote ? source.indexOf(quote, at) : at;
     if (end === -1) break;
     if (!quote) while (end < source.length && !/[\s)>]/.test(source[end])) end++;
-    const data = source.indexOf(',', at) + 1;
+    const data = at + source.slice(at, end).indexOf(',') + 1;
     let last = end;
     while (source[last - 1] === '=') last--;
-    const quiet = data > 0 && data < last && !LOUD_DATA.test(source.slice(data, last));
+    const quiet = data > at && data < last && !LOUD_DATA.test(source.slice(data, last));
     out += quiet ? source.slice(from, data) + 'A' + source.slice(last, end) : source.slice(from, end);
     from = end;
   }
@@ -221,7 +242,8 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
   const stays = (source: string, place: HiddenPlace): boolean => {
     if (place.code || holdsMark(source) || (place.cell || place.oneLine) && source.includes('\n') || place.cell && source.includes('|') || place.after && source.includes('\n')
       || !imageLinesGoOn(source) || !pairsCriticMarkup(source)) return false;
-    if (place.bracket && /!\[|<img\b/i.test(source.slice(1))) return false;
+    // A shortcode it opens can take what's after it
+    if (place.bracket && /!\[|<img\b/i.test(source.slice(1)) || /\{\{<(?![^{}\n]{0,1000}>\}\})/.test(source)) return false;
     if (!SPECIAL.test(source.slice(1))) return true;
     const image = shortened(source);
     if (image.length > LONGEST_READ) return false;
@@ -229,6 +251,7 @@ export function imageJudge(): (source: string, place: HiddenPlace, loose?: boole
     if (ends.size > 20) return false;
     if (image.includes('$')) ends.add('$').add('$$');
     if (image.includes('==')) ends.add('==');
+    if (/\[-?@/.test(image)) ends.add(']');
     if (/[{}]|~>/.test(image)) for (const end of ['++}', '--}', '~~}', '==}', '<<}', '~>', '{/1}']) ends.add(end);
     if (/<[A-Za-z/!?]/.test(image.slice(1))) for (const end of ['">', "'>", ' >', '?>', ']]>']) ends.add(end);
     for (const end of ends) {
@@ -256,19 +279,20 @@ function unprefixed(line: string): string {
 }
 
 /** How much of a block tells it from others, over how many lines */
-const START = 200, START_LINES = 4;
+const START = 500, START_LINES = 10;
 
 /** Which of `blocks` export doesn't read as an HTML block, wherever they are
  *  in `texts`, the paper and its sections' files as import wrote them, so may
  *  not stay hidden (see exposedText): as where a tracked break puts one after
  *  the text of the paragraph before. Each has to be read as one as often as
- *  its start is there, as another like it can be a block where it isn't. */
+ *  its start is there out of code, as another like it can be a block where it
+ *  isn't. */
 export function amidLines(blocks: ReadonlySet<string>, texts: Iterable<string>): string[] {
   if (!blocks.size) return [];
   const linesAfter = (lines: string[], k: number) => lines.slice(k + 1, k + START_LINES).map(line => '\n' + unprefixed(line).slice(0, START)).join('');
   const startOf = (line: string, after: string) => (line.slice(0, START).trimEnd() + after).slice(0, START);
   const lookedFor = new Map([...blocks].map(block => { const lines = block.split('\n', START_LINES); return [block, startOf(lines[0], linesAfter(lines, 0))]; }));
-  // How many more of each start export reads as a block's than are there
+  // How many more of each start export reads as a block's, or code, than are there
   const starts = new Map([...lookedFor.values()].map(start => [start, 0]));
   const lengths = new Set([...starts.keys()].map(start => start.length));
   const count = (line: string, after: string, by: number) => {
@@ -278,16 +302,18 @@ export function amidLines(blocks: ReadonlySet<string>, texts: Iterable<string>):
     for (let end = start.indexOf('-->'); end !== -1; end = start.indexOf('-->', end + 3)) if (lengths.has(end + 3)) found.add(start.slice(0, end + 3));
     for (const one of found) if (starts.has(one)) starts.set(one, starts.get(one)! + by);
   };
+  const countEach = (text: string, by: number) => text.split('\n').forEach((line, k, lines) => {
+    let at = line.indexOf('<!--');
+    if (at === -1) return;
+    const after = linesAfter(lines, k);
+    for (; at !== -1; at = line.indexOf('<!--', at + 4)) count(line.slice(at), after, by);
+  });
   const read = new Set<string>();
   for (const text of texts) {
     const body = text.slice(frontmatterRange(text)?.bodyStart ?? 0);
-    body.split('\n').forEach((line, k, lines) => {
-      let at = line.indexOf('<!--');
-      if (at === -1) return;
-      const after = linesAfter(lines, k);
-      for (; at !== -1; at = line.indexOf('<!--', at + 4)) count(line.slice(at), after, -1);
-    });
-    for (const block of htmlBlocksRead(body)) {
+    countEach(body, -1);
+    for (const { code, text: block } of literalBlocksRead(body)) {
+      if (code) { countEach(block, 1); continue; }
       const lines = block.trimEnd().split('\n').map(unprefixed);
       if (!lines[0].startsWith('<!--')) continue;
       count(lines[0], linesAfter(lines, 0), 1);
