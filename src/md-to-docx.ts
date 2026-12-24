@@ -25,7 +25,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, MAX_DOCUMENT_EMBED_CELLS, preprocessEmbedsTracked, sectionMarker, type EmbedBudget, type MarkdownEmbeds } from './embed-preprocess';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -5031,8 +5031,37 @@ export function hasCitations(source: string): boolean {
 const anyDiskKey = (path: string) => posix.normalize(path.replace(/\\/g, '/').replace(/(?<=^|\/)[a-z]:/gi, '')).normalize('NFKD').toLowerCase().toUpperCase().normalize('NFKD')
   .replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/(?<![. ])[. ]+(?=\/|$)/g, '');
 
-/** The paths of the images export reads in `source`, a paper import writes,
- *  from its folder, `root`, with its sections in place, `files` by their
+/** `text` with no more pipe tables whose rows are short than `left` allows
+ *  the empty cells of, which markdown-it adds to them, up to 65,536 for a
+ *  table of a kilobyte. The rows import writes have all theirs. Past that a
+ *  table's line of dashes goes, to `report`, and the table is text. */
+function withoutBareTables(text: string, left: { cells: number }, report: (line: string) => void): string {
+  const lines = text.split('\n');
+  let cut = false;
+  for (let k = 0; k < lines.length; k++) {
+    // The lines up to a blank one, as if the widest line of dashes were for
+    // all from the first
+    const dashes: number[] = [];
+    let widest = 0;
+    let row = k;
+    for (; row < lines.length && /[^\s>]/.test(lines[row]); row++) {
+      if (!lines[row].includes('|') || !lines[row].includes('-') || !/^[\s>|:*+.)\d-]*$/.test(lines[row])) continue;
+      dashes.push(row);
+      widest = Math.max(widest, lines[row].split('|').length);
+    }
+    let added = 0;
+    if (dashes.length) for (let at = dashes[0]; at < row; at++) added += Math.max(0, widest - lines[at].split('|').length);
+    k = row;
+    if (added <= left.cells) { left.cells -= added; continue; }
+    report(lines[dashes[0]].trim());
+    for (const at of dashes) lines[at] = 'x';
+    cut = true;
+  }
+  return cut ? lines.join('\n') : text;
+}
+
+/** The paths of the images export reads in `source`, a paper import writes
+ *  to `parent`, from its folder, with its sections in place, `files` by their
  *  paths from that folder. And other Markdown export reads that import never
  *  writes, which hidden text brought in: link definitions, and includes of a
  *  section by another spelling, as S/1.md for s/1.md, or more often than its
@@ -5040,8 +5069,11 @@ const anyDiskKey = (path: string) => posix.normalize(path.replace(/\\/g, '/').re
  *  open depends on the disk, and a few that each repeat the next would make
  *  gigabytes. Only those files' text is read, from here, and no file on the
  *  disk. */
-export function imagesRead(source: string, root: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): { images: Set<string>; others: Set<string> } {
-  const sections = new Map([...files ?? []].map(([path, text]) => [resolve(root, path), { text, left: uses?.get(path) ?? 1 }]));
+export function imagesRead(source: string, parent: string, files?: ReadonlyMap<string, string>, uses?: ReadonlyMap<string, number>): { images: Set<string>; others: Set<string> } {
+  // The paper too, whose own tables it can embed. No section has its name.
+  const paper = resolve(parent);
+  const sections = new Map([...files ?? []].map(([path, text]) => [resolve(dirname(paper), path), { text, left: uses?.get(path) ?? 1 }]));
+  sections.set(paper, { text: source, left: 0 });
   const images = new Set<string>();
   const others = new Set<string>();
   const visit = (runs: MdRun[] | undefined): void => {
@@ -5068,39 +5100,53 @@ export function imagesRead(source: string, root: string, files?: ReadonlyMap<str
   // The include or embed export reads, and the section it follows
   let written = '';
   let following: string | undefined;
-  // The text of sections whose tables alone are embedded, which are read at
-  // each embed, as HTML with a blank line in it can end there. Those are
-  // cheap to write, so after each section's first, past this in all, they're
-  // reported, not read.
+  const left = { cells: 100_000 };
+  const bounded = (text: string) => withoutBareTables(text, left, line => others.add(line));
+  // The text of files whose tables alone are embedded, which are read at each
+  // embed, as HTML with a blank line in it can end there. Those are cheap to
+  // write, so after each file's first, past this in all, they're reported,
+  // not read.
   let tablesLeft = 300_000;
   const tablesRead = new Set<string>();
-  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(source, {
-    // By a name no section has, as a paper can't include itself
-    documentPath: resolve(root, crypto.randomUUID() + '.md'),
+  let tables = false;
+  const reportTables = () => { others.add('<!-- embed: ' + written + ' tables-only=true -->'); };
+  let textLength = 0;
+  for (const { text, left } of sections.values()) textLength += text.length * Math.max(1, left);
+  const { tokens, footnoteDefs, frontmatter, noteSources, unformattedNotes } = parsePaper(bounded(source), {
+    documentPath: paper,
     embedResolver: {
-      // No disk opens a longer path, which takes Node long to resolve
-      resolveRelative: (base, path) => (written = path).length > 32_767 ? root : resolve(dirname(base), path),
+      resolveRelative: (base, path) => {
+        written = path;
+        // Which takes Node long to resolve, and import never writes
+        if (path.length <= 32_767) return resolve(dirname(base), path);
+        others.add('<!-- include: ' + path + ' -->');
+        return dirname(paper);
+      },
       follows: (path, within) => {
         const section = sections.get(path);
         following = section && section.left-- > 0 ? path : undefined;
         // But not one that can only be circular, which export doesn't read
         // and import writes back
-        if (following === undefined && (section || byKey.get(anyDiskKey(path))?.some(file => !within.has(file)))) others.add('<!-- include: ' + written + ' -->');
+        if (following === undefined && (section || byKey.get(anyDiskKey(path))?.some(file => file !== paper && !within.has(file)))) others.add('<!-- include: ' + written + ' -->');
         return following !== undefined;
       },
       readFile: path => {
         const section = sections.get(path);
-        const tables = path !== following;
+        tables = path !== following;
         following = undefined;
         if (section && (!tables || !tablesRead.has(path) || (tablesLeft -= section.text.length) >= 0)) {
           if (tables) tablesRead.add(path);
-          return new TextEncoder().encode(section.text);
+          return new TextEncoder().encode(bounded(section.text));
         }
-        if (section || byKey.has(anyDiskKey(path))) others.add('<!-- embed: ' + written + ' tables-only=true -->');
+        if (section || byKey.has(anyDiskKey(path))) reportTables();
         return null;
       },
+      // Past the limits below
+      unread: error => { if (tables && /more than/.test(error)) reportTables(); },
     },
-  });
+  // What the tables write can be thousands of times their text, as a link's
+  // definition in each cell. Those import writes are a few times theirs.
+  }, { left: MAX_DOCUMENT_EMBED_CELLS, text: 2_000_000 + 10 * textLength, scan: 50_000_000 });
   read(tokens);
   const links = linkDefinitionsOf.get(tokens);
   for (const [label, note] of footnoteDefs) {
@@ -5320,14 +5366,14 @@ export const MAX_TEMPLATE_SECTPR = 8192;
 /** The paper as export parses it, its sections and tables in place, before
  *  it writes anything. Import reads the Markdown it wrote so too (see
  *  imagesRead). */
-function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolver' | 'documentPath' | 'maxDtaFileSize'> | undefined) {
+function parsePaper(source: string, options: Pick<MdToDocxOptions, 'embedResolver' | 'documentPath' | 'maxDtaFileSize'> | undefined, cellBudget?: EmbedBudget) {
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
   const normalized = normalizeNewlines(source);
   // Read the assembled paper once, before collecting notes, citations,
   // captions or section fences. Only the parent contributes frontmatter.
   const embeds = options?.embedResolver && options.documentPath && HAS_EMBED.test(normalized)
-    ? preprocessEmbedsTracked(normalized, options.embedResolver, options.documentPath, 0, { maxDtaFileSize: options.maxDtaFileSize, trackMarkdown: true })
+    ? preprocessEmbedsTracked(normalized, options.embedResolver, options.documentPath, 0, { maxDtaFileSize: options.maxDtaFileSize, trackMarkdown: true, cellBudget })
     : undefined;
   const written = embeds?.output ?? normalized;
   const manuscript = embeds?.markdownEmbeds;

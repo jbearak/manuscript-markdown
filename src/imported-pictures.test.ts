@@ -327,6 +327,32 @@ describe('an imported picture', () => {
     expect({ again, warned: /them there: \.\.\/secret\.png/.test(back.warnings.join()) }).toEqual({ again: 1, warned: true });
   });
 
+  test.each(['m.md', 'M.md', './'.repeat(17000) + 'm.md'])('brought in by a table of the paper\'s own that it embeds is warned of', async name => {
+    put('secret.png', PNG);
+    const docx = await planted(await exported('MARK\n'), '<!-- a -->\n\n{>>\n<table>\n<tr><td>\n\n![S](../secret.png)\n\n</td></tr>\n</table>\n<<}\n\n<!-- embed: ' + name + ' tables-only=true -->');
+    expect((await imported(docx)).warnings.join()).toMatch(name === 'm.md' ? /them there: \.\.\/secret\.png/ : /Check it: <!-- (?:embed: M\.md|include: \.\/\.\/)/);
+  });
+
+  test('beside tables whose rows lack most of their cells is read without them all', async () => {
+    put('secret.png', PNG);
+    const bare = '\n\n' + '|'.repeat(256) + '\n' + '|-'.repeat(255) + '|\n' + 'x\n'.repeat(255);
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->' + bare.repeat(100) + '\n![S](../secret.png)'));
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
+    expect(back.warnings.join()).toContain('Check it: |-|-|-');
+  });
+
+  test.each([
+    ['nested in HTML thousands deep', '<div>\n' + '<table>\n'.repeat(20000) + '</table>\n'.repeat(20000)],
+    ['of links that name one long definition', '[r]: http://' + 'a'.repeat(3000) + '\n\n| a |\n| --- |\n' + '| [r] |\n'.repeat(20000)],
+  ])('beside an embed of a section\'s tables %s is read within a budget', async (_what, tables) => {
+    put('paper/a.md', 'ONE\n');
+    const docx = await plantedAt(await exported('<!-- include: a.md -->\n\nTWO\n'), { ONE: '<!-- a -->\n\n' + tables, TWO: '<!-- a -->\n\n<!-- embed: a.md tables-only=true -->' });
+    rmSync(join(root, 'paper/a.md'));
+    const start = performance.now();
+    expect((await imported(docx)).warnings.join()).toContain('Check it: ');
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
   test('beside hundreds of embeds of a section\'s tables is read within a budget', async () => {
     put('paper/a.md', '| a |\n| --- |\n' + '| b |\n'.repeat(4000));
     const docx = await planted(await exported('<!-- include: a.md -->\n\nMARK\n'), '<!-- a -->' + '\n\n<!-- embed: a.md tables-only=true -->'.repeat(1000));

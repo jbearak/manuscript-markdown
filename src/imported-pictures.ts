@@ -48,8 +48,8 @@ const extensionOf = (path: string) => /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase
 export interface UnembeddedImages { paths: Set<string>; others: string[] }
 
 export interface ImportedPictures {
-  /** The paper's folder */
-  root: string;
+  /** The file the paper is written to */
+  parent: string;
   place: PlacePicture;
   /** What import says of the pictures it placed */
   warnings(pictures: PlacedPicture[]): string[];
@@ -59,7 +59,7 @@ export interface ImportedPictures {
 
 /** The pictures of one import, whose Markdown is `parent`. */
 export function importedPictures(parent: string, free: PathFree): ImportedPictures {
-  return { root: dirname(parent), place: placePictures(parent, free), warnings: pictureWarnings, unembedded: images => unembeddedWarnings(dirname(parent), images) };
+  return { parent, place: placePictures(parent, free), warnings: pictureWarnings, unembedded: images => unembeddedWarnings(dirname(parent), images) };
 }
 
 function placePictures(parent: string, free: PathFree): PlacePicture {
