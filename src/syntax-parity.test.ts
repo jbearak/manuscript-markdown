@@ -112,7 +112,7 @@ const CITATION_IN_LINK = 'citation_in_link';
 // Not $, which
 // export reads as math and the preview leaves to VS Code's math extension.
 const PIECES = [
-  '{++', '++}', '{--', '--}', '{~~', '~>', '~~}', '{==', '==}', '==', '{>>', '<<}',
+  '{++', '++}', '{--', '--}', '{~~', '~>', '~~}', '{==', '==}', '==', '{>>', '<<}', '[see @k]', '[a](u)',
   '{x}', '{#a}', '{/a}', '{#a>>', '{#fig-a}', '{red}', '{yellow}', '{', '}', '\\',
   '[@k]', '[see @k, p. 2]', '[', '](u)', ']', '@fig-a', '[@fig-a]', '[^1]', '[^',
   '*', '`', '<!--', '-->', '<b>', '</b>', 'a', 'b', ' ', '\n', '\n\n', '> ', '- ', '# ',
@@ -150,6 +150,13 @@ describe('preview and export read the same inline syntax', () => {
     '[a [see @k][^1] b](u)',
     '[a ==[see @k][^1]== b](u)',
     '[see @k][^1]\n\n> [^1]: u',
+    // And right before a link, but where its text names one
+    '[see @k][a](u)',
+    '[see @k][a](u v w)',
+    '[see @k][a [b] `]`](u)',
+    '[see @k][see @k](u)',
+    '[see @k][a](u)\n\n[a]: v',
+    '[a [see @k][b](u) c](v)',
     // A value in a change, a link and a comment's range, and an escaped one
     '{~~{{< var x >}}~>1.25~~} [{{< var x >}}](u) {#a}{{< var x >}}{/a}{#a>>c<<} \\{{< var x >}}',
     // Each kind, whole

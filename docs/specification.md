@@ -1211,7 +1211,7 @@ A prefix is plain text. Punctuation such as `=` or `<` is fine, but if the text 
 
 A paragraph can start with a citation and a colon, as `[@smith2020]: text` or `[see @smith2020]: https://example.com`. As in Pandoc, brackets with a citation's key in them never define a [reference link](https://spec.commonmark.org/0.31.2/#reference-link), even before a URL. To name someone in such a link's label, escape the `@` wherever you write the label, as in `[follow \@jane]: https://example.com`.
 
-A citation with a prefix can be right before a footnote, as in `[see @smith2020][^1]`, or another citation, as in `[see @smith2020][@jones2021]`. Before any other `[`, or a `(`, its brackets are read as a link's text. In a link's own text, `[see @smith2020][^1]` stays text before the footnote, so that the link stays whole.
+A citation with a prefix can be right before a footnote, as in `[see @smith2020][^1]`, another citation, as in `[see @smith2020][@jones2021]`, or a link with its address in parentheses, as in `[see @smith2020][data](https://example.com)`, unless the document defines a reference link by the name of the link's text. Before any other `[`, or a `(`, its brackets are read as a link's text. In a link's own text, `[see @smith2020][^1]` stays text before the footnote, so that the link stays whole.
 
 Keys, locators and suffixes are read as written, not as Markdown. In Word, a suffix shows as written, a tag such as `<b>` or a straight quote too. Zotero's citation processor formats a prefix's tags and quotes, as `<i>see</i>` in italics, and a tag around a locator's word, as `<sup>2</sup>`, which is part of the locator.
 

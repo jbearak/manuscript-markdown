@@ -220,7 +220,7 @@
 		},
 		"citation_list": {
 			"comment": "Not one with a cross-reference's key in it, as [@fig-map] or [see @fig-map], which export reads as no citation (see crossRefAt in src/citation-syntax.ts)",
-			"begin": "\\[(?![^\\[\\]]*?(?<![^\\s;\\[])-?@(?:[Ff]ig|[Tt]bl)-[^\\s,;\\]])(?=\\s*-?@|(?:[^\\[\\];`\\\\]|\\\\[^\\[\\];])*\\s-?@[\\p{L}\\p{N}_](?![^\\[\\]]*\\](?:\\(|\\[(?!\\^[a-zA-Z0-9_-]+\\]|-?@))))",
+			"begin": "\\[(?![^\\[\\]]*?(?<![^\\s;\\[])-?@(?:[Ff]ig|[Tt]bl)-[^\\s,;\\]])(?=\\s*-?@|(?:[^\\[\\];`\\\\]|\\\\[^\\[\\];])*\\s-?@[\\p{L}\\p{N}_](?![^\\[\\]]*\\](?:\\(|\\[(?!\\^[a-zA-Z0-9_-]+\\]|-?@|[^\\[\\]]*\\]\\())))",
 			"beginCaptures": {
 				"0": { "name": "punctuation.definition.brackets.begin.manuscript-markdown" }
 			},

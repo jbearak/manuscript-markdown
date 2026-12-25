@@ -11807,6 +11807,11 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['a note\'s reference, in an insertion, where a quote defines its label as a link\'s too', 'S {++[see @roe2019][^1]++} e.\n\n> [^1]: https://e.org\n\n[^1]: n', 'S {++[see @roe2019][^1]++} e.\n\n[^1]: n', 'S «(see Roe, 2019)»^ e.'],
     ['a note\'s reference, in a comment\'s range', 'S {==[see @roe2019][^1]==}{>>c<<} e.\n\n[^1]: n', '', 'S «(see Roe, 2019)»^ e.'],
     ['a note\'s reference, in a grid table\'s cell', '+---+\n| [see @roe2019][^1] |\n+---+\n\n[^1]: n', '+--------------------+\n| [see @roe2019][^1] |\n+--------------------+\n\n[^1]: n', '«(see Roe, 2019)»^'],
+    ['a link', 'S [see @roe2019][x](https://e.org) e.', '', 'S «(see Roe, 2019)»⟨x⟩ e.'],
+    ['a link whose text has brackets', 'S [see @roe2019][a \\[x\\] `]`](https://e.org) e.', '', 'S «(see Roe, 2019)»⟨a [x] ]⟩ e.'],
+    ['a link whose text has a character reference', 'S [see @roe2019][a&lt;b](https://e.org) e.', 'S [see @roe2019][a<b](https://e.org) e.', 'S «(see Roe, 2019)»⟨a&lt;b⟩ e.'],
+    ['a link whose text has a key', 'S [see @roe2019][see @roe2019](https://e.org) e.', '', 'S «(see Roe, 2019)»⟨see @roe2019⟩ e.'],
+    ['a link with a prefix and a citation before it', 'S [see @roe2019][see @roe2019][x](https://e.org) e.', '', 'S «(see Roe, 2019)»«(see Roe, 2019)»⟨x⟩ e.'],
     ['a reference to a note the document doesn\'t define', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S [see @roe2019]\\[^undefined] e.', 'S «(see Roe, 2019)»[^undefined] e.'],
   ])('keeps its field before %s', async (_name, md, imported, view) => {
     // Its ] before the [ or ( read as a link's text, so the next export
@@ -11830,8 +11835,6 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['link text', 'S [see @roe2019](https://e.org) e.', '', 'S ⟨see @roe2019⟩ e.'],
     ['link text before a defined label', 'S [see @roe2019][x] e.\n\n[x]: https://e.org', 'S [see @roe2019](https://e.org) e.', 'S ⟨see @roe2019⟩ e.'],
     ['link text before a defined label and a (', 'S [see @roe2019][x](https://f.org) e.\n\n[x]: https://e.org', 'S [see @roe2019](https://e.org)(https://f.org) e.', 'S ⟨see @roe2019⟩(⟨https://f.org⟩) e.'],
-    ['text before a link', 'S [see @roe2019][x](https://e.org) e.', 'S \\[see @roe2019][x](https://e.org) e.', 'S [see @roe2019]⟨x⟩ e.'],
-    ['text before a link whose text has a reference', 'S [see @roe2019][a&lt;b](https://e.org) e.', 'S \\[see @roe2019][a<b](https://e.org) e.', 'S [see @roe2019]⟨a&lt;b⟩ e.'],
     ['escaped text before a link', 'S \\[see @roe2019\\][x](https://e.org) e.', 'S \\[see @roe2019][x](https://e.org) e.', 'S [see @roe2019]⟨x⟩ e.'],
     // Before what footnoteRefRule reads no note's reference in, which
     // export writes as text, which import escapes
