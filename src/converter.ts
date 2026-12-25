@@ -15418,7 +15418,7 @@ function renderTableOrFallback(
   // that another followed in its block, which the next table goes on from,
   // in the block, where it's the next item (see buildMarkdown), and which
   // goes otherwise
-  const join = around?.[1].slice(around[1].trimEnd().length);
+  const join = around?.[1].slice(around[1].trimEnd().length) || undefined;
   const html = around && [around[0], join ? around[1].slice(0, -join.length) : around[1]];
   // A table that takes it was HTML, and stays HTML with the HTML on its
   // lines, though the format export wrote at its index, where Word added or
