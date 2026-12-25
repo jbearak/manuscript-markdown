@@ -12156,26 +12156,28 @@ function keylessCitationRun(item: ContentItem): ContentItem {
  *  comes after a prefix and a link right after it, before whose [ export
  *  reads the citation as text, as Pandoc does, so its field was lost. Text
  *  there has its [ escaped (see escapeBracketAfterCitation). Only where
- *  neither is highlighted, changed or in a comment's range, whose delimiters
- *  mostly go between the two, and in whose spans an HTML comment is text.
- *  Nor before a link of its address alone, which mostly goes without its [
- *  (see bareLinkChoice). */
+ *  neither is changed or in a comment's range, nor the citation highlighted,
+ *  whose delimiters mostly go between the two, and in whose spans an HTML
+ *  comment is text, as it is in a code block. Nor before a link of its URL
+ *  alone, which mostly goes without its [ (see bareLinkChoice). */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
   // The citation right before the item, where it's such a one
   let citation: string | undefined;
+  let inCode = false;
   const isPlain = (item: ContentItem) => 'commentIds' in item && item.commentIds.size === 0 && !('revision' in item && item.revision);
   items.forEach((item, k) => {
     if (citation !== undefined && isPlain(item) && 'href' in item && item.href !== undefined) {
       let end = k + 1;
       for (let next = items[end]; next && 'href' in next && next.href === item.href && next.link === item.link; next = items[++end]);
-      if (items.slice(k, end).every(isPlain) && !(item.type === 'text' && end === k + 1 && isBareLink(item)) && citationEndInText(citation + '[x](y)', 0) === -1) {
+      if (items.slice(k, end).every(isPlain) && !(item.type === 'text' && end === k + 1 && isBareLink(item) && item.text === item.href) && citationEndInText(citation + '[x](y)', 0) === -1) {
         apart ??= items.slice(0, k);
         apart.push({ type: 'html_comment', text: '<!-- -->', commentIds: new Set() });
       }
     }
+    if (item.type === 'para') inCode = !!item.isCodeBlock;
     if (item.type === 'citation') {
-      const own = isPlain(item) && item.pandocKeys.length > 0 && !item.formatting?.highlight ? citationText(item) : undefined;
+      const own = !inCode && isPlain(item) && item.pandocKeys.length > 0 && !item.formatting?.highlight ? citationText(item) : undefined;
       citation = own !== undefined && citationEndInText(own, 0) === own.length - 1 ? own : undefined;
     } else if (item.type !== 'text' || item.text !== '' || !isPlain(item)) citation = undefined;
     apart?.push(item);
