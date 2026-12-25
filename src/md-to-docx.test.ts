@@ -34,7 +34,7 @@ import {
 } from './md-to-docx';
 import { type GfmAlertType } from './gfm';
 import { applySectionAndBibliographyDirectives } from './md-to-docx-parse';
-import { getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
 import { parseFrontmatter, serializeFrontmatter, parseColWidths, expandColWidths, colWidthsToPct } from './frontmatter';
 import { alertColorsByScheme, setDefaultColorScheme, getDefaultColorScheme, GITHUB_ALERT_COLORS, GUTTMACHER_ALERT_COLORS } from './alert-colors';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
@@ -911,7 +911,7 @@ describe('parseMd grid tables', () => {
   it('preprocessGridTables replaces grid tables with placeholders', () => {
     const markdown = 'Before\n\n+------+------+\n| H1   | H2   |\n+======+======+\n| A    | B    |\n+------+------+\n\nAfter';
     const result = preprocessGridTables(markdown);
-    expect(result).toContain('<!-- MANUSCRIPT_GRID_TABLE:');
+    expect(result).toContain(GRID_TABLE_PLACEHOLDER_PREFIX);
     expect(result).toContain('Before');
     expect(result).toContain('After');
     expect(result).not.toContain('+------+');
@@ -935,7 +935,7 @@ describe('parseMd grid tables', () => {
 
   it('preprocessGridTables replaces a grid table after an HTML block\'s blank line', () => {
     const result = preprocessGridTables('<div>\n\n+---+\n| g |\n+---+\n\n</div>');
-    expect(result).toContain('<!-- MANUSCRIPT_GRID_TABLE:');
+    expect(result).toContain(GRID_TABLE_PLACEHOLDER_PREFIX);
     expect(result).not.toContain('+---+');
   });
 });
