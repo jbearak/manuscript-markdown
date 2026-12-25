@@ -722,12 +722,45 @@ function columnAfter(line: string): number {
 function afterCommentLine(output: string[]): boolean {
   let line = '';
   for (let k = output.length - 1; k >= 0; k--) {
-    const piece = k === output.length - 1 || line === '' ? output[k].replace(/\n+$/, '') : output[k];
+    const piece = k === output.length - 1 || line === '' ? withoutEnding(output[k], '\n') : output[k];
     const start = piece.lastIndexOf('\n');
     line = piece.slice(start + 1) + line;
     if (start !== -1 || (line !== '' && k === 0)) break;
   }
-  return /^(?:[ \t]*>)*[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*$/.test(line);
+  const from = /^(?:[ \t]*>)*[ \t]*<!--/.exec(line)?.[0].length;
+  const end = from === undefined ? -1 : line.indexOf('-->', from);
+  return end !== -1 && /^[ \t]*$/.test(line.slice(end + 3));
+}
+
+/** `text` without each `character` it ends with, in time linear in their
+ *  number, which a regex searches for from each one before others too */
+function withoutEnding(text: string, character: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === character) end--;
+  return text.slice(0, end);
+}
+
+/** Whether `text` ends with an HTML comment's -->, or that and what ends
+ *  ranges of comments after it, or the comments' text, on its line */
+function endsWithComment(text: string): boolean {
+  const rangeEnd = /\{\/[^}\s]+\}/y, body = /(?:\{x\})?\{>>/y, blank = /[ \t]*$/y;
+  // The first <<} after the last body asked for, which later ones share
+  let closer = 0;
+  for (let at = text.indexOf('-->'); at !== -1; at = text.indexOf('-->', at + 3)) {
+    let end = at + 3;
+    for (;;) {
+      rangeEnd.lastIndex = body.lastIndex = end;
+      if (rangeEnd.test(text)) end = rangeEnd.lastIndex;
+      else if (body.test(text)) {
+        if (closer !== -1 && closer < body.lastIndex) closer = text.indexOf('<<}', body.lastIndex);
+        if (closer === -1) break;
+        end = closer + 3;
+      } else break;
+    }
+    blank.lastIndex = end;
+    if (blank.test(text)) return true;
+  }
+  return false;
 }
 
 /** Whether an item of `target` from `index`, where a comment's range
@@ -6300,8 +6333,8 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
   for (const item of items) {
     const last = out[out.length - 1];
     if (browser && !open && last?.type === 'html_comment' && item.type === 'html_comment' && item.text.startsWith('<!--')
-        && last.text.endsWith('\u200B') && isWholeComment(last.text.trimStart().replace(/\u200B+$/, ''))) {
-      out[out.length - 1] = { ...last, text: last.text.replace(/\u200B+$/, '') };
+        && last.text.endsWith('\u200B') && isWholeComment(withoutEnding(last.text, '\u200B').trimStart())) {
+      out[out.length - 1] = { ...last, text: withoutEnding(last.text, '\u200B') };
       joined = true;
     }
     if (open && item.type === 'html_comment' && commentSetsEqual(item.commentIds, open.commentIds)) {
@@ -15195,7 +15228,7 @@ function withMarkdownCommentEnds(html: string): string {
   let from = 0;
   for (let i = 0; i < html.length;) {
     const piece = htmlPieceAt(html, i);
-    if (piece.kind === 'comment' && piece.rest) return out + html.slice(from).replace(/\s*$/, ' -->');
+    if (piece.kind === 'comment' && piece.rest) return out + html.slice(from).trimEnd() + ' -->';
     // But an empty one, <!--> or <!--->, which both read alike
     if (piece.kind === 'comment' && !html.startsWith('<!-->', i) && !html.startsWith('<!--->', i)) {
       const end = piece.end - (html.startsWith('--!>', piece.end - 4) ? 4 : 3);
@@ -19875,7 +19908,7 @@ function buildMarkdownOnce(
       : entry.type === 'html_comment' ? markdownComment(entry.text, items[k + 1]?.type === 'html_comment') : '').join('').trim();
     if (amongOwnComments && solid[0]?.type === 'html_comment' && solid[solid.length - 1].type === 'html_comment'
       && items.every(entry => entry.type !== 'text' || !/[\n\r]/.test(entry.text))
-      && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && /-->(?:\{\/[^}\s]+\}|(?:\{x\})?\{>>(?:(?!<<\})[\s\S])*<<\})*[ \t]*$/.test(textOut)
+      && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && endsWithComment(textOut)
       && (/^<!--[\s\S]*?-->\s*$/.test(ownComments) || /^[ \t]*\{#/.test(textOut) && /^<!---?>$/.test(ownComments))) {
       // In ID syntax, {#1}<!-- c -->{/1}, the comments are a paragraph, not
       // an HTML block, which a line end alone joins to the paragraphs around

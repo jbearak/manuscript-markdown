@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
+import JSZip from 'jszip';
 import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
+import { convertDocx } from './converter';
 import { preprocessEmbeds } from './embed-preprocess';
 import { convertMdToDocx, createMarkdownIt, parseMd } from './md-to-docx';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
@@ -24,6 +26,18 @@ describe('text of any length is read in time linear in it', () => {
     ['links of one that runs on from a hyphen', n => '-http://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
   ])('%s', (_name, text, read, size = 4_000) => {
     expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, size)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+
+  test('zero-width spaces in a comment hidden in a table\'s cell', async () => {
+    const { docx } = await convertMdToDocx('<table>\n<tr><td>a<!--c1--><!--c2--></td></tr>\n</table>\n');
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('\u200B&lt;!--c1--&gt;');
+    zip.file('word/document.xml', xml.replace('\u200B&lt;!--c1--&gt;', '\u200B&lt;!--' + '\u200B'.repeat(300_000) + 'x--&gt; y\u200B'));
+    const crafted = await zip.generateAsync({ type: 'uint8array' });
+    const start = performance.now();
+    await convertDocx(crafted);
+    expect(performance.now() - start).toBeLessThan(5_000);
   }, 60_000);
 
   test('blank lines', async () => {
