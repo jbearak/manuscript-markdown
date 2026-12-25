@@ -263,7 +263,7 @@ A line of a comment in a paragraph that would start a block, such as one startin
 
 A comment Word split from the one before it goes on that one's last line, and is indented only where that line, with any ID syntax written before the comment, would start a block with it. The comment in Word takes the four spaces on the next export, and comes back the same after that.
 
-A comment that starts its paragraph, but not a heading's, starts an HTML block instead, which runs to the end of the line with its first `-->` whatever its lines start with, so they keep their text. The lines after that are a paragraph again, whose comments are indented as above. A blank line in a comment in a paragraph still ends the paragraph.
+A comment that starts its paragraph, but not a heading's, starts an HTML block instead, which runs to the end of the line with its first `-->` whatever its lines start with, so they keep their text. The lines after that are a paragraph again, whose comments are indented as above. A blank line in a comment in a paragraph would end the paragraph and show the rest of the comment in Word, so import leaves it out.
 
 After a line break at the end of a plain paragraph, such a comment goes in an HTML block of its own after the paragraph, which the break, as `<br>`, ends, where export reads the paragraph back that way and no comment starts as a directive does (see [Line Breaks](specification.md#line-breaks)).
 

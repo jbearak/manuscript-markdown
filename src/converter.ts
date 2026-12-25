@@ -6232,9 +6232,10 @@ export function breaksParagraph(line: string): boolean {
  *  whose last line, `before`, is the start of its line. Where that line
  *  would end the paragraph by itself, the comment before indented it, and
  *  four spaces more would go in the line, after its start. A blank line
- *  ends the paragraph whatever its indent */
+ *  ends the paragraph whatever its indent, which would show the rest of the
+ *  comment, so none stays */
 function keepCommentInParagraph(text: string, before: string | undefined, listLinePrefix = ''): string {
-  return text.replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
+  return text.replace(/\n(?:[ \t]*\n)+/g, '\n').replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
     if (offset === 0) return before !== undefined && !breaksParagraph(before) && breaksParagraph(before + line) ? '    ' + line : match;
     if (breaksParagraph(line)) return end + listLinePrefix + '    ' + line;
     return /^[ \t]/.test(line) || line === '' && offset === text.length - 1 ? end + listLinePrefix + line : match;
@@ -6409,7 +6410,11 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
       if (rest.startsWith('\u200B') && /^(?:!|<|<!|<!-|<i|<im)?$/i.test(payload)) {
         pendingHiddenText.set(target, { text: rest, at: target.length, last: target[target.length - 1] });
       }
-      break;
+      // Hidden text that is neither, as a line break typed before a comment,
+      // which Word joins to its run
+      const next = rest.indexOf('\u200B', 1);
+      if (next === -1) break;
+      rest = rest.slice(next);
     }
   }
 }
