@@ -17989,7 +17989,7 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
       pieces.push({ type: 'text', text: '\\\n', commentIds: new Set(item.commentIds), formatting: DEFAULT_FORMATTING });
     }
   };
-  let at = 0;
+  let at = 0, isFirst = true;
   for (let open = text.indexOf('<!--'); open !== -1; open = text.indexOf('<!--', at)) {
     const close = text.indexOf('-->', open + 4);
     const outside = text.slice(at, open);
@@ -17997,7 +17997,8 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
     breaks(outside);
     const lead = pieces.length === 0 ? outside : '';
     at = close + 3;
-    pieces.push({ type: 'html_comment', text: lead + text.slice(open, at), commentIds: new Set(item.commentIds), ...item.counted !== undefined && !pieces.some(piece => piece.type === 'html_comment') ? { counted: item.counted } : {} });
+    pieces.push({ type: 'html_comment', text: lead + text.slice(open, at), commentIds: new Set(item.commentIds), ...item.counted !== undefined && isFirst ? { counted: item.counted } : {} });
+    isFirst = false;
   }
   const rest = text.slice(at);
   if (/\S/.test(rest)) return null;

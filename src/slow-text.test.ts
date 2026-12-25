@@ -33,6 +33,8 @@ describe('text of any length is read in time linear in it', () => {
       '\u200B&lt;!--c1--&gt;', '\u200B&lt;!--' + '\u200B'.repeat(300_000) + 'x--&gt; y\u200B'],
     ['spaces in a hidden run in a grid table\'s', '+-------------+---+\n| a<!--c1-->\\ | b |\n| c           | d |\n+-------------+---+\n', 'word/document.xml',
       '&lt;!--c1--&gt;', '&lt;!--c1--&gt;' + ' '.repeat(150_000) + 'x'],
+    ['line breaks before comments hidden in one run', 'TEXT\n', 'word/document.xml', '<w:t>TEXT</w:t>',
+      '<w:rPr><w:vanish/></w:rPr><w:t>\u200B\u200B</w:t>' + '<w:br/>'.repeat(60_000) + '<w:t>' + '&lt;!-- d --&gt;'.repeat(60_000) + '</w:t>'],
     ['comments\' ends in a Word comment on a hidden one', 'a\n\n{#1}<!-- h -->{/1}<!-- i -->\n\n{#1>>TEXT<<}\n', 'word/comments.xml', 'TEXT', '--&gt;{/'.repeat(100_000)],
   ])('%s are imported in it', async (_name, markdown, part, from, to) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
