@@ -6,7 +6,7 @@
 import { existsSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
-import { filesRead, isOneComment, type Written } from './hidden-text';
+import { filesRead, HOLDS_IMAGE, isOneComment, type Written } from './hidden-text';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 
@@ -168,7 +168,9 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   const { images, files } = filesRead(written, parent, hidden);
   // Where import can't tell, it says to check all the text, that with images first
   const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
-  const mixed = [...new Set([...others, ...hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text))])];
+  // Which matters only beside an image's path
+  const lines = hidden.some(text => HOLDS_IMAGE.test(text)) ? hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text)) : [];
+  const mixed = [...new Set([...others, ...lines])];
   const unread = images ? mixed : [...new Set([...mixed, ...shown.filter(text => /!\[|<img/i.test(text)), ...shown.length ? shown : hidden])];
   const isThere = (path: string) => {
     const file = resolve(root, path);

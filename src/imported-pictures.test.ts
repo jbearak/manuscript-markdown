@@ -771,6 +771,73 @@ describe('an imported picture', () => {
     }
   });
 
+  test('in a comment that an equation, a table\'s mark or a section left out would bring out is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/a.png', PNG);
+    put('paper/t.csv', 'q\n1\n');
+    put('paper/todo.md', '# To do\n\n\\begin{align}\nx &= 1\n\\end{align}\n');
+    put('paper/notes.md', 'a\n'.repeat(200));
+    const image = '<!-- n\n\n![S](../secret.png)\n\n-->', begin = '![a\n\\begin{align}\nb](a.png)\u200B', end = '![c\n\\end{align}\nd](a.png)\u200B';
+    for (const [paper, texts] of [
+      // By the end of an equation in a file that hidden text includes
+      ['A ONE\n\nTWO\n\nB THREE\n\nC FOUR\n', [begin, '<!-- include: todo.md -->', image, end]],
+      // By a mark that the table's file may not have
+      ['P ONE\n\n<!-- embed: t.csv -->\n\nA TWO\n\nB THREE\n\nC FOUR\n\nD FIVE\n', ['![`{++`](a.png)\u200B', begin, image, end, '![`++}`](a.png)\u200B']],
+    ] as const) {
+      const marks = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE'];
+      const back = await imported(await plantedAt(await exported(paper), Object.fromEntries(texts.map((text, k) => [marks[k], text]))));
+      const { files } = await JSZip.loadAsync(await exported(back.markdown));
+      expect((await Promise.all(Object.keys(files).filter(name => /media\/./.test(name)).map(name => files[name].async('nodebuffer')))).length).toBeGreaterThan(0);
+      expect({ texts, warned: warned.test(back.warnings.join()) }).toEqual({ texts, warned: true });
+    }
+    // Or where export has no room for a section, for the lines of a file
+    const many = Array.from({ length: 1_100 }, () => '<!-- include: notes.md -->').join('\n\n');
+    expect((await filesRead({ texts: new Map([['', many + '\n\nA <!-- a\n\n{>> x -->\n\nB ' + image + '\n\n<!-- include: s.md -->\n'], ['s.md', 'x <<} y\n']]), directives: new Map([['.', new Set(['<!-- include: s.md -->'])]]) }, join(root, 'paper/m.md'), [image])).images).toBeUndefined();
+  });
+
+  test('in a comment with a line break typed after it gives no warning', async () => {
+    put('paper/a.png', PNG);
+    put('output/x.png', PNG);
+    const run = /<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:r>)[^])*<\/w:r>/;
+    for (const comment of ['<!-- a -->', '<!-- old ![O](../output/x.png) -->']) {
+      for (const paper of ['Text ' + comment + ' more.\n\n![A](a.png)\n', '![A](a.png)\n\n' + comment + '\n\nMore.\n']) {
+        const docx = await exported(paper);
+        for (const edit of [(xml: string) => xml.replace('</w:r>', '<w:br/></w:r>'), (xml: string) => xml.replace('</w:r>', '<w:br/><w:t xml:space="preserve">  </w:t></w:r>'), (xml: string) => xml.replace('</w:r>', '<w:br/></w:r>') + xml]) {
+          const typed = await edited(docx, (_zip, xml) => xml.replace(run, edit));
+          const { markdown, warnings } = await imported(typed);
+          expect({ markdown: markdown.includes(comment), warnings }).toEqual({ markdown: true, warnings: [] });
+        }
+      }
+    }
+    // Nor text typed after it, where nothing hidden has an image
+    const noted = await exported('Text <!-- a --> more.\n\n![A](a.png)\n');
+    expect((await imported(await edited(noted, (_zip, xml) => xml.replace(run, text => text.replace('</w:r>', '<w:br/><w:t>typed</w:t></w:r>'))))).warnings).toEqual([]);
+  });
+
+  // Windows needs a permission to make a symbolic link
+  test.skipIf(process.platform === 'win32')('in a section that hidden text includes by a symbolic link to its folder is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/runs/v1/s.md', 'x TWO\n');
+    symlinkSync('runs/v1', join(root, 'paper/latest'));
+    const docx = await plantedAt(await exported('MARK\n\n<!-- include: runs/v1/s.md -->\n'), { MARK: '<!-- include: latest/s.md -->', TWO: '<!-- a\n\n![S](../../secret.png) -->' });
+    rmSync(join(root, 'paper/runs/v1/s.md'));
+    const back = await imported(docx);
+    expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('beside an embed that export hid, or a section written since, with no comment that holds an image, gives no warning', async () => {
+    put('paper/a.png', PNG);
+    put('output/x.png', PNG);
+    put('paper/t.md', '| a |\n| - |\n| {++1++} |\n');
+    const figure = '<!-- old\n  ![O](../output/x.png) -->';
+    const hid = await exported('- a\n\n  <!-- embed: t.md tables-only=true -->\n\n  <!-- b\n\n  c -->\n\n- d\n\n  ' + figure + '\n\n![A](a.png)\n');
+    expect((await imported(hid)).warnings).toEqual([]);
+    const missing = await exported('<!-- a note -->\n\n<!-- include: later.md -->\n\n![U](https://e.com/a.png)\n\n![A](a.png)\n');
+    put('paper/later.md', 'It has {++one++}.\n');
+    expect((await imported(missing)).warnings).toEqual([]);
+  });
+
   test('in a comment with a mark that a file\'s own revision closes is warned of', async () => {
     put('secret.png', PNG);
     for (const [open, revision] of [['{++', '{++new++}'], ['{--', '{--old--}'], ['{~~', '{~~old~>new~~}']]) {
@@ -1215,9 +1282,9 @@ describe('an imported picture', () => {
     put('secret.csv', 'a\n1\n');
     // Markers of lists in lists, each of which the parse makes blocks of
     const lists = '- - - - - - - - - - a\n'.repeat(30_000);
-    for (const [last, warning] of [['![S](x.png)', 'Check it: '], ['<!-- embed: ../secret.csv -->', 'Check it: '], ['c', 'Check it: ']] as const) {
+    for (const [last, warning] of [['![S](x.png)', 'Check it: '], ['<!-- embed: ../secret.csv -->', 'Check it: '], ['c', undefined]] as const) {
       const { warnings } = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + lists + '\n' + last));
-      expect(warnings.join()).toContain(warning);
+      expect(warnings.map(text => /Check it: /.exec(text)?.[0])).toEqual(warning ? [warning] : []);
     }
     // But in a comment that export could write, and a paper with no image
     expect((await imported(await planted(await exported('MARK\n'), '<!-- a\n\n' + lists + ' -->'))).warnings).toEqual([]);

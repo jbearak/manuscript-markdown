@@ -7,11 +7,12 @@
 // by where it is or by one before it, import has export's own parser read what
 // it wrote, and imported-pictures.ts warns of the files it finds.
 //
-// Import reads no other file. A data file's is a table or an error, which
-// end a list the same way. A Markdown file it didn't write can leave a list
-// open or not, so it reads the paper both ways, and says to check a comment
-// that the list's levels, which it doesn't know, could bring apart. What else
-// such a file has is the author's.
+// Import reads no other file. Where hidden text has export read a Markdown
+// file, which can have anything, and a comment has an image, it says to check
+// them. A table of the document's own can have marks that close one before it,
+// or not, and a Markdown file's can leave a list open, so import reads the
+// paper both ways, and says to check a comment that the list's levels, which
+// it doesn't know, could bring apart. What else such a file has is the author's.
 //
 // A parse can take time in the square of a paragraph, and memory many times
 // the text's, and someone else wrote this text. So the parser skips each
@@ -20,24 +21,32 @@
 // text, as it does where what export reads turns on something else it can't
 // tell.
 import type MarkdownIt from 'markdown-it';
-import { dirname, posix, resolve, sep } from 'path';
+import { existsSync, lstatSync, statSync } from 'fs';
+import { dirname, posix, relative, resolve, sep } from 'path';
 import { PARA_PLACEHOLDER } from './critic-markup';
-import { documentEmbeds, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
+import { documentEmbeds, isMarkdownEmbed, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
+import { MAX_DOCUMENT_EMBED_INPUT } from './html-table-parser';
+import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { imagesRead } from './md-to-docx';
 import { createMarkdownIt } from './md-to-docx-parse';
+import { isForeignNetworkPath } from './network-path';
 import { normalizeNewlines } from './newlines';
 
 /** What every image starts with */
 const IMAGE_START = /!\[|<img/i;
 
+/** What can give an image its path */
+export const HOLDS_IMAGE = /!\[|<img|\]:/i;
+
 /** Whether hidden text is as export writes a comment: up to its first -->,
  *  or a block's, up to the end of that line, or one in a paragraph, whose
  *  lines go on past a --->. Import finds what else is on its line, as text a
  *  coauthor typed there, but not what a line break outside it does by a file
- *  it doesn't read. Word can join several, each after a ZWSP. */
+ *  it doesn't read, but for one typed at its end. Word can join several, each
+ *  after a ZWSP. */
 export function isOneComment(hidden: string): boolean {
-  return hidden.split(/(?<=-->)\u200B+(?=<!--)/).every(text => {
+  return hidden.trimEnd().split(/(?<=-->)\n*\u200B+(?=<!--)/).every(text => {
     const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2), last = text.lastIndexOf('-->');
     if (text.lastIndexOf('\n', start) !== -1) return false;
     if (end === -1 || !text.includes('\n', end)) return true;
@@ -76,13 +85,14 @@ type Spend = (steps: number, marks: number) => void;
 /** What no work is enough for: what turns on a file import doesn't read */
 const cannotTell = (spend: Spend) => spend(Infinity, 0);
 
-/** What a file import doesn't read can have: CriticMarkup's closing marks,
- *  as of a revision, which end one that starts before it */
-const UNREAD_MARK = 'manuscript-markdown-unread', UNREAD = UNREAD_MARK + ' ++} --} ~> ~~} ==} <<}';
-const UNREAD_TABLE = '<table><tr><td>' + UNREAD + '</td></tr></table>';
-/** A list that a file import doesn't read can leave open, at each level,
- *  past any that import writes a list's text at. What comes after it, before
- *  a paragraph at the margin, goes on with it, so none is indented code. */
+/** A table in place of one whose file import doesn't read, with these in it */
+const tableOf = (text: string) => '<table><tr><td>' + text + '</td></tr></table>';
+/** What a table can have that ends what starts before it: the closing marks of
+ *  CriticMarkup, as of a revision, and the ends of equations */
+const CLOSING = '++} --} ~> ~~} ==} <<} ' + [...DISPLAY_MATH_ENVIRONMENTS].map(name => '\\end{' + name + '}').join(' ');
+/** A list that a table's file can leave open, at each level, past any that
+ *  import writes a list's text at. What comes after it, before a paragraph at
+ *  the margin, goes on with it, so none is indented code. */
 const OPEN_LIST = '- '.repeat(24) + 'x';
 
 /** The column of a line's text */
@@ -93,9 +103,9 @@ function columnOf(line: string): number {
 }
 
 /** Whether a comment that goes on with such a list, and not with one that
- *  import knows, can come apart by its levels, with an image or a file after
- *  that: one that starts in a line, or has a line before the column it starts
- *  at. Import indents the lines alike of one that is a list item's. */
+ *  import knows, can come apart by its levels, with an image or a link's path
+ *  after that: one that starts in a line, or has a line before the column it
+ *  starts at. Import indents alike the lines of one in a list's item. */
 function canComeApart(text: string): boolean {
   if (!text.includes(OPEN_LIST)) return false;
   let isInList = false, isAfterBlank = false, isApart = false, comment: number | undefined;
@@ -107,7 +117,7 @@ function canComeApart(text: string): boolean {
     if (line.includes(OPEN_LIST)) isInList = true;
     if (!isInList) continue;
     if (comment !== undefined && columnOf(line) < comment) isApart = true;
-    if (isApart && /!\[|<img|\]:|embed|include/i.test(line)) return true;
+    if (isApart && HOLDS_IMAGE.test(line)) return true;
     const closed = line.lastIndexOf('-->'), opened = line.indexOf('<!--', closed + 1);
     if (closed !== -1) comment = undefined;
     if (opened !== -1 && comment === undefined) comment = line.slice(0, opened).trim() ? Infinity : columnOf(line);
@@ -172,15 +182,18 @@ interface PaperFile { text: string; read?: boolean; again?: number }
 
 /** How a read takes what import can't know: whether the disk `folds` names,
  *  as on macOS and Windows, so that a file spelled otherwise is that file,
- *  and whether a Markdown file that import didn't write `closes` a list */
-interface Guess { folds: boolean; closes: boolean }
+ *  and whether a table of a file it doesn't read `isPlain`, or has what closes
+ *  marks before it and, from a Markdown file, leaves a list open */
+interface Guess { folds: boolean; isPlain: boolean }
 
 /** What a read of the paper finds out */
 interface Found {
   /** Whether a file is spelled otherwise, as M.md for m.md */
   isRespelled?: true;
-  /** Whether it has a Markdown file that import didn't write */
-  hasOther?: true;
+  /** Whether it has a table of a file that import doesn't read, and whether
+   *  of a Markdown file */
+  hasTable?: true;
+  hasMarkdownTable?: true;
   /** Whether it defines links, as import never does, which an image in such a
    *  file can have for its path, as ![a][b] */
   hasLinks?: true;
@@ -189,7 +202,7 @@ interface Found {
 /** The files of the paper at `parent`, as export reads them. A small file can
  *  have thousands of includes of one, so each read of one takes work, for its
  *  length too, but for the first of a section. */
-function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: Spend, { folds, closes }: Guess, found: Found): EmbedResolver {
+function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: Spend, { folds, isPlain }: Guess, found: Found): EmbedResolver {
   const files = new Map<string, PaperFile>();
   for (const [path, text] of texts) files.set(path ? resolve(dirname(parent), path) : parent, { text, read: !path });
   // See key in imported-pictures.ts
@@ -197,7 +210,7 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
   const spelled = new Map<string, string[]>();
   for (const path of files.keys()) spelled.set(keyOf(path), [...spelled.get(keyOf(path)) ?? [], path]);
   // The file readFile reads next for its tables alone
-  let tablesOf: string | undefined;
+  let tablesOf: string | undefined, left = MAX_DOCUMENT_EMBED_INPUT;
   return {
     resolveRelative: (base, name) => {
       const path = resolve(dirname(base), name);
@@ -211,10 +224,8 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
     },
     readFile: (path, maxBytes) => {
       const file = files.get(path);
-      if (!file) {
-        found.hasOther = true;
-        return closes ? null : Buffer.from(UNREAD + '\n\n' + OPEN_LIST);
-      }
+      // Not there, or no comment has an image it could bring out (see hasUnread)
+      if (!file) return null;
       if (file.read || tablesOf === path) spend(0, file.again ??= marksIn(file.text) + file.text.length / 50);
       if (tablesOf !== path) file.read = true;
       tablesOf = undefined;
@@ -226,21 +237,48 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
       table: (directive, path) => {
         // Which export can show in an error, where CriticMarkup's ends count
         if (Object.values(directive).some(value => /\{[-+~=>#/]|[-+~=<]\}/.test(String(value)))) cannotTell(spend);
-        if (!/\.q?md$/i.test(path)) return UNREAD_TABLE;
         if (files.has(path)) {
           tablesOf = path;
           return undefined;
         }
-        found.hasOther = true;
-        return closes ? UNREAD_TABLE : UNREAD_TABLE + '\n\n' + OPEN_LIST;
+        found.hasTable = true;
+        if (!/\.q?md$/i.test(path)) return tableOf(isPlain ? 'x' : CLOSING);
+        found.hasMarkdownTable = true;
+        // Export reads no more Markdown than that, sections' too
+        if ((left -= statSync(path, { throwIfNoEntry: false })?.size ?? 0) < 0) cannotTell(spend);
+        return isPlain ? tableOf('x') : tableOf(CLOSING) + '\n\n' + OPEN_LIST;
       },
       change: (text, spans) => {
-        if (EMBEDDED_TABLE.test(text) || text.includes(UNREAD_MARK)) cannotTell(spend);
+        if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
         // Which looks for a paragraph's or heading's text at each place in its line
         if (spans) for (const line of text.split('\n')) spend(line.length ** 2 / 50, 0);
       },
     },
   };
+}
+
+/** Whether hidden text includes a Markdown file that import doesn't read,
+ *  beside a comment with an image, which what's in the file could bring out;
+ *  or has one read by a symbolic link, by which it can be a section that
+ *  import writes, whose images are then in another folder. */
+function hasUnread(files: readonly { path: string; isIncluded: boolean }[], texts: ReadonlyMap<string, string>, parent: string, hidden: readonly string[]): boolean {
+  const root = dirname(parent), written = new Set([...texts.keys()].map(path => path ? resolve(root, path) : parent));
+  const others = files.filter(({ path }) => /\.q?md$/i.test(path) && !written.has(path) && !isForeignNetworkPath(path, root));
+  // From the paper's folder, up to what isn't there, as text made by hand can
+  // name thousands of folders
+  const isByLink = (path: string) => {
+    let at = root;
+    for (const name of relative(root, path).split(sep)) {
+      at = resolve(at, name);
+      const there = name === '..' || lstatSync(at, { throwIfNoEntry: false });
+      if (!there) return false;
+      if (there !== true && there.isSymbolicLink()) return true;
+    }
+    return false;
+  };
+  const holdsImage = hidden.filter(text => HOLDS_IMAGE.test(text));
+  return holdsImage.some(text => text.trimStart().startsWith('<!--')) && others.some(({ path, isIncluded }) => isIncluded && existsSync(path))
+    || holdsImage.length > 0 && others.some(({ path }) => isByLink(path));
 }
 
 /** The images and other files the next export of the paper at `parent` reads
@@ -271,19 +309,21 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
   try {
     const hides = hidden.reduce((sum, text) => sum + marksIn(text), 0);
     spend(0, hides);
-    files = new Set(withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
-      .map(({ directive }) => resolve(dirname(parent), posix.dirname(file), directive.path))));
+    const named = withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
+      .map(({ directive }) => ({ path: resolve(dirname(parent), posix.dirname(file), directive.path), isIncluded: isMarkdownEmbed(directive) })));
+    files = new Set(named.map(({ path }) => path));
+    if (hasUnread(named, texts, parent, hidden)) return { files };
     if (!holdsImage) return { images: new Set(), files };
     const images = new Set<string>(), found: Found = {};
     const read = (guess: Guess) => {
       for (const image of imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, guess, found), parent, imageParser(spend, found))) images.add(image);
     };
-    read({ folds: true, closes: true });
+    read({ folds: true, isPlain: true });
     // Which take as much work again
     const readAgain = (guess: Guess) => { spend(0, hides); read(guess); };
-    if (found.isRespelled) readAgain({ folds: false, closes: true });
-    if (found.hasOther) for (const folds of found.isRespelled ? [true, false] : [true]) readAgain({ folds, closes: false });
-    if (found.hasOther && found.hasLinks) cannotTell(spend);
+    if (found.isRespelled) readAgain({ folds: false, isPlain: true });
+    if (found.hasTable) for (const folds of found.isRespelled ? [true, false] : [true]) readAgain({ folds, isPlain: false });
+    if (found.hasMarkdownTable && found.hasLinks) cannotTell(spend);
     // But where export's parser goes on past an error, as in a grid table
     return steps < 0 || marks < 0 ? { files } : { images, files };
   } catch {
