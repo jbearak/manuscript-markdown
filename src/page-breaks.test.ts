@@ -79,6 +79,7 @@ describe('a page break', () => {
     ['in a note', 'a[^1]\n\n[^1]: b\n\n    ' + BREAK],
     ['beside a no-break space', BREAK + '&nbsp;'],
     ['beside a <br>', BREAK + '<br>'],
+    ['beside a ** that closes nothing', '{--**' + BREAK + '\n**--}'],
     ['in place of text', '{~~' + BREAK + '~>text~~}'],
     ['in place of a comment', '{~~' + BREAK + '~>{#1>>c<<}~~}'],
     ['on a line of a heading in a change', '# {++A\n' + BREAK + '++}'],
@@ -94,7 +95,7 @@ describe('a page break', () => {
 
   test.each([
     '{--\n' + BREAK + '\n\n--}', '{++\n' + BREAK + '\n++}', '{--One.\n\n' + BREAK + '\n--}', '{==' + BREAK + '\n\n==}{>>why<<}',
-    'One.\n\n{--  \n' + BREAK + '\n--}', '{++' + BREAK + '  \n++}', '**' + BREAK + '**\\\n<b></b>',
+    '{++**' + BREAK + '**\n++}', '{--\n*' + BREAK + '*\n--}', '{==~~' + BREAK + '~~\n==}{>>why<<}', 'One.\n\n{--  \n' + BREAK + '\n--}', '{++' + BREAK + '  \n++}', '**' + BREAK + '**\\\n<b></b>',
     ...['{--\n' + BREAK + '\n--}', '{>>c<<}\n' + BREAK].map(body => '---\nbreaks: true\n---\n\n' + body),
   ])('is one with a line end beside it, as in %j, in the preview too', async markdown => {
     const { xml, warnings, docx } = await bodyOf(markdown);
@@ -129,10 +130,9 @@ describe('the preview and export find the same page breaks', () => {
       // Not a substitution over a blank line, which each splits into
       // paragraphs in its own way where a side has no text
       fc.pre(!/\{~~(?:(?!~~\})[\s\S])*\n[ \t]*\n/.test(markdown));
-      // Nor a highlight over one in a heading, which only the preview
-      // splits, or bold with a change over one, whose ** each pairs apart
-      fc.pre(!/# .*\{==(?:(?!==\})[\s\S])*\n[ \t]*\n/.test(markdown));
-      fc.pre(!markdown.includes('**') || !/\{(?:==(?:(?!==\})[\s\S])*|\+\+(?:(?!\+\+\})[\s\S])*|--(?:(?!--\})[\s\S])*)\n[ \t]*\n/.test(markdown));
+      // Nor a change or highlight over one in a heading, which only the
+      // preview splits
+      fc.pre(!/# .*\{(?:==|\+\+|--)[\s\S]*?\n[ \t]*\n/.test(markdown));
       const exported = parseMd(markdown, undefined, breaks).reduce((sum, token) => sum + countRuns(token.runs), 0);
       expect(md.render(markdown).split('manuscript-markdown-page-break').length - 1).toBe(exported);
     }), { numRuns: 5000 });

@@ -11,6 +11,7 @@ import { VALID_COLOR_IDS, getDefaultHighlightColor } from '../highlight-colors';
 import {
   PARA_PLACEHOLDER,
   LINE_PLACEHOLDER,
+  criticBreaksAreSpaces,
   criticBreaksEndLinks,
   criticBreaksInRawHtml,
   criticBreaksLeftOver,
@@ -3011,6 +3012,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.use(sectionReferenceLinks);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
+  md.use(criticBreaksAreSpaces);
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
   md.use(linkifyAtStartBounded);
