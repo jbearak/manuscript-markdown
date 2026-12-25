@@ -284,7 +284,7 @@ export class WordCountController {
         // project-files.ts)
         this.disposables.push(
           vscode.workspace.onDidChangeWorkspaceFolders(() => {
-            this.documentCount = undefined;
+            if (this.documentCount) this.documentCount.version = undefined;
             this.scheduleUpdate();
           })
         );
