@@ -28,6 +28,7 @@ describe('a hidden comment', () => {
   test.each([
     ['a line break typed before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:br/>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
     ['a line break typed before it in a paragraph of its own', paragraph(hidden('<!-- c -->', '<w:br/>')), '<!-- c -->', ''],
+    ['zero-width spaces before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>x\u200B\u200B\u200B</w:t>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
     ['a word typed before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>x </w:t>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
   ])('stays with %s', async (_what, xml, markdown, text) => {
     const back = await imported(xml);
@@ -51,4 +52,10 @@ describe('a hidden comment', () => {
   ])('keeps its blank lines in %s', async (_what, before, markdown) => {
     expect((await imported(paragraph(before + hidden('<!-- one\n\n- two -->')))).markdown).toBe('First.\n\n' + markdown + '<!-- one\n\n- two -->\n\nLast.\n');
   });
+
+  test('is found in time linear in the hidden text before it', async () => {
+    const start = performance.now();
+    expect((await imported(paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>' + '\u200B'.repeat(300_000) + 'x</w:t>')))).markdown).toContain('Text<!-- c -->\n');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
 });

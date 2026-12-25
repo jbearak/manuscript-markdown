@@ -6419,10 +6419,12 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
       // A ZWSP and the start of <!--, ![ or <img, for the next hidden run
       if (rest.startsWith('\u200B') && /^(?:!|<|<!|<!-|<i|<im)?$/i.test(payload)) {
         pendingHiddenText.set(target, { text: rest, at: target.length, last: target[target.length - 1] });
+        break;
       }
       // Hidden text that is neither, as a line break typed before a comment,
-      // which Word joins to its run
-      const next = rest.indexOf('\u200B', 1);
+      // which Word joins to its run, or the first of several ZWSPs
+      const spaces = rest.length - payload.length;
+      const next = spaces > 1 ? spaces - 1 : rest.indexOf('\u200B', 1);
       if (next === -1) break;
       rest = rest.slice(next);
     }
