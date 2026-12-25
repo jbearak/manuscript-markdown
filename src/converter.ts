@@ -17051,6 +17051,16 @@ function headingInMarkRevision(content: ContentItem[], index: number): boolean {
   return true;
 }
 
+/** Whether anything but line breaks and whitespace goes from content[k] to
+ *  its paragraph's end */
+function goesOnFrom(content: ContentItem[], k: number): boolean {
+  for (; k < content.length && !isStructuralBoundaryItem(content[k]); k++) {
+    const item = content[k];
+    if (item.type !== 'text' || /\S/.test(item.text.replace(/\\\n/g, ''))) return true;
+  }
+  return false;
+}
+
 /** `content` with the hidden comments that start a paragraph in paragraphs
  *  of their own before it, where its text goes on on their line, or a comment
  *  over lines does, as an edit in Word joins a comment's paragraph to the
@@ -17087,7 +17097,13 @@ function withCommentsApart(content: ContentItem[], inNote = false): ContentItem[
     let shown = next;
     for (let item = content[shown]; item?.type === 'text' && /^[ \t]*$/.test(item.text); item = content[++shown]);
     const text = content[shown];
-    if (next > first && onItsLine && text && text.type !== 'para' && !isStructuralBoundaryItem(text)) starts.push(next);
+    // Not before display math, which starts a line of its own, nor a line
+    // break that goes before the comments (see breakBeforeLeadingComments)
+    // or, at the paragraph's end, in their block
+    const breakStays = (item: ContentItem) => item.type === 'text' && /^[ \t]*\\\n/.test(item.text)
+      && (!inNote && !para.blockquoteLevel && !content.slice(first, shown + 1).some(held => 'commentIds' in held && held.commentIds.size > 0 || held.type === 'html_comment' && /\n[ \t]*\n/.test(held.text))
+        || !goesOnFrom(content, shown));
+    if (next > first && onItsLine && text && !isStructuralBoundaryItem(text) && text.type !== 'html_comment' && !(text.type === 'math' && text.display) && !breakStays(text)) starts.push(next);
     // A directive in a paragraph of its own is one
     if (starts.length === 0 || directive) continue;
     // What's before the paragraph is before the comments, and the rest the

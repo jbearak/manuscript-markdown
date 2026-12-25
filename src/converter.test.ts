@@ -5261,7 +5261,7 @@ describe('A Word comment on an HTML comment', () => {
     expect(edited).toContain(reference);
     zip.file('word/document.xml', edited);
     const md1 = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
-    expect(md1).toBe('A.\n\n<!-- c -->{==![a](nope.png)==}{>>@A (2024-01-15 10:30) | note<<}\n\nB z.\n');
+    expect(md1).toBe('A.\n\n<!-- c -->\n\n{==![a](nope.png)==}{>>@A (2024-01-15 10:30) | note<<}\n\nB z.\n');
   });
 });
 
