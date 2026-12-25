@@ -86,6 +86,14 @@ manuscript-markdown paper.md --output out/paper.pdf
 
 Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out as pages as Word lays it out. `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
 
+### Files outside the project
+
+A paper can use images, tables, sections and values files from its own folder, the Git, Quarto or RStudio project it's in, and the folder you run the CLI in. Export leaves out any other and warns (see [Files a paper can use](specification.md#files-a-paper-can-use)). To allow another folder, add `--root`, once for each.
+
+```sh
+manuscript-markdown paper.md --root ../shared
+```
+
 ### Citation styles
 
 The [23 bundled styles](zotero-roundtrip.md#bundled-styles) work offline on the first run. For AMA, set `csl: american-medical-association` in the Markdown frontmatter. You can use the CLI without installing the VS Code extension.
@@ -127,6 +135,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--replace-target` | Export | Write through an existing symlink to a Word or PDF file. | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | Export | BibTeX file path | auto-detect |
+| `--root <folder>` | both | Also let the paper use files in this folder, [outside its project](#files-outside-the-project). Can be repeated | — |
 | `--template <path>` | Export | Template DOCX for styling | auto-reuse existing `.docx` |
 | `--no-template` | Export | Disable auto-reuse of existing DOCX styles | `false` |
 | `--author <name>` | Export | Author name | OS username |

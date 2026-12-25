@@ -1,6 +1,7 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
+import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
@@ -93,6 +94,9 @@ export interface EmbedResolver {
    *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
+  /** The files a paper may show (see project-files.ts), any where not given,
+   *  as in tests. Checked by who asks for a file, with the paper it's for. */
+  project?: ProjectFiles;
   /** When the file was last changed, in milliseconds, or undefined where
    *  it can't be found, for a values file's from= (see values.ts) */
   modifiedTime?(absolutePath: string): number | undefined;
@@ -773,7 +777,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   // reads fresh files. A workbook's cells take about as much as its bytes,
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
-    resolver, budget, maxDtaFileSize: options?.maxDtaFileSize,
+    resolver, budget, maxDtaFileSize: options?.maxDtaFileSize, paper: documentPath,
     active: new Set(), markdownCount: 0, addedBlockEnds: 0,
     workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
   };
@@ -842,11 +846,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         let expanded: string;
         if ('error' in loaded) {
           // R not being allowed is easily missed in a long paper
-          if ((full || isRds(directive.path)) && !options?.forOtherTools) warnings.push(loaded.error);
+          if ((full || isRds(directive.path) || loaded.hint) && !options?.forOtherTools) warnings.push(loaded.error + (loaded.hint ? '. ' + loaded.hint : ''));
           // Preserve a missing section as a hidden directive. An error
           // message should never become a new section file on import.
           if (options?.forOtherTools) {
-            expanded = options.forOtherTools.unread(comment.trim(), path, loaded.error);
+            expanded = options.forOtherTools.unread(comment.trim(), path, loaded.error + (loaded.hint ? '. ' + loaded.hint : ''));
           } else if (full && options?.trackMarkdown) {
             // A shortcode would show in Word, so it goes as the comment
             const hidden = asComment(comment);
@@ -893,6 +897,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 
 interface EmbedContext {
   resolver: EmbedResolver;
+  /** The paper's path, whose project a section's files are in too */
+  paper: string;
   maxDtaFileSize?: number;
   budget: EmbedBudget;
   workbooks: LruCache<string, CachedWorkbook>;
@@ -901,7 +907,10 @@ interface EmbedContext {
   addedBlockEnds: number;
 }
 
-type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; firstLine: number; absolutePath: string; identity: string } | { error: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
+
+/** Why a file isn't read that the paper may not show (see project-files.ts) */
+export const OUTSIDE_PROJECT = 'it is outside the project';
 
 function embedError(directive: EmbedDirective, message: string) {
   return { error: 'Error: could not embed ' + directive.path + ' \u2014 ' + message };
@@ -968,6 +977,9 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // isForeignNetworkPath)
   if (isForeignNetworkPath(absolutePath, documentPath)) {
     return embedError(directive, 'it is on another machine');
+  }
+  if (resolver.project && !resolver.project.has(absolutePath, context.paper)) {
+    return { ...embedError(directive, OUTSIDE_PROJECT), hint: resolver.project.hint };
   }
   const ext = directive.path.toLowerCase().replace(/^.*\./, '.');
   // Not read in a format none reads
