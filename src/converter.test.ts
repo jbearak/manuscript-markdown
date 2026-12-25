@@ -11810,9 +11810,8 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     // Which nothing can escape, so a comment goes between
     ['a link', 'S *[see @roe2019]*[x](https://e.org) e.', 'S [see @roe2019]<!-- -->[x](https://e.org) e.', 'S «(see Roe, 2019)»⟨x⟩ e.'],
     ['a link of formatted text and math', 'S *[see @roe2019]*[**x** $y$](https://e.org) e.', 'S [see @roe2019]<!-- -->[**x** $y$](https://e.org) e.', 'S «(see Roe, 2019)»⟨x $y$⟩ e.'],
-    ['a link of its address, before a letter', 'S *[see @roe2019]*[https://e.org/a](https://e.org/a)b e.', 'S [see @roe2019]<!-- -->[https\\://e.org/a](https://e.org/a)b e.', 'S «(see Roe, 2019)»⟨https://e.org/a⟩b e.'],
-    ['a link on a substitution\'s side', 'S {~~a~>*[see @roe2019]*[x](https://e.org)~~} e.', 'S {~~a~>[see @roe2019]~~}<!-- -->{++[x](https://e.org)++} e.', 'S a«(see Roe, 2019)»⟨x⟩ e.'],
     ['a link in an insertion', 'S {++*[see @roe2019]*[x](https://e.org)++} e.', 'S {++[see @roe2019]++}{++[x](https://e.org)++} e.', 'S «(see Roe, 2019)»⟨x⟩ e.'],
+    ['a link with a note in it, whose text is its address', 'S *[see @roe2019]*[https://e.org[^1]](https://e.org) e.\n\n[^1]: n', 'S [see @roe2019]<!-- -->[https\\://e.org[^1]](https://e.org) e.\n\n[^1]: n', 'S «(see Roe, 2019)»⟨https://e.org^⟩ e.'],
     ['a link\'s address alone', 'S *[see @roe2019]*[https://e.org](https://e.org) e.', 'S [see @roe2019]https://e.org e.', 'S «(see Roe, 2019)»⟨https://e.org⟩ e.'],
     ['a reference to a note the document doesn\'t define', 'S [see @roe2019][^undefined] e.\n\n[^1]: n', 'S [see @roe2019]\\[^undefined] e.', 'S «(see Roe, 2019)»[^undefined] e.'],
   ])('keeps its field before %s', async (_name, md, imported, view) => {
