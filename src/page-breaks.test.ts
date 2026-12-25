@@ -91,6 +91,14 @@ describe('a page break', () => {
     expect(scanValues(markdown)[0].problem).toContain('page break only');
   });
 
+  test.each(['{--\n' + BREAK + '\n\n--}', '{++\n' + BREAK + '\n++}', '{--One.\n\n' + BREAK + '\n--}'])('is one on a line of its own in the change %j, in the preview too', async markdown => {
+    const { xml, warnings, docx } = await bodyOf(markdown);
+    expect(pageBreaks(xml)).toBe(1);
+    expect(warnings).toEqual([]);
+    expect(createMarkdownItWithPlugin().render(markdown).match(/manuscript-markdown-page-break/g)).toHaveLength(1);
+    expect(pageBreaks((await bodyOf((await convertDocx(docx)).markdown)).xml)).toBe(1);
+  });
+
   test('is text in code and after a backslash, with no warning', async () => {
     for (const markdown of ['`' + BREAK + '`', '```\n' + BREAK + '\n```', '\\' + BREAK]) {
       const { docx, xml, warnings } = await bodyOf(markdown);

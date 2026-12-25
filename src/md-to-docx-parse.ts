@@ -2975,7 +2975,7 @@ function markPageBreaks(tokens: MdToken[]): void {
     if (token.type !== 'paragraph' || token.listContinuation) continue;
     const breaks: NonNullable<MdRun['value']>[] = [];
     // Whether `runs` show nothing but page breaks, which go in `breaks`
-    const showsNoOther = (runs: MdRun[], inChange = false): boolean => runs.every(run => {
+    const showsNoOther = (runs: MdRun[]): boolean => runs.every(run => {
       switch (run.type) {
         case 'text':
           // Not a no-break space, as of &nbsp;, which Word shows
@@ -2983,10 +2983,8 @@ function markPageBreaks(tokens: MdToken[]): void {
           if (!run.value.pageBreak) return false;
           breaks.push(run.value);
           return true;
-        case 'critic_add': case 'critic_del': case 'critic_highlight': return !!run.innerRuns && showsNoOther(run.innerRuns, true);
-        // A line end in a change or highlight, which the preview shows as a line
-        case 'softbreak': return !inChange;
-        case 'html_comment': case 'critic_comment': case 'comment_range_start': case 'comment_range_end': case 'comment_body_with_id': return true;
+        case 'critic_add': case 'critic_del': case 'critic_highlight': return !!run.innerRuns && showsNoOther(run.innerRuns);
+        case 'softbreak': case 'html_comment': case 'critic_comment': case 'comment_range_start': case 'comment_range_end': case 'comment_body_with_id': return true;
         default: return false;
       }
     });
