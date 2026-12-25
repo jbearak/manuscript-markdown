@@ -644,6 +644,36 @@ describe('an imported picture', () => {
     }
   });
 
+  test('that a table\'s file has by a link that hidden text defines is warned of', async () => {
+    put('secret.png', PNG);
+    const cells = '| a |\n| - |\n| 1 |\n\n<table>\n<tr><td>\n\n![Map][map]\n\n</td></tr>\n</table>\n';
+    put('paper/t.md', cells);
+    put('shared/t.md', cells);
+    for (const embed of ['t.md tables-only=true', '../shared/t.md tables-only=true']) {
+      const docx = await exported('MARK\n\n<!-- embed: ' + embed + ' -->\n');
+      const back = await imported(await planted(docx, '<!-- a -->\n\n[map]: ../secret.png'));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+      expect((await imported(await planted(docx, '<!-- [map]: ../secret.png -->'))).warnings).toEqual([]);
+    }
+  });
+
+  test('that thousands of images have the long path of is looked for in seconds, or said to need a check', async () => {
+    const hidden = '<!-- a -->\n\n[r]: ' + 'a'.repeat(300_000) + '\n\n' + '![r]\n\n'.repeat(3_000);
+    const start = performance.now();
+    expect((await imported(await planted(await exported('MARK\n'), hidden))).warnings.join()).toContain('Check it: ');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 20_000);
+
+  test('beside text or paths that repeat what import looks for is looked for in seconds', async () => {
+    const start = performance.now();
+    for (const hidden of [
+      '<!-- ![ ' + 'manuscript-markdown-unread'.repeat(40_000) + ' -->',
+      Array.from({ length: 100 }, (_, k) => '<!-- include: ' + 'a/'.repeat(1_500) + k + '.md -->').join('\n\n') + '\n\n![S](a.png)',
+    ]) await imported(await planted(await exported('MARK\n'), hidden));
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+
   test('beside a file included by hundreds of spellings of its name is looked for in seconds, or said to need a check', async () => {
     put('paper/introduction.md', ('| a | b |\n| - | - |\n' + '| 1 | 2 |\n'.repeat(8) + '\n').repeat(400));
     const spellings = Array.from({ length: 900 }, (_, k) => [...'introduction'].map((letter, at) => k >> at & 1 ? letter.toUpperCase() : letter).join('') + '.md');
