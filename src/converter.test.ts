@@ -6029,6 +6029,32 @@ describe('convertDocx (end-to-end)', () => {
     expect(result.markdown.trimEnd()).toBe(expectedMdLocal);
   });
 
+  // Which no field marks: import leaves it out only where it lists the works
+  // the paper cites, each in an entry of its own, but keeps its heading
+  const third = '3. Davis E. Advances in renewable energy systems. Energy Research Letters 3, 45-60 (2021).';
+  test.each([
+    ['another paragraph after it', third + '</w:t></w:r></w:p><w:p><w:r><w:t>Interviews.'],
+    ['a work the paper doesn\'t cite', third + '</w:t></w:r></w:p><w:p><w:r><w:t>4. Doe J. Another work (2020).'],
+    ['none for a work it cites', ''],
+    ['a word of the author\'s in an entry', third + ' Main source.'],
+    ['a number of the author\'s in an entry', third + ' 1,204 of 3,500.'],
+    ['words before an entry\'s number', third.replace('3.', '\u041c\u044b \u043e\u043f\u0440\u043e\u0441\u0438\u043b\u0438 1204')],
+    ['words with combining marks in an entry', third + ' \u0e14\u0e39 \u0e17\u0e35\u0e48'],
+    ['a line of marks after it', third + '</w:t></w:r></w:p><w:p><w:r><w:t>* * *'],
+    ['a number after it', third + '</w:t></w:r></w:p><w:p><w:r><w:t>1204'],
+    ['a note of the author\'s in brackets in an entry', third + ' &lt;for Kenya&gt;'],
+  ])('keeps a bibliography with %s', async (_what, to) => {
+    const zip = await JSZip.loadAsync(sampleData);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain(third);
+    zip.file('word/document.xml', xml.replace(third, () => to));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toMatch(/\n\nSources\n\n1\\\. Smith A\. Effects of climate/);
+  });
+
+  test('keeps numbers and marks after a line of Sources in a paper that cites nothing', async () => {
+    for (const end of ['1204', '???']) expect((await convertDocx((await convertMdToDocx('A.\n\nSources\n\n' + end + '\n')).docx)).markdown).toBe('A.\n\nSources\n\n' + end + '\n');
+  });
+
   test('produces expected bibtex', async () => {
     const result = await convertDocx(sampleData);
     expect(result.bibtex.trimEnd()).toBe(expectedBib);
@@ -12563,8 +12589,11 @@ describe('HTML around a table in its block', () => {
     expect(await roundTrip(md)).toBe(md);
   });
 
-  test('drops a bibliography Word holds as text after its Sources heading still', async () => {
-    expect(await roundTrip(table('a') + '\n\n# Sources\n\nDoe, J. 2020.\n')).toBe(table('a') + '\n');
+  test.each(['# Sources', '## Sources', 'Sources'])('keeps an author\'s section after a line of %s', async heading => {
+    // Which import took for a bibliography Word held as text, and dropped
+    // with the rest of the paper
+    const md = 'A.\n\n' + heading + '\n\nInterviews.\n\n| a |\n| --- |\n| b |\n\n# After\n\nText.\n';
+    expect(await roundTrip(md)).toBe(md);
   });
 
   test('keeps the HTML around a table whose first row has a line end after a backslash in its code', async () => {
@@ -13023,8 +13052,7 @@ describe('HTML around a table in its block', () => {
     // Which export reads as no directive, but which went as one
     ['comments with a value no table directive reads', '', '\nSource\n<!-- table-digits: TBD -->\n<!-- table-col-widths: TBD -->\n', '',
       '\n\nSource\n<!-- table-digits: TBD -->\n<!-- table-col-widths: TBD -->\n'],
-    // Which read as the heading of a bibliography Word holds as text, which
-    // import dropped with all after it
+    // Which import once took for a bibliography's heading
     ['a line that would read as a Sources heading', '', '\nSources\nWorld Bank\n\nAfter.\n', '', '\n\nSources World Bank\n\nAfter.\n'],
     // Whose lines a paragraph's lost their indents
     ['a <pre> that goes on past a line of text', '', '\nSource <pre>if ready:\n    run()\n</pre> done\n', '', '\n\nSource\n\n<pre>if ready:\n    run()\n</pre> done\n'],
@@ -13232,22 +13260,18 @@ describe('HTML around a table in its block', () => {
   });
 
   test.each([
-    ['as it is', 'Sources'],
-    ['in a character reference', '&#83;ources'],
-    ['in tags', '<span>Sources</span>'],
-    ['in a style\'s comments', '<!-- style: Title -->Sources<!-- /style -->'],
-    // Which the next round trip took out, as they hold nothing
-    ['with empty tags on the next line', 'Sources\n<b></b>'],
-  ])('drops the HTML around a table that leaves HTML where a line of it alone would read as a Sources heading %s', async (_name, line) => {
-    // Word's paragraph of it read as the heading of a bibliography Word
-    // holds as text on the next import, which dropped it and all after
+    ['as it is', 'Sources', 'Sources'],
+    ['in a character reference', '&#83;ources', 'Sources'],
+    ['in tags', '<span>Sources</span>', '<span>Sources</span>'],
+    ['in a style\'s comments', '<!-- style: Title -->Sources<!-- /style -->', 'Sources'],
+  ])('keeps a Sources line %s in the HTML around a table that leaves HTML', async (_name, line, kept) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('<table><tr><td>XX</td><td>b</td></tr></table>\n' + line + '\n\nAfter.\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
-    expect(markdown).toBe('+----------+-----+\n| {++XX++} | b   |\n+----------+-----+\n\nAfter.\n');
+    expect(markdown).toBe('+----------+-----+\n| {++XX++} | b   |\n+----------+-----+\n\n' + kept + '\n\nAfter.\n');
     expect(await roundTrip(markdown)).toBe(markdown);
   });
 
