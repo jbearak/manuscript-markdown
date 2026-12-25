@@ -17016,8 +17016,8 @@ function headingInMarkRevision(content: ContentItem[], index: number): boolean {
  *  comment as an HTML block, to the line's end, so export showed the comment
  *  and what's after it as they're written. Not in a heading, after whose #
  *  a comment is inline, nor in a list item, whose number the comment would
- *  take, nor in a note's first paragraph (`inNote`), for its number, nor
- *  after a tracked break that joins the text before it. */
+ *  take, nor in a note's first paragraph (`inNote`), for its number. Once
+ *  tracked breaks have joined what they do, which starts no line. */
 function withCommentsApart(content: ContentItem[], inNote = false): ContentItem[] {
   let apart: ContentItem[] | undefined;
   let copied = 0;
@@ -17027,7 +17027,7 @@ function withCommentsApart(content: ContentItem[], inNote = false): ContentItem[
     const startsAlone = item.type === 'html_comment' && (before ? before.type !== 'para' && isStructuralBoundaryItem(before) : !inNote);
     const para: ParaItem | undefined = item.type === 'para' ? item : startsAlone ? { type: 'para' } : undefined;
     const first = item.type === 'para' ? k + 1 : k;
-    if (!para || para.breakRevision || para.isTitle || para.isCodeBlock || para.headingLevel || para.listMeta || para.alertType) continue;
+    if (!para || para.isTitle || para.isCodeBlock || para.headingLevel || para.listMeta || para.alertType) continue;
     const starts: number[] = [];
     // A space its hidden run starts with goes before it, so no line starts
     // with it, and a line break the run ends with, before the text
@@ -17815,9 +17815,9 @@ function buildMarkdownOnce(
   let listWordLevels: number[] = [];
   // paragraphLinePrefix is declared further down
   // A quote paragraph's own lines take its prefix in the main loop below
-  const joinedParagraphs = joinTrackedParagraphBreaks(withCommentsApart(content), marks, (para, opening) => (
+  const joinedParagraphs = withCommentsApart(joinTrackedParagraphBreaks(content, marks, (para, opening) => (
     opening && prefixesQuoteLines(opening) ? '' : paragraphLinePrefix(para)
-  ));
+  )));
   // The hidden runs' line breaks of the paragraphs plain here (see
   // plainParagraphs), by the block edges before them, which the steps
   // after, to mergedContent, keep, go as breaks of their own, but where
@@ -18000,8 +18000,8 @@ function buildMarkdownOnce(
   // Whether each of a note's code blocks goes as its paragraphs, before
   // what reads code paragraphs apart from text
   const noteCodeDemoted = new Map(noteEntries.map(entry => [entry, demoteNoteCodeBlocks(entry.body)]));
-  const noteBodies = new Map(noteEntries.map(entry => [entry, mergeConsecutiveRuns(withoutHiddenCommentSpace(joinTrackedParagraphBreaks(withCommentsApart(entry.body, true), marks, undefined,
-    entry.customStyleName === undefined ? undefined : { type: 'para', customStyleName: entry.customStyleName })))]));
+  const noteBodies = new Map(noteEntries.map(entry => [entry, mergeConsecutiveRuns(withoutHiddenCommentSpace(withCommentsApart(joinTrackedParagraphBreaks(entry.body, marks, undefined,
+    entry.customStyleName === undefined ? undefined : { type: 'para', customStyleName: entry.customStyleName }), true)))]));
   collectCommentMetadata(mergedContent);
   for (const entry of noteEntries) collectCommentMetadata(entry.body);
   // The comments export named take their names first, and then the others
