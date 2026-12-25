@@ -80,22 +80,22 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// not from a <!-- in a code block, which is the code's text: its zone
 	// hid an environment up to any later -->, a directive's too (see
 	// inCode). Where none is, none is after a later <!-- either. Nor past
-	// the end of the HTML block, paragraph or heading it's in, as export reads
-	// those (see exportUnits), or else of its line, as in a table's row, as
-	// markdown-it reads none there: a comment in a table, or an arrow in text,
-	// ended one that text before it left open
+	// the end of the paragraph or heading it's in, as export reads those (see
+	// exportUnits), or of the HTML block, or else of its line, as in a table's
+	// row, as markdown-it reads none there: a comment in a table, or an arrow
+	// in text, ended one that text before it left open
 	let block = 0, inline = 0, close = -1, lineEnd = -1;
 	let units: Zone[] | undefined;
 	for (let open = text.indexOf('<!--'); open !== -1;) {
 		// <!--> and <!---> are whole comments (CommonMark §6.6)
 		if (close < open + 2) close = text.indexOf('-->', open + 2);
 		if (close === -1) break;
-		while (htmlBlockRegions[block]?.end <= open) block++;
-		let reach = inCode(open) ? -1 : htmlBlockRegions[block]?.start <= open ? htmlBlockRegions[block].end : undefined;
+		let reach = inCode(open) ? -1 : undefined;
 		if (reach === undefined) {
 			units ??= exportUnits(text, inlineBlocks);
 			while (units[inline]?.end <= open) inline++;
-			if (units[inline]?.start <= open) reach = units[inline].end;
+			while (htmlBlockRegions[block]?.end <= open) block++;
+			reach = [units[inline], htmlBlockRegions[block]].find(region => region?.start <= open)?.end;
 		}
 		if (reach === undefined) {
 			if (lineEnd < open) lineEnd = text.indexOf('\n', open);

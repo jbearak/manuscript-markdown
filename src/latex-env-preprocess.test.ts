@@ -222,6 +222,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['over lines', 'p <!-- a\n' + env + '\ne --> f\n'],
 		['over a paragraph break in a tracked change', 'p <!-- a {++b\n\nc++} d\n' + env + '\ne --> f\n'],
 		['over one in a comment\'s range', '{==p <!-- a\n\nb==} d\n' + env + '\ne --> f\n'],
+		['after one a tracked change joins to the text before', '{++a\n\n<!-- b --> c++}<!--\n' + env + '\n-->\n'],
 		['over several paragraphs in an HTML block', '<!-- a\n\n' + env + '\n\ne -->\n'],
 	])('leaves one alone in a comment %s', (_name, md) => {
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
