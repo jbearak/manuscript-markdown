@@ -2,33 +2,49 @@
 // Export hides only an HTML comment or the Markdown of an image it couldn't
 // embed, and import writes that in the Markdown as it is. Text made by hand
 // can name a file there that isn't the paper's, which the next export would
-// put in Word. Whether export reads it turns on all that's around it, as
-// what an image before it leaves open, so import doesn't work that out: it
-// has export's own parser read what import wrote, and imported-pictures.ts
-// warns of the files it finds.
+// put in Word. Import says to check any that export wouldn't write
+// (isOneComment). In what it would, a comment can still come apart, by where
+// it is or by one before it, so import has export's own parser read what it
+// wrote, and imported-pictures.ts warns of the files it finds.
+//
+// Import reads no other file. A data file's is a table or an error, which
+// end a list the same way. A Markdown file it didn't write can leave a list
+// open or not, so it reads the paper both ways. What else such a file has is
+// the author's.
 //
 // A parse can take time in the square of a paragraph, and memory many times
 // the text's, and someone else wrote this text. So the parser skips each
 // paragraph and cell that holds no image, and reads none past MOST_STEPS, nor
 // a paper that hides more than MOST_MARKS. Import then says to check all the
-// text, as it does where what export reads turns on something import can't
-// tell, as a table's file, which it doesn't read.
+// text, as it does where what export reads turns on something else it can't
+// tell.
 import type MarkdownIt from 'markdown-it';
-import { readlinkSync, realpathSync, statSync } from 'fs';
-import { dirname, extname, isAbsolute, join, parse as parsePath, posix, relative, resolve, sep } from 'path';
+import { dirname, posix, resolve, sep } from 'path';
 import { PARA_PLACEHOLDER } from './critic-markup';
-import { documentEmbeds, isMarkdownEmbed, MAX_DOCUMENT_EMBED_CELLS, MAX_EMBED_FILE_BYTES, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
+import { documentEmbeds, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
-import { MAX_DOCUMENT_EMBED_INPUT } from './html-table-parser';
-import { lineCount } from './line-map';
-import { outOfSection } from './markdown-embed-paths';
 import { imagesRead } from './md-to-docx';
 import { createMarkdownIt } from './md-to-docx-parse';
 import { normalizeNewlines } from './newlines';
-import { readRegularFileSync } from './regular-file';
 
 /** What every image starts with */
 const IMAGE_START = /!\[|<img/i;
+
+/** Whether hidden text is as export writes a comment: up to its first -->,
+ *  or a block's, up to the last --> of that line, or one in a paragraph, whose
+ *  lines go on past a --->. With plain text after it, it still is, which a
+ *  coauthor can have typed there. Word can join several, each after a ZWSP. */
+export function isOneComment(hidden: string): boolean {
+  return hidden.split(/(?<=-->)\u200B+(?=<!--)/).every(text => {
+    const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2), last = text.lastIndexOf('-->');
+    if (end === -1) return true;
+    if (/[!<>[\]{}`$~=|\\^&]/.test(text.slice(last + 3))) return false;
+    if (!text.slice(end).trimEnd().includes('\n')) return true;
+    let inline = text.indexOf('--', start + 4);
+    while (inline !== -1 && text[inline + 2] !== '>') inline = text.indexOf('--', inline + 3);
+    return inline === last && !/\n[ \t]*\n/.test(text.trimEnd());
+  });
+}
 
 /** The characters that Markdown or HTML can give a meaning, for each of
  *  which a parser may go over all the text after it, or make a block. Not
@@ -59,58 +75,41 @@ type Spend = (steps: number, marks: number) => void;
 /** What no work is enough for: what turns on a file import doesn't read */
 const cannotTell = (spend: Spend) => spend(Infinity, 0);
 
-/** In a table in place of one whose file import doesn't read, which can have
+/** A table in place of one whose file import doesn't read, which can have
  *  revisions, whose ends end one that starts before it */
-const UNREAD = '++} --} ~~} ==} <<}';
-/** Before it, for a Markdown file, which can have no tables, and so leave a
- *  list before it open: one that hidden text names, or a table's in Word,
- *  though a file made by hand can say so of any */
-const MARK = 'manuscript-markdown-unread', OWN_MARK = 'manuscript-markdown-own';
-const tableOf = (text: string) => '<table><tr><td>' + text + '</td></tr></table>';
-/** Whether a line after one with such a file's, by its `mark`, could be in
- *  that list */
-function isListOpen(text: string, mark: string): boolean {
-  const indentedNext = /\n(?:[ \t]*\n)*[ \t]+\S/y;
-  for (let at = text.indexOf(mark); at !== -1; at = text.indexOf(mark, indentedNext.lastIndex)) {
-    const end = text.indexOf('\n', at);
-    if (end === -1) return false;
-    indentedNext.lastIndex = end;
-    if (indentedNext.test(text)) return true;
-    indentedNext.lastIndex = end;
-  }
-  return false;
-}
+const UNREAD_TABLE = '<table><tr><td>++} --} ~~} ==} <<}</td></tr></table>';
 const EMBEDDED_TABLE = /<table data-embed-idx="/i;
 /** An embedded table, in CriticMarkup that starts before it */
 const JOINED_TABLE = new RegExp(PARA_PLACEHOLDER + '[^<\\n' + PARA_PLACEHOLDER[0] + ']*<table data-embed-idx="', 'i');
-
-/** The paths of the links that a text defines, by their labels */
-const linksIn = (env: { references?: Record<string, { href: string }> }) => Object.entries(env.references ?? {}).map(([label, { href }]) => [label, outOfSection('', href, true)]);
 
 /** Export's parser, but for paragraphs and cells without images. An embedded
  *  table is a block by itself, whatever is in its file, but not in
  *  CriticMarkup that starts before it, which joins it to a paragraph. */
 function imageParser(spend: Spend, found: Found): MarkdownIt {
   const md = createMarkdownIt();
-  // The definitions of links in the text it's reading, and the longest path
-  let references: unknown, longest = 0;
+  // The links that the text it's reading defines, and the longest path of
+  // any so far, as a note can use the paper's
+  let links: Record<string, { href: string }> | undefined, longest = 0;
+  const measure = ({ references }: { references?: typeof links }) => {
+    if (references === links) return;
+    links = references;
+    for (const { href } of Object.values(links ?? {})) {
+      longest = Math.max(longest, href.length);
+      found.hasLinks = true;
+    }
+  };
   const parseBlocks = md.parse.bind(md);
   md.parse = (text, env) => {
-    if (JOINED_TABLE.test(text) || isListOpen(text, MARK)) cannotTell(spend);
-    if (isListOpen(text, OWN_MARK)) found.isListOpen = true;
+    if (JOINED_TABLE.test(text)) cannotTell(spend);
     const tokens = parseBlocks(text, env);
-    // Export takes only these for URLs, and no image's path that starts with #
-    for (const [label, path] of linksIn(env)) if (!/^(?:https?:|data:|#)/i.test(path)) found.links.add(label + ' ' + path);
+    measure(env);
     return tokens;
   };
   const parse = md.inline.parse.bind(md.inline);
   md.inline.parse = (text, parser, env, tokens) => {
     if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
     if (!IMAGE_START.test(text)) return;
-    if (env.references !== references) {
-      references = env.references;
-      longest = linksIn(env).reduce((most, [, path]) => Math.max(most, path.length), 0);
-    }
+    measure(env);
     // Each image has a copy of its path, which one definition can give to
     // thousands, also in CriticMarkup, which another parser reads
     spend(text.length * marksIn(text) + 10 * longest * (text.split('![').length - 1), 0);
@@ -132,106 +131,41 @@ function nameOnWindows(name: string): string {
   return name.slice(0, end);
 }
 
-/** Where `path` leads by the links in it, though the file, or a folder it's
- *  in, may not be there yet: past the first that isn't, there are none */
-function realPathOf(path: string, links = 0): string {
-  try {
-    return realpathSync.native(path);
-  } catch { /* Not all there */ }
-  let there = parsePath(path).root;
-  const names = path.slice(there.length).split(sep);
-  for (let k = 0; k < names.length; k++) {
-    const next = join(there, names[k]), rest = names.slice(k + 1);
-    try {
-      there = realpathSync.native(next);
-    } catch {
-      let link: string | undefined;
-      try { link = readlinkSync(next); } catch { /* None */ }
-      return link !== undefined && links < 32 ? realPathOf([resolve(there, link), ...rest].join(sep), links + 1) : [next, ...rest].join(sep);
-    }
-  }
-  return there;
-}
+/** A file import wrote, as a read of the paper has it */
+interface PaperFile { text: string; read?: boolean; again?: number }
 
-/** A file as a read of the paper has it: its `text`, or that it's out of the
- *  folder, so import doesn't read it, or neither, where there's none */
-interface PaperFile { text?: string; isUnread?: true; read?: boolean; again?: number }
+/** How a read takes what import can't know: whether the disk `folds` names,
+ *  as on macOS and Windows, so that a file spelled otherwise is that file,
+ *  and whether a Markdown file that import didn't write `closes` a list */
+interface Guess { folds: boolean; closes: boolean }
 
 /** What a read of the paper finds out */
 interface Found {
   /** Whether a file is spelled otherwise, as M.md for m.md */
   isRespelled?: true;
-  /** Whether one of the document's own tables could leave a list open */
-  isListOpen?: true;
-  /** Whether it has tables of a Markdown file that import doesn't read */
-  hasUnreadTables?: true;
-  /** The links to files that it defines, which an image in a raw table's cell
-   *  can have, as ![a][b] with a blank line before it */
-  links: Set<string>;
-  /** The author's own files that were read, and whether for their tables
-   *  alone: not one that can be import's by another spelling */
-  authors: Map<string, { path: string; tablesOnly: boolean }>;
+  /** Whether it has a Markdown file that import didn't write */
+  hasOther?: true;
+  /** Whether it defines links, as import never does, which an image in such a
+   *  file can have for its path, as ![a][b] */
+  hasLinks?: true;
 }
 
-/** How a read takes what import can't know: whether the disk `folds` names,
- *  as on macOS and Windows, so that a file spelled otherwise is that file,
- *  and whether the document's own tables of files that aren't read `have` any */
-interface Guess { folds: boolean; have: boolean }
-
-/** The files of the paper at `parent`, as export reads them: those import
- *  wrote, and the Markdown files in the paper's folder, but none out of it,
- *  also by a link. A small file can have thousands of includes of one, so
- *  each read of one takes work, for its length too, but for the first of one
- *  import wrote. */
-function sectionsIn({ texts, directives }: Written, parent: string, spend: Spend, { folds, have }: Guess, found: Found): EmbedResolver {
-  const root = dirname(parent), files = new Map<string, PaperFile>(), byRealPath = new Map<string, PaperFile>();
-  for (const [path, text] of texts) files.set(path ? resolve(root, path) : parent, { text, ...path ? {} : { read: true } });
+/** The files of the paper at `parent`, as export reads them. A small file can
+ *  have thousands of includes of one, so each read of one takes work, for its
+ *  length too, but for the first of a section. */
+function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: Spend, { folds, closes }: Guess, found: Found): EmbedResolver {
+  const files = new Map<string, PaperFile>();
+  for (const [path, text] of texts) files.set(path ? resolve(dirname(parent), path) : parent, { text, read: !path });
   // See key in imported-pictures.ts
   const keyOf = (path: string) => (sep === '\\' ? path.split(sep).map(nameOnWindows).join(sep) : path).normalize().toLowerCase().toUpperCase().normalize();
   const spelled = new Map<string, string[]>();
   for (const path of files.keys()) spelled.set(keyOf(path), [...spelled.get(keyOf(path)) ?? [], path]);
-  const written = new Set(files.keys());
-  const ownTables = new Set([...directives].flatMap(([folder, sources]) => [...sources].flatMap(source => {
-    const directive = parseEmbedDirective(source);
-    return directive && !isMarkdownEmbed(directive) ? [resolve(root, folder, directive.path)] : [];
-  })));
   // The file readFile reads next for its tables alone
   let tablesOf: string | undefined;
-  // Export reads no more Markdown than that, and which it then leaves out
-  // turns on each file's size
-  let left = MAX_DOCUMENT_EMBED_INPUT;
-  const take = (bytes: number) => { if ((left -= bytes) < 0) cannotTell(spend); };
-  const sizeOf = (path: string) => { try { return statSync(path).size; } catch { return 0; } };
-  const isIn = (folder: string, path: string) => !/^\.\.(?:[\\/]|$)/.test(relative(folder, path)) && !isAbsolute(relative(folder, path));
-  const keyOfReal = (path: string) => keyOf(realPathOf(path));
-  let writtenReal: Set<string> | undefined;
-  const fileThere = (path: string): PaperFile => {
-    // By a link, one that import writes, whose text there isn't this
-    writtenReal ??= new Set([...written].map(keyOfReal));
-    if (!spelled.has(keyOf(path)) && writtenReal.has(keyOfReal(path))) return { isUnread: true };
-    try {
-      const real = realpathSync.native(path);
-      if (!isIn(root, path) || !isIn(realpathSync.native(root), real)) return { isUnread: true };
-      let file = byRealPath.get(real);
-      if (!file) {
-        const text = readRegularFileSync(real, MAX_EMBED_FILE_BYTES).toString();
-        // Export refuses a section of more lines before it parses them
-        byRealPath.set(real, file = { text, read: lineCount(text) <= MAX_DOCUMENT_EMBED_CELLS });
-      }
-      return file;
-    } catch {
-      return {};
-    }
-  };
-  const fileAt = (path: string) => {
-    const file = files.get(path) ?? fileThere(path);
-    files.set(path, file);
-    return file;
-  };
   return {
     resolveRelative: (base, name) => {
       const path = resolve(dirname(base), name);
-      if (written.has(path)) return path;
+      if (files.has(path)) return path;
       const paths = spelled.get(keyOf(path));
       // As a name Windows shortened, which can be any section's
       if (paths ? paths.length > 1 || paths[0].toLowerCase() !== path.toLowerCase() : sep === '\\' && /~\d/.test(path) && /\.q?md$/i.test(path)) cannotTell(spend);
@@ -240,16 +174,15 @@ function sectionsIn({ texts, directives }: Written, parent: string, spend: Spend
       return folds ? paths[0] : path;
     },
     readFile: (path, maxBytes) => {
-      const file = fileAt(path);
-      if (file.isUnread) cannotTell(spend);
-      if (file.text === undefined) return null;
-      const tablesOnly = tablesOf === path;
+      const file = files.get(path);
+      if (!file) {
+        found.hasOther = true;
+        return closes ? null : Buffer.from('x\n\n- x\n');
+      }
+      if (file.read || tablesOf === path) spend(0, file.again ??= marksIn(file.text) + file.text.length / 50);
+      if (tablesOf !== path) file.read = true;
       tablesOf = undefined;
-      if (!spelled.has(keyOf(path))) found.authors.set(path + (tablesOnly ? ' tables' : ''), { path, tablesOnly });
-      if (file.read || tablesOnly) spend(0, file.again ??= marksIn(file.text) + file.text.length / 50);
-      file.read = true;
       const data = Buffer.from(file.text);
-      take(data.length);
       if (data.length > maxBytes!) cannotTell(spend);
       return data;
     },
@@ -257,17 +190,13 @@ function sectionsIn({ texts, directives }: Written, parent: string, spend: Spend
       table: (directive, path) => {
         // Which export can show in an error, where CriticMarkup's ends count
         if (Object.values(directive).some(value => /\{[-+~=>#/]|[-+~=<]\}/.test(String(value)))) cannotTell(spend);
-        if (!/\.q?md$/i.test(path)) return tableOf(UNREAD);
-        const file = fileAt(path), isOwn = ownTables.has(path);
-        if (file.isUnread) found.hasUnreadTables = true;
-        // One whose tables Word has only has to be read for images
-        const isRead = file.text !== undefined && (!isOwn || written.has(path) || IMAGE_START.test(file.text));
-        tablesOf = isRead ? path : undefined;
-        if (isRead) return undefined;
-        take(sizeOf(path));
-        // Not there, it's an error, which ends a list too
-        if (file.text === undefined && !file.isUnread) return tableOf(UNREAD);
-        return isOwn && !have ? '' : tableOf((isOwn ? OWN_MARK : MARK) + ' ' + UNREAD);
+        if (!/\.q?md$/i.test(path)) return UNREAD_TABLE;
+        if (files.has(path)) {
+          tablesOf = path;
+          return undefined;
+        }
+        found.hasOther = true;
+        return closes ? UNREAD_TABLE : '';
       },
       change: (text, spans) => {
         if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
@@ -292,9 +221,8 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     const source = line[note] === ':' ? line.slice(note + 1) : line;
     return /embed|include/i.test(source) && !isOwn(file, source) && parseEmbedDirective(source) !== null;
   }));
-  // Or a link's definition, for an image of a file the paper then includes
-  const includes = withDirectives.length > 0 || [...directives.values()].some(sources => [...sources].some(source => /\.q?md\b/i.test(source)));
-  const holdsImage = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || includes && text.includes(']:'));
+  // Or a link's path, for an image in another file
+  const holdsImage = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || text.includes(']:'));
   if (!holdsImage && !withDirectives.length) return { images: new Set(), files: new Set() };
 
   let steps = MOST_STEPS, marks = MOST_MARKS;
@@ -310,26 +238,16 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     files = new Set(withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
       .map(({ directive }) => resolve(dirname(parent), posix.dirname(file), directive.path))));
     if (!holdsImage) return { images: new Set(), files };
-    const images = new Set<string>(), found: Found = { links: new Set(), authors: new Map() };
+    const images = new Set<string>(), found: Found = {};
     const read = (guess: Guess) => {
-      for (const image of imagesRead(texts.get('')!, sectionsIn(written, parent, spend, guess, found), parent, imageParser(spend, found))) images.add(image);
+      for (const image of imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, guess, found), parent, imageParser(spend, found))) images.add(image);
     };
-    read({ folds: true, have: true });
+    read({ folds: true, closes: true });
+    // Which take as much work again
     const readAgain = (guess: Guess) => { spend(0, hides); read(guess); };
-    if (found.isRespelled) readAgain({ folds: false, have: true });
-    if (found.isListOpen) for (const folds of found.isRespelled ? [true, false] : [true]) readAgain({ folds, have: false });
-    // But for what the author's own files bring in by themselves, and the
-    // links they define, without the text of a section import wrote, which one
-    // of them can include
-    const authors = [...found.authors.values()], theirs: Found = { links: new Set(), authors: new Map() };
-    if ((images.size || found.hasUnreadTables && found.links.size) && authors.length) {
-      const blank = { directives, texts: new Map([...texts.keys()].map(path => [path, ''])) };
-      const resolver = sectionsIn(blank, parent, spend, { folds: true, have: true }, theirs);
-      const alone = authors.map(({ path, tablesOnly }, k) => '<!-- embed: ' + k + extname(path) + (tablesOnly ? ' tables-only=true' : '') + ' -->').join('\n\n');
-      const resolveRelative = (base: string, name: string) => base === parent ? authors[parseInt(name)].path : resolver.resolveRelative(base, name);
-      for (const image of imagesRead(alone, { ...resolver, resolveRelative }, parent, imageParser(spend, theirs))) images.delete(image);
-    }
-    if (found.hasUnreadTables && [...found.links].some(link => !theirs.links.has(link))) cannotTell(spend);
+    if (found.isRespelled) readAgain({ folds: false, closes: true });
+    if (found.hasOther) for (const folds of found.isRespelled ? [true, false] : [true]) readAgain({ folds, closes: false });
+    if (found.hasOther && found.hasLinks) cannotTell(spend);
     // But where export's parser goes on past an error, as in a grid table
     return steps < 0 || marks < 0 ? { files } : { images, files };
   } catch {

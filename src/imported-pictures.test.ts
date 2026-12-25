@@ -195,9 +195,9 @@ describe('an imported picture', () => {
     put('paper/..figs/x.png', PNG);
     expect((await imported(inside)).warnings).toEqual([]);
     const more = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png){++![S](../gone.png)++}'));
-    expect((await imported(more)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
+    expect((await imported(more)).warnings.join()).toContain('hides Markdown that isn\'t a comment or an image alone');
     const defined = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png)\n\n[r]: ../gone.png\n\n'));
-    expect((await imported(defined)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
+    expect((await imported(defined)).warnings.join()).toContain('hides Markdown that isn\'t a comment or an image alone');
   });
 
   const hiddenRun = (text: string) => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
@@ -446,7 +446,7 @@ describe('an imported picture', () => {
     put('paper/x.png', PNG);
     const same = await imported(await planted(await exported('![A](x.png)\n\nx MARK y\n'), '<!-- a --><img src="..\\a/../x.png">'));
     if (process.platform === 'win32') expect(same.warnings.join()).toContain('Check that you want them there: ..\\a/../x.png.');
-    else expect(same.warnings).toEqual([]);
+    else expect(same.warnings.join()).not.toContain('Check that you want them there');
   });
 
   test.each([
@@ -643,17 +643,21 @@ describe('an imported picture', () => {
     put('paper/s.md', 'x ![S](../secret.png)\n');
     const respelled = { texts: new Map([['', '<!-- include: S.md -->\n'], ['s.md', 'x ![S](../secret.png)\n']]), directives: new Map() };
     expect([...filesRead(respelled, join(root, 'paper/m.md'), []).images!]).toEqual(['../secret.png']);
-    // And one that a link leads out of the folder, which import doesn't read
-    put('shared/README.md', 'No tables.\n');
+    // Import doesn't read one it didn't write, but reads the paper as if it
+    // left the list open too, also by a link out of the folder
     symlinkSync(join(root, 'shared'), join(root, 'paper/linked'));
-    const linked = { texts: new Map([['', '- x\n\n<!-- embed: linked/README.md tables-only=true -->' + image]]), directives: new Map() };
-    expect(filesRead(linked, join(root, 'paper/m.md'), []).images).toBeUndefined();
-    // Or that a link leads to, and import writes, whose text there isn't it yet
+    for (const name of ['README.md', 'linked/README.md', '../shared/README.md']) {
+      const linked = { texts: new Map([['', '- x\n\n<!-- embed: ' + name + ' tables-only=true -->' + image]]), directives: new Map() };
+      expect([...filesRead(linked, join(root, 'paper/m.md'), []).images!]).toEqual(['../secret.png']);
+    }
+    // Nor one that a link leads to a section by, whose text there isn't it yet
     symlinkSync('new.md', join(root, 'paper/latest.md'));
     symlinkSync('.', join(root, 'paper/here'));
     for (const name of ['latest.md', 'here/new.md']) {
-      const latest = { texts: new Map([['', '<!-- include: ' + name + ' -->\n\n![A](a.png)\n'], ['new.md', '![S](../secret.png)\n']]), directives: new Map() };
-      expect(filesRead(latest, join(root, 'paper/m.md'), []).images).toBeUndefined();
+      put('paper/new.md', 'x TWO\n');
+      const docx = await plantedAt(await exported('MARK\n\n<!-- include: new.md -->\n'), { MARK: '<!-- include: ' + name + ' -->', TWO: '<!-- a -->![S](../secret.png)' });
+      rmSync(join(root, 'paper/new.md'));
+      expect((await imported(docx)).warnings.join()).toMatch(warned);
     }
   });
 
@@ -718,10 +722,62 @@ describe('an imported picture', () => {
     }
   });
 
+  test('after a comment, which export never writes, is warned of whatever a table\'s file leaves open', async () => {
+    put('secret.png', PNG);
+    const table = '| a |\n| - |\n| 1 |\n';
+    put('paper/a.md', table);
+    put('paper/b.md', table);
+    put('paper/README.md', 'No tables.\n');
+    put('shared/open.md', '<table>\n<tr><td>\n\n- a\n\n  </td></tr></table>\n');
+    const embed = (name: string) => '<!-- embed: ' + name + ' tables-only=true -->';
+    for (const [name, hidden] of [
+      // One file with tables, and one with none
+      ['README.md', '- x\n\n' + embed('a.md') + '\n\n    ~~~\n\n  - y\n\n' + embed('README.md') + '\n\n      ![S](../secret.png)'],
+      // Or one whose own table leaves a list open
+      ['../shared/open.md', embed('../shared/open.md') + '\n\n    ![S](../secret.png)'],
+    ]) {
+      const docx = await edited(await exported('MARK\n\n' + embed('a.md') + '\n\n' + embed('b.md') + '\n'), async (zip, xml) => {
+        zip.file('docProps/custom.xml', (await zip.file('docProps/custom.xml')!.async('string')).replaceAll('b.md', name));
+        return xml;
+      });
+      const back = await imported(await planted(docx, '<!-- a -->\n\n' + hidden));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
+  test.each(['x <!-- a --> y <!-- b -->', '<!-- a --> *t* <!-- b -->', '<!-- a --><!-- b -->', '<!-- a -->\n<!-- b -->', '<!-- a -->![U](https://e.com/a.png)', '<!-- a -->![U](https://e.com/a.png)<!-- b -->', '<!---->', '<!--> b -->', 'x <!-- a ---> y\nz <!-- b -->', '<!-- a\n\n![O](../output/x.png)\n\nb -->', '- a\n\n  <!-- b\n\n  c -->', '| <!-- a --> |\n| - |\n| b |'])('beside %s, as the author writes comments, gives no warning', async comment => {
+    put('output/x.png', PNG);
+    put('paper/a.png', PNG);
+    put('shared/t.md', '| a |\n| - |\n| 1 |\n');
+    const docx = await exported(comment + '\n\n![A](a.png)\n\n<!-- embed: ../shared/t.md tables-only=true -->\n');
+    expect((await imported(docx)).warnings).toEqual([]);
+    // Nor with text that a coauthor types after one, or which Word joins
+    const typed = await edited(docx, (_zip, xml) => xml.replace(/--&gt;<\/w:t>/, '--&gt; and so on, as it were</w:t>'));
+    expect((await imported(typed)).warnings).toEqual([]);
+  });
+
+  test('that tables\' files have gives no warning, however large they are, or by links of one name', async () => {
+    put('output/x.png', PNG);
+    put('output/y.png', PNG);
+    const linked = (name: string) => '<table>\n<tr><td>\n\n![Map][fig] ![In](in.png)\n\n[fig]: ../output/' + name + '\n\n</td></tr>\n</table>\n\n| a |\n| - |\n| 1 |\n';
+    put('paper/in.png', PNG);
+    put('paper/a.md', linked('x.png'));
+    put('paper/b.md', linked('y.png'));
+    put('shared/c.md', '| a |\n| - |\n| 1 |\n');
+    // As R's gt writes one
+    const cell = '<td style="border-top-width: 1px; padding: 8px 5px; vertical-align: middle; text-align: right;" headers="b">1.2</td>';
+    put('paper/large.md', '<table>\n<tr><td><img src="in.png"></td></tr>\n' + ('<tr>' + cell.repeat(10) + '</tr>\n').repeat(150) + '</table>\n');
+    const embed = (name: string) => '<!-- embed: ' + name + ' tables-only=true -->';
+    const docx = await exported('T[^1] <!-- a note -->\n\n' + ['b.md', '../shared/c.md', 'large.md'].map(embed).join('\n\n') + '\n\n[^1]: x\n\n    ' + embed('a.md') + '\n');
+    for (const name of ['x.png', 'y.png']) put('output/' + name, OTHER);
+    expect((await imported(docx)).warnings.filter(warning => /Check/.test(warning))).toEqual([]);
+  });
+
   test('that thousands of images have the long path of is looked for in seconds, or said to need a check', async () => {
     const start = performance.now();
-    // Also in a change, which another parser reads
-    for (const images of ['![r]\n\n'.repeat(3_000), '{++' + '![r] '.repeat(3_000) + '++}']) {
+    // Also in a change, which another parser reads, or in a note
+    for (const images of ['![r]\n\n'.repeat(3_000), '{++' + '![r] '.repeat(3_000) + '++}', 'x[^1]\n\n[^1]: ' + '![r] '.repeat(3_000)]) {
       const hidden = '<!-- a -->\n\n[r]: ' + 'a'.repeat(300_000) + '\n\n' + images;
       expect((await imported(await planted(await exported('MARK\n'), hidden))).warnings.join()).toContain('Check it: ');
     }
@@ -1106,11 +1162,12 @@ describe('an imported picture', () => {
     put('secret.csv', 'a\n1\n');
     // Markers of lists in lists, each of which the parse makes blocks of
     const lists = '- - - - - - - - - - a\n'.repeat(30_000);
-    for (const [last, warning] of [['![S](x.png)', 'Check it: '], ['<!-- embed: ../secret.csv -->', 'Check it: '], ['c', undefined]] as const) {
+    for (const [last, warning] of [['![S](x.png)', 'Check it: '], ['<!-- embed: ../secret.csv -->', 'Check it: '], ['c', 'Check it: ']] as const) {
       const { warnings } = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + lists + '\n' + last));
-      if (warning) expect(warnings.join()).toContain(warning);
-      else expect(warnings).toEqual([]);
+      expect(warnings.join()).toContain(warning);
     }
+    // But in a comment that export could write, and a paper with no image
+    expect((await imported(await planted(await exported('MARK\n'), '<!-- a\n\n' + lists + ' -->'))).warnings).toEqual([]);
     const few = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + lists.slice(0, 22 * 1000) + '\n<!-- embed: ../secret.csv -->'));
     expect(few.warnings.join()).toMatch(/hides text that names these files outside the paper's folder/);
   }, 60_000);

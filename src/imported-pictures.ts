@@ -6,7 +6,7 @@
 import { existsSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
-import { filesRead, type Written } from './hidden-text';
+import { filesRead, isOneComment, type Written } from './hidden-text';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 
@@ -168,7 +168,8 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   const { images, files } = filesRead(written, parent, hidden);
   // Where import can't tell, it says to check all the text, that with images first
   const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
-  const unread = images ? others : [...new Set([...others, ...shown.filter(text => /!\[|<img/i.test(text)), ...shown.length ? shown : hidden])];
+  const mixed = [...others, ...hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text))];
+  const unread = images ? mixed : [...new Set([...mixed, ...shown.filter(text => /!\[|<img/i.test(text)), ...shown.length ? shown : hidden])];
   const isThere = (path: string) => {
     const file = resolve(root, path);
     return isForeignNetworkPath(file, root) ? undefined : existsSync(file);
@@ -199,7 +200,7 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
     ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
-    ...unread.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export may read. Check it: ' + listed(unread) + '.'] : [],
+    ...unread.length ? ['The Word document hides Markdown that isn\'t a comment or an image alone, which the next export may read. Check it: ' + listed(unread) + '.'] : [],
   ];
 }
 
