@@ -220,6 +220,21 @@ export function htmlTableEnd(html: string, start: number): number | undefined {
   return undefined;
 }
 
+/** Whether `html`, a Markdown HTML block's, ends in a table, as at a blank
+ *  line, past which the browser reads on. Not in a <pre>, whose tags are
+ *  there to show. */
+export function endsInTable(html: string): boolean {
+  if (/^\s*<pre(?=[\s>])/i.test(html)) return false;
+  let open = false;
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    const tag = piece.kind === 'tag' ? /^<(\/?)table(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
+    if (tag) open = !tag[1];
+    at = piece.end;
+  }
+  return open;
+}
+
 interface HtmlElement { name: string; attrs: string; content: string; start: number; from: number; end: number }
 
 /** Read one level of a flat table in order. Only tags that htmlPieceAt
@@ -284,7 +299,7 @@ export function extractHtmlTables(html: string, readNote?: CellNoteReader): Html
     if (rows.length > 0 || comments.length > 0) {
       const meta: HtmlTableMeta = { rows, start: table.start, end: table.end };
       if (comments.length > 0) meta.comments = comments;
-      if (htmlElements(table.content, /^<(caption)(?=[\s/>])/i, undefined, NEXT_ROW).some(({ content }) => /\S/.test(content.replace(/<(?!img)[^>]*>/gi, '')))) meta.hasCaption = true;
+      if (htmlElements(table.content, /^<(caption)(?=[\s/>])/i, undefined, NEXT_ROW).some(({ content }) => /\S/.test(content.replace(/<(?!img)[^<>]*>/gi, '')))) meta.hasCaption = true;
       const attr = (name: string) => extractAttr(attrs, name);
       const size = Number(/^\d+(?:\.\d+)?/.exec(attr('data-font-size')?.trim() ?? '')?.[0]);
       if (Number.isFinite(size) && size > 0) meta.fontSize = size;

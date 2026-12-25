@@ -12,7 +12,7 @@ import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-
 import { type CaptionLabel, type FigureAttributes, attributeValue, citedFigureAlt, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
-import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
+import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, endsInTable, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, resolvedMarkerAt, RESOLVED_MARKER, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
@@ -3696,7 +3696,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         // What the block is, as the orientation scan reads it too
         const kind = htmlBlockKind(htmlContent);
         // The browser reads on past a blank line, which ends the block (CommonMark §4.6)
-        if (kind !== 'comment' && /^ {0,3}<table(?=[\s>])/im.test(htmlContent) && !/<\/table\s*>/i.test(htmlContent) && !warnings?.includes(OPEN_TABLE_WARNING)) warnings?.push(OPEN_TABLE_WARNING);
+        if (warnings && !warnings.includes(OPEN_TABLE_WARNING) && endsInTable(htmlContent)) warnings.push(OPEN_TABLE_WARNING);
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
           try {
@@ -3826,7 +3826,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             for (const [k, meta] of htmlTables.entries()) {
               // A comment between rows or cells hides them, as the preview
               // does, but Word's table can't hold it
-              if (meta.hasCaption) warnings?.push('An HTML table\'s <caption> isn\'t shown in Word, and import drops it. Write it on a line of its own after the table, as `: Caption {#tbl-name}`.');
+              if (meta.hasCaption) warnings?.push(meta.embedIdx !== undefined ? 'An embedded HTML table\'s <caption> isn\'t shown in Word.' : 'An HTML table\'s <caption> isn\'t shown in Word, and import drops it. Write it after the table and a blank line, as `: Caption {#tbl-name}`.');
               if (meta.comments) warnings?.push('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table for round-trip fidelity.');
               if (meta.rows.length > 0) {
                 // Keep this mapping explicit so HtmlTableRun/MdRun shape changes
