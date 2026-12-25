@@ -18,6 +18,13 @@ export interface SectionConflict { offset: number; message: string }
 /** `path` from the folder of the file `from`, as Markdown writes it */
 const pathFrom = (from: string, path: string) => relative(dirname(from), path).split(sep).join('/');
 
+/** `resolver` for a section of the paper at `paper`, whose project the
+ *  section's own files are in too (see project-files.ts) */
+function inPaperProject(resolver: EmbedResolver, paper: string): EmbedResolver {
+  const { project } = resolver;
+  return project ? { ...resolver, project: { ...project, has: file => project.has(file, paper) } } : resolver;
+}
+
 /** The warning that `section`, which `paper` includes, would show some of
  *  its values otherwise by its own settings than by the paper's, `set`, or
  *  undefined where it has none of its own, names the paper's, or shows the
@@ -26,6 +33,7 @@ const pathFrom = (from: string, path: string) => relative(dirname(from), path).s
 export function sectionConflict(section: MarkdownSection, paper: MarkdownSection, set: ValueSet, resolver: EmbedResolver, inPaper: ReturnType<typeof shownIn>, own?: ValueSet): SectionConflict | undefined {
   const { path, text } = section;
   if (!valueFilesOf(text).length) return undefined;
+  resolver = inPaperProject(resolver, paper.path);
   const named = paperOf(text, path, resolver);
   if (named?.path === paper.path || valueSettingsKey(text, path, resolver) === valueSettingsKey(paper.text, paper.path, resolver)) return undefined;
   const itself = markdownSectionsOf(text, path, resolver);
@@ -67,7 +75,7 @@ export function paperSections(paper: MarkdownSection, set: ValueSet, resolver: E
  *  settings may list, for R to read before sectionConflict compares them */
 export function paperRdsFiles(paper: MarkdownSection, resolver: EmbedResolver): string[] {
   const { sections } = markdownSectionsOf(paper.text, paper.path, resolver);
-  return [...new Set([paper, ...sections].flatMap(({ path, text }) => rdsFilesOf(text, path, resolver)))];
+  return [...new Set([paper, ...sections].flatMap(({ path, text }) => rdsFilesOf(text, path, inPaperProject(resolver, paper.path))))];
 }
 
 /** `section`'s path from the folder of the paper at `paper`, to name it by */

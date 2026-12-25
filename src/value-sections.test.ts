@@ -16,7 +16,8 @@ const write = (name: string, text: string) => {
 const run = async (...args: string[]) => {
   out = [];
   err = [];
-  process.argv = ['node', 'cli.js', path.join(dir, args[0]), ...args.slice(1)];
+  // A section on its own is given the paper's folder, which is no project
+  process.argv = ['node', 'cli.js', path.join(dir, args[0]), ...args.slice(1), ...args[0].startsWith('parts/') ? ['--root', dir] : []];
   // The paths it prints, without the folder's
   try { await main(); } catch (error) { err.push((error as Error).message); }
   return err.join('\n').replaceAll(dir + path.sep, '').replaceAll('\\', '/');

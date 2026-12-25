@@ -279,6 +279,10 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
 const TOO_LARGE = Symbol('too large');
 type ValueFileRead = Uint8Array | null | string | typeof TOO_LARGE;
 
+/** Whether the paper at `documentPath` may not show the file (see
+ *  project-files.ts) */
+const isOutside = ({ project }: Pick<EmbedResolver, 'project'>, absolute: string, documentPath: string) => !!project && !project.has(absolute, documentPath);
+
 function readListed(resolver: EmbedResolver, absolute: string): ValueFileRead {
   try {
     if (!isRds(absolute)) return resolver.readFile(absolute, maxBytesOf(absolute));
@@ -291,11 +295,11 @@ function readListed(resolver: EmbedResolver, absolute: string): ValueFileRead {
 
 /** The .rds files `markdown`'s frontmatter lists, or the paper's it names
  *  does, resolved, which export waits for R to read (see RdsReader) */
-export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile'>): string[] {
+export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile' | 'project'>): string[] {
   const paper = paperOf(markdown, documentPath, resolver);
   if (paper) return paper.text === undefined ? [] : rdsFilesOf(paper.text, paper.path, resolver);
   return valueFilesOf(markdown).map(file => resolver.resolveRelative(documentPath, file.path))
-    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && all.indexOf(file) === i);
+    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && !isOutside(resolver, file, documentPath) && all.indexOf(file) === i);
 }
 
 /** The paper a section's `values:` names, as `values: ../paper.md`, whose
@@ -312,7 +316,7 @@ export interface PaperOfSection {
 }
 
 /** The paper `markdown`, a section at `documentPath`, names, if any */
-export function paperOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile'>): PaperOfSection | undefined {
+export function paperOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile' | 'project'>): PaperOfSection | undefined {
   const files = valueFilesOf(markdown);
   const file = files.find(isPaper);
   if (!file) return undefined;
@@ -321,6 +325,7 @@ export function paperOf(markdown: string, documentPath: string, resolver: Pick<E
   const no = (problem: string) => ({ ...paper, problem });
   if (path === resolver.resolveRelative(documentPath, documentPath.replace(/^.*[\\/]/, ''))) return no('is this file, so it gives no values.');
   if (isForeignNetworkPath(path, documentPath)) return no('is on another computer, so it wasn\'t read.');
+  if (isOutside(resolver, path, documentPath)) return no('is outside the project, so it wasn\'t read. ' + resolver.project!.hint);
   let data: Uint8Array | null;
   try { data = resolver.readFile(path, MAX_VALUES_FILE_BYTES); } catch { return no('is too large to read.'); }
   if (!data) return no('couldn\'t be read.');
@@ -436,7 +441,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   if (documentPath && resolver) {
     reads = files.map(file => {
       const absolute = resolver.resolveRelative(documentPath, file.path);
-      return isForeignNetworkPath(absolute, documentPath) ? null : readListed(resolver, absolute);
+      return isForeignNetworkPath(absolute, documentPath) || isOutside(resolver, absolute, documentPath) ? null : readListed(resolver, absolute);
     });
     // Kept only where every file was read, or not there
     if (!reads.includes(TOO_LARGE)) bytes = reads as (Uint8Array | null | string)[];
@@ -707,6 +712,11 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (isForeignNetworkPath(absolute, documentPath)) {
       unread();
       set.warnings.push('Values file ' + file.path + ' is on another machine, so it wasn\'t read.');
+      continue;
+    }
+    if (isOutside(resolver, absolute, documentPath)) {
+      unread();
+      set.warnings.push('Values file ' + file.path + ' is outside the project, so it wasn\'t read. ' + resolver.project!.hint);
       continue;
     }
     // The bytes readValues read already

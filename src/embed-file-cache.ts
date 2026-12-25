@@ -3,6 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
+import type { ProjectFiles } from './project-files';
 import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedTime } from './git-times';
@@ -32,11 +33,13 @@ export function createEmbedFileCache({
 	maxMisses = 10_000,
 	openMarkdown,
 	rdsJson,
+	project,
 }: {
 	maxBytes?: number;
 	maxMisses?: number;
 	openMarkdown?: (absolutePath: string) => string | undefined;
 	rdsJson?: (absolutePath: string, part?: RdsPart) => RdsJson | undefined;
+	project?: ProjectFiles;
 } = {}): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
@@ -71,6 +74,7 @@ export function createEmbedFileCache({
 		}
 	};
 	const resolver: EmbedResolver = {
+		project,
 		readFile(absolutePath: string, maxFileBytes = Infinity, target?: string): Uint8Array | null {
 			noteRead(absolutePath);
 			// Unsaved text belongs to the editor. Never cache it as file

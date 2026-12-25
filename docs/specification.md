@@ -808,6 +808,21 @@ bibliography-hanging-indent: false
 
 All three settings are preserved through DOCX round-trips via custom properties in `docProps/custom.xml`.
 
+## Files a paper can use
+
+A paper shows images, tables, included sections and values files only from
+
+- its own folder
+- the Git, Quarto or RStudio project it's in, the outermost if there are several
+- in VS Code, the folders of the workspace
+- in the [CLI](cli.md#files-outside-the-project), the folder you run it in, if the paper is in it, and any folder you give with `--root`
+
+So `![Map](../output/map.png)` works anywhere in a project. Your home folder never counts as a project, nor as the folder you run the CLI in.
+
+Export leaves out any other file and warns, and the preview shows an error for a table or section, as for a missing file. A Word document someone sends you can name any file on your computer, which would otherwise go in the document you send back. To use the file, add its folder to the workspace (**File: Add Folder to Workspace…**), or give the CLI its folder with `--root`.
+
+A link in the project, as `data` to a folder on another disk, counts as part of it. A bibliography and a `.csl` file can be anywhere.
+
 ## Including Markdown files
 
 Place a directive on its own line where the section belongs. `include:` and `embed:` are synonyms for all supported formats. So is Quarto's shortcode, `{{< include intro.md >}}`, which takes the same options.

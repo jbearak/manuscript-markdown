@@ -409,6 +409,7 @@ export class WordCountController {
       const resolver = this.embedFiles.resolver;
       const paper = preprocessEmbedsTracked(text, {
         resolveRelative: (base, path) => resolver.resolveRelative(base, path),
+        project: resolver.project,
         readFile: (file, limit, resolved) => {
           // Only paths the reader allows, including files missing for now.
           sections ??= new Map();

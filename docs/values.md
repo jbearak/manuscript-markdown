@@ -119,7 +119,7 @@ With `broom::tidy()` output, `{{< var age.estimate >}}` is the `estimate` column
 
 ## Listing files
 
-`values:` takes one path, a list, or an inline list. Paths are relative to the Markdown file.
+`values:` takes one path, a list, or an inline list. Paths are relative to the Markdown file, and name files in [the paper's project](specification.md#files-a-paper-can-use).
 
 ```yaml
 ---
