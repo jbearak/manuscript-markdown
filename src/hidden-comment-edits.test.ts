@@ -77,6 +77,9 @@ describe('a hidden comment', () => {
     ['text that starts with a backslash', paragraph(hidden('<!-- c -->') + shown('\\beta')), '<!-- c -->\n\n\\beta', ['\\beta']],
     ['text, though it starts as a directive does', paragraph(hidden('<!-- references to check -->') + shown('Text')), '<!-- references to check -->\n\nText', ['Text']],
     ['a line break', paragraph(hidden('<!-- c\n\nd -->') + '<w:r><w:br/></w:r>' + shown('Text')), '<!-- c\n\nd -->\n\n\\\nText', ['Text']],
+    ['a line break and underlined text', paragraph(hidden('<!-- c -->') + '<w:r><w:br/></w:r><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>u</w:t></w:r>'), '<!-- c -->\n\n\\\n<u>u</u>', ['u']],
+    ['a comment of its own after a space', paragraph(hidden('<!-- c -->') + shown(' ') + hidden('<!-- d -->') + shown('Text')), '<!-- c -->\n\n&#32;<!-- d -->Text', [' Text']],
+    ['text, after a space and with a blank line in it', paragraph(hidden('  <!-- c\n\nd -->') + shown('Text')), '  <!-- c\n\nd -->\n\nText', ['Text']],
     ['a quote', '<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>' + hidden('<!-- c -->') + shown('Text') + '</w:p>', '> <!-- c -->\n>\n> Text', ['Text']],
     ['a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + hidden('<!-- c -->') + shown('Text') + '</w:p>', '# <!-- c -->Text', ['Text']],
   ])('goes in a paragraph of its own, but in a heading, where its paragraph is joined to %s', async (_what, xml, markdown, text) => {
@@ -95,11 +98,27 @@ describe('a hidden comment', () => {
     expect(markdown.replace(/^---\n[^]*?\n---\n\n/, '').replace(/\n+## Sources[^]*$/, '\n').replace(/@doe\w*/, '@doe')).toBe(paper);
   });
 
-  test('goes in a paragraph of its own where a Word comment goes on over the join', async () => {
-    const zip = await JSZip.loadAsync((await convertMdToDocx('{#1}One\n\n<!-- c -->\n\ntwo{/1} x\n\n{#1>>n<<}\n')).docx), xml = await zip.file('word/document.xml')!.async('string');
+  test.each([
+    ['from the paragraph before', '{#1}One\n\n<!-- c -->\n\ntwo{/1} x\n'], ['from before a table', '{#1}One\n\n| a |\n| --- |\n| b |\n\n<!-- c -->\n\ntwo{/1} x\n'],
+    ['from a comment after it', 'One\n\n<!-- c -->\n\n{#1}<!-- d --> two{/1} x\n'],
+  ])('goes in a paragraph of its own where a Word comment goes on over the join, or starts at it, %s', async (_where, paper) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper + '\n{#1>>n<<}\n')).docx), xml = await zip.file('word/document.xml')!.async('string');
     zip.file('word/document.xml', joinedToNext(xml));
-    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain('{#1}One\n\n<!-- c -->\n\ntwo{/1} x\n');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain(paper);
   });
+
+  test('of lines that start as a note or a table does comes back the same from a paper no one edited', async () => {
+    for (const paper of [
+      'One <!-- x\n+= 1 --> two.\n', 'One <!-- x\n+--+\n+-5 c --> two.\n', '- One <!-- x\n+- y --> two.\n', '> One <!-- x\n> [^z]: y --> two.\n',
+      '> [!NOTE]\n>     <!-- c\n> [^z]: y -->**bold** text\n', 'One.[^1]\n\n[^1]:\n\n    Two <!-- x\n    [^z]: y --> three.\n', 'One <!-- x | y\n--- z --> two.\n',
+    ]) expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+  });
+
+  test('over lines, tens of thousands in a paragraph, is kept in time linear in them', async () => {
+    const start = performance.now();
+    await imported(paragraph((shown('x ') + hidden('<!-- a\n\nb -->')).repeat(60_000)));
+    expect(performance.now() - start).toBeLessThan(20_000);
+  }, 60_000);
 
   test.each(['landscape', 'style: X', 'references', 'embed: t.csv'])('that reads as a directive alone, <!-- %s -->, stays on the line of the text after it', async directive => {
     // As one it would turn the page, or bring the file in
@@ -109,6 +128,7 @@ describe('a hidden comment', () => {
   test.each([
     ['a note\'s definition', '<!-- a\n\n[^1]: b -->', '<!-- a\n    [^1]: b -->'],
     ['a grid table', '<!-- a\n\n+---+\n| b |\n+---+\n-->', '<!-- a\n    +---+\n    | b |\n    +---+\n-->'],
+    ['a table with no bars around it', '<!-- a\n\nb | c\n--|--\n1 | 2 -->', '<!-- a\nb | c\n    --|--\n1 | 2 -->'],
   ])('that holds %s stays hidden where it\'s joined to the paragraph before it', async (_what, comment, markdown) => {
     const back = await imported(paragraph(shown('Text') + hidden(comment)));
     expect(back.markdown).toBe('First.\n\nText' + markdown + '\n\nLast.\n');
