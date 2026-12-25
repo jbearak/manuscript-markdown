@@ -248,10 +248,12 @@ describe('an imported picture', () => {
   test('that hidden text may name among more than import reads back is said to need a check, but not a picture\'s data', async () => {
     const docx = await exported('Before MARK after.\n');
     // In V8 the first ran out of memory, and the second out of the stack
-    for (const hidden of ['<!-- a! -->' + '\n\na'.repeat(400_000), '<!-- a!\n\ndata:' + '*a'.repeat(600_000) + ' -->', '<!-- ' + 'a '.repeat(5_000_000) + '-->']) {
+    for (const hidden of ['<!-- a! -->' + '\n\na'.repeat(400_000), '<!-- a!\n\ndata:' + '*a'.repeat(600_000) + ' -->', '<!-- a! -->;base64,' + '==a'.repeat(400_000), '<!-- ' + 'a '.repeat(5_000_000) + '-->']) {
       const { warnings } = await imported(await planted(docx, hidden));
       expect(warnings.map(warning => warning.slice(0, 81))).toEqual(hidden.includes('!', 4) ? ['The Word document hides Markdown that isn\'t an image alone, which the next export'] : []);
     }
+    const long = await edited(await planted(docx, '<!-- a! -->'), (_zip, xml) => xml.replace('after.', () => 'Some words. '.repeat(430_000)));
+    expect((await imported(long)).warnings.join()).toContain('Check it: <!-- a! -->.');
     const data = '<!-- ![A](data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(200_000) + ') -->';
     expect((await imported(await exported('Text.' + data + '\n'))).warnings).toEqual([]);
   }, 60_000);

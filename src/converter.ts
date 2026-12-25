@@ -7737,6 +7737,8 @@ function isPlainComment(hidden: string): boolean {
 /** The most hidden text import reads back for images, but for the data of
  *  pictures in it, as a small file can hold millions of its paragraphs */
 const MOST_HIDDEN_TEXT = 1_000_000;
+/** The most text it reads back in all, shown text too, as many books' */
+const MOST_TEXT_READ = 5_000_000;
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
  *  readHiddenText), their paths from the paper's folder, and the hidden
@@ -7775,9 +7777,9 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comme
  *  text plainly names, not of all it could have export read. */
 function addCommentImages({ paths, others, comments }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
   const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
-  const hidden = comments.reduce((sum, text) => sum + text.replace(/;base64,[A-Za-z0-9+/=]+/g, '').length, 0);
+  const size = (texts: string[]) => texts.reduce((sum, text) => sum + text.replace(/;base64,[A-Za-z0-9+/]+/g, '').length, 0);
   try {
-    if (hidden > MOST_HIDDEN_TEXT) throw new RangeError('Too much to read');
+    if (size(comments) > MOST_HIDDEN_TEXT || size([markdown, ...files?.values() ?? []]) > MOST_TEXT_READ) throw new RangeError('Too much to read');
     for (const [file, text] of [['', markdown], ...files ?? []]) {
       for (const image of imagesRead(text)) {
         const path = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(image) ? image : posix.join(posix.dirname(file), image);
