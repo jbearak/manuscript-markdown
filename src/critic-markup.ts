@@ -58,7 +58,9 @@ export function criticBreaksAreSpaces(md: MarkdownIt): void {
       const { src, posMax } = this;
       let end = start + 1;
       while (end < posMax && src.charCodeAt(end) === src.charCodeAt(start)) end++;
-      const before = start > 0 && src[start - 1] === CRITIC_BREAK_SENTINEL, after = end < posMax && src[end] === CRITIC_BREAK_SENTINEL;
+      // But not beside the sentinel alone, a character an icon's font can use
+      const before = src.endsWith(PARA_PLACEHOLDER, start) || src.endsWith(LINE_PLACEHOLDER, start);
+      const after = end < posMax && (src.startsWith(PARA_PLACEHOLDER, end) || src.startsWith(LINE_PLACEHOLDER, end));
       if (!before && !after) return super.scanDelims(start, canSplitWord);
       const lead = before ? '\n' : src.slice(Math.max(0, start - 2), start);
       this.src = lead + src.slice(start, end) + (after ? '\n' : src.slice(end, Math.min(end + 2, posMax)));

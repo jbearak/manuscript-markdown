@@ -105,6 +105,13 @@ describe('a page break', () => {
     expect(pageBreaks((await bodyOf((await convertDocx(docx)).markdown)).xml)).toBe(1);
   });
 
+  test('in a change has no line end after it in Word, which would start the next page with an empty line', async () => {
+    for (const lineEnd of ['\n', '  \n', '\n\n']) {
+      const { xml } = await bodyOf('{++' + BREAK + lineEnd + '++}');
+      expect(xml).toMatch(/<w:ins [^>]*><w:r>(?:(?!<w:t|<w:br\/>|<\/w:p>)[^])*<w:br w:type="page"\/>(?:(?!<w:t|<w:br\/>)[^])*<\/w:p>/);
+    }
+  });
+
   test('is text in code and after a backslash, with no warning', async () => {
     for (const markdown of ['`' + BREAK + '`', '```\n' + BREAK + '\n```', '\\' + BREAK]) {
       const { docx, xml, warnings } = await bodyOf(markdown);

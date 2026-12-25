@@ -2975,9 +2975,10 @@ function markPageBreaks(tokens: MdToken[]): void {
   for (const token of tokens) {
     if (token.type !== 'paragraph' || token.listContinuation) continue;
     const breaks: NonNullable<MdRun['value']>[] = [];
-    const lineBreaks: MdRun[] = [];
+    const lineBreaks: MdRun[] = [], changes: MdRun[] = [];
     // Whether `runs` show nothing but page breaks, which go in `breaks`, and
-    // line breaks, which go in `lineBreaks`
+    // line ends, of which hard ones go in `lineBreaks`, and changes in
+    // `changes`
     const showsNoOther = (runs: MdRun[]): boolean => runs.every(run => {
       switch (run.type) {
         case 'text':
@@ -2986,7 +2987,9 @@ function markPageBreaks(tokens: MdToken[]): void {
           if (!run.value.pageBreak) return false;
           breaks.push(run.value);
           return true;
-        case 'critic_add': case 'critic_del': case 'critic_highlight': return !!run.innerRuns && showsNoOther(run.innerRuns);
+        case 'critic_add': case 'critic_del': case 'critic_highlight':
+          changes.push(run);
+          return !!run.innerRuns && showsNoOther(run.innerRuns);
         case 'hardbreak':
           // Not a <br>, a line someone asked for
           if (run.htmlBreak) return false;
@@ -2998,9 +3001,11 @@ function markPageBreaks(tokens: MdToken[]): void {
     });
     if (!showsNoOther(token.runs) || breaks.length !== 1) continue;
     delete breaks[0].problem;
-    // Beside a page break in Word, a line break would be a line of its own
-    // after it, and import reads the two as text
+    // After a page break in Word, a line break or a space would start the
+    // next page with an empty line, and import reads a line break with it as
+    // text. A line end between the break and a comment stays, as a space.
     for (const run of lineBreaks) run.type = 'softbreak';
+    for (const change of changes) change.innerRuns = change.innerRuns!.filter(run => run.type !== 'softbreak');
   }
 }
 
