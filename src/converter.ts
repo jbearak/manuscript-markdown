@@ -42,7 +42,6 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
@@ -9721,22 +9720,54 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
 }
 
-/** Where in `content` a bibliography export wrote starts, once Word has
- *  unlinked its field: the paragraphs that end the paper, where all their
- *  text, back to the last heading or other content, is as export wrote it,
- *  by its `hash`. Undefined where it isn't, as after an edit. */
-function unlinkedBibliographyStart(content: ContentItem[], hash: string | undefined): number | undefined {
-  if (!hash) return undefined;
+/** Text's words alone, whatever case, marks or tags it has, between spaces */
+const wordsOf = (text: string) => ' ' + text.replace(/<[^>]*>/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+
+/** The words citation styles add to a work's own, but for a number or a letter */
+const STYLE_WORDS_RE = /^(?:\p{N}+|\p{L}|accessed|al|and|at|available|by|doi|ed|eds|edited|et|from|https?|in|no|of|on|org|pp|retrieved|the|vol|www)$/u;
+
+/** Whether every one of `entries` is the bibliography entry of one of `works`
+ *  and no more: it has the work's title and year, and no word that isn't the
+ *  work's or a style's */
+function areEntriesOf(works: CitationMetadata[], entries: string[]): boolean {
+  const known = works.filter(({ title }) => /[\p{L}\p{N}]/u.test(title)).map(({ title, year, fullItemData }) => {
+    const words = new Set<string>();
+    JSON.stringify(fullItemData, (_key, value: unknown) => {
+      if (typeof value === 'string' || typeof value === 'number') for (const word of wordsOf(String(value)).split(' ')) words.add(word);
+      return value;
+    });
+    return { title: wordsOf(title), year: wordsOf(year), words };
+  });
+  return entries.every(entry => {
+    // Without the letter after a year that tells two works apart, as 2020a
+    const text = wordsOf(entry.replace(/\b(\d{4})[a-z]{1,3}\b/g, '$1'));
+    return !text.trim() || known.some(({ title, year, words }) => text.includes(title) && text.includes(year)
+      && text.split(' ').every(word => words.has(word) || !word || STYLE_WORDS_RE.test(word)));
+  });
+}
+
+/** Where in `content` a bibliography that no field marks starts, as once Word
+ *  has unlinked it, for import to leave it out, as the next export writes it
+ *  again: the paragraphs that end the paper, back to the last heading, line
+ *  of Sources or other content. In a paper in sections, only where all their
+ *  text is as export wrote it, by its `hash`. In another, which records none,
+ *  only after a line of Sources where each is the entry of a work the paper
+ *  cites. A section an author wrote stays, and so does the heading. */
+function unmarkedBibliographyStart(content: ContentItem[], hash: string | undefined, cited: readonly ZoteroCitation[]): number | undefined {
   const entries: string[] = [];
-  let start = content.length;
+  let start = content.length, heading = '';
   for (let i = content.length - 1; i >= 0; i--) {
     const item = content[i];
     if (item.type === 'text' && !item.revision && !item.commentIds.size && !item.href && !item.crossRef) continue;
-    if (!isPlainParaItem(item)) break;
+    heading = item.type === 'para' ? authoredParagraphText(content, i, undefined).trim() : '';
+    if (!isPlainParaItem(item) || heading === 'Sources') break;
     entries.push(authoredParagraphText(content, i, undefined));
     start = i;
   }
-  return start < content.length && bibliographyHash(entries.reverse().join('')) === hash ? start : undefined;
+  if (!entries.some(entry => entry.trim())) return undefined;
+  if (hash !== undefined) return bibliographyHash(entries.reverse().join('')) === hash ? start : undefined;
+  if (heading !== 'Sources') return undefined;
+  return areEntriesOf(cited.flatMap(({ items }) => items), entries) ? start : undefined;
 }
 
 /** Whether a figure's caption can go on `item`, a picture alone in its
@@ -22616,10 +22647,10 @@ async function convertDocxWith(
   // The embeds' directives import writes, whose includes are the only live
   // ones (see escapeOtherIncludes)
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
-  // Not a bibliography whose field Word has unlinked, which the next export
-  // writes again. Only a paper in sections records its text, and all the text
-  // is kept when damaged markers or unsafe paths force an inline recovery.
-  const bibliographyStart = zoteroBiblData ? undefined : unlinkedBibliographyStart(docContent, sections?.bibliographyHash);
+  // All the text is kept when damaged markers or unsafe paths force an inline
+  // recovery, and so is a bibliography that sections before it recorded no text of
+  const bibliographyStart = zoteroBiblData || sections && !sections.bibliographyHash ? undefined
+    : unmarkedBibliographyStart(docContent, sections?.bibliographyHash, allCitations);
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {

@@ -6029,6 +6029,20 @@ describe('convertDocx (end-to-end)', () => {
     expect(result.markdown.trimEnd()).toBe(expectedMdLocal);
   });
 
+  // Which no field marks: import leaves it out only where each of its
+  // paragraphs is of a work the paper cites, but keeps its heading
+  test.each([
+    ['another paragraph after it', '<w:p><w:r><w:t>Interviews.</w:t></w:r></w:p>'],
+    ['a work the paper doesn\'t cite', '<w:p><w:r><w:t>4. Doe J. Another work (2020).</w:t></w:r></w:p>'],
+    ['a sentence about one it cites', '<w:p><w:r><w:t>Interviews followed Effects of climate on agriculture (2020).</w:t></w:r></w:p>'],
+  ])('keeps a bibliography with %s', async (_what, paragraph) => {
+    const zip = await JSZip.loadAsync(sampleData);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const end = xml.lastIndexOf('</w:p>') + 6;
+    zip.file('word/document.xml', xml.slice(0, end) + paragraph + xml.slice(end));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toMatch(/\n\nSources\n\n1\\\. Smith A\. Effects of climate/);
+  });
+
   test('produces expected bibtex', async () => {
     const result = await convertDocx(sampleData);
     expect(result.bibtex.trimEnd()).toBe(expectedBib);
