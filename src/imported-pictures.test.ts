@@ -239,9 +239,23 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual(['The Word document has no picture for these images, and no file is there: gone.png.']);
   });
 
-  test('that a link definition alone in hidden text could name is warned of', async () => {
-    const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n[r]: ../secret.png'));
-    expect(back.warnings.join()).toContain('hides Markdown that isn\'t an image alone, which the next export would read. Check it: [R]: ../secret.png.');
+  test('that hidden text may name among more than import reads back is said to need a check, but not a picture\'s data', async () => {
+    const docx = await exported('Before MARK after.\n');
+    // In V8 the first ran out of memory, and the second out of the stack
+    for (const hidden of ['<!-- a! -->' + '\n\na'.repeat(400_000), '<!-- ' + 'a '.repeat(5_000_000) + '-->']) {
+      const { warnings } = await imported(await planted(docx, hidden));
+      expect(warnings.map(warning => warning.slice(0, 81))).toEqual(hidden.includes('!', 4) ? ['The Word document hides Markdown that isn\'t an image alone, which the next export'] : []);
+    }
+    const data = '<!-- ![A](data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(200_000) + ') -->';
+    expect((await imported(await exported('Text.' + data + '\n'))).warnings).toEqual([]);
+  }, 60_000);
+
+  test('gets no warning of a link\'s address that typed text brings out of its comment', async () => {
+    const paper = 'First.\n\n<!--\nOld text! See [home][h].\n\n[h]: https://e.com\n-->\n\nLast.\n';
+    const docx = await edited(await exported(paper), (_zip, xml) => xml.replace(/<w:r>(?=(?:(?!<\/w:r>).)*&lt;!--)/s, run => '<w:r><w:t xml:space="preserve">New. </w:t></w:r>' + run));
+    const back = await imported(docx);
+    expect(back.markdown).toContain('New. <!--');
+    expect(back.warnings).toEqual([]);
   });
 
   test('outside the paper\'s folder keeps its path past comments that hold images, with no warning', async () => {
