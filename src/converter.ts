@@ -100,9 +100,6 @@ import { asUtf8, decodeXml, parsePart, relatedPartPath, relatedPartPaths } from 
 //   { stopBeforeDisplayMath: true }; table-cell calls (via renderInlineSegment)
 //   intentionally omit this since display math doesn't split table cells
 
-/** Matches a "Sources" heading (with or without leading `#` markers). */
-const SOURCES_HEADING_RE = /^(?:#+\s*)?Sources\s*$/;
-
 // Types
 
 export interface Comment {
@@ -9724,22 +9721,22 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
 }
 
-/** A parent may end with a real Sources section. Only discard an unlinked
- *  bibliography when all the text after its heading matches what export
- *  generated, with no intervening section markers, comments or edits. */
-function hasGeneratedSources(content: ContentItem[], hash: string | undefined): boolean {
-  if (!hash) return false;
+/** Where in `content` a bibliography export wrote starts, once Word has
+ *  unlinked its field: the paragraphs that end the paper, where all their
+ *  text, back to the last heading or other content, is as export wrote it,
+ *  by its `hash`. Undefined where it isn't, as after an edit. */
+function unlinkedBibliographyStart(content: ContentItem[], hash: string | undefined): number | undefined {
+  if (!hash) return undefined;
   const entries: string[] = [];
+  let start = content.length;
   for (let i = content.length - 1; i >= 0; i--) {
     const item = content[i];
     if (item.type === 'text' && !item.revision && !item.commentIds.size && !item.href && !item.crossRef) continue;
-    if (item.type !== 'para') return false;
-    const text = authoredParagraphText(content, i, undefined);
-    if (SOURCES_HEADING_RE.test(text)) return bibliographyHash(entries.reverse().join('')) === hash;
-    if (!isPlainParaItem(item)) return false;
-    entries.push(text);
+    if (!isPlainParaItem(item)) break;
+    entries.push(authoredParagraphText(content, i, undefined));
+    start = i;
   }
-  return false;
+  return start < content.length && bibliographyHash(entries.reverse().join('')) === hash ? start : undefined;
 }
 
 /** Whether a figure's caption can go on `item`, a picture alone in its
@@ -15213,8 +15210,8 @@ function detachedTableHtml(html: string): string | undefined | null {
   const out: string[] = [];
   // The lines of text since the last that isn't, which escape together
   let texts: string[] = [];
-  // Whether lines a comment or tag goes on over, which aren't escaped, where
-  // one starts a block, as # Heading would, which ends the paragraph there
+  // Whether a comment or tag goes on over lines, which aren't escaped, one of
+  // which starts a block, as # Heading would, which ends the paragraph there
   // and shows what the comment hid
   let unread = false;
   // What `out` ends with: a paragraph of text, an HTML block or a comment.
@@ -22619,33 +22616,21 @@ async function convertDocxWith(
   // The embeds' directives import writes, whose includes are the only live
   // ones (see escapeOtherIncludes)
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
-  const render = (tableDirective?: SectionTable) => {
+  // Not a bibliography whose field Word has unlinked, which the next export
+  // writes again. Only a paper in sections records its text, and all the text
+  // is kept when damaged markers or unsafe paths force an inline recovery.
+  const bibliographyStart = zoteroBiblData ? undefined : unlinkedBibliographyStart(docContent, sections?.bibliographyHash);
+  const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {
       const written = tableDirective(item, raw);
       if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
       return written;
     });
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
+    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
-
-  // Drop the bibliography export wrote after a Sources heading, once Word has
-  // unlinked its field, only where all its text is as export wrote it, as a
-  // Sources section can be the author's own. Only a paper in sections records
-  // that text. Only the parent's tail can be the bibliography, and all the
-  // text is kept when damaged markers or unsafe paths forced an inline recovery.
-  if (!zoteroBiblData && restored && hasGeneratedSources(docContent, restored.bibliographyHash)) {
-    const lines = markdown.split('\n');
-    // The parent can still have note definitions after the bibliography,
-    // including a directive for the file that holds a note's text.
-    let end = lines.length;
-    if (notesMap.size) extractFootnoteDefinitions(markdown, (_label, _body, line) => { end = Math.min(end, line); });
-    let start = end - 1;
-    while (start >= 0 && !SOURCES_HEADING_RE.test(lines[start])) start--;
-    if (start >= 0) markdown = lines.slice(0, start).concat(lines.slice(end)).join('\n');
-  }
 
   // Prepend YAML frontmatter if title or Zotero prefs were found
   const fm: Frontmatter = {};
