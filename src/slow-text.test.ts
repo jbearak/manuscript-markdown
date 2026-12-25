@@ -1,0 +1,76 @@
+import { describe, expect, test } from 'bun:test';
+import fc from 'fast-check';
+import JSZip from 'jszip';
+import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
+import { convertDocx } from './converter';
+import { preprocessEmbeds } from './embed-preprocess';
+import { convertMdToDocx, createMarkdownIt, parseMd } from './md-to-docx';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { styleFence } from './style-fence';
+
+// Text that a pattern read again from each of its spaces, blank lines or
+// links, so that a paper of some hundred kilobytes, as a Word file made by
+// hand can give, took minutes to export
+describe('text of any length is read in time linear in it', () => {
+  test.each<[string, (n: number) => string, (text: string) => unknown, number?]>([
+    ['a style directive with a run of spaces', n => '<!-- style: a' + ' '.repeat(n) + 'b', styleFence],
+    ['a table directive with a run of spaces', n => '<!-- table-font: a' + ' '.repeat(n) + 'b\n-->\n\n| a |\n| - |\n', text => parseMd(text)],
+    ['an embedded file\'s', n => '<!-- table-digits: 1' + ' '.repeat(n) + 'b --> x\n| a |\n| - |\n',
+      text => preprocessEmbeds('<!-- embed: t.md tables-only=true -->', { resolveRelative: (_, path) => path, readFile: () => Buffer.from(text) }, 'm.md')],
+    // Long enough that a copy of the text at each tells
+    ['links of a scheme there isn\'t', n => 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links with no address', n => 'http://('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links of a scheme that runs on from a letter', n => 'xhttp://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links in a label that never ends, after a word of a scheme\'s length', n => 'x '.repeat(n / 2) + 'here[' + 'xhttp://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links in one after a long word', n => 'w'.repeat(4_000) + '[' + 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links of one that runs on from a hyphen', n => '-http://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
+  ])('%s', (_name, text, read, size = 4_000) => {
+    expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, size)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+
+  test('zero-width spaces in a comment hidden in a table\'s cell', async () => {
+    const { docx } = await convertMdToDocx('<table>\n<tr><td>a<!--c1--><!--c2--></td></tr>\n</table>\n');
+    const zip = await JSZip.loadAsync(docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('\u200B&lt;!--c1--&gt;');
+    zip.file('word/document.xml', xml.replace('\u200B&lt;!--c1--&gt;', '\u200B&lt;!--' + '\u200B'.repeat(300_000) + 'x--&gt; y\u200B'));
+    const crafted = await zip.generateAsync({ type: 'uint8array' });
+    const start = performance.now();
+    await convertDocx(crafted);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+
+  test('blank lines', async () => {
+    const start = performance.now();
+    await convertMdToDocx('a' + '\n'.repeat(120_000) + 'b\n');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+});
+
+// As the patterns before read each
+const NAME = '((?:(?!-->).)+?)';
+const INLINE_RE = new RegExp('^<!--\\s*style:\\s*' + NAME + '\\s*-->([\\s\\S]*?)<!--\\s*\\/style\\s*-->$', 'i');
+const OPEN_RE = new RegExp('^<!--\\s*style:\\s*' + NAME + '\\s*-->$', 'i');
+const CLOSE_RE = /^<!--\s*\/style\s*-->$/i;
+const pieces = fc.array(fc.constantFrom('<!--', '-->', ' ', '\t', '\n', '\u2028', 'style:', '/style', 'Style:', 'a', 'b c', '-', '>', '<!-- style: a -->', '<!-- /style -->'), { maxLength: 12 }).map(all => all.join(''));
+
+test('a style directive is read as before', () => {
+  fc.assert(fc.property(fc.tuple(fc.constantFrom('', '<!-- style:', '<!-- style: x -->'), pieces, fc.constantFrom('', '-->', '<!-- /style -->')).map(all => all.join('')), comment => {
+    const text = comment.trim(), inline = INLINE_RE.exec(text), open = OPEN_RE.exec(text);
+    expect(styleFence(comment)).toEqual(inline ? { kind: 'inline', style: inline[1], content: inline[2] } : open ? { kind: 'open', style: open[1] } : CLOSE_RE.test(text) ? { kind: 'close' } : undefined);
+  }), { numRuns: 20_000 });
+});
+
+test.each(['a http://b.c d', 'xhttp://b.c', 'x+http://b.c', '(http://b.c)', 'http://http://b.c', 'http://b.c*http://d.e', 'HTTPS://b.c', '//b.c', 'a://b.c', 'x'.repeat(40) + 'http://b.c', 'x'.repeat(40) + ' http://b.c', '-http://b.c', '1http://b.c', 'http://',
+  'x\\hhttp://b.c', 'x'.repeat(40) + '\\hhttp://b.c', 'x{++http://b.c++}', 'x{--http://b.c--}', '{==http://b.c==}{>>x: http://b.c<<}', '{~~http://b.c~>http://d.e~~}', 'x&amp;http://b.c',
+  'éhttp://a_b\uFEFFc@d.e', 'éhttp://a\uFEFFb-c.d', 'é'.repeat(40) + 'http://b.c', 'http://b.c/{++http://d.e++}',
+  // Where markdown-it looks for a label's ], it takes a scheme of the length
+  // of the word before its [
+  'here[http://a.b/\\](u)', 'so[http://a.b/\\](u)', 'note[http://a.b/`c](u) d`', 'data[http://a.b/[x](y)](u)', 'words http[xhttp://a.b/`c](u) d`', 'x '.repeat(40) + 'here[http://a.b/`c](u) d`', '![http://a.b/`c](u) d`', 'code[ftp://a.b//[x]](u)',
+  // A word as long as what comes before a URL's second ://
+  ...[65, 2_000].map(n => 'w'.repeat(n) + '[http://a.b/' + 'x'.repeat(n - 11) + '://y`c](u) d`')])('a link in %s is read as markdown-it reads it', text => {
+  const links = (md: ReturnType<typeof createMarkdownIt>) => md.parseInline(text, {})[0].children!.map(({ type, content, attrs }) => ({ type, content, attrs }));
+  const plain = createMarkdownIt();
+  plain.inline.ruler.at('linkify', linkifyRule);
+  expect(links(createMarkdownIt())).toEqual(links(plain));
+});
