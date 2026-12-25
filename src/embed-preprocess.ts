@@ -901,9 +901,9 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 interface EmbedContext {
   resolver: EmbedResolver;
   maxDtaFileSize?: number;
-  /** What tables may still do, and sections, whose own it is so that which
-   *  export reads doesn't turn on the tables' files, which import can't see
-   *  (see hidden-text.ts) */
+  /** What tables may still do, and sections, of which it's also the input of
+   *  each Markdown file, so that which export reads doesn't turn on the data
+   *  files, which import doesn't read (see hidden-text.ts) */
   budget: EmbedBudget;
   sections: EmbedBudget;
   workbooks: LruCache<string, CachedWorkbook>;
@@ -1008,7 +1008,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
   // the largest .dta, where a setting allows a larger one
-  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, full ? 0 : 2 * (maxDtaFileSize ?? 0)) };
+  const inputs = MARKDOWN_FILE_RE.test(directive.path) ? context.sections : budget;
+  const input = { left: inputs.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, inputs === context.sections ? 0 : 2 * (maxDtaFileSize ?? 0)) };
   const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
@@ -1085,7 +1086,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);
   } finally {
-    budget.input = input.left;
+    inputs.input = input.left;
     budget.text = text.left;
   }
 }

@@ -604,19 +604,54 @@ describe('an imported picture', () => {
     put('secret.png', PNG);
     put('paper/todo.md', '# To do\n\n- one\n- two {++new++}\n');
     put('paper/README.md', 'No tables.\n');
+    put('paper/book.md', 'Intro.\n\n<!-- include: ../shared/list.md -->\n');
+    put('shared/list.md', '- a\n- b\n');
+    put('paper/data.md', '<![CDATA[\n```\n]]>\n\n- b\n');
+    put('paper/map.md', '![Map][map]\n\n[map]: map.png\n');
     const image = '\n\n    ![S](../secret.png)';
-    for (const [paper, hidden] of [
-      ['MARK\n', '<!-- a -->\n\n<!-- include: todo.md -->' + image],
-      ['MARK\n', '<!-- a -->\n\n- x\n\n<!-- embed: README.md tables-only=true -->' + image],
+    for (const hidden of [
+      '<!-- include: todo.md -->' + image,
+      '- x\n\n<!-- embed: README.md tables-only=true -->' + image,
+      '<!-- include: book.md -->' + image,
+      '<!-- include: data.md -->' + image,
+      '[map]: ../secret.png\n\n<!-- include: map.md -->',
     ]) {
-      const back = await imported(await planted(await exported(paper), hidden));
+      const back = await imported(await planted(await exported('MARK\n'), '<!-- a -->\n\n' + hidden));
       expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
       expect(back.warnings.join()).toMatch(warned);
     }
-    // Or is an error, that ends the list, once other tables are as much as export reads
-    const paper = '- x\n\n<!-- embed: README.md tables-only=true -->\n\n  ~~~\n  a\n~~~\n\n![S](../secret.png)\n';
-    expect([...filesRead({ texts: new Map([['', paper]]), directives: new Map() }, join(root, 'paper/m.md'), []).images!]).toEqual(['../secret.png']);
+    // Also in a section of the paper's own that such a file includes
+    put('paper/s.md', 'x TWO\n');
+    put('paper/all.md', '![O](../output/x.png)\n\n<!-- include: s.md -->\n');
+    const docx = await plantedAt(await exported('MARK\n\n<!-- include: s.md -->\n'), { MARK: '<!-- include: all.md -->', TWO: '<!-- a -->![S](../secret.png)' });
+    rmSync(join(root, 'paper/s.md'));
+    expect((await imported(docx)).warnings.join()).toMatch(warned);
+    // Or that is on the disk by another spelling, as an earlier version is
+    put('paper/s.md', 'x ![S](../secret.png)\n');
+    const respelled = { texts: new Map([['', '<!-- include: S.md -->\n'], ['s.md', 'x ![S](../secret.png)\n']]), directives: new Map() };
+    expect([...filesRead(respelled, join(root, 'paper/m.md'), []).images!]).toEqual(['../secret.png']);
+    // And one that a link leads out of the folder, which import doesn't read
+    put('shared/README.md', 'No tables.\n');
+    symlinkSync(join(root, 'shared'), join(root, 'paper/linked'));
+    const linked = { texts: new Map([['', '- x\n\n<!-- embed: linked/README.md tables-only=true -->' + image]]), directives: new Map() };
+    expect(filesRead(linked, join(root, 'paper/m.md'), []).images).toBeUndefined();
+    // Or that a link leads to, and import writes, whose text there isn't it yet
+    symlinkSync('new.md', join(root, 'paper/latest.md'));
+    symlinkSync('.', join(root, 'paper/here'));
+    for (const name of ['latest.md', 'here/new.md']) {
+      const latest = { texts: new Map([['', '<!-- include: ' + name + ' -->\n\n![A](a.png)\n'], ['new.md', '![S](../secret.png)\n']]), directives: new Map() };
+      expect(filesRead(latest, join(root, 'paper/m.md'), []).images).toBeUndefined();
+    }
   });
+
+  test('beside a file included by hundreds of spellings of its name is looked for in seconds, or said to need a check', async () => {
+    put('paper/introduction.md', ('| a | b |\n| - | - |\n' + '| 1 | 2 |\n'.repeat(8) + '\n').repeat(400));
+    const spellings = Array.from({ length: 900 }, (_, k) => [...'introduction'].map((letter, at) => k >> at & 1 ? letter.toUpperCase() : letter).join('') + '.md');
+    const docx = await planted(await exported('MARK\n\n![A](a.png)\n'), '<!-- a -->\n\n' + spellings.map(name => '<!-- include: ' + name + ' tables-only=true -->').join('\n\n'));
+    const start = performance.now();
+    await imported(docx);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 20_000);
 
   test('beside a change that spans a section, with a long line, is said to need a check', async () => {
     put('paper/s.md', 'One.\n');

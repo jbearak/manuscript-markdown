@@ -143,6 +143,16 @@ describe('preprocessEmbeds', () => {
     expect(cellBudget.text).toBe(100 - 3 * 'End.'.length);
   });
 
+  it('reads a Markdown file\'s tables whatever data files are as large as', () => {
+    const resolver = makeTestResolver({ '/doc/data.csv': 'a,b,c,d', '/doc/t.md': '| End. |\n| - |\n' });
+    const markdown = '<!-- embed: data.csv -->\n\n<!-- embed: data.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: t.md tables-only=true -->';
+    const output = preprocessEmbeds(markdown, resolver, '/doc/paper.md', { cellBudget: { left: 100, input: 16 } });
+    expect(output).toContain('End.');
+    expect(output).not.toContain('could not embed data.csv');
+    // But no more of such files than they may be
+    expect(output.match(/could not embed t\.md/g)).toHaveLength(1);
+  });
+
   it('reads no file of a format none reads, nor one larger than its limit', () => {
     const asked: Array<[string, number | undefined]> = [];
     const resolver: EmbedResolver = {
@@ -1067,7 +1077,9 @@ describe('the text a document embeds', () => {
     expect(out).toContain(last);
     expect(cellBudget.left).toBe(0);
     expect(cellBudget.text).toBe(0);
-    expect(cellBudget.input).toBeLessThan(100_000 - 66);
+    // A Markdown file's is apart from data files'
+    if (ext === 'md') expect(cellBudget.input).toBe(100_000 - 66);
+    else expect(cellBudget.input).toBeLessThan(100_000 - 66);
   });
 
   it('refuses a workbook whose shared string fills more than 64 million characters', () => {
