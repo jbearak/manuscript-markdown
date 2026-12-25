@@ -954,3 +954,13 @@ test('an embedded table in a comment stays out of the paper', async () => {
   const zip = await JSZip.loadAsync((await doc.export('A {>>\n<!-- embed: t.csv -->\n<<} b\n')).docx);
   expect(await zip.file('word/document.xml')!.async('string')).not.toContain('<w:tbl>');
 });
+
+test('a comment with a run of spaces before a table\'s settings is read in time linear in it', async () => {
+  const { docx } = await convertMdToDocx('<!-- references TEXT -->\n\n<!-- table-font-size: 8 -->\n| a |\n| --- |\n| b |\n');
+  const zip = await JSZip.loadAsync(docx), xml = await zip.file('word/document.xml')!.async('string');
+  expect(xml).toContain('references TEXT');
+  zip.file('word/document.xml', xml.replace('references TEXT', () => 'references' + ' '.repeat(200_000) + 'b'));
+  const crafted = await zip.generateAsync({ type: 'uint8array' }), start = performance.now();
+  await convertDocx(crafted);
+  expect(performance.now() - start).toBeLessThan(5_000);
+}, 60_000);

@@ -14957,9 +14957,15 @@ function buildTableDirectivePrefix(
 
 // Never move a table's formatting across the start or end of an included
 // file, nor across an embed, whose table it would then be
-const STRUCTURAL_SENTINEL_RE = /^<!--\s*(?:\/?(?:landscape|portrait|references|bibliography|style|mm-section)\b.*?)\s*-->$/i;
+const STRUCTURAL_SENTINEL_START = /^<!--\s*\/?(?:landscape|portrait|references|bibliography|style|mm-section)\b/i;
+/** Whether `text` is one of those directives, on one line, in time linear in
+ *  its spaces */
+function isStructuralSentinel(text: string): boolean {
+  const start = STRUCTURAL_SENTINEL_START.exec(text)?.[0].length;
+  return start !== undefined && text.length >= start + 3 && text.endsWith('-->') && !/[\n\r\u2028\u2029]/.test(text.slice(start, -3).trimEnd());
+}
 const HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
-const isAuthorComment = (text: string) => HTML_COMMENT_RE.test(text) && !STRUCTURAL_SENTINEL_RE.test(text) && parseEmbedDirective(text) === null;
+const isAuthorComment = (text: string) => HTML_COMMENT_RE.test(text) && !isStructuralSentinel(text) && parseEmbedDirective(text) === null;
 
 /**
  * Insert a directive prefix + body into the output array, hoisting the prefix
