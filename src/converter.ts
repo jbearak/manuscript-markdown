@@ -6246,7 +6246,10 @@ function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | unde
   if (opts?.heading || opts?.cell || out.length - from > 3 || !/^[ \t]*$/.test(out.slice(from))) return false;
   if (from > 0 || out === '' || !before().some(item => item.type === 'text' && item.text !== '')) return true;
   const column = opts?.blockColumn, items = after();
-  return column !== undefined && columnAfter(' '.repeat(column) + out) - column <= 3
+  // Not after a tab in a list item, though from its column that may be as
+  // short as a block's indent, as only a block after spaces takes the item's
+  // indent on its lines (see startsHtmlBlock)
+  return column !== undefined && columnAfter(' '.repeat(column) + out) - column <= 3 && !(opts?.listLinePrefix && out.includes('\t'))
     && items.every(item => item.type === 'html_comment' || item.type === 'text' && /^(?:[ \t]|\\\n)*$/.test(item.text))
     || readsAsTheyAre(items);
 }

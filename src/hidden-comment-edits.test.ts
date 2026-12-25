@@ -228,6 +228,14 @@ describe('a hidden comment', () => {
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper);
   });
 
+  test.each(['- i', '1. i', '10. i'])('joined to a tab alone in a list\'s second paragraph stays hidden: %j', async item => {
+    const indent = ' '.repeat(item.length - 1);
+    const zip = await JSZip.loadAsync((await convertMdToDocx('F.\n\n' + item + '\n\n' + indent + 'TAB\n\nL.\n')).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:r>(?:(?!<w:r>)[^])*TAB<\/w:t><\/w:r>/, () => '<w:r><w:tab/></w:r>' + hidden('<!-- one\n\ntwo -->')));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toBe('F.\n\n' + item + '\n\n' + indent + '&#9;<!-- one\ntwo -->\n\nL.\n');
+  });
+
   const EQUATION = '$' + '$\nx\n$' + '$';
   test.each([
     ['a quote', '> P\n>\n> ' + EQUATION.replace(/\n/g, '\n> ') + '\n>\n> COMMENT\n', '<!-- c\n\nd -->', '> <!-- c'],
