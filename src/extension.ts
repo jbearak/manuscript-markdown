@@ -32,7 +32,7 @@ import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './fron
 import { MARKDOWN_FILE_RE, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
-import { ADD_TO_WORKSPACE, projectFiles } from './project-files';
+import { ADD_TO_WORKSPACE, localFolders, projectFiles } from './project-files';
 import { markdownFileOutput } from './markdown-embed-import';
 import { BUNDLED_STYLE_LABELS } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
@@ -158,7 +158,7 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 const embedFiles = createEmbedFileCache({
 	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
 	rdsJson: (file, part) => rdsReader.json(file, part),
-	project: projectFiles(() => (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath), ADD_TO_WORKSPACE),
+	project: projectFiles(() => localFolders(vscode.workspace.workspaceFolders), ADD_TO_WORKSPACE),
 });
 const embedResolver: EmbedResolver = embedFiles.resolver;
 

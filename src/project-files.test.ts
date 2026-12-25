@@ -8,7 +8,7 @@ import JSZip from 'jszip';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-languageserver/node';
 import { createEmbedFileCache } from './embed-file-cache';
 import { convertMdToDocx } from './md-to-docx';
-import { inPapers, projectFiles } from './project-files';
+import { inPapers, localFolders, projectFiles } from './project-files';
 import { readRegularFileSync } from './regular-file';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -53,9 +53,15 @@ describe('the files a paper may show', () => {
     expect(has(root, 'x.png', ['p', 'elsewhere'])).toBe(false);
   });
 
+  test('are none of a remote folder\'s, or a remote paper\'s, whose path is this disk\'s root', () => {
+    expect(localFolders([{ uri: { scheme: 'file', fsPath: '/p' } }, { uri: { scheme: 'ssh', fsPath: '/' } }])).toEqual(['/p']);
+    expect(localFolders(undefined)).toEqual([]);
+    expect(projectFiles(() => [], '').has(join(dir, 'x.csv'), '/paper.md')).toBe(false);
+  });
+
   test('are found of a path longer than any disk takes', () => {
     const root = folderWith({ 'p/papers/a/paper.md': '' });
-    expect(has(root, 'q' + '/a'.repeat(100_000) + '.png')).toBe(false);
+    for (const names of [2_000, 100_000]) expect(has(root, 'q' + '/a'.repeat(names) + '.png')).toBe(false);
   });
 
   test('are those that any of the papers a file is shown in may show', () => {

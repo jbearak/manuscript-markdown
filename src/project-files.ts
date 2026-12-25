@@ -6,7 +6,7 @@
 // Not a bibliography or a citation style, which are often kept elsewhere.
 import { existsSync, readdirSync, realpathSync } from 'fs';
 import { homedir } from 'os';
-import { basename, dirname, join, resolve } from 'path';
+import { dirname, join, parse, resolve, sep } from 'path';
 import { isPathInsideAny } from './bibliography-paths';
 
 export interface ProjectFiles {
@@ -20,11 +20,19 @@ export interface ProjectFiles {
 export const ADD_TO_WORKSPACE = 'To use it, add a folder it is in to the workspace.';
 
 /** Where `path` leads, by the part of it that's there where not all is, and
- *  in the case the disk has it in. One longer than the disk takes, which a
- *  document can name too, as it is. */
+ *  in the case the disk has it in */
 function real(path: string): string {
+  try { return realpathSync.native(path); } catch { /* not there, or not all of it */ }
+  // A document can name one of any length, but no disk has it
   if (path.length > 4096) return path;
-  try { return realpathSync.native(path); } catch { return dirname(path) === path ? path : join(real(dirname(path)), basename(path)); }
+  const { root } = parse(path), names = path.slice(root.length).split(sep);
+  let there = root;
+  for (const [k, name] of names.entries()) {
+    const next = join(there, name);
+    if (existsSync(next)) { there = next; continue; }
+    try { return join(realpathSync.native(there), ...names.slice(k)); } catch { break; }
+  }
+  return path;
 }
 
 /** Whether `folder` is the home folder or holds it, by any path. Then it's no
@@ -37,10 +45,10 @@ function startsProject(folder: string): boolean {
   try { return readdirSync(folder).some(name => name.endsWith('.Rproj')); } catch { return false; }
 }
 
-/** The outermost project `folder` is in, or it itself, as a paper with a
+/** The outermost project `folder` is in, if any, as a paper with a
  *  _quarto.yml of its own can be part of a larger repository */
-function projectOf(folder: string): string {
-  let project = folder;
+function projectOf(folder: string): string | undefined {
+  let project: string | undefined;
   for (let at = folder; !holdsHome(at); at = dirname(at)) {
     if (startsProject(at)) project = at;
     if (dirname(at) === at) break;
@@ -51,6 +59,13 @@ function projectOf(folder: string): string {
 /** The folder a command runs in, unless that's the home folder or holds it */
 export function workingFolder(): string[] {
   return holdsHome(process.cwd()) ? [] : [process.cwd()];
+}
+
+/** The paths of VS Code's workspace `folders` that are on this disk. A remote
+ *  one's is as if it were, as / for one open at its root, which holds every
+ *  file here. */
+export function localFolders(folders: readonly { uri: { scheme: string; fsPath: string } }[] | undefined): string[] {
+  return (folders ?? []).filter(({ uri }) => uri.scheme === 'file').map(({ uri }) => uri.fsPath);
 }
 
 /** The files a paper may show: in its own folder, the project it's in, and
@@ -65,7 +80,7 @@ export function projectFiles(opened: () => readonly string[], hint: string): Pro
     let known = kept.get(folder);
     if (!known || Date.now() > known.until) {
       if (kept.size > 100) kept.clear();
-      kept.set(folder, known = { projects: [...new Set([folder, real(folder)])].map(projectOf), until: Date.now() + 1500 });
+      kept.set(folder, known = { projects: [...new Set([folder, real(folder)])].flatMap(at => projectOf(at) ?? []), until: Date.now() + 1500 });
     }
     return known.projects;
   };
@@ -73,7 +88,10 @@ export function projectFiles(opened: () => readonly string[], hint: string): Pro
     hint,
     has(path, documentPath) {
       const file = resolve(path), folder = dirname(resolve(documentPath));
-      let folders = [folder, ...opened()];
+      // Its own folder, but not one above the home folder, as a remote file's
+      // can be, whose path is as if on this disk
+      const own = folder !== homedir() && isPathInsideAny(homedir(), [folder]) ? [] : [folder];
+      let folders = [...own, ...opened()];
       // Most are, with no look at the disk
       if (isPathInsideAny(file, folders)) return true;
       folders = [...folders, ...projectsOf(folder)];
