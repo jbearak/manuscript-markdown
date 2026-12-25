@@ -1750,6 +1750,7 @@ export type ContentItem =
       formatting: RunFormatting;
       href?: string;           // hyperlink URL if inside w:hyperlink
       link?: number;           // which w:hyperlink, so two to one place stay two links
+      afterCitation?: true;    // a link that, but as its address alone, goes after a <!-- --> (see citationsApartFromLinks)
       revision?: RevisionInfo;
       crossRef?: RefField;     // the REF field whose result it is, the same for each item of it (see resolveCrossRefs)
       crossRefResult?: ContentItem[]; // the items of the REF field's result it stands for as Markdown, as `@fig-map` (see resolveCrossRefs)
@@ -11149,6 +11150,12 @@ function joinRevisedSpans(markdown: string): string {
  *  of emphasis (EMPHASIS_OPEN). */
 const BARE_LINK = '\u0007';
 
+/** Whether `item` is a link whose text is its URL or email address, without
+ *  formatting */
+function isBareLink(item: ContentItem & { type: 'text' }): boolean {
+  return !!item.href && !hasFormatting(item.formatting) && (item.text === item.href || item.href === 'mailto:' + item.text);
+}
+
 /**
  * `link`, the Markdown for `item`, or, where its text is its URL or email
  * address, without formatting, a choice between that and its address alone,
@@ -11161,10 +11168,9 @@ const BARE_LINK = '\u0007';
  */
 function bareLinkChoice(item: ContentItem, link: string, rangeCloser = ''): string {
   // Linkify reads no address in an HTML table's cell
-  if (!readsMarkdown || item.type !== 'text' || !item.href || hasFormatting(item.formatting)
-    || item.text !== item.href && item.href !== 'mailto:' + item.text) return link;
+  if (!readsMarkdown || item.type !== 'text' || !isBareLink(item)) return link;
   const closer = item.revision ? (item.revision.type === 'addition' ? '++}' : '--}') : rangeCloser;
-  return BARE_LINK + link + BARE_LINK + item.text + BARE_LINK + closer + BARE_LINK;
+  return BARE_LINK + (item.afterCitation ? '<!-- -->' : '') + link + BARE_LINK + item.text + BARE_LINK + closer + BARE_LINK;
 }
 
 /** The most text resolveBareLinks reads on either side of a link without a
@@ -12147,6 +12153,49 @@ function keylessCitationRun(item: ContentItem): ContentItem {
   };
 }
 
+/** `items` with an empty HTML comment, <!-- -->, between a citation whose key
+ *  comes after a prefix and a link right after it, before whose [ export
+ *  reads the citation as text, as Pandoc does, so its field was lost. Text
+ *  there has its [ escaped (see escapeBracketAfterCitation). Not where a
+ *  change's, a comment's or a highlight's delimiters go between the two, as
+ *  a change's do but on a side of a substitution. A link that may go as its
+ *  address alone takes it where it doesn't (`afterCitation`, see
+ *  bareLinkChoice). */
+function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
+  let apart: ContentItem[] | undefined;
+  let citation: ContentItem & { type: 'citation' } | undefined;
+  const revisionOf = (item: ContentItem | undefined) => item && 'revision' in item ? item.revision : undefined;
+  // Where the run of one revision that holds the last asked for ends, and
+  // whether one of the other kind is next to it
+  let run = { end: 0, inPair: false };
+  const inPair = (k: number) => {
+    const revision = revisionOf(items[k]);
+    if (!revision) return true;
+    if (k >= run.end) {
+      let start = k, end = k;
+      while (start > 0 && revisionsEqual(revisionOf(items[start - 1]), revision)) start--;
+      while (end < items.length && revisionsEqual(revisionOf(items[end]), revision)) end++;
+      run = { end, inPair: revisionOf(items[revision.type === 'addition' ? start - 1 : end]) !== undefined };
+    }
+    return run.inPair;
+  };
+  items.forEach((item, k) => {
+    let own = item;
+    if (citation && 'href' in item && item.href !== undefined && commentSetsEqual(citation.commentIds, item.commentIds) && revisionsEqual(citation.revision, item.revision) && inPair(k)) {
+      const markdown = citationText(citation);
+      if (citationEndInText(markdown, 0) === markdown.length - 1 && citationEndInText(markdown + '[x](y)', 0) === -1) {
+        apart ??= items.slice(0, k);
+        if (item.type === 'text' && isBareLink(item)) own = { ...item, afterCitation: true };
+        else apart.push({ type: 'html_comment', text: '<!-- -->', commentIds: citation.commentIds });
+      }
+    }
+    if (item.type === 'citation') citation = item.pandocKeys.length > 0 && !item.formatting?.highlight ? item : undefined;
+    else if (item.type !== 'text' || item.text !== '') citation = undefined;
+    apart?.push(own);
+  });
+  return apart ?? items;
+}
+
 /** Joins runs that read as one, formatted alike, and in Markdown
  *  (`markdown`), code and the line breaks beside it (see breaksJoinCode).
  *  Where export reads Markdown, code in a tracked change that no span of it
@@ -12210,7 +12259,7 @@ function mergeConsecutiveRuns(items: ContentItem[], markdown = readsMarkdown): C
     i = j;
   }
 
-  return merged;
+  return readsMarkdown ? citationsApartFromLinks(merged) : merged;
 }
 
 function renderInlineSegment(
