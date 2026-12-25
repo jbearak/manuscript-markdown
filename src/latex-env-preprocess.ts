@@ -342,19 +342,22 @@ const QUOTE_LINE = /^ {0,3}>/;
  * changes no other text, in Word or in the preview, whose display math ends
  * the paragraph it's in. And in no quote or list item, of `inContainer`, nor in
  * an underlined heading, or on a line that goes on a quote's paragraph, nor
- * where two dollar signs, of `fences`, have no others or have a blank line
- * between, which the preview pairs otherwise than export. Not one in code, of
- * `notComments`.
+ * where the preview pairs two dollar signs, of `fences`, otherwise than
+ * export: those with no others, a blank line between, or text after them, and
+ * escaped ones. Nor one with two in it, or with a change or a comment over a
+ * blank line. Not one in code, of `notComments`.
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
-	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
+	const pairedApart = ({ start, end, closed }: FenceZone) => !closed || /\n[ \t]*\n/.test(text.slice(start, end))
+		|| /(?:^|\n) {0,3}$/.test(text.slice(Math.max(0, start - 4), start)) && !previewEndsMathAt(text, start, end);
+	if (fences.some(pairedApart) || /(?<!\\)(?:\\\\)*\\\$\$/.test(text)) return [];
 	const hidden: BareEnvironment[] = [];
 	for (const { start, end } of comments) {
 		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
-			if (!/^[ \t]*\\begin\{/.test(source) || overlapsAnyZone(unit.start, unit.end, fences)) continue;
+			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n/.test(source)) continue;
 			if (UNDERLINE.test(text.slice(unit.end, unit.end + 1000)) || QUOTE_LINE.test(text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start))) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);

@@ -267,6 +267,13 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['in inline math', display[0] + '\n' + env + '\n' + display[0]],
 		['in an underlined heading', env + '\n---'],
 		['under a quote\'s line', '> note\n' + env],
+		// Whose fences would be math's in its text, and whose change or comment
+		// Word would lose
+		['with an escaped dollar sign right before math in it', env.replace('x', () => '\\text{costs \\' + display + 'x$ each}')],
+		['with a comment over a blank line in it', env.replace('x', 'x {>>first\n\nsecond<<}')],
+		['with a change over a blank line in it', env.replace('x', 'x {++a\n\nb++}')],
+		['after display math the preview ends elsewhere', display + 'a' + display + ' b\n\n' + env],
+		['after an escaped dollar sign right before another', 'It costs \\' + display + 'x$.\n\n' + env],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
