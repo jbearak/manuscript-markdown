@@ -11,9 +11,10 @@
 // and memory many times the text's, and someone else wrote this text. So the
 // parser skips each paragraph and cell that holds no image, and reads none
 // past MOST_STEPS, nor a paper that hides more than MOST_MARKS. Import then
-// says it didn't look.
+// says to check all the text, as it does where what export reads turns on
+// something import can't tell, as a table's file, which it doesn't read.
 import type MarkdownIt from 'markdown-it';
-import { dirname, posix, resolve } from 'path';
+import { dirname, posix, resolve, sep } from 'path';
 import { documentEmbeds, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { imagesRead } from './md-to-docx';
@@ -61,12 +62,19 @@ const MOST_STEPS = 3e9;
 
 /** Takes from the work reading a paper may be, and throws past that */
 type Spend = (steps: number, marks: number) => void;
+/** What no work is enough for: what turns on a file import doesn't read */
+const cannotTell = (spend: Spend) => spend(Infinity, 0);
 
-/** Export's parser, but for paragraphs and cells without images */
+const EMBEDDED_TABLE = /<table data-embed-idx="/i;
+
+/** Export's parser, but for paragraphs and cells without images. An embedded
+ *  table is a block by itself, whatever is in its file, but not in
+ *  CriticMarkup that starts before it, which joins it to a paragraph. */
 function imageParser(spend: Spend): MarkdownIt {
   const md = createMarkdownIt();
   const parse = md.inline.parse.bind(md.inline);
   md.inline.parse = (text, ...rest) => {
+    if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
     if (!IMAGE_START.test(text)) return;
     spend(text.length * marksIn(text), 0);
     parse(text, ...rest);
@@ -80,35 +88,57 @@ function imageParser(spend: Spend): MarkdownIt {
 export interface Written { texts: ReadonlyMap<string, string>; directives: ReadonlyMap<string, ReadonlySet<string>> }
 
 /** The files of the paper at `parent`, as export reads them, but no other
- *  from the disk. A small file can have thousands of includes of one, so each
- *  read of it after the first takes work, for its length too. */
-function sectionsIn(texts: Written['texts'], parent: string, spend: Spend): EmbedResolver {
+ *  from the disk. One spelled otherwise, as M.md for m.md, is that file where
+ *  the disk `folds` names, as on macOS and Windows; `onRespelled` says there
+ *  was one. A small file can have thousands of includes of one, so each read
+ *  of it after the first takes work, for its length too. */
+function sectionsIn(texts: Written['texts'], parent: string, spend: Spend, folds: boolean, onRespelled: () => void): EmbedResolver {
   const files = new Map([...texts].map(([path, text]) => [path ? resolve(dirname(parent), path) : parent, { text, again: undefined as Parameters<Spend> | undefined, read: !path }]));
-  // As macOS and Windows take a path (see key in imported-pictures.ts), but
-  // for those of two files, as i.md and \u0131.md, where the disk decides
-  const keyOf = (path: string) => path.normalize().toLowerCase().toUpperCase().normalize();
+  // See key in imported-pictures.ts. Windows takes the dots and spaces that end a name off.
+  const keyOf = (path: string) => (sep === '\\' ? path.replace(/[. ]+(?=\\|$)/g, '') : path).normalize().toLowerCase().toUpperCase().normalize();
   const spelled = new Map<string, string[]>();
   for (const path of files.keys()) spelled.set(keyOf(path), [...spelled.get(keyOf(path)) ?? [], path]);
   return {
-    resolveRelative: (base, path) => resolve(dirname(base), path),
-    readFile: path => {
-      const paths = files.has(path) ? [path] : spelled.get(keyOf(path)) ?? [];
-      if (paths.length > 1) spend(Infinity, 0);
-      const file = files.get(paths[0]);
+    resolveRelative: (base, relative) => {
+      const path = resolve(dirname(base), relative);
+      if (files.has(path)) return path;
+      const paths = spelled.get(keyOf(path));
+      // As a name Windows shortened, which can be any section's
+      if (paths ? paths.length > 1 || paths[0].toLowerCase() !== path.toLowerCase() : sep === '\\' && /~\d.*\.q?md$/i.test(path)) cannotTell(spend);
+      if (!paths) return path;
+      onRespelled();
+      return folds ? paths[0] : path;
+    },
+    readFile: (path, maxBytes, target) => {
+      const file = files.get(path);
+      // A section that import didn't write, which is there
+      if (!file && target !== undefined && !spelled.has(keyOf(path))) cannotTell(spend);
       if (!file) return null;
       if (file.read) spend(...file.again ??= [spaceSteps(file.text), marksIn(file.text) + file.text.length / 50]);
       file.read = true;
-      return Buffer.from(file.text);
+      const data = Buffer.from(file.text);
+      if (data.length > maxBytes!) cannotTell(spend);
+      return data;
+    },
+    rdsJson: () => undefined,
+    unread: {
+      table: directive => {
+        // Which export can show in an error, where CriticMarkup's ends count
+        if (Object.values(directive).some(value => /\{[-+~=>#/]|[-+~=<]\}/.test(String(value)))) cannotTell(spend);
+        // The table can have revisions, whose ends end one that starts before it
+        return '<table><tr><td>++} --} ~~} ==} <<}</td></tr></table>';
+      },
+      change: text => { if (EMBEDDED_TABLE.test(text)) cannotTell(spend); },
     },
   };
 }
 
 /** The images and other files the next export of the paper at `parent` reads
  *  in what import wrote, `texts`, with the text the document had `hidden` in
- *  it: the images' paths, from the paper's folder, and the absolute paths of
- *  the files that include and embed directives name, but for import's own,
- *  `directives`. Or undefined where import can't tell. */
-export function filesRead({ texts, directives }: Written, parent: string, hidden: readonly string[]): { images: Set<string>; files: Set<string> } | undefined {
+ *  it: the images' paths, from the paper's folder, but for undefined where
+ *  import can't tell, and the absolute paths of the files that include and
+ *  embed directives name, but for import's own, `directives`. */
+export function filesRead({ texts, directives }: Written, parent: string, hidden: readonly string[]): { images?: Set<string>; files: Set<string> } {
   const isOwn = (file: string, directive: string) => !!directives.get(posix.dirname(file))?.has(directive.trim());
   const holdsImage = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX));
   // Most papers have none, so aren't parsed for them
@@ -125,18 +155,22 @@ export function filesRead({ texts, directives }: Written, parent: string, hidden
     marks -= someMarks;
     if (steps < 0 || marks < 0) throw new RangeError('Too much to read');
   };
+  let files = new Set<string>();
   try {
     for (const text of hidden) spend(0, marksIn(text));
     for (const text of texts.values()) spend(spaceSteps(text), 0);
-    const images = holdsImage ? imagesRead(texts.get('')!, sectionsIn(texts, parent, spend), parent, imageParser(spend)) : new Set<string>();
-    // Where export's parser goes on past an error, as in a grid table
-    if (steps < 0 || marks < 0) return undefined;
-    const files = withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
-      .map(({ directive }) => resolve(dirname(parent), posix.dirname(file), directive.path)));
-    return { images, files: new Set(files) };
+    files = new Set(withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
+      .map(({ directive }) => resolve(dirname(parent), posix.dirname(file), directive.path))));
+    if (!holdsImage) return { images: new Set(), files };
+    let respelled = false;
+    const read = (folds: boolean) => imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, folds, () => { respelled = true; }), parent, imageParser(spend));
+    const images = read(true);
+    if (respelled) for (const image of read(false)) images.add(image);
+    // But where export's parser goes on past an error, as in a grid table
+    return steps < 0 || marks < 0 ? { files } : { images, files };
   } catch {
     // Too much, or the stack's end, which V8's regular expressions reach at
     // some millions of characters. Export fails there too, but import needn't.
-    return undefined;
+    return { files };
   }
 }

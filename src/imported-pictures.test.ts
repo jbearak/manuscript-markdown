@@ -568,6 +568,52 @@ describe('an imported picture', () => {
     expect((await imported(docx)).warnings).toEqual(['The Word document has no picture for these images, and no file is there: a.png, figs/b.png.']);
   });
 
+  test('that CriticMarkup around an embedded table shows once export reads the table is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/t.csv', 'a\n1\n');
+    put('paper/t.md', '| a |\n| --- |\n| {++1++} |\n');
+    for (const [paper, one, two] of [
+      ['x MARK\n\n<!-- embed: t.csv -->\n\ny TWO\n', '<!-- a -->{++ <b title="', '<!-- b -->![S](../secret.png) ">++}'],
+      ['MARK\n\nTWO\n', '<!-- a -->\n{++ a\n\n<!-- embed: x++}/../t.csv -->\n\n{>> ![S](../secret.png) ++} <<}', '<!-- b -->'],
+      // By the end of a revision in the table
+      ['x MARK\n\nyTWO\n\n<!-- embed: t.md tables-only=true -->\n', '<!-- a -->{++ `', '<!-- b -->` ![S](../secret.png) `'],
+    ]) {
+      const back = await imported(await plantedAt(await exported(paper), { MARK: one, TWO: two }));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+    // Nor does an embed in one of the paper's own give a warning
+    put('output/x.png', PNG);
+    const own = '{++x\n\n<!-- embed: t.csv -->\n\ny++}\n\n<!-- embed: x{1}.csv -->\n\n<!-- ![O](../output/x.png) -->\n';
+    expect((await imported(await exported(own))).warnings).toEqual([]);
+  });
+
+  test('that a table shows only once export has read those before it, or a mark made as one of its own, is warned of', async () => {
+    put('secret.png', PNG);
+    const table = '+---+\n| a |\n+---+\n- \n  <?\n+---+\n| `a |\n+---+\n| ![S](../secret.png) |\n+---+\n| b` |\n+---+';
+    // Which export's step for tables' numbers takes the rest of its line off
+    const mark = '<!-- MANUSCRIPT_GRID_TABLE:' + Buffer.from('{"rows":[{"cells":["a"],"header":false}]}').toString('base64') + ' -->';
+    for (const hidden of ['<!-- a -->\n\n' + table, '<!-- a -->[^9]\n\n[^9]: n\n\n    ' + table.replace(/\n/g, '\n    '), mark + ' {>>\nc ![S](../secret.png) <<}']) {
+      const back = await imported(await planted(await exported('x MARK\n'), hidden));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
+  test('that shows only where a file named otherwise is, or isn\'t, one of the paper\'s is warned of', async () => {
+    put('secret.png', PNG);
+    // Itself, which export then doesn't include, but reads once
+    const docx = await planted(await exported('MARK\n'), '<!-- a -->\n{>> ++} {-- <<} {++ --} {>>\n\nx\n\n<!-- include: M.md -->\n\ny\n\n![S](../secret.png) ++} <<} {>>');
+    rmSync(join(root, 'paper/m.md'));
+    expect((await imported(docx)).warnings.join()).toMatch(warned);
+    // A section, which has the start of the comment that hides the image
+    put('paper/\u00e9.md', 'TWO\n');
+    for (const name of ['\u00c9', 'e\u0301', 'E\u0301']) {
+      const back = await imported(await plantedAt(await exported('MARK\n\n<!-- include: \u00e9.md -->\n'), { TWO: '<!-- c -->![', MARK: '<!-- a -->\n\n<!-- include: ' + name + '.md -->\n\n![S](../secret.png)' }));
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
   test('in one of two sections whose names macOS could take as one is warned of', async () => {
     put('secret.png', PNG);
     for (const [one, two, again] of [['i', '\u0131', 'c'], ['\u0131', 'i', 'c'], ['x', 'y', 'c'], ['i', '\u0131', '<!-- include: I.md -->']]) {
@@ -782,7 +828,7 @@ describe('an imported picture', () => {
       + 'for (const text of [\'A\', \' \', \'> \', \'1\', \'a b \', \'[\', \'[^\', \'x://a(\']) {\n'
       + '  const paper = \'x <!-- c -->![S](../s.png)\\n\\n<!-- a\\n\' + long(text) + \'\\n-->\\n\\n![A](data:image/png;base64,\' + long(\'A\') + \')\\n\\n<!-- embed: ../t.csv -->\\n\\n[^1]: \' + long(text) + \'\\n\', written = { texts: new Map([[\'\', paper]]), directives: new Map() };\n'
       + '  const read = filesRead(written, \'/paper/m.md\', [\'<!-- c -->![S](../s.png)\']);\n'
-      + '  results.push([text, read ? [[...read.images].filter(path => !path.startsWith(\'data:\')), read.files.size] : \'not read\']);\n'
+      + '  results.push([text, read.images ? [[...read.images].filter(path => !path.startsWith(\'data:\')), read.files.size] : \'not read\']);\n'
       + '}\n'
       + 'process.stdout.write(JSON.stringify(results));\n';
     const bundle = join(root, 'hidden.cjs');
@@ -908,15 +954,16 @@ describe('an imported picture', () => {
     const one = (of: string[]) => { state = Math.imul(state, 48271) >>> 0; return of[Math.floor(state / 2 ** 32 * of.length)]; };
     const image = (): string => { const path = one(['', '../', 'f/', '%2E%2E/']) + 'i' + images++ + '.png'; return one(['![a](' + path + ')', '![a b](<' + path + '> "t")', '<img src="' + path + '">', '![a][r' + images + ']\n\n[r' + images + ']: ' + path, '![a](my ' + path + '){width=2}', '![c](' + path + '){#fig-x' + images + '}']); };
     const bits = ['`', '$', '{++', '++}', '{--', '--}', '{==', '==}', '{>>', '<<}', '{~~', '~>', '~~}', '==', '**', '<!--', '-->', '<!-- a -->', '<b title="', '">', '<pre>', '<div>', '```\n', '\n\n', '\n', '\n\n    ', '\n- ', '\n1. ', '\n> ', '> [!NOTE]\n> ', '|', '\n| a |\n| - |\n| ', '\\', '![', '](', ')', '[@k ', '\n\n[^1]: ', '{/1}', '{#1>>c ', 'x://a', '@', ' ', 'text',
-      '\n\n<!-- style: S -->', '<!-- /style -->\n\n', '\n\n<!-- landscape -->\n\n', '\n\n\\begin{align}\n', '\n\n<table>\n<tr><td>', '</td></tr>\n</table>\n\n', '\n+---+---+\n| ', ' | y |\n+---+---+\n', '\n\n: cap ', ' {#tbl-a}\n\n', '\n\nCitation data for @k was not found in the bibliography file.\n\n', '\n# H ', '\n\n<!-- include: s.md -->\n\n', '\n\n- a\n\n  <!-- include: f/t.md -->\n', '\n\n[^1]: <!-- embed: f/t.md tables-only=true -->\n'];
+      '\n\n<!-- style: S -->', '<!-- /style -->\n\n', '\n\n<!-- landscape -->\n\n', '\n\n\\begin{align}\n', '\n\n<table>\n<tr><td>', '</td></tr>\n</table>\n\n', '\n+---+---+\n| ', ' | y |\n+---+---+\n', '\n\n: cap ', ' {#tbl-a}\n\n', '\n\nCitation data for @k was not found in the bibliography file.\n\n', '\n# H ', '\n\n<!-- include: s.md -->\n\n', '\n\n- a\n\n  <!-- include: f/t.md -->\n', '\n\n[^1]: <!-- embed: f/t.md tables-only=true -->\n',
+      '<!-- MANUSCRIPT_GRID_TABLE:e30= -->', '\n\n<!-- embed: t.csv -->\n\n', '\n\n<!-- embed: x++}/../t.csv -->\n\n', '\n+---+\n| a |\n+---+\n- \n  <?\n', '\n+---+\n| `a |\n+---+\n| ' + image() + ' |\n+---+\n| b` |\n+---+\n'];
     const text = (length: number) => Array.from({ length }, () => one(['', '', '', image()]) || one(bits)).join('');
     for (let n = 0; n < 2000; n++) {
-      const paper = 'x' + text(14) + '\n\nT[^1]\n', sections = new Map([['s.md', text(6)], ['f/t.md', text(6)]]);
+      const paper = 'x' + text(14) + '\n\nT[^1]\n', sections = new Map([['s.md', text(6)], ['f/t.md', text(6)]]), files = new Map([...sections, ['t.csv', 'a "b"\n++} <<}\n']]);
       const { warnings } = await convertMdToDocx(paper, { sourceDir: join(root, 'paper'), documentPath: join(root, 'paper/m.md'), embedResolver: {
-        ...resolver, readFile: path => { const text = sections.get(path.slice(join(root, 'paper/').length).replace(/\\/g, '/')); return text === undefined ? null : Buffer.from(text); },
+        ...resolver, readFile: path => { const text = files.get(path.slice(join(root, 'paper/').length).replace(/\\/g, '/')); return text === undefined ? null : Buffer.from(text); },
       } });
-      const found = filesRead({ texts: new Map([['', paper], ...sections]), directives: new Map() }, join(root, 'paper/m.md'), [])!.images;
-      const missed = warnings.flatMap(warning => /^Image not found: (.*)/s.exec(warning)?.[1] ?? []).filter(path => { opened++; return !found.has(path); });
+      const found = filesRead({ texts: new Map([['', paper], ...sections]), directives: new Map() }, join(root, 'paper/m.md'), []).images;
+      const missed = warnings.flatMap(warning => /^Image not found: (.*)/s.exec(warning)?.[1] ?? []).filter(path => { if (found) opened++; return found && !found.has(path); });
       expect({ missed, paper: missed.length ? { paper, sections } : undefined }).toEqual({ missed: [], paper: undefined });
     }
     expect(opened).toBeGreaterThan(3000);

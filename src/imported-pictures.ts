@@ -165,9 +165,10 @@ const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(
 function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden, written }: UnembeddedImages, own: ReadonlySet<string>): string[] {
   if (hidden.length === 0) return [];
   const root = dirname(parent);
-  const read = filesRead(written, parent, hidden);
-  // Where import didn't look, it says to check all the text, that with images first
-  const unread = read ? others : [...new Set([...others, ...hidden.filter(text => /!\[|<img/i.test(text)), ...hidden])];
+  const { images, files } = filesRead(written, parent, hidden);
+  // Where import can't tell, it says to check all the text, that with images first
+  const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
+  const unread = images ? others : [...new Set([...others, ...shown.filter(text => /!\[|<img/i.test(text)), ...shown.length ? shown : hidden])];
   const isThere = (path: string) => {
     const file = resolve(root, path);
     return isForeignNetworkPath(file, root) ? undefined : existsSync(file);
@@ -178,7 +179,7 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   };
   const missing: string[] = [], outside: string[] = [];
   const said = new Set<string>();
-  for (const path of new Set([...unembedded, ...read?.images ?? []])) {
+  for (const path of new Set([...unembedded, ...images ?? []])) {
     if (/^(?:https?:|data:)/i.test(path)) continue; // as export reads a URL
     // Each file once, however it's spelled
     const file = resolve(root, path);
@@ -191,7 +192,7 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
     else continue;
     said.add(file);
   }
-  const named = [...read?.files ?? []].filter(path => isOutside(path) && isThere(path)).map(path => relative(root, path).replace(/\\/g, '/'));
+  const named = [...files].filter(path => isOutside(path) && isThere(path)).map(path => relative(root, path).replace(/\\/g, '/'));
   return [
     ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],

@@ -103,6 +103,10 @@ export interface EmbedResolver {
    *  there's none (see rds-values.ts); undefined where the file isn't
    *  there. Without this, R is off. */
   rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
+  /** For import, which reads no table's file (see hidden-text.ts): HTML in
+   *  place of the error for one that isn't there, and, where there are
+   *  sections, a look at each change's text (see changesAcrossSections) */
+  unread?: { table(directive: EmbedDirective): string; change(text: string): void };
 }
 
 /** The Markdown file and the line in it, from 0, that a line of the
@@ -136,7 +140,7 @@ export interface EmbedOptions {
   origins?: LineOrigin[];
 }
 
-/** What a document's embeds may still do: write `left` cells and line
+/** What a document's tables, or its sections, may still do: write `left` cells and line
  *  breaks, read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given),
  *  and write `text` characters of Markdown and cell text (MAX_DOCUMENT_EMBED_TEXT) */
 export interface EmbedBudget {
@@ -653,7 +657,7 @@ function sectionProse(text: string, indent: string): Array<{ from: number; to: n
  * file. A boundary is between lines in preview and a hidden line of its
  * own in Word. Joining that line into the revision would print its ID.
  * Keep all line ends for preview scroll sync and file-relative links. */
-function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
+function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean, onChange?: (text: string) => void): string {
   if (!boundaries.length || !src.includes('{')) return src;
   const state = { src: maskFrontmatter(src), posMax: src.length };
   const starts = criticSpanStarts(state.src);
@@ -670,6 +674,7 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
   for (const start of starts) {
     const span = criticSpanAt(state, start);
     if (!span || !('contentStart' in span) || start < copied) continue;
+    onChange?.(src.slice(start, span.end));
     while (next < cuts.length && cuts[next].start < span.contentStart) next++;
     if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
 
@@ -750,8 +755,8 @@ function fileIdentity(path: string): string | undefined {
 /**
  * Assemble one manuscript. A table has its own index for import. Every
  * line of a Markdown section (including its children) belongs to the
- * directive's line in the parent for preview scroll sync. All reads share
- * the document's budget, including embeds in notes.
+ * directive's line in the parent for preview scroll sync. All tables share
+ * one budget, and all sections another, including embeds in notes.
  */
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
@@ -773,7 +778,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   // reads fresh files. A workbook's cells take about as much as its bytes,
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
-    resolver, budget, maxDtaFileSize: options?.maxDtaFileSize,
+    resolver, budget, sections: { ...budget }, maxDtaFileSize: options?.maxDtaFileSize,
     active: new Set(), markdownCount: 0, addedBlockEnds: 0,
     workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
   };
@@ -881,7 +886,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   for (const label of duplicates) warnings.push('The paper defines [^' + label + '] more than once. Only the last definition is used.');
   sourceLines.push(lineCount(source));
   let output = result.join('\n');
-  if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown);
+  if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown, resolver.unread?.change);
   // An initial thematic break from a section can look like YAML once
   // another section supplies a closing rule. Four dashes stay a rule.
   if (!frontmatterRange(source)) {
@@ -894,7 +899,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 interface EmbedContext {
   resolver: EmbedResolver;
   maxDtaFileSize?: number;
+  /** What tables may still do, and sections, whose own it is so that which
+   *  export reads doesn't turn on the tables' files, which import can't see
+   *  (see hidden-text.ts) */
   budget: EmbedBudget;
+  sections: EmbedBudget;
   workbooks: LruCache<string, CachedWorkbook>;
   active: Set<string>;
   markdownCount: number;
@@ -960,8 +969,10 @@ function errorHtml(message: string): string {
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
 
 function resolveEmbed(context: EmbedContext, documentPath: string, directive: EmbedDirective): ResolvedEmbed {
-  const { resolver, budget, workbooks, active, maxDtaFileSize } = context;
+  const { resolver, workbooks, active, maxDtaFileSize } = context;
   const full = isMarkdownEmbed(directive);
+  const budget = full ? context.sections : context.budget;
+  const notFound = () => !full && resolver.unread ? { html: resolver.unread.table(directive) } : embedError(directive, 'file not found');
   if (full && ++context.markdownCount > MAX_MARKDOWN_EMBEDS) return embedError(directive, 'too many Markdown sections');
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
@@ -994,7 +1005,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
   // the largest .dta, where a setting allows a larger one
-  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (maxDtaFileSize ?? 0)) };
+  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, full ? 0 : 2 * (maxDtaFileSize ?? 0)) };
   const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
@@ -1006,7 +1017,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   let file = absolutePath;
   if (ext === '.rds' && !cached) {
     const json: RdsJson | undefined = resolver.rdsJson ? resolver.rdsJson(absolutePath, 'tables') : rdsBlocked('off', absolutePath, 'tables');
-    if (!json) return embedError(directive, 'file not found');
+    if (!json) return notFound();
     if ('message' in json) return json.pending ? { error: json.message } : embedError(directive, json.message);
     file = json.file;
   }
@@ -1017,7 +1028,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');
   }
 
-  if (!data) return embedError(directive, 'file not found');
+  if (!data) return notFound();
 
   try {
     if ('table' in data) {

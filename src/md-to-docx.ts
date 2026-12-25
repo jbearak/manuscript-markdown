@@ -5166,26 +5166,11 @@ export function citationKeysAsExported(
 }
 
 /** The paths, from the paper's folder, of the images export reads in
- *  `source`, whose sections `embedResolver` has: as convertMdToDocx reads the
- *  document, in the same steps, but the one that formats tables' numbers, so
- *  import can tell what the next export opens (see hidden-text.ts, whose
- *  `parser` skips text without images). imported-pictures.test.ts checks the
- *  two against each other. */
+ *  `source`, whose sections `embedResolver` has, so that import can tell what
+ *  the next export opens (see hidden-text.ts, whose `parser` skips text
+ *  without images). imported-pictures.test.ts checks it against export. */
 export function imagesRead(source: string, embedResolver: EmbedResolver, documentPath: string, parser?: MarkdownIt): Set<string> {
-  const embeds = HAS_EMBED.test(source) ? preprocessEmbedsTracked(source, embedResolver, documentPath, 0, { trackMarkdown: true }) : undefined;
-  const written = embeds?.output ?? normalizeNewlines(source);
-  const markers = new Map((embeds?.markdownEmbeds?.sections ?? []).flatMap(({ id }) => [[sectionMarker(id), {}], [sectionMarker(id, true), {}]]));
-  const closing = closingFenceAtEnd(maskFrontmatter(written));
-  const markdown = closing ? written.slice(0, closing.end) + closing.fence : written;
-  const { body } = parseFrontmatter(markdown);
-  const missing = missingKeyNoteLines(body);
-  const bodyStart = lineCount(markdown.slice(0, markdown.length - body.length)) - 1;
-  const lines: string[] = [], bodyLines: LineMap = [];
-  body.split('\n').forEach((line, k) => { if (!missing?.has(k)) { lines.push(line); bodyLines.push(k + bodyStart); } });
-  const { cleaned, definitions, lines: cleanedLines, starts } = extractFootnoteDefinitions(lines.join('\n'));
-  bodyLines.push(lineCount(written));
-  const tokens = parseMd(cleaned, undefined, false, embeds && { text: written, lines: throughLines(cleanedLines, bodyLines), folders: embeds.folders, markers },
-    undefined, undefined, false, 0, parser);
+  const { tokens, footnoteDefs, readNote } = readMarkdown(source, { embedResolver, documentPath }, parser);
   const paths = new Set<string>();
   const visit = (runs: MdRun[] = []): void => {
     for (const run of runs) {
@@ -5201,16 +5186,7 @@ export function imagesRead(source: string, embedResolver: EmbedResolver, documen
     }
   };
   visitAll(tokens);
-  for (const [label, note] of definitions) {
-    // As export has the folders of a note's lines, only with a section
-    const folders: SectionFolders = new Map();
-    const noteLines = sameLines(lineCount(note));
-    for (const line of noteLines) {
-      const folder = embeds?.folders?.get(bodyLines[starts.get(label)! + line]);
-      if (folder) folders.set(line, folder);
-    }
-    visitAll(parseMd(note, undefined, false, embeds?.markdownEmbeds && { text: note, lines: noteLines, folders, markers }, linkDefinitionsOf.get(tokens), undefined, true, 0, parser));
-  }
+  for (const label of footnoteDefs.keys()) visitAll(readNote(label));
   return paths;
 }
 
@@ -5281,10 +5257,10 @@ const MAX_DOCUMENT_IMAGE_BYTES = 512 * 1_048_576;
 /** The longest template sectPr export copies into its sections (see convertMdToDocx) */
 export const MAX_TEMPLATE_SECTPR = 8192;
 
-export async function convertMdToDocx(
-  source: string,
-  options?: MdToDocxOptions
-): Promise<MdToDocxResult> {
+/** How export reads the Markdown, up to its blocks: `tokens`, and with
+ *  `readNote`, those of a note. Import has it read what it wrote (see
+ *  imagesRead), with a `parser` of its own. */
+function readMarkdown(source: string, options?: Pick<MdToDocxOptions, 'embedResolver' | 'documentPath' | 'maxDtaFileSize'>, parser?: MarkdownIt) {
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
   const normalized = normalizeNewlines(source);
@@ -5309,24 +5285,6 @@ export async function convertMdToDocx(
   const markdown = closing ? written.slice(0, closing.end) + closing.fence : written;
   // Parse frontmatter for CSL style and other metadata
   const { metadata: frontmatter, body, fieldOrder, warnings: frontmatterWarnings } = parseFrontmatter(markdown);
-  // Where the frontmatter has keys export reads nothing from, as Pandoc's
-  // or Quarto's, where they are among those it reads, for import
-  const unusedFrontmatter = frontmatterLayout(markdown);
-  // Count blank lines between frontmatter closing --- and body content.
-  // parseFrontmatter strips the closing line's end; the line ends left at
-  // the body's start are the blank lines
-  const hadFrontmatter = body !== markdown;
-  const frontmatterBlankLines = hadFrontmatter
-    ? (body.match(/^\n*/)?.[0] ?? '').length
-    : -1; // -1 means no frontmatter present
-  const fontOverrides = resolveFontOverrides(frontmatter);
-  const isInsetMode = frontmatter.codeBackgroundColor === 'none' || frontmatter.codeBackgroundColor === 'transparent';
-  const codeBlockConfig: CodeBlockConfig = {
-    insetMode: isInsetMode,
-    background: !isInsetMode && frontmatter.codeBackgroundColor && /^[0-9A-Fa-f]{6}$/.test(frontmatter.codeBackgroundColor) ? frontmatter.codeBackgroundColor : undefined,
-    codeFontColor: frontmatter.codeFontColor,
-    codeBlockInset: frontmatter.codeBlockInset,
-  };
   // Strip previously-generated "Citation data for @key was not found" paragraphs
   // (see missingKeyNoteLines)
   const bodyParts = body.split(/(\n)/);
@@ -5335,8 +5293,11 @@ export async function convertMdToDocx(
     // A note's line, and the line end after it
     .filter((_part, k) => !notes?.has((k - k % 2) / 2))
     .join('');
-  const trailingBlankLines = /\n{3,}$/.exec(joinedBody);
-  const bodyStripped = joinedBody.replace(/\n{3,}$/, '\n'); // trim trailing excess blank lines from removed block
+  // Not by a pattern, which would go over each run of blank lines from each of its lines
+  let textEnd = joinedBody.length;
+  while (joinedBody[textEnd - 1] === '\n') textEnd--;
+  const trailingBlankLines = joinedBody.length - textEnd >= 3;
+  const bodyStripped = trailingBlankLines ? joinedBody.slice(0, textEnd) + '\n' : joinedBody; // trim trailing excess blank lines from removed block
   // For each line of the body as it goes to parseMd, and one past the last,
   // the line of the Markdown it comes from (see line-map.ts), after the
   // frontmatter, without the notes' lines, the notes' definitions, and the
@@ -5351,7 +5312,7 @@ export async function convertMdToDocx(
     partStart += part.length;
   });
   if (noteLineEdits.length > 0) bodyLines = throughLines(linesAfterEdits(body, noteLineEdits), bodyLines);
-  if (trailingBlankLines) bodyLines = throughLines(linesAfterEdits(joinedBody, [{ start: trailingBlankLines.index, end: joinedBody.length, text: '\n' }]), bodyLines);
+  if (trailingBlankLines) bodyLines = throughLines(linesAfterEdits(joinedBody, [{ start: textEnd, end: joinedBody.length, text: '\n' }]), bodyLines);
 
   // Extract footnote definitions before markdown parsing
   const { cleaned: bodyWithoutFootnotes, definitions: footnoteDefs, lines: withoutFootnotesLines, starts: noteStarts } = extractFootnoteDefinitions(bodyStripped);
@@ -5407,11 +5368,40 @@ export async function convertMdToDocx(
   // lines read as blank, which a comment or fence that starts the body
   // counted in the blank lines before it: import puts those nowhere at the
   // document's start, but between two fences where it writes another first
-  const bodyStartLine = hadFrontmatter
+  const bodyStartLine = body !== markdown
     ? (markdown.slice(0, markdown.length - body.length) + (body.match(/^\n*/) ?? [''])[0]).split('\n').length - 1
     : 0;
-  const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers },
-    undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
+  const tokens = parseMd(bodyForParsing, parser ? undefined : parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers },
+    undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine, parser);
+  const readNote = (label: string, warnings?: string[]) => parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false,
+    noteSources.get(label), linkDefinitionsOf.get(tokens), unformattedNotes.get(label), true, 0, parser);
+  return { normalized, written, manuscript, markers, markdown, frontmatter, body, fieldOrder, frontmatterWarnings, bodyWithoutFootnotes, footnoteDefs, parseWarnings, embedDirectives, tokens, readNote };
+}
+
+export async function convertMdToDocx(
+  source: string,
+  options?: MdToDocxOptions
+): Promise<MdToDocxResult> {
+  const { normalized, written, manuscript, markers, markdown, frontmatter, body, fieldOrder, frontmatterWarnings, bodyWithoutFootnotes, footnoteDefs, parseWarnings, embedDirectives, tokens, readNote }
+    = readMarkdown(source, options);
+  // Where the frontmatter has keys export reads nothing from, as Pandoc's
+  // or Quarto's, where they are among those it reads, for import
+  const unusedFrontmatter = frontmatterLayout(markdown);
+  // Count blank lines between frontmatter closing --- and body content.
+  // parseFrontmatter strips the closing line's end; the line ends left at
+  // the body's start are the blank lines
+  const hadFrontmatter = body !== markdown;
+  const frontmatterBlankLines = hadFrontmatter
+    ? (body.match(/^\n*/)?.[0] ?? '').length
+    : -1; // -1 means no frontmatter present
+  const fontOverrides = resolveFontOverrides(frontmatter);
+  const isInsetMode = frontmatter.codeBackgroundColor === 'none' || frontmatter.codeBackgroundColor === 'transparent';
+  const codeBlockConfig: CodeBlockConfig = {
+    insetMode: isInsetMode,
+    background: !isInsetMode && frontmatter.codeBackgroundColor && /^[0-9A-Fa-f]{6}$/.test(frontmatter.codeBackgroundColor) ? frontmatter.codeBackgroundColor : undefined,
+    codeFontColor: frontmatter.codeFontColor,
+    codeBlockInset: frontmatter.codeBlockInset,
+  };
   promoteMermaidDiagrams(tokens, parseWarnings, frontmatter.diagramFont);
 
   // Number quote groups and collect the source spacing parseMd recorded on them
@@ -5787,8 +5777,7 @@ export async function convertMdToDocx(
   for (let k = 0; k < noteQueue.length; k++) {
     const label = noteQueue[k];
     const warnings: string[] = [];
-    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, noteSources.get(label), linkDefinitionsOf.get(tokens),
-      unformattedNotes.get(label), true);
+    const noteBody = readNote(label, warnings);
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
     for (const item of reachedIn(noteBody, { inNoteBody: true })) {

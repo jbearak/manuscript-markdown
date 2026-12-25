@@ -127,8 +127,8 @@ function makeTestResolver(files: Record<string, string | Uint8Array>): EmbedReso
 }
 
 describe('preprocessEmbeds', () => {
-  it('counts the lines and text of nested sections in the same budget as tables', () => {
-    const parent = '<!-- include: intro.md -->\n\n<!-- embed: last.csv -->';
+  it('counts the lines and text of nested sections in one budget, and tables in another', () => {
+    const parent = '<!-- embed: last.csv -->\n\n<!-- embed: last.csv -->\n\n<!-- include: intro.md -->\n\n<!-- embed: last.csv -->\n\n<!-- embed: last.csv -->';
     const first = 'Intro.\n\n<!-- embed: part.md -->';
     const resolver = makeTestResolver({
       '/doc/intro.md': first, '/doc/part.md': 'This\nwill\nnot fit.', '/doc/last.csv': 'End.',
@@ -137,10 +137,10 @@ describe('preprocessEmbeds', () => {
     const output = preprocessEmbeds(parent, resolver, '/doc/paper.md', { cellBudget });
     expect(output).toContain('Intro.');
     expect(output).toContain('could not embed part.md');
-    expect(output).toContain('cells and line breaks');
-    expect(output).toContain('End.');
+    expect(output.match(/End\./g)).toHaveLength(3);
+    expect(output.match(/could not embed last\.csv.*cells and line breaks/g)).toHaveLength(1);
     expect(cellBudget.left).toBe(0);
-    expect(cellBudget.text).toBe(100 - first.length - 'End.'.length);
+    expect(cellBudget.text).toBe(100 - 3 * 'End.'.length);
   });
 
   it('reads no file of a format none reads, nor one larger than its limit', () => {

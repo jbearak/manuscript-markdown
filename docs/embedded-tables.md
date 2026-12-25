@@ -344,4 +344,4 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Table not found (.rds) | Error | `it has no table "<name>"`, with the names it has |
 | R isn’t allowed to run, or can’t read the .rds file | Error | Why, and what to do |
 | R is still reading the .rds file | Info | `Reading <file> with R…` |
-| The document's embeds exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |
+| The document's embedded tables exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |

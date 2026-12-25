@@ -824,7 +824,7 @@ Use distinct note labels, caption labels and comment IDs across files. Export wa
 
 Paths are relative to the file containing the directive. Sections may include other Markdown files and data tables. A directive in frontmatter, a code example or a literal HTML block stays inactive. The preview reports missing files and circular includes at the directive. Export warns and keeps the unresolved directive for import, a shortcode as `<!-- include: -->`. Nesting is limited to 32 levels and a manuscript may include up to 4,096 Markdown sections.
 
-All included files share the document’s limits of 64 million characters and 200,000 table cells and line breaks combined. A line break in a Markdown section counts toward the latter limit.
+All included files share limits of 64 million characters and 200,000 line breaks. The document’s embedded tables don’t count toward these. They have limits of their own (see [Embedded tables](embedded-tables.md)).
 
 Word import restores the parent directives and writes the edited sections separately, keeping existing files. Import warns and keeps the manuscript together in one file if the section markers are incomplete, a path leads outside the output folder, or a file or directory name starts with a dot. See [Writing a paper in separate files](guides/research-paper.md#writing-a-paper-in-separate-files) for an example.
 
