@@ -106,9 +106,11 @@ describe('a page break', () => {
   });
 
   test('in a change has no line end after it in Word, which would start the next page with an empty line', async () => {
-    for (const lineEnd of ['\n', '  \n', '\n\n']) {
-      const { xml } = await bodyOf('{++' + BREAK + lineEnd + '++}');
-      expect(xml).toMatch(/<w:ins [^>]*><w:r>(?:(?!<w:t|<w:br\/>|<\/w:p>)[^])*<w:br w:type="page"\/>(?:(?!<w:t|<w:br\/>)[^])*<\/w:p>/);
+    for (const lineEnd of ['\n', '  \n', '\n\n', '\\\n']) for (const change of ['{++' + BREAK + lineEnd + '++}', BREAK + '{++' + lineEnd + '++}', '{--' + lineEnd + '--}' + BREAK, '{==' + lineEnd + '==}{>>why<<}' + BREAK]) {
+      const { xml, docx } = await bodyOf(change);
+      const paragraph = xml.slice(xml.lastIndexOf('<w:p>', xml.indexOf('w:type="page"')), xml.indexOf('</w:p>', xml.indexOf('w:type="page"')));
+      expect(paragraph.replace(/<w:t(?: [^>]*)?><\/w:t>|<w:delText(?: [^>]*)?><\/w:delText>/g, '')).not.toMatch(/<w:t[ >]|<w:delText|<w:br\/>/);
+      expect((await convertDocx(docx)).markdown).toContain(BREAK);
     }
   });
 

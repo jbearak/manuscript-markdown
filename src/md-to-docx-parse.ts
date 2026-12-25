@@ -3005,7 +3005,11 @@ function markPageBreaks(tokens: MdToken[]): void {
     // next page with an empty line, and import reads a line break with it as
     // text. A line end between the break and a comment stays, as a space.
     for (const run of lineBreaks) run.type = 'softbreak';
-    for (const change of changes) change.innerRuns = change.innerRuns!.filter(run => run.type !== 'softbreak');
+    for (const change of changes) {
+      change.innerRuns = change.innerRuns!.filter(run => run.type !== 'softbreak');
+      // Where none are left, Word would get its source
+      if (change.innerRuns.length === 0) change.text = '';
+    }
   }
 }
 
