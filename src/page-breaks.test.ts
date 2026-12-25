@@ -78,6 +78,7 @@ describe('a page break', () => {
     ['in a table', '| a |\n| --- |\n| ' + BREAK + ' |'],
     ['in a note', 'a[^1]\n\n[^1]: b\n\n    ' + BREAK],
     ['beside a no-break space', BREAK + '&nbsp;'],
+    ['beside a <br>', BREAK + '<br>'],
     ['in place of text', '{~~' + BREAK + '~>text~~}'],
     ['in place of a comment', '{~~' + BREAK + '~>{#1>>c<<}~~}'],
     ['on a line of a heading in a change', '# {++A\n' + BREAK + '++}'],
@@ -91,7 +92,11 @@ describe('a page break', () => {
     expect(scanValues(markdown)[0].problem).toContain('page break only');
   });
 
-  test.each(['{--\n' + BREAK + '\n\n--}', '{++\n' + BREAK + '\n++}', '{--One.\n\n' + BREAK + '\n--}'])('is one on a line of its own in the change %j, in the preview too', async markdown => {
+  test.each([
+    '{--\n' + BREAK + '\n\n--}', '{++\n' + BREAK + '\n++}', '{--One.\n\n' + BREAK + '\n--}', '{==' + BREAK + '\n\n==}{>>why<<}',
+    'One.\n\n{--  \n' + BREAK + '\n--}', '{++' + BREAK + '  \n++}', '**' + BREAK + '**\\\n<b></b>',
+    ...['{--\n' + BREAK + '\n--}', '{>>c<<}\n' + BREAK].map(body => '---\nbreaks: true\n---\n\n' + body),
+  ])('is one with a line end beside it, as in %j, in the preview too', async markdown => {
     const { xml, warnings, docx } = await bodyOf(markdown);
     expect(pageBreaks(xml)).toBe(1);
     expect(warnings).toEqual([]);
@@ -113,18 +118,22 @@ describe('a page break', () => {
 describe('the preview and export find the same page breaks', () => {
   const PIECES = [
     BREAK, BREAK, BREAK, '\n\n', '\n\n', '\n', ' ', 'a', '{++', '++}', '{--', '--}', '{==', '==}', '==', '{>>c<<}', '{>>', '<<}',
-    '{~~', '~>', '~~}', '{#1}', '{/1}', '{#1>>c<<}', '<!-- c -->', '**', '> ', '- ', '# ', '\\', '`', '<b>', '</b>', '[', '](u)', '&nbsp;', '&#32;',
+    '  \n', '\\\n', '<br>', '{~~', '~>', '~~}', '{#1}', '{/1}', '{#1>>c<<}', '<!-- c -->', '**', '> ', '- ', '# ', '\\', '`', '<b>', '</b>', '[', '](u)', '&nbsp;', '&#32;',
   ];
   const countRuns = (runs: MdRun[] = []): number => runs.reduce((sum, run) => sum + (run.value?.pageBreak && !run.value.problem ? 1 : 0)
     + countRuns(run.innerRuns) + countRuns(run.oldRuns) + countRuns(run.newRuns), 0);
   test('in any text', () => {
     const md = createMarkdownItWithPlugin();
-    fc.assert(fc.property(fc.array(fc.constantFrom(...PIECES), { maxLength: 9 }), pieces => {
+    fc.assert(fc.property(fc.array(fc.constantFrom(...PIECES), { maxLength: 9 }), fc.boolean(), (pieces, breaks) => {
       const markdown = deLazifyBlockquotesWithLines(pieces.join('')).output;
       // Not a substitution over a blank line, which each splits into
       // paragraphs in its own way where a side has no text
       fc.pre(!/\{~~(?:(?!~~\})[\s\S])*\n[ \t]*\n/.test(markdown));
-      const exported = parseMd(markdown).reduce((sum, token) => sum + countRuns(token.runs), 0);
+      // Nor a highlight over one in a heading, which only the preview
+      // splits, or bold with a change over one, whose ** each pairs apart
+      fc.pre(!/# .*\{==(?:(?!==\})[\s\S])*\n[ \t]*\n/.test(markdown));
+      fc.pre(!markdown.includes('**') || !/\{(?:==(?:(?!==\})[\s\S])*|\+\+(?:(?!\+\+\})[\s\S])*|--(?:(?!--\})[\s\S])*)\n[ \t]*\n/.test(markdown));
+      const exported = parseMd(markdown, undefined, breaks).reduce((sum, token) => sum + countRuns(token.runs), 0);
       expect(md.render(markdown).split('manuscript-markdown-page-break').length - 1).toBe(exported);
     }), { numRuns: 5000 });
   }, 60_000);

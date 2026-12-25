@@ -2965,7 +2965,8 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
  * Makes the page break's shortcode in each paragraph at the top level that
  * shows nothing else one, which has no problem and which Word gets as a
  * page break (see valueFieldXml). A tracked change, a comment or its range,
- * or formatting, which shows nothing of it, can hold it. The preview finds the same ones (see pageBreaksRule in
+ * or formatting, which shows nothing of it, can hold it, and a line end be
+ * beside it. The preview finds the same ones (see pageBreaksRule in
  * manuscript-markdown-plugin.ts). It stays a run of its paragraph, so all
  * that counts paragraphs, as a style block or an indent's record, counts it
  * as the paragraph Word has.
@@ -2974,7 +2975,9 @@ function markPageBreaks(tokens: MdToken[]): void {
   for (const token of tokens) {
     if (token.type !== 'paragraph' || token.listContinuation) continue;
     const breaks: NonNullable<MdRun['value']>[] = [];
-    // Whether `runs` show nothing but page breaks, which go in `breaks`
+    const lineBreaks: MdRun[] = [];
+    // Whether `runs` show nothing but page breaks, which go in `breaks`, and
+    // line breaks, which go in `lineBreaks`
     const showsNoOther = (runs: MdRun[]): boolean => runs.every(run => {
       switch (run.type) {
         case 'text':
@@ -2984,11 +2987,20 @@ function markPageBreaks(tokens: MdToken[]): void {
           breaks.push(run.value);
           return true;
         case 'critic_add': case 'critic_del': case 'critic_highlight': return !!run.innerRuns && showsNoOther(run.innerRuns);
+        case 'hardbreak':
+          // Not a <br>, a line someone asked for
+          if (run.htmlBreak) return false;
+          lineBreaks.push(run);
+          return true;
         case 'softbreak': case 'html_comment': case 'critic_comment': case 'comment_range_start': case 'comment_range_end': case 'comment_body_with_id': return true;
         default: return false;
       }
     });
-    if (showsNoOther(token.runs) && breaks.length === 1) delete breaks[0].problem;
+    if (!showsNoOther(token.runs) || breaks.length !== 1) continue;
+    delete breaks[0].problem;
+    // Beside a page break in Word, a line break would be a line of its own
+    // after it, and import reads the two as text
+    for (const run of lineBreaks) run.type = 'softbreak';
   }
 }
 
