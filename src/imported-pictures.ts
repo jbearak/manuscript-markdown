@@ -3,7 +3,7 @@
 // Markdown, whose files the preview shows and export copies into a .docx
 // that may go back to its sender, names a file only where that file holds
 // the picture already, or import writes it there.
-import { existsSync, statSync } from 'fs';
+import { existsSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
 import { filesRead, type Written } from './hidden-text';
@@ -192,7 +192,9 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
     else continue;
     said.add(file);
   }
-  const named = [...files].filter(path => isOutside(path) && isThere(path)).map(path => relative(root, path).replace(/\\/g, '/'));
+  // Also by a link in the folder, which hidden text can name as any file
+  const leadsOut = (path: string) => { try { return isOutside(path) || isOutside(relative(realpathSync.native(root), realpathSync.native(path))); } catch { return false; } };
+  const named = [...files].filter(path => isThere(path) && leadsOut(path)).map(path => relative(root, path).replace(/\\/g, '/'));
   return [
     ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],

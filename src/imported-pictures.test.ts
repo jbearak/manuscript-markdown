@@ -474,6 +474,19 @@ describe('an imported picture', () => {
     expect([...back.markdownFiles!.values()]).toEqual([section]);
   });
 
+  // Windows needs a permission to make a symbolic link
+  test.skipIf(process.platform === 'win32').each(['<!-- include: link.md -->', '<!-- include: linked/secret.md -->', '<!-- embed: link.csv -->', '<!-- embed: link.md tables-only=true -->'])('beside a hidden directive, %s, that names a file outside the folder by a link in it is warned of by it', async directive => {
+    put('secret.md', '| SECRET |\n| - |\n| 1 |\n');
+    put('secret.csv', 'a\nSECRET\n');
+    for (const name of ['secret.md', 'secret.csv']) symlinkSync(join(root, name), join(root, 'paper', name.replace('secret', 'link')));
+    symlinkSync(root, join(root, 'paper/linked'));
+    for (const paper of ['MARK\n', 'MARK\n\n![A](a.png)\n']) {
+      const back = await imported(await planted(await exported(paper), '<!-- a -->\n\n' + directive));
+      expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toContain('SECRET');
+      expect(back.warnings.join()).toMatch(/hides text that names these files outside the paper's folder, .*(?:link|secret)\.(?:md|csv)/);
+    }
+  });
+
   test.each(['<!-- include: ../secret.md -->', '<!-- embed: ../secret.csv -->', '<!-- embed: "../secret.csv" -->', '<!-- include: \'../secret.md\' -->', '<!-- embed: x --><!-- /../../secret.csv -->', '<!-- embed: "../secret.csv -->', '<!-- embed: ' + './'.repeat(3000) + '../secret.csv -->', '<!-- embed:\u00A0../secret.csv -->',
     '<img alt="\n    <!-- include: ../secret.md -->\n" src="a.png">\u200B', '![`x\n    <!-- embed: ../secret.csv -->\n`](a.png)\u200B'])('beside a hidden directive, %s, that names a file outside the folder is warned of by it', async directive => {
     put('secret.md', 'SECRET\n');
@@ -651,17 +664,67 @@ describe('an imported picture', () => {
     put('shared/t.md', cells);
     for (const embed of ['t.md tables-only=true', '../shared/t.md tables-only=true']) {
       const docx = await exported('MARK\n\n<!-- embed: ' + embed + ' -->\n');
-      const back = await imported(await planted(docx, '<!-- a -->\n\n[map]: ../secret.png'));
-      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
-      expect(back.warnings.join()).toMatch(warned);
+      for (const path of ['../secret.png', 'mailto:/../../secret.png']) {
+        const back = await imported(await planted(docx, '<!-- a -->\n\n[map]: ' + path));
+        expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+        expect(back.warnings.join()).toMatch(warned);
+      }
       expect((await imported(await planted(docx, '<!-- [map]: ../secret.png -->'))).warnings).toEqual([]);
     }
   });
 
+  test('that a table\'s file in the paper\'s folder has gives no warning, though it was made again since', async () => {
+    for (const name of ['t.md', 't.qmd']) {
+      put('output/x.png', PNG);
+      put('paper/a.png', PNG);
+      put('paper/' + name, '| a |\n| - |\n| 1 |\n\n<table>\n<tr><td>\n\n![Map](../output/x.png)\n\n</td></tr>\n</table>\n');
+      const docx = await exported('<!-- a note -->\n\n<!-- embed: ' + name + ' tables-only=true -->\n\n![A](a.png)\n');
+      put('output/x.png', OTHER);
+      expect((await imported(docx)).warnings.filter(warning => /Check/.test(warning))).toEqual([]);
+    }
+  });
+
+  test('that a table\'s file has by a link it defines itself gives no warning, beside one out of the folder', async () => {
+    put('output/x.png', PNG);
+    put('paper/figs/t.md', '| a |\n| - |\n| 1 |\n\n<table>\n<tr><td>\n\n![Map][map]\n\n[map]: ../../output/x.png\n\n</td></tr>\n</table>\n');
+    put('shared/t.md', '| a |\n| - |\n| 1 |\n');
+    put('paper/figs/1.md', 'x <!-- a note -->\n\n<!-- embed: t.md tables-only=true -->\n');
+    for (const paper of ['<!-- embed: figs/t.md tables-only=true -->', '<!-- include: figs/1.md -->']) {
+      const docx = await exported('<!-- a note -->\n\n' + paper + '\n\n<!-- embed: ../shared/t.md tables-only=true -->\n');
+      expect((await imported(docx)).warnings.filter(warning => /Check/.test(warning))).toEqual([]);
+    }
+  });
+
+  test('in a list that a table\'s file with no tables leaves open is warned of, though the document names it for a table of its own', async () => {
+    put('secret.png', PNG);
+    put('paper/t.md', '| a |\n| - |\n| 1 |\n');
+    put('shared/README.md', 'No tables.\n');
+    put('paper/README.md', 'No tables.\n');
+    for (const name of ['README.md', '../shared/README.md']) {
+      const embed = '<!-- embed: ' + name + ' tables-only=true -->';
+      const docx = await edited(await exported('MARK\n\n<!-- embed: t.md tables-only=true -->\n'), async (zip, xml) => {
+        zip.file('docProps/custom.xml', (await zip.file('docProps/custom.xml')!.async('string')).replaceAll('t.md', name));
+        return xml;
+      });
+      const back = await imported(await planted(docx, '<!-- a -->\n\n- x\n\n' + embed + '\n\n    ![S](../secret.png)'));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+    // Nor does one that has them give a warning, in a list with more after it
+    put('shared/t.md', '| a |\n| - |\n| 1 |\n');
+    for (const name of ['t.md', '../shared/t.md']) {
+      const paper = 'x <!-- a note -->\n\n- y\n\n  <!-- embed: ' + name + ' tables-only=true -->\n\n  z\n\n![O](https://e.com/a.png)\n';
+      expect((await imported(await exported(paper))).warnings).toEqual([]);
+    }
+  });
+
   test('that thousands of images have the long path of is looked for in seconds, or said to need a check', async () => {
-    const hidden = '<!-- a -->\n\n[r]: ' + 'a'.repeat(300_000) + '\n\n' + '![r]\n\n'.repeat(3_000);
     const start = performance.now();
-    expect((await imported(await planted(await exported('MARK\n'), hidden))).warnings.join()).toContain('Check it: ');
+    // Also in a change, which another parser reads
+    for (const images of ['![r]\n\n'.repeat(3_000), '{++' + '![r] '.repeat(3_000) + '++}']) {
+      const hidden = '<!-- a -->\n\n[r]: ' + 'a'.repeat(300_000) + '\n\n' + images;
+      expect((await imported(await planted(await exported('MARK\n'), hidden))).warnings.join()).toContain('Check it: ');
+    }
     expect(performance.now() - start).toBeLessThan(5_000);
   }, 20_000);
 
