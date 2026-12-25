@@ -7764,7 +7764,7 @@ function isPlainComment(hidden: string): boolean {
  *  the text, with which import reads the Markdown back for them. A small file
  *  can hold hidden text that takes minutes or gigabytes to read, as nested
  *  quotes, where there's more. */
-const MOST_HIDDEN_TEXT = 100_000, MOST_TEXT_READ = 2_000_000;
+const MOST_HIDDEN_TEXT = 20_000, MOST_TEXT_READ = 2_000_000;
 
 /** A text's length, but for the data of the pictures in it */
 const lengthWithoutPictures = (text: string) => text.replace(/;base64,[A-Za-z0-9+/]+/g, '').length;
