@@ -6228,7 +6228,7 @@ export function breaksParagraph(line: string): boolean {
  *  whose last line, `before`, is the start of its line. Where that line
  *  would end the paragraph by itself, the comment before indented it, and
  *  four spaces more would go in the line, after its start. A blank line
- *  ends the paragraph whatever its indent (see withoutBlankLines) */
+ *  ends the paragraph whatever its indent (see keepCommentHidden) */
 function keepCommentInParagraph(text: string, before: string | undefined, listLinePrefix = ''): string {
   return text.replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
     if (offset === 0) return before !== undefined && !breaksParagraph(before) && breaksParagraph(before + line) ? '    ' + line : match;
@@ -6239,16 +6239,23 @@ function keepCommentInParagraph(text: string, before: string | undefined, listLi
 
 /** `out`, which ends with `comment`, a hidden comment's Markdown in a
  *  paragraph, without the comment's blank lines, the first of which would end
- *  the paragraph and show the rest of the comment. Not one in a CriticMarkup
- *  span the comment holds, whose lines export reads as one */
-function withoutBlankLines(out: string, comment: string): string {
-  if (!/\n[ \t]*\n/.test(comment) || !out.endsWith(comment)) return out;
+ *  the paragraph and show the rest of the comment. In a heading, which any
+ *  line end would end, it goes on one line, but not where it starts one, as
+ *  after a line break, whose HTML block holds its lines. Not one in a
+ *  CriticMarkup span the comment holds, whose lines export reads as one */
+function keepCommentHidden(out: string, comment: string, heading = false): string {
+  if (!comment.includes('\n') || !out.endsWith(comment)) return out;
+  const from = out.length - comment.length, start = Math.max(0, comment.indexOf('<!--')), end = comment.lastIndexOf('-->');
+  let line = from + start;
+  while (line > 0 && (out[line - 1] === ' ' || out[line - 1] === '\t')) line--;
+  const onOneLine = heading && out[line - 1] !== '\n';
+  if (!onOneLine && !/\n[ \t]*\n/.test(comment)) return out;
   // Which it finds in no comment
   const spans = criticPayloadRanges(comment.replace(/<!--/g, 'text')).sort(([a], [b]) => a - b);
   let next = 0, reach = 0;
-  return out.slice(0, out.length - comment.length) + comment.replace(/\n(?:[ \t]*\n)+/g, (lines, at: number) => {
+  return out.slice(0, from) + comment.replace(onOneLine ? /\n[ \t\n]*/g : /\n(?:[ \t]*\n)+/g, (lines, at: number) => {
     for (; next < spans.length && spans[next][0] <= at; next++) reach = Math.max(reach, spans[next][1]);
-    return at < reach ? lines : '\n';
+    return at < reach || onOneLine && (at < start || at > end) ? lines : onOneLine ? ' ' : '\n';
   });
 }
 
@@ -13345,7 +13352,7 @@ function renderInlineRange(
         if (held) i = last;
         else {
           inlineThrough = Math.max(inlineThrough, last);
-          if (!opts?.cell) out = withoutBlankLines(out, written);
+          if (!opts?.cell) out = keepCommentHidden(out, written, opts?.heading);
         }
       }
       if (item.commentIds.size > 0) {
@@ -13774,7 +13781,7 @@ function renderInlineRangeWithIds(
         if (held) i = last;
         else {
           inlineThrough = Math.max(inlineThrough, last);
-          if (!opts?.cell) out = withoutBlankLines(out, written);
+          if (!opts?.cell) out = keepCommentHidden(out, written, opts?.heading);
         }
       }
       i++;
@@ -17002,6 +17009,52 @@ function headingInMarkRevision(content: ContentItem[], index: number): boolean {
   return true;
 }
 
+/** `content` with the hidden comments that start a paragraph in paragraphs
+ *  of their own before it, where its text goes on on their line, or a comment
+ *  over lines does, as an edit in Word joins a comment's paragraph to the
+ *  next, which shows nothing of it. Markdown reads a line that starts with a
+ *  comment as an HTML block, to the line's end, so export showed the comment
+ *  and what's after it as they're written. Not in a heading, after whose #
+ *  a comment is inline, nor in a list item, whose number the comment would
+ *  take, nor in a note's first paragraph (`inNote`), for its number, nor
+ *  after a tracked break that joins the text before it. */
+function withCommentsApart(content: ContentItem[], inNote = false): ContentItem[] {
+  let apart: ContentItem[] | undefined;
+  let copied = 0;
+  for (let k = 0; k < content.length; k++) {
+    // The document's first paragraph has no item of its own
+    const para: ParaItem | undefined = k === 0 && !inNote && content[0].type === 'html_comment' ? { type: 'para' } : content[k].type === 'para' ? content[k] as ParaItem : undefined;
+    const first = content[k].type === 'para' ? k + 1 : k;
+    if (!para || para.breakRevision || para.isTitle || para.isCodeBlock || para.headingLevel || para.listMeta || para.alertType) continue;
+    const starts: number[] = [];
+    // A space its hidden run starts with goes before it, so no line starts
+    // with it, and a line break the run ends with, before the text
+    const held = content[first];
+    if (held?.type !== 'html_comment' || !held.text.startsWith('<!--')) continue;
+    let next = first, onItsLine = true;
+    for (let comment = content[next]; comment?.type === 'html_comment' && comment.commentIds.size === 0; comment = content[++next]) {
+      if (next > first && onItsLine && comment.text.includes('\n')) starts.push(next);
+      onItsLine = !/\n[ \t]*$/.test(comment.text);
+    }
+    const text = content[next];
+    if (next > first && onItsLine && text?.type === 'text' && /^[ \t]*[^\s\\]/.test(text.text)) starts.push(next);
+    if (starts.length === 0) continue;
+    // What's before the paragraph is before the comments, and the rest the
+    // text's
+    const { paraMarkRevision, indentOverride, emptyParagraphCount, blankParagraphs, ...own } = para;
+    apart ??= [];
+    for (; copied < k; copied++) apart.push(content[copied]);
+    if (first > k) apart.push({ ...own, ...emptyParagraphCount ? { emptyParagraphCount } : {}, ...blankParagraphs ? { blankParagraphs } : {} });
+    copied = first;
+    for (const start of starts) {
+      for (; copied < start; copied++) apart.push(content[copied]);
+      apart.push(start < starts[starts.length - 1] ? own : { ...own, ...paraMarkRevision ? { paraMarkRevision } : {}, ...indentOverride ? { indentOverride } : {} });
+    }
+  }
+  for (; apart && copied < content.length; copied++) apart.push(content[copied]);
+  return apart ?? content;
+}
+
 /** Whether `line` reads as a pipe table's delimiter row, as markdown-it
  *  reads one past its indent: cells of dashes, with a colon at either end,
  *  between pipes, as --- | --- or |:---|. A scan from the left, in time
@@ -17760,7 +17813,7 @@ function buildMarkdownOnce(
   let listWordLevels: number[] = [];
   // paragraphLinePrefix is declared further down
   // A quote paragraph's own lines take its prefix in the main loop below
-  const joinedParagraphs = joinTrackedParagraphBreaks(content, marks, (para, opening) => (
+  const joinedParagraphs = joinTrackedParagraphBreaks(withCommentsApart(content), marks, (para, opening) => (
     opening && prefixesQuoteLines(opening) ? '' : paragraphLinePrefix(para)
   ));
   // The hidden runs' line breaks of the paragraphs plain here (see
@@ -17945,7 +17998,7 @@ function buildMarkdownOnce(
   // Whether each of a note's code blocks goes as its paragraphs, before
   // what reads code paragraphs apart from text
   const noteCodeDemoted = new Map(noteEntries.map(entry => [entry, demoteNoteCodeBlocks(entry.body)]));
-  const noteBodies = new Map(noteEntries.map(entry => [entry, mergeConsecutiveRuns(withoutHiddenCommentSpace(joinTrackedParagraphBreaks(entry.body, marks, undefined,
+  const noteBodies = new Map(noteEntries.map(entry => [entry, mergeConsecutiveRuns(withoutHiddenCommentSpace(joinTrackedParagraphBreaks(withCommentsApart(entry.body, true), marks, undefined,
     entry.customStyleName === undefined ? undefined : { type: 'para', customStyleName: entry.customStyleName })))]));
   collectCommentMetadata(mergedContent);
   for (const entry of noteEntries) collectCommentMetadata(entry.body);
