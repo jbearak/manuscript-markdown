@@ -88,9 +88,9 @@ export function projectFiles(opened: () => readonly string[], hint: string): Pro
     hint,
     has(path, documentPath) {
       const file = resolve(path), folder = dirname(resolve(documentPath));
-      // Its own folder, but not one above the home folder, as a remote file's
-      // can be, whose path is as if on this disk
-      const own = folder !== homedir() && isPathInsideAny(homedir(), [folder]) ? [] : [folder];
+      // Its own folder, but not one above the home folder of a paper that
+      // isn't there, as a remote one, whose path is as if on this disk
+      const own = isPathInsideAny(homedir(), [folder]) && !isPathInsideAny(folder, [homedir()]) && !existsSync(documentPath) ? [] : [folder];
       let folders = [...own, ...opened()];
       // Most are, with no look at the disk
       if (isPathInsideAny(file, folders)) return true;

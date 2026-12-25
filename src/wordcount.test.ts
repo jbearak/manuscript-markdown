@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { join, posix } from 'path';
 import { createEmbedFileCache, type EmbedFileCache } from './embed-file-cache';
 import type { EmbedResolver } from './embed-preprocess';
+import { projectFiles } from './project-files';
 
 // Mock vscode module before importing wordcount
 mock.module('vscode', () => ({
@@ -26,6 +27,7 @@ mock.module('vscode', () => ({
   workspace: {
     onDidChangeTextDocument: () => ({ dispose: () => {} }),
     onDidChangeConfiguration: () => ({ dispose: () => {} }),
+    onDidChangeWorkspaceFolders: () => ({ dispose: () => {} }),
     getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
   },
   commands: {
@@ -657,6 +659,8 @@ describe('WordCountController Resource Cleanup Tests', () => {
       const configListenerDispose = mock(() => {});
       const commandDispose = mock(() => {});
       vscode.workspace.onDidChangeConfiguration = () => ({ dispose: configListenerDispose });
+      const foldersListenerDispose = mock(() => {});
+      vscode.workspace.onDidChangeWorkspaceFolders = () => ({ dispose: foldersListenerDispose });
       vscode.commands.registerCommand = () => ({ dispose: commandDispose });
 
       const { WordCountController } = require('./wordcount');
@@ -668,6 +672,7 @@ describe('WordCountController Resource Cleanup Tests', () => {
       expect(selectionListenerDispose).toHaveBeenCalledTimes(1);
       expect(documentListenerDispose).toHaveBeenCalledTimes(1);
       expect(configListenerDispose).toHaveBeenCalledTimes(1);
+      expect(foldersListenerDispose).toHaveBeenCalledTimes(1);
       expect(commandDispose).toHaveBeenCalledTimes(1);
     });
   });
@@ -796,6 +801,7 @@ describe('WordCountController', () => {
     let setting = options.acceptChanges ?? false;
     let configListener: ((e: { affectsConfiguration(key: string): boolean }) => void) | undefined;
     let editorListener: (() => void) | undefined;
+    let foldersListener: (() => void) | undefined;
     let toggle: (() => Promise<void>) | undefined;
     const updates: unknown[][] = [];
     const item = { text: '', tooltip: '', command: undefined as string | undefined, visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
@@ -803,6 +809,7 @@ describe('WordCountController', () => {
     vscode.window.onDidChangeActiveTextEditor = (f: () => void) => { editorListener = f; return { dispose() {} }; };
     vscode.window.onDidChangeTextEditorSelection = () => ({ dispose() {} });
     vscode.workspace.onDidChangeTextDocument = () => ({ dispose() {} });
+    vscode.workspace.onDidChangeWorkspaceFolders = (f: () => void) => { foldersListener = f; return { dispose() {} }; };
     vscode.workspace.getWorkspaceFolder = (uri: { fsPath: string }) =>
       options.singleFile || (options.workspaceFolder && !uri.fsPath.startsWith(options.workspaceFolder)) ? undefined : {};
     let changed: (uri: { fsPath: string }) => void;
@@ -844,7 +851,7 @@ describe('WordCountController', () => {
     const controller = new WordCountController(options.embedFiles ?? { resolver, invalidate });
     return {
       controller, item, document, editor, reads, watch, unwatch, invalidate, updates,
-      changeFile: (fsPath: string) => changed({ fsPath }), toggle: () => toggle!(), refresh: () => editorListener!(),
+      changeFile: (fsPath: string) => changed({ fsPath }), toggle: () => toggle!(), refresh: () => editorListener!(), changeFolders: () => foldersListener!(),
     };
   }
 
@@ -869,6 +876,25 @@ describe('WordCountController', () => {
       controller.sectionChanged('/paper/parts/observations.md');
       await Bun.sleep(550);
       expect(item.text).toBe('$(book) 13 words (accepted)');
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it('counts a section once a folder with it is opened', async () => {
+    const opened: string[] = [];
+    const resolver: EmbedResolver = {
+      resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file), readFile: () => Buffer.from('Two words.'),
+      project: projectFiles(() => opened, ''),
+    };
+    const { controller, item, changeFolders } = setup({ text: 'One.\n\n<!-- include: ../shared/s.md -->', embedFiles: { resolver, invalidate: () => true } as unknown as EmbedFileCache });
+    try {
+      const before = item.text;
+      opened.push('/shared');
+      changeFolders();
+      await Bun.sleep(550);
+      expect(item.text).toBe('$(book) 3 words');
+      expect(before).not.toBe(item.text);
     } finally {
       controller.dispose();
     }

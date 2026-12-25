@@ -1631,19 +1631,17 @@ function updatePaperLabels(doc: TextDocument, text?: string): void {
 	for (const child of documents.all()) {
 		const path = uriToFsPath(child.uri);
 		if (!path || !(old?.files.has(path) || files.has(path))) continue;
+		// Its files can be in the parent's project, or no longer
+		if (child !== doc && !!old?.files.has(path) !== files.has(path)) {
+			valueSets.delete(child.uri);
+			valueSets.delete(child.uri + '#looks');
+			scheduleValidation(child.uri);
+		}
 		const cached = textDiagnostics.get(child);
 		if (cached?.version !== child.version) continue;
 		cached.crossRefs = validateCrossRefs(child);
-		if (child !== doc) {
-			// Its files can be in the parent's project, or no longer
-			if (old?.files.has(path) !== files.has(path)) {
-				valueSets.delete(child.uri);
-				valueSets.delete(child.uri + '#looks');
-				scheduleValidation(child.uri);
-			}
-			// Its values too, which a parent's `values:` can give (see valuesFor)
-			validateValues(child);
-		}
+		// Its values too, which a parent's `values:` can give (see valuesFor)
+		if (child !== doc) validateValues(child);
 		publishDiagnostics(child.uri);
 	}
 }

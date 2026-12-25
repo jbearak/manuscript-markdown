@@ -131,9 +131,10 @@ test('export shows no file outside the project, and says how to let it', async (
   expect(allowed.warnings).toEqual([]);
 });
 
-async function cli(cwd: string, args: string[], home = join(dir, 'home')): Promise<string> {
+async function cli(cwd: string, args: string[], home = join(dir, 'home'), exit = 0): Promise<string> {
   const child = Bun.spawn([process.execPath, join(import.meta.dir, 'cli.ts'), ...args], { cwd, env: { ...process.env, HOME: home, USERPROFILE: home }, stdout: 'pipe', stderr: 'pipe' });
   const [stderr] = await Promise.all([new Response(child.stderr).text(), new Response(child.stdout).text(), child.exited]);
+  expect({ exit: child.exitCode, stderr }).toEqual({ exit, stderr });
   return stderr;
 }
 
@@ -169,13 +170,19 @@ test('the command line tool takes the project, the folder it runs in and --root'
   const homes = [root, root + '-home', ...process.platform === 'darwin' ? [join(dirname(root), basename(root).toUpperCase())] : []];
   for (const [home, place] of homes.flatMap(home => [[home, root], [root, home]])) expect((await run(place, [join(place, 'paper/paper.md')], home)).shown).toEqual([]);
   rmSync(join(root, '.git'), { recursive: true });
+  // Its own folder counts even so, with the home folder in it or by another path to it
+  for (const home of ['repo/.home', 'repo/']) {
+    mkdirSync(join(root, home), { recursive: true });
+    writeFileSync(join(root, 'repo/beside.md'), '![A](a.png)\n');
+    expect((await run(join(root, 'repo'), ['beside.md'], join(root, home) + (home.endsWith('/') ? '/' : ''))).shown).toEqual(['word/media/image0.png']);
+  }
   // What checks its values says how to allow them too
   expect((await run(paper, ['paper.md', '--root', '../out'])).stderr).toBe('');
   const check = ['paper.md', '--check', join(root, 'out.docx')];
-  expect(await cli(paper, check)).toContain('To use it, pass --root with a folder it is in.');
+  expect(await cli(paper, check, undefined, 1)).toContain('To use it, pass --root with a folder it is in.');
   expect(await cli(paper, [...check, '--root', '../out'])).toBe('');
   expect((await run(join(root, 'repo/paper'), ['paper.md'])).shown).toEqual(['word/media/image0.png']);
-  expect(await cli(paper, ['paper.md', '--root', 'missing'])).toContain('--root is not a folder: missing');
+  expect(await cli(paper, ['paper.md', '--root', 'missing'], undefined, 1)).toContain('--root is not a folder: missing');
 }, 60_000);
 
 /** A language server with `folders` of `root` as its workspace */
@@ -192,6 +199,7 @@ async function languageServer(root: string, folders: string[]) {
   await connection.sendNotification('initialized', {});
   return {
     open: (path: string) => connection.sendNotification('textDocument/didOpen', { textDocument: { uri: uri(path), languageId: 'markdown', version: 1, text: readRegularFileSync(join(root, path)).toString() } }),
+    change: (path: string, version: number, text: string) => connection.sendNotification('textDocument/didChange', { textDocument: { uri: uri(path), version }, contentChanges: [{ text }] }),
     add: (name: string) => connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [folder(name)], removed: [] } }),
     until: async (path: string, expected: string[]) => {
       for (let i = 0; i < 200 && problems.get(uri(path))?.join('\n') !== expected.join('\n'); i++) await Bun.sleep(50);
@@ -218,10 +226,15 @@ test('the language server takes a section\'s files from the project of an open p
   const root = folderWith({ 'paper/paper.md': '---\nvalues: n.json\n---\n\n<!-- include: parts/s.md -->\n', 'paper/parts/s.md': section, 'paper/n.json': '{"n": 5}', 'paper/data/t.csv': 'h\n1\n' });
   const server = await languageServer(root, []);
   try {
+    const alone = [outside('../data/t.csv'), '1 value may be in ../n.json, so it shows its shortcode.', 'Values file ../n.json is outside the project, so it wasn\'t read. To use it, add a folder it is in to the workspace.'];
     await server.open('paper/parts/s.md');
-    await server.until('paper/parts/s.md', [outside('../data/t.csv'), '1 value may be in ../n.json, so it shows its shortcode.', 'Values file ../n.json is outside the project, so it wasn\'t read. To use it, add a folder it is in to the workspace.']);
+    await server.until('paper/parts/s.md', alone);
     await server.open('paper/paper.md');
     await server.until('paper/parts/s.md', []);
     await server.until('paper/paper.md', []);
+    // Nor once it isn't in it, though the section was just edited too
+    await server.change('paper/paper.md', 2, 'No sections.\n');
+    await server.change('paper/parts/s.md', 2, section + '\nMore.\n');
+    await server.until('paper/parts/s.md', alone);
   } finally { server.stop(); }
 }, 60_000);

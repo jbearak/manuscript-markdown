@@ -280,6 +280,15 @@ export class WordCountController {
           })
         );
 
+        // Which sections a paper may read is by the open folders (see
+        // project-files.ts)
+        this.disposables.push(
+          vscode.workspace.onDidChangeWorkspaceFolders(() => {
+            this.documentCount = undefined;
+            this.scheduleUpdate();
+          })
+        );
+
         // Register onDidChangeActiveTextEditor listener
         this.disposables.push(
           vscode.window.onDidChangeActiveTextEditor(() => {
