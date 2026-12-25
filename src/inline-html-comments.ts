@@ -1,4 +1,5 @@
 import type MarkdownIt from 'markdown-it';
+import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import html_inline from 'markdown-it/lib/rules_inline/html_inline.mjs';
 
 /**
@@ -7,21 +8,42 @@ import html_inline from 'markdown-it/lib/rules_inline/html_inline.mjs';
  * after each `<!--` to the end where no comment ends, and to read a comment
  * that ends in a paragraph of many that don't, as `a <!-- --->` many times,
  * which markdown-it reads as text, took time past the square of their
- * number. Preview and Word export must install the same rule.
+ * number. And V8's runs out of stack in a comment of some ten million
+ * characters, as one with a picture's data. Preview and Word export must
+ * install the same rule.
  */
 export function linearInlineComments(md: MarkdownIt): void {
   md.inline.ruler.at('html_inline', (state, silent) => {
     const pos = state.pos;
-    // markdown-it's own rule reads anything else, and a comment that ends,
-    // in time linear in it
+    // markdown-it's own rule reads anything else
     if (!state.md.options.html || pos + 2 >= state.posMax || !state.src.startsWith('<!--', pos)
       || state.src.startsWith('<!-->', pos) || state.src.startsWith('<!--->', pos)) return html_inline(state, silent);
     // Where no comment ends, html_inline reads none, as its regex matches
     // nothing else at a <!--
-    if (commentEndsOf(state)[pos + 4] === -1) return false;
-    return html_inline(state, silent);
+    const end = commentEndsOf(state)[pos + 4];
+    if (end === -1) return false;
+    if (!silent) state.push('html_inline', '', 0).content = state.src.slice(pos, end + 3);
+    state.pos = end + 3;
+    return true;
   });
 }
+
+/** Where the comment, tag or the like that starts at `at` in `text` ends, as
+ *  markdown-it reads one, or -1 for none */
+export function htmlTagEnd(text: string, at: number): number {
+  if (!text.startsWith('<!--', at) || text.startsWith('<!-->', at) || text.startsWith('<!--->', at)) {
+    HTML_TAG_AT.lastIndex = at;
+    return HTML_TAG_AT.test(text) ? HTML_TAG_AT.lastIndex : -1;
+  }
+  // By the steps of commentEnds, from its start on
+  for (let k = text.indexOf('-', at + 4); k !== -1; k = text.indexOf('-', k)) {
+    if (text[k + 1] !== '-') k += 2;
+    else if (text[k + 2] === '>') return k + 3;
+    else k += 3;
+  }
+  return -1;
+}
+const HTML_TAG_AT = new RegExp(HTML_TAG_RE.source.replace(/^\^/, ''), 'y');
 
 const statesEnds = new WeakMap<object, { src: string; ends: Int32Array }>();
 

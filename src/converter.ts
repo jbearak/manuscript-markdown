@@ -26,7 +26,7 @@ import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
-import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
+import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
@@ -44,6 +44,7 @@ import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, comments
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
+import { htmlTagEnd } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -548,8 +549,6 @@ function checkedHtmlBlock(text: string, write: (text: string) => string, linePre
   return raw;
 }
 
-// An HTML tag, comment or the like, as markdown-it reads one, from an offset
-const HTML_TAG_AT = new RegExp(HTML_TAG_RE.source.replace(/^\^/, ''), 'y');
 /** An HTML comment's or declaration's start, or an autolink, a URL's as
  *  markdown-it reads one, of any length, with no space, control character,
  *  < or > after its scheme, or an email address's, at lastIndex */
@@ -619,8 +618,7 @@ function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[numbe
       const math = findDollarMathAt(text, i, { displayRun: 'at-least' });
       i = math?.kind === 'math' ? math.end : i + 1;
     } else if (c === '<' && /[A-Za-z/!?]/.test(text[i + 1] ?? '')) {
-      HTML_TAG_AT.lastIndex = i;
-      const end = HTML_TAG_AT.test(text) ? HTML_TAG_AT.lastIndex : -1;
+      const end = htmlTagEnd(text, i);
       if (end !== -1 && /[A-Za-z/]/.test(text[i + 1])) tags?.push([i, end]);
       i = end === -1 ? i + 1 : end;
     } else if (c === '[') {
@@ -653,10 +651,10 @@ function commentAfterIndent(text: string, start: number): boolean {
   const indent = /[ \t]+/y;
   indent.lastIndex = start;
   if (!indent.test(text) || !text.startsWith('<!--', indent.lastIndex)) return false;
-  HTML_TAG_AT.lastIndex = indent.lastIndex;
-  if (!HTML_TAG_AT.test(text)) return false;
+  const end = htmlTagEnd(text, indent.lastIndex);
+  if (end === -1) return false;
   const lineEnd = text.indexOf('\n', start);
-  return lineEnd === -1 || HTML_TAG_AT.lastIndex <= lineEnd;
+  return lineEnd === -1 || end <= lineEnd;
 }
 
 /**
@@ -1543,8 +1541,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   }
   for (let i = holdsValue ? -1 : text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
     if (escaped.has(i)) continue;
-    HTML_TAG_AT.lastIndex = i;
-    const tag = HTML_TAG_AT.exec(text)?.[0];
+    const tag = text.slice(i, Math.max(i, htmlTagEnd(text, i)));
     const name = tag && /^<\/?([A-Za-z][A-Za-z\d-]*)/.exec(tag)?.[1];
     if (!tag || !name || MARKDOWN_HTML_SENSITIVE_TAGS.has(name.toLowerCase())) continue;
     // One a line break of Word's is in, which Markdown would read in the
@@ -4632,9 +4629,9 @@ function escapeTagLeftOpen(text: string, url: string): string {
     if (isInsideCodeRegion(1 + i, code)) continue;
     equations ??= inlineEquations(text, code);
     if (equations.some(([start, end]) => start < i && i < end)) continue;
-    HTML_TAG_AT.lastIndex = i;
-    if (HTML_TAG_AT.test(text)) {
-      i = HTML_TAG_AT.lastIndex - 1;
+    const tagEnd = htmlTagEnd(text, i);
+    if (tagEnd !== -1) {
+      i = tagEnd - 1;
       continue;
     }
     TAG_LEFT_OPEN_AT.lastIndex = i;
@@ -6269,7 +6266,7 @@ function htmlBlockGoesOn(text: string, prefix: string): boolean {
  *  an end. */
 function markdownComment(text: string, beforeComment = false, cell = false): string {
   const from = text.indexOf('<!--') + 4;
-  if (/^-?>/.test(text.slice(from)) || cell && HTML_TAG_RE.exec(text.trimStart())?.[0] === text.trimStart()) return text;
+  if (/^-?>/.test(text.slice(from)) || cell && htmlTagEnd(text.trimStart(), 0) === text.trimStart().length) return text;
   const end = /--!?>$/.exec(text);
   if (cell && end && end.index >= from) {
     const body = text.slice(from, end.index);
@@ -14985,10 +14982,9 @@ function htmlLinesAsText(lines: string[]): string[] {
   let plain = '';
   let from = 0;
   for (let i = 0; i < text.length; i++) {
-    const at = text[i] === '<' ? HTML_TAG_AT : text[i] === '&' ? CHARACTER_REFERENCE_AT : undefined;
-    if (!at) continue;
-    at.lastIndex = i;
-    const raw = at.exec(text)?.[0];
+    if (text[i] !== '<' && text[i] !== '&') continue;
+    CHARACTER_REFERENCE_AT.lastIndex = i;
+    const raw = text[i] === '<' ? text.slice(i, Math.max(i, htmlTagEnd(text, i))) : CHARACTER_REFERENCE_AT.exec(text)?.[0];
     if (!raw) continue;
     plain += text.slice(from, i) + mark;
     raws.push(raw);

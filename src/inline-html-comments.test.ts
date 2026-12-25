@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
-import { commentEnds, linearInlineComments } from './inline-html-comments';
+import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
+import { commentEnds, htmlTagEnd, linearInlineComments } from './inline-html-comments';
 import { parseMd } from './md-to-docx';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
@@ -19,6 +20,15 @@ describe('comments in a paragraph\'s text', () => {
       for (let at = 0; at <= src.length; at++) {
         const match = COMMENT_TEXT_RE.exec(src.slice(at));
         expect(ends[at]).toBe(match ? at + match[0].length - 3 : -1);
+      }
+    }), { numRuns: 1000 });
+  });
+
+  test('and tags end where markdown-it\'s regex for both ends them', () => {
+    fc.assert(fc.property(texts, src => {
+      for (let at = src.indexOf('<'); at !== -1; at = src.indexOf('<', at + 1)) {
+        const match = HTML_TAG_RE.exec(src.slice(at));
+        expect(htmlTagEnd(src, at)).toBe(match ? at + match[0].length : -1);
       }
     }), { numRuns: 1000 });
   });
