@@ -79,35 +79,30 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// 2. HTML comments <!-- ... -->, each to the first --> after it, but
 	// not from a <!-- in a code block, which is the code's text: its zone
 	// hid an environment up to any later -->, a directive's too (see
-	// inCode). Where none is, none is after a later <!-- either. Nor past
-	// the end of the paragraph or heading it's in, as export reads those (see
-	// exportUnits), or of the HTML block, or else of its line, as in a table's
-	// row, as markdown-it reads none there: a comment in a table, or an arrow
-	// in text, ended one that text before it left open
-	let block = 0, inline = 0, close = -1, lineEnd = -1;
+	// inCode). Where none is, none is after a later <!-- either. Nor from
+	// one whose paragraph or line ends before that (see commentReach), which
+	// opens none, so its zone hid an environment up to a directive's or an
+	// arrow's -->. In an HTML block, whose text Word shows none of, it still
+	// does, as a wrap there takes the HTML around a table with it
+	let close = -1, stray = 0, block = 0;
 	let units: Zone[] | undefined;
-	for (let open = text.indexOf('<!--'); open !== -1;) {
-		// <!--> and <!---> are whole comments (CommonMark §6.6)
-		if (close < open + 2) close = text.indexOf('-->', open + 2);
+	const reachOf = commentReach(text, () => units ??= exportUnits(text, inlineBlocks), htmlBlockRegions);
+	for (let open = text.indexOf('<!--'), next: number; open !== -1; open = text.indexOf('<!--', next)) {
+		next = open + 4;
+		if (close < next) close = text.indexOf('-->', next);
 		if (close === -1) break;
-		let reach = inCode(open) ? -1 : undefined;
-		if (reach === undefined) {
-			units ??= exportUnits(text, inlineBlocks);
-			while (units[inline]?.end <= open) inline++;
-			while (htmlBlockRegions[block]?.end <= open) block++;
-			reach = [units[inline], htmlBlockRegions[block]].find(region => region?.start <= open)?.end;
+		if (inCode(open)) continue;
+		// <!--> and <!---> are whole comments (CommonMark §6.6)
+		const whole = text.startsWith('>', next) || text.startsWith('->', next);
+		if (!whole && reachOf(open) >= close) zones.push({ start: open, end: next = close + 3 });
+		else if (open >= stray) {
+			stray = close + 3;
+			for (; htmlBlockRegions[block]?.start < stray; block++) {
+				const start = Math.max(open, htmlBlockRegions[block].start), end = Math.min(stray, htmlBlockRegions[block].end);
+				if (start < end) zones.push({ start, end });
+				if (end === stray) break;
+			}
 		}
-		if (reach === undefined) {
-			if (lineEnd < open) lineEnd = text.indexOf('\n', open);
-			if (lineEnd === -1) lineEnd = text.length;
-			reach = lineEnd;
-		}
-		if (reach < close) {
-			open = text.indexOf('<!--', open + 4);
-			continue;
-		}
-		zones.push({ start: open, end: close + 3 });
-		open = text.indexOf('<!--', close + 3);
 	}
 
 	// 3. CriticMarkup spans, each comment's to its matching <<}, found for
@@ -196,6 +191,35 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	}
 
 	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, units: () => units ??= exportUnits(text, inlineBlocks), contained: containedParagraphs };
+}
+
+/** How far a comment can go that starts at each offset of `text` it's asked
+ *  for: to the end of the paragraph or heading there, of `unitsOf`, of the
+ *  HTML block, of `htmlBlocks`, or else of the line. But to any end where a
+ *  bare environment goes on past the paragraph's or the block's start or end,
+ *  as over a blank line in it: its wrap takes that out, and joins what's on
+ *  each side of it (see wrappedText), which nothing here has read. */
+function commentReach(text: string, unitsOf: () => Zone[], htmlBlocks: readonly Zone[]): (offset: number) => number {
+	const at = (regions: readonly Zone[], offset: number) => {
+		const region = regions[firstEndingAfter(regions, offset)];
+		return region?.start <= offset ? region : undefined;
+	};
+	let environments: BareEnvironment[] | undefined;
+	// The line last asked for, as one can hold many openers
+	const line = { start: 0, end: -1 };
+	return offset => {
+		const region = at(unitsOf(), offset) ?? at(htmlBlocks, offset);
+		if (region) {
+			environments ??= bareEnvironments(text, () => false, []);
+			const over = (edge: number) => environments![firstEndingAfter(environments!, edge)]?.start < edge;
+			return over(region.start) || over(region.end) ? Infinity : region.end;
+		}
+		if (offset < line.start || offset > line.end) {
+			const end = text.indexOf('\n', offset);
+			Object.assign(line, { start: offset, end: end === -1 ? text.length : end });
+		}
+		return line.end;
+	};
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
@@ -1123,7 +1147,7 @@ function readsContainers(containers: Array<'item' | 'quote'>): boolean {
 }
 
 /** The first of `zones`, sorted and apart, that ends after `offset` */
-function firstEndingAfter(zones: Zone[], offset: number): number {
+function firstEndingAfter(zones: readonly Zone[], offset: number): number {
 	let lo = 0;
 	let hi = zones.length;
 	while (lo < hi) {

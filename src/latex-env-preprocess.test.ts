@@ -223,6 +223,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['over a paragraph break in a tracked change', 'p <!-- a {++b\n\nc++} d\n' + env + '\ne --> f\n'],
 		['over one in a comment\'s range', '{==p <!-- a\n\nb==} d\n' + env + '\ne --> f\n'],
 		['after one a tracked change joins to the text before', '{++a\n\n<!-- b --> c++}<!--\n' + env + '\n-->\n'],
+		// Whose blank line its wrap would take out, so the comment would hide it
+		['once a blank line in it is taken out', 'p <!-- q\n\\begin{equation}\nx = 1\n\ny = 2\n\\end{equation}\nso that A --> B holds.\n'],
+		['once the blank lines of two are taken out', 'p <!-- q\n' + env.replace('x', 'x\n\ny') + '\n' + env.replace('x', 'x\n\ny') + '\nso A --> B\n'],
+		['that an HTML block leaves open', '<table>\n<tr><td>1</td></tr>\n</table>\n<!-- old\n' + env + '\n\nmore -->\n'],
+		['that a table\'s cell leaves open', '<table>\n<tr><td>1 <!-- old\n' + env + '\n\nmore --></td></tr>\n</table>\n'],
 		['over several paragraphs in an HTML block', '<!-- a\n\n' + env + '\n\ne -->\n'],
 	])('leaves one alone in a comment %s', (_name, md) => {
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
