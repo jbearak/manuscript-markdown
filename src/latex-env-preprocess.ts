@@ -323,6 +323,10 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	return toReplacements(text, confirmInPreview(text, inOrder));
 }
 
+/** A heading's underline, right after its text, and a line of a quote */
+const UNDERLINE = /^\n? {0,3}(?:=+|-+)[ \t]*(?:\n|$)/;
+const QUOTE_LINE = /^ {0,3}>/;
+
 /**
  * The environments of `text` in a zone of `comments`, from a <!-- to the
  * first --> after it, that no comment holds: those in a paragraph that starts
@@ -335,8 +339,11 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
  * nothing else in the paragraph can pair with what's out of it: in no quote
  * or list item, of `contained`, and with no CriticMarkup in it, nor in
  * `fences`, of two dollar signs, nor where one of those has no other. Not one
- * in code, of `notComments`, nor one the preview would take text after it
- * into (see previewEndsMathAt).
+ * in code, of `notComments`. Nor one the preview, which ends the paragraph at
+ * its display math, would read text beside otherwise than without the wrap: on
+ * its last line (see previewEndsMathAt) or the next (see startsABlock), or with
+ * emphasis or a line break before it (see splitsInPreview), in an underlined
+ * heading, or in a paragraph right after a quote's line, which goes on it.
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], contained: readonly ContainedParagraph[]): BareEnvironment[] {
 	if (fences.some(fence => !fence.closed)) return [];
@@ -348,10 +355,15 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
 			if (!source.includes('\\begin{') || overlapsAnyZone(unit.start, unit.end, fences) || CRITIC_MARKUP.test(source)) continue;
+			if (UNDERLINE.test(text.slice(unit.end, unit.end + 1000)) || QUOTE_LINE.test(text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start))) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
-			for (const { indent, contentStart, contentEnd, ...zone } of bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), [])) {
-				const { start, end } = moved(zone);
-				if (previewEndsMathAt(text, start + indent, end)) hidden.push({ start, indent, contentStart: unit.start + contentStart, contentEnd: unit.start + contentEnd, end });
+			const environments = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []).filter(({ start, indent, end }) => {
+				const lineEnd = source.indexOf('\n', end);
+				return previewEndsMathAt(source, start + indent, end) && !(lineEnd !== -1 && startsABlock(source, lineEnd + 1));
+			});
+			if (splitsInPreview(source, environments.map(({ start, indent }) => start + indent), environments.map(({ end }) => end))) continue;
+			for (const { indent, contentStart, contentEnd, ...zone } of environments) {
+				hidden.push({ ...moved(zone), indent, contentStart: unit.start + contentStart, contentEnd: unit.start + contentEnd });
 			}
 		}
 	}

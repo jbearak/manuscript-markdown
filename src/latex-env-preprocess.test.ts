@@ -259,12 +259,23 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['on one line, before a space', '\\begin{equation}x\\end{equation} '],
 		['on one line, before text', '\\begin{equation}x\\end{equation}, where x is one.'],
 		['over lines, before text', env + ' where x is one.'],
+		// Or whose next line would start a block, or the text around it not pair
+		['before a line of a tag', env + '\n<br>'],
+		['before a line that would define a link', env + '\n[a]: https://example.org'],
+		['before a line that would start a list', env + '\n1990. It holds.'],
+		['before a line that would be code', env + '\n    where x is one.'],
+		['in emphasis', '*Let\n' + env + '\nhold.*'],
+		['after a line break', 'Let\\\n' + env],
+		['in an underlined heading', env + '\n---'],
+		['under a quote\'s line', '> note\n' + env],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
 
-	test.each([['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' ']])('is wrapped %s', (_name, equation, after) => {
+	test.each([
+		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a line of text', env, '\nwhere x is one.'],
+	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(equation))).toBe(md(display + equation + display));
 	});
