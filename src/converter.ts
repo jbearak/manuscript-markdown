@@ -9720,30 +9720,47 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
 }
 
-/** Text's words alone, whatever case, marks or tags it has, between spaces */
-const wordsOf = (text: string) => ' ' + text.replace(/<[^>]*>/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+/** Text's words alone, whatever case or marks it has, between spaces */
+const wordsOf = (text: string) => ' ' + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
 
-/** The words citation styles add to a work's own, but for a number or a letter */
-const STYLE_WORDS_RE = /^(?:\p{N}+|\p{L}|accessed|al|and|at|available|by|doi|ed|eds|edited|et|from|https?|in|no|of|on|org|pp|retrieved|the|vol|www)$/u;
+/** The words citation styles add to a work's own, but for a letter */
+const STYLE_WORDS_RE = /^(?:\p{L}|accessed|al|and|at|available|by|doi|ed|eds|edited|et|from|https?|in|no|of|on|org|pp|retrieved|the|vol|www)$/u;
 
-/** Whether every one of `entries` is the bibliography entry of one of `works`
- *  and no more: it has the work's title and year, and no word that isn't the
- *  work's or a style's */
-function areEntriesOf(works: CitationMetadata[], entries: string[]): boolean {
-  const known = works.filter(({ title }) => /[\p{L}\p{N}]/u.test(title)).map(({ title, year, fullItemData }) => {
+/** What a work's record says of it in sentences, which no entry has */
+const PROSE_FIELDS = new Set(['abstract', 'annote', 'keyword', 'note']);
+
+/** Whether `entries` are a bibliography of `cited` and no more: each has a
+ *  work's title and year, and no word that isn't in the work's record or a
+ *  style's, nor number but the entry's own, and each work has one */
+function areEntriesOf(cited: CitationMetadata[], entries: string[]): boolean {
+  const works = new Map<string, { title: string; year: string; words: Set<string>; numbers: string[] }>();
+  for (const { title, year, fullItemData } of cited) {
+    // Zotero marks a title's italics with tags
+    const plain = (text: string) => wordsOf(text.replace(/<\/?(?:i|b|sub|sup|span)\b[^>]*>/g, ''));
+    const key = plain(title) + '\n' + year;
+    if (works.has(key)) continue;
     const words = new Set<string>();
-    JSON.stringify(fullItemData, (_key, value: unknown) => {
-      if (typeof value === 'string' || typeof value === 'number') for (const word of wordsOf(String(value)).split(' ')) words.add(word);
+    JSON.stringify(fullItemData, (field, value: unknown) => {
+      if (PROSE_FIELDS.has(field)) return undefined;
+      if (typeof value === 'string' || typeof value === 'number') for (const word of plain(String(value)).split(' ')) words.add(word);
       return value;
     });
-    return { title: wordsOf(title), year: wordsOf(year), words };
-  });
+    works.set(key, { title: plain(title), year: wordsOf(year), words, numbers: [...words].filter(word => /^\d+$/.test(word)) });
+  }
+  if ([...works.values()].some(({ title }) => !title.trim())) return false;
+  const listed = new Set<unknown>();
   return entries.every(entry => {
-    // Without the letter after a year that tells two works apart, as 2020a
-    const text = wordsOf(entry.replace(/\b(\d{4})[a-z]{1,3}\b/g, '$1'));
-    return !text.trim() || known.some(({ title, year, words }) => text.includes(title) && text.includes(year)
-      && text.split(' ').every(word => words.has(word) || !word || STYLE_WORDS_RE.test(word)));
-  });
+    // Without the number at its start, or the letter after a year that tells
+    // two works apart, as 2020a
+    const text = wordsOf(entry.replace(/^\W*\d+\b/, '').replace(/\b(\d{4})[a-z]{1,3}\b/g, '$1'));
+    if (!text.trim()) return true;
+    const names = text.trim().split(' ');
+    const work = [...works.values()].find(({ title, year, words, numbers }) => text.includes(title) && text.includes(year)
+      // A page range can end in its last digits alone, as 100-20
+      && names.every(word => words.has(word) || STYLE_WORDS_RE.test(word) || /^\d+$/.test(word) && numbers.some(number => number.endsWith(word))));
+    listed.add(work);
+    return work !== undefined;
+  }) && listed.size === works.size;
 }
 
 /** Where in `content` a bibliography that no field marks starts, as once Word
