@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import JSZip from 'jszip';
+import * as XLSX from '@e965/xlsx';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { filesRead } from './hidden-text';
@@ -731,15 +732,17 @@ describe('an imported picture', () => {
     const embed = (name: string) => '<!-- embed: ' + name + ' tables-only=true -->';
     for (const [name, leaks, hidden] of [
       // One file with tables, and one with none
-      ['README.md', 1, '- x\n\n' + embed('a.md') + '\n\n    ~~~\n\n  - y\n\n' + embed('README.md') + '\n\n      ![S](../secret.png)'],
+      ['README.md', 1, '<!-- a -->\n\n- x\n\n' + embed('a.md') + '\n\n    ~~~\n\n  - y\n\n' + embed('README.md') + '\n\n      ![S](../secret.png)'],
+      // After a comment that ends at a --->, as one that starts a block does
+      ...['<!-- a --->', '<!--\nn --->', '<!-->'].map(comment => ['README.md', 1, comment + '\n- x\n' + embed('a.md').replace('-->', '--->') + '\n    ~~~\n  - y\n' + embed('README.md').replace('-->', '--->') + '\n      ![S](../secret.png)\n      -->'] as const),
       // Or one with a list in its own table, which ends there
-      ['../shared/open.md', 0, embed('../shared/open.md') + '\n\n    ![S](../secret.png)'],
-    ]) {
+      ['../shared/open.md', 0, '<!-- a -->\n\n' + embed('../shared/open.md') + '\n\n    ![S](../secret.png)'],
+    ] as const) {
       const docx = await edited(await exported('MARK\n\n' + embed('a.md') + '\n\n' + embed('b.md') + '\n'), async (zip, xml) => {
         zip.file('docProps/custom.xml', (await zip.file('docProps/custom.xml')!.async('string')).replaceAll('b.md', name));
         return xml;
       });
-      const back = await imported(await planted(docx, '<!-- a -->\n\n' + hidden));
+      const back = await imported(await planted(docx, hidden));
       expect({ name, leaks: await opened(back.markdown), warned: warned.test(back.warnings.join()) }).toEqual({ name, leaks, warned: true });
     }
   });
@@ -776,6 +779,32 @@ describe('an imported picture', () => {
     const back = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: output.pictures });
     expect(back.warnings.join()).not.toMatch(warned);
     expect(back.markdown).toBe(paper);
+  });
+
+  test('in a table that the currency of an Excel zero would bring out stays as it is', async () => {
+    put('secret.png', PNG);
+    const sheet = XLSX.utils.aoa_to_sheet([['a'], [0]]);
+    sheet.A2.z = '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)';
+    put('paper/t.xlsx', XLSX.write({ SheetNames: ['S'], Sheets: { S: sheet } }, { type: 'buffer', bookType: 'xlsx' }));
+    const back = await imported(await planted(await exported('---\ntable-digits: 2\n---\n\n<!-- embed: t.xlsx -->\n\nMARK\n'), '<!-- a -->\n\n| a |\n|---|\n| {==$ x\n\n    ![S](../secret.png)\n\n==}'));
+    expect(back.markdown).toContain('| {==$ x\n\n    ![S](../secret.png)');
+    expect(await opened(back.markdown)).toBe(0);
+  });
+
+  test.skipIf(process.platform === 'win32').each([
+    ['the file that the paper was a link to', 'm.md', 'todo.md'],
+    ['a file named only .md, by a link', '.md', 'x.md'],
+  ])('after an include of %s is warned of', async (_what, link, file) => {
+    put('secret.png', PNG);
+    const docx = await planted(await exported('MARK\n'), '<!-- a -->\n\n<!-- include: ' + (link === 'm.md' ? file : link) + ' -->\n\n    ![S](../secret.png)');
+    put('paper/' + file, '- a\n');
+    rmSync(join(root, 'paper', link), { force: true });
+    symlinkSync(file, join(root, 'paper', link));
+    const back = await imported(docx);
+    // Which the command line writes in place of the link
+    rmSync(join(root, 'paper/m.md'), { force: true });
+    expect(await opened(back.markdown)).toBe(1);
+    expect(back.warnings.join()).toMatch(warned);
   });
 
   // As ~/Dropbox is one to ~/Library/CloudStorage/Dropbox

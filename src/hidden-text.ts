@@ -21,7 +21,7 @@
 // tell.
 import type MarkdownIt from 'markdown-it';
 import { existsSync, lstatSync, readlinkSync, statSync, type BigIntStats } from 'fs';
-import { dirname, extname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'path';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER } from './critic-markup';
 import { documentEmbeds, isMarkdownEmbed, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
@@ -45,18 +45,14 @@ const STARTS_IMAGE = /(?:[!\\]|<(?:im?)?|\])\u200B*$/i;
  *  open */
 export const holdsImage = (hidden: string) => HOLDS_IMAGE.test(hidden) || STARTS_IMAGE.test(hidden) || hidden.lastIndexOf('<!--') > hidden.lastIndexOf('-->');
 
-/** Whether hidden text is as export writes a comment: up to its first -->,
- *  or a block's, up to the end of that line, or one in a paragraph, whose
- *  lines go on past a --->, and with any text on its line or line breaks at
- *  its end, as a coauthor can type. Word can join several, each after a ZWSP. */
+/** Whether hidden text is as export writes a comment, up to the end of the line
+ *  with its first -->, where one that starts a block ends, and with any text on
+ *  its line or line breaks at its end, as a coauthor can type. Word can join
+ *  several, each after a ZWSP. */
 function isOneComment(hidden: string): boolean {
   return hidden.trimEnd().split(/(?<=-->)\n*\u200B+(?=<!--)/).every(text => {
-    const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2), last = text.lastIndexOf('-->');
-    if (text.lastIndexOf('\n', start) !== -1) return false;
-    if (end === -1 || !text.includes('\n', end)) return true;
-    let inline = text.indexOf('--', start + 4);
-    while (inline !== -1 && text[inline + 2] !== '>') inline = text.indexOf('--', inline + 3);
-    return inline === last && !text.includes('\n', last) && !/\n[ \t]*\n/.test(text);
+    const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2);
+    return text.lastIndexOf('\n', start) === -1 && (end === -1 || !text.includes('\n', end));
   });
 }
 
@@ -275,13 +271,15 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
 }
 
 /** Where a path leads by symbolic links, name by name as the disk follows them,
- *  also to what isn't there, as import has yet to write the paper's files. The
- *  folder `root` is itself by another path to it, as ~/Library/CloudStorage/Dropbox
- *  is to ~/Dropbox. Undefined for what export doesn't read: a file of another
- *  format, or on another machine, or links without end. */
-function linksFrom(root: string): Real {
+ *  also to what isn't there, as import has yet to write the files of the paper
+ *  at `parent`. Its folder is itself by another path to it, as
+ *  ~/Library/CloudStorage/Dropbox is to ~/Dropbox, and so is the paper if it's a
+ *  link, which a file can take the place of. Undefined for what export doesn't
+ *  read: a file of another format, or on another machine, or links without end. */
+function linksFrom(parent: string): Real {
+  const root = dirname(parent);
   const known = new Map<string, BigIntStats | undefined>(), targets = new Map<string, string | undefined>();
-  let top: { stat?: BigIntStats; path?: string } = {};
+  let top: { stat?: BigIntStats; path?: string; file?: string } = {};
   const at = (path: string) => {
     if (!known.has(path)) {
       let stat: BigIntStats | undefined;
@@ -299,9 +297,12 @@ function linksFrom(root: string): Real {
     if (isAbsolute(path)) names.unshift(parse(whole).root);
     for (const [k, name] of names.entries()) {
       const next: string = isAbsolute(name) ? name : join(folder, name), stat = at(next);
-      // Nor is what's in it
-      if (!stat && !names.includes('..', k + 1)) return join(next, ...names.slice(k + 1));
-      if (stat?.isSymbolicLink()) {
+      if (!stat) {
+        // Nor is what's in it, but for a folder of the paper's, which import can make
+        if (!names.includes('..', k + 1)) return join(next, ...names.slice(k + 1));
+        if (!top.path || !next.startsWith(join(top.path, sep))) return undefined;
+      }
+      if (stat?.isSymbolicLink() && next !== top.file) {
         if (!targets.has(next)) targets.set(next, follow(readlinkSync(next), folder, links + 1));
         folder = targets.get(next);
         if (folder === undefined) return undefined;
@@ -310,10 +311,10 @@ function linksFrom(root: string): Real {
     return folder;
   };
   const paper = follow(root, root, 0) ?? root;
-  top = { path: paper, stat: statSync(root, { bigint: true, throwIfNoEntry: false }) };
+  top = { path: paper, file: join(paper, basename(parent)), stat: statSync(root, { bigint: true, throwIfNoEntry: false }) };
   return path => {
     const to = follow(path, root, 0);
-    if (to === undefined || extname(to).toLowerCase() !== extname(path).toLowerCase()) return undefined;
+    if (!to?.toLowerCase().endsWith(path.toLowerCase().replace(/^.*\./s, '.'))) return undefined;
     return (to + sep).startsWith(join(paper, sep)) ? join(root, relative(paper, to)) : to;
   };
 }
@@ -369,7 +370,7 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     const named = embeds.filter(({ file, folder, source }) => !isOwn(file, source) && !own.has(folder + '\n' + source.trim()))
       .map(({ directive, folder }) => ({ path: resolve(dirname(parent), folder, directive.path), isIncluded: isMarkdownEmbed(directive) }));
     files = new Set(named.map(({ path }) => path));
-    const real = linksFrom(dirname(parent));
+    const real = linksFrom(parent);
     if (hasUnread(named, texts, parent, hidden, real)) return { files };
     if (!hasImages && !named.some(({ isIncluded }) => isIncluded)) return { images: new Set(), files };
     const images = new Set<string>(), found: Found = { files };

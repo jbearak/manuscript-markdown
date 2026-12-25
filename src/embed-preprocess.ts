@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
@@ -964,12 +964,6 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
   origins.forEach(origin => { origin.path = pathOf.get(origin.path) ?? origin.path; });
   return { sections: [...found.values()], assembled, origins };
 }
-
-/** An embed's HTML with what marks CriticMarkup and math as references, and
- *  \uE000, of critic-markup.ts's placeholders, which its cells and attributes
- *  read alike. The steps before the parse look for those across the paper, so a
- *  price in a table could pair with a $ outside it, or a mark there end a change. */
-const withoutMarks = (html: string) => html.replace(/[$\\{}\uE000]|~(?=>)/g, mark => '&#' + mark.charCodeAt(0) + ';');
 
 function errorHtml(message: string): string {
   // On one line, as a table's name in the file can have more
