@@ -757,18 +757,24 @@ export function linkifyAtStartBounded(md: MarkdownIt): void {
   };
 }
 
-/** Longer than any scheme linkify links */
-const MAX_SCHEME = 32;
+/** The schemes linkify links before a :// */
+const LINKED_SCHEME = /(?:https?|ftp|mailto)$/i;
+/** What can't be in a URL's user or host */
+const AFTER_HOST = /[/\s()[\]]/g;
 
 /** Ask markdown-it's inline linkify rule only where a link starts at the
  *  scheme before a ://, as it reads all the paragraph's text so far for that
- *  scheme at each. Not in the preview, whose markdown-it may be one of VS
- *  Code's without the rule. */
+ *  scheme at each, and linkify copies what it's given of the text after. A
+ *  URL's user and host tell whether one does. Not in the preview, whose
+ *  markdown-it may be one of VS Code's without the rule. */
 function linkifySchemesBounded(md: MarkdownIt): void {
   md.inline.ruler.at('linkify', (state, silent) => {
     if (!state.src.startsWith('://', state.pos)) return false;
-    const scheme = /(?:^|[^a-z0-9.+-])([a-z][a-z0-9.+-]*)$/i.exec(state.pending.slice(-MAX_SCHEME))?.[1];
-    return scheme !== undefined && !!md.linkify.matchAtStart(state.src.slice(state.pos - scheme.length)) && linkifyRule(state, silent);
+    const scheme = LINKED_SCHEME.exec(state.src.slice(Math.max(0, state.pos - 6), state.pos))?.[0];
+    if (scheme === undefined) return false;
+    AFTER_HOST.lastIndex = state.pos + 3;
+    const end = AFTER_HOST.exec(state.src)?.index ?? state.src.length;
+    return !!md.linkify.matchAtStart(state.src.slice(state.pos - scheme.length, end + 3)) && linkifyRule(state, silent);
   });
 }
 
