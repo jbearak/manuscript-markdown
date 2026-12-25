@@ -258,6 +258,14 @@ describe('an imported picture', () => {
     const letters = 'abcdefghijklmnopqrstuvwxyz0123456789';
     const quotes = Array.from({ length: 5_500 }, (_, i) => '>' + letters[i * 7919 % 36] + '\n>>>><p\n').join('') + '\n\n> q\nz \\begin{align}x\\end{align}\n\n> \\begin{align}\n> x\n> \\end{align}\n';
     expect((await imported(await planted(await exported('Before.\n\nMARK after.\n'), '<!-- a! -->\u200B<!-- b\n\n' + quotes + '\n-->'))).warnings).toEqual([]);
+    // In a Word comment's text, or its author's name
+    const commented = await planted(await exported('Before MARK after {==a==}{>>@Ann (2024-01-01 10:00) | WORDS<<}.\n'), '<!-- a! -->');
+    for (const [place, text] of [['WORDS', quotes.replace(/</g, '&lt;').replace(/\n/g, '</w:t><w:br/><w:t xml:space="preserve">')], ['Ann', quotes.replace(/</g, '&lt;').replace(/\n/g, '&#10;')]]) {
+      const slow = await edited(commented, async (zip, xml) => { zip.file('word/comments.xml', (await zip.file('word/comments.xml')!.async('string')).replace(place, () => text)); return xml; });
+      const back = await imported(slow);
+      expect(back.markdown.length).toBeGreaterThan(quotes.length);
+      expect(back.warnings).toEqual([]);
+    }
     // An address that thousands of images take: a picture's data, which
     // doesn't count, and one in the Markdown of an image that export hid
     const many = '![r]'.repeat(4_900);

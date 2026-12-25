@@ -7760,32 +7760,38 @@ function isPlainComment(hidden: string): boolean {
   return /^<!--(?!-?>)/.test(text) && text.indexOf('-->', 4) === text.length - 3 && !/!|<img/i.test(text.slice(4));
 }
 
-/** The most characters of hidden text, and of all the text, with which import
- *  reads the Markdown back for the images in hidden comments. A small file
- *  can hold hidden text that takes minutes or gigabytes to read, as nested
- *  quotes, where there's more. */
-const MOST_HIDDEN_TEXT = 20_000, MOST_TEXT_READ = 2_000_000;
+/** The most characters of text that isn't Word's own, and of all the text,
+ *  with which import reads the Markdown back for the images in hidden
+ *  comments. A small file can hold such text that takes minutes or gigabytes
+ *  to read, as nested quotes, where there's more. */
+const MOST_RAW_TEXT = 20_000, MOST_TEXT_READ = 2_000_000;
 
 /** `text` but for the data of the pictures in it, which a link definition can
  *  give each of thousands of images */
 const withoutPictures = (text: string) => text.replace(/(data:image\/[\w.+=;-]{0,100};base64,)[A-Za-z0-9+/]+/gi, (_all, start: string) => start);
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and how much text
- *  is hidden, in comments and these images' Markdown, where one of the
- *  comments may hold others (see addCommentImages) */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: number } {
+ *  readHiddenText), their paths from the paper's folder, and, where a hidden
+ *  comment may hold others, how much `raw` text goes in the Markdown as it
+ *  is (see addCommentImages): what's hidden, and any other whose lines can
+ *  start a block, as `comments`' and the HTML `around` tables */
+function unembeddedImages(contents: ContentItem[][], comments: ReadonlyMap<string, Comment>, around: ReadonlyMap<string, readonly string[]> | null): UnembeddedImages & { raw: number } {
   const sources = new Set<string>();
-  let hidden = 0, mayHoldOthers = false;
+  let raw = 0, mayHoldOthers = false;
+  const addLines = (texts: readonly string[]) => { for (const text of texts) if (/[\r\n]/.test(text)) raw += text.length; };
+  for (const comment of comments.values()) for (const { author, date, text } of [comment, ...comment.replies ?? []]) addLines([author, date, text]);
+  for (const [before, after] of around?.values() ?? []) addLines([before, after]);
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
       if (item.type === 'image' && item.markdown !== undefined) {
         sources.add(unembeddedImageMarkdown(item.markdown));
-        hidden += withoutPictures(item.markdown).length;
+        raw += withoutPictures(item.markdown).length;
       } else if (item.type === 'html_comment') {
         mayHoldOthers ||= !isPlainComment(item.text);
-        hidden += withoutPictures(item.text).length;
-      } else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+        raw += withoutPictures(item.text).length;
+      } else if (item.type === 'citation') addLines([item.text, ...item.pandocKeys]);
+      else if (item.type === 'math' && !item.display) addLines([item.latex]);
+      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
   for (const items of contents) collect(items);
@@ -7800,7 +7806,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden: mayHoldOthers ? hidden : 0 };
+  return { paths, others, raw: mayHoldOthers ? raw : 0 };
 }
 
 /** Adds to `unembedded` what a crafted document's hidden comments bring into
@@ -7811,16 +7817,16 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  out, hides what a paragraph or a heading shows. It tells of what hidden
  *  text plainly names, not of all it could have export read, which export
  *  itself refuses outside the paper's project (see project-files.ts). So
- *  import says nothing of what it doesn't read, past MOST_HIDDEN_TEXT. */
-function addCommentImages({ paths, hidden }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
-  if (hidden === 0 || hidden > MOST_HIDDEN_TEXT) return;
+ *  import says nothing of what it doesn't read, past MOST_RAW_TEXT. */
+function addCommentImages({ paths, raw }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
+  if (raw === 0 || raw > MOST_RAW_TEXT) return;
   const texts = [['', markdown], ...files ?? []].map(([file, text]) => [file, withoutPictures(text)]);
   if (texts.reduce((sum, [, text]) => sum + text.length, 0) > MOST_TEXT_READ) return;
   const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
   try {
     for (const [file, text] of texts) {
       for (const image of imagesRead(text)) {
-        const path = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(image) ? image : posix.join(posix.dirname(file), image);
+        const path = /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(image) ? image : posix.join(posix.dirname(file), image);
         if (!known.has(posix.normalize(path))) paths.add(path);
       }
     }
@@ -22490,7 +22496,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]);
+  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)], comments, tableHtmlAroundMapping);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
