@@ -1909,7 +1909,8 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       if (state.commentIdMap.get(run.commentId || '') === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
-      xml += generateHiddenHtmlCommentRun(run.text);
+      // One more ZWSP starts one with a number (see annotateHtmlCommentIndices)
+      xml += generateHiddenHtmlCommentRun((run.counted ? '\u200B' : '') + run.text);
     } else if (run.type === 'image') {
       xml += imageRunXml(run, state, options);
     }

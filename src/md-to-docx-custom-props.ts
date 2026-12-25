@@ -351,7 +351,8 @@ export function isCommentsWithIds(token: MdToken): boolean {
     && runs.every(run => run.type === 'html_comment' || run.type === 'softbreak' || run.type === 'text' && /^[ \t]*$/.test(run.text));
 }
 
-/** Assign sequential htmlCommentIndex to each HTML comment token and return
+/** Assign sequential htmlCommentIndex to each HTML comment token, mark its
+ *  first comment's run, which an edit in Word can join to text, and return
  *  maps from index → blankLinesBefore/After count (only for non-default values). */
 export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map<number, number>; afterGaps: Map<number, number> } {
   const beforeGaps = new Map<number, number>();
@@ -366,6 +367,7 @@ export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map
       || isCommentsWithIds(token);
     if (isHtmlComment) {
       token.htmlCommentIndex = idx;
+      token.runs.find(run => run.type === 'html_comment')!.counted = true;
       if (token.blankLinesBefore !== undefined && token.blankLinesBefore !== 1) {
         beforeGaps.set(idx, token.blankLinesBefore);
       }

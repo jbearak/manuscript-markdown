@@ -110,6 +110,18 @@ describe('a hidden comment', () => {
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain(paper);
   });
 
+  test.each([
+    ['text after it', 'A.\n\n<!-- c -->\n\nB.', 'A.\n\n<!-- c -->\n\nB.', 0], ['text before it', 'A.\n\n<!-- c -->\n\nB.', 'A.<!-- c -->\n\nB.', -1],
+    ['another', 'A.\n\n<!-- c -->\n\n<!-- c2\nx -->\n\nB.', 'A.\n\n<!-- c -->\n\n<!-- c2\nx -->\n\nB.', 0],
+  ])('leaves the comments after it their own blank lines where its paragraph is joined to %s', async (_what, start, markdown, before) => {
+    const rest = '\n\nC.\n<!-- d -->\nD.\n\n\n<!-- e -->\n\nE.\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(start + rest)).docx), xml = await zip.file('word/document.xml')!.async('string');
+    // Or the paragraph before's end, for text before it
+    const end = before ? xml.lastIndexOf('</w:p>', xml.indexOf('&lt;!-- c --')) : 0;
+    zip.file('word/document.xml', before ? xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '') : joinedToNext(xml));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown + rest);
+  });
+
   test('of lines that start as a note or a table does comes back the same from a paper no one edited', async () => {
     for (const paper of [
       'One <!-- x\n+= 1 --> two.\n', 'One <!-- x\n+--+\n+-5 c --> two.\n', '- One <!-- x\n+- y --> two.\n', '> One <!-- x\n> [^z]: y --> two.\n',

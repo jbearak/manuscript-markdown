@@ -1806,9 +1806,11 @@ export type ContentItem =
   // otherLineEnds: its hidden runs held a line end that isn't a line break
   // of Word's, as a line feed in their text, which Word shows as a space, or
   // a page or column break (see breakCommentLines)
-  // joined: it was in the text's paragraph, so export counted no comment of
-  // its own there (see withCommentsApart)
-  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; joined?: true }
+  // counted: export numbered it among the comments that are paragraphs of
+  // their own, and stored the blank lines around it by that number.
+  // False in a paragraph of its own that import made, where it has none
+  // (see withCommentsApart)
+  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; counted?: boolean }
   // href and link: as text's, of a w:hyperlink around the picture or its
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
@@ -6018,7 +6020,9 @@ function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, op
     const joined = shown && line.includes('\n') ? rest(false) : undefined;
     // The blank lines left are a CriticMarkup span's, which export reads as one
     const asRead = (text: string) => text.replace(/\n(?:[ \t]*\n)+/g, '\n');
-    return joined && inLine(asRead(joined.line), joined.payloads.map(asRead)) ? [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined] : [out + block, -1, undefined];
+    if (joined && inLine(asRead(joined.line), joined.payloads.map(asRead))) return [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined];
+    // The block holds its blank lines, but where the line shows something
+    return [out + (shown || opts?.heading || !/^ {0,3}<!--/.test(raw) ? keepCommentHidden(block, opts?.heading) : block), -1, undefined];
   }
   forms.used = true;
   return [trailing.before + '<br>\n\n' + held.text, held.through, true];
@@ -6233,12 +6237,16 @@ interface HtmlBlock { open: boolean; closed: boolean; from: number }
 /** Whether a hidden comment after `out`, the Markdown before it, begins an
  *  HTML block, as one after up to three spaces or tabs at the start of its
  *  paragraph, which starts at `from`, does, but not in a heading or a
- *  table's cell, which hold only inline Markdown. Nor after a space or tab
- *  the paragraph shows, in the items `before` the comment, which the
- *  paragraph writes as a reference */
-function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | undefined, before: () => ContentItem[]): boolean {
-  return !opts?.heading && !opts?.cell && out.length - from <= 3 && /^[ \t]*$/.test(out.slice(from))
-    && (from > 0 || out === '' || !before().some(item => item.type === 'text' && item.text !== ''));
+ *  table's cell, which hold only inline Markdown. Where the paragraph shows
+ *  that whitespace, in its items `before` the comment, it writes it as a
+ *  reference, but in a block (see `blockColumn`) where it shows nothing
+ *  else but line breaks, `after` it */
+function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | undefined, before: () => ContentItem[], after: () => ContentItem[]): boolean {
+  if (opts?.heading || opts?.cell || out.length - from > 3 || !/^[ \t]*$/.test(out.slice(from))) return false;
+  if (from > 0 || out === '' || !before().some(item => item.type === 'text' && item.text !== '')) return true;
+  const column = opts?.blockColumn;
+  return column !== undefined && columnAfter(' '.repeat(column) + out) - column <= 3
+    && after().every(item => item.type === 'html_comment' || item.type === 'text' && /^(?:[ \t]|\\\n)*$/.test(item.text));
 }
 
 /** Notes `piece`, Markdown written last, which makes the Markdown `length`
@@ -6507,7 +6515,9 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const payload = rest.replace(/^\u200B+/, '');
     if (payload.trimStart().startsWith('<!--')) {
       const end = afterComment(payload, payload.indexOf('<!--') + 4);
-      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {} });
+      target.push({ type: 'html_comment', text: end === -1 ? payload : payload.slice(0, end), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {},
+        // Two ZWSPs start one export numbered
+        ...rest.length - payload.length > 1 ? { counted: true } : {} });
       rest = end === -1 ? '' : payload.slice(end);
     } else if (rest.startsWith('\u200B') && /^(?:!\[|<img\b)/i.test(rest.slice(1))) {
       const end = rest.indexOf('\u200B', 1);
@@ -12534,7 +12544,7 @@ function pointsTakingIdSyntax(items: ContentItem[], takesNoRanges: (table: Table
         continue;
       }
       if (atStart) {
-        if (item.type === 'html_comment') block = beginsHtmlBlock('', 0, { heading: headings && heading, cell: inTable }, () => []);
+        if (item.type === 'html_comment') block = beginsHtmlBlock('', 0, { heading: headings && heading, cell: inTable }, () => [], () => []);
         if (!(item.type === 'text' && item.commentIds.size === 0 && /^[ \t]*$/.test(item.text))) atStart = false;
       }
       if (item.type === 'text' && item.text === '' && !item.revision && item.commentIds.size === 0) continue;
@@ -12624,6 +12634,9 @@ type InlineRangeOpts = {
   // Where the paragraph may take the forms buildMarkdown reads back (see
   // breakBeforeComment), whether it took one
   forms?: { used: boolean };
+  // The column the paragraph's text starts at, where it can start an HTML
+  // block after up to three columns of whitespace
+  blockColumn?: number;
 };
 
 /** A segment's runs from the start of a paragraph to `end` as text, by
@@ -13437,7 +13450,7 @@ function renderInlineRange(
     // html_comment: emit the raw <!-- ... --> syntax directly
     if (item.type === 'html_comment') {
       const comment = markdownComment(item.text, segment[i + 1]?.type === 'html_comment', opts?.cell);
-      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i))) Object.assign(htmlBlock, { open: true, closed: false });
+      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
       if (htmlBlock.open) {
         out += comment;
         noteHtmlBlock(htmlBlock, comment, out.length);
@@ -13450,7 +13463,7 @@ function renderInlineRange(
         const text = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
         const written = opts?.cell ? text : keepCommentHidden(text, opts?.heading);
         [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
-          blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), opts?.cell ? comment : keepCommentHidden(comment, opts?.heading), () => commentBlocks(segment, i, segmentEnd));
+          blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
         if (held) i = last;
         else inlineThrough = Math.max(inlineThrough, last);
@@ -13863,7 +13876,7 @@ function renderInlineRangeWithIds(
       rangeStartsOnly = rangeStartsOnly && /^(?:\{#[^}\s]+\})*$/.test(out);
       const text = rangeStartsOnly && out !== '' ? item.text.replace(/^[ \t]+/, '') : item.text;
       const comment = markdownComment(text, segment[i + 1]?.type === 'html_comment', opts?.cell);
-      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i))) Object.assign(htmlBlock, { open: true, closed: false });
+      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
       if (htmlBlock.open) {
         out += comment;
         noteHtmlBlock(htmlBlock, comment, out.length);
@@ -13879,7 +13892,7 @@ function renderInlineRangeWithIds(
         const inLine = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
         const written = opts?.cell ? inLine : keepCommentHidden(inLine, opts?.heading);
         [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
-          blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), opts?.cell ? comment : keepCommentHidden(comment, opts?.heading), () => commentBlocks(segment, i, segmentEnd));
+          blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
         if (held) i = last;
         else inlineThrough = Math.max(inlineThrough, last);
@@ -17126,9 +17139,9 @@ function goesOnFrom(content: ContentItem[], k: number, shown = false): boolean {
  *  a comment is inline, nor in a list item, whose number the comment would
  *  take, nor in a note's first paragraph (`inNote`), for its number. Once
  *  tracked breaks have joined what they do, which starts no line. A comment
- *  Word split at an <!-- in it is one, whose parts stay together. They take
- *  no number of a comment on its own, whose blank lines export stores, as
- *  one may have been in the text in the paper too, as in **<!-- c -->a**. */
+ *  Word split at an <!-- in it is one, whose parts stay together. One
+ *  that was in the text in the paper too, as in **<!-- c -->a**, takes no
+ *  number of those on their own, by which export stores their blank lines. */
 function withCommentsApart(items: ContentItem[], inNote = false): ContentItem[] {
   const content = joinSplitComments(items, false);
   let apart: ContentItem[] | undefined;
@@ -17196,7 +17209,7 @@ function withCommentsApart(items: ContentItem[], inNote = false): ContentItem[] 
     for (const start of starts) {
       for (const at = copied; copied < start; copied++) {
         const comment = content[copied];
-        apart.push(comment.type === 'html_comment' && copied === at && !(alone && at === first) ? { ...comment, joined: true } : comment);
+        apart.push(comment.type === 'html_comment' && copied === at && !comment.counted && !(alone && at === first) ? { ...comment, counted: false } : comment);
       }
       apart.push(start < starts[starts.length - 1] ? own : { ...own, ...paraMarkRevision ? { paraMarkRevision } : {}, ...indentOverride ? { indentOverride } : {} });
     }
@@ -17890,7 +17903,7 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
     breaks(outside);
     const lead = pieces.length === 0 ? outside : '';
     at = close + 3;
-    pieces.push({ type: 'html_comment', text: lead + text.slice(open, at), commentIds: new Set(item.commentIds), ...item.joined ? { joined: true as const } : {} });
+    pieces.push({ type: 'html_comment', text: lead + text.slice(open, at), commentIds: new Set(item.commentIds), ...item.counted !== undefined && !pieces.some(piece => piece.type === 'html_comment') ? { counted: item.counted } : {} });
   }
   const rest = text.slice(at);
   if (/\S/.test(rest)) return null;
@@ -19915,6 +19928,7 @@ function buildMarkdownOnce(
     const forms = (plain.has(formsKey) || lines.changed.has(formsKey)) && !fallback.has(formsKey) ? { used: lines.changed.has(formsKey) } : undefined;
     const rendered = renderInlineRange(mergedContent, i, comments, {
       stopBeforeDisplayMath: true, nested: paragraphNested, heading: paragraphHeading, ...(quoteLinePrefix ? {} : { listLinePrefix }), forms,
+      ...(ownLine && isMarkdownBlockEdge(mergedContent[i - 1]) ? { blockColumn: columnAfter(lastLine(output)) } : {}),
     }, renderOpts);
     if (rendered.nextIndex <= i) {
       throw new Error('Invariant violated: renderInlineRange did not advance index');
@@ -20019,7 +20033,7 @@ function buildMarkdownOnce(
     // read as text, as one with a blank line in it, which only the block
     // holds, or as more than it, as one that ends in ---> with the next.
     const items = mergedContent.slice(i, rendered.nextIndex);
-    const payloads = commentPayloads(items, false, rendered.comments);
+    const payloads = commentPayloads(items);
     // A block of comments and line breaks gives back runs that are each one
     // comment, as export splits it at each one's first -->, so a paragraph
     // mustn't merge those; others, as Word split, it may
@@ -20056,7 +20070,7 @@ function buildMarkdownOnce(
       const commentsAlone = items.every(item => item.type === 'html_comment' || item.type === 'text' && /^[ \t]*$/.test(item.text));
       const runHoldsIndent = commentsAlone && items[0]?.type === 'html_comment' && /^[ \t]/.test(items[0].text);
       const inline = () => !hidesText(text, commentsAlone) && (isLineBreakBlock(text) || /^[ \t]*<!--/.test(text) && !runHoldsIndent)
-        && readsCommentsInline(withoutTableRows(referenced), payloads.map(withoutTableRows), !blockKeepsRuns(text));
+        && readsCommentsInline(withoutTableRows(referenced), commentPayloads(items, false, rendered.comments).map(withoutTableRows), !blockKeepsRuns(text));
       // Whitespace alone before an equation in the paragraph keeps the space
       // export wrote for its line end as it is, which the math branch takes
       // off, as it does after other text, or it would gain one each round
@@ -20127,6 +20141,9 @@ function buildMarkdownOnce(
     const solid = items.filter(entry => entry.type !== 'text' || /[^ \t]/.test(entry.text));
     const ownComments = items.map((entry, k) => entry.type === 'text' ? entry.text
       : entry.type === 'html_comment' ? markdownComment(entry.text, items[k + 1]?.type === 'html_comment') : '').join('').trim();
+    // The comments export numbered, which an edit in Word may have joined to
+    // the paragraph's text, or to one another
+    const numbered = items.filter(entry => entry.type === 'html_comment' && entry.counted).length;
     if (amongOwnComments && solid[0]?.type === 'html_comment' && solid[solid.length - 1].type === 'html_comment'
       && items.every(entry => entry.type !== 'text' || !/[\n\r]/.test(entry.text))
       && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && endsWithComment(textOut)
@@ -20143,7 +20160,7 @@ function buildMarkdownOnce(
       // paragraph to it
       lastHtmlCommentIsParagraph = paragraph || rendered.deferredComments.some(body => body.startsWith('\n'));
       const first = solid[0];
-      const counted = !(first.type === 'html_comment' && first.joined);
+      const counted = !(first.type === 'html_comment' && first.counted === false);
       const storedGap = counted ? htmlCommentGaps?.get(htmlCommentIndex) : undefined;
       // A blank line, where export stored none
       if (output.length === 0) documentStartCommentGap = storedGap ?? 1;
@@ -20190,8 +20207,11 @@ function buildMarkdownOnce(
           }
         }
       }
-      if (counted) lastRenderedHtmlCommentIndex = htmlCommentIndex++;
-    }
+      if (counted) {
+        htmlCommentIndex += Math.max(1, numbered);
+        lastRenderedHtmlCommentIndex = htmlCommentIndex - 1;
+      }
+    } else htmlCommentIndex += numbered;
     if (paragraphHeading) {
       // A run of # that ends a heading's text, after a space or tab or as
       // all of it, is its closing sequence to Markdown, which drops it

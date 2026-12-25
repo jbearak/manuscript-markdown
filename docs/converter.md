@@ -235,7 +235,7 @@ During export, HTML comments are encoded as invisible runs in the Word document 
 <w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">​<!-- comment --></w:t></w:r>
 ```
 
-The `<w:vanish/>` run property makes the text invisible in Word's UI, and a zero-width space (`U+200B`) prefix marks the run as a comment carrier. The comment text (including `<!-- -->` delimiters) is preserved exactly, with special characters XML-escaped. That includes CriticMarkup in a comment over a line break, as `z <!-- {++x` then `y++} -->`, whose line breaks the comment keeps; the preview writes them too.
+The `<w:vanish/>` run property makes the text invisible in Word's UI, and a zero-width space (`U+200B`) prefix marks the run as a comment carrier. A comment that is a paragraph of its own has two, so that import can tell which of the stored blank lines are its own after an edit in Word joins it to other text. The comment text (including `<!-- -->` delimiters) is preserved exactly, with special characters XML-escaped. That includes CriticMarkup in a comment over a line break, as `z <!-- {++x` then `y++} -->`, whose line breaks the comment keeps; the preview writes them too.
 
 A comment on lines of its own is a hidden paragraph, and export records the blank lines before and after it in the source, as it does a style block's fences, which import writes back. Display math right after such a comment or a fence, with no blank line between them, comes back on the next line, as the source had it.
 

@@ -4649,7 +4649,7 @@ describe('HTML comment blank line round-trip', () => {
     // Which import writes as a reference, before which export reads a paragraph
     ['a space before it', space + hidden('<!-- a -->'), false],
     // Which goes in a paragraph of its own, as in a block it would show it
-    ['text after it', hidden('<!-- a -->') + visible('<w:t>x</w:t>'), true],
+    ['text after it', hidden('\u200B<!-- a -->') + visible('<w:t>x</w:t>'), true],
   ])('counts one with %s among comments of their own where export does what import writes', async (_name, runs, counts) => {
     // Import didn't count one with a space or tab Word put after its run,
     // which export trims, so the ones after it took the blank lines of the
@@ -12798,7 +12798,7 @@ describe('HTML around a table in its block', () => {
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
     const again = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
     const texts = [...(await again.file('word/document.xml')!.async('string')).matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]);
-    expect(texts).toEqual(['\u200B&lt;!-- Caption --&gt;', 'a', '\u200B&lt;!-- x', 'y --&gt;', 'b']);
+    expect(texts).toEqual(['\u200B\u200B&lt;!-- Caption --&gt;', 'a', '\u200B&lt;!-- x', 'y --&gt;', 'b']);
   });
 
   test('drops a comment that would read as a directive before a table on its line where Word adds a line end in a cell\'s comment', async () => {
@@ -25331,21 +25331,21 @@ describe('HTML comments between Word runs', () => {
     ['after a space Word shows', 'XX', run('Source') + lineBreak + run(' ') + commentLines('<!-- a\n\nb -->'), 'Source\\\n <!-- a\nb -->'],
     ['after spaces in its run', 'XX', run('Source') + lineBreak + commentLines('    <!-- a\n\nb -->'), 'Source\\\n&#32;&#32;&#32;&#32;<!-- a\nb -->'],
     // Which export would read alone as a directive
-    ['before a directive', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb --><!-- indent -->'), 'Source\\\n<!-- a\nb --><!-- indent -->'],
+    ['before a directive', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb --><!-- indent -->'), 'Source\\\n<!-- a\n\nb --><!-- indent -->'],
     // Text the hidden run holds between comments, and an empty comment
-    ['with hidden text before it', 'XX', run('Source') + lineBreak + commentLines('<!-- c -->x<!-- a\n\nb -->'), 'Source\\\n<!-- c -->x<!-- a\nb -->'],
-    ['after an empty comment', 'XX', run('Source') + lineBreak + commentLines('<!--><!-- a\n\nb -->'), 'Source\\\n<!--><!-- a\nb -->'],
-    ['after one that ends in --->', 'XX', run('Source') + lineBreak + commentLines('<!-- m ---><!-- a\n\nb -->'), 'Source\\\n<!-- m ---><!-- a\nb -->'],
+    ['with hidden text before it', 'XX', run('Source') + lineBreak + commentLines('<!-- c -->x<!-- a\n\nb -->'), 'Source\\\n<!-- c -->x<!-- a\n\nb -->'],
+    ['after an empty comment', 'XX', run('Source') + lineBreak + commentLines('<!--><!-- a\n\nb -->'), 'Source\\\n<!--><!-- a\n\nb -->'],
+    ['after one that ends in --->', 'XX', run('Source') + lineBreak + commentLines('<!-- m ---><!-- a\n\nb -->'), 'Source\\\n<!-- m ---><!-- a\n\nb -->'],
     // Whitespace Word shows after it, which blocks of their own would lose
-    ['before a tab Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t') + comment('<!-- c -->'), 'Source\\\n<!-- a\nb -->\t<!-- c -->'],
-    ['before a space Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run(' ') + comment('<!-- c -->'), 'Source\\\n<!-- a\nb --> <!-- c -->'],
-    ['before a tab Word shows at its paragraph\'s end', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t'), 'Source\\\n<!-- a\nb -->\t'],
-    ['in a paragraph with an equation', 'XX', run('Source ') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + lineBreak + commentLines('<!-- a\n\nb -->'), 'Source $x$\\\n<!-- a\nb -->'],
+    ['before a tab Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t') + comment('<!-- c -->'), 'Source\\\n<!-- a\n\nb -->\t<!-- c -->'],
+    ['before a space Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run(' ') + comment('<!-- c -->'), 'Source\\\n<!-- a\n\nb --> <!-- c -->'],
+    ['before a tab Word shows at its paragraph\'s end', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t'), 'Source\\\n<!-- a\n\nb -->\t'],
+    ['in a paragraph with an equation', 'XX', run('Source ') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + lineBreak + commentLines('<!-- a\n\nb -->'), 'Source $x$\\\n<!-- a\n\nb -->'],
     ['in a heading', '# XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '# Source<br><!-- a b -->'],
-    ['in a list item', '- XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '- Source\\\n<!-- a\nb -->'],
-    ['in a quote', '> XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '> Source\\\n> <!-- a\n> b -->'],
-  ])('writes a comment with a blank line in it after a line break in the paragraph without it, %s', async (_name, md, runs, expected) => {
-    // As the blank line would end the paragraph and show the rest. Where import writes no HTML block of its own for it (see
+    ['in a list item', '- XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '- Source\\\n<!-- a\n\nb -->'],
+    ['in a quote', '> XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '> Source\\\n> <!-- a\n>\n> b -->'],
+  ])('keeps a comment with a blank line in it after a line break hidden, %s', async (_name, md, runs, expected) => {
+    // Where import writes no HTML block of its own for it (see
     // breakBeforeComment), or doesn't read the paragraph back alone (see
     // plainParagraphs)
     expect(strip((await convertDocx(await withRuns(runs, md))).markdown)).toBe(expected + '\n');
@@ -25360,12 +25360,12 @@ describe('HTML comments between Word runs', () => {
     ['a section\'s end', '<!-- landscape -->\n\nXX\n\nnext\n\n<!-- /landscape -->', '<!-- /landscape -->', sections],
     // Which export's preprocessing expands, with a file there
     ['an embed', 'XX', '<!-- embed: t.csv -->', async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).includes('<w:tbl>')],
-  ])('writes a comment with a blank line in it after a line break, before one that is %s directive, in the paragraph without it', async (_name, md, directive, reads) => {
+  ])('writes a comment with a blank line in it after a line break, before one that is %s directive, as main does', async (_name, md, directive, reads) => {
     // In a block of its own, export read the comment as a directive, which
     // the paragraph, read alone, doesn't show
     const docx = await withRuns(run('Source') + lineBreak + commentLines('<!-- c\n\nd -->' + directive), md);
     const markdown = strip((await convertDocx(docx)).markdown);
-    expect(markdown).toContain('Source\\\n<!-- c\nd -->' + directive + '\n');
+    expect(markdown).toContain('Source\\\n<!-- c\n\nd -->' + directive + '\n');
     const embedResolver = { readFile: () => new TextEncoder().encode('h\n1\n'), resolveRelative: (_base: string, relative: string) => relative };
     const again = (await convertMdToDocx(markdown, { embedResolver, documentPath: '/doc/paper.md' })).docx;
     expect(await reads(again)).toBe(await reads(docx));
