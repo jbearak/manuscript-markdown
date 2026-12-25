@@ -900,6 +900,18 @@ describe('WordCountController', () => {
     }
   });
 
+  it('stops watching a paper\'s sections once it\'s left just after a folder is opened', () => {
+    const { controller, unwatch, refresh, changeFolders } = setup({ text: '<!-- include: one.md -->', files: { '/paper/one.md': 'One.' }, singleFile: true });
+    try {
+      changeFolders();
+      require('vscode').window.activeTextEditor = undefined;
+      refresh();
+      expect(unwatch).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it('watches each section folder once outside a workspace and stops when the includes go away', () => {
     const files = { '/paper/one.md': 'One.', '/paper/two.md': 'Two.' };
     const { controller, item, document, watch, unwatch, changeFile, invalidate, refresh } = setup({
