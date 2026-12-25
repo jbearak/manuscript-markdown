@@ -4889,6 +4889,17 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     expect(warnings.filter(warning => warning.includes('<caption> isn\'t shown in Word'))).toHaveLength(count);
   });
 
+  test.each([
+    ['<table>\n<tr><td>a</td></tr>\n\n<tr><td>b</td></tr>\n</table>\n', 1],
+    ['<table>\n\n<tr><td>a</td></tr></table>\n\n<table>\n\n<tr><td>b</td></tr></table>\n', 1],
+    ['<table>\n<tr><td>a</td></tr>\n</table>\n\n<table><tr><td>b</td></tr></table>\n', 0],
+    ['<!-- <table>\n\n<tr><td>a</td></tr></table> -->\n', 0],
+    ['```\n<table>\n\n</table>\n```\n', 0],
+  ])('warns once of an HTML table that a blank line ends in %j', async (markdown, count) => {
+    const { warnings } = await convertMdToDocx(markdown);
+    expect(warnings.filter(warning => warning.includes('has a blank line in it'))).toHaveLength(count);
+  });
+
   it.each([
     ['a blank line after its <table>', '<table>\n\n<tr><td>a</td><td>1.25</td></tr>\n</table>'],
     ['a blank line between its rows', '<table>\n<tr><td>a</td></tr>\n\n<tr><td>1.25</td></tr>\n</table>'],
