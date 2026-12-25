@@ -763,7 +763,9 @@ describe('CriticMarkup\'s openers in an equation, and the breaks no rule reads',
     ['a blank line in text, as a space for each line end', 'A <!-- $ {++ --> b\n\nc ++} d.', 'b  c', 'b  c'],
     ['a line end in text, as a space', 'A <!-- $ {++ --> b\nc ++} d.', 'b c', 'b c'],
     ['a blank line in a code span, as a space', 'A <!-- $ {++ --> `b\n\nc` ++} d.', 'b c', '`b c`'],
-    ['a blank line in an equation, as itself', 'A <!-- $ {++ --> $b\n\nc$ ++} d.', 'b\n\nc', '$b\n\nc$'],
+    // Which import writes as a line end, as no span holds the equation
+    // together there
+    ['a blank line in an equation, as itself', 'A <!-- $ {++ --> $b\n\nc$ ++} d.', 'b\n\nc', '$b\nc$'],
   ])('writes %s, not as its placeholder, where no rule read it', async (_name, md, word, markdown) => {
     // The opener in the comment, which markdown-it reads as raw HTML, joined
     // the lines, and Word showed PARA or LINE, and the preview the

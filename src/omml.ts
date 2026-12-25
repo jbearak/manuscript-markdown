@@ -4,6 +4,7 @@
 // already contain literal characters (e.g. &amp; → &).
 
 import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, sameCredit } from './revision-metadata';
+import { normalizeNewlines } from './newlines';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -1837,10 +1838,8 @@ export function ommlToLatex(children: XmlNode[], display = false): string {
     const latex = trimPart(ommlChildrenToLatex(children));
     // Each change's credit after it, and a group after a change with none
     // that would read as one kept a group (see placeRevisionHeaders)
-    // An equation has no blank line, which its text or a delimiter can hold,
-    // and which would end its paragraph and make Markdown of the rest
     return partDepth > 1 ? beforeCloser(apartFromMarkup(latex))
-      : escapeDollars(placeRevisionHeaders(latex, 'math')).replace(/\r\n?/g, '\n').replace(/\n(?:[ \t]*\n)+/g, '\n');
+      : normalizeNewlines(escapeDollars(placeRevisionHeaders(latex, 'math')));
   } finally {
     partDepth--;
     if (whole) highlightDepth--;

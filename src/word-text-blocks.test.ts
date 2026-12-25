@@ -38,13 +38,14 @@ async function readsAfter(docx: Uint8Array): Promise<{ markdown: string; files: 
 }
 
 const BLOCKS = [
+  'x++}\n\n![S](s.png)\n\ny', 'x==}\n\n![S](s.png)\n\ny',
   'x\n\n![S](s.png)\n\n<!-- embed: s.csv -->\n\ny', 'x\r\r![S](s.png)', 'x\n- ![S](s.png)', '\n- ![S](s.png)', 'x\n\t- ![S](s.png)',
   'x\n# ![S](s.png)', 'x\n> ![S](s.png)', 'x\n===\n![S](s.png)', 'x\n![S](s.png)\ny', 'a|b\n-|-\n![S](s.png)|', '```\n![S](s.png)',
   'x\n<!-- embed: s.csv -->\ny', 'x\n<!--\nembed: s.csv -->\ny', 'x\n{{< include s.md >}}\ny', 'x\n<div>\n<img src="s.png">\n</div>',
 ];
 const PLACES: Record<string, string> = {
   'a paragraph': 'A $x$ b.\n', 'a heading': '# A $x$ b\n', 'a list': '- A $x$ b\n  - c $x$ d\n', 'a quote': '> A $x$ b\n', 'an alert': '> [!NOTE]\n> A $x$ b\n',
-  'a table': '| A $x$ b |\n| --- |\n| c |\n', 'a link': 'A [$x$](https://e.com) b\n', 'a change': 'A {++$x$++} b.\n',
+  'a table': '| A $x$ b |\n| --- |\n| c |\n', 'a link': 'A [$x$](https://e.com) b\n', 'a change': 'A {++$x$++} b.\n', 'a comment\'s anchor': 'A {==b $x$==}{>>n<<} c.\n',
   'display math': '$$\nx\n$$\n', 'display math in a list': '- A\n\n  $$\n  x\n  $$\n', 'display math in a quote': '> $$\n> x\n> $$\n', 'display math in a paragraph': 'A\n$$\nx\n$$\nb\n',
 };
 
@@ -65,7 +66,7 @@ test('an equation\'s delimiter with a blank line in it stays in the equation', a
 test('an equation whose lines go on in its paragraph comes back the same', async () => {
   for (const markdown of [
     '$$\nx % note\n= y\n    - z\n$$\n', 'A $x % note\n= y\n    - z$ b.\n', '$$\nx = a\n\t- b\n$$\n', '$$\nx\n< y\n| z\n--- w\n$$\n',
-    '- A $x\n      - b$ c.\n', '- A\n\n  $$\n  x\n      - b\n  $$\n', '> $$\n> x\n>     - b\n> $$\n',
+    'A {++$x\n\n- y$++} b.\n', 'A {==$x\n\ny$==}{>>c<<} b.\n', '$$\nx {++a\n\nb++}\n$$\n', '- A $x\n      - b$ c.\n', '- A\n\n  $$\n  x\n      - b\n  $$\n', '> $$\n> x\n>     - b\n> $$\n',
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
 });
 

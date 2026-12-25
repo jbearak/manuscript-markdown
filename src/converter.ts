@@ -10813,9 +10813,13 @@ const MATH_FENCE = '$'.repeat(2);
  *  export dropped. Export reads the space as the equation's, which import
  *  leaves out, so it comes back the same. A backtick alone in it goes in a
  *  group, so none after the equation pairs with it. A line of it that would
- *  end its paragraph is indented (see keepLinesInEquation) */
-function inlineMathMarkdown(source: string): string {
-  const latex = keepLinesInEquation(groupLoneBackticks(source), '$');
+ *  end its paragraph is indented (see keepLinesInEquation), but not in the
+ *  span its caller writes around it, a revision's or a comment's anchor's,
+ *  where that holds it whole, as export reads the span's lines as one */
+function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): string {
+  const grouped = groupLoneBackticks(source);
+  const held = span === 'anchor' ? !grouped.includes('==}') : !!span && revisionSpanHolds('$' + grouped + '$', span);
+  const latex = keepLinesInEquation(grouped, '$', held);
   const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
   return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
 }
@@ -10915,7 +10919,7 @@ const INCLUDE_LINE = /^[ \t]*(?:<!--|\{\{<[ \t]*include[ \t])/;
 const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
 
 /** `latex`, display math's lines, or inline math's up to its closing `end`,
- *  with each that would end the paragraph
+ *  without its blank lines, and with each that would end the paragraph
  *  it's in indented by four spaces (see endsParagraph in md-to-docx.ts), as
  *  a row of ~~~ that would open a code block, one that starts with - and a
  *  space that would start a list, or a row of bars before a table's
@@ -10928,9 +10932,11 @@ const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
  *  span goes on into. Each line is read before the next as written, which
  *  a table's delimiter row, indented, isn't. None is in an HTML table's
  *  cell, which export reads as HTML. */
-function keepLinesInEquation(latex: string, end = ''): string {
+function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   if (!readsMarkdown || end && !latex.includes('\n')) return latex;
-  const lines = latex.split('\n');
+  // A directive is one at any indent, and in a span, but not after an empty group
+  const lines = latex.split('\n').map((line, k) => INCLUDE_LINE.test(line) && (k > 0 || !end) ? '{}' + line.trimStart() : line);
+  if (inSpan) return lines.join('\n');
   // The lines export's block parse reads: each from a line on through the
   // line ends a CriticMarkup span holds, which it reads as the span's, one
   // line (see preprocessCriticMarkup), by the index of its first. Spans as
@@ -10947,11 +10953,11 @@ function keepLinesInEquation(latex: string, end = ''): string {
   const read = (k: number) => lines.slice(starts[k], starts[k + 1]).join(' ') + (k + 1 < starts.length ? '' : end);
   for (let k = starts.length - 1; k >= (end ? 1 : 0); k--) {
     const line = lines[starts[k]];
-    // A directive is one at any indent, but not after an empty group. The
-    // line before inline math's second can be a table's header with the text
-    // before the equation, which isn't known here
-    if (INCLUDE_LINE.test(line)) lines[starts[k]] = '{}' + line.trimStart();
-    else if (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
+    // A blank line, which would end the equation's paragraph, goes
+    if (!read(k).trim()) { lines.splice(starts[k], 1); continue; }
+    // The line before inline math's second can be a table's header with the
+    // text before the equation, which isn't known here
+    if (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(line)) lines[starts[k]] = '    ' + line;
   }
   return lines.join('\n');
@@ -11860,7 +11866,7 @@ function substitutionItemText(item: SubstitutionItem, precedingText: string, not
   // In the substitution's span
   return item.display
     ? displayMathBlock(item.latex, true)
-    : inlineMathMarkdown(item.latex);
+    : inlineMathMarkdown(item.latex, item.revision);
 }
 
 /** Whether `{~~old~>new~~}` reads back as these sides: CriticMarkup splits at
@@ -13270,7 +13276,7 @@ function renderInlineRange(
       // Check if this inline math is between bold/italic text items that share
       // formatting. If so, the caller (text rendering below) already handled it
       // as part of a formatting group. If not, emit standalone.
-      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex);
+      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex, item.revision);
       if (item.display) out += wrapWithRevision(mathText, item.revision);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
@@ -13417,7 +13423,7 @@ function renderInlineRange(
             j = link.end;
             continue;
           }
-          [anchorText, anchorSpan] = appendRevised(anchorText, inlineMathMarkdown(seg.latex), seg, anchorSpan);
+          [anchorText, anchorSpan] = appendRevised(anchorText, inlineMathMarkdown(seg.latex, 'anchor'), seg, anchorSpan);
           if (!seg.revision) anchorMathEnd = anchorText.length;
           j++;
           continue;
@@ -13681,7 +13687,7 @@ function renderInlineRangeWithIds(
         continue;
       }
 
-      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex);
+      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex, item.revision);
       if (item.display) out += wrapWithRevision(mathText, item.revision);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
