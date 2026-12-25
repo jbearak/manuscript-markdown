@@ -7841,14 +7841,15 @@ const MOST_HIDDEN_TEXT = 10_000;
  *  import writes as it is, their paths from the paper's folder, given each
  *  comment's section's (`folders`). Read from Markdown of what's hidden
  *  alone, so nothing else in the document takes time to read: each paragraph
- *  that hides any, its comments empty, and an x for whatever Word shows, as
- *  a line that starts with a comment is an HTML block's, which shows no
- *  image. It's for a warning of what hidden text plainly names, not of all
+ *  that hides any, its comments empty, and an x for whatever Word shows, with
+ *  a line end after a line break or display math, as a line that starts with
+ *  a comment is an HTML block's, which shows no image. It's for a warning of what hidden text plainly names, not of all
  *  it could have export read, which export itself refuses outside the
  *  paper's project (see project-files.ts). */
 function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined): string[] {
   const hidden = new Map<string, string[]>(); // the paragraphs of each folder
-  let line = '', folder = '.', before = false, shows = false;
+  let line = '', folder = '.', before = '', shows = false, inline = false;
+  // Where `heading`, a line starts no block, nor in a table's cell
   const end = (heading = false) => {
     const { text, beside } = emptyComments(line);
     if (beside) {
@@ -7859,25 +7860,31 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
       if (all) all.push(paragraph); else hidden.set(folder, [paragraph]);
     }
     line = '';
-    before = shows = heading;
+    before = heading ? 'x' : '';
+    shows = inline = heading;
   };
   const collect = (items: ContentItem[]): void => {
     for (const [k, item] of items.entries()) {
       if (item.type === 'html_comment') {
-        line += (before ? 'x' : '') + markdownComment(item.text, items[k + 1]?.type === 'html_comment');
-        before = false;
+        line += before + markdownComment(item.text, items[k + 1]?.type === 'html_comment');
+        before = '';
         folder = folders?.get(item) ?? '.';
       } else if (isStructuralBoundaryItem(item)) {
         end(item.type === 'para' && !!item.headingLevel);
-        if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) { collect(p); end(); }
-      } else if (item.type !== 'text' || /\S/.test(item.text)) before = shows = true;
+        if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) { end(true); collect(p); end(); }
+      } else if (item.type !== 'text' || /\S/.test(item.text)) {
+        before = !inline && (item.type === 'math' && item.display || item.type === 'text' && /\n[ \t]*$/.test(item.text)) ? 'x\n' : 'x';
+        shows = true;
+      }
     }
   };
   for (const items of contents) { collect(items); end(); }
   const images: string[] = [];
+  let left = MOST_HIDDEN_TEXT;
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
-    if (text.length > MOST_HIDDEN_TEXT) continue;
+    left -= text.length;
+    if (left < 0) break;
     try {
       for (const path of imagesRead(text)) images.push(/^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(path) ? path : posix.join(folder, path));
     } catch { /* Export can't read it either, as where V8's stack ends */ }
@@ -7885,16 +7892,16 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   return images;
 }
 
-/** `text` with nothing in its comments, and whether anything is beside them */
+/** `text` with nothing in its comments, as inline Markdown reads them, and
+ *  whether anything is beside them */
 function emptyComments(text: string): { text: string; beside: boolean } {
   let empty = '', beside = '', at = 0;
   for (let open = text.indexOf('<!--'); open !== -1; open = text.indexOf('<!--', at)) {
-    // <!--> and <!---> are whole
-    const close = /^-?>/.test(text.slice(open + 4, open + 6)) ? open + 2 : text.indexOf('-->', open + 4);
+    const close = htmlTagEnd(text, open);
     if (close === -1) break;
     beside += text.slice(at, open);
     empty += text.slice(at, open) + '<!-- -->';
-    at = text.indexOf('-->', close) + 3;
+    at = close;
   }
   return { text: empty + text.slice(at), beside: /[^\sx]/.test(beside + text.slice(at)) };
 }

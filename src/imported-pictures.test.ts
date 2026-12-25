@@ -219,7 +219,8 @@ describe('an imported picture', () => {
     ['with a link definition', 'MARK', '<!-- a -->\n\n[r]: ../secret.png\n\n![r]'],
     ['in a tracked change', 'Before MARK after.', '<!-- a -->{++![S](../secret.png)++}'],
     ['in a heading', '# MARK', '<!-- a -->![S](../secret.png)'],
-    ['in a table', '| a |\n| --- |\n| x MARK |', '<!-- a -->![S](../secret.png)'],
+    ['in a table', '| a |\n| --- |\n| MARK |', '<!-- a -->![S](../secret.png)'],
+    ['after a line break in a heading', '# Before<br>MARK', '<!-- a -->![S](../secret.png)'],
     ['in a section', '<!-- include: figs/1.md -->', '<!-- a -->![S](../../secret.png)'],
     ['in a section\'s note', '<!-- include: figs/2.md -->', '<!-- a -->![S](../../secret.png)'],
   ])('brought in by hidden text %s is said to be outside the folder', async (_where, markdown, hidden) => {
@@ -264,6 +265,17 @@ describe('an imported picture', () => {
     ]) expect((await imported(await planted(docx, image + hidden))).warnings).toEqual([]);
   }, 30_000);
 
+  test('that hidden text names is looked for in the first 10,000 characters of it, in all its sections', async () => {
+    put('secret.png', PNG);
+    const sections = Array.from({ length: 12 }, (_, n) => 's' + n + '/a.md');
+    for (const file of sections) put('paper/' + file, 'Before MARK after.\n');
+    let docx = await exported(sections.map(file => '<!-- include: ' + file + ' -->\n').join('\n'));
+    for (const _ of sections) docx = await planted(docx, '<!-- a -->![S](../../secret.png)' + ' word'.repeat(300));
+    expect((await imported(docx)).warnings.filter(warning => !warning.startsWith('Kept '))).toEqual([expect.stringMatching(/there: (?:s\d+\/\.\.\/)*\.\.\/secret\.png\.$/)]);
+    const long = await planted(await exported('Before MARK after.\n'), '<!-- a -->![S](../secret.png)' + ' word'.repeat(2_100));
+    expect((await imported(long)).warnings).toEqual([]);
+  });
+
   test('that hidden text names is told of whatever else the document has, in no longer', async () => {
     // Text that takes minutes to read as Markdown, which import doesn't read
     // for images: in a comment, a Word comment and its author's name, a
@@ -287,6 +299,23 @@ describe('an imported picture', () => {
       await edited(docx, (_zip, xml) => xml.replace('after', () => 'Some words. '.repeat(170_000))),
     ]) expect((await imported(slow)).warnings.join()).toContain(outside);
   }, 30_000);
+
+  test('in a comment that ends in --->, or in one that starts a line, gets no warning', async () => {
+    put('output/x.png', PNG);
+    const figure = '<!-- old --> ![O](../output/x.png) <!-- /old -->';
+    const paper = 'Text <!-- old ---> ![O](../output/x.png) <!-- end --> more.\n\nFirst.\n\n' + figure + '\n\nLast.\n';
+    const docx = await exported(paper), back = await imported(docx);
+    expect(back.warnings).toEqual([]);
+    expect(back.markdown).toBe(paper);
+    // As Shift+Enter and Delete at a paragraph's end join the next to it
+    const joined = await edited(docx, (_zip, xml) => {
+      const at = xml.indexOf('</w:p>', xml.indexOf('First.'));
+      return xml.slice(0, at) + '<w:r><w:br/></w:r>' + xml.slice(at + 6).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>).)*<\/w:pPr>)?/s, '');
+    });
+    const edit = await imported(joined);
+    expect(edit.markdown).toContain('First.\\\n' + figure + '\n');
+    expect(edit.warnings).toEqual([]);
+  });
 
   test('in a hidden comment stays in it, also after a blank line, and gets no warning', async () => {
     put('secret.png', PNG);
