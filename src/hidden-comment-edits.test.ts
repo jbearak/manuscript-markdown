@@ -162,6 +162,7 @@ describe('a hidden comment', () => {
 
   test.each([
     ['a line break in a paragraph\'s text, a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd | e\n--|--\n-->') + shown('b')), 'a<br><!-- c\nd | e\n    --|--\n-->b', ['ab']],
+    ['a line break in a paragraph\'s text, a change over a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\n{++d\n\ne++} -->') + shown('b')), 'a<br><!-- c\n{++d\n\ne++} -->b', ['ab']],
     ['a line break in a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd -->') + shown('b') + '</w:p>', '# a<br><!-- c d -->b', ['ab']],
     ['a paragraph\'s start, before a line break a tracked change deletes', paragraph(hidden('<!-- c\nd -->') + '<w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"><w:r><w:br/></w:r></w:del>'), '<!-- c\nd -->\n\n{--\\\n--}', []],
   ])('over lines stays hidden after %s', async (_what, xml, markdown, text) => {

@@ -6014,7 +6014,9 @@ function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, op
   const held = forms && blocks?.();
   if (!forms || !held) {
     const joined = shown && line.includes('\n') ? rest(false) : undefined;
-    return joined && inLine(joined.line, joined.payloads) ? [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined] : [out + block, -1, undefined];
+    // The blank lines left are a CriticMarkup span's, which export reads as one
+    const asRead = (text: string) => text.replace(/\n(?:[ \t]*\n)+/g, '\n');
+    return joined && inLine(asRead(joined.line), joined.payloads.map(asRead)) ? [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined] : [out + block, -1, undefined];
   }
   forms.used = true;
   return [trailing.before + '<br>\n\n' + held.text, held.through, true];
