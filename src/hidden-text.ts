@@ -8,10 +8,10 @@
 //
 // Import reads no other file. Where hidden text has export read a Markdown
 // file, which can have anything, and a comment has an image, it says to check
-// them. A table of the document's own is one HTML block whatever its file has,
-// but can have marks that close one before it, and there's none if its Markdown
-// file has none by then. So import reads the paper each way. What else such a
-// file has is the author's.
+// them. A table of the document's own is one HTML block with no mark that pairs
+// with one outside it, whatever its file has (see embed-preprocess.ts), but
+// there's none if its Markdown file has none by then. So import reads the paper
+// both ways.
 //
 // A parse can take time in the square of a paragraph, and memory many times
 // the text's, and someone else wrote this text. So the parser skips each
@@ -20,13 +20,12 @@
 // text, as it does where what export reads turns on something else it can't
 // tell.
 import type MarkdownIt from 'markdown-it';
-import { existsSync, lstatSync, statSync } from 'fs';
-import { dirname, posix, relative, resolve, sep } from 'path';
-import { PARA_PLACEHOLDER } from './critic-markup';
+import { existsSync, lstatSync, realpathSync, statSync, type BigIntStats } from 'fs';
+import { dirname, join, parse, posix, relative, resolve, sep } from 'path';
+import { LINE_PLACEHOLDER, PARA_PLACEHOLDER } from './critic-markup';
 import { documentEmbeds, isMarkdownEmbed, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { MAX_DOCUMENT_EMBED_INPUT } from './html-table-parser';
-import { DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { imagesRead } from './md-to-docx';
 import { createMarkdownIt } from './md-to-docx-parse';
 import { isForeignNetworkPath } from './network-path';
@@ -38,8 +37,9 @@ const IMAGE_START = /!\[|<img/i;
 /** What can give an image its path, as a grid table's data does in base64 */
 const HOLDS_IMAGE = new RegExp('!\\[|<img|\\]:|' + GRID_TABLE_PLACEHOLDER_PREFIX, 'i');
 /** What starts it at the end of hidden text, where text that shows goes on
- *  with it, as a link after an exclamation mark */
-const STARTS_IMAGE = /(?:!|<(?:im?)?|\])\u200B*$/i;
+ *  with it, as a link after an exclamation mark, or after one that import
+ *  escapes, after a backslash */
+const STARTS_IMAGE = /(?:[!\\]|<(?:im?)?|\])\u200B*$/i;
 
 /** Whether hidden text can give an image its path, also by a comment it leaves
  *  open */
@@ -78,8 +78,8 @@ function marksIn(text: string): number {
 }
 
 /** The most marks import reads that a paper hides, some megabytes of prose,
- *  and that sections have where the paper includes one again, and those it
- *  puts in place of tables, of a thousand or more */
+ *  and that sections have where the paper includes one again, with some for
+ *  each table, of which it reads thousands */
 const MOST_MARKS = 250_000;
 /** The most a paper's parse can go over, some seconds: the text after each
  *  place it reads a paragraph with an image from, and each rule it tries for
@@ -93,14 +93,11 @@ type Spend = (steps: number, marks: number) => void;
 /** What no work is enough for: what turns on a file import doesn't read */
 const cannotTell = (spend: Spend) => spend(Infinity, 0);
 
-/** A table in place of one whose file import doesn't read, with these in it */
-const tableOf = (text: string) => '<table><tr><td>' + text + '</td></tr></table>';
-/** What a table can have that ends what starts before it: the closing marks of
- *  CriticMarkup, as of a revision, and the ends of equations */
-const CLOSING = '++} --} ~> ~~} ==} <<} ' + [...DISPLAY_MATH_ENVIRONMENTS].map(name => '\\end{' + name + '}').join(' ');
+/** In place of a table whose file import doesn't read */
+const SOME_TABLE = '<table><tr><td>x</td></tr></table>';
 const EMBEDDED_TABLE = /<table data-embed-idx="/i;
 /** An embedded table, in CriticMarkup that starts before it */
-const JOINED_TABLE = new RegExp(PARA_PLACEHOLDER + '[^<\\n' + PARA_PLACEHOLDER[0] + ']*<table data-embed-idx="', 'i');
+const JOINED_TABLE = new RegExp('(?:' + PARA_PLACEHOLDER + '|' + LINE_PLACEHOLDER + ')[^<\\n' + PARA_PLACEHOLDER[0] + ']*<table data-embed-idx="', 'i');
 
 /** Export's parser, but for paragraphs and cells without images. An embedded
  *  table is a block by itself, whatever is in its file, but not in
@@ -178,9 +175,8 @@ interface PaperFile { text: string; read?: boolean; again?: number }
 
 /** How a read takes what import can't know: whether the disk `folds` names,
  *  as on macOS and Windows, so that a file spelled otherwise is that file,
- *  and whether the `tables` of files it doesn't read are plain ones, or have
- *  what closes marks before them, or whether a Markdown file has none */
-interface Guess { folds: boolean; tables: 'plain' | 'closing' | 'none' }
+ *  and whether Markdown files it doesn't read have `tables` */
+interface Guess { folds: boolean; tables: boolean }
 
 /** What a read of the paper finds out */
 interface Found {
@@ -204,8 +200,6 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
   for (const path of files.keys()) spelled.set(keyOf(path), [...spelled.get(keyOf(path)) ?? [], path]);
   // The file readFile reads next for its tables alone
   let tablesOf: string | undefined, left = MAX_DOCUMENT_EMBED_INPUT;
-  // A paper can have thousands of tables, each of which takes a parse too
-  const given = (text: string) => { spend(0, marksIn(text)); return text; };
   return {
     resolveRelative: (base, name) => {
       const path = resolve(dirname(base), name);
@@ -229,19 +223,19 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
       return data;
     },
     unread: {
-      table: (directive, path) => {
-        // Which export can show in an error, where CriticMarkup's ends count
-        if (Object.values(directive).some(value => /\{[-+~=>#/]|[-+~=<]\}/.test(String(value)))) cannotTell(spend);
+      table: (_directive, path) => {
         if (files.has(path)) {
           tablesOf = path;
           return undefined;
         }
         found.hasTable = true;
-        if (!/\.q?md$/i.test(path)) return given(tableOf(tables === 'closing' ? CLOSING : 'x'));
+        // A paper can have thousands, each of which takes a parse too
+        spend(0, 20);
+        if (!/\.q?md$/i.test(path)) return SOME_TABLE;
         found.hasMarkdownTable = true;
         // Export reads no more Markdown than that, with the sections'
         if ((left -= statSync(path, { throwIfNoEntry: false })?.size ?? 0) < 0) cannotTell(spend);
-        return tables === 'none' ? '' : given(tableOf(tables === 'closing' ? CLOSING : 'x'));
+        return tables ? SOME_TABLE : '';
       },
       change: (text, spans) => {
         if (found.hasTable && EMBEDDED_TABLE.test(text)) cannotTell(spend);
@@ -252,28 +246,43 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
   };
 }
 
+/** Whether a path from hidden text names what's in the folder `root` by other
+ *  folders: by a symbolic link in it, or by another path to it, as
+ *  ~/Library/CloudStorage/Dropbox to ~/Dropbox. As what import has yet to write
+ *  isn't there, it goes by the folders that are, from the first, as text made by
+ *  hand can name thousands. */
+function aliasesOf(root: string): (path: string) => boolean {
+  const known = new Map<string, BigIntStats | undefined>(), links = new Map<string, boolean>(), isIn = (path: string, folder: string) => (path + sep).startsWith(folder.endsWith(sep) ? folder : folder + sep);
+  const at = (path: string) => {
+    if (!known.has(path)) known.set(path, statSync(path, { bigint: true, throwIfNoEntry: false }));
+    return known.get(path);
+  };
+  return path => {
+    const isInside = isIn(path, root);
+    let folder = isInside ? root : parse(path).root;
+    for (const name of relative(folder, path).split(sep)) {
+      const next = join(folder, name), isLink = links.get(next) ?? lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink();
+      if (isLink === undefined) break;
+      links.set(next, isLink);
+      // Also to a folder that import has yet to make
+      if (isLink && (isInside || !at(next))) return true;
+      if (!isInside && at(next)!.ino === at(root)?.ino && at(next)!.dev === at(root)?.dev) return true;
+      folder = next;
+    }
+    return !isInside && isIn(realpathSync.native(folder), realpathSync.native(root));
+  };
+}
+
 /** Whether hidden text includes a Markdown file that import doesn't read,
  *  beside a comment with an image, which what's in the file could bring out;
- *  or has one read by a symbolic link, by which it can be a section that
- *  import writes, whose images are then in another folder. */
+ *  or has one read by another path, by which it can be a section that import
+ *  writes, whose images are then in another folder. */
 function hasUnread(files: readonly { path: string; isIncluded: boolean }[], texts: ReadonlyMap<string, string>, parent: string, hidden: readonly string[]): boolean {
   const root = dirname(parent), written = new Set([...texts.keys()].map(path => path ? resolve(root, path) : parent));
-  const others = files.filter(({ path }) => /\.q?md$/i.test(path) && !written.has(path) && !isForeignNetworkPath(path, root));
-  // From the paper's folder, up to what isn't there, as text made by hand can
-  // name thousands of folders
-  const isByLink = (path: string) => {
-    let at = root;
-    for (const name of relative(root, path).split(sep)) {
-      at = resolve(at, name);
-      const there = name === '..' || lstatSync(at, { throwIfNoEntry: false });
-      if (!there) return false;
-      if (there !== true && there.isSymbolicLink()) return true;
-    }
-    return false;
-  };
-  const withImages = hidden.filter(holdsImage);
-  return withImages.some(text => text.trimStart().startsWith('<!--')) && others.some(({ path, isIncluded }) => isIncluded && existsSync(path))
-    || withImages.length > 0 && others.some(({ path }) => isByLink(path));
+  const others = files.filter(({ path, isIncluded }) => isIncluded && !written.has(path) && !isForeignNetworkPath(path, root));
+  const withImages = hidden.filter(holdsImage), isAlias = aliasesOf(root);
+  return withImages.some(text => text.trimStart().startsWith('<!--')) && others.some(({ path }) => existsSync(path))
+    || withImages.length > 0 && others.some(({ path }) => isAlias(path));
 }
 
 /** The images and other files the next export of the paper at `parent` reads
@@ -319,14 +328,11 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     const read = (guess: Guess) => {
       for (const image of imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, guess, found), parent, imageParser(spend, found))) images.add(image);
     };
-    read({ folds: true, tables: 'plain' });
+    read({ folds: true, tables: true });
     // Which take as much work again
     const readAgain = (guess: Guess) => { spend(0, hides); read(guess); };
-    if (found.isRespelled) readAgain({ folds: false, tables: 'plain' });
-    for (const folds of found.isRespelled ? [true, false] : [true]) {
-      if (found.hasTable) readAgain({ folds, tables: 'closing' });
-      if (found.hasMarkdownTable) readAgain({ folds, tables: 'none' });
-    }
+    if (found.isRespelled) readAgain({ folds: false, tables: true });
+    if (found.hasMarkdownTable) for (const folds of found.isRespelled ? [true, false] : [true]) readAgain({ folds, tables: false });
     // One Markdown file can have tables by then, and another none, by which
     // text on other lines than a comment's can be in a list or not
     if (found.hasMarkdownTable && hidden.some(holdsImage) && hidden.some(text => text.trimStart().startsWith('<!--') && !isOneComment(text))) cannotTell(spend);

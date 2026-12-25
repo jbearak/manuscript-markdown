@@ -312,8 +312,8 @@ describe('an imported picture', () => {
 
   test.each([
     ['an image in a table', 0, '![S](../secret.png)\n\n</td></tr>\n</table>', ''],
-    ['the end of a comment', 1, '<<}</td></tr>\n</table>', '![S](../secret.png)\n\n<<}'],
-  ])('brought in by %s that only an embed of a section\'s tables shows is warned of where it isn\'t text', async (_what, again, table, after) => {
+    ['the end of a comment', 0, '<<}</td></tr>\n</table>', '![S](../secret.png)\n\n<<}'],
+  ])('brought in by %s that only an embed of a section\'s tables shows is only its text', async (_what, again, table, after) => {
     put('secret.png', PNG);
     put('paper/a.md', 'ONE\n');
     const docx = await plantedAt(await exported('TWO\n\n<!-- include: a.md -->\n'), {
@@ -587,15 +587,14 @@ describe('an imported picture', () => {
     put('secret.png', PNG);
     put('paper/t.csv', 'a\n1\n');
     put('paper/t.md', '| a |\n| --- |\n| {++1++} |\n');
-    for (const [paper, one, two] of [
-      ['x MARK\n\n<!-- embed: t.csv -->\n\ny TWO\n', '<!-- a -->{++ <b title="', '<!-- b -->![S](../secret.png) ">++}'],
-      ['MARK\n\nTWO\n', '<!-- a -->\n{++ a\n\n<!-- embed: x++}/../t.csv -->\n\n{>> ![S](../secret.png) ++} <<}', '<!-- b -->'],
-      // By the end of a revision in the table
-      ['x MARK\n\nyTWO\n\n<!-- embed: t.md tables-only=true -->\n', '<!-- a -->{++ `', '<!-- b -->` ![S](../secret.png) `'],
+    for (const [leaks, paper, one, two] of [
+      [1, 'x MARK\n\n<!-- embed: t.csv -->\n\ny TWO\n', '<!-- a -->{++ <b title="', '<!-- b -->![S](../secret.png) ">++}'],
+      [1, 'MARK\n\nTWO\n', '<!-- a -->\n{++ a\n\n<!-- embed: x++}/../t.csv -->\n\n{>> ![S](../secret.png) ++} <<}', '<!-- b -->'],
+      // But a mark in the table ends none outside it
+      [0, 'x MARK\n\nyTWO\n\n<!-- embed: t.md tables-only=true -->\n', '<!-- a -->{++ `', '<!-- b -->` ![S](../secret.png) `'],
     ]) {
       const back = await imported(await plantedAt(await exported(paper), { MARK: one, TWO: two }));
-      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
-      expect(back.warnings.join()).toMatch(warned);
+      expect({ one, leaks: await opened(back.markdown), warned: leaks > 0 && warned.test(back.warnings.join()) }).toEqual({ one, leaks, warned: leaks > 0 });
     }
     // Nor does an embed in one of the paper's own give a warning
     put('output/x.png', PNG);
@@ -745,6 +744,31 @@ describe('an imported picture', () => {
     }
   });
 
+  test('in comments that a price in a table, or in the name of a file that isn\'t there, would bring out stays in them', async () => {
+    put('secret.png', PNG);
+    put('paper/t.csv', 'price\n$5\n');
+    const texts = ['<!-- {++ -->', '<!-- b -->`', '<!-- c ` ![S](../secret.png) -->', '<!-- ++} $ -->'];
+    for (const [embed, first] of [['<!-- embed: t.csv -->', '<!-- z -->'], ['FIVE', '<!-- embed: x$.csv -->']]) {
+      const back = await imported(await plantedAt(await exported(embed + '\n\nz ONE\n\nTWO\n\nTHREE\n\nFOUR\n'), { ONE: texts[0], TWO: texts[1], THREE: texts[2], FOUR: texts[3], FIVE: first }));
+      expect(back.markdown).toContain(texts[2]);
+      expect(await opened(back.markdown)).toBe(0);
+    }
+  });
+
+  // As ~/Dropbox is one to ~/Library/CloudStorage/Dropbox
+  test.skipIf(process.platform === 'win32')('in a section that hidden text includes by another path to its folder is warned of', async () => {
+    put('secret.png', PNG);
+    put('cloud/box/paper/s.md', 'x TWO\n');
+    symlinkSync('cloud/box', join(root, 'box'));
+    const parent = join(root, 'box/paper/m.md');
+    const options = { sourceDir: join(root, 'box/paper'), documentPath: parent, embedResolver: resolver };
+    const { docx } = await convertMdToDocx('<!-- include: s.md -->\n\nText.\n\n- item\n\nMARK\n', options);
+    rmSync(join(root, 'cloud/box/paper/s.md'));
+    const output = markdownFileOutput(parent);
+    const back = await convertDocx(await plantedAt(docx, { MARK: '<!-- include: ../../cloud/box/paper/s.md -->', TWO: '<!-- n\n\n![S](../../../secret.png)\n\n-->' }), undefined, { markdownFileAvailable: output.available, pictures: output.pictures });
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
   test('after a comment that a text box starts, whose carriage returns import keeps, is warned of', async () => {
     put('secret.png', PNG);
     put('paper/a.md', '| a |\n| - |\n| 1 |\n');
@@ -846,6 +870,8 @@ describe('an imported picture', () => {
     const grid = '<!-- MANUSCRIPT_GRID_TABLE:' + Buffer.from(JSON.stringify({ rows: [{ cells: ['![S](../secret.png)'], header: false }] })).toString('base64') + ' -->';
     for (const [paper, hidden] of [
       ['ONE\n\nTWO[S](../secret.png) more.\n', { ONE: '<!-- include: notes.md -->', TWO: '   <!-- b\n\n     c -->!' }],
+      // Whose exclamation mark import escapes, and hidden text the escape
+      ['ONE\n\nTWO\\![S](../secret.png) more.\n', { ONE: '<!-- include: notes.md -->', TWO: '   <!-- b\n\n     c -->\\' }],
       ['ONE\n\nTWOimg src="../secret.png"> more.\n', { ONE: '<!-- include: notes.md -->', TWO: '   <!-- b\n\n     c --><' }],
       ['<!-- embed: t.md tables-only=true -->\n\nTWO[S](../secret.png) more.\n', { TWO: '   <!-- b -->\n\n      x !' }],
       // With the image in a grid table's data

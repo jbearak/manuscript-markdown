@@ -874,7 +874,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output;
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : withoutMarks(output);
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
@@ -965,9 +965,15 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
   return { sections: [...found.values()], assembled, origins };
 }
 
+/** An embed's HTML with the characters of CriticMarkup and math as references,
+ *  which its cells and attributes read alike. The steps before the parse look
+ *  for those across the paper, so a price in a table could pair with a $ outside
+ *  it, or a mark there end a change. */
+const withoutMarks = (html: string) => html.replace(/[$\\{}]/g, mark => '&#' + mark.charCodeAt(0) + ';');
+
 function errorHtml(message: string): string {
   // On one line, as a table's name in the file can have more
-  return '<p><strong>' + escapeHtml(message.replace(/[\r\n]+/g, ' ')) + '</strong></p>';
+  return '<p><strong>' + withoutMarks(escapeHtml(message.replace(/[\r\n]+/g, ' '))) + '</strong></p>';
 }
 
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
