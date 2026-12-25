@@ -638,6 +638,8 @@ interface PaperText {
   starts: number[];
   offsets: number[];
   cuts: { start: number; end: number; isTable: boolean }[];
+  /** The lines that hold only a change's marks, of another text's */
+  marks: ReadonlySet<number>;
 }
 
 /** The paper's texts that a section or a table cuts. A cut is between lines
@@ -656,6 +658,8 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
     notes.push({ first, after: first + lines.length, from: first, lines, cuts: [] });
   });
   const inBody: FileBoundary[] = [];
+  // The lines of a text that hold only another's marks
+  const markLines = new Map<string[], Set<number>>();
   let next = 0;
   for (const cut of boundaries) {
     while (next < notes.length && notes[next].after <= cut.line) next++;
@@ -668,12 +672,18 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
       const note = notes[firstFrom(notes, ({ after }) => after > line)];
       return note && note.first <= line ? note : undefined;
     };
-    const across = ({ start, end }: { start: number; end: number }) => noteOf(lineOf(start)) !== noteOf(lineOf(end - 1))
+    const across = ({ start, end }: { start: number; end: number }) => firstFrom(notes, ({ after }) => after > lineOf(start)) < firstFrom(notes, ({ first }) => first > lineOf(end - 1))
       && firstFrom(boundaries, cut => cut.line >= lineOf(start)) < firstFrom(boundaries, cut => cut.line > lineOf(end - 1));
     const state = { src: masked, posMax: masked.length };
     for (const { start, span } of spansWithin(masked, 0, (start, end) => across({ start, end }))) {
       const starts = noteOf(lineOf(start)), ends = noteOf(lineOf(span.contentEnd));
-      if (starts === ends) continue;
+      if (starts === ends) {
+        // Over a whole note, which cuts it where one in the note does
+        if (!starts) for (let k = firstFrom(notes, ({ after }) => after > lineOf(start)); k < notes.length && offsets[notes[k].first] < span.contentEnd; k++) {
+          if (notes[k].cuts.length) inBody.push({ line: notes[k].first, note: 0 });
+        }
+        continue;
+      }
       const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
       const marks = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2]] : [], [span.contentEnd, span.end]];
       /** Puts the marks in `own`, the lines of the body or of `note` from the
@@ -682,6 +692,7 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
       const keep = (own: string[], from: number, note?: { first: number; after: number }, marked = marks) => {
         for (const [begin, end] of marked) for (let line = lineOf(begin); line < offsets.length && offsets[line] < end; line++) {
           if (note ? note.first <= line && line < note.after : !noteOf(line)) continue;
+          markLines.set(own, (markLines.get(own) ?? new Set()).add(line - from));
           const text = own[line - from] || '\u00a0'.repeat(lines[line].length), at = Math.max(0, begin - offsets[line]), to = Math.min(text.length, end - offsets[line]);
           own[line - from] = text.slice(0, at) + lines[line].slice(at, to) + text.slice(to);
         }
@@ -697,10 +708,12 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
       }
       if (ends) {
         inBody.push({ line: ends.first, note: 0 });
-        if (after?.kind !== 'comment' && ends.cuts.length && offsets[ends.cuts[0].line] < span.contentEnd) {
+        // Its definition too, where a substitution's ~> is in it
+        const all = span.kind === 'substitution' && noteOf(lineOf(span.separator)) === ends;
+        if (all || after?.kind !== 'comment' && ends.cuts.length && offsets[ends.cuts[0].line] < span.contentEnd) {
           const paragraph = ends.lines.indexOf('');
           ends.from = lineOf(start);
-          ends.cuts.unshift({ line: ends.first, note: paragraph < 0 ? ends.lines.length : paragraph });
+          ends.cuts.unshift({ line: ends.first, note: all ? 0 : paragraph < 0 ? ends.lines.length : paragraph });
           ends.lines = [...blank(ends.first - ends.from), ...ends.lines];
           keep(ends.lines, ends.from, ends);
         }
@@ -711,7 +724,7 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
   const textOf = (own: string[], first: number, cuts: FileBoundary[]): PaperText => {
     const text = own.join('\n'), starts = computeLineStarts(text);
     return {
-      text, starts, offsets: own.map((line, k) => offsets[first + k] + (line ? lines[first + k].length - line.length : 0)),
+      text, starts, marks: markLines.get(own) ?? new Set(), offsets: own.map((line, k) => offsets[first + k] + (line ? lines[first + k].length - line.length : 0)),
       cuts: cuts.map(({ line, table, note }) => {
         const start = starts[line - first], last = line - first + (table || note || 1) - 1;
         return { start, end: table || note || tracked && note === undefined ? starts[last] + own[last].length : start, isTable: !!table };
@@ -797,12 +810,11 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     return id;
   };
   const edits: Edit[] = [];
-  for (const { starts, offsets, ...text } of cutTexts(src, lines, boundaries, tracked)) {
-    const inPaper = (at: number) => {
-      const line = firstFrom(starts, start => start > at) - 1;
-      return offsets[line] + at - starts[line];
-    };
-    for (const edit of changesAcrossCuts(text, newId)) edits.push({ ...edit, at: inPaper(edit.at), end: inPaper(edit.end) });
+  for (const { starts, offsets, marks, ...text } of cutTexts(src, lines, boundaries, tracked)) {
+    const lineOf = (at: number) => firstFrom(starts, start => start > at) - 1;
+    const inPaper = (at: number, line = lineOf(at)) => offsets[line] + at - starts[line];
+    // What becomes of a ~> is up to the text it's in
+    for (const edit of changesAcrossCuts(text, newId)) if (!(edit.isSeparator && marks.has(lineOf(edit.at)))) edits.push({ ...edit, at: inPaper(edit.at), end: inPaper(edit.end) });
   }
   if (!edits.length) return src;
   const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
@@ -824,8 +836,8 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
 }
 
 /** What goes at `at` in place of the text up to `end`, those at the same
- *  place in order, and whether that's a span's closer */
-interface Edit { at: number; end: number; text: string; closes?: true }
+ *  place in order, and whether that's a span's closer, or its ~> */
+interface Edit { at: number; end: number; text: string; closes?: true; isSeparator?: true }
 
 /** The edits that put each span over one of `cuts` in `text` on the prose
  *  around it, with an ID of `newId`'s where one needs it */
@@ -868,7 +880,14 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       from = span.contentEnd;
     } else if (cutsIn(span).length) {
       without(start, span.contentStart);
-      for (const nested of inner) readSpan(nested, whole);
+      let separator = span.kind === 'substitution' ? span.separator : Infinity;
+      for (const nested of [...inner, undefined]) {
+        if (separator < (nested?.start ?? span.contentEnd)) {
+          if (separator >= from) without(separator, separator + 2);
+          separator = Infinity;
+        }
+        if (nested) readSpan(nested, whole);
+      }
       // And the comment on a highlight
       const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
       without(span.contentEnd, after?.kind === 'comment' && !after.id ? after.end : span.end);
@@ -904,6 +923,17 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     // A one-sided substitution reads as a deletion or insertion.
     const separator = span.kind === 'substitution' ? span.separator : undefined;
     edits.push({ at: start, end: span.contentStart, text: '' });
+    // Which goes with each side's text, unless a part has it, or text that's
+    // in none, as code, is on both its sides
+    if (separator !== undefined && !parts.some(({ from, to }) => from <= separator && separator + 2 <= to)) {
+      let before = Math.max(span.contentStart, text.lastIndexOf('\n', separator) + 1), after = text.indexOf('\n', separator);
+      after = after < 0 ? span.contentEnd : Math.min(span.contentEnd, after);
+      for (const { from, to } of parts) {
+        if (to <= separator) before = Math.max(before, to);
+        else if (from > separator) after = Math.min(after, from);
+      }
+      if (!text.slice(before, separator).trim() || !text.slice(separator + 2, after).trim()) edits.push({ at: separator, end: separator + 2, text: '', isSeparator: true });
+    }
     if (id) edits.push({ at: parts[0].from, end: parts[0].from, text: '{#' + id + '}' });
     else for (const { from } of parts) edits.push({ at: from, end: from, text: text.slice(start, span.contentStart) + (separator !== undefined && separator < from ? '~>' : '') });
     let first = 0;
