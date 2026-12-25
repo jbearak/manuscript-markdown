@@ -911,6 +911,11 @@ export function readsAsParagraph(text: string): boolean {
   return tokens.length === 3 && tokens[0].type === 'paragraph_open' && tokens[0].map?.[1] === text.split('\n').length;
 }
 
+/** Whether Markdown `text` holds a table as export reads it, but no HTML one */
+export function holdsTable(text: string): boolean {
+  return (citationTextMd ??= createMarkdownIt()).parse(text, {}).some(token => token.type === 'table_open');
+}
+
 /** `text` without each of `parts`, which it holds in order, each found
  *  after the one before, in one pass, as taking each out of all the text
  *  in turn took time in the square of their number */

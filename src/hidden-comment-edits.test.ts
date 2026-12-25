@@ -46,6 +46,9 @@ describe('a hidden comment', () => {
     ['joined to the paragraph before it', paragraph(shown('Text ') + hidden('<!-- one\n\n- two\n\nthree -->') + shown(' more')), 'Text <!-- one\n    - two\nthree --> more', ['Text  more']],
     ['after a paragraph break a tracked change adds', paragraph(shown('Text'), 'ins') + paragraph(hidden('<!-- one\n\ntwo -->')), 'Text{++\n\n++}<!-- one\ntwo -->', ['Text']],
     ['after a paragraph break a tracked change deletes', paragraph(shown('Text'), 'del') + paragraph(hidden('<!-- one\n\ntwo -->') + shown('Next')), 'Text{--\n\n--}<!-- one\ntwo -->Next', ['Text', 'Next']],
+    ['joined to a tab alone', paragraph('<w:r><w:tab/></w:r>' + hidden('<!-- one\n\ntwo -->')), '&#9;<!-- one\ntwo -->', []],
+    ['after a space', paragraph(shown(' ') + hidden('<!-- one\n\ntwo -->') + shown('Text')), '&#32;<!-- one\ntwo -->Text', [' Text']],
+    ['after a space, with a table in it', paragraph(shown(' ') + hidden('<!-- one\n\nb | c\n--|--\n-->') + shown('Text')), '&#32;<!-- one\nb | c\n    --|--\n-->Text', [' Text']],
     ['joined to a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n\n- two\nthree -->') + shown(' more') + '</w:p>', '# Text<!-- one - two three --> more', ['Text more']],
     ['after a paragraph break a tracked change deletes at a heading\'s end', '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + shown('Text') + '</w:p>' + paragraph(hidden('<!-- one\ntwo -->') + shown('Next')), '# Text{--\n\n--}<!-- one two -->Next', ['Text', 'Next']],
   ])('with a line end in it stays hidden %s', async (_what, xml, markdown, text) => {
@@ -112,6 +115,21 @@ describe('a hidden comment', () => {
       'One <!-- x\n+= 1 --> two.\n', 'One <!-- x\n+--+\n+-5 c --> two.\n', '- One <!-- x\n+- y --> two.\n', '> One <!-- x\n> [^z]: y --> two.\n',
       '> [!NOTE]\n>     <!-- c\n> [^z]: y -->**bold** text\n', '{>>a | b\n--- | ---\nc | d<<} after <!-- x -->.\n', 'One.[^1]\n\n[^1]:\n\n    Two <!-- x\n    [^z]: y --> three.\n', 'One <!-- x | y\n--- z --> two.\n',
     ]) expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+  });
+
+  test('that holds a table in a list item comes back the same from a paper no one edited', async () => {
+    // Export reads one only from the line a list starts on
+    for (const paper of [
+      '1. One\n2. Two <!-- b | c\n--- | ---\n1 | 2 -->\n', '- One\n- Two <!--\nWave | N\n:--- | ---:\n1 | 20\n--> after.\n', '- One\n  - Two <!-- b | c\n--- | ---\n1 | 2 -->\n',
+      '- One\n\n  Two <!-- b | c\n--- | ---\n1 | 2 -->\n', '- One <!-- x\nb | c\n--- | ---\n1 | 2 -->\n',
+    ]) expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+  });
+
+  test.each([
+    ['formatting', '**<!-- h -->One** two.', '**One** two.'], ['a link', '[<!-- h -->One](https://e.com)', '[One](https://e.com)'],
+  ])('in %s at a paragraph\'s start leaves the blank lines of the comments after it as they are', async (_where, paragraph, text) => {
+    const rest = '\n\nA.\n<!-- c -->\nB.\n\n\n<!-- d -->\n\nC.\n';
+    expect((await convertDocx((await convertMdToDocx(paragraph + rest)).docx)).markdown).toBe('<!-- h -->\n\n' + text + rest);
   });
 
   test('over lines, tens of thousands in a paragraph, is kept in time linear in them', async () => {
