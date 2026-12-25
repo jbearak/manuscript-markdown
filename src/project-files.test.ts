@@ -2,13 +2,13 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn } from 'child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { pathToFileURL } from 'url';
 import JSZip from 'jszip';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-languageserver/node';
 import { createEmbedFileCache } from './embed-file-cache';
 import { convertMdToDocx } from './md-to-docx';
-import { projectFiles } from './project-files';
+import { inPapers, projectFiles } from './project-files';
 import { readRegularFileSync } from './regular-file';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -25,8 +25,8 @@ function folderWith(files: Record<string, string | Buffer>): string {
   }
   return root;
 }
-const has = (root: string, file: string, { opened = [], workingFolder }: { opened?: string[]; workingFolder?: string } = {}, paper = 'p/papers/a/paper.md') =>
-  projectFiles(() => opened.map(folder => join(root, folder)), '', workingFolder === undefined ? undefined : join(root, workingFolder)).has(join(root, file), join(root, paper));
+const has = (root: string, file: string, opened: string[] = [], paper = 'p/papers/a/paper.md') =>
+  projectFiles(() => opened.map(folder => join(root, folder)), '').has(join(root, file), join(root, paper));
 
 describe('the files a paper may show', () => {
   test('are those in its folder, whatever is above it', () => {
@@ -47,12 +47,17 @@ describe('the files a paper may show', () => {
     expect(has(root, 'p/output/x.png')).toBe(true);
   });
 
-  test('are those in the working folder that holds the paper, or a folder that was opened', () => {
+  test('are those in a folder that was opened', () => {
     const root = folderWith({ 'p/papers/a/paper.md': '' });
-    expect(has(root, 'p/output/x.png', { workingFolder: 'p' })).toBe(true);
-    expect(has(root, 'elsewhere/x.png', { workingFolder: 'elsewhere' })).toBe(false);
-    expect(has(root, 'elsewhere/x.png', { opened: ['p', 'elsewhere'] })).toBe(true);
-    expect(has(root, 'x.png', { opened: ['p', 'elsewhere'] })).toBe(false);
+    expect(has(root, 'elsewhere/x.png', ['p', 'elsewhere'])).toBe(true);
+    expect(has(root, 'x.png', ['p', 'elsewhere'])).toBe(false);
+  });
+
+  test('are those that any of the papers a file is shown in may show', () => {
+    const root = folderWith({ 'p/papers/a/paper.md': '' });
+    const { project } = inPapers({ project: projectFiles(() => [], '') }, join(root, 'p/parts/s.md'), join(root, 'p/paper.md'));
+    expect(project.has(join(root, 'p/data/x.csv'), join(root, 'elsewhere/m.md'))).toBe(true);
+    expect(project.has(join(root, 'elsewhere/x.csv'), join(root, 'elsewhere/m.md'))).toBe(false);
   });
 
   test('are those a link in the project leads to, and those of the project a linked folder is in', () => {
@@ -61,10 +66,12 @@ describe('the files a paper may show', () => {
     symlinkSync(join(root, 'q/paper'), join(root, 'linked'));
     expect(has(root, 'p/papers/a/data/x.png')).toBe(true);
     expect(has(root, 'shared/x.png')).toBe(false);
-    expect(has(root, 'q/output/x.png', {}, 'linked/paper.md')).toBe(true);
+    expect(has(root, 'q/output/x.png', [], 'linked/paper.md')).toBe(true);
     // And those of a folder the user opened by a link, by its other path
-    expect(has(root, 'q/output/x.png', { opened: ['linked'] })).toBe(false);
-    expect(has(root, 'q/paper/paper.md', { opened: ['linked'] })).toBe(true);
+    expect(has(root, 'q/output/x.png', ['linked'])).toBe(false);
+    expect(has(root, 'q/paper/paper.md', ['linked'])).toBe(true);
+    // Also where there's none, which is then said to be missing
+    expect(has(root, 'q/paper/gone/x.png', ['linked'])).toBe(true);
   });
 });
 
@@ -119,6 +126,15 @@ async function cli(cwd: string, args: string[], home = join(dir, 'home')): Promi
   return stderr;
 }
 
+test('a paper shows none of the values of another that are outside its own project', async () => {
+  const root = folderWith({ 'q/.git/HEAD': '', 'q/n.json': '{"n": 777001}', 'q/paper/other.md': '---\nvalues: ../n.json\n---\n' });
+  const source = '---\nvalues: ../q/paper/other.md\n---\n\nN is {{< var n >}}.\n';
+  const { resolver: embedResolver } = createEmbedFileCache({ project: projectFiles(() => [join(root, 'q/paper')], 'Do this.') });
+  const { docx, warnings } = await convertMdToDocx(source, { documentPath: join(root, 'p/paper.md'), sourceDir: join(root, 'p'), embedResolver });
+  expect(await shown(docx)).toEqual([]);
+  expect(warnings.join('\n')).toContain('Values file ../n.json is outside the project, so it wasn\'t read. Do this.');
+});
+
 test('the command line tool takes the project, the folder it runs in and --root', async () => {
   const root = folderWith({ ...FILES, 'repo/.git/HEAD': '', 'repo/paper/paper.md': '![A](../a.png)\n', 'repo/a.png': PNG });
   const paper = join(root, 'paper');
@@ -133,38 +149,68 @@ test('the command line tool takes the project, the folder it runs in and --root'
   expect(markdown).not.toMatch(/77700[1-4]/);
   expect(resolved).toContain('outside the project');
   expect((await run(paper, ['paper.md', '--root', '../out'])).shown).toEqual(ALL);
-  // The folder it runs in, but not the home folder, which can hold everything
+  // The folder it runs in, wherever the paper is
   expect((await run(root, ['paper/paper.md'])).shown).toEqual(ALL);
-  expect((await run(root, ['paper/paper.md'], root)).shown).toEqual([]);
+  expect((await run(join(root, 'out'), ['../paper/paper.md'])).shown).toEqual(ALL);
+  // But not the home folder, which can hold everything, by any path to it
+  mkdirSync(join(root, '.git'));
   symlinkSync(root, root + '-home');
-  expect((await run(root, ['paper/paper.md'], root + '-home')).shown).toEqual([]);
+  const homes = [root, root + '-home', ...process.platform === 'darwin' ? [join(dirname(root), basename(root).toUpperCase())] : []];
+  for (const [home, place] of homes.flatMap(home => [[home, root], [root, home]])) expect((await run(place, [join(place, 'paper/paper.md')], home)).shown).toEqual([]);
+  rmSync(join(root, '.git'), { recursive: true });
+  // What checks its values says how to allow them too
+  expect((await run(paper, ['paper.md', '--root', '../out'])).stderr).toBe('');
+  const check = ['paper.md', '--check', join(root, 'out.docx')];
+  expect(await cli(paper, check)).toContain('To use it, pass --root with a folder it is in.');
+  expect(await cli(paper, [...check, '--root', '../out'])).toBe('');
   expect((await run(join(root, 'repo/paper'), ['paper.md'])).shown).toEqual(['word/media/image0.png']);
   expect(await cli(paper, ['paper.md', '--root', 'missing'])).toContain('--root is not a folder: missing');
 }, 60_000);
 
-test('the language server marks a table outside the workspace, until its folder is added', async () => {
-  const root = folderWith({ 'paper/paper.md': '', 'out/t.csv': 'h\n1\n' });
-  const uri = pathToFileURL(join(root, 'paper/paper.md')).href;
-  const folder = (name: string) => ({ uri: pathToFileURL(join(root, name)).href, name });
+/** A language server with `folders` of `root` as its workspace */
+async function languageServer(root: string, folders: string[]) {
   const server = spawn(process.execPath, [join(import.meta.dir, 'lsp/server.ts'), '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
   const connection = createMessageConnection(new StreamMessageReader(server.stdout!), new StreamMessageWriter(server.stdin!));
+  const problems = new Map<string, string[]>();
+  const uri = (path: string) => pathToFileURL(join(root, path)).href;
+  const folder = (name: string) => ({ uri: uri(name), name });
+  connection.onNotification('textDocument/publishDiagnostics', (params: { uri: string; diagnostics: { message: string }[] }) => { problems.set(params.uri, params.diagnostics.map(d => d.message)); });
+  connection.onRequest('client/registerCapability', () => null);
+  connection.listen();
+  await connection.sendRequest('initialize', { processId: null, rootUri: null, capabilities: { workspace: { workspaceFolders: true } }, workspaceFolders: folders.map(folder) });
+  await connection.sendNotification('initialized', {});
+  return {
+    open: (path: string) => connection.sendNotification('textDocument/didOpen', { textDocument: { uri: uri(path), languageId: 'markdown', version: 1, text: readRegularFileSync(join(root, path)).toString() } }),
+    add: (name: string) => connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [folder(name)], removed: [] } }),
+    until: async (path: string, expected: string[]) => {
+      for (let i = 0; i < 200 && problems.get(uri(path))?.join('\n') !== expected.join('\n'); i++) await Bun.sleep(50);
+      expect(problems.get(uri(path))).toEqual(expected);
+    },
+    stop: () => { connection.dispose(); server.kill(); },
+  };
+}
+const outside = (path: string) => 'Could not embed ' + path + ' \u2014 it is outside the project. To use it, add a folder it is in to the workspace.';
+
+test('the language server marks a file outside the workspace, until its folder is added', async () => {
+  const root = folderWith({ 'paper/paper.md': 'See @fig-a.\n\n<!-- include: ../shared/s.md -->\n', 'shared/s.md': '![A](a.png){#fig-a}\n' });
+  const server = await languageServer(root, ['paper']);
   try {
-    let problems: string[] | undefined;
-    connection.onNotification('textDocument/publishDiagnostics', (params: { diagnostics: { message: string }[] }) => { problems = params.diagnostics.map(d => d.message); });
-    connection.onRequest('client/registerCapability', () => null);
-    connection.listen();
-    await connection.sendRequest('initialize', { processId: null, rootUri: null, capabilities: { workspace: { workspaceFolders: true } }, workspaceFolders: [folder('paper')] });
-    await connection.sendNotification('initialized', {});
-    await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'markdown', version: 1, text: '<!-- embed: ../out/t.csv -->\n' } });
-    const until = async (expected: string[]) => {
-      for (let i = 0; i < 200 && problems?.join() !== expected.join(); i++) await Bun.sleep(50);
-      expect(problems).toEqual(expected);
-    };
-    await until(['Could not embed ../out/t.csv — it is outside the project. To use it, add a folder it is in to the workspace.']);
-    await connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [folder('out')], removed: [] } });
-    await until([]);
-  } finally {
-    connection.dispose();
-    server.kill();
-  }
+    await server.open('paper/paper.md');
+    await server.until('paper/paper.md', [outside('../shared/s.md'), 'No figure or table is labeled {#fig-a}, so Word gets @fig-a as text.']);
+    await server.add('shared');
+    await server.until('paper/paper.md', []);
+  } finally { server.stop(); }
+}, 60_000);
+
+test('the language server takes a section\'s files from the project of an open paper it\'s in', async () => {
+  const section = '---\nvalues: ../n.json\n---\n\nN is {{< var n >}}.\n\n<!-- embed: ../data/t.csv -->\n';
+  const root = folderWith({ 'paper/paper.md': '---\nvalues: n.json\n---\n\n<!-- include: parts/s.md -->\n', 'paper/parts/s.md': section, 'paper/n.json': '{"n": 5}', 'paper/data/t.csv': 'h\n1\n' });
+  const server = await languageServer(root, []);
+  try {
+    await server.open('paper/parts/s.md');
+    await server.until('paper/parts/s.md', [outside('../data/t.csv'), '1 value may be in ../n.json, so it shows its shortcode.', 'Values file ../n.json is outside the project, so it wasn\'t read. To use it, add a folder it is in to the workspace.']);
+    await server.open('paper/paper.md');
+    await server.until('paper/parts/s.md', []);
+    await server.until('paper/paper.md', []);
+  } finally { server.stop(); }
 }, 60_000);

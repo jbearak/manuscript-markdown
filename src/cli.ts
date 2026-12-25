@@ -7,7 +7,7 @@ import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
-import { projectFiles } from './project-files';
+import { projectFiles, workingFolder } from './project-files';
 import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
 import { committedTime } from './git-times';
 
@@ -368,7 +368,7 @@ Options:
   --to <format>                   What Markdown exports to: docx, pdf, or md with values and includes filled in (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
-  --root <folder>                 Also let the paper use files in this folder, outside its project (MD, repeatable)
+  --root <folder>                 Also let the paper use files in this folder, outside its project (repeatable)
   --template <path>               Template DOCX file (MD→DOCX)
   --no-template                   Disable auto-reuse of existing DOCX styles (MD→DOCX)
   --author <name>                 Author name (MD→DOCX, default: OS username)
@@ -443,8 +443,9 @@ export function assertNoDocxToMdConflicts(
 
 /** Files read from disk, relative to the document, for embeds and values */
 function fileResolver(roots: readonly string[]): import('./embed-preprocess').EmbedResolver {
+  const folders = [...workingFolder(), ...roots];
   return {
-    project: projectFiles(() => roots, 'To use it, pass --root with a folder it is in.', process.cwd()),
+    project: projectFiles(() => folders, 'To use it, pass --root with a folder it is in.'),
     readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
       try {
         // The bytes read, not a copy of them, as a large file's are held twice

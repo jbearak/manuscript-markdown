@@ -815,7 +815,7 @@ A paper shows images, tables, included sections and values files only from
 - its own folder
 - the Git, Quarto or RStudio project it's in, the outermost if there are several
 - in VS Code, the folders of the workspace
-- in the [CLI](cli.md#files-outside-the-project), the folder you run it in, if the paper is in it, and any folder you give with `--root`
+- in the [CLI](cli.md#files-outside-the-project), the folder you run it in, and any you give with `--root`
 
 So `![Map](../output/map.png)` works anywhere in a project. Your home folder never counts as a project, nor as the folder you run the CLI in.
 

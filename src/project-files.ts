@@ -7,7 +7,7 @@
 // and of which a paper shows only the entries it cites.
 import { existsSync, readdirSync, realpathSync } from 'fs';
 import { homedir } from 'os';
-import { dirname, join, resolve } from 'path';
+import { basename, dirname, join, resolve } from 'path';
 import { isPathInsideAny } from './bibliography-paths';
 
 export interface ProjectFiles {
@@ -20,9 +20,15 @@ export interface ProjectFiles {
 /** The hint in VS Code, whose language server gives it too */
 export const ADD_TO_WORKSPACE = 'To use it, add a folder it is in to the workspace.';
 
+/** Where `path` leads, by the part of it that's there where not all is, and
+ *  in the case the disk has it in */
 function real(path: string): string {
-  try { return realpathSync.native(path); } catch { return path; }
+  try { return realpathSync.native(path); } catch { return dirname(path) === path ? path : join(real(dirname(path)), basename(path)); }
 }
+
+/** Whether `folder` is the home folder or holds it, by any path. Then it's no
+ *  project, as of dotfiles, whose papers could show any of the user's files. */
+const holdsHome = (folder: string) => isPathInsideAny(real(homedir()), [real(folder)]);
 
 /** Whether `folder` is where a Git, Quarto or RStudio project starts */
 function startsProject(folder: string): boolean {
@@ -30,33 +36,37 @@ function startsProject(folder: string): boolean {
   try { return readdirSync(folder).some(name => name.endsWith('.Rproj')); } catch { return false; }
 }
 
-/** The outermost folder above `folder`, or it itself, that's a project's or
- *  is `workingFolder`, as a paper with a _quarto.yml of its own can be part
- *  of a larger repository. Never the home folder or one that holds it, where
- *  a project, as of dotfiles, would let a paper show any of the user's files. */
-function projectOf(folder: string, workingFolder: string | undefined): string {
+/** The outermost project `folder` is in, or it itself, as a paper with a
+ *  _quarto.yml of its own can be part of a larger repository */
+function projectOf(folder: string): string {
   let project = folder;
-  const holdsHome = (at: string) => isPathInsideAny(homedir(), [at]) || isPathInsideAny(real(homedir()), [at]);
   for (let at = folder; !holdsHome(at); at = dirname(at)) {
-    if (at === workingFolder || startsProject(at)) project = at;
+    if (startsProject(at)) project = at;
     if (dirname(at) === at) break;
   }
   return project;
 }
 
+/** The folder a command runs in, unless that's the home folder or holds it */
+export function workingFolder(): string[] {
+  return holdsHome(process.cwd()) ? [] : [process.cwd()];
+}
+
 /** The files a paper may show: in its own folder, the project it's in, and
  *  `opened`, the folders the user opened or named, whether by the path as
  *  it's written or where a link on it leads, as a link in the project is the
- *  user's own. `workingFolder` is a project's too, where it holds the paper. */
-export function projectFiles(opened: () => readonly string[], hint: string, workingFolder?: string): ProjectFiles {
-  // The last paper's, for a moment, as the preview asks for each of its
-  // tables on each edit
-  let kept = { folder: '', projects: [] as string[], until: 0 };
+ *  user's own */
+export function projectFiles(opened: () => readonly string[], hint: string): ProjectFiles {
+  // Kept for a moment, as the preview asks for each table of a paper on
+  // each edit
+  const kept = new Map<string, { projects: string[]; until: number }>();
   const projectsOf = (folder: string): string[] => {
-    if (kept.folder !== folder || Date.now() > kept.until) {
-      kept = { folder, projects: [projectOf(folder, workingFolder), projectOf(real(folder), workingFolder && real(workingFolder))], until: Date.now() + 1500 };
+    let known = kept.get(folder);
+    if (!known || Date.now() > known.until) {
+      if (kept.size > 100) kept.clear();
+      kept.set(folder, known = { projects: [...new Set([folder, real(folder)])].map(projectOf), until: Date.now() + 1500 });
     }
-    return kept.projects;
+    return known.projects;
   };
   return {
     hint,
@@ -69,4 +79,11 @@ export function projectFiles(opened: () => readonly string[], hint: string, work
       return isPathInsideAny(file, folders) || isPathInsideAny(real(file), folders.map(real));
     },
   };
+}
+
+/** `resolver` for files that one of `papers` shows, whichever file names them:
+ *  a section of it, or a paper whose values it takes */
+export function inPapers<T extends { project?: ProjectFiles }>(resolver: T, ...papers: string[]): T {
+  const { project } = resolver;
+  return project ? { ...resolver, project: { ...project, has: path => papers.some(paper => project.has(path, paper)) } } : resolver;
 }

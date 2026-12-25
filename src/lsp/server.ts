@@ -6,7 +6,7 @@ import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
 import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, OUTSIDE_PROJECT, preprocessEmbeds, type LineOrigin } from '../embed-preprocess';
 import { createEmbedFileCache } from '../embed-file-cache';
-import { ADD_TO_WORKSPACE, projectFiles } from '../project-files';
+import { ADD_TO_WORKSPACE, inPapers, projectFiles } from '../project-files';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import { readRegularFileSync } from '../regular-file';
@@ -131,6 +131,13 @@ const openDocuments: OpenDocumentIndex = {
 let workspaceRootPaths: string[] = [];
 /** The files a paper may show, as the preview and export have it */
 const project = projectFiles(() => workspaceRootPaths, ADD_TO_WORKSPACE);
+
+/** Where the file `doc` is, and the open papers it's a section of, whose
+ *  project its files can be in too */
+function papersOf(doc: TextDocument): string[] {
+	const file = uriToFsPath(doc.uri);
+	return file ? [file, ...[...papers].flatMap(([paper, { files }]) => files.has(file) ? uriToFsPath(paper.uri) ?? [] : [])] : [];
+}
 
 interface CachedBibData extends ParsedBibData {
 	mtimeMs: number;
@@ -371,6 +378,7 @@ connection.onInitialized(() => {
 		const gone = new Set(removed.map(folder => uriToFsPath(folder.uri)));
 		workspaceRootPaths = [...new Set([...workspaceRootPaths.filter(root => !gone.has(root)), ...added.flatMap(folder => uriToFsPath(folder.uri) ?? [])])];
 		valueSets.clear();
+		for (const doc of documents.all()) textDiagnostics.delete(doc);
 		validateMarkdown();
 	});
 });
@@ -1121,8 +1129,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const docPath = uriToFsPath(doc.uri);
 	if (!docPath) return;
 	const docDir = path.dirname(docPath);
-	// A section's files can be in the project of an open paper it's in
-	const inPapers = [docPath, ...[...papers].flatMap(([paper, { files }]) => files.has(docPath) ? uriToFsPath(paper.uri) ?? [] : [])];
+	const shown = inPapers({ project }, ...papersOf(doc)).project;
 	// The bytes this check may read, as the preview's embeds may (see
 	// MAX_DOCUMENT_EMBED_INPUT), and each workbook read once: a directive is
 	// a line, and each would read its file again
@@ -1154,7 +1161,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 				message: 'Not checked: ' + directive.path + ' is on another machine',
 				source: 'manuscript-markdown',
 			});
-		} else if (!inPapers.some(paper => project.has(absPath, paper))) {
+		} else if (!shown.has(absPath, docPath)) {
 			diagnostics.push({
 				severity: DiagnosticSeverity.Error,
 				range,
@@ -1489,7 +1496,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: bo
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
-	const { resolver } = createEmbedFileCache({ rdsJson, project, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() });
+	const resolver = inPapers(createEmbedFileCache({ rdsJson, project, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() }).resolver, ...papersOf(owner));
 	// With the frontmatter of the paper it names, if any, whose unsaved
 	// edits count
 	const naming = ownerPath ? paperOf(ownerText, ownerPath, resolver) : undefined;
@@ -1627,8 +1634,16 @@ function updatePaperLabels(doc: TextDocument, text?: string): void {
 		const cached = textDiagnostics.get(child);
 		if (cached?.version !== child.version) continue;
 		cached.crossRefs = validateCrossRefs(child);
-		// Its values too, which a parent's `values:` can give (see valuesFor)
-		if (child !== doc) validateValues(child);
+		if (child !== doc) {
+			// Its files can be in the parent's project, or no longer
+			if (old?.files.has(path) !== files.has(path)) {
+				valueSets.delete(child.uri);
+				valueSets.delete(child.uri + '#looks');
+				scheduleValidation(child.uri);
+			}
+			// Its values too, which a parent's `values:` can give (see valuesFor)
+			validateValues(child);
+		}
 		publishDiagnostics(child.uri);
 	}
 }
