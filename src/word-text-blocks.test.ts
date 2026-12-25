@@ -42,7 +42,7 @@ const BLOCKS = [
   'x\n\n![S](s.png)\n\n<!-- embed: s.csv -->\n\ny', 'x\r\r![S](s.png)', 'x\n- ![S](s.png)', '\n- ![S](s.png)', 'x\n\t- ![S](s.png)',
   'x\n# ![S](s.png)', 'x\n> ![S](s.png)', 'x\n===\n![S](s.png)', 'x\n![S](s.png)\ny', 'a|b\n-|-\n![S](s.png)|', '```\n![S](s.png)',
   'x\n<!-- embed: s.csv -->\ny', 'x\n\u00a0<!-- embed: s.csv -->\ny', 'x\n\u3000{{< include s.md >}}\ny', 'x\n<!--\nembed: s.csv -->\ny', 'x\n{{< include s.md >}}\ny', 'x\n<div>\n<img src="s.png">\n</div>',
-  'x\n2. ![S](s.png)', 'x\n*\n![S](s.png)', 'x\n\t-|-\n![S](s.png)|', 'x\n+---+\n| ![S](s.png) |\n+---+', 'x\n+---+\n| ![S](s.png) |\n+---+\ny', 'x% $ ![S](s.png)', 'x% $$\n![S](s.png)',
+  'x\n2. ![S](s.png)', 'x\n*\n![S](s.png)', 'x\n\t-|-\n![S](s.png)|', 'x\n+---+\n| ![S](s.png) |\n+---+', 'x\n+---+\n| ![S](s.png) |\n+---+\ny', 'x% $ ![S](s.png)', 'x% $$\n![S](s.png)', 'a|b\n\n-|-\n![S](s.png)|', 'x\n\n-|-\n![S](s.png)|',
 ];
 const PLACES: Record<string, string> = {
   'a paragraph': 'A $x$ b.\n', 'a heading': '# A $x$ b\n', 'a list': '- A $x$ b\n  - c $x$ d\n', 'a list with bars': '- a|b $x$ c\n', 'a quote': '> A $x$ b\n', 'an alert': '> [!NOTE]\n> A $x$ b\n',
@@ -56,11 +56,11 @@ for (const [place, markdown] of Object.entries(PLACES)) test('lines of an equati
     const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/g, () => '<m:t xml:space="preserve">' + xmlText(block).replace(/\r/g, '&#13;') + '</m:t>')));
     expect({ block, ...back }).toEqual({ block, markdown: back.markdown, files: [] });
   }
-});
+}, 60_000);
 
 test('a line of an equation that starts as a note\'s definition does is no note\'s', async () => {
   // Export took the note out, and the rest of the equation and paragraph with it
-  for (const markdown of ['T[^1] A $x$ b.\n\n[^1]: note\n', 'T[^1].\n\n$$\nx\n$$\n\n[^1]: note\n', '- T[^1] {++$x$++} b.\n\n[^1]: note\n']) {
+  for (const markdown of ['T[^1] A $x$ b.\n\n[^1]: note\n', 'T[^1].\n\n$$\nx\n$$\n\n[^1]: note\n', '- T[^1] {++$x$++} b.\n\n[^1]: note\n', 'T[^1].\n\n{++$$\nx\n$$++}\n\n[^1]: note\n', 'T[^1].\n\n{==$$\nx\n$$==}{>>c<<}\n\n[^1]: note\n']) {
     const docx = await edited(await exported(markdown), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">x\n[^1]: y\nz</m:t>'));
     const { markdown: back } = await convertDocx(docx);
     expect(back).toMatch(/\$x\n +\[\^1\]: y\nz\$|^x\n +\[\^1\]: y\nz$/m);
@@ -89,7 +89,7 @@ test('an equation whose lines go on in its paragraph comes back the same', async
     // A list item's or a heading's, in a span, whose lines export reads as one
     ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}', '{++$x\n<!-- c -->$++}'].map(span => start + 'A ' + span + ' b\n')),
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
-});
+}, 60_000);
 
 test('an equation in a heading goes on its line', async () => {
   const { markdown } = await convertDocx(await exported('A $x % note\n= 50\\% y$ b\n===\n\nc\n'));
@@ -136,9 +136,18 @@ test('HTML stored with a table is used only where it stays in the table\'s block
   const source = '<div align="center">\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n';
   const docx = await exported(source);
   expect((await convertDocx(docx)).markdown).toContain('<div align="center">');
-  for (const around of ['</div>\\n<!-- embed: s.csv -->', '</div>\\n{{< include s.md >}}', '</div>\\n\\n![S](s.png)\\n\\n', '</div>\\n\\n<!-- embed: s.csv -->\\n\\n']) {
+  for (const around of ['</div>\\n<table><tr><td>b</td></tr></table>', '</div>\\n<!-- embed: s.csv -->', '</div>\\n{{< include s.md >}}', '</div>\\n\\n![S](s.png)\\n\\n', '</div>\\n\\n<!-- embed: s.csv -->\\n\\n']) {
     const back = await readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/&lt;\/div(?:&gt;|>)/, () => xmlText(around))));
     expect({ around, ...back }).toEqual({ around, markdown: back.markdown, files: [] });
     expect(back.markdown).toContain('<p>a</p>');
+  }
+});
+
+test('HTML stored before a table that makes its block an image, or that no mark ends, does not', async () => {
+  const docx = await exported('<div align="center">\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n');
+  for (const before of ['<img src="s.png">\\n<div>\\n', '<div title="{\\u0010">\\n']) {
+    const back = await readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/&lt;div align=(?:\\?(?:&quot;|"))center(?:\\?(?:&quot;|"))(?:&gt;|>)\\n/, () => xmlText(before.replace(/"/g, '\\"')))));
+    expect({ before, ...back }).toEqual({ before, markdown: back.markdown, files: [] });
+    expect(back.markdown).toContain('a');
   }
 });

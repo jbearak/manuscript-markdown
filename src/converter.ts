@@ -48,7 +48,8 @@ import { inSection } from './markdown-embed-paths';
 import { normalizeNewlines } from './newlines';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
-import { cellParagraphMarkAt, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
+import { htmlBlockKind } from './html-blocks';
+import { cellParagraphMarkAt, extractHtmlTables, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
 import { publicStyleNameForZoteroId, zoteroStyleIdForName } from './csl-loader';
 import { extractZoteroKey } from './zotero-link';
 import { styleFence } from './style-fence';
@@ -5234,7 +5235,10 @@ function isInTableBlock(before: string, after: string): boolean {
     if (restOfLine.test(html)) return false;
   }
   const blocks = htmlBlocksIn(html);
-  return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length;
+  return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length
+    // Not one read as an image, for an <img> it starts with, nor with a
+    // table of its own, which Word wouldn't show
+    && htmlBlockKind(html) === 'tables' && extractHtmlTables(html).filter(table => table.rows.length > 0).length === 1;
 }
 
 /** Each HTML table's HTML before and after it in its block, which Word
@@ -10931,7 +10935,7 @@ function mathToItsEnd(latex: string, write: (latex: string) => string): string {
  *  a CriticMarkup span (`inSpan`), whose lines export reads as one (see
  *  preprocessCriticMarkup), where none ends it. */
 function displayMathBlock(latex: string, inSpan = false): string {
-  return mathToItsEnd(canonicalizeDisplayMathLatex(latex), lines => MATH_FENCE + '\n' + (inSpan ? lines : keepLinesInEquation(lines)) + '\n' + MATH_FENCE);
+  return mathToItsEnd(canonicalizeDisplayMathLatex(latex), lines => MATH_FENCE + '\n' + keepLinesInEquation(lines, '', inSpan) + '\n' + MATH_FENCE);
 }
 
 /** A display equation that's all of a heading, which a line end would end,
@@ -11069,18 +11073,19 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     if (i === 0 || reach <= lineEnd) starts.push(i);
   }
   const read = (k: number) => lines.slice(starts[k], starts[k + 1]).join(' ') + (k + 1 < starts.length ? '' : end);
-  const blank = new Set<number>();
+  // A blank line, which would end the equation's paragraph, goes, before
+  // the lines on each side of it are read as they are once it's gone
+  const blank = new Set(starts.filter((_start, k) => k >= (end ? 1 : 0) && !read(k).trim()));
+  if (blank.size > 0) return keepLinesInEquation(lines.filter((_line, i) => !blank.has(i)).join('\n'), end);
   for (let k = starts.length - 1; k >= (end ? 1 : 0); k--) {
     const line = lines[starts[k]];
-    // A blank line, which would end the equation's paragraph, goes
-    if (!read(k).trim()) { blank.add(starts[k]); continue; }
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
     if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
       || STARTS_BEFORE_PARAGRAPHS.test(line) || typeof linesIn === 'object' && STARTS_LIST_ITEM.test(line)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
-  return lines.filter((_line, i) => !blank.has(i)).join('\n');
+  return lines.join('\n');
 }
 
 /** An inline equation's `latex`, its lines as the paragraph it's in needs
