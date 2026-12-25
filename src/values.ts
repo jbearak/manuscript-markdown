@@ -140,7 +140,7 @@ export interface ValueSet {
   /** Why each file listed that the user can have read gives no values, or
    *  none yet, as an .rds file or one outside the project, and the prefix its
    *  keys would have, which a key no file gives is warned with */
-  waits: { prefix: string; message: string }[];
+  waits: { prefix: string; message: string; isOutside?: boolean }[];
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -384,7 +384,7 @@ function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: st
     warnings: issues.map(issue => issue.message),
     dependencies: [paper.path, ...given.dependencies],
     unread: paper.problem ? [file.path] : given.unread,
-    waits: paper.waits ? [{ prefix: '', message: file.path + ' ' + paper.problem }] : given.waits,
+    waits: paper.waits ? [{ prefix: '', message: file.path + ' ' + paper.problem, isOutside: true }] : given.waits,
     unreadFiles: paper.problem ? [{ path: file.path, prefix: '', cells: true }] : given.unreadFiles,
     strict: given.strict || own.strict,
   });
@@ -734,7 +734,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (typeof bytes === 'string') {
       unread();
       set.warnings.push(bytes);
-      set.waits.push({ prefix: file.prefix ? file.prefix + '.' : '', message: bytes });
+      set.waits.push({ prefix: file.prefix ? file.prefix + '.' : '', message: bytes, isOutside: !!outsideProject(resolver, absolute, documentPath) });
       continue;
     }
     if (!bytes) {

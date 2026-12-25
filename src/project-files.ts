@@ -3,8 +3,7 @@
 // computer, and export would put what's in it in a document the author sends
 // back. So each reader of a file that a paper's text names, as an image, a
 // table, a section or values, asks here first, whatever put its path there.
-// Not a bibliography or a citation style, which are often kept elsewhere,
-// and of which a paper shows only the entries it cites.
+// Not a bibliography or a citation style, which are often kept elsewhere.
 import { existsSync, readdirSync, realpathSync } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
@@ -21,8 +20,10 @@ export interface ProjectFiles {
 export const ADD_TO_WORKSPACE = 'To use it, add a folder it is in to the workspace.';
 
 /** Where `path` leads, by the part of it that's there where not all is, and
- *  in the case the disk has it in */
+ *  in the case the disk has it in. One longer than the disk takes, which a
+ *  document can name too, as it is. */
 function real(path: string): string {
+  if (path.length > 4096) return path;
   try { return realpathSync.native(path); } catch { return dirname(path) === path ? path : join(real(dirname(path)), basename(path)); }
 }
 

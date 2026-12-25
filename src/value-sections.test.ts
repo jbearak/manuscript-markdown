@@ -393,6 +393,20 @@ describe('a section with values files of its own', () => {
     expect(await run('parts/s.md')).toEndWith('Write values: ../paper.md to use the paper\'s.');
   });
 
+  test('is said not to be compared where they are outside the paper\'s project', async () => {
+    write('paper/m.csv', 'term,estimate\nr,0.2149\n');
+    write('out/m.csv', 'term,estimate\nr,0.3\n');
+    write('out/other.md', '---\nvalues: m.csv\n---\n');
+    write('paper/paper.md', '---\nvalues: m.csv digits=1\n---\n\n<!-- include: parts/s.md -->\n');
+    for (const named of ['../../out/m.csv', '../../out/other.md']) {
+      write('paper/parts/s.md', '---\nvalues: ' + named + '\n---\n\n{{< var r.estimate >}}\n');
+      const why = 'paper/parts/s.md:2:1: ' + (named.endsWith('.csv') ? 'Values file ' : '') + named + ' is outside the project, so it wasn\'t read. To use it, pass --root with a folder it is in.';
+      expect(await run('paper/paper.md', '--force')).toBe('Warning: ' + why);
+      expect(await run('paper/paper.md', '--force', '--strict')).toContain(why);
+      expect(await run('paper/paper.md', '--force', '--root', dir)).toContain('1 value here shows otherwise in paper.md');
+    }
+  });
+
   test('is compared where it names another paper', async () => {
     paper('---\nvalues: ../other.md\n---\n\n{{< var r.estimate >}}\n');
     write('other.md', '---\nvalues: data/m.csv digits=2\n---\n');

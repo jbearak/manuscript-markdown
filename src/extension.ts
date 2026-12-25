@@ -1372,6 +1372,8 @@ export function activate(context: vscode.ExtensionContext) {
 		}, 200);
 	};
 	context.subscriptions.push(
+		// Whose files a paper may then show, or no longer (see project-files.ts)
+		vscode.workspace.onDidChangeWorkspaceFolders(() => void vscode.commands.executeCommand('markdown.preview.refresh')),
 		vscode.workspace.onDidChangeTextDocument(e => {
 			if (e.contentChanges.length) refreshSection(e.document);
 		}),

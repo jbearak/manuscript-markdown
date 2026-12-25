@@ -53,6 +53,11 @@ describe('the files a paper may show', () => {
     expect(has(root, 'x.png', ['p', 'elsewhere'])).toBe(false);
   });
 
+  test('are found of a path longer than any disk takes', () => {
+    const root = folderWith({ 'p/papers/a/paper.md': '' });
+    expect(has(root, 'q' + '/a'.repeat(100_000) + '.png')).toBe(false);
+  });
+
   test('are those that any of the papers a file is shown in may show', () => {
     const root = folderWith({ 'p/papers/a/paper.md': '' });
     const { project } = inPapers({ project: projectFiles(() => [], '') }, join(root, 'p/parts/s.md'), join(root, 'p/paper.md'));

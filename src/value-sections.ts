@@ -32,13 +32,16 @@ export function sectionConflict(section: MarkdownSection, paper: MarkdownSection
   if (named?.path === paper.path || valueSettingsKey(text, path, resolver) === valueSettingsKey(paper.text, paper.path, resolver)) return undefined;
   const itself = markdownSectionsOf(text, path, resolver);
   const inSection = shownIn(itself);
+  // The section's own warnings are for whoever gives its values to tell of
+  const isTold = !!own;
   own ??= readValues(text, path, resolver, usesVar(itself.assembled));
-  let count = 0;
+  let count = 0, isShown = false;
   let example = '';
   for (const file of [section, ...itself.sections]) {
     for (const { start, end, key, options, shortcode, problem } of scanValues(file.text)) {
       const src = file.text.slice(start, end);
       if (problem || !inPaper(file, { start, end }) || file !== section && !inSection(file, { start, end })) continue;
+      isShown = true;
       const here = resolveValue(set, key, options, shortcode).text;
       const alone = here === undefined ? undefined : resolveValue(own, key, options, shortcode).text;
       if (alone === undefined || alone === here || count++) continue;
@@ -46,13 +49,17 @@ export function sectionConflict(section: MarkdownSection, paper: MarkdownSection
         + ') shows ' + here + ', and ' + alone + ' with this file\'s own.';
     }
   }
-  if (!count) return undefined;
   const range = frontmatterRange(text)!;
+  const offset = range.yamlStart + text.slice(range.yamlStart, range.closingStart).search(/^values:/m);
+  // Not compared, for a file that may not be read
+  const refused = !isTold && isShown ? own.waits.find(wait => wait.isOutside) : undefined;
+  if (refused) return { offset, message: refused.message };
+  if (!count) return undefined;
   // The paper to name, which is the one it names where it's a section itself
   const from = paperOf(paper.text, paper.path, resolver);
   const given = from?.text === undefined ? paper.path : from.path;
   return {
-    offset: range.yamlStart + text.slice(range.yamlStart, range.closingStart).search(/^values:/m),
+    offset,
     message: (count === 1 ? '1 value here shows' : count + ' values here show') + ' otherwise in ' + basename(paper.path) + ', whose settings are used: ' + example
       + ' Write values: ' + pathFrom(path, given) + ' to use the paper\'s.',
   };
