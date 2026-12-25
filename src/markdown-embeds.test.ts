@@ -907,3 +907,14 @@ test('reference links use the definition folder while inline links use the parag
   expect(back.markdownFiles?.get('parts/intro.md')).toContain('[Guide](../guide.md) and [local](guide.md).');
   expect(back.markdownFiles?.get('parts/intro.md')).toContain('![Plan](../missing.png)');
 });
+
+test.each([
+  ['a table\'s digits', '<!-- embed: t.csv -->\n\n<!-- table-digits: 1 -->\n| a |\n| --- |\n| 2.3 |\n'],
+  ['another embed\'s font', '<!-- embed: t.csv -->\n\n<!-- table-font: Arial -->\n<!-- embed: t.csv -->\n'],
+  ['the settings and comment of a table', '<!-- embed: t.csv -->\n\n<!-- table-font: Arial -->\n<!-- mine -->\n| a |\n| --- |\n| b |\n'],
+  ['an embed\'s after one in a quote', '> <!-- embed: t.csv -->\n\n<!-- table-font: Arial -->\n<!-- embed: t.csv -->\n'],
+  ['an embed\'s in a note', 'A.[^1]\n\n[^1]: Note.\n\n    <!-- embed: t.csv -->\n\n    <!-- table-font: Arial -->\n    <!-- embed: t.csv -->\n'],
+])('%s stay after the embed before it', async (_what, source) => {
+  // Import wrote them above that embed, as above a comment of the author's
+  expect((await convertDocx((await manuscript({ 't.csv': 'h\n1.23\n' }).export(source)).docx)).markdown).toBe(source);
+});

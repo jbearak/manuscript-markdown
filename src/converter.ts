@@ -14880,9 +14880,11 @@ function buildTableDirectivePrefix(
   return { fontPrefix, commentUnsafeFont };
 }
 
-// Never move a table's formatting across the start or end of an included file.
+// Never move a table's formatting across the start or end of an included
+// file, nor across an embed, whose table it would then be
 const STRUCTURAL_SENTINEL_RE = /^<!--\s*(?:\/?(?:landscape|portrait|references|bibliography|style|mm-section)\b.*?)\s*-->$/i;
 const HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
+const isAuthorComment = (text: string) => HTML_COMMENT_RE.test(text) && !STRUCTURAL_SENTINEL_RE.test(text) && parseEmbedDirective(text) === null;
 
 /**
  * Insert a directive prefix + body into the output array, hoisting the prefix
@@ -14901,14 +14903,8 @@ function pushWithHoistedPrefix(output: string[], directivePrefix: string, body: 
   let scanIdx = output.length;
   while (scanIdx > 0) {
     const prev = output[scanIdx - 1];
-    const trimmedPrev = prev.trim();
-    if (STRUCTURAL_SENTINEL_RE.test(trimmedPrev)) break;
-    if (HTML_COMMENT_RE.test(trimmedPrev)) { scanIdx--; continue; }
-    if (/^\s*$/.test(prev) && scanIdx >= 2 && HTML_COMMENT_RE.test(output[scanIdx - 2].trim())
-        && !STRUCTURAL_SENTINEL_RE.test(output[scanIdx - 2].trim())) {
-      scanIdx--; continue;
-    }
-    break;
+    if (!isAuthorComment(prev.trim()) && !(/^\s*$/.test(prev) && scanIdx >= 2 && isAuthorComment(output[scanIdx - 2].trim()))) break;
+    scanIdx--;
   }
   const commentBlock = output.splice(scanIdx);
   const directives = directivePrefix.replace(/\n+$/, '');
