@@ -82,11 +82,13 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// inCode). Where none is, none is after a later <!-- either. Nor from
 	// one whose paragraph or line ends before that (see commentReach), which
 	// opens none, so its zone hid an environment up to a directive's or an
-	// arrow's -->. In an HTML block, whose text Word shows none of, it still
-	// does, as a wrap there takes the HTML around a table with it
-	let close = -1, stray = 0, block = 0;
+	// arrow's -->. Outside paragraphs and headings it still does, as a wrap in
+	// an HTML block takes the HTML around a table with it, and one under a
+	// table's row, over a blank line, the text after it into the table
+	let close = -1, stray = 0, unit = 0;
 	let units: Zone[] | undefined;
-	const reachOf = commentReach(text, () => units ??= exportUnits(text, inlineBlocks), htmlBlockRegions);
+	const unitsOf = () => units ??= exportUnits(text, inlineBlocks);
+	const reachOf = commentReach(text, unitsOf, htmlBlockRegions);
 	for (let open = text.indexOf('<!--'), next: number; open !== -1; open = text.indexOf('<!--', next)) {
 		next = open + 4;
 		if (close < next) close = text.indexOf('-->', next);
@@ -97,10 +99,11 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		if (!whole && reachOf(open) >= close) zones.push({ start: open, end: next = close + 3 });
 		else if (open >= stray) {
 			stray = close + 3;
-			for (; htmlBlockRegions[block]?.start < stray; block++) {
-				const start = Math.max(open, htmlBlockRegions[block].start), end = Math.min(stray, htmlBlockRegions[block].end);
-				if (start < end) zones.push({ start, end });
-				if (end === stray) break;
+			for (let from = open; from < stray; unit++) {
+				const next: Zone | undefined = unitsOf()[unit], to = Math.min(stray, next?.start ?? stray);
+				if (from < to) zones.push({ start: from, end: to });
+				from = Math.max(from, next?.end ?? stray);
+				if (from >= stray) break;
 			}
 		}
 	}
@@ -190,7 +193,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		}
 	}
 
-	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, units: () => units ??= exportUnits(text, inlineBlocks), contained: containedParagraphs };
+	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, units: unitsOf, contained: containedParagraphs };
 }
 
 /** How far a comment can go that starts at each offset of `text` it's asked

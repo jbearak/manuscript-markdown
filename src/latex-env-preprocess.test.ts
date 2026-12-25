@@ -233,6 +233,12 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
 
+	test('one under a table\'s row stays as it is, as its wrap would take the text after it into the table', () => {
+		const md = '| a |\n| - |\n| <!-- |\n\\begin{equation}\na\n\nb\n\\end{equation}\nso it follows.\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
+		expect(wrapBareLatexEnvironments(md.replace('<!-- |\n', '<!-- |\n\n'))).toContain('$' + '$\\begin{equation}\na\nb\n\\end{equation}$' + '$');
+	});
+
 	test('is found in time linear in the openers on a line of code or a table', () => {
 		for (const [before, after] of [['```\n', '\n```\n\n'], ['| a |\n| - |\n| ', ' |\n\n']]) {
 			const time = (n: number) => { const text = before + '<!-- '.repeat(n) + after + env + '\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
