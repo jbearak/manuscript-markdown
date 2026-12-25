@@ -228,6 +228,31 @@ describe('a hidden comment', () => {
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper);
   });
 
+  const EQUATION = '$' + '$\nx\n$' + '$';
+  test.each([
+    ['a quote', '> P\n>\n> ' + EQUATION.replace(/\n/g, '\n> ') + '\n>\n> COMMENT\n', '<!-- c\n\nd -->', '> <!-- c'],
+    ['a list', '- P\n\n  ' + EQUATION.replace(/\n/g, '\n  ') + '\n\n  COMMENT\n', '<!-- c\n+--+\n| b |\n+--+\n-->', undefined],
+    ['a note', 'x[^1]\n\n[^1]: P\n\n    ' + EQUATION.replace(/\n/g, '\n    ') + '\n\n    COMMENT\n', '<!-- c\n\n+--+\n| b |\n+--+\n-->', undefined],
+    ['the body', 'P\n\n' + EQUATION + '\n\nCOMMENT\n', '<!-- c\n\nd -->', undefined],
+  ])('stays hidden where it\'s joined to an equation\'s paragraph in %s', async (_where, paper, comment, _line) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), file = 'word/' + (paper.includes('[^1]') ? 'footnotes' : 'document') + '.xml';
+    const xml = await zip.file(file)!.async('string');
+    const at = xml.lastIndexOf('</w:p>', xml.indexOf('COMMENT')), end = xml.indexOf('</w:p>', at + 1);
+    zip.file(file, xml.slice(0, at) + hidden(comment) + xml.slice(end));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('<!-- c\n');
+    const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file(file)!.async('string');
+    expect(next).not.toContain('<w:tbl>');
+    expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toMatch(/&lt;!--|--&gt;/);
+  });
+
+  test.each(['# T<br><!-- c {++b\nc++} -->u', '# T<br><!-- c {==b\n\nc==} -->'])('with a change over lines in it stays hidden after a line break in a heading: %j', async heading => {
+    // An underlined heading can hold it
+    const paper = heading.slice(2) + '\n===\n\nz\n';
+    if (heading.includes('\n\n')) return expect((await convertDocx((await convertMdToDocx(heading + '\n\nz\n')).docx)).markdown).toContain('<!-- c');
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(heading + '\n\nz\n');
+  });
+
   test('goes in a paragraph of its own where the document\'s first paragraph starts with it', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('First.\n')).docx);
     zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('<w:r><w:t>First.', () => hidden('<!-- c -->') + '<w:r><w:t>First.'));

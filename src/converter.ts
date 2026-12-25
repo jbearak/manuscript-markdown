@@ -6013,7 +6013,7 @@ function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, op
   // after which no block starts (see lineStartsAfterBreaks)
   if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw).includes(3)) return [out + comment, -1, undefined];
   const inLine = (line: string, payloads: string[]) => readsCommentsInline((opts?.heading ? '# ' : '') + 'x<br>' + line, payloads, false, opts?.heading) && !/\S/.test(outsideComments(payloads.join('')));
-  if (inLine(line, payloads)) return [trailing.before + '<br>' + payloads[0], last, undefined];
+  if (inLine(line, payloads) || opts?.heading && inLine(changesOnOneLine(line), payloads.map(changesOnOneLine))) return [trailing.before + '<br>' + payloads[0], last, undefined];
   const forms = opts?.forms;
   const held = forms && blocks?.();
   if (!forms || !held) {
@@ -6251,10 +6251,31 @@ function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | unde
     || readsAsTheyAre(items);
 }
 
+/** Whether what a paragraph holds from segment[start] goes on the line of the
+ *  closing fence of its display math, where a comment starts no HTML block,
+ *  as in a quote, a list item and a note, and where text goes on after it,
+ *  but not in the body, where comments alone go in a block after it */
+function goesOnMathLine(segment: ContentItem[], start: number, opts: InlineRangeOpts | undefined): boolean {
+  const before = segment[start - 1];
+  return before?.type === 'math' && before.display && (opts?.nested !== false || goesOnFrom(segment, start, true));
+}
+
+/** `text` with the line ends of its CriticMarkup spans as spaces, as export
+ *  reads each span as one */
+function changesOnOneLine(text: string): string {
+  let read = '', from = 0;
+  // Which it finds in no comment
+  for (const [start, end] of criticPayloadRanges(text.replace(/<!--/g, 'text')).sort(([a], [b]) => a - b)) {
+    if (start < from) continue;
+    read += text.slice(from, start) + text.slice(start, end).replace(/\n/g, ' ');
+    from = end;
+  }
+  return read + text.slice(from);
+}
+
 /** Whether inline Markdown reads the hidden comments of `items`, a
  *  paragraph's from the first on, whole as they are, with an x for each
- *  word it shows. A CriticMarkup span's lines are one, as export reads
- *  them. */
+ *  word it shows */
 function readsAsTheyAre(items: ContentItem[]): boolean {
   let text = 'x';
   const payloads: string[] = [];
@@ -6263,16 +6284,7 @@ function readsAsTheyAre(items: ContentItem[]): boolean {
     if (item.type === 'html_comment') payloads.push(markdownComment(item.text, items[k + 1]?.type === 'html_comment'));
     text += item.type === 'html_comment' ? payloads[payloads.length - 1] : item.type === 'text' ? item.text.replace(/\S+/g, 'x') : 'x';
   }
-  const asRead = (text: string) => {
-    let read = '', from = 0;
-    for (const [start, end] of criticPayloadRanges(text).sort(([a], [b]) => a - b)) {
-      if (start < from) continue;
-      read += text.slice(from, start) + text.slice(start, end).replace(/\n/g, ' ');
-      from = end;
-    }
-    return read + text.slice(from);
-  };
-  return readsCommentsInline(asRead(text + 'x'), payloads.map(payload => asRead('x' + payload).slice(1)));
+  return readsCommentsInline(changesOnOneLine(text + 'x'), payloads.map(changesOnOneLine));
 }
 
 /** Notes `piece`, Markdown written last, which makes the Markdown `length`
@@ -6312,19 +6324,21 @@ export function breaksParagraph(line: string): boolean {
  *  none: a note's definition in the body, and a grid table's borders, but in
  *  no quote. And a pipe table's row of dashes, where it makes a table of the
  *  lines, after `lead`, the Markdown before the text that decides it, in a
- *  list (see listLead). An HTML block keeps such lines. Text of Word's
+ *  list (see listLead). An HTML block keeps such lines, which none starts on
+ *  the line of an equation before the text (`onMathLine`). Text of Word's
  *  starts none, as its [, + and | are escaped. */
-function keepLinesInParagraph(text: string, prefix: string, place: 'body' | 'quote' | 'note', lead = () => ''): string {
-  if (!/\n(?:\[\^|[ \t]*\+| {0,3}[-:|])/.test(text) || startsHtmlBlock(text)) return text;
+function keepLinesInParagraph(text: string, prefix: string, place: 'body' | 'quote' | 'note', lead = () => '', onMathLine = false): string {
+  if (!/\n(?:\[\^|[ \t]*\+| {0,3}[-:|])/.test(text) || !onMathLine && startsHtmlBlock(text)) return text;
   const lines = text.split('\n'), hidden = linesInComments(text);
   const indent = (starts: (line: string, k: number) => boolean) => {
     for (const k of hidden) if (starts(lines[k], k)) lines[k] = prefix + '    ' + lines[k];
   };
   if (place === 'body') indent(line => /^\[\^[\w-]+\]:/.test(line));
   const isDashes = (line: string, k: number) => /^ {0,3}[-:|][-:| \t]*$/.test(line) && lines[k - 1].includes('|');
-  if (hidden.some(k => isDashes(lines[k], k)) && holdsTable(lead() + text)) indent(isDashes);
+  const read = (text: string) => onMathLine ? 'x' + text : text;
+  if (hidden.some(k => isDashes(lines[k], k)) && holdsTable(lead() + read(text))) indent(isDashes);
   const isBorder = (line: string) => GRID_TABLE_SEPARATOR_RE.test(line.trim());
-  if (place !== 'quote' && hidden.some(k => isBorder(lines[k])) && preprocessGridTables(lines.join('\n')) !== lines.join('\n')) indent(isBorder);
+  if (place !== 'quote' && hidden.some(k => isBorder(lines[k])) && preprocessGridTables(read(lines.join('\n'))) !== read(lines.join('\n'))) indent(isBorder);
   return lines.join('\n');
 }
 
@@ -13328,6 +13342,7 @@ function renderInlineRange(
   // The HTML block a comment at the paragraph's start began, while the
   // Markdown is in it (see beginsHtmlBlock)
   const htmlBlock: HtmlBlock = { open: false, closed: false, from: 0 };
+  const onMathLine = goesOnMathLine(segment, startIndex, opts);
   const keptComments = new Map<ContentItem, string>();
   // The comments that go in a paragraph of their own after this one, where
   // its HTML block can't hold them (see where a hidden comment's go)
@@ -13476,7 +13491,7 @@ function renderInlineRange(
     // html_comment: emit the raw <!-- ... --> syntax directly
     if (item.type === 'html_comment') {
       const comment = markdownComment(item.text, segment[i + 1]?.type === 'html_comment', opts?.cell);
-      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
+      if (!htmlBlock.open && !(onMathLine && htmlBlock.from === 0) && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
       if (htmlBlock.open) {
         out += comment;
         noteHtmlBlock(htmlBlock, comment, out.length);
@@ -13735,6 +13750,7 @@ function renderInlineRangeWithIds(
   // The HTML block a comment at the paragraph's start began, while the
   // Markdown is in it (see beginsHtmlBlock)
   const htmlBlock: HtmlBlock = { open: false, closed: false, from: 0 };
+  const onMathLine = goesOnMathLine(segment, startIndex, opts);
   const keptComments = new Map<ContentItem, string>();
   // Whether the Markdown may hold only ID syntax's range starts. It holds
   // more for good once it holds anything else, so it's read until then and
@@ -13902,7 +13918,7 @@ function renderInlineRangeWithIds(
       rangeStartsOnly = rangeStartsOnly && /^(?:\{#[^}\s]+\})*$/.test(out);
       const text = rangeStartsOnly && out !== '' ? item.text.replace(/^[ \t]+/, '') : item.text;
       const comment = markdownComment(text, segment[i + 1]?.type === 'html_comment', opts?.cell);
-      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
+      if (!htmlBlock.open && !(onMathLine && htmlBlock.from === 0) && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
       if (htmlBlock.open) {
         out += comment;
         noteHtmlBlock(htmlBlock, comment, out.length);
@@ -18900,6 +18916,8 @@ function buildMarkdownOnce(
   const htmlCommentGaps = options?.htmlCommentGaps;
   const htmlCommentAfterGaps = options?.htmlCommentAfterGaps;
   let htmlCommentIndex = 0;
+  // Where export marked those it numbered (see `counted`), no other is
+  const marksCounted = mergedContent.some(item => item.type === 'html_comment' && item.counted);
   let lastRenderedHtmlCommentIndex: number | undefined;
   // Whether that comment went in ID syntax, a paragraph (see where it is set)
   let lastHtmlCommentIsParagraph = false;
@@ -20234,7 +20252,7 @@ function buildMarkdownOnce(
       // paragraph to it
       lastHtmlCommentIsParagraph = paragraph || rendered.deferredComments.some(body => body.startsWith('\n'));
       const first = solid[0];
-      const counted = !(first.type === 'html_comment' && first.counted === false);
+      const counted = first.type === 'html_comment' && (first.counted ?? !marksCounted);
       const storedGap = counted ? htmlCommentGaps?.get(htmlCommentIndex) : undefined;
       // A blank line, where export stored none
       if (output.length === 0) documentStartCommentGap = storedGap ?? 1;
@@ -20383,9 +20401,11 @@ function buildMarkdownOnce(
       return indented + text.slice(last);
     };
     // Read without a quote's prefix, but with a list item's indent
-    if (quoteLinePrefix) textOut = keepLinesInParagraph(textOut, '', 'quote');
+    const fenceBefore = mergedContent[i - 1];
+    const onMathLine = fenceBefore?.type === 'math' && fenceBefore.display && lastLine(output).endsWith(MATH_FENCE);
+    if (quoteLinePrefix) textOut = keepLinesInParagraph(textOut, '', 'quote', undefined, onMathLine);
     textOut = prefixLines(textOut);
-    if (!quoteLinePrefix) textOut = keepLinesInParagraph(textOut, listLinePrefix, 'body', listLead);
+    if (!quoteLinePrefix) textOut = keepLinesInParagraph(textOut, listLinePrefix, 'body', listLead, onMathLine);
     // Inline math right after an equation's closing fence would run into
     // it, a run of three dollars, after which export reads the math's $ as
     // text, and a preview drops what follows a closing fence on its line.
@@ -20393,15 +20413,14 @@ function buildMarkdownOnce(
     // line end export reads as a space, and so does inline math after a
     // space there, which the line end stands for. Not where a line end is a
     // line break (breaks: true), which export would write in Word there
-    const fenceBefore = mergedContent[i - 1];
-    if (!options?.breaks && fenceBefore?.type === 'math' && fenceBefore.display && lastLine(output).endsWith(MATH_FENCE)) {
+    if (!options?.breaks && onMathLine) {
       const space = items[0]?.type === 'text' && items[0].text === ' ' ? 1 : 0;
       const math = items[space];
       if (math?.type === 'math' && !math.display && textOut.startsWith(space ? '&#32;$' : '$')) {
         textOut = '\n' + (currentPara ? paragraphLinePrefix(currentPara) : '') + textOut.slice(space ? 5 : 0);
       }
     }
-    listHtmlBlockOpen = !!listLinePrefix && startsHtmlBlock(textOut) && !HTML_BLOCK_ENDS_AT_MARKER.test(textOut.trimStart());
+    listHtmlBlockOpen = !!listLinePrefix && !onMathLine && startsHtmlBlock(textOut) && !HTML_BLOCK_ENDS_AT_MARKER.test(textOut.trimStart());
     // Whether text before an equation in the paragraph starts its line,
     // after the prefixes of the quotes and list items it's in alone, as no
     // task's box or alert's marker
@@ -20541,7 +20560,8 @@ function buildMarkdownOnce(
         // After the label or the part's indent, which a block can start
         // after, or on the line of the equation the text goes on after,
         // and before the lines of one in the paragraph after it
-        return keepLinesInParagraph(checkedHtmlBlock(text, write, () => paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]), beforeMath), '', 'note');
+        return keepLinesInParagraph(checkedHtmlBlock(text, write, () => paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]), beforeMath), '', 'note', undefined,
+          paragraphPart !== undefined && bodyParts[paragraphPart].endsWith(MATH_FENCE));
       };
       // The part that holds the paragraph's text and display math so far,
       // which an equation in the paragraph goes on in, on the next line, and
