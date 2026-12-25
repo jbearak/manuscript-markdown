@@ -1295,9 +1295,11 @@ export function hasNonTableEmbedContent(content: string): boolean {
  * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
  */
 function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
-  // If already HTML, return as-is
+  // If already HTML, return it without its blank lines, as the first would
+  // end its HTML block (CommonMark §4.6): its tags would show as text, and a
+  // list in it take in what's after it in the document
   if (TABLE_START.test(tableContent.trim())) {
-    return tableContent.trim();
+    return tableContent.trim().split('\n').filter(line => /[^ \t]/.test(line)).join('\n');
   }
 
   // Run through grid table preprocessor (converts grid tables to placeholders)

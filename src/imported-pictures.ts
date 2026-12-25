@@ -6,7 +6,7 @@
 import { existsSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
-import { filesRead, holdsImage, isOneComment, type Written } from './hidden-text';
+import { filesRead, holdsImage, type Written } from './hidden-text';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 
@@ -166,14 +166,11 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   if (hidden.length === 0) return [];
   const root = dirname(parent);
   const { images, files } = filesRead(written, parent, hidden);
-  // Text on another line than a comment's matters only beside an image's path
-  const lines = hidden.some(holdsImage) ? hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text)) : [];
-  const mixed = [...new Set([...others, ...lines])];
   // Where import can't tell what export reads, the text that can name a file,
   // or else all of it
   const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
   const naming = shown.filter(text => holdsImage(text) || /<!--\s*(?:embed|include)/i.test(text));
-  const unsure = images ? [] : [...new Set([...mixed, ...[naming, shown, hidden].find(some => some.length)!])];
+  const unsure = images ? [] : [...new Set([...others, ...[naming, shown, hidden].find(some => some.length)!])];
   const isThere = (path: string) => {
     const file = resolve(root, path);
     return isForeignNetworkPath(file, root) ? undefined : existsSync(file);
@@ -204,7 +201,7 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
     ...away.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(away) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
-    ...images && mixed.length ? ['The Word document hides Markdown that isn\'t a comment or an image alone, which the next export may read. Check it: ' + listed(mixed) + '.'] : [],
+    ...images && others.length ? ['The Word document hides Markdown that isn\'t a comment or an image alone, which the next export may read. Check it: ' + listed(others) + '.'] : [],
     ...unsure.length ? ['Import can\'t tell which files the next export would read for text that the Word document hides. Check it: ' + listed(unsure) + '.'] : [],
   ];
 }

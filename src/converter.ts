@@ -11082,8 +11082,8 @@ function joinRevisedSpans(markdown: string): string {
 const BARE_LINK = '\u0007';
 
 /** In an embed's directive that import writes for its table, to tell it from
- *  one like it in hidden text once the Markdown is whole. A Word document can't
- *  hold it either. */
+ *  one like it in hidden text once the Markdown is whole, which can't hold it,
+ *  as XML excludes it too. */
 const TABLE_DIRECTIVE = '\u0014';
 
 /**

@@ -2,17 +2,16 @@
 // Export hides only an HTML comment or the Markdown of an image it couldn't
 // embed, and import writes that in the Markdown as it is. Text made by hand
 // can name a file there that isn't the paper's, which the next export would
-// put in Word. Import says to check any on other lines than a comment's, as
-// export writes none (isOneComment). For the rest, as a comment can come apart
-// by where it is or by one before it, import has export's own parser read what
-// it wrote, and imported-pictures.ts warns of the files it finds.
+// put in Word. As a comment can come apart by where it is or by one before it,
+// import has export's own parser read what it wrote, and imported-pictures.ts
+// warns of the files it finds.
 //
 // Import reads no other file. Where hidden text has export read a Markdown
 // file, which can have anything, and a comment has an image, it says to check
-// them. A table of the document's own can have marks that close one before it,
-// or not, and a Markdown file's can leave a list open, so import reads the
-// paper both ways, and says to check a comment that the list's levels, which
-// it doesn't know, could bring apart. What else such a file has is the author's.
+// them. A table of the document's own is one HTML block whatever its file has,
+// but can have marks that close one before it, and there's none if its Markdown
+// file has none by then. So import reads the paper each way. What else such a
+// file has is the author's.
 //
 // A parse can take time in the square of a paragraph, and memory many times
 // the text's, and someone else wrote this text. So the parser skips each
@@ -48,11 +47,9 @@ export const holdsImage = (hidden: string) => HOLDS_IMAGE.test(hidden) || STARTS
 
 /** Whether hidden text is as export writes a comment: up to its first -->,
  *  or a block's, up to the end of that line, or one in a paragraph, whose
- *  lines go on past a --->. Import finds what else is on its line, as text a
- *  coauthor typed there, but not what a line break outside it does by a file
- *  it doesn't read, but for one typed at its end. Word can join several, each
- *  after a ZWSP. */
-export function isOneComment(hidden: string): boolean {
+ *  lines go on past a --->, and with any text on its line or line breaks at
+ *  its end, as a coauthor can type. Word can join several, each after a ZWSP. */
+function isOneComment(hidden: string): boolean {
   return hidden.trimEnd().split(/(?<=-->)\n*\u200B+(?=<!--)/).every(text => {
     const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2), last = text.lastIndexOf('-->');
     if (text.lastIndexOf('\n', start) !== -1) return false;
@@ -84,8 +81,9 @@ function marksIn(text: string): number {
  *  and that sections have where the paper includes one again, and those it
  *  puts in place of tables, of a thousand or more */
 const MOST_MARKS = 250_000;
-/** The most a paper's parse can go over, some seconds: each mark of a
- *  paragraph with an image by its length, and each rule tried for a block */
+/** The most a paper's parse can go over, some seconds: the text after each
+ *  place it reads a paragraph with an image from, and each rule it tries for
+ *  a block */
 const MOST_STEPS = 3e9;
 /** What each try of a rule for blocks takes of them */
 const RULE_STEPS = 75;
@@ -100,48 +98,6 @@ const tableOf = (text: string) => '<table><tr><td>' + text + '</td></tr></table>
 /** What a table can have that ends what starts before it: the closing marks of
  *  CriticMarkup, as of a revision, and the ends of equations */
 const CLOSING = '++} --} ~> ~~} ==} <<} ' + [...DISPLAY_MATH_ENVIRONMENTS].map(name => '\\end{' + name + '}').join(' ');
-/** A list that a table's file can leave open, at each level, past any that
- *  import writes a list's text at. What comes after it, before a paragraph at
- *  the margin, goes on with it, so none is indented code. */
-const OPEN_LIST = '- '.repeat(24) + 'x';
-
-/** The column of a line's text */
-function columnOf(line: string): number {
-  let column = 0;
-  for (const space of /^[ \t]*/.exec(line)![0]) column += space === '\t' ? 4 - column % 4 : 1;
-  return column;
-}
-
-/** What can go on past the blocks after it, as code or a revision */
-const OPENS = /`{3}|~{3}|<|\{[-+~=>#]|\$\$|\\begin|:::|\[\^/;
-
-/** Whether a comment that goes on with such a list, and not with one that
- *  import knows, can come apart by its levels, with an image or a link's path
- *  after that: one that starts in a line, or has a line before the column it
- *  starts at. Import indents alike the lines of one in a list's item. What it
- *  then opens can end in another comment, past the list. */
-function canComeApart(text: string): boolean {
-  if (!text.includes(OPEN_LIST)) return false;
-  let isInList = false, isAfterBlank = false, isApart = false, isOpen = false, comment: number | undefined;
-  for (let from = 0, end = 0; end !== -1; from = end + 1) {
-    end = text.indexOf('\n', from);
-    const line = end === -1 ? text.slice(from) : text.slice(from, end);
-    if (comment === undefined && isAfterBlank && /^ ?[^ \t]/.test(line)) {
-      isInList = false;
-      isApart = isOpen;
-    }
-    isAfterBlank = !line.trim();
-    if (line.includes(OPEN_LIST)) isInList = true;
-    if (!isInList && !isApart) continue;
-    if (comment !== undefined && columnOf(line) < comment) isApart = true;
-    if (isApart && HOLDS_IMAGE.test(line)) return true;
-    if (isApart && OPENS.test(line)) isOpen = true;
-    const closed = line.lastIndexOf('-->'), opened = line.indexOf('<!--', closed + 1);
-    if (closed !== -1) comment = undefined;
-    if (opened !== -1 && comment === undefined) comment = line.slice(0, opened).trim() ? Infinity : columnOf(line);
-  }
-  return false;
-}
 const EMBEDDED_TABLE = /<table data-embed-idx="/i;
 /** An embedded table, in CriticMarkup that starts before it */
 const JOINED_TABLE = new RegExp(PARA_PLACEHOLDER + '[^<\\n' + PARA_PLACEHOLDER[0] + ']*<table data-embed-idx="', 'i');
@@ -157,14 +113,11 @@ function imageParser(spend: Spend, found: Found): MarkdownIt {
   const measure = ({ references }: { references?: typeof links }) => {
     if (references === links) return;
     links = references;
-    for (const { href } of Object.values(links ?? {})) {
-      longest = Math.max(longest, href.length);
-      found.hasLinks = true;
-    }
+    for (const { href } of Object.values(links ?? {})) longest = Math.max(longest, href.length);
   };
   const parseBlocks = md.parse.bind(md);
   md.parse = (text, env) => {
-    if (JOINED_TABLE.test(text) || canComeApart(text)) cannotTell(spend);
+    if (found.hasTable && JOINED_TABLE.test(text)) cannotTell(spend);
     const tokens = parseBlocks(text, env);
     measure(env);
     return tokens;
@@ -178,18 +131,28 @@ function imageParser(spend: Spend, found: Found): MarkdownIt {
     }));
     return rules.get(chain)!;
   };
+  // And a paragraph's, all the text after each place it reads from, which a
+  // tag's data isn't, as of a picture in the Markdown itself
+  const inlineRulesOf = md.inline.ruler.getRules.bind(md.inline.ruler), inlineRules = new Map<string, ReturnType<typeof inlineRulesOf>>();
+  md.inline.ruler.getRules = chain => {
+    if (!inlineRules.has(chain)) inlineRules.set(chain, inlineRulesOf(chain).map((rule, k) => k ? rule : (state, silent) => {
+      spend(2 * (state.posMax - state.pos), 0);
+      return rule(state, silent);
+    }));
+    return inlineRules.get(chain)!;
+  };
   const parse = md.inline.parse.bind(md.inline);
   // Whether it's reading a paragraph, whose rules read parts of it alone, as
   // a citation's, and go by what's in them
   let isWithin = false;
   md.inline.parse = (text, parser, env, tokens) => {
     if (isWithin) return parse(text, parser, env, tokens);
-    if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
+    if (found.hasTable && EMBEDDED_TABLE.test(text)) cannotTell(spend);
     if (!IMAGE_START.test(text)) return;
     measure(env);
     // Each image has a copy of its path, which one definition can give to
     // thousands, also in CriticMarkup, which another parser reads
-    spend(text.length * marksIn(text) + 10 * longest * (text.split('![').length - 1), 0);
+    spend((/\{[-+~=>#]/.test(text) ? text.length * marksIn(text) : 0) + 10 * longest * (text.split('![').length - 1), 0);
     isWithin = true;
     try { parse(text, parser, env, tokens); } finally { isWithin = false; }
   };
@@ -217,7 +180,7 @@ interface PaperFile { text: string; read?: boolean; again?: number }
  *  as on macOS and Windows, so that a file spelled otherwise is that file,
  *  and whether a table of a file it doesn't read `isPlain`, or has what closes
  *  marks before it and, from a Markdown file, leaves a list open */
-interface Guess { folds: boolean; isPlain: boolean }
+interface Guess { folds: boolean; tables: 'plain' | 'closing' | 'none' }
 
 /** What a read of the paper finds out */
 interface Found {
@@ -227,15 +190,12 @@ interface Found {
    *  of a Markdown file */
   hasTable?: true;
   hasMarkdownTable?: true;
-  /** Whether it defines links, as import never does, which an image in such a
-   *  file can have for its path, as ![a][b] */
-  hasLinks?: true;
 }
 
 /** The files of the paper at `parent`, as export reads them. A small file can
  *  have thousands of includes of one, so each read of one takes work, for its
  *  length too, but for the first of a section. */
-function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: Spend, { folds, isPlain }: Guess, found: Found): EmbedResolver {
+function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: Spend, { folds, tables }: Guess, found: Found): EmbedResolver {
   const files = new Map<string, PaperFile>();
   for (const [path, text] of texts) files.set(path ? resolve(dirname(parent), path) : parent, { text, read: !path });
   // See key in imported-pictures.ts
@@ -277,14 +237,14 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
           return undefined;
         }
         found.hasTable = true;
-        if (!/\.q?md$/i.test(path)) return given(tableOf(isPlain ? 'x' : CLOSING));
+        if (!/\.q?md$/i.test(path)) return given(tableOf(tables === 'closing' ? CLOSING : 'x'));
         found.hasMarkdownTable = true;
         // Export reads no more Markdown than that, with the sections'
         if ((left -= statSync(path, { throwIfNoEntry: false })?.size ?? 0) < 0) cannotTell(spend);
-        return given(isPlain ? tableOf('x') : tableOf(CLOSING) + '\n\n' + OPEN_LIST);
+        return tables === 'none' ? '' : given(tableOf(tables === 'closing' ? CLOSING : 'x'));
       },
       change: (text, spans) => {
-        if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
+        if (found.hasTable && EMBEDDED_TABLE.test(text)) cannotTell(spend);
         // Which looks for a paragraph's or heading's text at each place in its line
         if (spans) for (const line of text.split('\n')) spend(line.length ** 2 / 50, 0);
       },
@@ -359,12 +319,17 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     const read = (guess: Guess) => {
       for (const image of imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, guess, found), parent, imageParser(spend, found))) images.add(image);
     };
-    read({ folds: true, isPlain: true });
+    read({ folds: true, tables: 'plain' });
     // Which take as much work again
     const readAgain = (guess: Guess) => { spend(0, hides); read(guess); };
-    if (found.isRespelled) readAgain({ folds: false, isPlain: true });
-    if (found.hasTable) for (const folds of found.isRespelled ? [true, false] : [true]) readAgain({ folds, isPlain: false });
-    if (found.hasMarkdownTable && found.hasLinks) cannotTell(spend);
+    if (found.isRespelled) readAgain({ folds: false, tables: 'plain' });
+    for (const folds of found.isRespelled ? [true, false] : [true]) {
+      if (found.hasTable) readAgain({ folds, tables: 'closing' });
+      if (found.hasMarkdownTable) readAgain({ folds, tables: 'none' });
+    }
+    // One Markdown file can have tables by then, and another none, by which
+    // text on other lines than a comment's can be in a list or not
+    if (found.hasMarkdownTable && hidden.some(holdsImage) && hidden.some(text => text.trimStart().startsWith('<!--') && !isOneComment(text))) cannotTell(spend);
     // But where export's parser goes on past an error, as in a grid table
     return steps < 0 || marks < 0 ? { files } : { images, files };
   } catch {

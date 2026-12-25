@@ -735,6 +735,14 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     expect(result).toContain('<br>');
   });
 
+  it('keeps an HTML table with blank lines in one block, which ends a list in it', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': '<table>\n<tr><td>\n\n1. one\n \t\n</td><td>b</td></tr>\n\n</table>\n\n<TABLE><tr><td>c</td></tr>\n\n</TABLE>\n',
+    });
+    expect(preprocessEmbeds('a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', resolver, '/doc/file.md')).toBe(
+      'a\n\n<table data-embed-idx="0">\n<tr><td>\n1. one\n</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
+  });
+
   it('returns empty for .md with no tables', () => {
     const resolver = makeTestResolver({
       '/doc/notatble.md': '# Just a heading\n\nSome text.\n',
