@@ -32,6 +32,8 @@ export interface MarkdownRegions {
 	/** The fenced and indented code blocks alone, of codeRegions */
 	blockCodeRegions: CodeRegion[];
 	htmlRegions: CodeRegion[];
+	/** Every HTML block, each its own, sorted, as two may touch */
+	htmlBlockRegions: readonly CodeRegion[];
 	/** With `literalHtml`, the HTML blocks it holds true of, each its own,
 	 *  sorted, as two may touch */
 	literalHtmlRegions: HtmlBlockRegion[];
@@ -549,6 +551,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 		htmlRegions: options?.html ? mergeRegions(htmlRegions) : [],
 		// In the order of the tokens, which is the text's, as no HTML block
 		// holds another
+		htmlBlockRegions,
 		literalHtmlRegions,
 		listRegions: options?.includeLists ? mergeRegions(listRegions) : [],
 		outerItemRegions,

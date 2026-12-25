@@ -965,11 +965,11 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
   return { sections: [...found.values()], assembled, origins };
 }
 
-/** An embed's HTML with the characters of CriticMarkup and math as references,
+/** An embed's HTML with what marks CriticMarkup and math as references,
  *  which its cells and attributes read alike. The steps before the parse look
  *  for those across the paper, so a price in a table could pair with a $ outside
  *  it, or a mark there end a change. */
-const withoutMarks = (html: string) => html.replace(/[$\\{}]/g, mark => '&#' + mark.charCodeAt(0) + ';');
+const withoutMarks = (html: string) => html.replace(/[$\\{}]|~(?=>)/g, mark => '&#' + mark.charCodeAt(0) + ';');
 
 function errorHtml(message: string): string {
   // On one line, as a table's name in the file can have more

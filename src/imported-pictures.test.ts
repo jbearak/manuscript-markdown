@@ -755,6 +755,17 @@ describe('an imported picture', () => {
     }
   });
 
+  test.each([
+    ['the end of a comment', '| a |\n| - |\n| 1 <!-- n --> |\n', '<!-- a --> <!--', '<!-->\n\\begin{align}\n![S](../secret.png)\n\\end{align}\n-->'],
+    ['a substitution\'s arrow', '<table title="a ~> b"><tr><td>1</td></tr></table>\n', '<!-- a -->{~~', '<!-- b --> ![S](../secret.png) ~~}'],
+  ])('that %s in an embedded table would bring out stays as it is without it', async (_what, table, one, two) => {
+    put('secret.png', PNG);
+    put('paper/t.md', table);
+    const back = await imported(await plantedAt(await exported('x ONE\n\n<!-- embed: t.md tables-only=true -->\n\nTWO\n'), { ONE: one, TWO: two }));
+    expect(back.markdown).toContain(two);
+    expect(await opened(back.markdown)).toBe(0);
+  });
+
   // As ~/Dropbox is one to ~/Library/CloudStorage/Dropbox
   test.skipIf(process.platform === 'win32')('in a section that hidden text includes by another path to its folder is warned of', async () => {
     put('secret.png', PNG);

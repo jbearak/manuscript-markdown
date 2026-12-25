@@ -192,12 +192,17 @@ describe('wrapBareLatexEnvironments in time linear in the text', () => {
 	}, 60000);
 });
 
-describe('a bare environment after an opener in a code block', () => {
+describe('a bare environment after an opener in a code block, or a comment\'s that no HTML block holds', () => {
 	const env = '\\begin{equation}\nx\n\\end{equation}';
 	const display = '$' + '$';
 	// An opener in a code block, and a closer after the environment, a
 	// directive's own --> too
 	const cases: Array<[string, string]> = [
+		['a <!-- in a paragraph before an HTML block', 'p <!-- q\n\n<p>r</p>\n\n' + env + '\n\n<!-- c -->\n'],
+		['a <!-- in a paragraph before a directive', 'p <!-- q\n\n' + env + '\n\n<!-- table-digits: 2 -->\n\n<table><tr><td>1</td></tr></table>\n'],
+		['a <!-- in an HTML table', '<table title="<!--"><tr><td>1</td></tr></table>\n\n' + env + '\n\n<!-- c -->\n'],
+		['an empty comment', 'p <!--> q\n\n' + env + '\n\n<!-- c -->\n'],
+		['a <!-- after a comment on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
 		['an HTML comment\'s opener in a fenced code block', '```\n<!--\n```\n\n' + env + '\n\n<!-- landscape -->\n\nText\n\n<!-- /landscape -->\n'],
 		['an HTML comment\'s opener after a > in a fenced code block', '```\nx > y\n<!--\n```\n\n' + env + '\n\n<!-- c -->\n'],
 		['an HTML comment\'s opener in an indented code block', '    <!--\n\n' + env + '\n\n<!-- c -->\n'],
@@ -207,7 +212,7 @@ describe('a bare environment after an opener in a code block', () => {
 		['a CriticMarkup comment\'s opener by ID in a fenced code block', '```\n{#a>>\n```\n\n' + env + '\n\nz <<}\n'],
 	];
 
-	test.each(cases)('wraps it after %s, which is the code\'s text', (_name, md) => {
+	test.each(cases)('wraps it after %s, which is text', (_name, md) => {
 		// The scan read the opener as one, so its zone, to the closer after
 		// the environment, held the environment, which export wrote as text
 		expect(wrapBareLatexEnvironments(md)).toContain(display + env + display);
