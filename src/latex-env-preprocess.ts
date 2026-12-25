@@ -80,17 +80,19 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// not from a <!-- in a code block, which is the code's text: its zone
 	// hid an environment up to any later -->, a directive's too (see
 	// inCode). Where none is, none is after a later <!-- either. Nor past
-	// the end of the HTML block it's in, or into another, as markdown-it
-	// reads none there: a comment in a table ended one that
-	// text before the table left open
-	let block = 0, close = -1;
+	// the end of the HTML block, paragraph or heading it's in, or else of its
+	// line, as in a table's row, as markdown-it reads none there: a comment
+	// in a table, or an arrow in text, ended one that text before it left open
+	let block = 0, inline = 0, close = -1;
 	for (let open = text.indexOf('<!--'); open !== -1;) {
 		// <!--> and <!---> are whole comments (CommonMark §6.6)
 		if (close < open + 2) close = text.indexOf('-->', open + 2);
 		if (close === -1) break;
 		while (htmlBlockRegions[block]?.end <= open) block++;
-		const html = htmlBlockRegions[block];
-		if (inCode(open) || html && (html.start <= open ? html.end : html.start) < close) {
+		while (inlineBlocks[inline]?.end <= open) inline++;
+		const around = [htmlBlockRegions[block], inlineBlocks[inline]].find(region => region?.start <= open);
+		const lineEnd = around ? -1 : text.indexOf('\n', open);
+		if (inCode(open) || (around ? around.end : lineEnd === -1 ? text.length : lineEnd) < close) {
 			open = text.indexOf('<!--', open + 4);
 			continue;
 		}
