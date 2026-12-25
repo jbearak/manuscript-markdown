@@ -18438,8 +18438,9 @@ function buildMarkdownOnce(
   /** A display equation's block with the ID markers of the comments over
    *  it, which open before its fences, unless open from the text before,
    *  and close after them, unless the range goes on; and the bodies of
-   *  those that close. The item after it in its paragraph is `next`. */
-  function displayMathWithComments(item: ContentItem & { type: 'math' }, next: ContentItem | undefined): { block: string; bodies: string[] } {
+   *  those that close. The item after it in its paragraph is `next`, and
+   *  `latex` its LaTeX as its block has it. */
+  function displayMathWithComments(item: ContentItem & { type: 'math' }, next: ContentItem | undefined, latex = item.latex): { block: string; bodies: string[] } {
     const over = [...(item.commentIds ?? [])];
     const open = renderOpts.openIdComments;
     // Those open from the text before in the order they opened, which those
@@ -18452,7 +18453,7 @@ function buildMarkdownOnce(
     // Right after it is in its paragraph, from the closing fence; not an
     // equation's, on a line of its own, nor a block's after it
     const commentAfter = !!item.inParagraph && !!next && goesOnFromEquation(next) && 'commentIds' in next && !!next.commentIds?.size;
-    const block = revisedDisplayMathBlock(item.latex, item.revision, ids.length === 0 && !commentAfter ? item.highlight : undefined);
+    const block = revisedDisplayMathBlock(latex, item.revision, ids.length === 0 && !commentAfter ? item.highlight : undefined);
     const remap = (id: string) => commentIdRemap.get(id) ?? id;
     let before = '';
     let after = '';
@@ -19702,7 +19703,7 @@ function buildMarkdownOnce(
       const textFollows = goesOnFromEquation(mergedContent[i + 1]);
       // An equation right after it in its paragraph goes on in it too
       const equationNext = equationFollows(item, mergedContent[i + 1]);
-      const commented = displayMathWithComments(displayMathContainer || continued?.prefix ? { ...item, latex: mathInContainer(item.latex) } : item, mergedContent[i + 1]);
+      const commented = displayMathWithComments(item, mergedContent[i + 1], displayMathContainer || continued?.prefix ? mathInContainer(item.latex) : item.latex);
       if (textFollows) pushAll(pendingEquationBodies, commented.bodies);
       const revisedMathBlock = [commented.block, ...(textFollows ? [] : commented.bodies)].join('\n');
       if (displayMathContainer) {

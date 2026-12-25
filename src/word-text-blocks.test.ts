@@ -91,6 +91,13 @@ test('an equation whose lines go on in its paragraph comes back the same', async
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
 }, 60_000);
 
+test('a comment that ends at an equation in a list or a quote ends there', async () => {
+  for (const [first, prefix] of [['- ', '  '], ['> ', '> ']]) for (const gap of ['', prefix.trimEnd() + '\n']) for (const after of ['', '\nAfter.\n']) {
+    const markdown = first + 'A {#1}b\n' + gap + ['$' + '$', 'x', '$' + '${/1}', '{#1>>note<<}'].map(line => prefix + line + '\n').join('') + after;
+    expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
+  }
+});
+
 test('an equation in a heading goes on its line', async () => {
   const { markdown } = await convertDocx(await exported('A $x % note\n= 50\\% y$ b\n===\n\nc\n'));
   expect(markdown).toBe('# A $x = 50\\% y$ b\n\nc\n');
