@@ -254,9 +254,18 @@ describe('an imported picture', () => {
     for (const hidden of [
       'a\n\n'.repeat(400_000), '[r]: ' + 'a'.repeat(100_000) + '.png\n\n' + '![r] '.repeat(50_000), '> > \n      - a\n'.repeat(70_000), ';base64,' + '==a'.repeat(400_000),
     ]) expect((await imported(await planted(docx, image + hidden))).warnings).toEqual([]);
+    // In a comment that names none, but ends at its blank line
+    const letters = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const quotes = Array.from({ length: 5_500 }, (_, i) => '>' + letters[i * 7919 % 36] + '\n>>>><p\n').join('') + '\n\n> q\nz \\begin{align}x\\end{align}\n\n> \\begin{align}\n> x\n> \\end{align}\n';
+    expect((await imported(await planted(await exported('Before.\n\nMARK after.\n'), '<!-- a! -->\u200B<!-- b\n\n' + quotes + '\n-->'))).warnings).toEqual([]);
+    // An address that thousands of images take: a picture's data, which
+    // doesn't count, and one in the Markdown of an image that export hid
+    const many = '![r]'.repeat(4_900);
+    expect((await imported(await planted(docx, image + '[r]: data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(80_000) + '\n\n' + many))).warnings.join()).toContain('check that you want them there: ../secret.png.');
+    expect((await imported(await planted(docx, '![A](a.png)\n\n[r]: ' + 'a'.repeat(1_900_000) + '.png\n\n\u200B' + image + many))).warnings.join()).not.toContain('secret.png');
     const long = await edited(await planted(docx, image), (_zip, xml) => xml.replace('after.', () => 'Some words. '.repeat(170_000)));
     expect((await imported(long)).warnings).toEqual([]);
-  }, 60_000);
+  }, 30_000);
 
   test('commented out gets no warning, however large its data', async () => {
     const data = '<!-- ![A](data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(200_000) + ') -->';

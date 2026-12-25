@@ -7760,26 +7760,32 @@ function isPlainComment(hidden: string): boolean {
   return /^<!--(?!-?>)/.test(text) && text.indexOf('-->', 4) === text.length - 3 && !/!|<img/i.test(text.slice(4));
 }
 
-/** The most characters of hidden comments that may hold an image, and of all
- *  the text, with which import reads the Markdown back for them. A small file
+/** The most characters of hidden text, and of all the text, with which import
+ *  reads the Markdown back for the images in hidden comments. A small file
  *  can hold hidden text that takes minutes or gigabytes to read, as nested
  *  quotes, where there's more. */
 const MOST_HIDDEN_TEXT = 20_000, MOST_TEXT_READ = 2_000_000;
 
-/** A text's length, but for the data of the pictures in it */
-const lengthWithoutPictures = (text: string) => text.replace(/;base64,[A-Za-z0-9+/]+/g, '').length;
+/** `text` but for the data of the pictures in it, which a link definition can
+ *  give each of thousands of images */
+const withoutPictures = (text: string) => text.replace(/(data:image\/[\w.+=;-]{0,100};base64,)[A-Za-z0-9+/]+/gi, (_all, start: string) => start);
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and how much is
- *  hidden in comments that may hold others (see addCommentImages) */
+ *  readHiddenText), their paths from the paper's folder, and how much text
+ *  is hidden, in comments and these images' Markdown, where one of the
+ *  comments may hold others (see addCommentImages) */
 function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: number } {
   const sources = new Set<string>();
-  let hidden = 0;
+  let hidden = 0, mayHoldOthers = false;
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
-      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'html_comment') { if (!isPlainComment(item.text)) hidden += lengthWithoutPictures(item.text); }
-      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+      if (item.type === 'image' && item.markdown !== undefined) {
+        sources.add(unembeddedImageMarkdown(item.markdown));
+        hidden += withoutPictures(item.markdown).length;
+      } else if (item.type === 'html_comment') {
+        mayHoldOthers ||= !isPlainComment(item.text);
+        hidden += withoutPictures(item.text).length;
+      } else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
   for (const items of contents) collect(items);
@@ -7794,7 +7800,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden };
+  return { paths, others, hidden: mayHoldOthers ? hidden : 0 };
 }
 
 /** Adds to `unembedded` what a crafted document's hidden comments bring into
@@ -7807,8 +7813,9 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidde
  *  itself refuses outside the paper's project (see project-files.ts). So
  *  import says nothing of what it doesn't read, past MOST_HIDDEN_TEXT. */
 function addCommentImages({ paths, hidden }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
-  const texts = [['', markdown], ...files ?? []];
-  if (hidden === 0 || hidden > MOST_HIDDEN_TEXT || texts.reduce((sum, [, text]) => sum + lengthWithoutPictures(text), 0) > MOST_TEXT_READ) return;
+  if (hidden === 0 || hidden > MOST_HIDDEN_TEXT) return;
+  const texts = [['', markdown], ...files ?? []].map(([file, text]) => [file, withoutPictures(text)]);
+  if (texts.reduce((sum, [, text]) => sum + text.length, 0) > MOST_TEXT_READ) return;
   const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
   try {
     for (const [file, text] of texts) {
