@@ -225,12 +225,28 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['after one a tracked change joins to the text before', '{++a\n\n<!-- b --> c++}<!--\n' + env + '\n-->\n'],
 		// Whose blank line its wrap would take out, so the comment would hide it
 		['once a blank line in it is taken out', 'p <!-- q\n\\begin{equation}\nx = 1\n\ny = 2\n\\end{equation}\nso that A --> B holds.\n'],
-		['once the blank lines of two are taken out', 'p <!-- q\n' + env.replace('x', 'x\n\ny') + '\n' + env.replace('x', 'x\n\ny') + '\nso A --> B\n'],
 		['that an HTML block leaves open', '<table>\n<tr><td>1</td></tr>\n</table>\n<!-- old\n' + env + '\n\nmore -->\n'],
 		['that a table\'s cell leaves open', '<table>\n<tr><td>1 <!-- old\n' + env + '\n\nmore --></td></tr>\n</table>\n'],
 		['over several paragraphs in an HTML block', '<!-- a\n\n' + env + '\n\ne -->\n'],
 	])('leaves one alone in a comment %s', (_name, md) => {
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
+	test.each([['code', '```latex\n\\begin{equation}\n```'], ['a comment', '<!--\n\\begin{equation}\n-->']])('is wrapped after an environment\'s start in %s, which none ends', (_where, before) => {
+		const md = (equation: string) => before + '\n\np <!-- q\n\n' + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md('$' + '$' + env + '$' + '$'));
+	});
+
+	test('is wrapped after one over a blank line in the opener\'s paragraph, which stays, as its wrap could make the opener\'s a comment', () => {
+		const md = (equation: string) => 'p <!-- q\n' + env.replace('x', 'x\n\ny') + '\n\nmid\n\n' + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md('$' + '$' + env + '$' + '$'));
+	});
+
+	test('one that would go on over a table is wrapped from the last start before its end, as the wrap would take the text after it into the table', () => {
+		const md = (equation: string) => 'Write <!-- first.\n\n\\begin{equation}\nstarts one.\n\n| a |\n| - |\n| 1 |\n\n' + equation + '\nis one.\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md('$' + '$' + env + '$' + '$'));
+		const over = md('\\begin{aligned}\nx\n\n| a |\n| - |\n\n\\end{aligned}');
+		expect(wrapBareLatexEnvironments(over)).toBe(over);
 	});
 
 	test('one under a table\'s row stays as it is, as its wrap would take the text after it into the table', () => {

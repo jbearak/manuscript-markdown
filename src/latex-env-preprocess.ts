@@ -79,33 +79,17 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// 2. HTML comments <!-- ... -->, each to the first --> after it, but
 	// not from a <!-- in a code block, which is the code's text: its zone
 	// hid an environment up to any later -->, a directive's too (see
-	// inCode). Where none is, none is after a later <!-- either. Nor from
-	// one whose paragraph or line ends before that (see commentReach), which
-	// opens none, so its zone hid an environment up to a directive's or an
-	// arrow's -->. Outside paragraphs and headings it still does, as a wrap in
-	// an HTML block takes the HTML around a table with it, and one under a
-	// table's row, over a blank line, the text after it into the table
-	let close = -1, stray = 0, unit = 0;
+	// inCode). Nor from one whose paragraph or line ends before that, which
+	// starts none, and hid one up to a directive's or an arrow's -->. An
+	// environment up to there is still left where its wrap could show or
+	// hide other text (see leftAfterOpeners)
 	let units: Zone[] | undefined;
 	const unitsOf = () => units ??= exportUnits(text, inlineBlocks);
-	const reachOf = commentReach(text, unitsOf, htmlBlockRegions);
-	for (let open = text.indexOf('<!--'), next: number; open !== -1; open = text.indexOf('<!--', next)) {
-		next = open + 4;
-		if (close < next) close = text.indexOf('-->', next);
-		if (close === -1) break;
-		if (inCode(open)) continue;
-		// <!--> and <!---> are whole comments (CommonMark §6.6)
-		const whole = text.startsWith('>', next) || text.startsWith('->', next);
-		if (!whole && reachOf(open) >= close) zones.push({ start: open, end: next = close + 3 });
-		else if (open >= stray) {
-			stray = close + 3;
-			for (let from = open; from < stray; unit++) {
-				const next: Zone | undefined = unitsOf()[unit], to = Math.min(stray, next?.start ?? stray);
-				if (from < to) zones.push({ start: from, end: to });
-				from = Math.max(from, next?.end ?? stray);
-				if (from >= stray) break;
-			}
-		}
+	const { comments, openers } = readComments(text, inCode, unitsOf, htmlBlockRegions);
+	for (const comment of comments) zones.push(comment);
+	if (openers.length > 0) {
+		const inert = (begin: Zone) => inCode(begin.start) || overlapsAnyZone(begin.start, begin.end, comments);
+		for (const zone of leftAfterOpeners(text, openers, inert, unitsOf(), htmlBlockRegions, containedParagraphs)) zones.push(zone);
 	}
 
 	// 3. CriticMarkup spans, each comment's to its matching <<}, found for
@@ -196,33 +180,94 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, units: unitsOf, contained: containedParagraphs };
 }
 
-/** How far a comment can go that starts at each offset of `text` it's asked
- *  for: to the end of the paragraph or heading there, of `unitsOf`, of the
- *  HTML block, of `htmlBlocks`, or else of the line. But to any end where a
- *  bare environment goes on past the paragraph's or the block's start or end,
- *  as over a blank line in it: its wrap takes that out, and joins what's on
- *  each side of it (see wrappedText), which nothing here has read. */
-function commentReach(text: string, unitsOf: () => Zone[], htmlBlocks: readonly Zone[]): (offset: number) => number {
-	const at = (regions: readonly Zone[], offset: number) => {
-		const region = regions[firstEndingAfter(regions, offset)];
-		return region?.start <= offset ? region : undefined;
-	};
-	let environments: BareEnvironment[] | undefined;
+/** The zone of `zones`, in order, that `offset` is in */
+function zoneAt(zones: readonly Zone[], offset: number): Zone | undefined {
+	const zone = zones[firstEndingAfter(zones, offset)];
+	return zone?.start <= offset ? zone : undefined;
+}
+
+/** The comments of `text`, each from a <!-- in no code to the first --> after
+ *  it, where the paragraph or heading it's in, of `unitsOf`, the HTML block,
+ *  of `htmlBlocks`, or else its line, as in a table's row, goes on to that,
+ *  as markdown-it reads none past those. And each other <!--, which starts
+ *  none, with that -->. Both in order. */
+function readComments(text: string, inCode: (offset: number) => boolean, unitsOf: () => Zone[], htmlBlocks: readonly Zone[]): { comments: Zone[]; openers: Zone[] } {
+	const comments: Zone[] = [], openers: Zone[] = [];
 	// The line last asked for, as one can hold many openers
 	const line = { start: 0, end: -1 };
-	return offset => {
-		const region = at(unitsOf(), offset) ?? at(htmlBlocks, offset);
-		if (region) {
-			environments ??= bareEnvironments(text, () => false, []);
-			const over = (edge: number) => environments![firstEndingAfter(environments!, edge)]?.start < edge;
-			return over(region.start) || over(region.end) ? Infinity : region.end;
-		}
+	const lineEnd = (offset: number) => {
 		if (offset < line.start || offset > line.end) {
 			const end = text.indexOf('\n', offset);
 			Object.assign(line, { start: offset, end: end === -1 ? text.length : end });
 		}
 		return line.end;
 	};
+	let close = -1;
+	for (let open = text.indexOf('<!--'), next: number; open !== -1; open = text.indexOf('<!--', next)) {
+		next = open + 4;
+		if (close < next) close = text.indexOf('-->', next);
+		// Where none is, none is after a later <!-- either
+		if (close === -1) break;
+		if (inCode(open)) continue;
+		// <!--> and <!---> are whole comments (CommonMark §6.6)
+		const whole = text.startsWith('>', next) || text.startsWith('->', next);
+		if (!whole && ((zoneAt(unitsOf(), open) ?? zoneAt(htmlBlocks, open))?.end ?? lineEnd(open)) >= close) comments.push({ start: open, end: next = close + 3 });
+		else openers.push({ start: open, end: close + 3 });
+	}
+	return { comments, openers };
+}
+
+/**
+ * The zones that leave an environment of `text`, not of `inert`, code's and
+ * comments', after a <!-- of `openers`, up to the --> each is read to where
+ * it's taken for a comment's start: what's in no paragraph or heading, of
+ * `units`, there, as a wrap in an HTML block takes the HTML around a table
+ * with it. And the \\begin{...} of one that goes on past its paragraph's end,
+ * as over a blank line in it. Its wrap takes that out and joins what's on
+ * each side (see wrappedText), so it's left where that isn't paragraphs
+ * alone: with a table, an HTML block or code between them, out of a list
+ * item or a quote, or after an opener in its paragraph, which then could
+ * reach its -->.
+ */
+function leftAfterOpeners(text: string, openers: readonly Zone[], inert: (begin: Zone) => boolean, units: readonly Zone[], htmlBlocks: readonly Zone[], contained: readonly ContainedParagraph[]): Zone[] {
+	const zones: Zone[] = [];
+	// What each opener is read to, but one that the one before is read past
+	const read: Zone[] = [];
+	let unit = 0;
+	for (const { start, end } of openers) {
+		if (read.length > 0 && start < read[read.length - 1].end) continue;
+		read.push({ start, end });
+		for (let from = start; from < end; unit++) {
+			const paragraph: Zone | undefined = units[unit], to = Math.min(end, paragraph?.start ?? end);
+			if (from < to) zones.push({ start: from, end: to });
+			from = Math.max(from, paragraph?.end ?? end);
+			if (from >= end) break;
+		}
+	}
+	const inContainer = new Set(contained.map(({ start }) => firstEndingAfter(units, start)));
+	const marks = openers.map(({ start }) => ({ start, end: start + 4 }));
+	// How many times something but blank lines is between the paragraphs up
+	// to each
+	const apart = [0];
+	for (let k = 1; k < units.length; k++) apart.push(apart[k - 1] + (/\S/.test(text.slice(units[k - 1].end, units[k].start)) ? 1 : 0));
+	const joinsOthers = (start: number, end: number): boolean => {
+		const from = firstEndingAfter(units, start), to = firstEndingAfter(units, end - 1);
+		return !(units[from]?.start <= start) || !(units[to]?.start < end)
+			|| from < to && (inContainer.has(from) || marks[firstEndingAfter(marks, units[from].start)]?.start < start || apart[from] < apart[to]);
+	};
+	const environments = bareEnvironments(text, (begin, end) => {
+		if (inert(begin)) return true;
+		const left = overlapsAnyZone(begin.start, end.end, read) && joinsOthers(begin.start, end.end);
+		if (left) zones.push(begin);
+		return left;
+	}, []);
+	// An opener in an HTML block that starts in an environment, as a line of
+	// <x> after a blank line in it, which is none once that's wrapped
+	for (const { start, end } of openers) {
+		const html = zoneAt(units, start) ? undefined : zoneAt(htmlBlocks, start);
+		if (html && environments[firstEndingAfter(environments, html.start)]?.start < html.start) zones.push({ start, end });
+	}
+	return zones;
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
