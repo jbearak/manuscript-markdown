@@ -22,6 +22,7 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
+import { DIRECTIVE_VALUE } from './style-fence';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -439,7 +440,7 @@ function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): 
 // Embed preprocessing
 // ---------------------------------------------------------------------------
 
-const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
+const TABLE_DIRECTIVE_RE = new RegExp('^<!--\\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE);
 const TABLE_START = /^<table(?=[\s>]|$)/i;
 
 /**

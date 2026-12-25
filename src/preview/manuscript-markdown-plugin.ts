@@ -11,6 +11,7 @@ import { VALID_COLOR_IDS, getDefaultHighlightColor } from '../highlight-colors';
 import {
   PARA_PLACEHOLDER,
   LINE_PLACEHOLDER,
+  criticBreaksAreSpaces,
   criticBreaksEndLinks,
   criticBreaksInRawHtml,
   criticBreaksLeftOver,
@@ -1420,7 +1421,7 @@ function pageBreaksRule(state: StateCore): void {
       const change = /^manuscript_markdown_(?:addition|deletion|highlight|substitution_old|substitution_new)_(open|close)$/.exec(child.type);
       if (change?.[1] === 'open') openTags.push([]);
       else if (change && openTags.length > 1) openTags.pop();
-      return inComment > 0 || child === breaks[0] || child.type === 'softbreak' && openTags.length === 1
+      return inComment > 0 || child === breaks[0] || child.type === 'softbreak' || child.type === 'hardbreak'
         || (child.type === 'text' || child.type === 'text_special') && /^[ \t\r\n]*$/.test(child.content)
         || child.type === 'html_inline' && (child.content.startsWith('<!--') ? openTags.length === 1 : formatTagShowsNothing(child.content, openTags[openTags.length - 1]))
         || /^(?:strong|em|s|link)_(?:open|close)$/.test(child.type)
@@ -3011,6 +3012,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
   md.use(sectionReferenceLinks);
   md.use(codeSpansOfSpaces);
   md.use(linearInlineComments);
+  md.use(criticBreaksAreSpaces);
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
   md.use(linkifyAtStartBounded);

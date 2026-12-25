@@ -4141,3 +4141,9 @@ it('reads embeds in each note independently of frontmatter and an unfinished bod
   expect(html).toContain('<th>First</th>');
   expect(html).toContain('<th>Next</th>');
 });
+
+it('bold beside a line end in a change is bold, as in Word, and beside the character that stands for one too', () => {
+  const md = createMarkdownItWithPlugin();
+  for (const text of ['{++**x.**\n++}', '{--a\n**"x"**\nb--}', '**x\uE000**', '**\uE000** Warning', '~~\uE000 gone~~']) expect(md.render(text)).toMatch(/<(?:strong|s)>[^*~]*<\/(?:strong|s)>/);
+  expect(md.render('{++a **\nb** c++}')).toContain('**');
+});

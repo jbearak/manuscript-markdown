@@ -99,17 +99,19 @@ export function hasNonXmlCharacter(text: string): boolean {
  *  hasNonXmlCharacter), and how many it had */
 export function withoutNonXmlCharacters(text: string): { text: string; removed: number } {
   let kept = '', from = 0, removed = 0;
+  // Joined some at a time, as a string made of millions of others keeps each
+  const pieces: string[] = [];
   for (let i = 0; i < text.length; i++) {
     const code = text.codePointAt(i)!;
     const width = code > 0xFFFF ? 2 : 1;
     if (!isXmlCharacter(code)) {
-      kept += text.slice(from, i);
+      if (pieces.push(text.slice(from, i)) === 10_000) kept += pieces.splice(0).join('');
       from = i + width;
       removed++;
     }
     i += width - 1;
   }
-  return { text: removed === 0 ? text : kept + text.slice(from), removed };
+  return { text: removed === 0 ? text : kept + pieces.join('') + text.slice(from), removed };
 }
 
 /** Text with each reference read as what it stands for, in one pass, so
