@@ -135,6 +135,42 @@ describe('a hidden comment', () => {
     expect(back.shown.split(/\n+/)).toEqual(['First.', 'Text', 'Last.']);
   });
 
+  test.each([
+    ['a quote', '> TEXT\n>\n> Next.\n', 'document', '    --|--'], ['an alert', '> [!NOTE]\n> TEXT\n', 'document', '    --|--'],
+    ['a note', 'x[^1]\n\n[^1]: TEXT\n', 'footnotes', '    --|--'], ['a note\'s second paragraph', 'x[^1]\n\n[^1]: One\n\n    TEXT\n', 'footnotes', '    --|--'],
+  ])('that holds a table with no bars around it stays hidden where it\'s joined to the paragraph before it in %s', async (_where, paper, part, dashes) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), file = 'word/' + part + '.xml';
+    zip.file(file, (await zip.file(file)!.async('string')).replace(/<w:r>(?:(?!<w:r>)[^])*TEXT<\/w:t><\/w:r>/, run => run + hidden('<!-- a\n\nb | c\n--|--\n1 | 2 -->')));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('TEXT<!-- a\n');
+    expect(markdown).toContain(dashes + '\n');
+    const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file(file)!.async('string');
+    expect(next).not.toContain('<w:tbl>');
+    expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toContain('&lt;!--');
+  });
+
+  // At an <!-- in it, as Word may split a run anywhere
+  test.each([
+    ['joined to the paragraph before it, with a line end at each side', paragraph(shown('Text') + hidden('<!-- a\n') + hidden('\n<!-- b -->') + shown(' more')), 'Text<!-- a\n    <!-- b --> more', ['Text more']],
+    ['with a line end in the second part', paragraph(hidden('<!-- a') + hidden('<!-- b\nc -->')), '<!-- a<!-- b\nc -->', []],
+    ['with a line end in the second part, joined to the paragraph after it', paragraph(hidden('<!-- a') + hidden('<!-- b\nc -->') + shown('Text')), '<!-- a<!-- b\nc -->\n\nText', ['Text']],
+  ])('that Word split in two stays one, %s', async (_what, xml, markdown, text) => {
+    const back = await imported(xml);
+    expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', ...text, 'Last.']);
+  });
+
+  test.each([
+    ['a line break in a paragraph\'s text, a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd | e\n--|--\n-->') + shown('b')), 'a<br><!-- c\nd | e\n    --|--\n-->b', ['ab']],
+    ['a line break in a paragraph\'s text, a change over a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\n{++d\n\ne++} -->') + shown('b')), 'a<br><!-- c\n{++d\n\ne++} -->b', ['ab']],
+    ['a line break in a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd -->') + shown('b') + '</w:p>', '# a<br><!-- c d -->b', ['ab']],
+    ['a paragraph\'s start, before a line break a tracked change deletes', paragraph(hidden('<!-- c\nd -->') + '<w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"><w:r><w:br/></w:r></w:del>'), '<!-- c\nd -->\n\n{--\\\n--}', []],
+  ])('over lines stays hidden after %s', async (_what, xml, markdown, text) => {
+    const back = await imported(xml);
+    expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', ...text, 'Last.']);
+  });
+
   test('goes in a paragraph of its own where the document\'s first paragraph starts with it', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('First.\n')).docx);
     zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('<w:r><w:t>First.', () => hidden('<!-- c -->') + '<w:r><w:t>First.'));
