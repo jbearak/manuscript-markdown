@@ -17,7 +17,7 @@ import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
 import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
-import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
+import { FRONTMATTER_OPENING_RE, frontmatterRange, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
 import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
 import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
@@ -22849,10 +22849,11 @@ async function convertDocxWith(
     // Default to 1 blank line (conventional) when no stored value exists.
     const blankLines = storedFrontmatterBlankLines ?? 1;
     markdown = frontmatterStr + '\n'.repeat(blankLines) + markdown;
-  } else if (FRONTMATTER_OPENING_RE.test(markdown)) {
-    // A rule that starts the document, with a block right after it, would
-    // open frontmatter that the next rule closes; a blank line keeps it a rule
-    markdown = markdown.replace(/^---[ \t]*\n/, line => line + '\n');
+  } else if (FRONTMATTER_OPENING_RE.test(markdown) || frontmatterRange(markdown)) {
+    // A rule that starts the document, also after blank lines, with a block
+    // right after it, would open frontmatter that the next rule closes; a
+    // blank line keeps it a rule
+    markdown = markdown.replace(/^\s*---[ \t]*\n/, line => line + '\n');
   }
 
   // Layered .bib restoration:

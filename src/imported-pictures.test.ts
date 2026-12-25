@@ -819,6 +819,30 @@ describe('an imported picture', () => {
     expect((await imported(await edited(noted, (_zip, xml) => xml.replace(run, text => text.replace('</w:r>', '<w:br/><w:t>typed</w:t></w:r>'))))).warnings).toEqual([]);
   });
 
+  test('in a comment that a file import doesn\'t read could bring out, which text that shows ends, is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/notes.md', '- one\n- two\n');
+    for (const [paper, hidden] of [
+      ['ONE\n\nTWO[S](../secret.png) more.\n', { ONE: '<!-- include: notes.md -->', TWO: '  <!-- b\n\n    c -->!' }],
+      ['ONE\n\nTWOimg src="../secret.png"> more.\n', { ONE: '<!-- include: notes.md -->', TWO: '  <!-- b\n\n    c --><' }],
+      ['<!-- embed: t.md tables-only=true -->\n\nTWO[S](../secret.png) more.\n', { TWO: '   <!-- b -->\n\n      x !' }],
+      // By code that one comment starts, which the file's list cuts, and another ends
+      ['<!-- embed: t.md tables-only=true -->\n\nONE\n\nTWO\n', { ONE: '   <!-- a\n\n  ```\n   -->', TWO: '<!-- b\n```\n\n![S](../secret.png) -->' }],
+    ] as const) {
+      put('paper/t.md', '| a |\n| - |\n| 1 |\n');
+      const back = await imported(await plantedAt(await exported(paper), hidden));
+      put('paper/t.md', '<table><tr><td>a\n\n1. one</td></tr></table>\n');
+      const media = Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name)).length;
+      expect({ paper, media, warned: warned.test(back.warnings.join()) }).toEqual({ paper, media: 1, warned: true });
+    }
+  });
+
+  test('or a values file that a hidden comment names isn\'t read as frontmatter after a blank line', async () => {
+    const docx = await edited(await exported('<!-- mark -->\n\n---\n<!-- a\nb: c\n-->\n---\n\nText.\n'), (_zip, xml) => xml
+      .replace('&lt;!-- mark --&gt;', '&lt;!-- mm-section-11111111-2222-4333-8444-555555555555 --&gt;').replace('b: c', 'values: ../v.yaml'));
+    expect((await imported(docx)).markdown).toStartWith('\n---\n\n<!-- a\nvalues: ../v.yaml\n-->\n---\n');
+  });
+
   // Windows needs a permission to make a symbolic link
   test.skipIf(process.platform === 'win32')('in a section that hidden text includes by a symbolic link to its folder is warned of', async () => {
     put('secret.png', PNG);

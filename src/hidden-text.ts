@@ -37,7 +37,13 @@ import { normalizeNewlines } from './newlines';
 const IMAGE_START = /!\[|<img/i;
 
 /** What can give an image its path */
-export const HOLDS_IMAGE = /!\[|<img|\]:/i;
+const HOLDS_IMAGE = /!\[|<img|\]:/i;
+/** What starts it at the end of hidden text, where text that shows goes on
+ *  with it, as a link after an exclamation mark */
+const STARTS_IMAGE = /(?:!|<(?:im?)?|\])\u200B*$/i;
+
+/** Whether hidden text can give an image its path */
+export const holdsImage = (hidden: string) => HOLDS_IMAGE.test(hidden) || STARTS_IMAGE.test(hidden);
 
 /** Whether hidden text is as export writes a comment: up to its first -->,
  *  or a block's, up to the end of that line, or one in a paragraph, whose
@@ -104,22 +110,30 @@ function columnOf(line: string): number {
   return column;
 }
 
+/** What can go on past the blocks after it, as code or a revision */
+const OPENS = /`{3}|~{3}|<|\{[-+~=>#]|\$\$|\\begin|:::|\[\^/;
+
 /** Whether a comment that goes on with such a list, and not with one that
  *  import knows, can come apart by its levels, with an image or a link's path
  *  after that: one that starts in a line, or has a line before the column it
- *  starts at. Import indents alike the lines of one in a list's item. */
+ *  starts at. Import indents alike the lines of one in a list's item. What it
+ *  then opens can end in another comment, past the list. */
 function canComeApart(text: string): boolean {
   if (!text.includes(OPEN_LIST)) return false;
-  let isInList = false, isAfterBlank = false, isApart = false, comment: number | undefined;
+  let isInList = false, isAfterBlank = false, isApart = false, isOpen = false, comment: number | undefined;
   for (let from = 0, end = 0; end !== -1; from = end + 1) {
     end = text.indexOf('\n', from);
     const line = end === -1 ? text.slice(from) : text.slice(from, end);
-    if (comment === undefined && isAfterBlank && /^ ?[^ \t]/.test(line)) isInList = isApart = false;
+    if (comment === undefined && isAfterBlank && /^ ?[^ \t]/.test(line)) {
+      isInList = false;
+      isApart = isOpen;
+    }
     isAfterBlank = !line.trim();
     if (line.includes(OPEN_LIST)) isInList = true;
-    if (!isInList) continue;
+    if (!isInList && !isApart) continue;
     if (comment !== undefined && columnOf(line) < comment) isApart = true;
     if (isApart && HOLDS_IMAGE.test(line)) return true;
+    if (isApart && OPENS.test(line)) isOpen = true;
     const closed = line.lastIndexOf('-->'), opened = line.indexOf('<!--', closed + 1);
     if (closed !== -1) comment = undefined;
     if (opened !== -1 && comment === undefined) comment = line.slice(0, opened).trim() ? Infinity : columnOf(line);
@@ -293,9 +307,9 @@ function hasUnread(files: readonly { path: string; isIncluded: boolean }[], text
     }
     return false;
   };
-  const holdsImage = hidden.filter(text => HOLDS_IMAGE.test(text));
-  return holdsImage.some(text => text.trimStart().startsWith('<!--')) && others.some(({ path, isIncluded }) => isIncluded && existsSync(path))
-    || holdsImage.length > 0 && others.some(({ path }) => isByLink(path));
+  const withImages = hidden.filter(holdsImage);
+  return withImages.some(text => text.trimStart().startsWith('<!--')) && others.some(({ path, isIncluded }) => isIncluded && existsSync(path))
+    || withImages.length > 0 && others.some(({ path }) => isByLink(path));
 }
 
 /** The images and other files the next export of the paper at `parent` reads
@@ -314,8 +328,8 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     return /embed|include/i.test(source) && !isOwn(file, source) && parseEmbedDirective(source) !== null;
   }));
   // Or a link's path, for an image in another file
-  const holdsImage = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || text.includes(']:'));
-  if (!holdsImage && !hasDirectives) return { images: new Set(), files: new Set() };
+  const hasImages = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || text.includes(']:'));
+  if (!hasImages && !hasDirectives) return { images: new Set(), files: new Set() };
 
   let steps = MOST_STEPS, marks = MOST_MARKS;
   const spend: Spend = (someSteps, someMarks) => {
@@ -336,7 +350,7 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
       .map(({ directive, folder }) => ({ path: resolve(dirname(parent), folder, directive.path), isIncluded: isMarkdownEmbed(directive) }));
     files = new Set(named.map(({ path }) => path));
     if (hasUnread(named, texts, parent, hidden)) return { files };
-    if (!holdsImage) return { images: new Set(), files };
+    if (!hasImages) return { images: new Set(), files };
     const images = new Set<string>(), found: Found = {};
     const read = (guess: Guess) => {
       for (const image of imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, guess, found), parent, imageParser(spend, found))) images.add(image);

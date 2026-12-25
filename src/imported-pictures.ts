@@ -6,7 +6,7 @@
 import { existsSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
-import { filesRead, HOLDS_IMAGE, isOneComment, type Written } from './hidden-text';
+import { filesRead, holdsImage, isOneComment, type Written } from './hidden-text';
 import { isForeignNetworkPath } from './network-path';
 import { readRegularFileSync } from './regular-file';
 
@@ -167,12 +167,12 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   const root = dirname(parent);
   const { images, files } = filesRead(written, parent, hidden);
   // Text on another line than a comment's matters only beside an image's path
-  const lines = hidden.some(text => HOLDS_IMAGE.test(text)) ? hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text)) : [];
+  const lines = hidden.some(holdsImage) ? hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text)) : [];
   const mixed = [...new Set([...others, ...lines])];
   // Where import can't tell what export reads, the text that can name a file,
   // or else all of it
   const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
-  const naming = shown.filter(text => HOLDS_IMAGE.test(text) || /<!--\s*(?:embed|include)/i.test(text));
+  const naming = shown.filter(text => holdsImage(text) || /<!--\s*(?:embed|include)/i.test(text));
   const unsure = images ? [] : [...new Set([...mixed, ...[naming, shown, hidden].find(some => some.length)!])];
   const isThere = (path: string) => {
     const file = resolve(root, path);
