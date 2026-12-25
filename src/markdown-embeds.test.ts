@@ -971,6 +971,8 @@ test.each([
   ['a note with one in it before a heading', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n# B--} x\n', 'S[^1].\n\n{--A.--}\n\n# {--B--} x\n\n[^1]: Note.\n\n    EMBED\n'],
   ['a substitution that goes out of a note', 'S[^1].\n\n[^1]: {~~Note.\n\n    EMBED\n\nB~>new~~} end.\n', 'S[^1].\n\n{~~B~>new~~} end.\n\n[^1]: {--Note.--}\n\n    EMBED\n'],
   ['a substitution that goes into a note', 'S[^1].\n\n{~~A~>new.\n\n[^1]: Note.\n\n    EMBED\n\n    B~~} end.\n', 'S[^1].\n\n{~~A~>new.~~}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B++} end.\n'],
+  ['a note over which it goes with its ~> in it', 'S[^1].\n\n{~~A.\n\n[^1]: Note~>one.\n\nEMBED\n\nB~~} end.\n', 'S[^1].\n\n{--A.--}\n\nEMBED\n\n{++B++} end.\n\n[^1]: {~~Note~>one.~~}\n'],
+  ['a note over which it goes with one in it', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n\nC--} end.\n', 'S[^1].\n\n{--A.--}\n\n{--C--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    {--Later.--}\n'],
   ['a ~> at a heading\'s start', '{~~A.\n\nEMBED\n\n# ~>b~~} x\n', '{--A.--}\n\nEMBED\n\n# {++b++} x\n'],
   ['a ~> at a line\'s end in it', '{~~A.\n\nEMBED\n\nb~>\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{~~b~> c~~} x\n'],
   ['a ~> between two of its paragraphs', '{~~A.\n\nEMBED\n\nb~>\n\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{--b--}\n\n{++c++} x\n'],

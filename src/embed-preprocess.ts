@@ -644,94 +644,97 @@ interface PaperText {
 
 /** The paper's texts that a section or a table cuts. A cut is between lines
  *  in the preview, and a hidden line of its own in Word (`tracked`). A change
- *  over one that starts in one text and ends in another, as over the end of
- *  the paper and its notes, has both its marks in the paper's and in a note's
- *  it starts in or that has a cut in it, and a cut where it goes into the
- *  note or out of it. A note's definition in it stays out of it. */
+ *  over one that goes into, out of or over a note, as over the end of the
+ *  paper and its notes, has all its marks in the paper's and in the note's,
+ *  and a cut where it goes into the note or out of it. A note's definition in
+ *  it stays out of it, but not its later paragraphs. */
 function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
   const offsets = computeLineStarts(src);
   const masked = maskFrontmatter(src), body = masked.split('\n');
-  // A note's lines, and its text, from the line `from` on
-  const notes: { first: number; after: number; from: number; lines: string[]; cuts: FileBoundary[] }[] = [];
-  if (src.includes('[^')) extractFootnoteDefinitions(masked, (_label, text, first) => {
-    const lines = text.split('\n');
-    notes.push({ first, after: first + lines.length, from: first, lines, cuts: [] });
-  });
-  const inBody: FileBoundary[] = [];
-  // The lines of a text that hold only another's marks
-  const markLines = new Map<string[], Set<number>>();
+  // Its lines, and by their number in the paper the lines of the marks it
+  // has from others
+  interface OwnText { first: number; after: number; lines: string[]; cuts: FileBoundary[]; marks: Map<number, string> }
+  const own = (first: number, lines: string[]): OwnText => ({ first, after: first + lines.length, lines, cuts: [], marks: new Map() });
+  const notes: OwnText[] = [];
+  if (src.includes('[^')) extractFootnoteDefinitions(masked, (_label, text, first) => { notes.push(own(first, text.split('\n'))); });
+  const paper = own(0, body);
   let next = 0;
   for (const cut of boundaries) {
     while (next < notes.length && notes[next].after <= cut.line) next++;
-    (next < notes.length && notes[next].first <= cut.line ? notes[next].cuts : inBody).push(cut);
+    (next < notes.length && notes[next].first <= cut.line ? notes[next] : paper).cuts.push(cut);
   }
   for (const { first, after } of notes) body.fill('', first, after);
   if (notes.length) {
     const lineOf = (at: number) => firstFrom(offsets, start => start > at) - 1;
+    const noteFrom = (line: number) => firstFrom(notes, ({ after }) => after > line);
     const noteOf = (line: number) => {
-      const note = notes[firstFrom(notes, ({ after }) => after > line)];
+      const note = notes[noteFrom(line)];
       return note && note.first <= line ? note : undefined;
     };
-    const across = ({ start, end }: { start: number; end: number }) => firstFrom(notes, ({ after }) => after > lineOf(start)) < firstFrom(notes, ({ first }) => first > lineOf(end - 1))
+    const across = ({ start, end }: { start: number; end: number }) => noteFrom(lineOf(start)) < firstFrom(notes, ({ first }) => first > lineOf(end - 1))
       && firstFrom(boundaries, cut => cut.line >= lineOf(start)) < firstFrom(boundaries, cut => cut.line > lineOf(end - 1));
     const state = { src: masked, posMax: masked.length };
     for (const { start, span } of spansWithin(masked, 0, (start, end) => across({ start, end }))) {
       const starts = noteOf(lineOf(start)), ends = noteOf(lineOf(span.contentEnd));
-      if (starts === ends) {
-        // Over a whole note, which cuts it where one in the note does
-        if (!starts) for (let k = firstFrom(notes, ({ after }) => after > lineOf(start)); k < notes.length && offsets[notes[k].first] < span.contentEnd; k++) {
-          if (notes[k].cuts.length) inBody.push({ line: notes[k].first, note: 0 });
-        }
-        continue;
-      }
+      if (starts && starts === ends) continue;
       const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
-      const marks = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2]] : [], [span.contentEnd, span.end]];
-      /** Puts the marks in `own`, the lines of the body or of `note` from the
-       *  paper's line `from` on, where they're on another text's, after
-       *  spaces that make no code */
-      const keep = (own: string[], from: number, note?: { first: number; after: number }, marked = marks) => {
+      const marks: [number, number][] = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2] satisfies [number, number]] : [], [span.contentEnd, span.end]];
+      /** Puts the marks on others' lines in `text`, after spaces that make no
+       *  code */
+      const keep = (text: OwnText, marked = marks) => {
         for (const [begin, end] of marked) for (let line = lineOf(begin); line < offsets.length && offsets[line] < end; line++) {
-          if (note ? note.first <= line && line < note.after : !noteOf(line)) continue;
-          markLines.set(own, (markLines.get(own) ?? new Set()).add(line - from));
-          const text = own[line - from] || '\u00a0'.repeat(lines[line].length), at = Math.max(0, begin - offsets[line]), to = Math.min(text.length, end - offsets[line]);
-          own[line - from] = text.slice(0, at) + lines[line].slice(at, to) + text.slice(to);
+          if (text === paper ? !noteOf(line) : text.first <= line && line < text.after) continue;
+          const kept = text.marks.get(line) ?? '\u00a0'.repeat(lines[line].length), at = Math.max(0, begin - offsets[line]), to = Math.min(kept.length, end - offsets[line]);
+          text.marks.set(line, kept.slice(0, at) + lines[line].slice(at, to) + kept.slice(to));
         }
       };
-      const blank = (count: number) => new Array<string>(count).fill('');
       // The comment on a highlight stays the body's
-      keep(body, 0, undefined, after?.kind === 'comment' ? [...marks, [span.end, after.end]] : marks);
+      keep(paper, after?.kind === 'comment' ? [...marks, [span.end, after.end]] : marks);
       if (starts) {
-        inBody.push({ line: starts.after, note: 0 });
-        starts.lines = [...starts.lines, ...blank(lineOf(span.contentEnd) + 1 - starts.after)];
-        keep(starts.lines, starts.from, starts);
+        paper.cuts.push({ line: starts.after, note: 0 });
+        keep(starts);
         starts.cuts.push({ line: starts.after, note: 0 });
       }
-      if (ends) {
-        inBody.push({ line: ends.first, note: 0 });
+      for (let k = noteFrom(lineOf(start)) + (starts ? 1 : 0); k < notes.length && offsets[notes[k].first] < span.contentEnd; k++) {
+        const note = notes[k];
         // Its definition too, where a substitution's ~> is in it
-        const all = span.kind === 'substitution' && noteOf(lineOf(span.separator)) === ends;
-        if (all || after?.kind !== 'comment' && ends.cuts.length && offsets[ends.cuts[0].line] < span.contentEnd) {
-          const paragraph = ends.lines.indexOf('');
-          ends.from = lineOf(start);
-          ends.cuts.unshift({ line: ends.first, note: all ? 0 : paragraph < 0 ? ends.lines.length : paragraph });
-          ends.lines = [...blank(ends.first - ends.from), ...ends.lines];
-          keep(ends.lines, ends.from, ends);
-        }
+        const all = span.kind === 'substitution' && noteOf(lineOf(span.separator)) === note;
+        const paragraph = note.lines.indexOf('');
+        const isCut = after?.kind !== 'comment' && paragraph >= 0 && offsets[note.first + paragraph] < span.contentEnd;
+        if (note === ends || isCut || all) paper.cuts.push({ line: note.first, note: 0 });
+        if (!all && !isCut) continue;
+        note.cuts.push({ line: note.first, note: all ? 0 : paragraph < 0 ? note.lines.length : paragraph });
+        keep(note);
+        if (note !== ends) note.cuts.push({ line: note.after, note: 0 });
       }
     }
-    inBody.sort((a, b) => a.line - b.line);
   }
-  const textOf = (own: string[], first: number, cuts: FileBoundary[]): PaperText => {
-    const text = own.join('\n'), starts = computeLineStarts(text);
+  return [paper, ...notes].filter(({ cuts }) => cuts.length).map(({ first, lines: ownLines, cuts, marks }) => {
+    // The marks' lines before and after its own, a blank line between those
+    // that aren't next to each other
+    const order: { line: number; text: string }[] = [];
+    const add = (line: number, text: string) => {
+      const last = order.length ? order[order.length - 1].line : line - 1;
+      if (last < line - 1) order.push({ line: line - 1, text: '' });
+      order.push({ line, text });
+    };
+    const kept = [...marks].sort(([a], [b]) => a - b);
+    let k = 0;
+    for (; k < kept.length && kept[k][0] < first; k++) add(...kept[k]);
+    ownLines.forEach((text, at) => add(first + at, text));
+    for (; k < kept.length; k++) if (kept[k][0] >= first + ownLines.length) add(...kept[k]);
+    const isPaper = ownLines === body;
+    if (isPaper) for (const [line, text] of kept) order[line] = { line, text };
+    const text = order.map(({ text }) => text).join('\n'), starts = computeLineStarts(text);
     return {
-      text, starts, marks: markLines.get(own) ?? new Set(), offsets: own.map((line, k) => offsets[first + k] + (line ? lines[first + k].length - line.length : 0)),
-      cuts: cuts.map(({ line, table, note }) => {
-        const start = starts[line - first], last = line - first + (table || note || 1) - 1;
-        return { start, end: table || note || tracked && note === undefined ? starts[last] + own[last].length : start, isTable: !!table };
+      text, starts, marks: new Set(order.flatMap(({ line }, at) => marks.has(line) ? [at] : [])),
+      offsets: order.map(({ line, text }) => offsets[line] + (text ? lines[line].length - text.length : 0)),
+      cuts: cuts.sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
+        const at = firstFrom(order, ({ line: number }) => number >= line), last = at + (table || note || 1) - 1;
+        return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isTable: !!table };
       }),
     };
-  };
-  return [...inBody.length ? [textOf(body, 0, inBody)] : [], ...notes.filter(({ cuts }) => cuts.length).map(({ from, lines, cuts }) => textOf(lines, from, cuts))];
+  });
 }
 
 /** Where the paragraphs' text of `text` starts and ends, which can carry
