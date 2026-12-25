@@ -12563,8 +12563,11 @@ describe('HTML around a table in its block', () => {
     expect(await roundTrip(md)).toBe(md);
   });
 
-  test('drops a bibliography Word holds as text after its Sources heading still', async () => {
-    expect(await roundTrip(table('a') + '\n\n# Sources\n\nDoe, J. 2020.\n')).toBe(table('a') + '\n');
+  test.each(['# Sources', '## Sources', 'Sources'])('keeps an author\'s section after a line of %s', async heading => {
+    // Which import took for a bibliography Word held as text, and dropped
+    // with the rest of the paper
+    const md = 'A.\n\n' + heading + '\n\nInterviews.\n\n| a |\n| --- |\n| b |\n\n# After\n\nText.\n';
+    expect(await roundTrip(md)).toBe(md);
   });
 
   test('keeps the HTML around a table whose first row has a line end after a backslash in its code', async () => {
@@ -13023,8 +13026,7 @@ describe('HTML around a table in its block', () => {
     // Which export reads as no directive, but which went as one
     ['comments with a value no table directive reads', '', '\nSource\n<!-- table-digits: TBD -->\n<!-- table-col-widths: TBD -->\n', '',
       '\n\nSource\n<!-- table-digits: TBD -->\n<!-- table-col-widths: TBD -->\n'],
-    // Which read as the heading of a bibliography Word holds as text, which
-    // import dropped with all after it
+    // Which import once took for a bibliography's heading
     ['a line that would read as a Sources heading', '', '\nSources\nWorld Bank\n\nAfter.\n', '', '\n\nSources World Bank\n\nAfter.\n'],
     // Whose lines a paragraph's lost their indents
     ['a <pre> that goes on past a line of text', '', '\nSource <pre>if ready:\n    run()\n</pre> done\n', '', '\n\nSource\n\n<pre>if ready:\n    run()\n</pre> done\n'],
@@ -13232,22 +13234,18 @@ describe('HTML around a table in its block', () => {
   });
 
   test.each([
-    ['as it is', 'Sources'],
-    ['in a character reference', '&#83;ources'],
-    ['in tags', '<span>Sources</span>'],
-    ['in a style\'s comments', '<!-- style: Title -->Sources<!-- /style -->'],
-    // Which the next round trip took out, as they hold nothing
-    ['with empty tags on the next line', 'Sources\n<b></b>'],
-  ])('drops the HTML around a table that leaves HTML where a line of it alone would read as a Sources heading %s', async (_name, line) => {
-    // Word's paragraph of it read as the heading of a bibliography Word
-    // holds as text on the next import, which dropped it and all after
+    ['as it is', 'Sources', 'Sources'],
+    ['in a character reference', '&#83;ources', 'Sources'],
+    ['in tags', '<span>Sources</span>', '<span>Sources</span>'],
+    ['in a style\'s comments', '<!-- style: Title -->Sources<!-- /style -->', 'Sources'],
+  ])('keeps a Sources line %s in the HTML around a table that leaves HTML', async (_name, line, kept) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('<table><tr><td>XX</td><td>b</td></tr></table>\n' + line + '\n\nAfter.\n')).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
-    expect(markdown).toBe('+----------+-----+\n| {++XX++} | b   |\n+----------+-----+\n\nAfter.\n');
+    expect(markdown).toBe('+----------+-----+\n| {++XX++} | b   |\n+----------+-----+\n\n' + kept + '\n\nAfter.\n');
     expect(await roundTrip(markdown)).toBe(markdown);
   });
 
