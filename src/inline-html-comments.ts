@@ -43,6 +43,18 @@ export function htmlTagEnd(text: string, at: number): number {
   }
   return -1;
 }
+
+/** Whether `text` is one HTML comment as the browser reads one, to its first
+ *  --> or --!>, or, where `open`, one with no end */
+export function isWholeComment(text: string, open = false): boolean {
+  if (!text.startsWith('<!--')) return false;
+  const empty = /^<!---?>/.exec(text)?.[0];
+  if (empty && (empty === text || open)) return empty === text;
+  const end = /--!?>/g;
+  end.lastIndex = 4;
+  return end.test(text) ? end.lastIndex === text.length : open;
+}
+
 const HTML_TAG_AT = new RegExp(HTML_TAG_RE.source.replace(/^\^/, ''), 'y');
 
 const statesEnds = new WeakMap<object, { src: string; ends: Int32Array }>();

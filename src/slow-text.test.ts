@@ -10,15 +10,16 @@ import { styleFence } from './style-fence';
 // links, so that a paper of some hundred kilobytes, as a Word file made by
 // hand can give, took minutes to export
 describe('text of any length is read in time linear in it', () => {
-  test.each<[string, (n: number) => string, (text: string) => unknown]>([
+  test.each<[string, (n: number) => string, (text: string) => unknown, number?]>([
     ['a style directive with a run of spaces', n => '<!-- style: a' + ' '.repeat(n) + 'b', styleFence],
     ['a table directive with a run of spaces', n => '<!-- table-font: a' + ' '.repeat(n) + 'b\n-->\n\n| a |\n| - |\n', text => parseMd(text)],
     ['an embedded file\'s', n => '<!-- table-digits: 1' + ' '.repeat(n) + 'b --> x\n| a |\n| - |\n',
       text => preprocessEmbeds('<!-- embed: t.md tables-only=true -->', { resolveRelative: (_, path) => path, readFile: () => Buffer.from(text) }, 'm.md')],
-    ['links of a scheme there isn\'t', n => 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {})],
-    ['links with no address', n => 'http://('.repeat(n / 4), text => createMarkdownIt().parse(text, {})],
-  ])('%s', (_name, text, read) => {
-    expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, 4_000)).toBeLessThan(GROWTH_LIMIT);
+    // Long enough that a copy of the text at each tells
+    ['links of a scheme there isn\'t', n => 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links with no address', n => 'http://('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
+  ])('%s', (_name, text, read, size = 4_000) => {
+    expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, size)).toBeLessThan(GROWTH_LIMIT);
   }, 60_000);
 
   test('blank lines', async () => {

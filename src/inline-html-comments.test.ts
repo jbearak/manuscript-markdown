@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { commentEnds, htmlTagEnd, linearInlineComments } from './inline-html-comments';
+import { commentEnds, htmlTagEnd, isWholeComment, linearInlineComments } from './inline-html-comments';
 import { parseMd } from './md-to-docx';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
@@ -31,6 +31,13 @@ describe('comments in a paragraph\'s text', () => {
         expect(htmlTagEnd(src, at)).toBe(match ? at + match[0].length : -1);
       }
     }), { numRuns: 1000 });
+  });
+
+  test('are whole where one pattern for all of one matches, as the browser reads it', () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom('<!--', '-->', '--!>', '-', '!', '>', 'a', '\n'), { maxLength: 8 }).map(parts => '<!--' + parts.join('')), text => {
+      expect(isWholeComment(text)).toBe(/^<!--(?:-?>|(?:(?!--!?>)[\s\S])*--!?>)$/.test(text));
+      expect(isWholeComment(text, true)).toBe(/^<!--(?:-?>|(?!-?>)(?:(?!--!?>)[\s\S])*(?:--!?>)?)$/.test(text));
+    }), { numRuns: 20_000 });
   });
 
   test('render as markdown-it renders them', () => {
