@@ -7603,12 +7603,9 @@ function getSurname(meta: CitationMetadata): string {
   return (typeof publisher === 'string' && publisher) || meta.journal || 'unknown';
 }
 
-/** Strip characters that are significant in Pandoc citation syntax, and
- *  each line end that a blank line or one that starts a block comes after,
- *  which would end the citation's paragraph */
+/** Strip characters that are significant in Pandoc citation syntax */
 function sanitizeCitationText(text: string | number): string {
-  return String(text).replace(/[\[\];@]/g, '').replace(/(?:\r\n?|\n)(\s*)(?=(.*))/g,
-    (end, space: string, line: string) => /[\r\n]/.test(space) || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line) ? ' ' : end);
+  return String(text).replace(/[\[\];@]/g, '');
 }
 
 /** Backslash-escape what would parse as Markdown formatting in a sanitized
@@ -10373,7 +10370,7 @@ function readCaptions(
   // Each caption's text's Markdown, which export reads back as Word has it,
   // or undefined for a kind one of whose captions doesn't
   const read = (item: ContentItem, written: CaptionText['written']): CaptionPiece | undefined => {
-    if (item.type === 'citation') return { citation: item.pandocKeys.join('; ') };
+    if (item.type === 'citation') return { citation: citationText(item).slice(1, -1) };
     if (item.type === 'math') return { latex: item.latex };
     if (item.type !== 'text') return undefined;
     // A highlight's color by its Markdown name, as export's runs have it
@@ -11793,15 +11790,22 @@ function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabel
 }
 
 /** A citation as Markdown, its keys in brackets, as export reads it there
- *  (see syntaxText). In a heading its line ends, which would end that, are
- *  spaces, but in the span its caller writes around it, a revision's or a
- *  comment's anchor's (`inAnchor`), as an equation's (see inlineMathMarkdown).
- *  There a ==} in its suffix, which would end the span, is escaped. */
-function citationText(item: ContentItem & { type: 'citation' }, inAnchor = false): string {
-  const text = syntaxText('[' + item.pandocKeys.join('; ') + ']');
-  if (inAnchor) return text.replace(/==\}/g, '==\\}');
-  if (linesIn !== 'heading' || !/[\r\n]/.test(text) || item.revision && revisionSpanHolds(text, item.revision)) return text;
-  return text.replace(/[\r\n]+/g, ' ');
+ *  (see syntaxText). A line end that a blank line or one that starts a block
+ *  comes after, which would end its paragraph, is a space, and in a heading
+ *  each is, but not in the span its caller writes around it, a revision's or
+ *  a comment's anchor's (`anchor`), whose lines export reads as one, as an
+ *  equation's (see inlineMathMarkdown), but for the line of an embed or an
+ *  include, and one that makes a table of the line before. In an anchor a ==} in its suffix, which would end the span, is
+ *  escaped. */
+function citationText(item: ContentItem & { type: 'citation' }, anchor = inAnchor): string {
+  let text = syntaxText('[' + normalizeNewlines(item.pandocKeys.join('; ')) + ']');
+  if (anchor) text = text.replace(/==\}/g, '==\\}');
+  if (!text.includes('\n')) return text;
+  const held = anchor || !!item.revision && revisionSpanHolds(text, item.revision);
+  if (!held && linesIn === 'heading') return text.replace(/\n+/g, ' ');
+  return text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (held
+    ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
+    : space.includes('\n') || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line)) ? ' ' : end);
 }
 
 /** A note reference's or citation's run formatting, kept when highlighted:

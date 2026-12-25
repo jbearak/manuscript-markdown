@@ -145,10 +145,14 @@ test('a citation\'s text ends no comment\'s anchor', async () => {
   }
 });
 
-test('a citation over lines in a tracked change in a list comes back the same', async () => {
-  const markdown = '- a\n  - {++[see @a, p. 3\n    now]++}\n';
-  const { markdown: back } = await convertDocx(await exported(markdown));
-  expect(back.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(markdown);
+test('a citation over lines in a tracked change or a comment\'s anchor comes back the same', async () => {
+  for (const markdown of [
+    '- a\n  - {++[see @a, p. 3\n    now]++}\n', 'A {++[see @a, p. 3\n- now]++} b.\n', 'A {==[see @a, p. 3\n> now]==}{>>n<<} b.\n', '# A {++[see @a, p. 3\n# now]++} b\n',
+    'A {++*b* ==[see @a, p. 3\n\nnow]==++} b.\n',
+  ]) {
+    const { markdown: back } = await convertDocx(await exported(markdown));
+    expect(back.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(markdown);
+  }
 });
 
 test('a character XML has none of is no mark of import\'s own', async () => {
