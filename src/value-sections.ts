@@ -8,6 +8,7 @@
 import { basename, dirname, relative, sep } from 'path';
 import { markdownSectionsOf, type EmbedResolver, type MarkdownSection, type PaperInSections } from './embed-preprocess';
 import { frontmatterRange } from './frontmatter';
+import { inPapers } from './project-files';
 import { scanValues } from './lsp/crossref-language';
 import { shownIn } from './value-resolve';
 import { paperOf, rdsFilesOf, readValues, resolveValue, usesVar, valueFilesOf, valueSettingsKey, type ValueSet } from './values';
@@ -26,17 +27,21 @@ const pathFrom = (from: string, path: string) => relative(dirname(from), path).s
 export function sectionConflict(section: MarkdownSection, paper: MarkdownSection, set: ValueSet, resolver: EmbedResolver, inPaper: ReturnType<typeof shownIn>, own?: ValueSet): SectionConflict | undefined {
   const { path, text } = section;
   if (!valueFilesOf(text).length) return undefined;
+  resolver = inPapers(resolver, paper.path);
   const named = paperOf(text, path, resolver);
   if (named?.path === paper.path || valueSettingsKey(text, path, resolver) === valueSettingsKey(paper.text, paper.path, resolver)) return undefined;
   const itself = markdownSectionsOf(text, path, resolver);
   const inSection = shownIn(itself);
+  // The section's own warnings are for whoever gives its values to tell of
+  const isTold = !!own;
   own ??= readValues(text, path, resolver, usesVar(itself.assembled));
-  let count = 0;
+  let count = 0, isShown = false;
   let example = '';
   for (const file of [section, ...itself.sections]) {
     for (const { start, end, key, options, shortcode, problem } of scanValues(file.text)) {
       const src = file.text.slice(start, end);
       if (problem || !inPaper(file, { start, end }) || file !== section && !inSection(file, { start, end })) continue;
+      isShown = true;
       const here = resolveValue(set, key, options, shortcode).text;
       const alone = here === undefined ? undefined : resolveValue(own, key, options, shortcode).text;
       if (alone === undefined || alone === here || count++) continue;
@@ -44,13 +49,17 @@ export function sectionConflict(section: MarkdownSection, paper: MarkdownSection
         + ') shows ' + here + ', and ' + alone + ' with this file\'s own.';
     }
   }
-  if (!count) return undefined;
   const range = frontmatterRange(text)!;
+  const offset = range.yamlStart + text.slice(range.yamlStart, range.closingStart).search(/^values:/m);
+  // Not compared, for a file that may not be read
+  const refused = !isTold && isShown ? own.waits.find(wait => wait.isOutside) : undefined;
+  if (refused) return { offset, message: refused.message };
+  if (!count) return undefined;
   // The paper to name, which is the one it names where it's a section itself
   const from = paperOf(paper.text, paper.path, resolver);
   const given = from?.text === undefined ? paper.path : from.path;
   return {
-    offset: range.yamlStart + text.slice(range.yamlStart, range.closingStart).search(/^values:/m),
+    offset,
     message: (count === 1 ? '1 value here shows' : count + ' values here show') + ' otherwise in ' + basename(paper.path) + ', whose settings are used: ' + example
       + ' Write values: ' + pathFrom(path, given) + ' to use the paper\'s.',
   };
@@ -67,7 +76,7 @@ export function paperSections(paper: MarkdownSection, set: ValueSet, resolver: E
  *  settings may list, for R to read before sectionConflict compares them */
 export function paperRdsFiles(paper: MarkdownSection, resolver: EmbedResolver): string[] {
   const { sections } = markdownSectionsOf(paper.text, paper.path, resolver);
-  return [...new Set([paper, ...sections].flatMap(({ path, text }) => rdsFilesOf(text, path, resolver)))];
+  return [...new Set([paper, ...sections].flatMap(({ path, text }) => rdsFilesOf(text, path, inPapers(resolver, paper.path))))];
 }
 
 /** `section`'s path from the folder of the paper at `paper`, to name it by */
