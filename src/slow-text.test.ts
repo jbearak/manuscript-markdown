@@ -28,12 +28,17 @@ describe('text of any length is read in time linear in it', () => {
     expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, size)).toBeLessThan(GROWTH_LIMIT);
   }, 60_000);
 
-  test('zero-width spaces in a comment hidden in a table\'s cell', async () => {
-    const { docx } = await convertMdToDocx('<table>\n<tr><td>a<!--c1--><!--c2--></td></tr>\n</table>\n');
-    const zip = await JSZip.loadAsync(docx);
-    const xml = await zip.file('word/document.xml')!.async('string');
-    expect(xml).toContain('\u200B&lt;!--c1--&gt;');
-    zip.file('word/document.xml', xml.replace('\u200B&lt;!--c1--&gt;', '\u200B&lt;!--' + '\u200B'.repeat(300_000) + 'x--&gt; y\u200B'));
+  test.each<[string, string, string, string, string]>([
+    ['zero-width spaces in a comment hidden in a table\'s cell', '<table>\n<tr><td>a<!--c1--><!--c2--></td></tr>\n</table>\n', 'word/document.xml',
+      '\u200B&lt;!--c1--&gt;', '\u200B&lt;!--' + '\u200B'.repeat(300_000) + 'x--&gt; y\u200B'],
+    ['spaces in a hidden run in a grid table\'s', '+-------------+---+\n| a<!--c1-->\\ | b |\n| c           | d |\n+-------------+---+\n', 'word/document.xml',
+      '&lt;!--c1--&gt;', '&lt;!--c1--&gt;' + ' '.repeat(150_000) + 'x'],
+    ['comments\' ends in a Word comment on a hidden one', 'a\n\n{#1}<!-- h -->{/1}<!-- i -->\n\n{#1>>TEXT<<}\n', 'word/comments.xml', 'TEXT', '--&gt;{/'.repeat(100_000)],
+  ])('%s are imported in it', async (_name, markdown, part, from, to) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
+    const xml = await zip.file(part)!.async('string');
+    expect(xml).toContain(from);
+    zip.file(part, xml.replace(from, () => to));
     const crafted = await zip.generateAsync({ type: 'uint8array' });
     const start = performance.now();
     await convertDocx(crafted);

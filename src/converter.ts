@@ -732,33 +732,42 @@ function afterCommentLine(output: string[]): boolean {
   return end !== -1 && /^[ \t]*$/.test(line.slice(end + 3));
 }
 
-/** `text` without each `character` it ends with, in time linear in their
- *  number, which a regex searches for from each one before others too */
-function withoutEnding(text: string, character: string): string {
+/** `text` without those of `characters` it ends with, in time linear in
+ *  their number, which a regex searches for from each one before others too */
+function withoutEnding(text: string, characters: string): string {
   let end = text.length;
-  while (end > 0 && text[end - 1] === character) end--;
+  while (end > 0 && characters.includes(text[end - 1])) end--;
   return text.slice(0, end);
 }
 
 /** Whether `text` ends with an HTML comment's -->, or that and what ends
- *  ranges of comments after it, or the comments' text, on its line */
+ *  ranges of comments after it, {/id}, or the comments' text, {>>...<<}, on
+ *  its line. In time linear in it: what's after each place is read once, as
+ *  what ends after one ends after the others that come to it */
 function endsWithComment(text: string): boolean {
-  const rangeEnd = /\{\/[^}\s]+\}/y, body = /(?:\{x\})?\{>>/y, blank = /[ \t]*$/y;
-  // The first <<} after the last body asked for, which later ones share
-  let closer = 0;
+  const body = /(?:\{x\})?\{>>/y, blank = /[ \t]*$/y, idEnd = /[}\s]/g;
+  // The first <<}, and the first } or whitespace, at or after an offset, each
+  // found again only out of the stretch the last search read
+  const firstFrom = (find: (from: number) => number) => {
+    let from = 0, at = -1;
+    return (offset: number) => {
+      if (offset < from || offset > at) [from, at] = [offset, find(offset)];
+      return at;
+    };
+  };
+  const closer = firstFrom(from => { const at = text.indexOf('<<}', from); return at === -1 ? Infinity : at; });
+  const endOfId = firstFrom(from => { idEnd.lastIndex = from; return idEnd.exec(text)?.index ?? Infinity; });
+  const read = new Set<number>();
   for (let at = text.indexOf('-->'); at !== -1; at = text.indexOf('-->', at + 3)) {
-    let end = at + 3;
-    for (;;) {
-      rangeEnd.lastIndex = body.lastIndex = end;
-      if (rangeEnd.test(text)) end = rangeEnd.lastIndex;
-      else if (body.test(text)) {
-        if (closer !== -1 && closer < body.lastIndex) closer = text.indexOf('<<}', body.lastIndex);
-        if (closer === -1) break;
-        end = closer + 3;
-      } else break;
+    for (let end = at + 3; end < Infinity && !read.has(end);) {
+      read.add(end);
+      body.lastIndex = blank.lastIndex = end;
+      if (text.startsWith('{/', end)) {
+        const id = endOfId(end + 2);
+        end = text[id] === '}' && id > end + 2 ? id + 1 : Infinity;
+      } else if (body.test(text)) end = closer(body.lastIndex) + 3;
+      else if (blank.test(text)) return true;
     }
-    blank.lastIndex = end;
-    if (blank.test(text)) return true;
   }
   return false;
 }
@@ -14660,11 +14669,10 @@ function stripAlertLeadPrefix(text: string, alertType: GfmAlertType, inline = fa
  *  at its end, which export trims as the line's padding, as references,
  *  and a backslash before them, which would escape the &, escaped */
 function gridLineBeforeBreak(line: string): string {
-  const whitespace = /[ \t]+$/.exec(line);
-  if (!whitespace) return line;
-  const before = line.slice(0, whitespace.index);
-  const backslashes = /\\*$/.exec(before)![0].length;
-  return before + (backslashes % 2 === 1 ? '\\' : '') + whitespace[0].replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;');
+  const before = withoutEnding(line, ' \t');
+  if (before === line) return line;
+  const backslashes = before.length - withoutEnding(before, '\\').length;
+  return before + (backslashes % 2 === 1 ? '\\' : '') + line.slice(before.length).replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;');
 }
 
 /** Whether a grid table holds a table's shape, which a pipe table needs
@@ -14862,7 +14870,7 @@ function tryRenderGridTable(
   // Whether the table reads back as written, as export reads it: but for the
   // spaces and tabs at its lines' ends and its start, its lines' starts as
   // they are, as a comment's keep them (see readGridTableCells)
-  const cellText = (text: string) => text.split('\n').map(line => line.replace(/[ \t]+$/, '')).join('\n').replace(/^[ \t]+/, '').replace(/\n+$/, '');
+  const cellText = (text: string) => withoutEnding(text.split('\n').map(line => withoutEnding(line, ' \t')).join('\n').replace(/^[ \t]+/, ''), '\n');
   const readsBack = (lines: string[]) => {
     const read = readGridTableCells(lines);
     return !!read && read.length === rendered.length
@@ -15106,7 +15114,7 @@ function htmlLinesAsText(lines: string[]): string[] {
     i = from - 1;
   }
   plain += text.slice(from);
-  plain = plain.split('\n').map(line => line.replace(/^[ \t]+|[ \t]+$/g, '')).join(' ');
+  plain = plain.split('\n').map(line => withoutEnding(line, ' \t').replace(/^[ \t]+/, '')).join(' ');
   // From the right, whether an @ comes before the next ], as looking on
   // from each [ took time in the square of their number
   const chars = plain.split('');
