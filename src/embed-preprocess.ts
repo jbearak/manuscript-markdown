@@ -880,7 +880,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : withoutMarks(output);
+            // Not in the directives before a table, which is one block
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output.split('\n\n').map(part => part.startsWith('<!--') ? part : withoutMarks(part)).join('\n\n');
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
@@ -1117,12 +1118,39 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
  *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
  *  its first that could be a pipe table's delimiter row on that line. Otherwise
  *  its tags show as text, and a list in it takes in what's after it in the
- *  document. */
+ *  document. In a <pre>, which shows them, those line ends are references. */
 function asOneBlock(html: string): string {
-  const lines = normalizeNewlines(html).split('\n').filter(line => /[^ \t]/.test(line));
-  let first = 1;
-  while (first < lines.length && /^[-:| \t]+$/.test(lines[first])) first++;
-  return [lines.slice(0, first).join(' '), ...lines.slice(first)].join('\n');
+  const text = normalizeNewlines(html), pres = preRanges(text);
+  let block = '', first = true, afterBlank = false, at = 0, pre = 0;
+  for (const line of text.split('\n')) {
+    const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line);
+    at += line.length + 1;
+    while (pre < pres.length && pres[pre].end <= end) pre++;
+    if (block && pre < pres.length && pres[pre].start <= end && (blank || afterBlank || delimiter)) {
+      block += '&#10;' + line;
+      afterBlank = blank;
+    } else if (!blank) {
+      if (block && !delimiter) first = false;
+      block += (block ? delimiter ? ' ' : '\n' : '') + line;
+      afterBlank = false;
+    }
+  }
+  return block;
+}
+
+/** What `html` has in each <pre>, by where it starts and ends */
+function preRanges(html: string): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  if (!/<pre[\s>]/i.test(html)) return ranges;
+  let start = -1;
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    const tag = piece.kind === 'tag' ? /^<(\/?)pre(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
+    if (tag && !tag[1] && start < 0) start = piece.end;
+    else if (tag?.[1] && start >= 0) { ranges.push({ start, end: at }); start = -1; }
+    at = piece.end;
+  }
+  return ranges;
 }
 
 /**

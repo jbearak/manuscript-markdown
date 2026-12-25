@@ -949,6 +949,19 @@ test.each([
   expect(doc.preview(source)).toContain('<table');
 });
 
+test('an embedded table\'s <pre> keeps its lines, blank ones and rows of dashes too', async () => {
+  const doc = manuscript({ 't.md': '<table><tr><td><pre>Estimate\n--------\n1.23\n\n \nN</pre></td><td>a\n\nb</td></tr></table>\n' });
+  const zip = await JSZip.loadAsync((await doc.export('<!-- embed: t.md tables-only=true -->\n')).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  expect(xml.match(/<w:tc>[^]*?<\/w:tc>/g)!.map(cell => cell.replace(/<w:br\/>/g, '\n').replace(/<[^>]*>/g, ''))).toEqual(['Estimate\n--------\n1.23\n\n \nN', 'a b']);
+});
+
+test('an embedded Markdown table\'s font may have a $ or a brace in its name', async () => {
+  const doc = manuscript({ 't.md': '<!-- table-font: A$B {C} -->\n| $a |\n| --- |\n| b |\n' });
+  const { docx } = await doc.export('<!-- embed: t.md tables-only=true -->\n');
+  expect(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).toContain('w:ascii="A$B {C}"');
+});
+
 test('an embedded table in a comment stays out of the paper', async () => {
   const doc = manuscript({ 't.csv': 'h\n1.23\n' });
   const zip = await JSZip.loadAsync((await doc.export('A {>>\n<!-- embed: t.csv -->\n<<} b\n')).docx);

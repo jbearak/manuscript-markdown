@@ -221,18 +221,28 @@ export function htmlTableEnd(html: string, start: number): number | undefined {
 }
 
 /** Whether `html`, a Markdown HTML block's, ends in a table, as at a blank
- *  line, past which the browser reads on. Not in a <pre>, whose tags are
+ *  line, past which the browser reads on. Not one in a <pre>, whose tags are
  *  there to show. */
 export function endsInTable(html: string): boolean {
-  if (/^\s*<pre(?=[\s>])/i.test(html)) return false;
-  let open = false;
+  let open = 0, inPre = false;
   for (let at = 0; at < html.length;) {
     const piece = htmlPieceAt(html, at);
-    const tag = piece.kind === 'tag' ? /^<(\/?)table(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
-    if (tag) open = !tag[1];
+    const tag = piece.kind === 'tag' ? /^<(\/?)(table|pre)(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
+    if (tag?.[2].toLowerCase() === 'pre') inPre = !tag[1];
+    else if (tag && !inPre) open = Math.max(0, open + (tag[1] ? -1 : 1));
     at = piece.end;
   }
-  return open;
+  return open > 0;
+}
+
+/** Whether `html` shows text or an image */
+function showsContent(html: string): boolean {
+  for (let at = 0; at < html.length;) {
+    const { kind, end } = htmlPieceAt(html, at);
+    if (kind === 'text' && /\S/.test(html.slice(at, end)) || kind === 'tag' && /^<img[\s/>]/i.test(html.slice(at, end))) return true;
+    at = end;
+  }
+  return false;
 }
 
 interface HtmlElement { name: string; attrs: string; content: string; start: number; from: number; end: number }
@@ -299,7 +309,7 @@ export function extractHtmlTables(html: string, readNote?: CellNoteReader): Html
     if (rows.length > 0 || comments.length > 0) {
       const meta: HtmlTableMeta = { rows, start: table.start, end: table.end };
       if (comments.length > 0) meta.comments = comments;
-      if (htmlElements(table.content, /^<(caption)(?=[\s/>])/i, undefined, NEXT_ROW).some(({ content }) => /\S/.test(content.replace(/<(?!img)[^<>]*>/gi, '')))) meta.hasCaption = true;
+      if (htmlElements(table.content, /^<(caption)(?=[\s/>])/i, undefined, NEXT_ROW).some(({ content }) => showsContent(content))) meta.hasCaption = true;
       const attr = (name: string) => extractAttr(attrs, name);
       const size = Number(/^\d+(?:\.\d+)?/.exec(attr('data-font-size')?.trim() ?? '')?.[0]);
       if (Number.isFinite(size) && size > 0) meta.fontSize = size;

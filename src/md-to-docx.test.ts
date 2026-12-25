@@ -4884,6 +4884,8 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     ['<table>\n<CAPTION class="c"><b>Cap</b>\n<tr><td>a</td></tr></table>', 1],
     ['<table><caption> </caption><colgroup><col></colgroup><tr><td>a</td></tr></table>', 0],
     ['<table><!-- <caption>Cap</caption> --><tr><td>&lt;caption></td></tr></table>', 0],
+    ['<table><caption><!-- a > b --></caption><tr><td>a</td></tr></table>', 0],
+    ['<table><caption><img src="a.png"></caption><tr><td>a</td></tr></table>', 1],
   ])('warns of the caption of the HTML table %s', async (table, count) => {
     const { warnings } = await convertMdToDocx(table + '\n');
     expect(warnings.filter(warning => warning.includes('<caption> isn\'t shown in Word'))).toHaveLength(count);
@@ -4912,6 +4914,8 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     ['<div>\n<table><tr><td>a</td></tr></table>\n<table>\n\n<tr><td>b</td></tr></table>\n</div>\n', 1],
     ['<div>\n<!-- <table> --><p title="<table>">a</p>\n</div>\n', 0],
     ['<pre>\n<table>\n</pre>\n', 0],
+    ['<div><pre>\n<table>\n</pre></div>\n', 0],
+    ['<table><tr><td><table><tr><td>a</td></tr></table>\n\n</td></tr></table>\n', 1],
   ])('warns once of an HTML table that a blank line ends in %j', async (markdown, count) => {
     const { warnings } = await convertMdToDocx(markdown);
     expect(warnings.filter(warning => warning.includes('has a blank line in it'))).toHaveLength(count);
