@@ -600,6 +600,49 @@ describe('an imported picture', () => {
     }
   });
 
+  test('beside a change that spans a section, with a long line, is said to need a check', async () => {
+    put('paper/s.md', 'One.\n');
+    const docx = await plantedAt(await exported('x MARK\n\n<!-- include: s.md -->\n\nTWO\n\n![A](a.png)\n'), {
+      MARK: '<!-- a -->{++ y', TWO: '<!-- b -->\n\n# ' + 'a '.repeat(150_000) + '#'.repeat(150_000) + '\n\nz++}',
+    });
+    const start = performance.now();
+    expect((await imported(docx)).warnings.join()).toContain('Check it: ');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
+  test('that a mark in a cell past a table\'s columns hides, or not, by an embedded table\'s text is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/t.csv', 'a\n1\n');
+    // Whose header is a line once the change in it is joined
+    const table = '<!-- a -->\n\n{++ a | c\n++} | b |\n| - | - | - |\n| x | y | w | {++ z\n| q | ![S](../secret.png) |';
+    const back = await imported(await planted(await exported('MARK\n\n<!-- embed: t.csv -->\n'), table));
+    expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+    expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test('beside a table padded to its longest cell, or a section written since the export, gives no warning', async () => {
+    put('paper/a.png', PNG);
+    const cell = 'word '.repeat(1_200), rows = Array.from({ length: 60 }, (_, k) => '| ' + (k ? 'x' : cell).padEnd(cell.length) + ' |\n').join('');
+    const docx = await exported('<!-- c -->\n\n![A](a.png){width=1 height=1}\n\n| ' + 'a'.padEnd(cell.length) + ' |\n| ' + '-'.repeat(cell.length) + ' |\n' + rows + '\n<!-- include: later.md -->\n');
+    put('paper/later.md', 'It has {++one++}.\n');
+    const { markdown, warnings } = await imported(docx);
+    expect(markdown).toContain('| x' + ' '.repeat(4_000));
+    expect(warnings).toEqual([]);
+    // But of one that a change takes in, whose file could end it
+    const around = await imported(await plantedAt(await exported('x MARK\n\nTWO\n\n![A](a.png){width=1 height=1}\n'), { MARK: '<!-- a -->{++ `', TWO: '<!-- include: later.md -->' }));
+    expect(around.warnings.join()).toMatch(warned);
+  });
+
+  test('beside a table\'s directive with a long run of spaces is looked for in seconds', async () => {
+    put('secret.png', PNG);
+    for (const name of ['font', 'col-widths', 'digits']) {
+      const hidden = '<!-- a -->\n\n<!-- table-' + name + ': 1' + ' '.repeat(300_000) + 'y -->\n\n| a |\n| - |\n| ![S](../secret.png) |';
+      const start = performance.now();
+      expect((await imported(await planted(await exported('MARK\n'), hidden))).warnings.join()).toContain('Check that you want them there: ../secret.png.');
+      expect(performance.now() - start).toBeLessThan(5_000);
+    }
+  }, 30_000);
+
   test('that shows only where a file named otherwise is, or isn\'t, one of the paper\'s is warned of', async () => {
     put('secret.png', PNG);
     // Itself, which export then doesn't include, but reads once
@@ -834,7 +877,7 @@ describe('an imported picture', () => {
     const bundle = join(root, 'hidden.cjs');
     await build({ stdin: { contents, resolveDir: import.meta.dir, loader: 'ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs', outfile: bundle, logLevel: 'error', loader: { '.csl': 'text', '.xml': 'text' } });
     const { stdout, stderr } = Bun.spawnSync([Bun.which('node')!, bundle]);
-    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify(['A', ' ', '> ', '1', 'a b ', '[', '[^', 'x://a('].map(text => [text, text === ' ' ? 'not read' : [['../s.png'], 1]])), errors: '' });
+    expect({ results: stdout.toString(), errors: stderr.toString().slice(0, 500) }).toEqual({ results: JSON.stringify(['A', ' ', '> ', '1', 'a b ', '[', '[^', 'x://a('].map(text => [text, [['../s.png'], 1]])), errors: '' });
   }, 60_000);
 
   test('that is commented out is judged where it is, not where a comment like it is', async () => {
@@ -932,7 +975,7 @@ describe('an imported picture', () => {
     // Spaces that a pattern reads from each of them, each time
     put('paper/s.md', 'ONE\n\n| a |\n| --- |\n| b |\n\nTWO\n');
     const docx = await plantedAt(await exported('MARK\n\n<!-- include: s.md -->\n'), {
-      ONE: '<!-- table-font: X' + ' '.repeat(20_000) + 'y -->', TWO: '<!-- ![ -->', MARK: '<!-- a -->\n\n' + '<!-- include: s.md -->\n\n'.repeat(300),
+      ONE: '<!-- table-font: X' + ' '.repeat(20_000) + 'y -->', TWO: '<!-- ![ -->', MARK: '<!-- a -->\n\n' + '<!-- include: s.md -->\n\n'.repeat(1_000),
     });
     rmSync(join(root, 'paper/s.md'));
     const start = performance.now();

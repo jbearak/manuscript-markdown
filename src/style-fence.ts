@@ -12,6 +12,10 @@ export type StyleFence =
 const START_RE = /^<!--\s*style:/i;
 const CLOSE_RE = /^<!--\s*\/style\s*-->$/i;
 
+/** The end of a pattern for a directive with a value, after its colon: as
+ *  \s*(.+?)\s*-->$ reads it, but not each run of spaces from each of them */
+export const DIRECTIVE_VALUE = String.raw`\s*(\S(?:.*\S)?|.(?=[\n\r\u2028\u2029]*-->$))\s*-->$`;
+
 /** The style that `text`, from its `style:` to the --> after it, names, on
  *  one line, without the space around it, or where that's all there is, its
  *  last */

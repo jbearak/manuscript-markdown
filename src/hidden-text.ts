@@ -7,14 +7,15 @@
 // has export's own parser read what import wrote, and imported-pictures.ts
 // warns of the files it finds.
 //
-// A parse can take time in the square of a paragraph, or of a run of spaces,
-// and memory many times the text's, and someone else wrote this text. So the
-// parser skips each paragraph and cell that holds no image, and reads none
-// past MOST_STEPS, nor a paper that hides more than MOST_MARKS. Import then
-// says to check all the text, as it does where what export reads turns on
-// something import can't tell, as a table's file, which it doesn't read.
+// A parse can take time in the square of a paragraph, and memory many times
+// the text's, and someone else wrote this text. So the parser skips each
+// paragraph and cell that holds no image, and reads none past MOST_STEPS, nor
+// a paper that hides more than MOST_MARKS. Import then says to check all the
+// text, as it does where what export reads turns on something import can't
+// tell, as a table's file, which it doesn't read.
 import type MarkdownIt from 'markdown-it';
 import { dirname, posix, resolve, sep } from 'path';
+import { PARA_PLACEHOLDER } from './critic-markup';
 import { documentEmbeds, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { imagesRead } from './md-to-docx';
@@ -41,23 +42,11 @@ function marksIn(text: string): number {
   return count;
 }
 
-/** What `text`'s runs of spaces and line ends take the few patterns that look
- *  for the end of one from each space in it, as those of directives do */
-function spaceSteps(text: string): number {
-  let steps = 0, run = 0;
-  for (let at = 0; at <= text.length; at++) {
-    const code = text.charCodeAt(at);
-    if (code <= 32 || code > 127 && /\s/.test(text[at])) run++;
-    else { steps += 3 * run * run; run = 0; }
-  }
-  return steps;
-}
-
 /** The most marks import reads that a paper hides, some megabytes of prose,
  *  and that sections have where the paper includes one again */
 const MOST_MARKS = 250_000;
 /** The most a paper's parse can go over, some seconds: each mark of a
- *  paragraph with an image by its length, and spaceSteps */
+ *  paragraph with an image by its length */
 const MOST_STEPS = 3e9;
 
 /** Takes from the work reading a paper may be, and throws past that */
@@ -65,13 +54,23 @@ type Spend = (steps: number, marks: number) => void;
 /** What no work is enough for: what turns on a file import doesn't read */
 const cannotTell = (spend: Spend) => spend(Infinity, 0);
 
+/** In place of what a file holds that import doesn't read, which can have
+ *  revisions, whose ends end one that starts before it */
+const UNREAD_MARK = 'manuscript-markdown-unread', UNREAD = UNREAD_MARK + ' ++} --} ~~} ==} <<}';
 const EMBEDDED_TABLE = /<table data-embed-idx="/i;
+/** An embedded table, in CriticMarkup that starts before it */
+const JOINED_TABLE = new RegExp(PARA_PLACEHOLDER + '[^<\\n' + PARA_PLACEHOLDER[0] + ']*<table data-embed-idx="', 'i');
 
 /** Export's parser, but for paragraphs and cells without images. An embedded
  *  table is a block by itself, whatever is in its file, but not in
  *  CriticMarkup that starts before it, which joins it to a paragraph. */
 function imageParser(spend: Spend): MarkdownIt {
   const md = createMarkdownIt();
+  const parseBlocks = md.parse.bind(md);
+  md.parse = (text, env) => {
+    if (JOINED_TABLE.test(text)) cannotTell(spend);
+    return parseBlocks(text, env);
+  };
   const parse = md.inline.parse.bind(md.inline);
   md.inline.parse = (text, ...rest) => {
     if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
@@ -93,7 +92,7 @@ export interface Written { texts: ReadonlyMap<string, string>; directives: Reado
  *  was one. A small file can have thousands of includes of one, so each read
  *  of it after the first takes work, for its length too. */
 function sectionsIn(texts: Written['texts'], parent: string, spend: Spend, folds: boolean, onRespelled: () => void): EmbedResolver {
-  const files = new Map([...texts].map(([path, text]) => [path ? resolve(dirname(parent), path) : parent, { text, again: undefined as Parameters<Spend> | undefined, read: !path }]));
+  const files = new Map([...texts].map(([path, text]) => [path ? resolve(dirname(parent), path) : parent, { text, again: undefined as number | undefined, read: !path }]));
   // See key in imported-pictures.ts. Windows takes the dots and spaces that end a name off.
   const keyOf = (path: string) => (sep === '\\' ? path.replace(/[. ]+(?=\\|$)/g, '') : path).normalize().toLowerCase().toUpperCase().normalize();
   const spelled = new Map<string, string[]>();
@@ -111,10 +110,9 @@ function sectionsIn(texts: Written['texts'], parent: string, spend: Spend, folds
     },
     readFile: (path, maxBytes, target) => {
       const file = files.get(path);
-      // A section that import didn't write, which is there
-      if (!file && target !== undefined && !spelled.has(keyOf(path))) cannotTell(spend);
-      if (!file) return null;
-      if (file.read) spend(...file.again ??= [spaceSteps(file.text), marksIn(file.text) + file.text.length / 50]);
+      // Or a section that import didn't write, which is there
+      if (!file) return target !== undefined && !spelled.has(keyOf(path)) ? Buffer.from(UNREAD) : null;
+      if (file.read) spend(0, file.again ??= marksIn(file.text) + file.text.length / 50);
       file.read = true;
       const data = Buffer.from(file.text);
       if (data.length > maxBytes!) cannotTell(spend);
@@ -125,10 +123,13 @@ function sectionsIn(texts: Written['texts'], parent: string, spend: Spend, folds
       table: directive => {
         // Which export can show in an error, where CriticMarkup's ends count
         if (Object.values(directive).some(value => /\{[-+~=>#/]|[-+~=<]\}/.test(String(value)))) cannotTell(spend);
-        // The table can have revisions, whose ends end one that starts before it
-        return '<table><tr><td>++} --} ~~} ==} <<}</td></tr></table>';
+        return '<table><tr><td>' + UNREAD + '</td></tr></table>';
       },
-      change: text => { if (EMBEDDED_TABLE.test(text)) cannotTell(spend); },
+      change: (text, spans) => {
+        if (EMBEDDED_TABLE.test(text) || text.includes(UNREAD_MARK)) cannotTell(spend);
+        // Which looks for a paragraph's or heading's text at each place in its line
+        if (spans) for (const line of text.split('\n')) spend(line.length ** 2 / 50, 0);
+      },
     },
   };
 }
@@ -158,7 +159,6 @@ export function filesRead({ texts, directives }: Written, parent: string, hidden
   let files = new Set<string>();
   try {
     for (const text of hidden) spend(0, marksIn(text));
-    for (const text of texts.values()) spend(spaceSteps(text), 0);
     files = new Set(withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
       .map(({ directive }) => resolve(dirname(parent), posix.dirname(file), directive.path))));
     if (!holdsImage) return { images: new Set(), files };

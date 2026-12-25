@@ -37,7 +37,7 @@ import { parseImageDimension } from './image-utils';
 import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
-import { styleFence } from './style-fence';
+import { DIRECTIVE_VALUE, styleFence } from './style-fence';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -45,10 +45,10 @@ const ORIENTATION_OPEN_RE = /^<!--\s*(landscape|portrait)\s*-->$/i;
 const ORIENTATION_CLOSE_RE = /^<!--\s*\/(landscape|portrait)\s*-->$/i;
 // The other directives a comment alone in a paragraph is (see directiveRest)
 const TABLE_FONT_SIZE_RE = /^<!--\s*table-font-size:\s*(\d+(?:\.\d+)?)\s*-->$/;
-const TABLE_FONT_RE = /^<!--\s*table-font:\s*(.+?)\s*-->$/;
+const TABLE_FONT_RE = new RegExp('^<!--\\s*table-font:' + DIRECTIVE_VALUE);
 const TABLE_ORIENTATION_RE = /^<!--\s*table-orientation:\s*(landscape|portrait)\s*-->$/i;
-const TABLE_COL_WIDTHS_RE = /^<!--\s*table-col-widths:\s*(.+?)\s*-->$/;
-const TABLE_NUMBER_FORMAT_RE = /^<!--\s*table-(digits|decimal-mark|digit-grouping):\s*(.+?)\s*-->$/i;
+const TABLE_COL_WIDTHS_RE = new RegExp('^<!--\\s*table-col-widths:' + DIRECTIVE_VALUE);
+const TABLE_NUMBER_FORMAT_RE = new RegExp('^<!--\\s*table-(digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE, 'i');
 /** The comment that marks the bibliography's place, which the preview reads too */
 export const REFERENCES_RE = /^<!--\s*(?:references|bibliography)\s*-->$/i;
 const INDENT_RE = /^<!--\s*(no-indent|indent)\s*-->$/i;
@@ -3786,7 +3786,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
                 // block, where nothing came between them in Word.
                 const next = htmlTables[k + 1];
                 const before = k === 0 ? htmlContent.slice(0, meta.start).replace(/(^|\n)[ \t]*$/, '$1') : '';
-                const after = next ? htmlContent.slice(meta.end, next.start).replace(/(^|\n)[ \t]*$/, '$1') : htmlContent.slice(meta.end).replace(/\s+$/, '');
+                const after = next ? htmlContent.slice(meta.end, next.start).replace(/(^|\n)[ \t]*$/, '$1') : htmlContent.slice(meta.end).trimEnd();
                 if ((/\S/.test(before + after) || (next && after)) && !sharedOpener && !wrappedLatex) tableToken.tableHtmlAround = [/\S/.test(before) ? before : '', after];
                 result.push(tableToken);
               }

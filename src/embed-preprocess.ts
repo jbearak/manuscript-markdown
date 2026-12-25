@@ -21,6 +21,7 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
+import { DIRECTIVE_VALUE } from './style-fence';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -104,9 +105,9 @@ export interface EmbedResolver {
    *  there. Without this, R is off. */
   rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
   /** For import, which reads no table's file (see hidden-text.ts): HTML in
-   *  place of the error for one that isn't there, and, where there are
-   *  sections, a look at each change's text (see changesAcrossSections) */
-  unread?: { table(directive: EmbedDirective): string; change(text: string): void };
+   *  place of the error for one that isn't there, and a look at each change's
+   *  text, before it's put in each file it `spans` (see changesAcrossSections) */
+  unread?: { table(directive: EmbedDirective): string; change(text: string, spans: boolean): void };
 }
 
 /** The Markdown file and the line in it, from 0, that a line of the
@@ -439,7 +440,7 @@ function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): 
 // Embed preprocessing
 // ---------------------------------------------------------------------------
 
-const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
+const TABLE_DIRECTIVE_RE = new RegExp('^<!--\\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE);
 const TABLE_START = /^<table(?=[\s>]|$)/i;
 
 /**
@@ -657,8 +658,8 @@ function sectionProse(text: string, indent: string): Array<{ from: number; to: n
  * file. A boundary is between lines in preview and a hidden line of its
  * own in Word. Joining that line into the revision would print its ID.
  * Keep all line ends for preview scroll sync and file-relative links. */
-function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean, onChange?: (text: string) => void): string {
-  if (!boundaries.length || !src.includes('{')) return src;
+function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean, onChange?: (text: string, spans: boolean) => void): string {
+  if (!boundaries.length && !onChange || !src.includes('{')) return src;
   const state = { src: maskFrontmatter(src), posMax: src.length };
   const starts = criticSpanStarts(state.src);
   if (!starts.length) return src;
@@ -674,9 +675,10 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
   for (const start of starts) {
     const span = criticSpanAt(state, start);
     if (!span || !('contentStart' in span) || start < copied) continue;
-    onChange?.(src.slice(start, span.end));
     while (next < cuts.length && cuts[next].start < span.contentStart) next++;
-    if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
+    const spans = next < cuts.length && cuts[next].start < span.contentEnd;
+    onChange?.(src.slice(start, span.end), spans);
+    if (!spans) continue;
 
     const parts: { from: number; to: number }[] = [];
     let from = span.contentStart, indent = '';
