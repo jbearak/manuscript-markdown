@@ -301,8 +301,8 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	// Fast path: no \begin{ means nothing to do
 	if (!text.includes('\\begin{')) return [];
 	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments, notComments } = inertZonesAndLiteralHtml(text);
-	let byMain = bareEnvironments(text, (begin, end) => holdsEither(begin, end, zones), literalHtml);
-	let environments = bareEnvironments(text, (begin, end) => holdsEither(begin, end, steps), literalHtml);
+	const byMain = bareEnvironments(text, (begin, end) => holdsEither(begin, end, zones), literalHtml);
+	const environments = bareEnvironments(text, (begin, end) => holdsEither(begin, end, steps), literalHtml);
 	// A note's body's quotes and items as main reads them (see ContainerOptions)
 	const contained = options.inNote ? [] : read;
 	const inComments = comments.some(({ start, end }) => text.slice(start, end).includes('\\begin{'));
@@ -310,21 +310,64 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	// a blank line keeps the list it's in open
 	const inContainer = new Set<number>();
 	const units = environments.length > 0 || contained.length > 0 || inComments ? exportUnits(text, inlineBlocks, inContainer) : [];
-	if (inComments) {
-		for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
-		const hidden = equationsHiddenByOpener(text, comments, notComments, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
-		if (hidden.length > 0) [byMain, environments] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
+	const decide = (byMain: BareEnvironment[], environments: BareEnvironment[]): Replacement[] => {
+		const sure = fenceIsSure(text, steps, units, environments);
+		const decided = confirmInPreview(text, decideParagraphs(text, byMain, environments, units, { fences, steps, sure }));
+		const inContainers = decideContainers(text, contained, units, [environments, byMain], { fences, steps }, options.lazy ?? []);
+		if (inContainers.length === 0) return toReplacements(text, decided);
+		// The top level's, as decided, which hold, and each container
+		// paragraph's, which takes main's decision, to wrap none, where the
+		// preview reads it otherwise with them all
+		const pieces: Decision[] = decided.map(e => ({ environments: [e] }));
+		const inOrder = pieces.concat(inContainers).sort((a, b) => (a.override?.unit.start ?? a.environments[0].start) - (b.override?.unit.start ?? b.environments[0].start));
+		return toReplacements(text, confirmInPreview(text, inOrder));
+	};
+	const replacements = decide(byMain, environments);
+	if (!inComments) return replacements;
+	for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
+	const hidden = equationsHiddenByOpener(text, comments, notComments, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
+	if (hidden.length === 0) return replacements;
+	const [allByMain, all] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
+	const added = decide(allByMain, all);
+	return changesNothingElse(text, replacements, added, new Set(hidden.map(({ start }) => start))) ? added : replacements;
+}
+
+/** A character no Markdown needs, for changesNothingElse to find a fence by */
+const FENCE_MARK = '\uE002';
+
+/**
+ * Whether the wraps of `hidden`, by where their environments start, the only
+ * ones in `added` that `replacements` hasn't, change how nothing else is
+ * read: neither CriticMarkup, whose step pairs dollar signs across the text
+ * to tell a comment, a tag and a table from math, nor the preview's other
+ * equations, as its display math goes on from a fence to the next line with
+ * one, whatever is between. The preview reads each as display math.
+ */
+function changesNothingElse(text: string, replacements: Replacement[], added: Replacement[], hidden: ReadonlySet<number>): boolean {
+	const others = added.filter(({ start }) => !hidden.has(start));
+	if (text.includes(FENCE_MARK) || others.length !== replacements.length || others.length + hidden.size !== added.length
+		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
+	const before = withReplacements(text, replacements), after = withReplacements(text, added);
+	const fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
+	const marked = withReplacements(text, added.map(wrap => {
+		if (!hidden.has(wrap.start)) return wrap;
+		const open = wrap.replacement.indexOf(fence);
+		return { ...wrap, replacement: wrap.replacement.slice(0, open) + opening + wrap.replacement.slice(open + 2, -2) + closing };
+	}));
+	if (preprocessCriticMarkupWithLines(marked).output.split(opening).join('').split(closing).join('') !== preprocessCriticMarkupWithLines(before).output) return false;
+	// None collapses a line, so the lines are the same
+	const lineAt = lineFinder(after);
+	let shift = 0;
+	const lines = new Map<number, number>();
+	for (const wrap of added) {
+		const start = wrap.start + shift, end = start + wrap.replacement.length;
+		if (hidden.has(wrap.start)) lines.set(lineAt(start), lineAt(end - 1));
+		shift += wrap.replacement.length - (wrap.end - wrap.start);
 	}
-	const sure = fenceIsSure(text, steps, units, environments);
-	const decided = confirmInPreview(text, decideParagraphs(text, byMain, environments, units, { fences, steps, sure }));
-	const inContainers = decideContainers(text, contained, units, [environments, byMain], { fences, steps }, options.lazy ?? []);
-	if (inContainers.length === 0) return toReplacements(text, decided);
-	// The top level's, as decided, which hold, and each container
-	// paragraph's, which takes main's decision, to wrap none, where the
-	// preview reads it otherwise with them all
-	const pieces: Decision[] = decided.map(e => ({ environments: [e] }));
-	const inOrder = pieces.concat(inContainers).sort((a, b) => (a.override?.unit.start ?? a.environments[0].start) - (b.override?.unit.start ?? b.environments[0].start));
-	return toReplacements(text, confirmInPreview(text, inOrder));
+	const read = (output: string) => previewEquations(output, () => true);
+	const own = read(after).filter(({ startLine, endLine, display }) => display && lines.get(startLine) === endLine);
+	const rest = read(after).filter(({ startLine, endLine, display }) => !(display && lines.get(startLine) === endLine));
+	return own.length === lines.size && JSON.stringify(rest) === JSON.stringify(read(before));
 }
 
 /** A heading's underline, right after its text, and a line of a quote */
@@ -342,15 +385,13 @@ const QUOTE_LINE = /^ {0,3}>/;
  * changes no other text, in Word or in the preview, whose display math ends
  * the paragraph it's in. And in no quote or list item, of `inContainer`, nor in
  * an underlined heading, or on a line that goes on a quote's paragraph, nor
- * where the preview pairs two dollar signs, of `fences`, otherwise than
- * export: those with no others, a blank line between, or text after them, and
- * escaped ones. Nor one with two in it, or with a change or a comment over a
- * blank line. Not one in code, of `notComments`.
+ * where two dollar signs, of `fences`, have no others or have a blank line
+ * between. Nor one with two in it, or with a change or a comment over a blank
+ * line. Not one in code, of `notComments`. The caller adds none where they
+ * change how other text is read (see changesNothingElse).
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
-	const pairedApart = ({ start, end, closed }: FenceZone) => !closed || /\n[ \t]*\n/.test(text.slice(start, end))
-		|| /(?:^|\n) {0,3}$/.test(text.slice(Math.max(0, start - 4), start)) && !previewEndsMathAt(text, start, end);
-	if (fences.some(pairedApart) || /(?<!\\)(?:\\\\)*\\\$\$/.test(text)) return [];
+	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
 	for (const { start, end } of comments) {
 		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {

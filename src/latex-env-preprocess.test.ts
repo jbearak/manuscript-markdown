@@ -273,11 +273,23 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a comment over a blank line in it', env.replace('x', 'x {>>first\n\nsecond<<}')],
 		['with a change over a blank line in it', env.replace('x', 'x {++a\n\nb++}')],
 		['after display math the preview ends elsewhere', display + 'a' + display + ' b\n\n' + env],
-		['after an escaped dollar sign right before another', 'It costs \\' + display + 'x$.\n\n' + env],
+		['after display math with an escaped dollar sign right before another', display + '\nx \\text{\\' + display + 'y$}\n' + display + '\n\n' + env],
+		// Whose fences would change how text elsewhere is read
+		['after a fence in code and one in text', 'Use `' + display + '` or ' + display + ' here.\n\nFirst.{++\nSecond.++}\n\n' + env],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
+	// As its fences would change how other text is read: the preview's display
+	// math from one before it, or where CriticMarkup looks for a change
+	test('stays as it is between two equations the preview ends elsewhere, or after a dollar sign and a comment with a change\'s start in it', () => {
+		const md = (fence: string) => fence + '\\begin{equation}a\\end{equation}' + fence + ', a.\n\nWrite `<!--` first.\n\n' + env + '\n\n<!-- c -->\n\n' + fence + '\\begin{equation}b\\end{equation}' + fence + ', b.\n\n# Methods\n';
+		expect(wrapBareLatexEnvironments(md(''))).toBe(md(display));
+		const critic = 'It costs $5.\n\nOne <!-- {++ --> here.\n\nThen {++new++} word.\n\nWrite `<!--` first.\n\n' + env + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(critic)).toBe(critic);
+		expect(wrapBareLatexEnvironments(critic.replace('$5', '5'))).toBe(critic.replace('$5', '5').replace(env, () => display + env + display));
 	});
 
 	test.each([
