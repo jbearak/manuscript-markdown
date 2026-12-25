@@ -757,20 +757,26 @@ export function linkifyAtStartBounded(md: MarkdownIt): void {
   };
 }
 
-/** The schemes linkify links before a :// */
-const LINKED_SCHEME = /(?:https?|ftp|mailto)$/i;
-/** What can't be in a URL's user or host */
-const AFTER_HOST = /[/\s()[\]]/g;
+/** The schemes linkify links before a ://, and what the inline rule asks for
+ *  before them */
+const LINKED_SCHEME = /(?:^|[^a-z0-9.+-])(https?|ftp|mailto)$/i;
+/** What can't be in a URL's user or host, as linkify reads them, which takes
+ *  a U+FEFF, a space to \s, in them */
+const AFTER_HOST = /[/()[\]]|[^\S\uFEFF]/g;
 
 /** Ask markdown-it's inline linkify rule only where a link starts at the
  *  scheme before a ://, as it reads all the paragraph's text so far for that
- *  scheme at each, and linkify copies what it's given of the text after. A
- *  URL's user and host tell whether one does. Not in the preview, whose
- *  markdown-it may be one of VS Code's without the rule. */
+ *  scheme at each, and linkify copies what it's given of the text after. The
+ *  text since the last token tells the scheme where it's short, as an escape
+ *  or a {++ can end just before it, and the source, which costs no copy of
+ *  that text, where it's longer. A URL's user and host tell whether a link
+ *  starts. Not in the preview, whose markdown-it may be one of VS Code's
+ *  without the rule. */
 function linkifySchemesBounded(md: MarkdownIt): void {
   md.inline.ruler.at('linkify', (state, silent) => {
     if (!state.src.startsWith('://', state.pos)) return false;
-    const scheme = LINKED_SCHEME.exec(state.src.slice(Math.max(0, state.pos - 6), state.pos))?.[0];
+    const before = state.pending.length < 8 ? state.pending : state.src.slice(state.pos - 8, state.pos);
+    const scheme = LINKED_SCHEME.exec(before)?.[1];
     if (scheme === undefined) return false;
     AFTER_HOST.lastIndex = state.pos + 3;
     const end = AFTER_HOST.exec(state.src)?.index ?? state.src.length;
