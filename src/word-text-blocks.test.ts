@@ -103,6 +103,12 @@ test('a citation\'s text stays in its paragraph, and is escaped', async () => {
   }
 });
 
+test('a citation over lines in a tracked change in a list comes back the same', async () => {
+  const markdown = '- a\n  - {++[see @a, p. 3\n    now]++}\n';
+  const { markdown: back } = await convertDocx(await exported(markdown));
+  expect(back.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(markdown);
+});
+
 test('a character XML has none of is no mark of import\'s own', async () => {
   const back = await readsAfter(await edited(await exported('A TEXT b.\n'), 'word/document.xml', xml => xml.replace('TEXT', '&lt;&#4;img src="s.png"&gt;')));
   expect(back.files).toEqual([]);

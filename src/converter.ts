@@ -7550,7 +7550,7 @@ function getSurname(meta: CitationMetadata): string {
  *  which would end the citation's paragraph */
 function sanitizeCitationText(text: string | number): string {
   return String(text).replace(/[\[\];@]/g, '').replace(/(?:\r\n?|\n)(\s*)(?=(.*))/g,
-    (end, space: string, line: string) => space || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line) ? ' ' : end);
+    (end, space: string, line: string) => /[\r\n]/.test(space) || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line) ? ' ' : end);
 }
 
 /** Backslash-escape what would parse as Markdown formatting in a sanitized
