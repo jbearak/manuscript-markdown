@@ -6243,10 +6243,17 @@ function keepCommentInParagraph(text: string, before: string | undefined, listLi
 
 /** `out`, which ends with `comment`, a hidden comment's Markdown in a
  *  paragraph, without the comment's blank lines, the first of which would end
- *  the paragraph and show the rest of the comment */
+ *  the paragraph and show the rest of the comment. Not one in a CriticMarkup
+ *  span the comment holds, whose lines export reads as one */
 function withoutBlankLines(out: string, comment: string): string {
-  return /\n[ \t]*\n/.test(comment) && out.endsWith(comment)
-    ? out.slice(0, out.length - comment.length) + comment.replace(/\n(?:[ \t]*\n)+/g, '\n') : out;
+  if (!/\n[ \t]*\n/.test(comment) || !out.endsWith(comment)) return out;
+  // Which it finds in no comment
+  const spans = criticPayloadRanges(comment.replace(/<!--/g, 'text')).sort(([a], [b]) => a - b);
+  let next = 0, reach = 0;
+  return out.slice(0, out.length - comment.length) + comment.replace(/\n(?:[ \t]*\n)+/g, (lines, at: number) => {
+    for (; next < spans.length && spans[next][0] <= at; next++) reach = Math.max(reach, spans[next][1]);
+    return at < reach ? lines : '\n';
+  });
 }
 
 /** The start of the line a hidden comment at segment[i] starts on, where
