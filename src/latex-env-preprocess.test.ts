@@ -252,7 +252,15 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test('one under a table\'s row stays as it is, as its wrap would take the text after it into the table', () => {
 		const md = '| a |\n| - |\n| <!-- |\n\\begin{equation}\na\n\nb\n\\end{equation}\nso it follows.\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
-		expect(wrapBareLatexEnvironments(md.replace('<!-- |\n', '<!-- |\n\n'))).toContain('$' + '$\\begin{equation}\na\nb\n\\end{equation}$' + '$');
+	});
+
+	test.each([
+		// Which its wrap would join to the rest of the text by the end of another
+		['an unclosed one\'s start before it', 'Start one with\n\\begin{equation}\nand mark a note with <!-- before it.\n\nEQ\n\nAn arrow --> follows.\n'],
+		['one around the opener and its -->', '\\begin{align}\na &= b <!-- first\n\nEQ\n\nthen --> \\\\\n\\end{align}\n'],
+	])('beside %s changes nothing else', (_where, md) => {
+		const text = md.replace('EQ', env), wrapped = wrapBareLatexEnvironments(text);
+		expect(wrapped.replace(display + env + display, env)).toBe(wrapBareLatexEnvironments(md).replace('EQ', env));
 	});
 
 	test('is found in time linear in the openers on a line of code or a table', () => {
