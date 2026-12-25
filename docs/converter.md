@@ -245,6 +245,8 @@ It takes the comment's lines in the source from where each step that preprocesse
 
 During import, the converter detects vanish-styled runs whose text starts with `U+200B` followed by `<!--`. These are emitted as `html_comment` content items and rendered back as raw `<!-- ... -->` syntax. If a Word user annotated the region containing the hidden comment, the associated Word comment is preserved using CriticMarkup or ID-based syntax.
 
+Word hides these comments, so an edit can join one's paragraph to another without showing it, as Backspace at a paragraph's start does. Import keeps the comment hidden from then on. After other text it stays on that line, without its blank lines, which would end the paragraph, and in a heading on one line. Before other text it goes back in a paragraph of its own, as Markdown reads a line that starts with a comment as an HTML block, which shows both. A list item's text that starts with a comment stays as it is, and shows it.
+
 Outside a table, a Word comment on the hidden comment takes ID-based syntax, `{#1}<!-- note -->{/1}` with its body on the next line, which keeps the HTML comment hidden and the Word comment's range, and a range Word started or ended inside the hidden run covers all of it. It does so only where the paragraph, as written, reads back as a paragraph with each of its HTML comments inline; otherwise the HTML block stays as it was, with the Word comment after it, on its last line, or, where the Word comment has a line break, whose line end would end the block there, in a paragraph of its own after it.
 
 The indent export put in the hidden run of a comment of its own goes, as the line is a paragraph, not an HTML block, and the indent would be text Word shows. After text Word shows on the same line of a paragraph, or of a table's cell, the spaces and tabs a hidden run holds outside its comments go too, as Word hid them and the paragraph would show them: Word's `mid `, a hidden ` <!-- b --> ` and ` rest` come back as `mid <!-- b --> rest`.
@@ -263,7 +265,7 @@ A line of a comment in a paragraph that would start a block, such as one startin
 
 A comment Word split from the one before it goes on that one's last line, and is indented only where that line, with any ID syntax written before the comment, would start a block with it. The comment in Word takes the four spaces on the next export, and comes back the same after that.
 
-A comment that starts its paragraph, but not a heading's, starts an HTML block instead, which runs to the end of the line with its first `-->` whatever its lines start with, so they keep their text. The lines after that are a paragraph again, whose comments are indented as above. A blank line in a comment in a paragraph still ends the paragraph.
+A comment that starts its paragraph, but not a heading's, starts an HTML block instead, which runs to the end of the line with its first `-->` whatever its lines start with, so they keep their text. The lines after that are a paragraph again, whose comments are indented as above. A blank line in a comment in a paragraph would end the paragraph and show the rest of the comment in Word, so import leaves it out.
 
 After a line break at the end of a plain paragraph, such a comment goes in an HTML block of its own after the paragraph, which the break, as `<br>`, ends, where export reads the paragraph back that way and no comment starts as a directive does (see [Line Breaks](specification.md#line-breaks)).
 

@@ -4516,9 +4516,9 @@ describe('HTML comment blank line round-trip', () => {
     return markdown;
   };
   test.each([
-    ['that starts the paragraph after one with a start Word split at its end', [textRun('one') + START, COMMENT + textRun(' two')], 'one\n\n<!-- c --> two'],
+    ['that starts the paragraph after one with a start Word split at its end', [textRun('one') + START, COMMENT + textRun(' two')], 'one\n\n<!-- c -->\n\n&#32;two'],
     ['after text, where the paragraph before holds a start Word split alone', [START, textRun('two') + COMMENT], 'two<!-- c -->'],
-    ['Word split, that starts the paragraph after one with a start Word split at its end', [textRun('one') + START, hiddenRun('\u200B&lt;!-- a') + hiddenRun(' b --&gt;') + textRun(' two')], 'one\n\n<!-- a b --> two'],
+    ['Word split, that starts the paragraph after one with a start Word split at its end', [textRun('one') + START, hiddenRun('\u200B&lt;!-- a') + hiddenRun(' b --&gt;') + textRun(' two')], 'one\n\n<!-- a b -->\n\n&#32;two'],
     ['Word split in its <!--', [textRun('one') + START + hiddenRun('-- a b --&gt;') + textRun(' two')], 'one<!-- a b --> two'],
     ['whole', [textRun('one') + COMMENT + textRun(' two')], 'one<!-- c --> two'],
   ])('reads a hidden comment %s, in a note as in the body', async (_name, paragraphs, body) => {
@@ -4534,7 +4534,7 @@ describe('HTML comment blank line round-trip', () => {
     ['whole', COMMENT, '<!-- c -->'],
     ['Word split', hiddenRun('\u200B&lt;!-- a') + hiddenRun(' b --&gt;'), '<!-- a b -->'],
   ])('keeps a hidden comment %s in a note after a start Word split at the end of the paragraph before and another before it', async (_name, comment, md) => {
-    expect(await importedParagraphs([textRun('one') + START, START + comment + textRun(' two')], true)).toBe('a[^1]\n\n[^1]: one\n\n    ' + md + ' two\n');
+    expect(await importedParagraphs([textRun('one') + START, START + comment + textRun(' two')], true)).toBe('a[^1]\n\n[^1]: one\n\n    ' + md + '\n\n    &#32;two\n');
   });
 
   test.each([
@@ -4648,7 +4648,8 @@ describe('HTML comment blank line round-trip', () => {
     ['an indent in its run and a space after it', hidden(' <!-- a -->') + space, true],
     // Which import writes as a reference, before which export reads a paragraph
     ['a space before it', space + hidden('<!-- a -->'), false],
-    ['text after it', hidden('<!-- a -->') + visible('<w:t>x</w:t>'), false],
+    // Which goes in a paragraph of its own, as in a block it would show it
+    ['text after it', hidden('<!-- a -->') + visible('<w:t>x</w:t>'), true],
   ])('counts one with %s among comments of their own where export does what import writes', async (_name, runs, counts) => {
     // Import didn't count one with a space or tab Word put after its run,
     // which export trims, so the ones after it took the blank lines of the
@@ -5260,7 +5261,7 @@ describe('A Word comment on an HTML comment', () => {
     expect(edited).toContain(reference);
     zip.file('word/document.xml', edited);
     const md1 = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
-    expect(md1).toBe('A.\n\n<!-- c -->{==![a](nope.png)==}{>>@A (2024-01-15 10:30) | note<<}\n\nB z.\n');
+    expect(md1).toBe('A.\n\n<!-- c -->\n\n{==![a](nope.png)==}{>>@A (2024-01-15 10:30) | note<<}\n\nB z.\n');
   });
 });
 
@@ -7317,7 +7318,8 @@ describe('Text that starts with an HTML comment and ends in a line break and a s
   // After comments alone, Word's comment stays hidden
   test.each([
     ['- # <!-- c -->a<br>&#32;\n', '- <!-- c -->a<br>\n', ['&lt;!-- c --&gt;a&lt;br&gt;']],
-    ['> # <!-- c -->a<br>&#32;\n', '> <!-- c -->a<br>\n', ['&lt;!-- c --&gt;a&lt;br&gt;']],
+    // In a quote, the comment goes in a paragraph of its own, and is hidden
+    ['> # <!-- c -->a<br>&#32;\n', '> <!-- c -->\n>\n> a\\\n> &#32;\n', ['[hidden]', 'a[break] ']],
     ['1. # <!-- c -->a<br>&#9;\n', '1. <!-- c -->a<br>\n', ['&lt;!-- c --&gt;a&lt;br&gt;']],
     ['- # <!-- c --><br>&#32;\n', '- <!-- c --><br>\n', ['[hidden][break]']],
     ['- # <!-- a --><!-- b --><br><br>&#32;\n', '- <!-- a --><!-- b --><br><br>\n', ['[hidden][hidden][break][break]']],
@@ -8887,11 +8889,11 @@ describe('A page or column break Word puts in a paragraph', () => {
     ['after one at a paragraph\'s end', 'x\n\ny\n', 'word/document.xml', [
       ['<w:t>x</w:t></w:r>', '<w:t>x</w:t></w:r>' + PAGE_RUN + hiddenRun('\u200B&lt;!')],
       ['<w:r><w:t>y</w:t></w:r>', hiddenRun('\u200B&lt;!--') + hiddenRun(' a --&gt;') + '<w:r><w:t>y</w:t></w:r>'],
-    ], 'x\n\n<!-- a -->y\n'],
+    ], 'x\n\n<!-- a -->\n\ny\n'],
     ['after one at a note paragraph\'s end', 'a[^1]\n\n[^1]: x\n\n    y\n', 'word/footnotes.xml', [
       ['<w:t>x</w:t></w:r>', '<w:t>x</w:t></w:r>' + PAGE_RUN + hiddenRun('\u200B&lt;!')],
       ['<w:r><w:t>y</w:t></w:r>', hiddenRun('-- a --&gt;') + '<w:r><w:t>y</w:t></w:r>'],
-    ], 'a[^1]\n\n[^1]: x\n\n    <!-- a -->y\n'],
+    ], 'a[^1]\n\n[^1]: x\n\n    <!-- a -->\n\n    y\n'],
     // One before a paragraph's text writes no item, as before
     ['before one at a note paragraph\'s start', 'a[^1]\n\n[^1]: NTX\n', 'word/footnotes.xml', [
       ['<w:r><w:t>NTX</w:t></w:r>', hiddenRun('\u200B&lt;!') + NOTE_PARA + PAGE_RUN + hiddenRun('\u200B&lt;!-- a') + hiddenRun(' b --&gt;') + '<w:r><w:t>one</w:t></w:r>'],
@@ -25323,27 +25325,27 @@ describe('HTML comments between Word runs', () => {
 
   test.each([
     // Which a block would take in, and show
-    ['before text', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('rest'), 'Source\\\n<!-- a\n\nb -->rest'],
-    ['before a line break', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + lineBreak, 'Source\\\n<!-- a\n\nb --><br>'],
+    ['before text', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('rest'), 'Source\\\n<!-- a\nb -->rest'],
+    ['before a line break', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + lineBreak, 'Source\\\n<!-- a\nb --><br>'],
     // Which Word shows, at the line's start
-    ['after a space Word shows', 'XX', run('Source') + lineBreak + run(' ') + commentLines('<!-- a\n\nb -->'), 'Source\\\n <!-- a\n\nb -->'],
-    ['after spaces in its run', 'XX', run('Source') + lineBreak + commentLines('    <!-- a\n\nb -->'), 'Source\\\n&#32;&#32;&#32;&#32;<!-- a\n\nb -->'],
+    ['after a space Word shows', 'XX', run('Source') + lineBreak + run(' ') + commentLines('<!-- a\n\nb -->'), 'Source\\\n <!-- a\nb -->'],
+    ['after spaces in its run', 'XX', run('Source') + lineBreak + commentLines('    <!-- a\n\nb -->'), 'Source\\\n&#32;&#32;&#32;&#32;<!-- a\nb -->'],
     // Which export would read alone as a directive
-    ['before a directive', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb --><!-- indent -->'), 'Source\\\n<!-- a\n\nb --><!-- indent -->'],
+    ['before a directive', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb --><!-- indent -->'), 'Source\\\n<!-- a\nb --><!-- indent -->'],
     // Text the hidden run holds between comments, and an empty comment
-    ['with hidden text before it', 'XX', run('Source') + lineBreak + commentLines('<!-- c -->x<!-- a\n\nb -->'), 'Source\\\n<!-- c -->x<!-- a\n\nb -->'],
-    ['after an empty comment', 'XX', run('Source') + lineBreak + commentLines('<!--><!-- a\n\nb -->'), 'Source\\\n<!--><!-- a\n\nb -->'],
-    ['after one that ends in --->', 'XX', run('Source') + lineBreak + commentLines('<!-- m ---><!-- a\n\nb -->'), 'Source\\\n<!-- m ---><!-- a\n\nb -->'],
+    ['with hidden text before it', 'XX', run('Source') + lineBreak + commentLines('<!-- c -->x<!-- a\n\nb -->'), 'Source\\\n<!-- c -->x<!-- a\nb -->'],
+    ['after an empty comment', 'XX', run('Source') + lineBreak + commentLines('<!--><!-- a\n\nb -->'), 'Source\\\n<!--><!-- a\nb -->'],
+    ['after one that ends in --->', 'XX', run('Source') + lineBreak + commentLines('<!-- m ---><!-- a\n\nb -->'), 'Source\\\n<!-- m ---><!-- a\nb -->'],
     // Whitespace Word shows after it, which blocks of their own would lose
-    ['before a tab Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t') + comment('<!-- c -->'), 'Source\\\n<!-- a\n\nb -->\t<!-- c -->'],
-    ['before a space Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run(' ') + comment('<!-- c -->'), 'Source\\\n<!-- a\n\nb --> <!-- c -->'],
-    ['before a tab Word shows at its paragraph\'s end', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t'), 'Source\\\n<!-- a\n\nb -->\t'],
-    ['in a paragraph with an equation', 'XX', run('Source ') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + lineBreak + commentLines('<!-- a\n\nb -->'), 'Source $x$\\\n<!-- a\n\nb -->'],
-    ['in a heading', '# XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '# Source\\\n<!-- a\n\nb -->'],
-    ['in a list item', '- XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '- Source\\\n<!-- a\n\nb -->'],
-    ['in a quote', '> XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '> Source\\\n> <!-- a\n>\n> b -->'],
-  ])('writes a comment with a blank line in it after a line break as main does, %s', async (_name, md, runs, expected) => {
-    // Where import writes no HTML block of its own for it (see
+    ['before a tab Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t') + comment('<!-- c -->'), 'Source\\\n<!-- a\nb -->\t<!-- c -->'],
+    ['before a space Word shows and another comment', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run(' ') + comment('<!-- c -->'), 'Source\\\n<!-- a\nb --> <!-- c -->'],
+    ['before a tab Word shows at its paragraph\'s end', 'XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->') + run('\t'), 'Source\\\n<!-- a\nb -->\t'],
+    ['in a paragraph with an equation', 'XX', run('Source ') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + lineBreak + commentLines('<!-- a\n\nb -->'), 'Source $x$\\\n<!-- a\nb -->'],
+    ['in a heading', '# XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '# Source\\\n<!-- a\nb -->'],
+    ['in a list item', '- XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '- Source\\\n<!-- a\nb -->'],
+    ['in a quote', '> XX', run('Source') + lineBreak + commentLines('<!-- a\n\nb -->'), '> Source\\\n> <!-- a\n> b -->'],
+  ])('writes a comment with a blank line in it after a line break in the paragraph without it, %s', async (_name, md, runs, expected) => {
+    // As the blank line would end the paragraph and show the rest. Where import writes no HTML block of its own for it (see
     // breakBeforeComment), or doesn't read the paragraph back alone (see
     // plainParagraphs)
     expect(strip((await convertDocx(await withRuns(runs, md))).markdown)).toBe(expected + '\n');
@@ -25358,12 +25360,12 @@ describe('HTML comments between Word runs', () => {
     ['a section\'s end', '<!-- landscape -->\n\nXX\n\nnext\n\n<!-- /landscape -->', '<!-- /landscape -->', sections],
     // Which export's preprocessing expands, with a file there
     ['an embed', 'XX', '<!-- embed: t.csv -->', async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).includes('<w:tbl>')],
-  ])('writes a comment with a blank line in it after a line break, before one that is %s directive, as main does', async (_name, md, directive, reads) => {
+  ])('writes a comment with a blank line in it after a line break, before one that is %s directive, in the paragraph without it', async (_name, md, directive, reads) => {
     // In a block of its own, export read the comment as a directive, which
     // the paragraph, read alone, doesn't show
     const docx = await withRuns(run('Source') + lineBreak + commentLines('<!-- c\n\nd -->' + directive), md);
     const markdown = strip((await convertDocx(docx)).markdown);
-    expect(markdown).toContain('Source\\\n<!-- c\n\nd -->' + directive + '\n');
+    expect(markdown).toContain('Source\\\n<!-- c\nd -->' + directive + '\n');
     const embedResolver = { readFile: () => new TextEncoder().encode('h\n1\n'), resolveRelative: (_base: string, relative: string) => relative };
     const again = (await convertMdToDocx(markdown, { embedResolver, documentPath: '/doc/paper.md' })).docx;
     expect(await reads(again)).toBe(await reads(docx));
@@ -25455,7 +25457,7 @@ describe('HTML comments between Word runs', () => {
     // Where a break would show that the hidden one didn't
     ['at its paragraph\'s end', 'XX', run('a') + commentLines('<!-- x -->\n'), 'a<!-- x -->'],
     // Where the comment starts an HTML block, which would take a \ as text
-    ['at its paragraph\'s start', 'XX', commentLines('<!-- x -->\n') + comment('<!-- z -->') + run('b'), '<!-- x -->\n<!-- z -->b'],
+    ['at its paragraph\'s start', 'XX', commentLines('<!-- x -->\n') + comment('<!-- z -->') + run('b'), '<!-- x -->\n<!-- z -->\n\nb'],
     // Or before one there, whose line end, outside the comments, stays in
     // their text, so that the paragraph's comments go as main writes them
     ['before another at its paragraph\'s end', 'XX', run('a') + commentLines('<!-- x -->\n') + run('b') + commentLines('<!-- y -->\n<!-- z -->'), 'a<!-- x -->\nb<!-- y -->\n    <!-- z -->'],
@@ -26298,9 +26300,9 @@ describe('a citation right after a hidden HTML comment', () => {
 
   test.each([
     // Which ends the paragraph, so export shows the rest of the comment
-    ['a blank line in it', [comment('<!-- a\n\nb -->')], 'a <!-- a\n\nb -->[@doe2020] b'],
+    ['a blank line in it, which goes', [comment('<!-- a\n\nb -->')], 'a <!-- a\nb -->[@doe2020] b'],
     ['a blank line across the pieces Word split it into', [comment('<!-- a\n'), comment('\nb -->')], 'a <!-- a\n\nb -->[@doe2020] b'],
-    ['a blank line in the next one', [comment('<!-- a -->'), comment('<!-- b\n\nc -->')], 'a <!-- a --><!-- b\n\nc -->[@doe2020] b'],
+    ['a blank line in the next one, which goes', [comment('<!-- a -->'), comment('<!-- b\n\nc -->')], 'a <!-- a --><!-- b\nc -->[@doe2020] b'],
     // Whose next line could start a block
     ['a line end in it', [comment('<!-- a\nb -->')], 'a <!-- a\nb -->[@doe2020] b'],
     ['a line end before a quote\'s marker in it', [comment('<!-- a\n> b -->')], 'a <!-- a\n    > b -->[@doe2020] b'],
@@ -26323,8 +26325,8 @@ describe('a citation right after a hidden HTML comment', () => {
     ['an insertion', '&lt;!-- a --&gt;{++&lt;!-- b --&gt;++}', 'a <!-- a -->{++<!-- b -->++}[@doe2020] b.'],
     // Two hidden runs, the code from one to the next
     ['code, split', '&lt;!-- a --&gt;` </w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">\u200B&lt;!-- b `x --&gt;', 'a <!-- a -->` <!-- b `x -->[@doe2020] b.'],
-    // A comment with a blank line in it, which ends the paragraph
-    ['two line breaks in it', '&lt;!-- a</w:t><w:br/><w:br/><w:t xml:space="preserve">b --&gt;', 'a <!-- a\n\nb -->[@doe2020] b.'],
+    // Whose blank line, which would end the paragraph, goes
+    ['two line breaks in it', '&lt;!-- a</w:t><w:br/><w:br/><w:t xml:space="preserve">b --&gt;', 'a <!-- a\nb -->[@doe2020] b.'],
   ])('writes no space after Word\'s hidden run of a comment and %s', async (_name, hiddenText, expected) => {
     // Export shows what follows the comment, so the citation went right
     // after its >

@@ -88,13 +88,14 @@ async function whatWordShows(docx: Uint8Array): Promise<string> {
  *  zero-width spaces export starts each run with, and without spaces and
  *  tabs, as the indent import gives a line of a comment that would start
  *  a block, or the line ends outside the comments, which Word hides around
- *  them, but with those in each comment */
+ *  them, but with those in each comment, without its blank lines, which a
+ *  comment in a paragraph's text can't keep */
 async function whatWordHides(docx: Uint8Array): Promise<string> {
   let out = '';
   for (const [run] of (await bodyOf(docx)).matchAll(/<w:r[ >][\s\S]*?<\/w:r>/g)) {
     if (hiddenRPr.test(run)) for (const [, t] of run.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>|<w:br\/>/g)) out += t ?? '\n';
   }
-  return out.replace(/[ \t​]/g, '').replace(/\n+(?=&lt;!--)|(?<=--&gt;)\n+/g, '');
+  return out.replace(/[ \t​]/g, '').replace(/\n+(?=&lt;!--)|(?<=--&gt;)\n+/g, '').replace(/\n{2,}/g, '\n');
 }
 
 /** Text Word shows, with what may start a block, or end a comment */

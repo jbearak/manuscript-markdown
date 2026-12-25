@@ -532,15 +532,8 @@ describe('A comment on no text right after a range', () => {
 
   test.each([
     ['an HTML table\'s cell', '| h | i |\n| --- | --- |\n| P ' + ranged.replace('|', '\\|') + ' ' + two.replace('|', '\\|') + ' Q | z |', 'word/document.xml', merged],
-    ['a paragraph that starts with an HTML comment', 'X<!-- h -->P ' + ranged + ' ' + two + ' Q', 'word/document.xml', withoutX],
     ['a list item that starts with an HTML comment', '- X<!-- h -->P ' + ranged + ' ' + two + ' Q', 'word/document.xml', withoutX],
-    ['a quote that starts with an HTML comment', '> X<!-- h -->P ' + ranged + ' ' + two + ' Q', 'word/document.xml', withoutX],
     ['a note that starts with an HTML comment', 'T.[^1]\n\n[^1]: X<!-- h -->P ' + ranged + ' ' + two + ' Q', 'word/footnotes.xml', withoutX],
-    // Whose fence import puts right before the comment, with no paragraph
-    // between them
-    ['a landscape section\'s first paragraph that starts with an HTML comment', '<!-- landscape -->\n\nX<!-- h -->P ' + ranged + ' ' + two + ' Q\n\nR\n\n<!-- /landscape -->\n\nS', 'word/document.xml', withoutX],
-    ['a portrait section\'s first paragraph that starts with an HTML comment', '<!-- portrait -->\n\nX<!-- h -->P ' + ranged + ' ' + two + ' Q\n\nR\n\n<!-- /portrait -->\n\nS', 'word/document.xml', withoutX],
-    ['a landscape section\'s only paragraph that starts with an HTML comment', '<!-- landscape -->\n\nX<!-- h -->P ' + ranged + ' ' + two + ' Q\n\n<!-- /landscape -->', 'word/document.xml', withoutX],
   ])('writes Word\'s comment on no text at a range\'s end in %s as before, where export reads ID syntax as text', async (_name, md, part, edit) => {
     // ID syntax there went to Word as text, and the bodies after the table
     // or the paragraph, with no range, were lost on the next trip
@@ -548,6 +541,22 @@ describe('A comment on no text right after a range', () => {
     expect(imported).toContain(ranged + two);
     expect(imported).not.toContain('{#');
     expect((await convertDocx((await convertMdToDocx(imported)).docx)).markdown).toBe(imported);
+  });
+
+  // Import puts the HTML comment in a paragraph of its own, as at the start
+  // of this one it would start an HTML block (see withCommentsApart)
+  test.each([
+    ['a paragraph', 'X<!-- h -->P ' + ranged + ' ' + two + ' Q'],
+    ['a quote', '> X<!-- h -->P ' + ranged + ' ' + two + ' Q'],
+    ['a landscape section\'s first paragraph', '<!-- landscape -->\n\nX<!-- h -->P ' + ranged + ' ' + two + ' Q\n\nR\n\n<!-- /landscape -->\n\nS'],
+    ['a portrait section\'s first paragraph', '<!-- portrait -->\n\nX<!-- h -->P ' + ranged + ' ' + two + ' Q\n\nR\n\n<!-- /portrait -->\n\nS'],
+    ['a landscape section\'s only paragraph', '<!-- landscape -->\n\nX<!-- h -->P ' + ranged + ' ' + two + ' Q\n\n<!-- /landscape -->'],
+  ])('writes Word\'s comment on no text at a range\'s end in ID syntax in %s that starts with an HTML comment', async (_name, md) => {
+    const imported = (await convertDocx(await wordWithout(md, 'word/document.xml', withoutX))).markdown;
+    expect(imported).toMatch(/<!-- h -->\n[> ]*\n[> ]*P \{#1\}t\{\/1\}\{#2\}\{\/2\} Q\n/);
+    const again = await convertMdToDocx(imported);
+    expect(await wordThreads(again.docx)).toEqual(['one', 'two*']);
+    expect((await convertDocx(again.docx)).markdown).toBe(imported);
   });
 
   test('keeps the replies Word has on each', async () => {
@@ -708,8 +717,8 @@ describe('A comment on no text with replies written one after another', () => {
     // The header row's two cells as one, which only an HTML table holds
     ['an HTML table\'s cell', '| P {#c2}{/c2} Q | i |\n| --- | --- |\n| y | z |\n\n' + body,
       edited(/(<w:tc><w:tcPr>)((?:(?!<\/w:tc>)[^])*?<\/w:tc>)<w:tc>(?:(?!<\/w:tc>)[^])*?<\/w:tc>/, '$1<w:gridSpan w:val="2"/>$2')],
-    // The X out, so the paragraph starts with an HTML comment
-    ['a paragraph that starts with an HTML comment', 'X<!-- h -->P {#c2}{/c2} Q\n\n' + body, edited('<w:r><w:t>X</w:t></w:r>', '')],
+    // The X out, so the item starts with an HTML comment
+    ['a list item that starts with an HTML comment', '- X<!-- h -->P {#c2}{/c2} Q\n\n' + body, edited('<w:r><w:t>X</w:t></w:r>', '')],
   ])('writes it in %s inline as before, where export reads ID syntax as text', async (_name, md, edit) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     zip.file('word/document.xml', edit(await zip.file('word/document.xml')!.async('string')));

@@ -1,0 +1,128 @@
+import { describe, expect, test } from 'bun:test';
+import JSZip from 'jszip';
+import { convertDocx } from './converter';
+import { convertMdToDocx } from './md-to-docx';
+
+// Export hides a paper's HTML comments in Word, where an edit can type before
+// one in its hidden run, or join its paragraph to the one before. Import keeps
+// the comment, and the next export hides all of it.
+
+const HIDDEN = '<w:rPr><w:vanish/></w:rPr>';
+const lines = (text: string) => text.replace(/</g, '&lt;').replace(/>/g, '&gt;').split('\n').join('</w:t><w:br/><w:t xml:space="preserve">');
+const hidden = (text: string, before = '') => '<w:r>' + HIDDEN + before + '<w:t xml:space="preserve">\u200B' + lines(text) + '</w:t></w:r>';
+const shown = (text: string) => '<w:r><w:t xml:space="preserve">' + text + '</w:t></w:r>';
+const paragraph = (runs: string, mark = '') => '<w:p>' + (mark && '<w:pPr><w:rPr><w:' + mark + ' w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>') + runs + '</w:p>';
+
+/** `xml` with the paragraph of its hidden comment joined to the next */
+function joinedToNext(xml: string): string {
+  const end = xml.indexOf('</w:p>', xml.indexOf('&lt;!-- c --'));
+  return xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
+}
+
+/** The Markdown of a Word file with `paragraphs` in it, and what Word shows
+ *  of the next export */
+async function imported(paragraphs: string): Promise<{ markdown: string; shown: string }> {
+  const zip = await JSZip.loadAsync((await convertMdToDocx('First.\n\nPLACE\n\nLast.\n')).docx);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:p (?:(?!<w:p )[^])*?PLACE[^]*?<\/w:p>/, () => paragraphs));
+  const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown.replace(/^---\n[^]*?\n---\n\n/, '');
+  const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file('word/document.xml')!.async('string');
+  return { markdown, shown: next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '').replace(/<\/w:p>/g, '\n').replace(/<[^>]*>/g, '').trim() };
+}
+
+describe('a hidden comment', () => {
+  test.each([
+    ['a line break typed before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:br/>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
+    ['a line break typed before it in a paragraph of its own', paragraph(hidden('<!-- c -->', '<w:br/>')), '<!-- c -->', ''],
+    ['zero-width spaces before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>x\u200B\u200B\u200B</w:t>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
+    ['a word typed before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>x </w:t>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
+  ])('stays with %s', async (_what, xml, markdown, text) => {
+    const back = await imported(xml);
+    expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', ...text ? [text] : [], 'Last.']);
+  });
+
+  test.each([
+    ['joined to the paragraph before it', paragraph(shown('Text ') + hidden('<!-- one\n\n- two\n\nthree -->') + shown(' more')), 'Text <!-- one\n    - two\nthree --> more', ['Text  more']],
+    ['after a paragraph break a tracked change adds', paragraph(shown('Text'), 'ins') + paragraph(hidden('<!-- one\n\ntwo -->')), 'Text{++\n\n++}<!-- one\ntwo -->', ['Text']],
+    ['after a paragraph break a tracked change deletes', paragraph(shown('Text'), 'del') + paragraph(hidden('<!-- one\n\ntwo -->') + shown('Next')), 'Text{--\n\n--}<!-- one\ntwo -->Next', ['Text', 'Next']],
+    ['joined to a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n\n- two\nthree -->') + shown(' more') + '</w:p>', '# Text<!-- one - two three --> more', ['Text more']],
+    ['after a paragraph break a tracked change deletes at a heading\'s end', '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + shown('Text') + '</w:p>' + paragraph(hidden('<!-- one\ntwo -->') + shown('Next')), '# Text{--\n\n--}<!-- one two -->Next', ['Text', 'Next']],
+  ])('with a line end in it stays hidden %s', async (_what, xml, markdown, text) => {
+    const back = await imported(xml);
+    expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', ...text, 'Last.']);
+  });
+
+  test.each([
+    ['a paragraph of its own', '', ''],
+    ['a block of its own after a line break', shown('Text') + '<w:r><w:br/></w:r>', 'Text<br>\n\n'],
+  ])('keeps its blank lines in %s', async (_what, before, markdown) => {
+    expect((await imported(paragraph(before + hidden('<!-- one\n\n- two -->')))).markdown).toBe('First.\n\n' + markdown + '<!-- one\n\n- two -->\n\nLast.\n');
+  });
+
+  test('is found in time linear in the hidden text before it', async () => {
+    const start = performance.now();
+    expect((await imported(paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>' + '\u200B'.repeat(300_000) + 'x</w:t>')))).markdown).toContain('Text<!-- c -->\n');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+
+  // Which starts an HTML block in Markdown, so export showed it with the text
+  test.each([
+    ['the paragraph after it', paragraph(shown('One.')) + paragraph(hidden('<!-- c -->') + shown('Text')), 'One.\n\n<!-- c -->\n\nText', ['One.', 'Text']],
+    ['the paragraph after it, with a blank line in it', paragraph(hidden('<!-- a\n\nb -->') + shown('Text ') + hidden('<!-- c -->') + shown('more')), '<!-- a\n\nb -->\n\nText <!-- c -->more', ['Text more']],
+    ['another over lines, and to text', paragraph(hidden('<!-- a -->') + hidden('<!-- b\nc -->') + shown('Text')), '<!-- a -->\n\n<!-- b\nc -->\n\nText', ['Text']],
+    ['an equation', paragraph(hidden('<!-- c -->') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + shown(' is y')), '<!-- c -->\n\n$x$ is y', ['x is y']],
+    ['bold text after a space', paragraph(hidden('<!-- c -->') + shown(' ') + '<w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r>'), '<!-- c -->\n\n&#32;**b**', [' b']],
+    ['text that starts with a backslash', paragraph(hidden('<!-- c -->') + shown('\\beta')), '<!-- c -->\n\n\\beta', ['\\beta']],
+    ['text, though it starts as a directive does', paragraph(hidden('<!-- references to check -->') + shown('Text')), '<!-- references to check -->\n\nText', ['Text']],
+    ['a line break', paragraph(hidden('<!-- c\n\nd -->') + '<w:r><w:br/></w:r>' + shown('Text')), '<!-- c\n\nd -->\n\n\\\nText', ['Text']],
+    ['a quote', '<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>' + hidden('<!-- c -->') + shown('Text') + '</w:p>', '> <!-- c -->\n>\n> Text', ['Text']],
+    ['a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + hidden('<!-- c -->') + shown('Text') + '</w:p>', '# <!-- c -->Text', ['Text']],
+  ])('goes in a paragraph of its own, but in a heading, where its paragraph is joined to %s', async (_what, xml, markdown, text) => {
+    const back = await imported(xml);
+    expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', ...text, 'Last.']);
+  });
+
+  test.each([
+    ['a citation', '[@doe] found it.'], ['a note\'s mark', '[^1] is y.\n\n[^1]: Note.'], ['an image', '![alt](gone.png) text'],
+  ])('goes in a paragraph of its own where its paragraph is joined to one that starts with %s', async (_what, next) => {
+    const paper = 'One.\n\n<!-- c -->\n\n' + next + '\n', options = { bibtex: '@book{doe, title={T}, author={Doe, J}, year={2020}}\n' };
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper, options)).docx), xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', joinedToNext(xml));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown.replace(/^---\n[^]*?\n---\n\n/, '').replace(/\n+## Sources[^]*$/, '\n').replace(/@doe\w*/, '@doe')).toBe(paper);
+  });
+
+  test('goes in a paragraph of its own where a Word comment goes on over the join', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('{#1}One\n\n<!-- c -->\n\ntwo{/1} x\n\n{#1>>n<<}\n')).docx), xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', joinedToNext(xml));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain('{#1}One\n\n<!-- c -->\n\ntwo{/1} x\n');
+  });
+
+  test.each(['landscape', 'style: X', 'references', 'embed: t.csv'])('that reads as a directive alone, <!-- %s -->, stays on the line of the text after it', async directive => {
+    // As one it would turn the page, or bring the file in
+    expect((await imported(paragraph(hidden('<!-- ' + directive + ' -->') + shown('two.')))).markdown).toBe('First.\n\n<!-- ' + directive + ' -->two.\n\nLast.\n');
+  });
+
+  test.each([
+    ['a note\'s definition', '<!-- a\n\n[^1]: b -->', '<!-- a\n    [^1]: b -->'],
+    ['a grid table', '<!-- a\n\n+---+\n| b |\n+---+\n-->', '<!-- a\n    +---+\n    | b |\n    +---+\n-->'],
+  ])('that holds %s stays hidden where it\'s joined to the paragraph before it', async (_what, comment, markdown) => {
+    const back = await imported(paragraph(shown('Text') + hidden(comment)));
+    expect(back.markdown).toBe('First.\n\nText' + markdown + '\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', 'Text', 'Last.']);
+  });
+
+  test('goes in a paragraph of its own where the document\'s first paragraph starts with it', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('First.\n')).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('<w:r><w:t>First.', () => hidden('<!-- c -->') + '<w:r><w:t>First.'));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('<!-- c -->\n\nFirst.\n');
+  });
+
+  test('over lines in a heading goes on one line, as a line end would end the heading', async () => {
+    const { markdown } = await convertDocx((await convertMdToDocx('a <!-- b\nc --> d\n===\n\nx\n')).docx);
+    expect(markdown).toBe('# a <!-- b c --> d\n\nx\n');
+  });
+});
