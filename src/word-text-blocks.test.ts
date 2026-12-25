@@ -198,3 +198,46 @@ test('HTML around a table comes back without an include in it that found no file
   expect(back.markdown).not.toContain('missing.md -->');
   expect(back.warnings).toContain('Left out <!-- include: missing.md --> from the HTML around a table, as it would add a file to the paper.');
 });
+
+test('an embed export would read in HTML around a table, whose options hold a -->, stays out too', async () => {
+  const docx = await exported('<div>\n<table><tr><td>a</td></tr></table>\n</div>\n');
+  for (const line of ['<!-- embed: s.csv format=pipe--> y -->', '<!-- embed: s.csv caption=\\"--><!-- x\\" -->']) {
+    const back = await readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/&lt;div(?:&gt;|>)\\n/, start => start + xmlText(line + '\\n'))));
+    expect({ line, ...back }).toEqual({ line, markdown: back.markdown, files: [] });
+    expect(back.markdown).toContain('<div>');
+  }
+});
+
+test('an image in HTML around a table goes in a comment where the table comes back in another format', async () => {
+  const back = await readsAfter(await edited(await exported('<div>\n<table>\n<tr><td>abc</td></tr>\n</table>\n<img src="s.png">\n</div>\n'), 'word/document.xml',
+    xml => xml.replace(/<w:r>(?:(?!<w:r>)[^])*abc<\/w:t><\/w:r>/, run => '<w:ins w:id="90" w:author="A" w:date="2024-01-01T00:00:00Z">' + run + '</w:ins>')));
+  expect(back.markdown).toContain('<!-- HTML around the table:\n<img src="s.png">\n</div>\n-->');
+  expect(back.files).toEqual([]);
+});
+
+test.each(['q % note\\', 'q % ![S](s.png) \\', '% \\\\\\'])('an equation whose comment ends in a backslash ends where it did: %s', async latex => {
+  for (const paper of ['A $x$ b.\n', '# A $x$ b\n', '| A $x$ b | c |\n| --- | --- |\n| c | d |\n', '- A {++$x$++} b\n']) {
+    const { markdown } = await convertDocx(await edited(await exported(paper), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + latex + '</m:t>')));
+    expect(await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string')).toMatch(/<m:oMath>/);
+  }
+});
+
+test('a grid table\'s lines in a change\'s citation or equation stay in it', async () => {
+  const table = 'q\n+----+\n| zz |\n+----+\n<img src="s.png"> r';
+  for (const [paper, find] of [['A {++==c [see @a, p. 3 now] d==++} b\n', '&quot;suffix&quot;:&quot;'], ['A {==[see @a, p. 3 now]==}{>>n<<} b\n', '&quot;suffix&quot;:&quot;'], ['A {++$x$++} b\n', '']]) {
+    const back = await readsAfter(await edited(await exported(paper), 'word/document.xml', xml => find ? xml.replace(find, found => found + xmlText(JSON.stringify(table).slice(1, -1)))
+      : xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + xmlText(table) + '</m:t>')));
+    expect({ paper, ...back }).toEqual({ paper, markdown: back.markdown, files: [] });
+    expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(find ? /zz/ : /<m:oMath>/);
+  }
+});
+
+test('an equation\'s own line that starts as a grid table\'s border does stays as it is', async () => {
+  for (const paper of ['$' + '$\ny = a\n+- b\n$' + '$\n', 'A $a\n+= b$ c.\n']) expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
+});
+
+test('a comment with a grid table\'s placeholder of another export is a comment', async () => {
+  const comment = '<!-- MANUSCRIPT_GRID_TABLE:' + Buffer.from(JSON.stringify({ rows: [{ cells: [{ text: '![S](s.png)' }] }] })).toString('base64') + ' -->';
+  expect((await readsAfter(await exported('A.\n\n' + comment + '\n\nB.\n'))).files).toEqual([]);
+  expect((await convertDocx(await exported('A.\n\n' + comment + '\n\nB.\n'))).markdown).toBe('A.\n\n' + comment + '\n\nB.\n');
+});

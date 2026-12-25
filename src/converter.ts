@@ -28,7 +28,7 @@ import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
-import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
+import { computeCodeRegions, computeLineStarts, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
@@ -41,7 +41,7 @@ import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
-import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
+import { bibliographyHash, documentEmbeds, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { htmlTagEnd, isWholeComment } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
@@ -5233,22 +5233,13 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
 
 const STAND_IN_TABLE = '<table><tr><td>x</td></tr></table>';
 
-/** The lines of `html` that hold only a directive that takes a file in, by
- *  their start and end */
+/** The lines of `html` that export reads a directive that takes a file in
+ *  on, by their start and end */
 function fileDirectiveLines(html: string): [start: number, end: number][] {
-  const lines: [number, number][] = [];
-  const restOfLine = /[^\S\n]*(?:\n|$)/y;
-  let close = -1;
-  for (const { index, 0: found, 1: shortcode } of html.matchAll(/^[^\S\n]*(?:<!--\s*(?:embed|include):|(\{\{<[ \t]*include[ \t][^\n]*>\}\}[^\S\n]*$))/gim)) {
-    if (lines.length > 0 && index < lines[lines.length - 1][1]) continue;
-    if (!shortcode) {
-      if (close < index) close = html.indexOf('-->', index);
-      if (close === -1) break;
-    }
-    restOfLine.lastIndex = shortcode ? index + found.length : close + 3;
-    if (restOfLine.test(html)) lines.push([index, restOfLine.lastIndex]);
-  }
-  return lines;
+  const embeds = documentEmbeds(html);
+  if (embeds.length === 0) return [];
+  const starts = computeLineStarts(html);
+  return embeds.map(({ line }) => [starts[line], starts[line + 1] ?? html.length]);
 }
 
 /** The HTML `before` and `after` a table in its block, without the
@@ -5258,6 +5249,8 @@ function fileDirectiveLines(html: string): [start: number, end: number][] {
  *  by hand could end the block there, and go on with Markdown that the next
  *  export would read. */
 function htmlInTableBlock(before: string, after: string, dropped: string[]): [before: string, after: string] | undefined {
+  before = normalizeNewlines(before);
+  after = normalizeNewlines(after);
   const html = before + STAND_IN_TABLE + after, table = before.length, rest = table + STAND_IN_TABLE.length;
   const lines = fileDirectiveLines(html);
   if (lines.some(([start, end]) => start < rest && end > table)) return undefined;
@@ -10960,7 +10953,9 @@ function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): str
   const grouped = groupLoneBackticks(source);
   const held = span === 'anchor' ? !grouped.includes('==}') : !!span && revisionSpanHolds('$' + grouped + '$', span);
   return mathToItsEnd(held ? keepLinesInEquation(grouped, '$', true) : equationLines(grouped), latex => {
-    const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
+    // A $ at its end would run into the closing one, and a \ there, as in
+    // a comment (% note), escape it
+    const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : isEscapedAt(latex, latex.length) ? ' {}' : '';
     return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
   });
 }
@@ -11084,11 +11079,12 @@ const FILE_LINE = /^\s*(?=<!--\s*(?:embed|include)|\{\{<[ \t]*include[ \t])/i;
 /** A line that makes a table of the one before it */
 const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
 
-/** A line that starts what export takes out of the text before it reads the
- *  paragraphs, unless it's indented as code: a grid table's border or a
- *  note's definition */
-const STARTS_BEFORE_PARAGRAPHS = /^ {0,3}(?:\+:?[-=]|\[\^[\w-]+\]:)/;
-const STARTS_NOTE = /^\[\^[\w-]+\]:/;
+/** Whether `line` starts what export takes out of the text before it reads
+ *  the paragraphs, or a span over lines, unless it's indented as code: a grid
+ *  table's border or a note's definition */
+function startsBeforeParagraphs(line: string): boolean {
+  return /^ {0,3}\[\^[\w-]+\]:/.test(line) || /^ {0,3}\+/.test(line) && GRID_TABLE_SEPARATOR_RE.test(line.trim());
+}
 
 /** A line that starts a list item, which a line left of a list item's text
  *  does whatever its number, and with no text, as in no other paragraph */
@@ -11112,8 +11108,9 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   if (!readsMarkdown || end && !latex.includes('\n')) return latex;
   // A directive is one at any indent, and in a span, but not after an empty group
   const lines = latex.split('\n').map((line, k) => (k > 0 || !end) && linesIn !== 'cell' && (inSpan || !COMMENT_IN_PARAGRAPH.test(line) || holdsDirective(line)) ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
-  // Export takes a note's definition out before it reads the span
-  if (inSpan) return lines.map((line, k) => (k > 0 || !end) && STARTS_NOTE.test(line) ? '    ' + line : line).join('\n');
+  // Export takes a note's definition and a grid table out before it reads
+  // the span, the table at any indent a list's text can have
+  if (inSpan) return lines.map((line, k) => (k > 0 || !end) && startsBeforeParagraphs(line) ? (/^ *\+/.test(line) ? '{}' : '    ') + line : line).join('\n');
   // The lines export's block parse reads: each from a line on through the
   // line ends a CriticMarkup span holds, which it reads as the span's, one
   // line (see preprocessCriticMarkup), by the index of its first. Spans as
@@ -11137,7 +11134,7 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
     if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
-      || STARTS_BEFORE_PARAGRAPHS.test(line) || typeof linesIn === 'object' && linesIn.indent && STARTS_LIST_ITEM.test(line)
+      || startsBeforeParagraphs(line) || typeof linesIn === 'object' && linesIn.indent && STARTS_LIST_ITEM.test(line)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
   return lines.join('\n');
@@ -11839,9 +11836,9 @@ function citationText(item: ContentItem & { type: 'citation' }, anchor = inAncho
   if (!text.includes('\n')) return text;
   const held = anchor || !!item.revision;
   if (!held && linesIn === 'heading') return text.replace(/\n+/g, ' ');
-  return text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (held
+  return text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (startsBeforeParagraphs(line) || (held
     ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
-    : space.includes('\n') || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line)) ? ' ' : end);
+    : space.includes('\n') || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line))) ? ' ' : end);
 }
 
 /** A note reference's or citation's run formatting, kept when highlighted:
@@ -15573,7 +15570,13 @@ function detachedTableHtml(html: string): string | undefined | null {
   }
   endTexts();
   if (unread) return null;
-  return out.join('\n').trim() || undefined;
+  const detached = out.join('\n').trim();
+  // An image or a table in it, which Word showed none of beside the table,
+  // and would show out of the table's block, so all of it goes in a comment
+  if (/<(?:img|table)[\s/>]/i.test(outsideComments(detached))) {
+    return '<!-- HTML around the table:\n' + html.replace(/<!--|--!?>/g, '').trim() + '\n-->';
+  }
+  return detached || undefined;
 }
 
 function renderTableOrFallback(

@@ -5,7 +5,9 @@ import { criticSpanAt } from './inline-syntax';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;
-export const GRID_TABLE_PLACEHOLDER_PREFIX = '<!-- MANUSCRIPT_GRID_TABLE:';
+/** What a grid table's placeholder starts with, apart in each process, so a
+ *  comment a document already has can't be one */
+export const GRID_TABLE_PLACEHOLDER_PREFIX = '<!-- MANUSCRIPT_GRID_TABLE_' + crypto.randomUUID() + ':';
 
 export type TableAlign = 'left' | 'center' | 'right';
 
