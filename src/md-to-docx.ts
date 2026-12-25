@@ -5028,12 +5028,9 @@ export function hasCitations(source: string): boolean {
   return false;
 }
 
-/** The most notes imagesRead reads */
-const MOST_NOTES_READ = 10_000;
-
 /** The paths of the images export embeds from `source`, not those in a
  *  caption, which Word gets as text, nor in a note nothing shown refers to,
- *  as hasCitations reads its citations. Throws past MOST_NOTES_READ. */
+ *  as hasCitations reads its citations */
 export function imagesRead(source: string): string[] {
   const { cleaned, definitions: notes } = extractFootnoteDefinitions(parseFrontmatter(normalizeNewlines(source)).body);
   const images: string[] = [], reached = new Set<string>();
@@ -5054,12 +5051,10 @@ export function imagesRead(source: string): string[] {
   };
   const body = parseMd(preprocessGridTables(cleaned));
   read(body);
-  let count = 0;
   // Which grows as they refer to others
   for (const label of reached) {
     const note = notes.get(label);
     if (note === undefined || !/!\[|<img|\[\^/i.test(note)) continue;
-    if (++count > MOST_NOTES_READ) throw new RangeError('Too many notes to read');
     read(parseMd(preprocessGridTables(note), undefined, false, undefined, linkDefinitionsOf.get(body), undefined, true));
   }
   return images;

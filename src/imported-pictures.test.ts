@@ -197,27 +197,35 @@ describe('an imported picture', () => {
   });
 
   /** With a crafted run of hidden text in place of MARK */
-  const planted = (docx: Uint8Array, hidden: string) => edited(docx, (_zip, xml) => xml.replace('MARK', () => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
-    + ('\u200B' + hidden).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>')
-    + '</w:r><w:r><w:t xml:space="preserve">'));
+  const planted = (docx: Uint8Array, hidden: string) => edited(docx, async (zip, xml) => {
+    const run = () => '</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>'
+      + ('\u200B' + hidden).split('\n').map(line => '<w:t xml:space="preserve">' + line.replace(/</g, '&lt;') + '</w:t>').join('<w:br/>')
+      + '</w:r><w:r><w:t xml:space="preserve">';
+    const notes = await zip.file('word/footnotes.xml')?.async('string');
+    if (notes) zip.file('word/footnotes.xml', notes.replace('MARK', run));
+    return xml.replace('MARK', run);
+  });
 
   /** All but that the section's file, which is there, is kept */
-  const pictureWarnings = ({ warnings }: { warnings: string[] }) => warnings.filter(warning => !warning.startsWith('Kept figs/1.md'));
+  const pictureWarnings = ({ warnings }: { warnings: string[] }) => warnings.filter(warning => !/^Kept figs\/\d\.md/.test(warning));
 
   test.each([
     ['after a comment', 'Before MARK after.', '<!-- a -->![S](../secret.png)'],
     ['after a comment, as HTML', 'Before MARK after.', '<!-- a --><img src="../secret.png">'],
     ['after an empty comment', 'Before MARK after.', '<!-->![S](../secret.png) -->'],
     ['after a comment and a space', 'MARK after.', ' <!-- a --> ![S](../secret.png)'],
-    ['after a blank line, which ends the comment', 'Before MARK after.', '<!-- a\n\n![S](../secret.png) -->'],
+    ['on the line after a comment', 'MARK', '<!-- a -->\n![S](../secret.png)'],
+    ['in a note', 'Before.[^1]\n\n[^1]: Note MARK.', '<!-- a -->![S](../secret.png)'],
     ['with a link definition', 'MARK', '<!-- a -->\n\n[r]: ../secret.png\n\n![r]'],
     ['in a tracked change', 'Before MARK after.', '<!-- a -->{++![S](../secret.png)++}'],
     ['in a heading', '# MARK', '<!-- a -->![S](../secret.png)'],
     ['in a table', '| a |\n| --- |\n| x MARK |', '<!-- a -->![S](../secret.png)'],
     ['in a section', '<!-- include: figs/1.md -->', '<!-- a -->![S](../../secret.png)'],
+    ['in a section\'s note', '<!-- include: figs/2.md -->', '<!-- a -->![S](../../secret.png)'],
   ])('brought in by hidden text %s is said to be outside the folder', async (_where, markdown, hidden) => {
     put('secret.png', PNG);
     put('paper/figs/1.md', 'Before MARK after.\n');
+    put('paper/figs/2.md', 'Before.[^1]\n\n[^1]: Note MARK after.\n');
     const docx = await exported(markdown + '\n');
     expect(pictureWarnings(await imported(docx))).toEqual([]);
     const back = await imported(await planted(docx, hidden));
@@ -245,35 +253,50 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual(['The Word document has no picture for these images, and no file is there: gone.png.']);
   });
 
-  test('that hidden text names among more than import reads back gets no warning, nor does it take long', async () => {
+  const outside = 'check that you want them there: ../secret.png.';
+  test('that hidden text names among more than import reads gets no warning, nor does it take long', async () => {
     put('secret.png', PNG);
-    const image = '<!-- a! -->![S](../secret.png)\n\n';
-    const docx = await exported('Before MARK after.\n');
-    expect((await imported(await planted(docx, image))).warnings.join()).toContain('check that you want them there: ../secret.png.');
+    const docx = await exported('Before MARK after.\n'), image = '<!-- a -->![S](../secret.png)\n\n';
     // Each of which ran out of memory, or took minutes, in V8
     for (const hidden of [
       'a\n\n'.repeat(400_000), '[r]: ' + 'a'.repeat(100_000) + '.png\n\n' + '![r] '.repeat(50_000), '> > \n      - a\n'.repeat(70_000), ';base64,' + '==a'.repeat(400_000),
+      '[r]: data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(80_000) + '\n\n' + '![r]'.repeat(4_900),
     ]) expect((await imported(await planted(docx, image + hidden))).warnings).toEqual([]);
-    // In a comment that names none, but ends at its blank line
-    const letters = 'abcdefghijklmnopqrstuvwxyz0123456789';
-    const quotes = Array.from({ length: 5_500 }, (_, i) => '>' + letters[i * 7919 % 36] + '\n>>>><p\n').join('') + '\n\n> q\nz \\begin{align}x\\end{align}\n\n> \\begin{align}\n> x\n> \\end{align}\n';
-    expect((await imported(await planted(await exported('Before.\n\nMARK after.\n'), '<!-- a! -->\u200B<!-- b\n\n' + quotes + '\n-->'))).warnings).toEqual([]);
-    // In a Word comment's text, or its author's name
-    const commented = await planted(await exported('Before MARK after {==a==}{>>@Ann (2024-01-01 10:00) | WORDS<<}.\n'), '<!-- a! -->');
-    for (const [place, text] of [['WORDS', quotes.replace(/</g, '&lt;').replace(/\n/g, '</w:t><w:br/><w:t xml:space="preserve">')], ['Ann', quotes.replace(/</g, '&lt;').replace(/\n/g, '&#10;')]]) {
-      const slow = await edited(commented, async (zip, xml) => { zip.file('word/comments.xml', (await zip.file('word/comments.xml')!.async('string')).replace(place, () => text)); return xml; });
-      const back = await imported(slow);
-      expect(back.markdown.length).toBeGreaterThan(quotes.length);
-      expect(back.warnings).toEqual([]);
-    }
-    // An address that thousands of images take: a picture's data, which
-    // doesn't count, and one in the Markdown of an image that export hid
-    const many = '![r]'.repeat(4_900);
-    expect((await imported(await planted(docx, image + '[r]: data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(80_000) + '\n\n' + many))).warnings.join()).toContain('check that you want them there: ../secret.png.');
-    expect((await imported(await planted(docx, '![A](a.png)\n\n[r]: ' + 'a'.repeat(1_900_000) + '.png\n\n\u200B' + image + many))).warnings.join()).not.toContain('secret.png');
-    const long = await edited(await planted(docx, image), (_zip, xml) => xml.replace('after.', () => 'Some words. '.repeat(170_000)));
-    expect((await imported(long)).warnings).toEqual([]);
   }, 30_000);
+
+  test('that hidden text names is told of whatever else the document has, in no longer', async () => {
+    // Text that takes minutes to read as Markdown, which import doesn't read
+    // for images: in a comment, a Word comment and its author's name, a
+    // style's name in a list, or among a lot that Word shows
+    put('secret.png', PNG);
+    const letters = 'abcdefghijklmnopqrstuvwxyz0123456789', image = '<!-- a -->![S](../secret.png)';
+    const quotes = Array.from({ length: 20_000 }, (_, i) => '>' + letters[i * 7919 % 36] + '\n>>>><p\n').join('') + '\n\n> q\nz \\begin{align}x\\end{align}\n\n> \\begin{align}\n> x\n> \\end{align}\n';
+    const attribute = quotes.replace(/</g, '&lt;').replace(/\n/g, '&#10;');
+    expect((await imported(await planted(await exported('Before MARK after.\n'), image + '\u200B<!-- b\n\n' + quotes + '\n-->'))).warnings.join()).toContain(outside);
+    const docx = await planted(await exported('---\nstyles:\n  Box:\n    font: Arial\n---\n\nBefore MARK after {==a==}{>>@Ann (2024-01-01 10:00) | WORDS<<}.\n\n- Item\n\n  <!-- style: Box -->\n\n  In box.\n\n  <!-- /style -->\n'), image);
+    const part = (name: string, place: string, text: string) => edited(docx, async (zip, xml) => {
+      const old = await zip.file(name)!.async('string');
+      expect(old).toContain(place);
+      zip.file(name, old.replace(place, () => text));
+      return xml;
+    });
+    for (const slow of [
+      await part('word/comments.xml', 'WORDS', quotes.replace(/</g, '&lt;').replace(/\n/g, '</w:t><w:br/><w:t xml:space="preserve">')),
+      await part('word/comments.xml', 'Ann', attribute),
+      await part('docProps/custom.xml', '{"Box"', '{"Box\\n\\n' + '> > \\n      - ?\\n'.repeat(20_000) + '"'),
+      await edited(docx, (_zip, xml) => xml.replace('after', () => 'Some words. '.repeat(170_000))),
+    ]) expect((await imported(slow)).warnings.join()).toContain(outside);
+  }, 30_000);
+
+  test('in a hidden comment stays in it, also after a blank line, and gets no warning', async () => {
+    put('secret.png', PNG);
+    for (const markdown of ['Before MARK after.', 'MARK after.', 'MARK', '# Before MARK after']) {
+      const back = await imported(await planted(await exported(markdown + '\n'), '<!-- a\n\n![S](../secret.png) -->'));
+      expect(back.warnings).toEqual([]);
+      expect(back.markdown).toContain('![S](../secret.png) -->');
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => name.startsWith('word/media/'))).toEqual([]);
+    }
+  });
 
   test('commented out gets no warning, however large its data', async () => {
     const data = '<!-- ![A](data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(200_000) + ') -->';

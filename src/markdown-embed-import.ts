@@ -23,6 +23,8 @@ interface Restored {
   markdownFiles?: Map<string, string>;
   /** The sections' directives, as the files have them */
   directives?: string[];
+  /** The folder of each image, link and hidden comment in a section's file */
+  folders?: ReadonlyMap<ContentItem, string>;
   warnings: string[];
 }
 
@@ -303,6 +305,7 @@ export function restoreMarkdownSections(
   const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
+    restored.folders = links;
     return restored;
   }
   for (const restore of undo) restore();

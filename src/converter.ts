@@ -1,3 +1,4 @@
+import { posix } from 'path';
 import { formatLocalIsoMinute } from './local-time';
 import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, revisionHeaderAt, revisionHeadersOn, sameCredit, setRevisionTimezone, withRevisionHeaders } from './revision-metadata';
 
@@ -11,7 +12,6 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { posix } from 'path';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -7794,45 +7794,13 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
   return out;
 }
 
-/** Whether hidden text is one HTML comment with no image in it. Any other
- *  may bring one into the Markdown, as after its -->, or after a blank line,
- *  which ends a paragraph and so the comment in it. */
-function isPlainComment(hidden: string): boolean {
-  const text = hidden.trim();
-  return /^<!--(?!-?>)/.test(text) && text.indexOf('-->', 4) === text.length - 3 && !/!|<img/i.test(text.slice(4));
-}
-
-/** The most characters of text that isn't Word's own, and of all the text,
- *  with which import reads the Markdown back for the images in hidden
- *  comments. A small file can hold such text that takes minutes or gigabytes
- *  to read, as nested quotes, where there's more. */
-const MOST_RAW_TEXT = 20_000, MOST_TEXT_READ = 2_000_000;
-
-/** `text` but for the data of the pictures in it, which a link definition can
- *  give each of thousands of images */
-const withoutPictures = (text: string) => text.replace(/(data:image\/[\w.+=;-]{0,100};base64,)[A-Za-z0-9+/]+/gi, (_all, start: string) => start);
-
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and, where a hidden
- *  comment may hold others, how much `raw` text goes in the Markdown as it
- *  is (see addCommentImages): what's hidden, and any other whose lines can
- *  start a block, as `comments`' and the HTML `around` tables */
-function unembeddedImages(contents: ContentItem[][], comments: ReadonlyMap<string, Comment>, around: ReadonlyMap<string, readonly string[]> | null): UnembeddedImages & { raw: number } {
+ *  readHiddenText), their paths from the paper's folder */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
   const sources = new Set<string>();
-  let raw = 0, mayHoldOthers = false;
-  const addLines = (texts: readonly string[]) => { for (const text of texts) if (/[\r\n]/.test(text)) raw += text.length; };
-  for (const comment of comments.values()) for (const { author, date, text } of [comment, ...comment.replies ?? []]) addLines([author, date, text]);
-  for (const [before, after] of around?.values() ?? []) addLines([before, after]);
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
-      if (item.type === 'image' && item.markdown !== undefined) {
-        sources.add(unembeddedImageMarkdown(item.markdown));
-        raw += withoutPictures(item.markdown).length;
-      } else if (item.type === 'html_comment') {
-        mayHoldOthers ||= !isPlainComment(item.text);
-        raw += withoutPictures(item.text).length;
-      } else if (item.type === 'citation') addLines([item.text, ...item.pandocKeys]);
-      else if (item.type === 'math' && !item.display) addLines([item.latex]);
+      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
       else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
@@ -7848,31 +7816,75 @@ function unembeddedImages(contents: ContentItem[][], comments: ReadonlyMap<strin
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, raw: mayHoldOthers ? raw : 0 };
+  return { paths, others };
 }
 
-/** Adds to `unembedded` what a crafted document's hidden comments bring into
- *  the Markdown import writes, `markdown` and the sections' `files`: each
- *  image but those at `placed`, the paths import gave pictures. Read from the
- *  Markdown, as where the hidden text is decides whether export reads an
- *  image in it: a block that starts with a comment, as a figure commented
- *  out, hides what a paragraph or a heading shows. It tells of what hidden
- *  text plainly names, not of all it could have export read, which export
- *  itself refuses outside the paper's project (see project-files.ts). So
- *  import says nothing of what it doesn't read, past MOST_RAW_TEXT. */
-function addCommentImages({ paths, raw }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
-  if (raw === 0 || raw > MOST_RAW_TEXT) return;
-  const texts = [['', markdown], ...files ?? []].map(([file, text]) => [file, withoutPictures(text)]);
-  if (texts.reduce((sum, [, text]) => sum + text.length, 0) > MOST_TEXT_READ) return;
-  const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
-  try {
-    for (const [file, text] of texts) {
-      for (const image of imagesRead(text)) {
-        const path = /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(image) ? image : posix.join(posix.dirname(file), image);
-        if (!known.has(posix.normalize(path))) paths.add(path);
-      }
+/** The most characters of hidden text read for images. A small file can hold
+ *  text that takes minutes or gigabytes to read, as nested quotes, where
+ *  there's more. */
+const MOST_HIDDEN_TEXT = 10_000;
+
+/** The images that `contents` names in hidden text beside its HTML comments,
+ *  as after one in its hidden run, which a crafted document can hold and
+ *  import writes as it is, their paths from the paper's folder, given each
+ *  comment's section's (`folders`). Read from Markdown of what's hidden
+ *  alone, so nothing else in the document takes time to read: each paragraph
+ *  that hides any, its comments empty, and an x for whatever Word shows, as
+ *  a line that starts with a comment is an HTML block's, which shows no
+ *  image. It's for a warning of what hidden text plainly names, not of all
+ *  it could have export read, which export itself refuses outside the
+ *  paper's project (see project-files.ts). */
+function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined): string[] {
+  const hidden = new Map<string, string[]>(); // the paragraphs of each folder
+  let line = '', folder = '.', before = false, shows = false;
+  const end = (heading = false) => {
+    const { text, beside } = emptyComments(line);
+    if (beside) {
+      // A space before the first is written as a reference, but not where
+      // comments are all of the paragraph
+      const paragraph = (shows && /^[ \t]/.test(text) ? 'x' : '') + text;
+      const all = hidden.get(folder);
+      if (all) all.push(paragraph); else hidden.set(folder, [paragraph]);
     }
-  } catch { /* Too many notes, or export can't read it either, as where V8's stack ends */ }
+    line = '';
+    before = shows = heading;
+  };
+  const collect = (items: ContentItem[]): void => {
+    for (const [k, item] of items.entries()) {
+      if (item.type === 'html_comment') {
+        line += (before ? 'x' : '') + markdownComment(item.text, items[k + 1]?.type === 'html_comment');
+        before = false;
+        folder = folders?.get(item) ?? '.';
+      } else if (isStructuralBoundaryItem(item)) {
+        end(item.type === 'para' && !!item.headingLevel);
+        if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) { collect(p); end(); }
+      } else if (item.type !== 'text' || /\S/.test(item.text)) before = shows = true;
+    }
+  };
+  for (const items of contents) { collect(items); end(); }
+  const images: string[] = [];
+  for (const [folder, paragraphs] of hidden) {
+    const text = paragraphs.join('\n\n');
+    if (text.length > MOST_HIDDEN_TEXT) continue;
+    try {
+      for (const path of imagesRead(text)) images.push(/^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(path) ? path : posix.join(folder, path));
+    } catch { /* Export can't read it either, as where V8's stack ends */ }
+  }
+  return images;
+}
+
+/** `text` with nothing in its comments, and whether anything is beside them */
+function emptyComments(text: string): { text: string; beside: boolean } {
+  let empty = '', beside = '', at = 0;
+  for (let open = text.indexOf('<!--'); open !== -1; open = text.indexOf('<!--', at)) {
+    // <!--> and <!---> are whole
+    const close = /^-?>/.test(text.slice(open + 4, open + 6)) ? open + 2 : text.indexOf('-->', open + 4);
+    if (close === -1) break;
+    beside += text.slice(at, open);
+    empty += text.slice(at, open) + '<!-- -->';
+    at = text.indexOf('-->', close) + 3;
+  }
+  return { text: empty + text.slice(at), beside: /[^\sx]/.test(beside + text.slice(at)) };
 }
 
 /**
@@ -22616,7 +22628,8 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const unembedded = pictures && unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)], comments, tableHtmlAroundMapping);
+  const contents = [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)];
+  const unembedded = pictures && unembeddedImages(contents);
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {
@@ -23110,6 +23123,10 @@ async function convertDocxWith(
     }
     if (images.size === 0) images = undefined;
   }
+  if (unembedded) for (const path of imagesBesideComments(contents, restored?.folders)) unembedded.paths.add(path);
+  const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
+  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
+  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   // Ensure the output ends with exactly one newline (POSIX convention),
   // from the end, as a regex would read each run of line ends from each
@@ -23120,11 +23137,6 @@ async function convertDocxWith(
   for (const directive of restored?.directives ?? []) directives.add(directive);
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
-
-  if (unembedded) addCommentImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, restored?.markdownFiles);
-  const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
-  if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
-  for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
 
   return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
