@@ -18916,8 +18916,6 @@ function buildMarkdownOnce(
   const htmlCommentGaps = options?.htmlCommentGaps;
   const htmlCommentAfterGaps = options?.htmlCommentAfterGaps;
   let htmlCommentIndex = 0;
-  // Where export marked those it numbered (see `counted`), no other is
-  const marksCounted = mergedContent.some(item => item.type === 'html_comment' && item.counted);
   let lastRenderedHtmlCommentIndex: number | undefined;
   // Whether that comment went in ID syntax, a paragraph (see where it is set)
   let lastHtmlCommentIsParagraph = false;
@@ -20252,7 +20250,7 @@ function buildMarkdownOnce(
       // paragraph to it
       lastHtmlCommentIsParagraph = paragraph || rendered.deferredComments.some(body => body.startsWith('\n'));
       const first = solid[0];
-      const counted = first.type === 'html_comment' && (first.counted ?? !marksCounted);
+      const counted = !(first.type === 'html_comment' && first.counted === false);
       const storedGap = counted ? htmlCommentGaps?.get(htmlCommentIndex) : undefined;
       // A blank line, where export stored none
       if (output.length === 0) documentStartCommentGap = storedGap ?? 1;
