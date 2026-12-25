@@ -5221,9 +5221,18 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
  *  does. A document made by hand could end the block there, and go on with
  *  Markdown that the next export would read. */
 function isInTableBlock(before: string, after: string): boolean {
-  // Nor holds a directive that takes a file in, which export wrote none of
-  if ([before, after].some(html => /^[^\S\n]*(?:<!--\s*(?:embed|include)\s*:|\{\{<[ \t]*include[ \t])/im.test(html))) return false;
   const html = before + '<table><tr><td>x</td></tr></table>' + after.trimEnd();
+  // Nor holds a directive that takes a file in, on lines of its own, which
+  // export wrote none of
+  const restOfLine = /[^\S\n]*(?:\n|$)/y;
+  let close = -1;
+  for (const { index, 1: shortcode } of html.matchAll(/^[^\S\n]*(?:<!--\s*(?:embed|include):|(\{\{<[ \t]*include[ \t][^\n]*>\}\}[^\S\n]*$))/gim)) {
+    if (shortcode) return false;
+    if (close < index) close = html.indexOf('-->', index);
+    if (close === -1) break;
+    restOfLine.lastIndex = close + 3;
+    if (restOfLine.test(html)) return false;
+  }
   const blocks = htmlBlocksIn(html);
   return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length;
 }
