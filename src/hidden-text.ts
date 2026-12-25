@@ -2,16 +2,16 @@
 // Export hides only an HTML comment or the Markdown of an image it couldn't
 // embed, and import writes that in the Markdown as it is. Text made by hand
 // can name a file there that isn't the paper's, which the next export would
-// put in Word. Import says to check any that export wouldn't write,
-// on other lines than a comment's (isOneComment). For the rest, as a comment
-// can come apart by where it is or by one before it, import has export's own
-// parser read what it wrote, and imported-pictures.ts warns of the files it
-// finds.
+// put in Word. Import says to check any on other lines than a comment's, as
+// export writes none (isOneComment). For the rest, as a comment can come apart
+// by where it is or by one before it, import has export's own parser read what
+// it wrote, and imported-pictures.ts warns of the files it finds.
 //
 // Import reads no other file. A data file's is a table or an error, which
 // end a list the same way. A Markdown file it didn't write can leave a list
-// open or not, so it reads the paper both ways. What else such a file has is
-// the author's.
+// open or not, so it reads the paper both ways, and says to check a comment
+// that the list's levels, which it doesn't know, could bring apart. What else
+// such a file has is the author's.
 //
 // A parse can take time in the square of a paragraph, and memory many times
 // the text's, and someone else wrote this text. So the parser skips each
@@ -34,12 +34,12 @@ const IMAGE_START = /!\[|<img/i;
 /** Whether hidden text is as export writes a comment: up to its first -->,
  *  or a block's, up to the end of that line, or one in a paragraph, whose
  *  lines go on past a --->. Import finds what else is on its line, as text a
- *  coauthor typed there, but not what a line break or an indent outside it
- *  does by a file it doesn't read. Word can join several, each after a ZWSP. */
+ *  coauthor typed there, but not what a line break outside it does by a file
+ *  it doesn't read. Word can join several, each after a ZWSP. */
 export function isOneComment(hidden: string): boolean {
   return hidden.split(/(?<=-->)\u200B+(?=<!--)/).every(text => {
     const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2), last = text.lastIndexOf('-->');
-    if (/[\n\t]| {4}/.test(text.slice(0, start))) return false;
+    if (text.lastIndexOf('\n', start) !== -1) return false;
     if (end === -1 || !text.includes('\n', end)) return true;
     let inline = text.indexOf('--', start + 4);
     while (inline !== -1 && text[inline + 2] !== '>') inline = text.indexOf('--', inline + 3);
@@ -76,9 +76,44 @@ type Spend = (steps: number, marks: number) => void;
 /** What no work is enough for: what turns on a file import doesn't read */
 const cannotTell = (spend: Spend) => spend(Infinity, 0);
 
-/** A table in place of one whose file import doesn't read, which can have
- *  revisions, whose ends end one that starts before it */
-const UNREAD_TABLE = '<table><tr><td>++} --} ~~} ==} <<}</td></tr></table>';
+/** What a file import doesn't read can have: CriticMarkup's closing marks,
+ *  as of a revision, which end one that starts before it */
+const UNREAD_MARK = 'manuscript-markdown-unread', UNREAD = UNREAD_MARK + ' ++} --} ~> ~~} ==} <<}';
+const UNREAD_TABLE = '<table><tr><td>' + UNREAD + '</td></tr></table>';
+/** A list that a file import doesn't read can leave open, at each level,
+ *  past any that import writes a list's text at. What comes after it, before
+ *  a paragraph at the margin, goes on with it, so none is indented code. */
+const OPEN_LIST = '- '.repeat(24) + 'x';
+
+/** The column of a line's text */
+function columnOf(line: string): number {
+  let column = 0;
+  for (const space of /^[ \t]*/.exec(line)![0]) column += space === '\t' ? 4 - column % 4 : 1;
+  return column;
+}
+
+/** Whether a comment that goes on with such a list, and not with one that
+ *  import knows, can come apart by its levels, with an image or a file after
+ *  that: one that starts in a line, or has a line before the column it starts
+ *  at. Import indents the lines alike of one that is a list item's. */
+function canComeApart(text: string): boolean {
+  if (!text.includes(OPEN_LIST)) return false;
+  let isInList = false, isAfterBlank = false, isApart = false, comment: number | undefined;
+  for (let from = 0, end = 0; end !== -1; from = end + 1) {
+    end = text.indexOf('\n', from);
+    const line = end === -1 ? text.slice(from) : text.slice(from, end);
+    if (comment === undefined && isAfterBlank && /^[^ \t]/.test(line)) isInList = isApart = false;
+    isAfterBlank = !line.trim();
+    if (line.includes(OPEN_LIST)) isInList = true;
+    if (!isInList) continue;
+    if (comment !== undefined && columnOf(line) < comment) isApart = true;
+    if (isApart && /!\[|<img|\]:|embed|include/i.test(line)) return true;
+    const closed = line.lastIndexOf('-->'), opened = line.indexOf('<!--', closed + 1);
+    if (closed !== -1) comment = undefined;
+    if (opened !== -1 && comment === undefined) comment = line.slice(0, opened).trim() ? Infinity : columnOf(line);
+  }
+  return false;
+}
 const EMBEDDED_TABLE = /<table data-embed-idx="/i;
 /** An embedded table, in CriticMarkup that starts before it */
 const JOINED_TABLE = new RegExp(PARA_PLACEHOLDER + '[^<\\n' + PARA_PLACEHOLDER[0] + ']*<table data-embed-idx="', 'i');
@@ -101,7 +136,7 @@ function imageParser(spend: Spend, found: Found): MarkdownIt {
   };
   const parseBlocks = md.parse.bind(md);
   md.parse = (text, env) => {
-    if (JOINED_TABLE.test(text)) cannotTell(spend);
+    if (JOINED_TABLE.test(text) || canComeApart(text)) cannotTell(spend);
     const tokens = parseBlocks(text, env);
     measure(env);
     return tokens;
@@ -178,7 +213,7 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
       const file = files.get(path);
       if (!file) {
         found.hasOther = true;
-        return closes ? null : Buffer.from('x\n\n- x\n');
+        return closes ? null : Buffer.from(UNREAD + '\n\n' + OPEN_LIST);
       }
       if (file.read || tablesOf === path) spend(0, file.again ??= marksIn(file.text) + file.text.length / 50);
       if (tablesOf !== path) file.read = true;
@@ -197,10 +232,10 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
           return undefined;
         }
         found.hasOther = true;
-        return closes ? UNREAD_TABLE : '';
+        return closes ? UNREAD_TABLE : UNREAD_TABLE + '\n\n' + OPEN_LIST;
       },
       change: (text, spans) => {
-        if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
+        if (EMBEDDED_TABLE.test(text) || text.includes(UNREAD_MARK)) cannotTell(spend);
         // Which looks for a paragraph's or heading's text at each place in its line
         if (spans) for (const line of text.split('\n')) spend(line.length ** 2 / 50, 0);
       },

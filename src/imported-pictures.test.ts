@@ -746,7 +746,43 @@ describe('an imported picture', () => {
     }
   });
 
-  test('after a blank line or an indent outside a comment, which export never writes, is warned of in a list of any width', async () => {
+  test('in a comment that comes apart in a list which a file leaves open is warned of, whatever column its text is at', async () => {
+    put('secret.png', PNG);
+    const embed = '<!-- embed: open.md tables-only=true -->', include = '<!-- include: todo.md -->';
+    for (const [list, paper, ...texts] of [
+      ['1. one\n', 'MARK\n\nTWO\n', include, '   <!-- b\n  ![S](../secret.png) -->'],
+      ['-  one\n', 'MARK\n\nTWO\n', include, '   <!-- b\n  ![S](../secret.png) -->'],
+      ['- a\n', 'MARK\n\nTWO\n', include, '  <!-- b\n![S](../secret.png) -->'],
+      ['- a\n', 'MARK\n\nTWO\n', embed, '  <!-- b\n![S](../secret.png) -->'],
+      ['- - a\n', '1. w\n\n   MARK\n\n   TWO\n', include, '  <!-- b\n\n  ![S](../secret.png) -->'],
+      ['-   a\n', '1. a\n   1. b\n      1. c\n\n         MARK\n\n         TWO\n', include, '     <!-- b\n     ![S](../secret.png)\n-->'],
+    ]) {
+      put('paper/todo.md', '# To do\n\n' + list);
+      put('paper/open.md', '| a |\n| - |\n| 1 |\n\n<table>\n<tr><td>x</td></tr>\n\n' + list);
+      const back = await imported(await plantedAt(await exported(paper), { MARK: texts[0], TWO: texts[1] }));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect({ list, texts, warned: warned.test(back.warnings.join()) }).toEqual({ list, texts, warned: true });
+    }
+    // Nor does one of the author's give a warning, whose lines import indents
+    put('output/x.png', PNG);
+    put('shared/t.md', '| a |\n| - |\n| 1 |\n');
+    for (const comment of ['- a\n\n  EMBED\n\n  <!-- old\n  ![O](../output/x.png) -->\n\n  b', 'EMBED\n\n<!-- old\n\n  ![O](../output/x.png)\n\n- x -->', '- a\n\n  EMBED\n\n  b <!-- ![O](../output/x.png) --> c', '>\t<!-- to do -->', '> [!NOTE]\n> \t<!-- a -->\n> b', '- w\n  \t<!-- c\n  d -->']) {
+      expect((await imported(await exported(comment.replace('EMBED', '<!-- embed: ../shared/t.md tables-only=true -->') + '\n\n![A](https://e.com/a.png)\n'))).warnings).toEqual([]);
+    }
+  });
+
+  test('in a comment with a mark that a file\'s own revision closes is warned of', async () => {
+    put('secret.png', PNG);
+    for (const [open, revision] of [['{++', '{++new++}'], ['{--', '{--old--}'], ['{~~', '{~~old~>new~~}']]) {
+      put('paper/draft.md', '# Notes\n\nA ' + revision + ' word.\n');
+      const docx = await plantedAt(await exported('| Item MARK |\n| - |\n| b |\n\nTWO\n'), { MARK: '<!-- ' + open + ' a\n\n---\n\n![S](../secret.png) -->', TWO: '<!-- include: draft.md -->' });
+      const back = await imported(docx);
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
+  test('after a blank line outside a comment, which export never writes, is warned of in a list of any width', async () => {
     put('secret.png', PNG);
     const image = '<!-- b\n      ![S](../secret.png) -->';
     for (const list of ['1. one\n2. two\n', '-   one\n', '- a\n  - b\n    - c\n']) {
