@@ -2068,15 +2068,19 @@ function beforeCloser(latex: string): string {
 /** Whether the last line of `latex` ends in a comment: has a % after no
  *  backslash or an even run of them, as \\% has, but not \% */
 export function endsInLatexComment(latex: string): boolean {
-  const lineStart = latex.lastIndexOf('\n') + 1;
-  for (let at = lineStart; at < latex.length; at++) {
+  return latexCommentStart(latex, latex.lastIndexOf('\n') + 1) < latex.length;
+}
+
+/** Where the comment in `latex`'s line from `from` starts, or its length */
+export function latexCommentStart(latex: string, from = 0): number {
+  for (let at = from; at < latex.length; at++) {
     const char = latex.charCodeAt(at);
     if (char === 0x5C) at++;
-    else if (char === 0x25) return true;
+    else if (char === 0x25) return at;
     // A change's credit, whose % escapes are its name's
     else if (char === 0x7B) at = Math.max(at, creditAfterChangeAt(latex, at) - 1);
   }
-  return false;
+  return latex.length;
 }
 
 /** `parts`, an environment's rows or a row's cells, joined by `separator`,

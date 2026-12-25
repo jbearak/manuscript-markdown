@@ -41,7 +41,7 @@ const BLOCKS = [
   'x++}\n\n![S](s.png)\n\ny', 'x==}\n\n![S](s.png)\n\ny',
   'x\n\n![S](s.png)\n\n<!-- embed: s.csv -->\n\ny', 'x\r\r![S](s.png)', 'x\n- ![S](s.png)', '\n- ![S](s.png)', 'x\n\t- ![S](s.png)',
   'x\n# ![S](s.png)', 'x\n> ![S](s.png)', 'x\n===\n![S](s.png)', 'x\n![S](s.png)\ny', 'a|b\n-|-\n![S](s.png)|', '```\n![S](s.png)',
-  'x\n<!-- embed: s.csv -->\ny', 'x\n<!--\nembed: s.csv -->\ny', 'x\n{{< include s.md >}}\ny', 'x\n<div>\n<img src="s.png">\n</div>',
+  'x\n<!-- embed: s.csv -->\ny', 'x\n\u00a0<!-- embed: s.csv -->\ny', 'x\n\u3000{{< include s.md >}}\ny', 'x\n<!--\nembed: s.csv -->\ny', 'x\n{{< include s.md >}}\ny', 'x\n<div>\n<img src="s.png">\n</div>',
 ];
 const PLACES: Record<string, string> = {
   'a paragraph': 'A $x$ b.\n', 'a heading': '# A $x$ b\n', 'a list': '- A $x$ b\n  - c $x$ d\n', 'a quote': '> A $x$ b\n', 'an alert': '> [!NOTE]\n> A $x$ b\n',
@@ -67,25 +67,39 @@ test('an equation whose lines go on in its paragraph comes back the same', async
   for (const markdown of [
     '$$\nx % note\n= y\n    - z\n$$\n', 'A $x % note\n= y\n    - z$ b.\n', '$$\nx = a\n\t- b\n$$\n', '$$\nx\n< y\n| z\n--- w\n$$\n',
     'A {++$x\n\n- y$++} b.\n', 'A {==$x\n\ny$==}{>>c<<} b.\n', '$$\nx {++a\n\nb++}\n$$\n', '- A $x\n      - b$ c.\n', '- A\n\n  $$\n  x\n      - b\n  $$\n', '> $$\n> x\n>     - b\n> $$\n',
+    'A $a|b\n-|-$ b.\n', '+---------+-----+\n| A $x    | b   |\n| - y$ b  | c   |\n+---------+-----+\n',
+    // A list item's or a heading's, in a span, whose lines export reads as one
+    ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}', '{++$x\n<!-- c -->$++}'].map(span => start + 'A ' + span + ' b\n')),
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
 });
 
 test('an equation in a heading goes on its line', async () => {
   const { markdown } = await convertDocx(await exported('A $x % note\n= 50\\% y$ b\n===\n\nc\n'));
   expect(markdown).toBe('# A $x = 50\\% y$ b\n\nc\n');
+  // In time linear in its spaces and comments
+  const docx = await exported('# A $x$ b\n');
+  for (const text of ['x' + ' '.repeat(150_000) + 'y\nz', 'x\n' + '% a '.repeat(150_000)]) {
+    const long = await edited(docx, 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + text + '</m:t>'));
+    const start = performance.now();
+    await convertDocx(long);
+    expect(performance.now() - start).toBeLessThan(3_000);
+  }
 });
 
 test('a citation\'s text stays in its paragraph, and is escaped', async () => {
-  const docx = await exported('X [see @a, p. 3 now].\n');
+  const docx = await exported('X [see @a, p. 3 now].\n'), heading = await exported('# X [see @a, p. 3 now].\n');
   for (const [property, text] of [
     ['prefix', 'see <\\u0004img src="s.png">'], ['prefix', 'see <\\u0006img src="s.png">'], ['prefix', 'see <\\u0014img src="s.png">'],
     ['prefix', 'see\\n\\n<!-- embed: s.csv -->\\n\\n'], ['suffix', 'now\\n\\n<img src="s.png">\\n\\n<!-- embed: s.csv -->\\n\\n'], ['suffix', 'now\\r\\r- <img src="s.png">'],
     ['suffix', 'now\\n- a'], ['suffix', 'now\\n<!-- embed: s.csv -->'], ['prefix', 'see\\n{{< include s.md >}}\\nx'],
+    ['suffix', 'q\\ny <img src="s.png"> z\\nw'], ['locator', 'q\\ny <img src="s.png"> z\\nw'],
   ]) {
     const start = '&quot;' + property + '&quot;:&quot;';
     const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace(start, () => start + xmlText(text.replace(/"/g, '\\"')))));
     expect({ text, ...back }).toEqual({ text, markdown: back.markdown, files: [] });
-    expect(back.markdown).toMatch(/^X \[see .*@a.*\]\.\n/m);
+    expect(back.markdown).toMatch(property === 'suffix' && text.startsWith('q') || property === 'locator' ? /^X \[see [^]*@a[^]*\]\.\n/ : /^X \[see .*@a.*\]\.\n/m);
+    const inHeading = await convertDocx(await edited(heading, 'word/document.xml', xml => xml.replace(start, () => start + xmlText(text.replace(/"/g, '\\"')))));
+    expect(inHeading.markdown).toMatch(/^# X \[see .*@a.*\]\.\n/m);
   }
 });
 

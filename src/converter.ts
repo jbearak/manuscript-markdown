@@ -14,7 +14,7 @@ import { randomFillSync } from 'crypto';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
-import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
+import { apartFromCurrency, asXmlNodes, endsInLatexComment, latexCommentStart, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
@@ -321,6 +321,12 @@ const HTML_LIKE_TAG_AT = new RegExp(HTML_LIKE_TAG_RE.source, 'y');
 // Whether export reads the text markedFormatting writes as Markdown: not in
 // an HTML table's cell, which it reads as HTML (see renderHtmlTable)
 let readsMarkdown = true;
+
+// Where the paragraph being written is, for the lines of an equation or a
+// citation in it: in a heading, which a line end ends, in a quote, in a grid
+// table's cell, where a line starts no block, or in a list item, by the
+// indent of its lines (see equationLines, citationText)
+let linesIn: 'heading' | 'quote' | 'cell' | { indent: string } | undefined;
 
 // The run markedFormatting last wrote escaped that is an HTML block as it
 // is, and its escaped text, as it wrote it, which buildMarkdown writes as it
@@ -10864,7 +10870,7 @@ const MATH_FENCE = '$'.repeat(2);
 function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): string {
   const grouped = groupLoneBackticks(source);
   const held = span === 'anchor' ? !grouped.includes('==}') : !!span && revisionSpanHolds('$' + grouped + '$', span);
-  const latex = keepLinesInEquation(grouped, '$', held);
+  const latex = held ? keepLinesInEquation(grouped, '$', true) : equationLines(grouped);
   const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
   return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
 }
@@ -10958,7 +10964,9 @@ function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: 
 
 /** A line that starts with a comment, which can be a directive, or with an
  *  include shortcode */
-const INCLUDE_LINE = /^[ \t]*(?:<!--|\{\{<[ \t]*include[ \t])/;
+const INCLUDE_LINE = /^\s*(?=<!--|\{\{<[ \t]*include[ \t])/;
+/** One that takes a file in, which it does in a CriticMarkup span too */
+const FILE_LINE = /^\s*(?=<!--\s*(?:embed|include)|\{\{<[ \t]*include[ \t])/i;
 
 /** A line that makes a table of the one before it */
 const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
@@ -10980,7 +10988,7 @@ const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
 function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   if (!readsMarkdown || end && !latex.includes('\n')) return latex;
   // A directive is one at any indent, and in a span, but not after an empty group
-  const lines = latex.split('\n').map((line, k) => INCLUDE_LINE.test(line) && (k > 0 || !end) ? '{}' + line.trimStart() : line);
+  const lines = latex.split('\n').map((line, k) => k > 0 || !end ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
   if (inSpan) return lines.join('\n');
   // The lines export's block parse reads: each from a line on through the
   // line ends a CriticMarkup span holds, which it reads as the span's, one
@@ -11002,16 +11010,29 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     if (!read(k).trim()) { lines.splice(starts[k], 1); continue; }
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
-    if (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
-      || end && k === 1 && TABLE_DELIMITER_ROW.test(line)) lines[starts[k]] = '    ' + line;
+    if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
+      || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
   return lines.join('\n');
+}
+
+/** An inline equation's `latex`, its lines as the paragraph it's in needs
+ *  (see linesIn). A list item's lines start at its text, but the renderer
+ *  adds that indent to none that's in its paragraph without it. */
+function equationLines(latex: string): string {
+  if (linesIn === 'heading') return mathOnOneLine(latex);
+  const inContainer = linesIn === 'quote' || typeof linesIn === 'object';
+  const lines = keepLinesInEquation(inContainer ? mathInContainer(latex) : latex, '$');
+  const indent = typeof linesIn === 'object' ? linesIn.indent : '';
+  return indent ? lines.replace(/\n(?=[ \t])/g, '\n' + indent) : lines;
 }
 
 /** An inline equation's `latex` in a heading, which a line end would end, on
  *  one line, without the comments that ran to a line's end */
 function mathOnOneLine(latex: string): string {
-  return latex.replace(/(\\[^])|%[^\n]*(?=\n)/g, (match, escaped?: string) => escaped ? match : '').replace(/\s*\n\s*/g, ' ');
+  if (!latex.includes('\n')) return latex;
+  const lines = latex.split('\n');
+  return lines.map((line, k) => (k < lines.length - 1 ? line.slice(0, latexCommentStart(line)) : line).trim()).filter(line => line).join(' ');
 }
 
 /** An equation's `latex` in a list item or a quote, where a tab before what
@@ -11675,9 +11696,14 @@ function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabel
 }
 
 /** A citation as Markdown, its keys in brackets, as export reads it there
- *  (see syntaxText) */
-function citationText(item: ContentItem & { type: 'citation' }): string {
-  return syntaxText('[' + item.pandocKeys.join('; ') + ']');
+ *  (see syntaxText). In a heading its line ends, which would end that, are
+ *  spaces, but in the span its caller writes around it, a revision's or a
+ *  comment's anchor's (`inAnchor`), as an equation's (see inlineMathMarkdown). */
+function citationText(item: ContentItem & { type: 'citation' }, inAnchor = false): string {
+  const text = syntaxText('[' + item.pandocKeys.join('; ') + ']');
+  if (linesIn !== 'heading' || !/[\r\n]/.test(text)
+    || (inAnchor ? !text.includes('==}') : item.revision && revisionSpanHolds(text, item.revision))) return text;
+  return text.replace(/[\r\n]+/g, ' ');
 }
 
 /** A note reference's or citation's run formatting, kept when highlighted:
@@ -13486,7 +13512,7 @@ function renderInlineRange(
           continue;
         }
         if (seg.type === 'citation') {
-          const citeText = citationText(seg);
+          const citeText = citationText(seg, true);
           [anchorText, anchorSpan] = appendRevised(anchorText, citeText, seg, anchorSpan);
           j++;
           continue;
@@ -14718,7 +14744,15 @@ function tryRenderGridTable(
                 : item)
           : para;
         const cellItems = mergeConsecutiveRuns(withoutHiddenCommentSpace(items));
-        const r = cellSegment(renderInlineSegment(cellItems, comments, ranges.renderOpts, { cell: true }));
+        const outerLinesIn = linesIn;
+        let written: ReturnType<typeof renderInlineSegment>;
+        linesIn = 'cell';
+        try {
+          written = renderInlineSegment(cellItems, comments, ranges.renderOpts, { cell: true });
+        } finally {
+          linesIn = outerLinesIn;
+        }
+        const r = cellSegment(written);
         // Split on newlines within a paragraph (e.g. hard breaks).
         // Strip the backslash of the break that ends each line but the last —
         // grid table cells treat bare newlines as hard breaks, so the
@@ -18604,8 +18638,6 @@ function buildMarkdownOnce(
   // A list item's or its continuation's lines after its first, where it's
   // an HTML block, which has no lazy continuation to keep them in the item
   let listLinePrefix = '';
-  // Up to which item inline equations' lines are as their paragraph needs
-  let mathRead = 0;
   // Whether the last list item's text or continuation is an HTML block that
   // only a blank line ends, which takes in a sublist after it without one
   let listHtmlBlockOpen = false;
@@ -19722,20 +19754,15 @@ function buildMarkdownOnce(
 
     const formsKey = formsKeys[i];
     const forms = (plain.has(formsKey) || lines.changed.has(formsKey)) && !fallback.has(formsKey) ? { used: lines.changed.has(formsKey) } : undefined;
-    if (paragraphHeading || listLinePrefix || quoteLinePrefix) for (mathRead = Math.max(mathRead, i); mathRead < mergedContent.length; mathRead++) {
-      const inline = mergedContent[mathRead];
-      if (isStructuralBoundaryItem(inline)) break;
-      if (inline.type === 'math' && !inline.display && inline.latex.includes('\n')) {
-        // A list item's lines start at its text, but the renderer adds that
-        // indent to none that's in its paragraph without it
-        mergedContent[mathRead] = { ...inline, latex: paragraphHeading ? mathOnOneLine(inline.latex)
-          : quoteLinePrefix ? mathInContainer(inline.latex)
-            : keepLinesInEquation(mathInContainer(inline.latex), '$').replace(/\n(?=[ \t])/g, '\n' + listLinePrefix) };
-      }
+    linesIn = paragraphHeading ? 'heading' : quoteLinePrefix ? 'quote' : listLinePrefix ? { indent: listLinePrefix } : undefined;
+    let rendered: ReturnType<typeof renderInlineRange>;
+    try {
+      rendered = renderInlineRange(mergedContent, i, comments, {
+        stopBeforeDisplayMath: true, nested: paragraphNested, heading: paragraphHeading, ...(quoteLinePrefix ? {} : { listLinePrefix }), forms,
+      }, renderOpts);
+    } finally {
+      linesIn = undefined;
     }
-    const rendered = renderInlineRange(mergedContent, i, comments, {
-      stopBeforeDisplayMath: true, nested: paragraphNested, heading: paragraphHeading, ...(quoteLinePrefix ? {} : { listLinePrefix }), forms,
-    }, renderOpts);
     if (rendered.nextIndex <= i) {
       throw new Error('Invariant violated: renderInlineRange did not advance index');
     }
