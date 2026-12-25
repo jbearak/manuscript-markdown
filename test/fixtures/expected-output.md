@@ -5,3 +5,5 @@
 {==Previous work has established a framework for analysis==}{>>@Alice Reviewer ({{TS3}}) | This framework reference needs updating.<<} [@jones2019urban, p. 110; @smith2020effects]. Further investigation is needed.
 
 Recent developments in energy policy have also been documented [@davis2021advances].
+
+Sources

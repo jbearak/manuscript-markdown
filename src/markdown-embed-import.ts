@@ -19,7 +19,6 @@ export type SectionTable = (item: ContentItem, raw: string) => string | undefine
 
 interface Restored {
   markdown: string;
-  bibliographyHash?: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
   /** The sections' directives, as the files have them */
@@ -160,7 +159,9 @@ function tableInFolder(raw: string, folder: string, paths?: string[]): string | 
  * without escaping, width attributes or the punctuation of a table. */
 export function restoreMarkdownSections(
   metadata: MarkdownEmbeds | null | undefined, content: ContentItem[], notes: ReadonlyMap<string, Note>,
-  render: (sectionTable?: SectionTable) => string,
+  /** All the Markdown, without what a paper kept in its files leaves out,
+   *  as an unlinked bibliography, but where it's kept `inline` */
+  render: (sectionTable?: SectionTable, inline?: boolean) => string,
   available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void,
 ): Restored | undefined {
   // Some editors and document-inspection tools strip custom properties
@@ -183,7 +184,7 @@ export function restoreMarkdownSections(
     tableFolders.clear();
     keptTable = false;
     const warnings = [reason + ' The imported manuscript keeps the sections inline.'];
-    const markdown = render(tableDirective).split('\n').flatMap(line => {
+    const markdown = render(tableDirective, true).split('\n').flatMap(line => {
       // A note's opening marker can share its line with the label.
       const label = /^\[\^[\w-]+\]:/.exec(line)?.[0] ?? '';
       if (SECTION_MARKER.test(line.slice(label.length).trim())) return label ? [label] : [];
@@ -378,7 +379,7 @@ function splitSections(
     parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, directives, bibliographyHash: metadata.bibliographyHash, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, directives, warnings };
 }
 
 /** The CLI and VS Code both choose names before replacing the parent.
