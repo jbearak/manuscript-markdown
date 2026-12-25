@@ -324,7 +324,7 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 }
 
 /** A heading's underline, right after its text, and a line of a quote */
-const UNDERLINE = /^\n? {0,3}(?:=+|-+)[ \t]*(?:\n|$)/;
+const UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*(?:\n|$)/;
 const QUOTE_LINE = /^ {0,3}>/;
 
 /**
@@ -334,19 +334,16 @@ const QUOTE_LINE = /^ {0,3}>/;
  * one goes on to its -->, and a comment in a paragraph's text ends with it.
  * So a <!-- in a paragraph before it, as text, or in a table's attribute, or
  * one that's a whole comment, <!-->, hid it, up to a directive's --> or an
- * arrow. Only one whole in a paragraph or heading of `units`, whose wrap
- * changes nothing out of it, as one over a blank line can, and only where
- * nothing else in the paragraph can pair with what's out of it: in no quote
- * or list item, of `contained`, and with no CriticMarkup in it, nor in
- * `fences`, of two dollar signs, nor where one of those has no other. Not one
- * in code, of `notComments`. Nor one the preview, which ends the paragraph at
- * its display math, would read text beside otherwise than without the wrap: on
- * its last line (see previewEndsMathAt) or the next (see startsABlock), or with
- * emphasis or a line break before it (see splitsInPreview), in an underlined
- * heading, or in a paragraph right after a quote's line, which goes on it.
+ * arrow. Only one that is all of its paragraph, of `units`, so that its wrap
+ * changes no other text, in Word or in the preview, whose display math ends
+ * the paragraph it's in. And in no quote or list item, of `contained`, nor in
+ * an underlined heading, or on a line that goes on a quote's paragraph, nor
+ * where two dollar signs, of `fences`, have no others or have a blank line
+ * between, which the preview pairs otherwise than export. Not one in code, of
+ * `notComments`.
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], contained: readonly ContainedParagraph[]): BareEnvironment[] {
-	if (fences.some(fence => !fence.closed)) return [];
+	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const inContainer = new Set(contained.map(({ start }) => firstEndingAfter(units, start)));
 	const hidden: BareEnvironment[] = [];
 	for (const { start, end } of comments) {
@@ -354,17 +351,12 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
-			if (!source.includes('\\begin{') || overlapsAnyZone(unit.start, unit.end, fences) || CRITIC_MARKUP.test(source)) continue;
+			if (!/^[ \t]*\\begin\{/.test(source) || overlapsAnyZone(unit.start, unit.end, fences)) continue;
 			if (UNDERLINE.test(text.slice(unit.end, unit.end + 1000)) || QUOTE_LINE.test(text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start))) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
-			const environments = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []).filter(({ start, indent, end }) => {
-				const lineEnd = source.indexOf('\n', end);
-				return previewEndsMathAt(source, start + indent, end) && !(lineEnd !== -1 && startsABlock(source, lineEnd + 1));
-			});
-			if (splitsInPreview(source, environments.map(({ start, indent }) => start + indent), environments.map(({ end }) => end))) continue;
-			for (const { indent, contentStart, contentEnd, ...zone } of environments) {
-				hidden.push({ ...moved(zone), indent, contentStart: unit.start + contentStart, contentEnd: unit.start + contentEnd });
-			}
+			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);
+			if (!first || /\S/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)) continue;
+			hidden.push({ ...moved(first), indent: first.indent, contentStart: unit.start + first.contentStart, contentEnd: unit.start + first.contentEnd });
 		}
 	}
 	return hidden;
