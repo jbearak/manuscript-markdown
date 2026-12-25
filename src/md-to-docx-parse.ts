@@ -37,7 +37,7 @@ import { parseImageDimension } from './image-utils';
 import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
-import { DIRECTIVE_VALUE, styleFence } from './style-fence';
+import { styleFence } from './style-fence';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -45,10 +45,10 @@ const ORIENTATION_OPEN_RE = /^<!--\s*(landscape|portrait)\s*-->$/i;
 const ORIENTATION_CLOSE_RE = /^<!--\s*\/(landscape|portrait)\s*-->$/i;
 // The other directives a comment alone in a paragraph is (see directiveRest)
 const TABLE_FONT_SIZE_RE = /^<!--\s*table-font-size:\s*(\d+(?:\.\d+)?)\s*-->$/;
-const TABLE_FONT_RE = new RegExp('^<!--\\s*table-font:' + DIRECTIVE_VALUE);
+const TABLE_FONT_RE = /^<!--\s*table-font:\s*(.+?)\s*-->$/;
 const TABLE_ORIENTATION_RE = /^<!--\s*table-orientation:\s*(landscape|portrait)\s*-->$/i;
-const TABLE_COL_WIDTHS_RE = new RegExp('^<!--\\s*table-col-widths:' + DIRECTIVE_VALUE);
-const TABLE_NUMBER_FORMAT_RE = new RegExp('^<!--\\s*table-(digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE, 'i');
+const TABLE_COL_WIDTHS_RE = /^<!--\s*table-col-widths:\s*(.+?)\s*-->$/;
+const TABLE_NUMBER_FORMAT_RE = /^<!--\s*table-(digits|decimal-mark|digit-grouping):\s*(.+?)\s*-->$/i;
 /** The comment that marks the bibliography's place, which the preview reads too */
 export const REFERENCES_RE = /^<!--\s*(?:references|bibliography)\s*-->$/i;
 const INDENT_RE = /^<!--\s*(no-indent|indent)\s*-->$/i;
@@ -611,15 +611,6 @@ let noteKeyMd: MarkdownIt | undefined;
  *  document's own parse, as a citation's or a note's */
 export function citationTextParser(): MarkdownIt {
   return citationTextMd ??= createMarkdownIt();
-}
-
-/** The blocks that parser reads in `text`, but not what's in them, whose
- *  read can take far longer, as time in the square of a paragraph */
-export function blocksIn(text: string): Token[] {
-  const md = citationTextParser(), tokens: Token[] = [];
-  // As its parse starts
-  md.block.parse(normalizeNewlines(text).replace(/\0/g, '\uFFFD'), md, {}, tokens);
-  return tokens;
 }
 
 /** The parser of a note's key (see noteKeyMd), made once */
@@ -1551,7 +1542,8 @@ export function extractFootnoteDefinitions(markdown: string, onDefinition?: (lab
     for (const line of parsed.split('\n')) {
       starts.push(starts[starts.length - 1] + line.split(LINE_PLACEHOLDER).length + 2 * (line.split(PARA_PLACEHOLDER).length - 1));
     }
-    for (const token of blocksIn(parsed)) {
+    citationTextMd ??= createMarkdownIt();
+    for (const token of citationTextMd.parse(parsed, {})) {
       if ((token.type === 'fence' || token.type === 'html_block') && token.map) {
         for (let k = starts[token.map[0]]; k < starts[token.map[1]]; k++) literal.add(k);
       }
@@ -2686,10 +2678,8 @@ function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
  * (see closingFenceAtEnd), is the one the warnings of directives read.
  * `linkDefinitions` are the document's, which a note body parsed on its own
  * resolves its reference links and images with, after its own definitions.
- * `md` is export's parser, or import's, which skips text it needn't read
- * (see hidden-text.ts).
  */
-export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0, md = createMarkdownIt()): MdToken[] {
+export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0): MdToken[] {
   // Each line end as markdown-it reads it, a \r alone too, so the steps
   // before it, and the lines quotes' and comments' spacing reads, split
   // lines where its token maps do (see newlines.ts): the source's, where
@@ -2699,6 +2689,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     markdown = normalizeNewlines(markdown);
     if (unformatted !== undefined) unformatted = normalizeNewlines(unformatted);
   }
+  const md = createMarkdownIt();
   // Grid tables, quotes without lazy continuation, and bare LaTeX
   // environments, as the orientation scan reads them too
   const blocks = preprocessBlocks(markdown, inNote);
@@ -2947,7 +2938,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   for (let i = anyDirective ? result.length - 1 : -1; i >= 0; i--) {
     transfer(i);
     if (!dropped.has(result[i])) {
-      if (stopsDirectiveScan(result[i], env.references, md)) {
+      if (stopsDirectiveScan(result[i], env.references)) {
         scan.stop = i;
         scan.kept = 0;
       } else if (!isStyleFenceToken(result[i])) {
@@ -2961,7 +2952,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     kept.forEach((token, k) => { result[k] = token; });
   }
 
-  applyCustomStyleSentinels(result, warnings, env.references, md);
+  applyCustomStyleSentinels(result, warnings, env.references);
   if (sectionFolderAt || linkDefinitions) wordSectionPaths(result, sectionFolderAt ?? (() => undefined));
   if (!inNote) attachTableCaptions(result, processedLines);
   annotateBlankAlertLeads(result);
@@ -3064,9 +3055,9 @@ export function isImplicitStyleClose(token: MdToken | undefined): boolean {
 /** Whether an indent directive's scan for its paragraph stops at `token`:
  *  a paragraph Word shows, or a style block on one line of one, or any
  *  block but a paragraph */
-function stopsDirectiveScan(token: MdToken, references: unknown, md: MarkdownIt): boolean {
+function stopsDirectiveScan(token: MdToken, references?: unknown): boolean {
   if (token.type !== 'paragraph' || token.runs.length === 0) return true;
-  const inline = inlineStyleBlock(token, references, md);
+  const inline = inlineStyleBlock(token, references);
   return inline ? showsInWord(inline.content) : showsInWord(token);
 }
 
@@ -3080,13 +3071,13 @@ const inlineStyleBlocks = new WeakMap<MdToken, { style: string; content: MdToken
  *  the paragraph of its content, parsed again to recover inline formatting
  *  (bold, italic, links, etc.), with the document's link definitions
  *  (`references`) for reference links */
-function inlineStyleBlock(token: MdToken, references: unknown, md: MarkdownIt): { style: string; content: MdToken } | undefined {
+function inlineStyleBlock(token: MdToken, references?: unknown): { style: string; content: MdToken } | undefined {
   if (token.type !== 'paragraph' || token.runs.length !== 1 || token.runs[0].type !== 'html_comment') return undefined;
   const known = inlineStyleBlocks.get(token);
   if (known !== undefined) return known ?? undefined;
   const fence = styleFence(token.runs[0].text);
   const match = fence?.kind === 'inline' ? fence : undefined;
-  const runs = match ? convertInlineTokens(md.parseInline(match.content, { references })) : [];
+  const runs = match ? convertInlineTokens(createMarkdownIt().parseInline(match.content, { references })) : [];
   const block = match ? { style: match.style, content: { type: 'paragraph' as const, runs: runs.length > 0 ? runs : [{ type: 'text' as const, text: match.content }] } } : undefined;
   inlineStyleBlocks.set(token, block ?? null);
   return block;
@@ -3104,7 +3095,7 @@ export function showsInWord(token: MdToken): boolean {
 }
 
 /** Convert <!-- style: X --> / <!-- /style --> HTML comments into customStyleOpen/customStyleClose sentinel tokens. */
-export function applyCustomStyleSentinels(tokens: MdToken[], warnings?: string[], references?: unknown, md = citationTextParser()): void {
+export function applyCustomStyleSentinels(tokens: MdToken[], warnings?: string[], references?: unknown): void {
   let activeStyle: string | undefined;
   // A block that opens in another, `outer`, closes it
   const closeOuter = (outer = activeStyle) => {
@@ -3135,7 +3126,7 @@ export function applyCustomStyleSentinels(tokens: MdToken[], warnings?: string[]
     // Single-line inline style: <!-- style: X -->content<!-- /style -->
     // Its content, parsed once for this and the scan for indent
     // directives' paragraphs (see inlineStyleBlock)
-    const inline = fence?.kind === 'inline' ? inlineStyleBlock(tokens[i], references, md) : undefined;
+    const inline = fence?.kind === 'inline' ? inlineStyleBlock(tokens[i], references) : undefined;
     if (inline) {
       closeOuter();
       const styleName = inline.style;
@@ -3786,7 +3777,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
                 // block, where nothing came between them in Word.
                 const next = htmlTables[k + 1];
                 const before = k === 0 ? htmlContent.slice(0, meta.start).replace(/(^|\n)[ \t]*$/, '$1') : '';
-                const after = next ? htmlContent.slice(meta.end, next.start).replace(/(^|\n)[ \t]*$/, '$1') : htmlContent.slice(meta.end).trimEnd();
+                const after = next ? htmlContent.slice(meta.end, next.start).replace(/(^|\n)[ \t]*$/, '$1') : htmlContent.slice(meta.end).replace(/\s+$/, '');
                 if ((/\S/.test(before + after) || (next && after)) && !sharedOpener && !wrappedLatex) tableToken.tableHtmlAround = [/\S/.test(before) ? before : '', after];
                 result.push(tableToken);
               }

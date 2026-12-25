@@ -46,13 +46,6 @@ export const TOO_MUCH_EMBED_INPUT = 'the document\u2019s embeds would read more 
  *  largest embed file (MAX_EMBED_FILE_BYTES) holds, near enough */
 export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
 
-/** An embed's HTML with what marks CriticMarkup and math as references, and
- *  \uE000, of critic-markup.ts's placeholders, which its cells and attributes
- *  read alike. The steps before the parse look for those across the paper, so a
- *  price in a table could pair with a $ outside it, or a mark there end a change. The
- *  number step's own text too, as a currency from an Excel format. */
-export const withoutMarks = (html: string) => html.replace(/[$\\{}\uE000]|~(?=>)/g, mark => '&#' + mark.charCodeAt(0) + ';');
-
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
 export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
 

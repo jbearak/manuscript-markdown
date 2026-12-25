@@ -99,7 +99,7 @@ Use the following form for a shared table file, including in manuscripts written
 <!-- embed: shared/standard-table.md tables-only=true -->
 ```
 
-With `tables-only=true`, only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. An HTML table there can have blank lines, which aren't kept. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. A link in a pipe or grid cell can use a reference definition anywhere in the embedded file ([CommonMark §4.7](https://spec.commonmark.org/0.31.2/#link-reference-definitions)). Only the tables appear in the document. The editor reports other content, including reference definitions, as information.
+With `tables-only=true`, only table content (pipe tables, Pandoc grid tables, HTML tables) and table directives (`table-font-size`, `table-font`, `table-orientation`, `table-col-widths`, `table-digits`, `table-decimal-mark`, `table-digit-grouping`) are included from the embedded file. Grid tables support multi-line cells but not merged cells; use an HTML table with `colspan` or `rowspan` for spans. A link in a pipe or grid cell can use a reference definition anywhere in the embedded file ([CommonMark §4.7](https://spec.commonmark.org/0.31.2/#link-reference-definitions)). Only the tables appear in the document. The editor reports other content, including reference definitions, as information.
 
 Cell content is rendered as plain Markdown only — Manuscript-specific syntax such as CriticMarkup, citations, and math is not processed within embedded `.md` tables. If a pipe or grid cell contains a Markdown image, the preview and Word export show the cell’s Markdown, including the alt text and image path. Word export cannot place images in embedded HTML tables.
 
@@ -344,4 +344,4 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Table not found (.rds) | Error | `it has no table "<name>"`, with the names it has |
 | R isn’t allowed to run, or can’t read the .rds file | Error | Why, and what to do |
 | R is still reading the .rds file | Info | `Reading <file> with R…` |
-| The document's embedded tables exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |
+| The document's embeds exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |

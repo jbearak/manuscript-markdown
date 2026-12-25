@@ -288,11 +288,7 @@ When importing a Word document, the converter:
 
 A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in an Image Folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each, so if yours is the one you want, change the path back. It never replaces a file, writes outside the paper's folder, or points a picture at a file outside it that isn't the one in the Word document.
 
-Hidden text in a Word document can also hold an image's Markdown with no picture, as export writes for an image it can't embed. Import keeps that Markdown, and warns if its file is missing or outside the paper's folder, as the next export would copy that file into Word. It warns too of a hidden `<!-- include: ... -->` or `<!-- embed: ... -->` that names a file outside the folder, also through a symbolic link in it.
-
-Export hides only comments and the Markdown of images. If hidden text includes a Markdown file that's there by now and a hidden comment has an image, import asks you to check it, as what's in the file could bring the image out of the comment. It asks that too if a document hides too much text to look through, or if it hides an image, has a table embedded from a Markdown file, and hides other text on the lines before or after a comment.
-
-Hidden text that the next export wouldn't read, as an image in an HTML comment of yours, gets no warning. But a coauthor's edit can bring one out of its comment. If they add or delete the paragraph break right before a comment of several lines with changes tracked, import writes the comment on the line of the paragraph before, where a blank line ends it, so the next export shows the rest of it. The same happens where a Word comment starts at your hidden one, as import writes its `{#1}` there. Import then warns of an image outside the folder in it. Put the comment back at the start of a line.
+Hidden text in a Word document can also hold an image's Markdown with no picture, as export writes for an image it can't embed. Import keeps that Markdown, also after a hidden HTML comment, and warns if its file is missing or outside the paper's folder, as the next export would copy that file into Word. An image that is only commented out gets no warning.
 
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 

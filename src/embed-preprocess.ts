@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
@@ -21,7 +21,6 @@ import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
-import { DIRECTIVE_VALUE } from './style-fence';
 
 const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
@@ -104,10 +103,6 @@ export interface EmbedResolver {
    *  there's none (see rds-values.ts); undefined where the file isn't
    *  there. Without this, R is off. */
   rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
-  /** For import (see hidden-text.ts): HTML in place of a table whose file it
-   *  doesn't read, and a look at each change's text, before it's put in each
-   *  file it `spans` (see changesAcrossSections) */
-  unread?: { table(directive: EmbedDirective, absolutePath: string): string | undefined; change(text: string, spans: boolean): void; identity(absolutePath: string): string; tooMuch(): void };
 }
 
 /** The Markdown file and the line in it, from 0, that a line of the
@@ -141,7 +136,7 @@ export interface EmbedOptions {
   origins?: LineOrigin[];
 }
 
-/** What a document's tables, or its sections, may still do: write `left` cells and line
+/** What a document's embeds may still do: write `left` cells and line
  *  breaks, read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given),
  *  and write `text` characters of Markdown and cell text (MAX_DOCUMENT_EMBED_TEXT) */
 export interface EmbedBudget {
@@ -156,7 +151,6 @@ export interface EmbedBudget {
  *  one a file at that limit thousands of times */
 export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
 const TOO_MANY_CELLS = 'the document’s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks';
-const TOO_MANY_LINES = 'the document’s sections would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' line breaks';
 
 // ---------------------------------------------------------------------------
 // Directive parsing
@@ -397,7 +391,7 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   if (source) {
     attrs += ' data-mm-kind="' + escapeHtml(source.kind) + '"';
     if (source.rawValue !== undefined) attrs += ' data-mm-raw="' + source.rawValue + '"';
-    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat).replace(/[\r\n]/g, end => '&#' + end.charCodeAt(0) + ';') + '"';
+    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat) + '"';
   }
   return attrs;
 }
@@ -441,7 +435,7 @@ function renderRuns(runs: HtmlTableRun[], countBreaks: (text: string) => void): 
 // Embed preprocessing
 // ---------------------------------------------------------------------------
 
-const TABLE_DIRECTIVE_RE = new RegExp('^<!--\\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE);
+const TABLE_DIRECTIVE_RE = /^<!--\s*table-(font-size|font|orientation|col-widths|digits|decimal-mark|digit-grouping):\s*.+?\s*-->$/;
 const TABLE_START = /^<table(?=[\s>]|$)/i;
 
 /**
@@ -659,8 +653,8 @@ function sectionProse(text: string, indent: string): Array<{ from: number; to: n
  * file. A boundary is between lines in preview and a hidden line of its
  * own in Word. Joining that line into the revision would print its ID.
  * Keep all line ends for preview scroll sync and file-relative links. */
-function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean, onChange?: (text: string, spans: boolean) => void): string {
-  if (!boundaries.length && !onChange || !src.includes('{')) return src;
+function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
+  if (!boundaries.length || !src.includes('{')) return src;
   const state = { src: maskFrontmatter(src), posMax: src.length };
   const starts = criticSpanStarts(state.src);
   if (!starts.length) return src;
@@ -677,9 +671,7 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     const span = criticSpanAt(state, start);
     if (!span || !('contentStart' in span) || start < copied) continue;
     while (next < cuts.length && cuts[next].start < span.contentStart) next++;
-    const spans = next < cuts.length && cuts[next].start < span.contentEnd;
-    onChange?.(src.slice(start, span.end), spans);
-    if (!spans) continue;
+    if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
 
     const parts: { from: number; to: number }[] = [];
     let from = span.contentStart, indent = '';
@@ -758,8 +750,8 @@ function fileIdentity(path: string): string | undefined {
 /**
  * Assemble one manuscript. A table has its own index for import. Every
  * line of a Markdown section (including its children) belongs to the
- * directive's line in the parent for preview scroll sync. All tables share
- * one budget, and all sections another, including embeds in notes.
+ * directive's line in the parent for preview scroll sync. All reads share
+ * the document's budget, including embeds in notes.
  */
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
@@ -781,7 +773,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   // reads fresh files. A workbook's cells take about as much as its bytes,
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
-    resolver, budget, sections: { ...budget }, maxDtaFileSize: options?.maxDtaFileSize,
+    resolver, budget, maxDtaFileSize: options?.maxDtaFileSize,
     active: new Set(), markdownCount: 0, addedBlockEnds: 0,
     workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
   };
@@ -866,7 +858,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
-          const { output, cells } = tagEmbeddedTables(MARKDOWN_FILE_RE.test(directive.path) ? loaded.html : asOneBlock(loaded.html), index, directive.path);
+          const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
           if (cells > budget.left) {
             // None of this file's rendered text enters the document.
             budget.text = textBefore;
@@ -874,7 +866,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : withoutMarks(output);
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output;
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
@@ -889,7 +881,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   for (const label of duplicates) warnings.push('The paper defines [^' + label + '] more than once. Only the last definition is used.');
   sourceLines.push(lineCount(source));
   let output = result.join('\n');
-  if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown, resolver.unread?.change);
+  if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown);
   // An initial thematic break from a section can look like YAML once
   // another section supplies a closing rule. Four dashes stay a rule.
   if (!frontmatterRange(source)) {
@@ -902,11 +894,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
 interface EmbedContext {
   resolver: EmbedResolver;
   maxDtaFileSize?: number;
-  /** What tables may still do, and sections, of which it's also the input of
-   *  each Markdown file, so that which export reads doesn't turn on the data
-   *  files, which import doesn't read (see hidden-text.ts) */
   budget: EmbedBudget;
-  sections: EmbedBudget;
   workbooks: LruCache<string, CachedWorkbook>;
   active: Set<string>;
   markdownCount: number;
@@ -966,20 +954,15 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
 }
 
 function errorHtml(message: string): string {
-  // On one line, as a table's name in the file can have more
-  return '<p><strong>' + withoutMarks(escapeHtml(message.replace(/[\r\n]+/g, ' '))) + '</strong></p>';
+  return '<p><strong>' + escapeHtml(message) + '</strong></p>';
 }
 
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
 
 function resolveEmbed(context: EmbedContext, documentPath: string, directive: EmbedDirective): ResolvedEmbed {
-  const { resolver, workbooks, active, maxDtaFileSize } = context;
+  const { resolver, budget, workbooks, active, maxDtaFileSize } = context;
   const full = isMarkdownEmbed(directive);
-  const budget = full ? context.sections : context.budget;
-  if (full && ++context.markdownCount > MAX_MARKDOWN_EMBEDS) {
-    resolver.unread?.tooMuch();
-    return embedError(directive, 'too many Markdown sections');
-  }
+  if (full && ++context.markdownCount > MAX_MARKDOWN_EMBEDS) return embedError(directive, 'too many Markdown sections');
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
   // isForeignNetworkPath)
@@ -1001,23 +984,17 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   if (target && !target.toLowerCase().endsWith(ext)) {
     return embedError(directive, 'it links to a file that isn’t ' + ext);
   }
-  const identity = full ? resolver.unread?.identity(absolutePath) ?? target ?? resolve(absolutePath) : undefined;
+  const identity = full ? target ?? resolve(absolutePath) : undefined;
   if (identity !== undefined) {
-    if (!active.size) active.add(resolver.unread?.identity(documentPath) ?? fileIdentity(documentPath) ?? resolve(documentPath));
+    if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
-    if (active.size > MAX_MARKDOWN_DEPTH) {
-      resolver.unread?.tooMuch();
-      return embedError(directive, 'Markdown includes are nested too deeply');
-    }
+    if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
   }
-  const unread = full ? undefined : resolver.unread?.table(directive, absolutePath);
-  if (unread !== undefined) return { html: unread };
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
   // the largest .dta, where a setting allows a larger one
-  const inputs = MARKDOWN_FILE_RE.test(directive.path) ? context.sections : budget;
-  const input = { left: inputs.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, inputs === context.sections ? 0 : 2 * (maxDtaFileSize ?? 0)) };
+  const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (maxDtaFileSize ?? 0)) };
   const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
@@ -1073,17 +1050,11 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
         const body = markdown.slice(bodyStart);
         if (identity === undefined) return { html: resolveMdTables(body, text), absolutePath };
-        if (body.length > text.left) {
-          resolver.unread?.tooMuch();
-          throw new Error(TOO_MUCH_EMBED_TEXT);
-        }
+        if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
         // Each line needs a source map entry. Count before splitting so
         // even a file of just newlines fits the same document budget.
         const breaks = lineCount(body) - 1;
-        if (breaks > budget.left) {
-          resolver.unread?.tooMuch();
-          throw new Error(TOO_MANY_LINES);
-        }
+        if (breaks > budget.left) throw new Error(TOO_MANY_CELLS);
         budget.left -= breaks;
         text.left -= body.length;
         const end = closingBlockAtEnd(body);
@@ -1100,7 +1071,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);
   } finally {
-    inputs.input = input.left;
+    budget.input = input.left;
     budget.text = text.left;
   }
 }
@@ -1114,18 +1085,6 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   const headerCount = directive.headers ?? 1;
   const meta = csvToHtmlTableMeta(rows, headerCount);
   return renderHtmlTable(meta, text);
-}
-
-/** A table's HTML as one block (CommonMark §4.6), without its blank lines, as
- *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
- *  its first that could be a pipe table's delimiter row on that line. Otherwise
- *  its tags show as text, and a list in it takes in what's after it in the
- *  document. */
-function asOneBlock(html: string): string {
-  const lines = normalizeNewlines(html).split('\n').filter(line => /[^ \t]/.test(line));
-  let first = 1;
-  while (first < lines.length && /^[-:| \t]+$/.test(lines[first])) first++;
-  return [lines.slice(0, first).join(' '), ...lines.slice(first)].join('\n');
 }
 
 /**
@@ -1157,7 +1116,7 @@ function resolveMdTables(content: string, text: { left: number }): string {
       if (block.directives.length > 0) {
         outputParts.push(block.directives.join('\n'));
       }
-      outputParts.push(asOneBlock(html));
+      outputParts.push(html);
     }
   }
 

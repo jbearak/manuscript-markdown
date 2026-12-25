@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -127,8 +127,8 @@ function makeTestResolver(files: Record<string, string | Uint8Array>): EmbedReso
 }
 
 describe('preprocessEmbeds', () => {
-  it('counts the lines and text of nested sections in one budget, and tables in another', () => {
-    const parent = '<!-- embed: last.csv -->\n\n<!-- embed: last.csv -->\n\n<!-- include: intro.md -->\n\n<!-- embed: last.csv -->\n\n<!-- embed: last.csv -->';
+  it('counts the lines and text of nested sections in the same budget as tables', () => {
+    const parent = '<!-- include: intro.md -->\n\n<!-- embed: last.csv -->';
     const first = 'Intro.\n\n<!-- embed: part.md -->';
     const resolver = makeTestResolver({
       '/doc/intro.md': first, '/doc/part.md': 'This\nwill\nnot fit.', '/doc/last.csv': 'End.',
@@ -137,20 +137,10 @@ describe('preprocessEmbeds', () => {
     const output = preprocessEmbeds(parent, resolver, '/doc/paper.md', { cellBudget });
     expect(output).toContain('Intro.');
     expect(output).toContain('could not embed part.md');
-    expect(output.match(/End\./g)).toHaveLength(3);
-    expect(output.match(/could not embed last\.csv.*cells and line breaks/g)).toHaveLength(1);
-    expect(cellBudget.left).toBe(0);
-    expect(cellBudget.text).toBe(100 - 3 * 'End.'.length);
-  });
-
-  it('reads a Markdown file\'s tables whatever data files are as large as', () => {
-    const resolver = makeTestResolver({ '/doc/data.csv': 'a,b,c,d', '/doc/t.md': '| End. |\n| - |\n' });
-    const markdown = '<!-- embed: data.csv -->\n\n<!-- embed: data.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: t.md tables-only=true -->';
-    const output = preprocessEmbeds(markdown, resolver, '/doc/paper.md', { cellBudget: { left: 100, input: 16 } });
+    expect(output).toContain('cells and line breaks');
     expect(output).toContain('End.');
-    expect(output).not.toContain('could not embed data.csv');
-    // But no more of such files than they may be
-    expect(output.match(/could not embed t\.md/g)).toHaveLength(1);
+    expect(cellBudget.left).toBe(0);
+    expect(cellBudget.text).toBe(100 - first.length - 'End.'.length);
   });
 
   it('reads no file of a format none reads, nor one larger than its limit', () => {
@@ -735,34 +725,6 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     expect(result).toContain('<br>');
   });
 
-  it('keeps an HTML table with blank lines in one block, which ends a list in it', () => {
-    const resolver = makeTestResolver({
-      '/doc/table.md': '<table>\n<tr><td>\n\n1. one\n \t\n</td><td>b</td></tr>\n\n</table>\n\n<TABLE><tr><td>c</td></tr>\n\n</TABLE>\n',
-    });
-    expect(preprocessEmbeds('a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', resolver, '/doc/file.md')).toBe(
-      'a\n\n<table data-embed-idx="0">\n<tr><td>\n1. one\n</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
-  });
-
-  it.each([
-    ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a\n- one</td></tr></tbody></table>'],
-    ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b\n1. c</td>\n</tr>\n</tbody>\n</table>'],
-    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b --- | --- ---\n- c</td></tr></table>'],
-  ])('keeps %s in one block', (_what, file, table) => {
-    expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
-  });
-
-  it('writes the marks of CriticMarkup and math in a table or an error as references', () => {
-    const resolver = makeTestResolver({ '/doc/t.csv': 'a\n$5 {++b++} \\end{align}\uE000\n', '/doc/t.md': '<table title="{>>"><tr><td title="~>">$x$</td></tr></table>\n' });
-    expect(preprocessEmbeds('<!-- embed: t.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: x$.csv -->\n', resolver, '/doc/file.md')).toBe(
-      '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#36;5 &#123;++b++&#125; &#92;end&#123;align&#125;&#57344;</td></tr></tbody></table>\n\n'
-      + '<table data-embed-idx="1" title="&#123;>>"><tr><td title="&#126;>">&#36;x&#36;</td></tr></table>\n\n<p><strong>Error: could not embed x&#36;.csv \u2014 file not found</strong></p>\n');
-  });
-
-  it('writes a number format\'s line ends as references', () => {
-    const cell = { text: '1', runs: [{ type: 'text' as const, text: '1' }], source: { kind: 'number' as const, sourceFormat: '0.0\n\r\n"- x"' } };
-    expect(renderHtmlTable({ rows: [{ header: false, cells: [cell] }] } as unknown as Parameters<typeof renderHtmlTable>[0])).toContain('data-mm-format="0.0&#10;&#13;&#10;&quot;- x&quot;"');
-  });
-
   it('returns empty for .md with no tables', () => {
     const resolver = makeTestResolver({
       '/doc/notatble.md': '# Just a heading\n\nSome text.\n',
@@ -1105,9 +1067,7 @@ describe('the text a document embeds', () => {
     expect(out).toContain(last);
     expect(cellBudget.left).toBe(0);
     expect(cellBudget.text).toBe(0);
-    // A Markdown file's is apart from data files'
-    if (ext === 'md') expect(cellBudget.input).toBe(100_000 - 66);
-    else expect(cellBudget.input).toBeLessThan(100_000 - 66);
+    expect(cellBudget.input).toBeLessThan(100_000 - 66);
   });
 
   it('refuses a workbook whose shared string fills more than 64 million characters', () => {
@@ -1184,7 +1144,7 @@ describe('an embed on another machine', () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     try {
       const out = preprocessEmbeds('<!-- embed: \\\\evil\\s\\a.csv -->\n\n<!-- embed: \\\\team\\docs\\b.csv -->\n', resolver, '\\\\team\\docs\\paper.md');
-      expect(out).toContain('could not embed &#92;&#92;evil&#92;s&#92;a.csv \u2014 it is on another machine');
+      expect(out).toContain('could not embed \\\\evil\\s\\a.csv \u2014 it is on another machine');
       expect(read).toEqual(['\\\\team\\docs\\b.csv']);
     } finally {
       Object.defineProperty(process, 'platform', platform);
