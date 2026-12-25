@@ -16,7 +16,8 @@ const write = (name: string, text: string) => {
 const run = async (...args: string[]) => {
   out = [];
   err = [];
-  process.argv = ['node', 'cli.js', path.join(dir, args[0]), ...args.slice(1)];
+  // A section on its own is given the paper's folder, which is no project
+  process.argv = ['node', 'cli.js', path.join(dir, args[0]), ...args.slice(1), ...args[0].startsWith('parts/') ? ['--root', dir] : []];
   // The paths it prints, without the folder's
   try { await main(); } catch (error) { err.push((error as Error).message); }
   return err.join('\n').replaceAll(dir + path.sep, '').replaceAll('\\', '/');
@@ -390,6 +391,20 @@ describe('a section with values files of its own', () => {
     paper('---\nvalues: ../paper.md\n---\n\n<!-- include: t.md -->\n');
     write('parts/t.md', '---\nvalues: ../data/m.csv digits=2\n---\n\n{{< var r.estimate >}}\n');
     expect(await run('parts/s.md')).toEndWith('Write values: ../paper.md to use the paper\'s.');
+  });
+
+  test('is said not to be compared where they are outside the paper\'s project', async () => {
+    write('paper/m.csv', 'term,estimate\nr,0.2149\n');
+    write('out/m.csv', 'term,estimate\nr,0.3\n');
+    write('out/other.md', '---\nvalues: m.csv\n---\n');
+    write('paper/paper.md', '---\nvalues: m.csv digits=1\n---\n\n<!-- include: parts/s.md -->\n');
+    for (const named of ['../../out/m.csv', '../../out/other.md']) {
+      write('paper/parts/s.md', '---\nvalues: ' + named + '\n---\n\n{{< var r.estimate >}}\n');
+      const why = 'paper/parts/s.md:2:1: ' + (named.endsWith('.csv') ? 'Values file ' : '') + named + ' is outside the project, so it wasn\'t read. To use it, pass --root with a folder it is in.';
+      expect(await run('paper/paper.md', '--force')).toBe('Warning: ' + why);
+      expect(await run('paper/paper.md', '--force', '--strict')).toContain(why);
+      expect(await run('paper/paper.md', '--force', '--root', dir)).toContain('1 value here shows otherwise in paper.md');
+    }
   });
 
   test('is compared where it names another paper', async () => {
