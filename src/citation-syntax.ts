@@ -513,35 +513,6 @@ function noteFollows(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: numb
   return note !== undefined && !references?.[state.md.utils.normalizeReference('^' + note.label)];
 }
 
-// The ] of each [ in a state's text, by where the [ is, found once for it
-const bracketPairs = new WeakMap<object, { src: string; posMax: number; pairs: Map<number, number> }>();
-
-/** Whether a link with its address in ( ) is at `start`, right after a
- *  citation with a prefix, as in [see @a][text](url), and its text isn't a
- *  link reference's label, which names the link of the brackets before it.
- *  The text ends at the ] of its [, past escapes, code and equations. Where
- *  a tag or CriticMarkup in it holds a ] of its own, it may read as no link,
- *  and the citation as text, as before. */
-function linkFollows(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number): boolean {
-  const ahead = lookaheadOf(state), { src, posMax } = ahead.state;
-  let known = bracketPairs.get(state);
-  if (!known || known.src !== src || known.posMax !== posMax) {
-    const pairs = new Map<number, number>(), open: number[] = [];
-    for (let pos = 0; pos < posMax;) {
-      const ch = src.charAt(pos);
-      if (ch === '[') open.push(pos);
-      else if (ch === ']' && open.length > 0) pairs.set(open.pop()!, pos);
-      const next = ch === '[' || ch === ']' ? -1 : lookaheadStep(ahead, pos);
-      pos = next === -1 ? pos + 1 : next;
-    }
-    bracketPairs.set(state, known = { src, posMax, pairs });
-  }
-  const close = known.pairs.get(start);
-  const references = state.env?.references as Record<string, unknown> | undefined;
-  return close !== undefined && src.charAt(close + 1) === '(' && linkAfter(ahead.state, start + 1, close)
-    && !references?.[state.md.utils.normalizeReference(src.slice(start + 1, close))];
-}
-
 /** The ] that ends the brackets the [ at `start` opens where they read as
  *  a citation, whatever its keys, or -1 */
 function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: number, inLink: boolean): number {
@@ -559,7 +530,7 @@ function bracketEnd(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: numbe
     if (open !== -1 && open < endPos) return -1;
     const rawContent = state.src.slice(start + 1, endPos);
     const after = state.src.charAt(endPos + 1);
-    if (after === '(' || after === '[' && !citationFollows(state, endPos + 1) && (inLink || !noteFollows(state, endPos + 1)) && !linkFollows(state, endPos + 1)) return -1;
+    if (after === '(' || after === '[' && !citationFollows(state, endPos + 1) && (inLink || !noteFollows(state, endPos + 1))) return -1;
     // Likewise a shortcut reference link. markdown-it has already consumed its
     // `[label]: url` definition, so a citation here would drop the URL.
     const references = state.env?.references as Record<string, unknown> | undefined;

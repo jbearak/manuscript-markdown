@@ -1260,7 +1260,6 @@ describe('citation lookups outside literal text', () => {
 		['a nested citation after an escaped opener', '\\[@literal [@real]]'],
 		['a link', '[follow @jane](https://example.org) [@real]'],
 		['a reference link', '[follow @jane][site] [@real]\n\n[site]: https://example.org'],
-		['one before a link', '[see @real][jane](url)'],
 		['a prefixed one before a note in a link', '[a [see @jane][^1] b](url) [see @real][^1]\n\n[^1]: n'],
 		['one in a change in a link', '[a {++[see @jane][^1]++}](url) and [b][^1] [see @real][^1]\n\n[^1]: n'],
 		['one in a reference link', '[a [see @jane][^1]][site] [see @real][^1]\n\n[^1]: n\n\n[site]: https://example.org'],

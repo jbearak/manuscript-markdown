@@ -610,7 +610,6 @@ describe('Syntax grammar citation keys', () => {
     ['a note\'s reference', '[see @a][^1]', true],
     ['another citation', '[see @a][@b]', true],
     ['another citation, its author left out', '[see @a][-@b]', true],
-    ['a link', '[see @a][x](u)', true],
     ['a link reference\'s label', '[see @a][x]', false],
     ['a ^ and a label no note can have', '[see @a][^not a note]', false],
     ['a link\'s address', '[see @a](u)', false],
