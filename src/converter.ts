@@ -325,10 +325,23 @@ const HTML_LIKE_TAG_AT = new RegExp(HTML_LIKE_TAG_RE.source, 'y');
 let readsMarkdown = true;
 
 // Where the paragraph being written is, for the lines of an equation or a
-// citation in it: in a heading, which a line end ends, in a quote, in a grid
-// table's cell, where a line starts no block, or in a list item, by the
-// indent of its lines (see equationLines, citationText)
-let linesIn: 'heading' | 'quote' | 'cell' | { indent: string } | undefined;
+// citation in it: in a heading, which a line end ends, in a grid table's
+// cell, where a line starts no block, or in a quote or a list item, by the
+// column their text starts at, and the indent of an item's lines, a quote's
+// '' (see equationLines, citationText)
+let linesIn: 'heading' | 'cell' | { indent: string; column: number } | undefined;
+/** Whether what's written goes in the span of a comment's anchor, {==...==},
+ *  whose lines export reads as one, too (see anchored) */
+let inAnchor = false;
+/** What `render` writes for a comment's anchor */
+function anchored<T>(render: () => T): T {
+  inAnchor = true;
+  try {
+    return render();
+  } finally {
+    inAnchor = false;
+  }
+}
 
 // The run markedFormatting last wrote escaped that is an HTML block as it
 // is, and its escaped text, as it wrote it, which buildMarkdown writes as it
@@ -10921,6 +10934,11 @@ function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): str
   });
 }
 
+/** The span an equation in a link, a highlight or emphasis goes in with it */
+function spanAround(item: ContentItem & { type: 'math' }): RevisionInfo | 'anchor' | undefined {
+  return item.revision ?? (inAnchor ? 'anchor' : undefined);
+}
+
 /** An equation as `write` writes its `latex` between its fences, with each $
  *  of its comments (% note) escaped where one would end it before */
 function mathToItsEnd(latex: string, write: (latex: string) => string): string {
@@ -10977,16 +10995,22 @@ function headingEquationAt(segment: ContentItem[], k: number): string | undefine
  *  would go into the equation, and in \text{} into its text, more on each
  *  trip, but takes a quote's off (see stripQuoteContinuationPrefixes). */
 function linesInContainer(block: string, prefix: string, first = prefix): string {
-  const spans = criticPayloadRanges(block).sort(([a], [b]) => a - b);
   const quote = /^.*>[ ]?/.exec(prefix)?.[0] ?? '';
+  return first + linesOutOfSpans(block, (line, inSpan) => (inSpan ? quote : prefix) + line);
+}
+
+/** `text` with each line after its first as `write` gives it, which knows
+ *  whether it starts in a CriticMarkup span */
+function linesOutOfSpans(text: string, write: (line: string, inSpan: boolean) => string): string {
+  const spans = criticPayloadRanges(text).sort(([a], [b]) => a - b);
   // A line starts in a span where the furthest any span that starts before
   // it reaches is the line's start or past it, in one pass over the spans
   let at = 0, next = 0, reach = -Infinity;
-  return block.split('\n').map((line, k) => {
+  return text.split('\n').map((line, k) => {
     for (; next < spans.length && spans[next][0] < at; next++) reach = Math.max(reach, spans[next][1]);
-    const inSpan = k > 0 && at <= reach;
+    const inSpan = at <= reach;
     at += line.length + 1;
-    return (k === 0 ? first : inSpan ? quote : prefix) + line;
+    return k === 0 ? line : write(line, inSpan);
   }).join('\n');
 }
 
@@ -11056,7 +11080,7 @@ const STARTS_LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   if (!readsMarkdown || end && !latex.includes('\n')) return latex;
   // A directive is one at any indent, and in a span, but not after an empty group
-  const lines = latex.split('\n').map((line, k) => (k > 0 || !end) && (inSpan || !COMMENT_IN_PARAGRAPH.test(line) || holdsDirective(line)) ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
+  const lines = latex.split('\n').map((line, k) => (k > 0 || !end) && linesIn !== 'cell' && (inSpan || !COMMENT_IN_PARAGRAPH.test(line) || holdsDirective(line)) ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
   // Export takes a note's definition out before it reads the span
   if (inSpan) return lines.map((line, k) => (k > 0 || !end) && STARTS_NOTE.test(line) ? '    ' + line : line).join('\n');
   // The lines export's block parse reads: each from a line on through the
@@ -11082,7 +11106,7 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
     if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
-      || STARTS_BEFORE_PARAGRAPHS.test(line) || typeof linesIn === 'object' && STARTS_LIST_ITEM.test(line)
+      || STARTS_BEFORE_PARAGRAPHS.test(line) || typeof linesIn === 'object' && linesIn.indent && STARTS_LIST_ITEM.test(line)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
   return lines.join('\n');
@@ -11093,10 +11117,10 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
  *  adds that indent to none that's in its paragraph without it. */
 function equationLines(latex: string): string {
   if (linesIn === 'heading') return mathOnOneLine(latex);
-  const inContainer = linesIn === 'quote' || typeof linesIn === 'object';
-  const lines = keepLinesInEquation(inContainer ? mathInContainer(latex) : latex, '$');
+  const lines = keepLinesInEquation(typeof linesIn === 'object' ? mathInContainer(latex, linesIn.column) : latex, '$');
   const indent = typeof linesIn === 'object' ? linesIn.indent : '';
-  return indent ? lines.replace(/\n(?=[ \t])/g, '\n' + indent) : lines;
+  // But one in a span in the equation, whose indent export keeps as text
+  return indent ? linesOutOfSpans('$' + lines + '$', (line, inSpan) => inSpan || !/^[ \t]/.test(line) ? line : indent + line).slice(1, -1) : lines;
 }
 
 /** An inline equation's `latex` in a heading, which a line end would end, on
@@ -11107,11 +11131,12 @@ function mathOnOneLine(latex: string): string {
   return lines.map((line, k) => (k < lines.length - 1 ? line.slice(0, latexCommentStart(line)) : line).trim()).filter(line => line).join(' ');
 }
 
-/** An equation's `latex` in a list item or a quote, where a tab before what
- *  would start a block can be less than the four columns that keep the line
- *  in its paragraph (see keepLinesInEquation) */
-function mathInContainer(latex: string): string {
-  return latex.replace(/^ *\t[ \t]*(?=(.*))/gm, (indent, rest: string) => breaksParagraph(rest) || TABLE_DELIMITER_ROW.test(rest) ? indent.replace(/\t/g, '    ') : indent);
+/** An equation's `latex` in a list item or a quote, whose text starts at
+ *  `column`, where a tab before what would start a block can be less than the
+ *  four columns that keep the line in its paragraph (see keepLinesInEquation) */
+function mathInContainer(latex: string, column: number): string {
+  return latex.replace(/^ *\t[ \t]*(?=(.*))/gm, (indent, rest: string) =>
+    (breaksParagraph(rest) || TABLE_DELIMITER_ROW.test(rest)) && columnAfter(' '.repeat(column) + indent) - column < 4 ? indent.replace(/\t/g, '    ') : indent);
 }
 
 /** Display math's LaTeX with a multiline environment's rows each on a line
@@ -11488,8 +11513,8 @@ function escapeBracketAfterCitation(markdown: string, segment: ContentItem[], in
   while (k >= 0 && segment[k].type === 'text' && (segment[k] as ContentItem & { type: 'text' }).text === '') k--;
   const citation = segment[k];
   if (citation?.type !== 'citation' || citation.pandocKeys.length === 0) return markdown;
-  const own = citationText(citation);
-  if (!before.endsWith(own) || citationEndInText(own, 0) !== own.length - 1 || citationEndInText(own + markdown, 0) !== -1) return markdown;
+  const own = [citationText(citation), citationText(citation, true)].find(text => before.endsWith(text));
+  if (own === undefined || citationEndInText(own, 0) !== own.length - 1 || citationEndInText(own + markdown, 0) !== -1) return markdown;
   return '\\' + markdown;
 }
 
@@ -11770,11 +11795,12 @@ function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabel
 /** A citation as Markdown, its keys in brackets, as export reads it there
  *  (see syntaxText). In a heading its line ends, which would end that, are
  *  spaces, but in the span its caller writes around it, a revision's or a
- *  comment's anchor's (`inAnchor`), as an equation's (see inlineMathMarkdown). */
+ *  comment's anchor's (`inAnchor`), as an equation's (see inlineMathMarkdown).
+ *  There a ==} in its suffix, which would end the span, is escaped. */
 function citationText(item: ContentItem & { type: 'citation' }, inAnchor = false): string {
   const text = syntaxText('[' + item.pandocKeys.join('; ') + ']');
-  if (linesIn !== 'heading' || !/[\r\n]/.test(text)
-    || (inAnchor ? !text.includes('==}') : item.revision && revisionSpanHolds(text, item.revision))) return text;
+  if (inAnchor) return text.replace(/==\}/g, '==\\}');
+  if (linesIn !== 'heading' || !/[\r\n]/.test(text) || item.revision && revisionSpanHolds(text, item.revision)) return text;
   return text.replace(/[\r\n]+/g, ' ');
 }
 
@@ -11942,7 +11968,7 @@ function renderHighlightGroup(
     } else if (item.type === 'footnote_ref') {
       inner += footnoteRefText(item, noteLabels);
     } else if (item.type === 'math') {
-      inner += inlineMathMarkdown(item.latex);
+      inner += inlineMathMarkdown(item.latex, spanAround(item));
       mathEnd = inner.length;
     } else if (item.type === 'citation') {
       inner += citationText(item);
@@ -12910,7 +12936,7 @@ function emphasisGroup(
   for (let g = start; g < groupEnd; g++) {
     const item = segment[g];
     if (item.type === 'math') {
-      text += inlineMathMarkdown(item.latex);
+      text += inlineMathMarkdown(item.latex, spanAround(item));
       mathEnd = text.length;
     } else if (item.type === 'text') {
       // Inner formatting per item, all but the bold or italic around the group
@@ -13121,7 +13147,7 @@ function linkGroup(
       for (let i = start + items.length, item = inLink(i); item && !(item.type === 'text' && item.text === '\\\n'); item = inLink(++i)) {
         line += item.type === 'image' ? pictureMarkdown(item, imageFormatMapping)
           : item.type === 'footnote_ref' ? footnoteRefText(item, noteLabels)
-          : item.type === 'math' ? inlineMathMarkdown(item.latex) : wrapWithFormatting(item.text, item.formatting);
+          : item.type === 'math' ? inlineMathMarkdown(item.latex, spanAround(item)) : wrapWithFormatting(item.text, item.formatting);
       }
       if (startsBlockLine(line)) break;
     }
@@ -13143,7 +13169,7 @@ function linkGroup(
   // A note reference or an equation in its highlight, which Word shows on it
   const highlightedText = (item: LinkItem & { type: 'footnote_ref' | 'math' }): string => {
     const color = highlightColorOf(item);
-    const own = item.type === 'math' ? inlineMathMarkdown(item.latex) : footnoteRefText(item, noteLabels);
+    const own = item.type === 'math' ? inlineMathMarkdown(item.latex, spanAround(item)) : footnoteRefText(item, noteLabels);
     return color ? wrapHighlight(own, color) : own;
   };
   const itemText = (k: number, after: RunsAfter): string => {
@@ -13539,7 +13565,7 @@ function renderInlineRange(
         const seg = segment[j];
         const highlightEnd = highlightGroupEnd(segment, j, segmentEnd, commentSet);
         if (highlightEnd > j) {
-          [anchorText, anchorSpan] = appendHighlightGroup(anchorText, segment, j, highlightEnd, segmentEnd, anchorSpan, renderOpts?.noteLabels);
+          [anchorText, anchorSpan] = anchored(() => appendHighlightGroup(anchorText, segment, j, highlightEnd, segmentEnd, anchorSpan, renderOpts?.noteLabels));
           j = highlightEnd;
           continue;
         }
@@ -13548,7 +13574,7 @@ function renderInlineRange(
           break;
         }
         if (seg.type === 'image') {
-          const link = linkGroup(segment, j, segmentEnd, commentSet, renderOpts?.imageFormatMapping, renderOpts?.noteLabels);
+          const link = anchored(() => linkGroup(segment, j, segmentEnd, commentSet, renderOpts?.imageFormatMapping, renderOpts?.noteLabels));
           if (link) {
             [anchorText, anchorSpan] = appendRevised(anchorText, link.text, link.item, anchorSpan, link.join);
             j = link.end;
@@ -13560,7 +13586,7 @@ function renderInlineRange(
           continue;
         }
         if (seg.type === 'math') {
-          const link = linkGroup(segment, j, segmentEnd, commentSet, renderOpts?.imageFormatMapping, renderOpts?.noteLabels);
+          const link = anchored(() => linkGroup(segment, j, segmentEnd, commentSet, renderOpts?.imageFormatMapping, renderOpts?.noteLabels));
           if (link) {
             [anchorText, anchorSpan] = appendRevised(anchorText, link.text, link.item, anchorSpan, link.join);
             j = link.end;
@@ -13571,13 +13597,13 @@ function renderInlineRange(
           j++;
           continue;
         }
-        const link = linkGroup(segment, j, segmentEnd, commentSet, renderOpts?.imageFormatMapping, renderOpts?.noteLabels);
+        const link = anchored(() => linkGroup(segment, j, segmentEnd, commentSet, renderOpts?.imageFormatMapping, renderOpts?.noteLabels));
         if (link) {
           [anchorText, anchorSpan] = appendRevised(anchorText, link.text, link.item, anchorSpan, link.join);
           j = link.end;
           continue;
         }
-        const group = emphasisGroup(segment, j, segmentEnd, commentSet);
+        const group = anchored(() => emphasisGroup(segment, j, segmentEnd, commentSet));
         if (group) {
           [anchorText, anchorSpan] = appendRevised(anchorText, group.text, seg, anchorSpan);
           j = group.end;
@@ -19703,7 +19729,8 @@ function buildMarkdownOnce(
       const textFollows = goesOnFromEquation(mergedContent[i + 1]);
       // An equation right after it in its paragraph goes on in it too
       const equationNext = equationFollows(item, mergedContent[i + 1]);
-      const commented = displayMathWithComments(item, mergedContent[i + 1], displayMathContainer || continued?.prefix ? mathInContainer(item.latex) : item.latex);
+      const mathContainer = displayMathContainer?.prefix || continued?.prefix;
+      const commented = displayMathWithComments(item, mergedContent[i + 1], mathContainer ? mathInContainer(item.latex, columnAfter(mathContainer)) : item.latex);
       if (textFollows) pushAll(pendingEquationBodies, commented.bodies);
       const revisedMathBlock = [commented.block, ...(textFollows ? [] : commented.bodies)].join('\n');
       if (displayMathContainer) {
@@ -19826,7 +19853,7 @@ function buildMarkdownOnce(
 
     const formsKey = formsKeys[i];
     const forms = (plain.has(formsKey) || lines.changed.has(formsKey)) && !fallback.has(formsKey) ? { used: lines.changed.has(formsKey) } : undefined;
-    linesIn = paragraphHeading ? 'heading' : quoteLinePrefix ? 'quote' : listLinePrefix ? { indent: listLinePrefix } : undefined;
+    linesIn = paragraphHeading ? 'heading' : quoteLinePrefix || listLinePrefix ? { indent: quoteLinePrefix ? '' : listLinePrefix, column: columnAfter(quoteLinePrefix || listLinePrefix) } : undefined;
     let rendered: ReturnType<typeof renderInlineRange>;
     try {
       rendered = renderInlineRange(mergedContent, i, comments, {

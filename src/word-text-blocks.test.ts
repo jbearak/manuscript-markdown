@@ -85,6 +85,11 @@ test('an equation whose lines go on in its paragraph comes back the same', async
   for (const markdown of [
     '$$\nx % note\n= y\n    - z\n$$\n', 'A $x % note\n= y\n    - z$ b.\n', '$$\nx = a\n\t- b\n$$\n', '$$\nx\n< y\n| z\n--- w\n$$\n',
     'A {++$x\n\n- y$++} b.\n', 'A {==$x\n\ny$==}{>>c<<} b.\n', '$$\nx {++a\n\nb++}\n$$\n', '- A $x\n      - b$ c.\n', '- A\n\n  $$\n  x\n      - b\n  $$\n', '> $$\n> x\n>     - b\n> $$\n',
+    // The indent of a line in a span is the text's, and a span holds a link's or a highlight's too
+    '- A $x {++y\n  z++}$ b\n', '10. A $x {--y\n    z--}$ b\n', '- A {++[c $\\text{a\n  b}$ d](https://e.com)++} b\n', '- A {++==c $\\text{a\n  b}$ d==++} b\n',
+    '- A {==[c $\\text{a\n  b}$ d](https://e.com)==}{>>n<<} b\n', '- A {==*c $\\text{a\n  b}$ d*==}{>>n<<} b\n', '# A {==[c $\\text{a\nb}$ d](https://e.com)==}{>>n<<} b\n',
+    // A tab that keeps a line in the paragraph
+    '> A $x\n> \t\t- y$ b\n', '- a\n\n  > A $x\n  > \t- y$ b\n', '+--------------+\n| A $x         |\n|   <!-- c --> |\n| y$ b         |\n+--------------+\n',
     'A $a|b\n-|-$ b.\n', '$$\nx\n    <!-- c -->\ny\n$$\n', '$$\nx % costs $5, or $6 y\n= z\n$$\n', '+---------+-----+\n| A $x    | b   |\n| - y$ b  | c   |\n+---------+-----+\n',
     // A list item's or a heading's, in a span, whose lines export reads as one
     ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}', '{++$x\n<!-- c -->$++}'].map(span => start + 'A ' + span + ' b\n')),
@@ -125,6 +130,18 @@ test('a citation\'s text stays in its paragraph, and is escaped', async () => {
     expect(back.markdown).toMatch(property === 'suffix' && text.startsWith('q') || property === 'locator' ? /^X \[see [^]*@a[^]*\]\.\n/ : /^X \[see .*@a.*\]\.\n/m);
     const inHeading = await convertDocx(await edited(heading, 'word/document.xml', xml => xml.replace(start, () => start + xmlText(text.replace(/"/g, '\\"')))));
     expect(inHeading.markdown).toMatch(/^# X \[see .*@a.*\]\.\n/m);
+  }
+});
+
+test('a citation\'s text ends no comment\'s anchor', async () => {
+  for (const markdown of ['X {==b [see @a, p. 3 now]==}{>>n<<}.\n', '# X {#1}b [see @a, p. 3 now]{/1} c {#2}d{/2}.\n\n{#1>>n<<}\n\n{#2>>m<<}\n']) {
+    const docx = await exported(markdown);
+    for (const property of ['prefix', 'suffix', 'locator']) {
+      const start = '&quot;' + property + '&quot;:&quot;';
+      const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace(start, () => start + xmlText('q ==} <img src=\\"s.png\\">'))));
+      expect({ property, ...back }).toEqual({ property, markdown: back.markdown, files: [] });
+      expect((await convertDocx(await exported(back.markdown))).markdown).toBe(back.markdown);
+    }
   }
 });
 
