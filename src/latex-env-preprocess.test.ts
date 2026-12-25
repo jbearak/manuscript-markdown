@@ -267,6 +267,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['in inline math', display[0] + '\n' + env + '\n' + display[0]],
 		['in an underlined heading', env + '\n---'],
 		['under a quote\'s line', '> note\n' + env],
+		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md)).toBe(md);

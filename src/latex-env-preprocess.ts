@@ -306,9 +306,13 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	// A note's body's quotes and items as main reads them (see ContainerOptions)
 	const contained = options.inNote ? [] : read;
 	const inComments = comments.some(({ start, end }) => text.slice(start, end).includes('\\begin{'));
-	const units = environments.length > 0 || contained.length > 0 || inComments ? exportUnits(text, inlineBlocks) : [];
+	// In the text's own parse, or in export's, where a CriticMarkup span over
+	// a blank line keeps the list it's in open
+	const inContainer = new Set<number>();
+	const units = environments.length > 0 || contained.length > 0 || inComments ? exportUnits(text, inlineBlocks, inContainer) : [];
 	if (inComments) {
-		const hidden = equationsHiddenByOpener(text, comments, notComments, fences, units, read).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
+		for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
+		const hidden = equationsHiddenByOpener(text, comments, notComments, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
 		if (hidden.length > 0) [byMain, environments] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
 	}
 	const sure = fenceIsSure(text, steps, units, environments);
@@ -336,15 +340,14 @@ const QUOTE_LINE = /^ {0,3}>/;
  * one that's a whole comment, <!-->, hid it, up to a directive's --> or an
  * arrow. Only one that is all of its paragraph, of `units`, so that its wrap
  * changes no other text, in Word or in the preview, whose display math ends
- * the paragraph it's in. And in no quote or list item, of `contained`, nor in
+ * the paragraph it's in. And in no quote or list item, of `inContainer`, nor in
  * an underlined heading, or on a line that goes on a quote's paragraph, nor
  * where two dollar signs, of `fences`, have no others or have a blank line
  * between, which the preview pairs otherwise than export. Not one in code, of
  * `notComments`.
  */
-function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], contained: readonly ContainedParagraph[]): BareEnvironment[] {
+function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
-	const inContainer = new Set(contained.map(({ start }) => firstEndingAfter(units, start)));
 	const hidden: BareEnvironment[] = [];
 	for (const { start, end } of comments) {
 		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {
@@ -787,13 +790,15 @@ const CRITIC_MARKUP = /\{(?:\+\+|--|~~|>>|==)|(?:\+\+|--|~~|<<|==)\}|\{#[a-zA-Z0
  *  joins a paragraph to the next, and one in a heading takes the lines it
  *  goes over into the heading, from the paragraph after it. Those are
  *  `inlineBlocks`, which the block parse of `text` read, where no span has a
- *  line end in it */
-function exportUnits(text: string, inlineBlocks: Zone[]): Zone[] {
+ *  line end in it. The indices of those it reads in a quote or a list item
+ *  go in `inContainer`, where one has. */
+function exportUnits(text: string, inlineBlocks: Zone[], inContainer?: Set<number>): Zone[] {
 	// Its line ends are \n alone, as preprocessCriticMarkup reads them
 	if (text.includes('\r')) return inlineBlocks;
 	const { output, lines } = preprocessCriticMarkupWithLines(text);
 	if (output === text) return inlineBlocks;
-	const regions = computeMarkdownRegions(output, { html: 'all', inlineBlocks: true });
+	const regions = computeMarkdownRegions(output, { html: 'all', inlineBlocks: true, containedParagraphs: !!inContainer });
+	for (const { start } of regions.containedParagraphs) inContainer?.add(firstEndingAfter(regions.inlineBlocks, start));
 	// Where each line of the output starts, by its line, and where the line
 	// of `text` it comes from starts
 	const outputLines = new Map(computeLineStarts(output).map((start, line) => [start, line]));
