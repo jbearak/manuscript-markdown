@@ -7,6 +7,7 @@ import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
+import { projectFiles, workingFolder } from './project-files';
 import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
 import { committedTime } from './git-times';
 
@@ -180,6 +181,9 @@ export interface CliOptions {
   strict?: boolean;
   /** Run R to read .rds values files (see rds-values.ts) */
   readRds?: boolean;
+  /** Folders whose files a paper may show beside its project's (see
+   *  project-files.ts) */
+  roots: string[];
   /** A .docx whose values to check against the Markdown's files (--check) */
   checkPath?: string;
 }
@@ -206,6 +210,7 @@ export function parseArgs(argv: string[]): CliOptions {
     gridTableMaxLineWidthExplicit: false,
     blockquoteStyle: 'GitHub',
     colors: 'guttmacher',
+    roots: [],
   };
 
   for (let i = 0; i < args.length; i++) {
@@ -252,6 +257,10 @@ export function parseArgs(argv: string[]): CliOptions {
       options.to = format;
     } else if (arg === '--bib') {
       options.bibPath = requireValue('--bib');
+    } else if (arg === '--root') {
+      const root = requireValue('--root');
+      if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error('--root is not a folder: ' + root);
+      options.roots.push(root);
     } else if (arg === '--template') {
       options.templatePath = requireValue('--template');
     } else if (arg === '--no-template') {
@@ -359,6 +368,7 @@ Options:
   --to <format>                   What Markdown exports to: docx, pdf, or md with values and includes filled in (default: docx, or pdf for a .pdf --output)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
+  --root <folder>                 Also let the paper use files in this folder, outside its project (repeatable)
   --template <path>               Template DOCX file (MD→DOCX)
   --no-template                   Disable auto-reuse of existing DOCX styles (MD→DOCX)
   --author <name>                 Author name (MD→DOCX, default: OS username)
@@ -432,8 +442,10 @@ export function assertNoDocxToMdConflicts(
 }
 
 /** Files read from disk, relative to the document, for embeds and values */
-function fileResolver(): import('./embed-preprocess').EmbedResolver {
+function fileResolver(roots: readonly string[]): import('./embed-preprocess').EmbedResolver {
+  const folders = [...workingFolder(), ...roots];
   return {
+    project: projectFiles(() => folders, 'To use it, pass --root with a folder it is in.'),
     readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
       try {
         // The bytes read, not a copy of them, as a large file's are held twice
@@ -455,7 +467,7 @@ function fileResolver(): import('./embed-preprocess').EmbedResolver {
 /** fileResolver, for the values of `markdown`, at `mdPath`, and with
  *  `embeds` its tables, with the .rds files it lists or embeds read by R, where --read-rds lets it, before it returns */
 async function valuesResolver(options: CliOptions, markdown: string, mdPath: string, embeds = false): Promise<import('./embed-preprocess').EmbedResolver> {
-  const resolver = fileResolver();
+  const resolver = fileResolver(options.roots);
   if (!options.readRds) return resolver;
   const { MAX_VALUES_FILE_BYTES } = await import('./values');
   const { paperRdsFiles } = await import('./value-sections');

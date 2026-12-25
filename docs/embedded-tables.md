@@ -34,7 +34,7 @@ Preview the manuscript. Look for two columns and two gardens. Change `24` in the
 <!-- embed: <path> [sheet=<name>] [range=<ref>] [headers=<n>] [text-formatting=false] [tables-only=true] -->
 ```
 
-File paths are resolved relative to the markdown file containing the directive. All values (including the file path) support optional single or double quotes to allow spaces:
+File paths are resolved relative to the markdown file containing the directive, and name files in [the paper's project](specification.md#files-a-paper-can-use). All values (including the file path) support optional single or double quotes to allow spaces:
 
 ```markdown
 <!-- embed: "my data/results.xlsx" sheet='Sheet One' range=A1:F20 headers=2 -->
@@ -333,6 +333,7 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Condition | Severity | Message |
 |-----------|----------|---------|
 | File not found | Error | `could not embed <path> — file not found` |
+| File [outside the project](specification.md#files-a-paper-can-use) | Error | `could not embed <path> — it is outside the project` |
 | Malformed CSV or corrupt XLSX | Error | `could not embed <path> — parse error` |
 | Sheet not found (XLSX) | Error | `sheet '<name>' not found in <path>` |
 | Named range not found (XLSX) | Error | `range '<name>' not found in <path>` |

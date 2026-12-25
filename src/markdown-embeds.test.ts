@@ -498,28 +498,47 @@ test.each(['', '---\nbibliography: paper.bib\n---\n\n'])('a genuine Sources sect
   expect(back.markdown).toBe(parent);
 });
 
-test.each(['', 'bibliography-hanging-indent: false\n'])('only an unlinked generated bibliography is removed with settings %j', async setting => {
-  const section = '# Sources\n\nSurvey design [@doe].\n';
-  const doc = manuscript({ 'part.md': section, 'note.md': 'Important note.\n' });
-  const parent = '---\nbibliography: paper.bib\n' + setting + '---\n\n# Sources\n\nField records.[^a]\n\n<!-- include: part.md -->\n';
-  const note = '\n[^a]: <!-- include: note.md -->\n';
-  const zip = await JSZip.loadAsync((await doc.export(parent + '\n# Sources\n' + note)).docx);
+/** The .docx after Word's Unlink Field, which leaves the bibliography's text */
+async function withUnlinkedBibliography(docx: Uint8Array, edit = (xml: string) => xml): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(docx);
   const xml = await zip.file('word/document.xml')!.async('string');
-  // Word's Unlink Field leaves the displayed bibliography paragraphs.
   const begin = xml.lastIndexOf('<w:p ', xml.indexOf('ZOTERO_BIBL'));
   const entries = xml.indexOf('</w:p>', begin) + 6;
   const end = xml.indexOf('w:fldCharType="end"', entries);
   const unlinked = xml.slice(0, begin) + xml.slice(entries, xml.lastIndexOf('<w:p ', end)) + xml.slice(xml.indexOf('</w:p>', end) + 6);
   expect(unlinked).toContain('>Evidence</w:t>');
   expect(unlinked).not.toContain('ZOTERO_BIBL');
-  zip.file('word/document.xml', unlinked);
-  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
-  expect(back.markdown).toBe(parent + note);
+  zip.file('word/document.xml', edit(unlinked));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+test.each(['', 'bibliography-hanging-indent: false\n'])('only an unlinked generated bibliography is removed with settings %j', async setting => {
+  const section = '# Sources\n\nSurvey design [@doe].\n';
+  const doc = manuscript({ 'part.md': section, 'note.md': 'Important note.\n' });
+  const parent = '---\nbibliography: paper.bib\n' + setting + '---\n\n# Sources\n\nField records.[^a]\n\n<!-- include: part.md -->\n\n# Sources\n\n[^a]: <!-- include: note.md -->\n';
+  const { docx } = await doc.export(parent);
+  const back = await convertDocx(await withUnlinkedBibliography(docx));
+  expect(back.markdown).toBe(parent);
   expect(back.markdownFiles?.get('part.md')).toBe(section);
   expect(back.markdownFiles?.get('note.md')).toBe('Important note.\n');
-  zip.file('word/document.xml', unlinked.replace('>Evidence</w:t>', '>Edited entry</w:t>'));
-  const edited = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+  const edited = await convertDocx(await withUnlinkedBibliography(docx, xml => xml.replace('>Evidence</w:t>', '>Edited entry</w:t>')));
   expect(edited.markdown).toContain('Edited entry');
+});
+
+test.each([
+  '# **Sources**', '**Sources**\n\n---', '# References', '- Sources', '> Sources', '```\n# Sources\n```',
+  '# Sources\n\nInterviews.\n\n# After\n\nText.\n\n# *Sources*', '```r\n# Sources\nsource("a.R")\n```\n\nText.\n\n# *Sources*',
+])('an unlinked bibliography goes from after %j, which stays', async end => {
+  const parent = '---\nbibliography: paper.bib\n---\n\n<!-- include: part.md -->\n\n' + end + '\n';
+  const { docx } = await manuscript({ 'part.md': 'Survey design [@doe].\n' }).export(parent);
+  expect((await convertDocx(await withUnlinkedBibliography(docx))).markdown).toBe(parent);
+});
+
+test('an unlinked bibliography stays where the sections do too', async () => {
+  const { docx } = await manuscript({ 'part.md': 'Survey design [@doe].\n' }).export('---\nbibliography: paper.bib\n---\n\n<!-- include: part.md -->\n\n# Sources\n');
+  const back = await convertDocx(await withUnlinkedBibliography(docx, xml => xml.replace(/&lt;!-- \/mm-section/, '&lt;!-- /mm-gone')));
+  expect(back.markdown).toContain('Survey design');
+  expect(back.markdown).toContain('Evidence');
 });
 
 test('a missing bibliography warning identifies the fallback file the caller read', async () => {
