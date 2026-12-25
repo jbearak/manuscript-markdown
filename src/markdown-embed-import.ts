@@ -24,8 +24,6 @@ interface Restored {
   markdownFiles?: Map<string, string>;
   /** The sections' directives, as the files have them, by those files' folders */
   directives?: Map<string, Set<string>>;
-  /** The folder of the file a table goes in */
-  folderOf?: (table: ContentItem) => string | undefined;
   warnings: string[];
 }
 
@@ -304,7 +302,6 @@ export function restoreMarkdownSections(
   const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
-    restored.folderOf = table => tableFolders.get(table);
     return restored;
   }
   for (const restore of undo) restore();

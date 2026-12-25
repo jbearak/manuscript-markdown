@@ -77,8 +77,10 @@ function marksIn(text: string): number {
  *  and that sections have where the paper includes one again */
 const MOST_MARKS = 250_000;
 /** The most a paper's parse can go over, some seconds: each mark of a
- *  paragraph with an image by its length */
+ *  paragraph with an image by its length, and each rule tried for a block */
 const MOST_STEPS = 3e9;
+/** What each try of a rule for blocks takes of them */
+const RULE_STEPS = 75;
 
 /** Takes from the work reading a paper may be, and throws past that */
 type Spend = (steps: number, marks: number) => void;
@@ -112,7 +114,7 @@ function canComeApart(text: string): boolean {
   for (let from = 0, end = 0; end !== -1; from = end + 1) {
     end = text.indexOf('\n', from);
     const line = end === -1 ? text.slice(from) : text.slice(from, end);
-    if (comment === undefined && isAfterBlank && /^[^ \t]/.test(line)) isInList = isApart = false;
+    if (comment === undefined && isAfterBlank && /^ ?[^ \t]/.test(line)) isInList = isApart = false;
     isAfterBlank = !line.trim();
     if (line.includes(OPEN_LIST)) isInList = true;
     if (!isInList) continue;
@@ -151,23 +153,38 @@ function imageParser(spend: Spend, found: Found): MarkdownIt {
     measure(env);
     return tokens;
   };
+  // A quote tries rules on each line after it up to a blank one
+  const rulesOf = md.block.ruler.getRules.bind(md.block.ruler), rules = new Map<string, ReturnType<typeof rulesOf>>();
+  md.block.ruler.getRules = chain => {
+    if (!rules.has(chain)) rules.set(chain, rulesOf(chain).map(rule => (...block) => {
+      spend(RULE_STEPS, 0);
+      return rule(...block);
+    }));
+    return rules.get(chain)!;
+  };
   const parse = md.inline.parse.bind(md.inline);
+  // Whether it's reading a paragraph, whose rules read parts of it alone, as
+  // a citation's, and go by what's in them
+  let isWithin = false;
   md.inline.parse = (text, parser, env, tokens) => {
+    if (isWithin) return parse(text, parser, env, tokens);
     if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
     if (!IMAGE_START.test(text)) return;
     measure(env);
     // Each image has a copy of its path, which one definition can give to
     // thousands, also in CriticMarkup, which another parser reads
     spend(text.length * marksIn(text) + 10 * longest * (text.split('![').length - 1), 0);
-    parse(text, parser, env, tokens);
+    isWithin = true;
+    try { parse(text, parser, env, tokens); } finally { isWithin = false; }
   };
   return md;
 }
 
 /** What import wrote: the paper, by '', and its sections' files, by their
- *  paths from the paper's folder; and by folder, each file's there, the
- *  directives that it wrote itself, for tables and sections */
-export interface Written { texts: ReadonlyMap<string, string>; directives: ReadonlyMap<string, ReadonlySet<string>> }
+ *  paths from the paper's folder; by folder, the directives that it wrote
+ *  itself for sections in the files there; and by file, the lines it wrote
+ *  tables' on, which hidden text can have export read as text */
+export interface Written { texts: ReadonlyMap<string, string>; directives: ReadonlyMap<string, ReadonlySet<string>>; tables?: ReadonlyMap<string, ReadonlySet<number>> }
 
 /** A file's or folder's name as Windows takes it, without the dots and spaces
  *  that end it */
@@ -287,17 +304,18 @@ function hasUnread(files: readonly { path: string; isIncluded: boolean }[], text
  *  import can't tell, and the absolute paths of the files that include and
  *  embed directives name, but for import's own, `directives`. */
 export function filesRead(written: Written, parent: string, hidden: readonly string[]): { images?: Set<string>; files: Set<string> } {
-  const { texts, directives } = written;
+  const { texts, directives, tables } = written;
   const isOwn = (file: string, directive: string) => !!directives.get(posix.dirname(file))?.has(directive.trim());
   // Most papers have none, so aren't parsed for them
-  const withDirectives = [...texts].filter(([file, text]) => normalizeNewlines(text).split('\n').some(line => {
+  const hasDirectives = [...texts].some(([file, text]) => normalizeNewlines(text).split('\n').some((line, k) => {
+    if (tables?.get(file)?.has(k)) return false;
     const note = line.startsWith('[^') ? line.indexOf(']') + 1 : 0;
     const source = line[note] === ':' ? line.slice(note + 1) : line;
     return /embed|include/i.test(source) && !isOwn(file, source) && parseEmbedDirective(source) !== null;
   }));
   // Or a link's path, for an image in another file
   const holdsImage = [...texts.values()].some(text => IMAGE_START.test(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || text.includes(']:'));
-  if (!holdsImage && !withDirectives.length) return { images: new Set(), files: new Set() };
+  if (!holdsImage && !hasDirectives) return { images: new Set(), files: new Set() };
 
   let steps = MOST_STEPS, marks = MOST_MARKS;
   const spend: Spend = (someSteps, someMarks) => {
@@ -309,8 +327,13 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
   try {
     const hides = hidden.reduce((sum, text) => sum + marksIn(text), 0);
     spend(0, hides);
-    const named = withDirectives.flatMap(([file, text]) => documentEmbeds(text).filter(({ source }) => !isOwn(file, source))
-      .map(({ directive }) => ({ path: resolve(dirname(parent), posix.dirname(file), directive.path), isIncluded: isMarkdownEmbed(directive) })));
+    // Before any other parse, which takes about as long
+    const parser = imageParser(spend, {});
+    for (const text of texts.values()) parser.block.parse(normalizeNewlines(text), parser, {}, []);
+    const embeds = !hasDirectives ? [] : [...texts].flatMap(([file, text]) => documentEmbeds(text).map(embed => ({ ...embed, file, folder: posix.dirname(file) })));
+    const own = new Set(embeds.filter(({ file, line }) => tables?.get(file)?.has(line)).map(({ folder, source }) => folder + '\n' + source.trim()));
+    const named = embeds.filter(({ file, folder, source }) => !isOwn(file, source) && !own.has(folder + '\n' + source.trim()))
+      .map(({ directive, folder }) => ({ path: resolve(dirname(parent), folder, directive.path), isIncluded: isMarkdownEmbed(directive) }));
     files = new Set(named.map(({ path }) => path));
     if (hasUnread(named, texts, parent, hidden)) return { files };
     if (!holdsImage) return { images: new Set(), files };

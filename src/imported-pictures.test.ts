@@ -790,6 +790,11 @@ describe('an imported picture', () => {
       expect((await Promise.all(Object.keys(files).filter(name => /media\/./.test(name)).map(name => files[name].async('nodebuffer')))).length).toBeGreaterThan(0);
       expect({ texts, warned: warned.test(back.warnings.join()) }).toEqual({ texts, warned: true });
     }
+    // Without the notes, which can't name a file
+    const noted = await imported(await planted(await exported('MARK\n\n<!-- a note -->\n\n![U](https://e.com/a.png)\n'), '<!-- include: todo.md -->'));
+    expect(noted.warnings).toEqual([]);
+    const figure = await imported(await planted(await exported('MARK\n\n<!-- a note -->\n\n<!-- ![O](a.png) -->\n'), '<!-- include: todo.md -->'));
+    expect(figure.warnings).toEqual(['Import can\'t tell which files the next export would read for text that the Word document hides. Check it: <!-- include: todo.md -->, <!-- ![O](a.png) -->.']);
     // Or where export has no room for a section, for the lines of a file
     const many = Array.from({ length: 1_100 }, () => '<!-- include: notes.md -->').join('\n\n');
     expect((await filesRead({ texts: new Map([['', many + '\n\nA <!-- a\n\n{>> x -->\n\nB ' + image + '\n\n<!-- include: s.md -->\n'], ['s.md', 'x <<} y\n']]), directives: new Map([['.', new Set(['<!-- include: s.md -->'])]]) }, join(root, 'paper/m.md'), [image])).images).toBeUndefined();
@@ -833,6 +838,9 @@ describe('an imported picture', () => {
     const figure = '<!-- old\n  ![O](../output/x.png) -->';
     const hid = await exported('- a\n\n  <!-- embed: t.md tables-only=true -->\n\n  <!-- b\n\n  c -->\n\n- d\n\n  ' + figure + '\n\n![A](a.png)\n');
     expect((await imported(hid)).warnings).toEqual([]);
+    // Whose lines are at a list's margin, so in none that the table's file could leave open
+    const indented = await exported('<!-- embed: t.md tables-only=true -->\n\n <!-- old\n![O](../output/x.png) -->\n\n![A](a.png)\n');
+    expect((await imported(indented)).warnings).toEqual([]);
     const missing = await exported('<!-- a note -->\n\n<!-- include: later.md -->\n\n![U](https://e.com/a.png)\n\n![A](a.png)\n');
     put('paper/later.md', 'It has {++one++}.\n');
     expect((await imported(missing)).warnings).toEqual([]);
@@ -952,6 +960,13 @@ describe('an imported picture', () => {
     expect(markdown).toContain('| x' + ' '.repeat(4_000));
     expect(warnings).toEqual([]);
   });
+
+  test('beside lines of quotes with no blank one, each of which a parse tries the rest from, is looked for in seconds', async () => {
+    const start = performance.now();
+    const back = await imported(await planted(await exported('MARK\n'), '<!-- ![S](a.png) -->\n' + '>     x\nx\n'.repeat(40_000)));
+    expect(performance.now() - start).toBeLessThan(20_000);
+    expect(back.warnings.join()).toMatch(warned);
+  }, 60_000);
 
   test('beside a table\'s directive with a long run of spaces is looked for in seconds', async () => {
     put('secret.png', PNG);
@@ -1183,6 +1198,29 @@ describe('an imported picture', () => {
     expect((await imported(await planted(docx, embed))).warnings.join()).toMatch(/names these files outside the paper's folder.*: \.\.\/t\.csv\./);
   });
 
+  test('beside a directive like one of a table that the Markdown has no more, or as text, is warned of', async () => {
+    put('t.csv', 'a\n1\n');
+    const embed = '<!-- embed: ../t.csv -->';
+    for (const [paper, hidden] of [
+      // Import takes the sources out, which Word has as text
+      ['x\n\nMARK\n\n## Sources\n\n' + embed + '\n', { MARK: embed }],
+      ['ONE\n\n' + embed + '\n\nTWO\n\nMARK\n', { ONE: '<!-- a -->\n```', TWO: '<!-- b -->\n```', MARK: embed }],
+    ] as const) {
+      const { markdown, warnings } = await imported(await plantedAt(await exported(paper), hidden));
+      expect({ markdown, warnings: warnings.join() }).toEqual({ markdown: expect.stringContaining('\n\n' + embed), warnings: expect.stringMatching(/names these files outside the paper's folder.*: \.\.\/t\.csv\./) });
+    }
+  });
+
+  test('after a citation whose first item holds no image, as import then reads it, is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/refs.bib', '@article{k, title={T}, author={A, B}, year={2020}}\n');
+    for (const [open, close] of [['`', '`'], ['$', '$'], ['<a title="', '">']]) {
+      const back = await imported(await planted(await exported('Text MARK more.\n'), '<!-- a -->[see @k, ' + open + '] ![S](../secret.png) ' + close));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+  });
+
   // V8's regular expressions overflow its stack at some millions of
   // characters, and JavaScriptCore's, which runs the tests, don't
   test.skipIf(!Bun.which('node'))('of any length is looked for under Node, which VS Code runs', async () => {
@@ -1317,7 +1355,7 @@ describe('an imported picture', () => {
     let state = 7, images = 0, opened = 0;
     const one = (of: string[]) => { state = Math.imul(state, 48271) >>> 0; return of[Math.floor(state / 2 ** 32 * of.length)]; };
     const image = (): string => { const path = one(['', '../', 'f/', '%2E%2E/']) + 'i' + images++ + '.png'; return one(['![a](' + path + ')', '![a b](<' + path + '> "t")', '<img src="' + path + '">', '![a][r' + images + ']\n\n[r' + images + ']: ' + path, '![a](my ' + path + '){width=2}', '![c](' + path + '){#fig-x' + images + '}']); };
-    const bits = ['`', '$', '{++', '++}', '{--', '--}', '{==', '==}', '{>>', '<<}', '{~~', '~>', '~~}', '==', '**', '<!--', '-->', '<!-- a -->', '<b title="', '">', '<pre>', '<div>', '```\n', '\n\n', '\n', '\n\n    ', '\n- ', '\n1. ', '\n> ', '> [!NOTE]\n> ', '|', '\n| a |\n| - |\n| ', '\\', '![', '](', ')', '[@k ', '\n\n[^1]: ', '{/1}', '{#1>>c ', 'x://a', '@', ' ', 'text',
+    const bits = ['`', '$', '{++', '++}', '{--', '--}', '{==', '==}', '{>>', '<<}', '{~~', '~>', '~~}', '==', '**', '<!--', '-->', '<!-- a -->', '<b title="', '">', '<pre>', '<div>', '```\n', '\n\n', '\n', '\n\n    ', '\n- ', '\n1. ', '\n> ', '> [!NOTE]\n> ', '|', '\n| a |\n| - |\n| ', '\\', '![', '](', ')', '[@k ', '[see @k, ', '\n\n[^1]: ', '{/1}', '{#1>>c ', 'x://a', '@', ' ', 'text',
       '\n\n<!-- style: S -->', '<!-- /style -->\n\n', '\n\n<!-- landscape -->\n\n', '\n\n\\begin{align}\n', '\n\n<table>\n<tr><td>', '</td></tr>\n</table>\n\n', '\n+---+---+\n| ', ' | y |\n+---+---+\n', '\n\n: cap ', ' {#tbl-a}\n\n', '\n\nCitation data for @k was not found in the bibliography file.\n\n', '\n# H ', '\n\n<!-- include: s.md -->\n\n', '\n\n- a\n\n  <!-- include: f/t.md -->\n', '\n\n[^1]: <!-- embed: f/t.md tables-only=true -->\n',
       '<!-- MANUSCRIPT_GRID_TABLE:e30= -->', '\n\n<!-- embed: t.csv -->\n\n', '\n\n<!-- embed: x++}/../t.csv -->\n\n', '\n+---+\n| a |\n+---+\n- \n  <?\n', '\n+---+\n| `a |\n+---+\n| ' + image() + ' |\n+---+\n| b` |\n+---+\n'];
     const text = (length: number) => Array.from({ length }, () => one(['', '', '', image()]) || one(bits)).join('');

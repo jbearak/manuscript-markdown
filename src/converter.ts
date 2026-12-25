@@ -45,6 +45,7 @@ import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirec
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
+import { normalizeNewlines } from './newlines';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
 import { cellParagraphMarkAt, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
@@ -11079,6 +11080,11 @@ function joinRevisedSpans(markdown: string): string {
  *  A Word document can't hold it, which XML excludes, as it does the marks
  *  of emphasis (EMPHASIS_OPEN). */
 const BARE_LINK = '\u0007';
+
+/** In an embed's directive that import writes for its table, to tell it from
+ *  one like it in hidden text once the Markdown is whole. A Word document can't
+ *  hold it either. */
+const TABLE_DIRECTIVE = '\u0014';
 
 /**
  * `link`, the Markdown for `item`, or, where its text is its URL or email
@@ -22635,15 +22641,13 @@ async function convertDocxWith(
   // The embeds' directives import writes, whose includes are the only live
   // ones (see escapeOtherIncludes)
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
-  // And those it writes, each by its table
-  const tableDirectives = new Map<ContentItem, string>();
   const render = (tableDirective: SectionTable = (_item, raw) => raw) => {
     lostInEmbeds.clear();
-    tableDirectives.clear();
     const sectionTable: SectionTable = (item, raw) => {
-      const written = tableDirective(item, raw);
-      if (written) tableDirectives.set(item, written.slice(written.indexOf('\t') + 1).trim());
-      return written;
+      const written = tableDirective(item, raw)?.trimEnd();
+      if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
+      // Before its -->, so that it still ends as a comment does
+      return written && written.slice(0, -3) + TABLE_DIRECTIVE + written.slice(-3);
     };
     return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
@@ -22914,17 +22918,18 @@ async function convertDocxWith(
   markdown = markdown.slice(0, end) + '\n';
 
   const written = restored?.directives ?? new Map<string, Set<string>>();
-  for (const [table, directive] of tableDirectives) {
-    const folder = restored?.folderOf?.(table) ?? '.';
-    written.set(folder, (written.get(folder) ?? new Set()).add(directive));
-  }
   for (const inFolder of written.values()) for (const directive of inFolder) directives.add(directive);
-  markdown = escapeOtherIncludes(markdown, directives);
-  for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
+  const tables = new Map<string, Set<number>>();
+  const asWritten = (file: string, text: string) => {
+    if (text.includes(TABLE_DIRECTIVE)) tables.set(file, new Set(normalizeNewlines(text).split('\n').flatMap((line, k) => line.includes(TABLE_DIRECTIVE) ? [k] : [])));
+    return escapeOtherIncludes(text.replaceAll(TABLE_DIRECTIVE, ''), directives);
+  };
+  markdown = asWritten('', markdown);
+  for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, asWritten(path, text));
 
   const pictureWarnings: string[] = [];
   if (pictures && unembedded) {
-    pushAll(pictureWarnings, pictures.unembedded({ ...unembedded, written: { texts: new Map([['', markdown], ...restored?.markdownFiles ?? []]), directives: written } }));
+    pushAll(pictureWarnings, pictures.unembedded({ ...unembedded, written: { texts: new Map([['', markdown], ...restored?.markdownFiles ?? []]), directives: written, tables } }));
     pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   }
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');

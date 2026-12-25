@@ -166,12 +166,14 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   if (hidden.length === 0) return [];
   const root = dirname(parent);
   const { images, files } = filesRead(written, parent, hidden);
-  // Where import can't tell, it says to check all the text, that with images first
-  const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
-  // Which matters only beside an image's path
+  // Text on another line than a comment's matters only beside an image's path
   const lines = hidden.some(text => HOLDS_IMAGE.test(text)) ? hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text)) : [];
   const mixed = [...new Set([...others, ...lines])];
-  const unread = images ? mixed : [...new Set([...mixed, ...shown.filter(text => /!\[|<img/i.test(text)), ...shown.length ? shown : hidden])];
+  // Where import can't tell what export reads, the text that can name a file,
+  // or else all of it
+  const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
+  const naming = shown.filter(text => HOLDS_IMAGE.test(text) || /<!--\s*(?:embed|include)/i.test(text));
+  const unsure = images ? [] : [...new Set([...mixed, ...[naming, shown, hidden].find(some => some.length)!])];
   const isThere = (path: string) => {
     const file = resolve(root, path);
     return isForeignNetworkPath(file, root) ? undefined : existsSync(file);
@@ -197,12 +199,13 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   }
   // Also by a link in the folder, which hidden text can name as any file
   const leadsOut = (path: string) => { try { return isOutside(path) || isOutside(relative(realpathSync.native(root), realpathSync.native(path))); } catch { return false; } };
-  const named = [...files].filter(path => isThere(path) && leadsOut(path)).map(path => relative(root, path).replace(/\\/g, '/'));
+  const away = [...files].filter(path => isThere(path) && leadsOut(path)).map(path => relative(root, path).replace(/\\/g, '/'));
   return [
-    ...named.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(named) + '.'] : [],
+    ...away.length ? ['The Word document hides text that names these files outside the paper\'s folder, which the next export would put in Word. Check that you want them there: ' + listed(away) + '.'] : [],
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
-    ...unread.length ? ['The Word document hides Markdown that isn\'t a comment or an image alone, which the next export may read. Check it: ' + listed(unread) + '.'] : [],
+    ...images && mixed.length ? ['The Word document hides Markdown that isn\'t a comment or an image alone, which the next export may read. Check it: ' + listed(mixed) + '.'] : [],
+    ...unsure.length ? ['Import can\'t tell which files the next export would read for text that the Word document hides. Check it: ' + listed(unsure) + '.'] : [],
   ];
 }
 
