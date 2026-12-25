@@ -6232,14 +6232,21 @@ export function breaksParagraph(line: string): boolean {
  *  whose last line, `before`, is the start of its line. Where that line
  *  would end the paragraph by itself, the comment before indented it, and
  *  four spaces more would go in the line, after its start. A blank line
- *  ends the paragraph whatever its indent, which would show the rest of the
- *  comment, so none stays */
+ *  ends the paragraph whatever its indent (see withoutBlankLines) */
 function keepCommentInParagraph(text: string, before: string | undefined, listLinePrefix = ''): string {
-  return text.replace(/\n(?:[ \t]*\n)+/g, '\n').replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
+  return text.replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
     if (offset === 0) return before !== undefined && !breaksParagraph(before) && breaksParagraph(before + line) ? '    ' + line : match;
     if (breaksParagraph(line)) return end + listLinePrefix + '    ' + line;
     return /^[ \t]/.test(line) || line === '' && offset === text.length - 1 ? end + listLinePrefix + line : match;
   });
+}
+
+/** `out`, which ends with `comment`, a hidden comment's Markdown in a
+ *  paragraph, without the comment's blank lines, the first of which would end
+ *  the paragraph and show the rest of the comment */
+function withoutBlankLines(out: string, comment: string): string {
+  return /\n[ \t]*\n/.test(comment) && out.endsWith(comment)
+    ? out.slice(0, out.length - comment.length) + comment.replace(/\n(?:[ \t]*\n)+/g, '\n') : out;
 }
 
 /** The start of the line a hidden comment at segment[i] starts on, where
@@ -13277,11 +13284,15 @@ function renderInlineRange(
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, lineBeforeComment(segment, i), opts?.listLinePrefix);
         let last: number;
         let held: boolean | undefined;
-        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
+        const written = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
+        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
           () => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts?.listLinePrefix), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
         if (held) i = last;
-        else inlineThrough = Math.max(inlineThrough, last);
+        else {
+          inlineThrough = Math.max(inlineThrough, last);
+          if (!opts?.cell) out = withoutBlankLines(out, written);
+        }
       }
       if (item.commentIds.size > 0) {
         for (const cid of [...item.commentIds].sort()) {
@@ -13702,11 +13713,15 @@ function renderInlineRangeWithIds(
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, before === undefined ? undefined : before + markers, opts?.listLinePrefix);
         let last: number;
         let held: boolean | undefined;
-        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
+        const written = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
+        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
           () => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts?.listLinePrefix), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
         if (held) i = last;
-        else inlineThrough = Math.max(inlineThrough, last);
+        else {
+          inlineThrough = Math.max(inlineThrough, last);
+          if (!opts?.cell) out = withoutBlankLines(out, written);
+        }
       }
       i++;
       continue;

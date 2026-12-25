@@ -45,7 +45,10 @@ describe('a hidden comment', () => {
     expect(back.shown.split(/\n+/)).toEqual(['First.', ...text, 'Last.']);
   });
 
-  test('keeps its blank lines in a paragraph of its own', async () => {
-    expect((await imported(paragraph(hidden('<!-- one\n\n- two -->')))).markdown).toBe('First.\n\n<!-- one\n\n- two -->\n\nLast.\n');
+  test.each([
+    ['a paragraph of its own', '', ''],
+    ['a block of its own after a line break', shown('Text') + '<w:r><w:br/></w:r>', 'Text<br>\n\n'],
+  ])('keeps its blank lines in %s', async (_what, before, markdown) => {
+    expect((await imported(paragraph(before + hidden('<!-- one\n\n- two -->')))).markdown).toBe('First.\n\n' + markdown + '<!-- one\n\n- two -->\n\nLast.\n');
   });
 });
