@@ -11082,6 +11082,12 @@ function joinRevisedSpans(markdown: string): string {
  *  of emphasis (EMPHASIS_OPEN). */
 const BARE_LINK = '\u0007';
 
+/** `markdown`, of which import writes no frontmatter, with a blank line after a
+ *  rule that starts it, also after blank lines, where with a block right after
+ *  it, it would open frontmatter that the next rule closes */
+const withoutFrontmatter = (markdown: string) => FRONTMATTER_OPENING_RE.test(markdown) || frontmatterRange(markdown)
+  ? markdown.replace(/^\s*---[ \t]*\n/, line => line + '\n') : markdown;
+
 /** In an embed's directive that import writes for its table, to tell it from
  *  one like it in hidden text once the Markdown is whole. XML excludes it, but
  *  a field's JSON can give it (see asWritten). */
@@ -22850,12 +22856,7 @@ async function convertDocxWith(
     // Default to 1 blank line (conventional) when no stored value exists.
     const blankLines = storedFrontmatterBlankLines ?? 1;
     markdown = frontmatterStr + '\n'.repeat(blankLines) + markdown;
-  } else if (FRONTMATTER_OPENING_RE.test(markdown) || frontmatterRange(markdown)) {
-    // A rule that starts the document, also after blank lines, with a block
-    // right after it, would open frontmatter that the next rule closes; a
-    // blank line keeps it a rule
-    markdown = markdown.replace(/^\s*---[ \t]*\n/, line => line + '\n');
-  }
+  } else markdown = withoutFrontmatter(markdown);
 
   // Layered .bib restoration:
   // Layer 1: full .bib stored in custom properties (survives Word editing)
@@ -22928,7 +22929,7 @@ async function convertDocxWith(
     return escapeOtherIncludes(text.replaceAll(TABLE_DIRECTIVE, ''), directives);
   };
   markdown = asWritten('', markdown);
-  for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, asWritten(path, text));
+  for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, asWritten(path, withoutFrontmatter(text)));
 
   const pictureWarnings: string[] = [];
   if (pictures && unembedded) {

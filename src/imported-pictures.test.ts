@@ -934,6 +934,13 @@ describe('an imported picture', () => {
     expect((await imported(docx)).markdown).toStartWith('\n---\n\n<!-- a\nvalues: ../v.yaml\n-->\n---\n');
   });
 
+  test('or a rule that starts a section, with a comment after it, isn\'t read as frontmatter', async () => {
+    put('paper/s.md', '***\n<!-- a\nb: c\n-->\n---\n\nText.\n');
+    const docx = await exported('Intro.\n\n<!-- include: s.md -->\n');
+    rmSync(join(root, 'paper/s.md'));
+    expect((await imported(docx)).markdownFiles?.get('s.md')).toBe('---\n\n<!-- a\nb: c\n-->\n---\n\nText.\n');
+  });
+
   // Windows needs a permission to make a symbolic link
   test.skipIf(process.platform === 'win32')('in a section that hidden text includes by a symbolic link to its folder is warned of', async () => {
     put('secret.png', PNG);
@@ -951,8 +958,12 @@ describe('an imported picture', () => {
     put('out/a.txt', '');
     symlinkSync(join(root, 'paper/runs/v1'), join(root, 'paper/latest'));
     symlinkSync(join(root, 'paper/runs/v1'), join(root, 'out/latest'));
+    // Whose .. is that of the folder a link leads to, here to runs and to the paper's own
+    symlinkSync('latest/../v1', join(root, 'paper/again'));
+    symlinkSync('paper', join(root, 'box'));
+    symlinkSync('../box/../paper/runs/v1', join(root, 'paper/round'));
     // The second time, where the link's folder puts the section's image
-    for (const isThere of [false, true]) for (const link of ['latest', '../out/latest']) {
+    for (const isThere of [false, true]) for (const link of ['latest', '../out/latest', 'again', 'round']) {
       if (isThere) put('map.png', PNG);
       put('paper/runs/v1/s.md', 'x ![Map](../../map.png)\n');
       const docx = await plantedAt(await exported('MARK\n\n<!-- include: runs/v1/s.md -->\n'), { MARK: '<!-- include: ' + link + '/s.md -->' });
@@ -976,6 +987,38 @@ describe('an imported picture', () => {
     const back = await imported(docx);
     expect(back.markdown).toMatch(/^<!-- embed: \.\.\/secret\.csv a=1 .*-->$/m);
     expect(back.warnings.join()).toContain('Check that you want them there: ../secret.csv.');
+  });
+
+  test.skipIf(process.platform === 'win32').each(['embed: ../t.csv', 'embed: ../t.md tables-only=true', 'include: ../t.md'])('beside a section whose %s names a file outside the folder by the link that hidden text includes it by is warned of', async directive => {
+    mkdirSync(join(root, 'paper'), { recursive: true });
+    symlinkSync('deep', join(root, 'paper/latest'));
+    symlinkSync('paper/deep', join(root, 'out'));
+    for (const [link, isOutside] of [['latest', false], ['../out', true]] as const) {
+      for (const folder of ['', 'paper/']) {
+        put(folder + 't.csv', 'a\n1\n');
+        put(folder + 't.md', '| a |\n| - |\n| 1 |\n');
+      }
+      put('paper/deep/s.md', 'x\n\n<!-- ' + directive + ' -->\n');
+      const docx = await plantedAt(await exported('MARK\n\n<!-- include: deep/s.md -->\n'), { MARK: '<!-- include: ' + link + '/s.md -->' });
+      for (const path of ['deep', 't.csv', 't.md']) rmSync(join(root, 'paper', path), { recursive: true });
+      const { warnings } = await imported(docx);
+      if (isOutside) expect(warnings.join()).toMatch(/names these files outside the paper's folder.*: \.\.\/t\.(?:csv|md)\./);
+      else expect(warnings.join()).not.toMatch(warned);
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('after a section that includes itself by a link, which export refuses, is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/s.md', 'ONE\n');
+    put('paper/t.md', 'x TWO\n');
+    for (const link of ['a', 'b']) symlinkSync('paper', join(root, link));
+    // Which, read again by each, would take up all the includes export reads
+    const again = ['../a/s.md', '../b/s.md', ...Array(1100).fill('none.md')].map(path => '<!-- include: ' + path + ' -->').join('\n');
+    const docx = await plantedAt(await exported('<!-- include: s.md -->\n\n<!-- include: t.md -->\n'), { ONE: again, TWO: '<!-- a -->![S](../secret.png)' });
+    for (const name of ['s', 't']) rmSync(join(root, 'paper', name + '.md'));
+    const back = await imported(docx);
+    expect(await opened(back.markdown)).toBe(1);
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
   test.skipIf(process.platform === 'win32')('beside an include that export refuses, as it links to another format, gives no warning', async () => {

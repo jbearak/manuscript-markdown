@@ -551,8 +551,8 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 		htmlRegions: options?.html ? mergeRegions(htmlRegions) : [],
 		// In the order of the tokens, which is the text's, as no HTML block
 		// holds another
-		htmlBlockRegions,
 		literalHtmlRegions,
+		htmlBlockRegions,
 		listRegions: options?.includeLists ? mergeRegions(listRegions) : [],
 		outerItemRegions,
 		itemClosedStarts,

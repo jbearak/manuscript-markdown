@@ -21,7 +21,7 @@
 // tell.
 import type MarkdownIt from 'markdown-it';
 import { existsSync, lstatSync, readlinkSync, statSync, type BigIntStats } from 'fs';
-import { dirname, extname, join, parse, posix, relative, resolve, sep } from 'path';
+import { dirname, extname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'path';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER } from './critic-markup';
 import { documentEmbeds, isMarkdownEmbed, parseEmbedDirective, type EmbedResolver } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
@@ -189,6 +189,9 @@ interface Found {
    *  of a Markdown file */
   hasTable?: true;
   hasMarkdownTable?: true;
+  /** What the directives in a section name where hidden text includes it by
+   *  another path, as they can be other files from there */
+  files?: Set<string>;
 }
 
 /** The files of the paper at `parent`, as export reads them. A small file can
@@ -199,16 +202,20 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
   for (const [path, text] of texts) files.set(path ? resolve(dirname(parent), path) : parent, { text, read: !path });
   // See key in imported-pictures.ts
   const keyOf = (path: string) => (sep === '\\' ? path.split(sep).map(nameOnWindows).join(sep) : path).normalize().toLowerCase().toUpperCase().normalize();
-  const spelled = new Map<string, string[]>();
+  const spelled = new Map<string, string[]>(), same = new Map<string, string>();
   for (const path of files.keys()) {
     const key = keyOf(real(path) ?? path);
     spelled.set(key, [...spelled.get(key) ?? [], path]);
   }
   // The file readFile reads next for its tables alone
   let tablesOf: string | undefined, left = MAX_DOCUMENT_EMBED_INPUT;
+  // Whether the last path read is one that a section names from another folder
+  let isMoved = false;
   return {
     resolveRelative: (base, name) => {
       const path = resolve(dirname(base), name);
+      isMoved = same.has(base);
+      if (isMoved) found.files?.add(path);
       if (files.has(path) || !/\.q?md$/i.test(path)) return path;
       const to = real(path);
       if (to === undefined) return path;
@@ -219,7 +226,10 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
       if (!paths) return path;
       if (written !== to) found.isRespelled = true;
       // Whose images are then in the folder of this path
-      if (written === to || folds) files.set(path, files.get(paths[0])!);
+      if (written === to || folds) {
+        files.set(path, files.get(paths[0])!);
+        same.set(path, written!);
+      }
       return path;
     },
     readFile: (path, maxBytes) => {
@@ -234,6 +244,13 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
       return data;
     },
     unread: {
+      // As the disk will tell once import wrote them, so that a section in itself
+      // is refused by any path
+      identity: path => {
+        if (isMoved && !files.has(path) && !isForeignNetworkPath(path, parent) && existsSync(path)) cannotTell(spend);
+        return same.get(path) ?? real(path) ?? path;
+      },
+      tooMuch: () => cannotTell(spend),
       table: (_directive, path) => {
         if (files.has(path)) {
           tablesOf = path;
@@ -257,12 +274,14 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
   };
 }
 
-/** Where a path leads by symbolic links, also to what isn't there, as import
- *  has yet to write the paper's files. The folder `root` is itself by another
- *  path to it, as ~/Library/CloudStorage/Dropbox is to ~/Dropbox. Undefined for
- *  a file of another format, which export doesn't read. */
+/** Where a path leads by symbolic links, name by name as the disk follows them,
+ *  also to what isn't there, as import has yet to write the paper's files. The
+ *  folder `root` is itself by another path to it, as ~/Library/CloudStorage/Dropbox
+ *  is to ~/Dropbox. Undefined for what export doesn't read: a file of another
+ *  format, or on another machine, or links without end. */
 function linksFrom(root: string): Real {
-  const known = new Map<string, BigIntStats | undefined>(), targets = new Map<string, string>(), top = statSync(root, { bigint: true, throwIfNoEntry: false });
+  const known = new Map<string, BigIntStats | undefined>(), targets = new Map<string, string | undefined>();
+  let top: { stat?: BigIntStats; path?: string } = {};
   const at = (path: string) => {
     if (!known.has(path)) {
       let stat: BigIntStats | undefined;
@@ -272,25 +291,30 @@ function linksFrom(root: string): Real {
     }
     return known.get(path);
   };
-  const follow = (path: string, links: number): string => {
-    if (links > 40 || isForeignNetworkPath(path, root)) return path;
-    let folder = parse(path).root;
-    const names = path.slice(folder.length).split(sep);
-    for (let k = -1; k < names.length; k++) {
-      let next = k < 0 ? folder : join(folder, names[k]);
-      const stat = at(next);
-      if (!stat) return join(folder, ...names.slice(Math.max(k, 0)));
-      if (stat.isSymbolicLink()) {
-        if (!targets.has(next)) targets.set(next, follow(resolve(folder, readlinkSync(next)), links + 1));
-        next = targets.get(next)!;
-      }
-      folder = top && stat.ino === top.ino && stat.dev === top.dev ? root : next;
+  const follow = (path: string, from: string, links: number): string | undefined => {
+    const whole = resolve(from, path);
+    if (links > 40 || isForeignNetworkPath(whole, root)) return undefined;
+    let folder: string | undefined = from;
+    const names = path.slice(parse(path).root.length).split(sep === '\\' ? /[\\/]/ : sep);
+    if (isAbsolute(path)) names.unshift(parse(whole).root);
+    for (const [k, name] of names.entries()) {
+      const next: string = isAbsolute(name) ? name : join(folder, name), stat = at(next);
+      // Nor is what's in it
+      if (!stat && !names.includes('..', k + 1)) return join(next, ...names.slice(k + 1));
+      if (stat?.isSymbolicLink()) {
+        if (!targets.has(next)) targets.set(next, follow(readlinkSync(next), folder, links + 1));
+        folder = targets.get(next);
+        if (folder === undefined) return undefined;
+      } else folder = stat && stat.ino === top.stat?.ino && stat.dev === top.stat?.dev ? top.path! : next;
     }
     return folder;
   };
+  const paper = follow(root, root, 0) ?? root;
+  top = { path: paper, stat: statSync(root, { bigint: true, throwIfNoEntry: false }) };
   return path => {
-    const to = follow(path, 0);
-    return extname(to).toLowerCase() === extname(path).toLowerCase() ? to : undefined;
+    const to = follow(path, root, 0);
+    if (to === undefined || extname(to).toLowerCase() !== extname(path).toLowerCase()) return undefined;
+    return (to + sep).startsWith(join(paper, sep)) ? join(root, relative(paper, to)) : to;
   };
 }
 
@@ -347,8 +371,8 @@ export function filesRead(written: Written, parent: string, hidden: readonly str
     files = new Set(named.map(({ path }) => path));
     const real = linksFrom(dirname(parent));
     if (hasUnread(named, texts, parent, hidden, real)) return { files };
-    if (!hasImages) return { images: new Set(), files };
-    const images = new Set<string>(), found: Found = {};
+    if (!hasImages && !named.some(({ isIncluded }) => isIncluded)) return { images: new Set(), files };
+    const images = new Set<string>(), found: Found = { files };
     const read = (guess: Guess) => {
       for (const image of imagesRead(texts.get('')!, sectionsIn(texts, parent, spend, guess, found, real), parent, imageParser(spend, found))) images.add(image);
     };

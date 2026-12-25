@@ -107,7 +107,7 @@ export interface EmbedResolver {
   /** For import (see hidden-text.ts): HTML in place of a table whose file it
    *  doesn't read, and a look at each change's text, before it's put in each
    *  file it `spans` (see changesAcrossSections) */
-  unread?: { table(directive: EmbedDirective, absolutePath: string): string | undefined; change(text: string, spans: boolean): void };
+  unread?: { table(directive: EmbedDirective, absolutePath: string): string | undefined; change(text: string, spans: boolean): void; identity(absolutePath: string): string; tooMuch(): void };
 }
 
 /** The Markdown file and the line in it, from 0, that a line of the
@@ -982,7 +982,10 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   const { resolver, workbooks, active, maxDtaFileSize } = context;
   const full = isMarkdownEmbed(directive);
   const budget = full ? context.sections : context.budget;
-  if (full && ++context.markdownCount > MAX_MARKDOWN_EMBEDS) return embedError(directive, 'too many Markdown sections');
+  if (full && ++context.markdownCount > MAX_MARKDOWN_EMBEDS) {
+    resolver.unread?.tooMuch();
+    return embedError(directive, 'too many Markdown sections');
+  }
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
   // isForeignNetworkPath)
@@ -1004,11 +1007,14 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   if (target && !target.toLowerCase().endsWith(ext)) {
     return embedError(directive, 'it links to a file that isn’t ' + ext);
   }
-  const identity = full ? target ?? resolve(absolutePath) : undefined;
+  const identity = full ? resolver.unread?.identity(absolutePath) ?? target ?? resolve(absolutePath) : undefined;
   if (identity !== undefined) {
-    if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
+    if (!active.size) active.add(resolver.unread?.identity(documentPath) ?? fileIdentity(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
-    if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
+    if (active.size > MAX_MARKDOWN_DEPTH) {
+      resolver.unread?.tooMuch();
+      return embedError(directive, 'Markdown includes are nested too deeply');
+    }
   }
   const unread = full ? undefined : resolver.unread?.table(directive, absolutePath);
   if (unread !== undefined) return { html: unread };
@@ -1073,11 +1079,17 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
         const body = markdown.slice(bodyStart);
         if (identity === undefined) return { html: resolveMdTables(body, text), absolutePath };
-        if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+        if (body.length > text.left) {
+          resolver.unread?.tooMuch();
+          throw new Error(TOO_MUCH_EMBED_TEXT);
+        }
         // Each line needs a source map entry. Count before splitting so
         // even a file of just newlines fits the same document budget.
         const breaks = lineCount(body) - 1;
-        if (breaks > budget.left) throw new Error(TOO_MANY_LINES);
+        if (breaks > budget.left) {
+          resolver.unread?.tooMuch();
+          throw new Error(TOO_MANY_LINES);
+        }
         budget.left -= breaks;
         text.left -= body.length;
         const end = closingBlockAtEnd(body);
