@@ -54,8 +54,8 @@ export function computeInertZones(text: string): Zone[] {
 /** The inert zones of `text`, and the HTML blocks export writes as text,
  *  and for decideParagraphs, the zones of steps 1 to 3 alone, sorted and
  *  merged, those of step 4, in order, and the lines of each paragraph and
- *  heading (see inlineBlocks in code-regions.ts) */
-function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[] } {
+ *  heading (see exportUnits) */
+function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; units: () => Zone[]; contained: ContainedParagraph[] } {
 	const zones: Zone[] = [];
 
 	// 1. Code regions (fenced blocks + inline code spans), as export reads
@@ -80,19 +80,29 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// not from a <!-- in a code block, which is the code's text: its zone
 	// hid an environment up to any later -->, a directive's too (see
 	// inCode). Where none is, none is after a later <!-- either. Nor past
-	// the end of the HTML block, paragraph or heading it's in, or else of its
-	// line, as in a table's row, as markdown-it reads none there: a comment
-	// in a table, or an arrow in text, ended one that text before it left open
-	let block = 0, inline = 0, close = -1;
+	// the end of the HTML block, paragraph or heading it's in, as export reads
+	// those (see exportUnits), or else of its line, as in a table's row, as
+	// markdown-it reads none there: a comment in a table, or an arrow in text,
+	// ended one that text before it left open
+	let block = 0, inline = 0, close = -1, lineEnd = -1;
+	let units: Zone[] | undefined;
 	for (let open = text.indexOf('<!--'); open !== -1;) {
 		// <!--> and <!---> are whole comments (CommonMark §6.6)
 		if (close < open + 2) close = text.indexOf('-->', open + 2);
 		if (close === -1) break;
 		while (htmlBlockRegions[block]?.end <= open) block++;
-		while (inlineBlocks[inline]?.end <= open) inline++;
-		const around = [htmlBlockRegions[block], inlineBlocks[inline]].find(region => region?.start <= open);
-		const lineEnd = around ? -1 : text.indexOf('\n', open);
-		if (inCode(open) || (around ? around.end : lineEnd === -1 ? text.length : lineEnd) < close) {
+		let reach = inCode(open) ? -1 : htmlBlockRegions[block]?.start <= open ? htmlBlockRegions[block].end : undefined;
+		if (reach === undefined) {
+			units ??= exportUnits(text, inlineBlocks);
+			while (units[inline]?.end <= open) inline++;
+			if (units[inline]?.start <= open) reach = units[inline].end;
+		}
+		if (reach === undefined) {
+			if (lineEnd < open) lineEnd = text.indexOf('\n', open);
+			if (lineEnd === -1) lineEnd = text.length;
+			reach = lineEnd;
+		}
+		if (reach < close) {
 			open = text.indexOf('<!--', open + 4);
 			continue;
 		}
@@ -185,7 +195,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		}
 	}
 
-	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs };
+	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, units: () => units ??= exportUnits(text, inlineBlocks), contained: containedParagraphs };
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
@@ -305,12 +315,12 @@ interface Replacement {
 function latexReplacements(text: string, options: ContainerOptions): Replacement[] {
 	// Fast path: no \begin{ means nothing to do
 	if (!text.includes('\\begin{')) return [];
-	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read } = inertZonesAndLiteralHtml(text);
+	const { zones, literalHtml, steps, fences, units: unitsOf, contained: read } = inertZonesAndLiteralHtml(text);
 	const byMain = bareEnvironments(text, (begin, end) => holdsEither(begin, end, zones), literalHtml);
 	const environments = bareEnvironments(text, (begin, end) => holdsEither(begin, end, steps), literalHtml);
 	// A note's body's quotes and items as main reads them (see ContainerOptions)
 	const contained = options.inNote ? [] : read;
-	const units = environments.length > 0 || contained.length > 0 ? exportUnits(text, inlineBlocks) : [];
+	const units = environments.length > 0 || contained.length > 0 ? unitsOf() : [];
 	const sure = fenceIsSure(text, steps, units, environments);
 	const decided = confirmInPreview(text, decideParagraphs(text, byMain, environments, units, { fences, steps, sure }));
 	const inContainers = decideContainers(text, contained, units, [environments, byMain], { fences, steps }, options.lazy ?? []);

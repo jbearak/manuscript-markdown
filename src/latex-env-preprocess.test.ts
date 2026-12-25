@@ -218,6 +218,22 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a CriticMarkup comment\'s opener by ID in a fenced code block', '```\n{#a>>\n```\n\n' + env + '\n\nz <<}\n'],
 	];
 
+	test.each([
+		['over lines', 'p <!-- a\n' + env + '\ne --> f\n'],
+		['over a paragraph break in a tracked change', 'p <!-- a {++b\n\nc++} d\n' + env + '\ne --> f\n'],
+		['over one in a comment\'s range', '{==p <!-- a\n\nb==} d\n' + env + '\ne --> f\n'],
+		['over several paragraphs in an HTML block', '<!-- a\n\n' + env + '\n\ne -->\n'],
+	])('leaves one alone in a comment %s', (_name, md) => {
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
+	test('is found in time linear in the openers on a line of code or a table', () => {
+		for (const [before, after] of [['```\n', '\n```\n\n'], ['| a |\n| - |\n| ', ' |\n\n']]) {
+			const time = (n: number) => { const text = before + '<!-- '.repeat(n) + after + env + '\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
+			expect(growthOverSixteenfold(time, 8_000)).toBeLessThan(GROWTH_LIMIT);
+		}
+	}, 60_000);
+
 	test.each(cases)('wraps it after %s, which is text', (_name, md) => {
 		// The scan read the opener as one, so its zone, to the closer after
 		// the environment, held the environment, which export wrote as text
