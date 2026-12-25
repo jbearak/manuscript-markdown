@@ -1,3 +1,4 @@
+import { pushAll } from './arrays';
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
@@ -864,7 +865,7 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       // the change, as in "a{++ word++}".
       if (own.length && from === contentStart && !text.slice(from, own[0].from).trim()) own[0].from = from;
       if (own.length && to === contentEnd && !text.slice(own[own.length - 1].to, to).trim()) own[own.length - 1].to = to;
-      parts.push(...own);
+      pushAll(parts, own);
       from = end;
     }
     cut(nested, parts);
