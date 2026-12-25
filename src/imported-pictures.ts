@@ -168,7 +168,7 @@ function unembeddedWarnings(parent: string, { paths: unembedded, others, hidden,
   const { images, files } = filesRead(written, parent, hidden);
   // Where import can't tell, it says to check all the text, that with images first
   const shown = hidden.filter(text => !/^<!-- \/?mm-section-/.test(text));
-  const mixed = [...others, ...hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text))];
+  const mixed = [...new Set([...others, ...hidden.filter(text => text.trimStart().startsWith('<!--') && !isOneComment(text))])];
   const unread = images ? mixed : [...new Set([...mixed, ...shown.filter(text => /!\[|<img/i.test(text)), ...shown.length ? shown : hidden])];
   const isThere = (path: string) => {
     const file = resolve(root, path);

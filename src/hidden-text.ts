@@ -2,10 +2,11 @@
 // Export hides only an HTML comment or the Markdown of an image it couldn't
 // embed, and import writes that in the Markdown as it is. Text made by hand
 // can name a file there that isn't the paper's, which the next export would
-// put in Word. Import says to check any that export wouldn't write
-// (isOneComment). In what it would, a comment can still come apart, by where
-// it is or by one before it, so import has export's own parser read what it
-// wrote, and imported-pictures.ts warns of the files it finds.
+// put in Word. Import says to check any that export wouldn't write,
+// on other lines than a comment's (isOneComment). For the rest, as a comment
+// can come apart by where it is or by one before it, import has export's own
+// parser read what it wrote, and imported-pictures.ts warns of the files it
+// finds.
 //
 // Import reads no other file. A data file's is a table or an error, which
 // end a list the same way. A Markdown file it didn't write can leave a list
@@ -31,18 +32,18 @@ import { normalizeNewlines } from './newlines';
 const IMAGE_START = /!\[|<img/i;
 
 /** Whether hidden text is as export writes a comment: up to its first -->,
- *  or a block's, up to the last --> of that line, or one in a paragraph, whose
- *  lines go on past a --->. With plain text after it, it still is, which a
- *  coauthor can have typed there. Word can join several, each after a ZWSP. */
+ *  or a block's, up to the end of that line, or one in a paragraph, whose
+ *  lines go on past a --->. Import finds what else is on its line, as text a
+ *  coauthor typed there, but not what a line break or an indent outside it
+ *  does by a file it doesn't read. Word can join several, each after a ZWSP. */
 export function isOneComment(hidden: string): boolean {
   return hidden.split(/(?<=-->)\u200B+(?=<!--)/).every(text => {
     const start = text.indexOf('<!--'), end = text.indexOf('-->', start + 2), last = text.lastIndexOf('-->');
-    if (end === -1) return true;
-    if (/[!<>[\]{}`$~=|\\^&]/.test(text.slice(last + 3))) return false;
-    if (!text.slice(end).trimEnd().includes('\n')) return true;
+    if (/[\n\t]| {4}/.test(text.slice(0, start))) return false;
+    if (end === -1 || !text.includes('\n', end)) return true;
     let inline = text.indexOf('--', start + 4);
     while (inline !== -1 && text[inline + 2] !== '>') inline = text.indexOf('--', inline + 3);
-    return inline === last && !/\n[ \t]*\n/.test(text.trimEnd());
+    return inline === last && !text.includes('\n', last) && !/\n[ \t]*\n/.test(text);
   });
 }
 

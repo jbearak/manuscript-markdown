@@ -746,6 +746,21 @@ describe('an imported picture', () => {
     }
   });
 
+  test('after a blank line or an indent outside a comment, which export never writes, is warned of in a list of any width', async () => {
+    put('secret.png', PNG);
+    const image = '<!-- b\n      ![S](../secret.png) -->';
+    for (const list of ['1. one\n2. two\n', '-   one\n', '- a\n  - b\n    - c\n']) {
+      put('paper/todo.md', '# To do\n\n' + list);
+      for (const texts of [['<!-- include: todo.md -->', '\n\n      <!-- a -->', image], ['<!-- include: todo.md -->\n\n      ', '<!-- a -->', image], ['<!-- include: todo.md -->\n', '      <!-- a -->', image]]) {
+        const back = await imported(await planted(await exported('MARK\n'), texts.join('\u200B')));
+        expect({ texts, warned: warned.test(back.warnings.join()) }).toEqual({ texts, warned: true });
+      }
+    }
+    // Hidden in more than one place, it's listed once
+    const twice = await plantedAt(await exported('MARK\n\nTWO\n'), { MARK: '<!-- a -->\n\n![S](../secret.png)', TWO: '<!-- a -->\n\n![S](../secret.png)' });
+    expect((await imported(twice)).warnings.join().match(/<!-- a -->/g)).toHaveLength(1);
+  });
+
   test.each(['x <!-- a --> y <!-- b -->', '<!-- a --> *t* <!-- b -->', '<!-- a --><!-- b -->', '<!-- a -->\n<!-- b -->', '<!-- a -->![U](https://e.com/a.png)', '<!-- a -->![U](https://e.com/a.png)<!-- b -->', '<!---->', '<!--> b -->', 'x <!-- a ---> y\nz <!-- b -->', '<!-- a\n\n![O](../output/x.png)\n\nb -->', '- a\n\n  <!-- b\n\n  c -->', '| <!-- a --> |\n| - |\n| b |'])('beside %s, as the author writes comments, gives no warning', async comment => {
     put('output/x.png', PNG);
     put('paper/a.png', PNG);
@@ -753,8 +768,10 @@ describe('an imported picture', () => {
     const docx = await exported(comment + '\n\n![A](a.png)\n\n<!-- embed: ../shared/t.md tables-only=true -->\n');
     expect((await imported(docx)).warnings).toEqual([]);
     // Nor with text that a coauthor types after one, or which Word joins
-    const typed = await edited(docx, (_zip, xml) => xml.replace(/--&gt;<\/w:t>/, '--&gt; and so on, as it were</w:t>'));
-    expect((await imported(typed)).warnings).toEqual([]);
+    for (const more of [' and so on, as it were', ' R&amp;D [1], p &lt; 0.05', ' $5 = `x` {y}']) {
+      const typed = await edited(docx, (_zip, xml) => xml.replace(/--&gt;<\/w:t>/, () => '--&gt;' + more + '</w:t>'));
+      expect((await imported(typed)).warnings).toEqual([]);
+    }
   });
 
   test('that tables\' files have gives no warning, however large they are, or by links of one name', async () => {
