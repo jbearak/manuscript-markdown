@@ -4880,6 +4880,16 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
   });
 
   it.each([
+    ['<table><caption>Cap</caption><tr><td>a</td></tr></table>', 1],
+    ['<table>\n<CAPTION class="c"><b>Cap</b>\n<tr><td>a</td></tr></table>', 1],
+    ['<table><caption> </caption><colgroup><col></colgroup><tr><td>a</td></tr></table>', 0],
+    ['<table><!-- <caption>Cap</caption> --><tr><td>&lt;caption></td></tr></table>', 0],
+  ])('warns of the caption of the HTML table %s', async (table, count) => {
+    const { warnings } = await convertMdToDocx(table + '\n');
+    expect(warnings.filter(warning => warning.includes('<caption> isn\'t shown in Word'))).toHaveLength(count);
+  });
+
+  it.each([
     ['a blank line after its <table>', '<table>\n\n<tr><td>a</td><td>1.25</td></tr>\n</table>'],
     ['a blank line between its rows', '<table>\n<tr><td>a</td></tr>\n\n<tr><td>1.25</td></tr>\n</table>'],
     ['a blank line after its <table> in a <div>', '<div>\n<table>\n\n<tr><td>a</td><td>1.25</td></tr>\n</table>\n</div>'],

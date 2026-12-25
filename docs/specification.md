@@ -828,7 +828,7 @@ All included files share the document’s limits of 64 million characters and 20
 
 Word import restores the parent directives and writes the edited sections separately, keeping existing files. Import warns and keeps the manuscript together in one file if the section markers are incomplete, a path leads outside the output folder, or a file or directory name starts with a dot. See [Writing a paper in separate files](guides/research-paper.md#writing-a-paper-in-separate-files) for an example.
 
-When a tracked change spans an include, each file receives the change to its own prose. Tables, code blocks and note definitions keep their structure outside the inline change. A comment can cover the entire selection.
+When a tracked change spans an include, each file receives the change to its own prose. Tables, code blocks and note definitions keep their structure outside the inline change, as does an [embedded table](embedded-tables.md) that a change spans. A comment can cover the entire selection.
 
 If you move an embedded table to another section in Word, import adjusts its path to keep the same data source. It does the same when recovering sections inline. If the Word file lacks the original path information needed for inline recovery, import warns and keeps the table’s Word contents.
 
@@ -1074,6 +1074,8 @@ A carriage return by reference, as `&#13;`, or without its `;`, as `&#13` before
 A cell's `align="left"`, `"center"` or `"right"`, or a `text-align` style, sets its alignment. A row with a `<th>` is a header row in Word. Word repeats a header row on each page only when it leads the table, but one after a `<td>` row stays a header row through export and import, and the rows before it stay body rows.
 
 A table, row or cell commented out, as `<!-- <table>...</table> -->`, is none, as in the preview, and a comment in a cell is hidden in Word, as one in a paragraph is. One with no end, which runs to the end of the cell, imports with one, and one the browser ends at a `--!>` imports with a `-->` where the table can't stay HTML, as inline Markdown reads a comment on past a `--!>`. One with a blank line, which a grid table's cell holds, imports without it where the table can only be HTML, as the blank line would end the table's HTML block.
+
+An HTML table's `<caption>` isn't shown in Word, and import drops it. Export warns. Write a [table caption](#table-captions) after the table instead.
 
 Word's table can't hold a comment between its rows or cells, so DOCX export drops one, with a warning, and writes a table whose rows are all commented out as HTML around another table in its block, or else the block as text, as other HTML, with a warning. Expand Table and Compact Table leave a table with such a comment as it is, as they do one with a comment in a cell that holds a line end or a `|`, or that inline Markdown doesn't read as a comment, as one with no end.
 

@@ -918,3 +918,20 @@ test.each([
   // Import wrote them above that embed, as above a comment of the author's
   expect((await convertDocx((await manuscript({ 't.csv': 'h\n1.23\n' }).export(source)).docx)).markdown).toBe(source);
 });
+
+test.each([
+  ['with text around it', '{++New.\n\n<!-- embed: t.csv -->\n\nMore.++}\n', '{++New.++}\n\n<!-- embed: t.csv -->\n\n{++More.++}\n'],
+  ['alone', 'A.\n\n{--\n<!-- embed: t.csv -->\n--}\n\nB.\n', 'A.\n\n<!-- embed: t.csv -->\n\nB.\n'],
+  ['in a note', 'A.[^1]\n\n[^1]: {++N.\n\n    <!-- embed: t.csv -->\n\n    M.++}\n', 'A.[^1]\n\n[^1]: {++N.++}\n\n    <!-- embed: t.csv -->\n\n    {++M.++}\n'],
+])('a tracked change over an embedded table %s goes on after it', async (_where, source, expected) => {
+  // Word showed the table's HTML, as text in the change
+  const doc = manuscript({ 't.csv': 'h\n1.23\n' });
+  expect((await convertDocx((await doc.export(source)).docx)).markdown).toBe(expected);
+  expect(doc.preview(source)).toContain('<table');
+});
+
+test('an embedded table in a comment stays out of the paper', async () => {
+  const doc = manuscript({ 't.csv': 'h\n1.23\n' });
+  const zip = await JSZip.loadAsync((await doc.export('A {>>\n<!-- embed: t.csv -->\n<<} b\n')).docx);
+  expect(await zip.file('word/document.xml')!.async('string')).not.toContain('<w:tbl>');
+});

@@ -110,6 +110,7 @@ export interface HtmlTableMeta {
   digits?: TableDigits;
   decimalMark?: TableDecimalMark;
   digitGrouping?: TableDigitGrouping;
+  hasCaption?: true; // it has a <caption> with text, which Word's table can't hold
   comments?: string[]; // the comments between its rows or cells, which hide what's in them
   start?: number;      // the table's offset in the HTML searched, from its <table
   end?: number;        // and past its </table>
@@ -283,6 +284,7 @@ export function extractHtmlTables(html: string, readNote?: CellNoteReader): Html
     if (rows.length > 0 || comments.length > 0) {
       const meta: HtmlTableMeta = { rows, start: table.start, end: table.end };
       if (comments.length > 0) meta.comments = comments;
+      if (htmlElements(table.content, /^<(caption)(?=[\s/>])/i, undefined, NEXT_ROW).some(({ content }) => /\S/.test(content.replace(/<(?!img)[^>]*>/gi, '')))) meta.hasCaption = true;
       const attr = (name: string) => extractAttr(attrs, name);
       const size = Number(/^\d+(?:\.\d+)?/.exec(attr('data-font-size')?.trim() ?? '')?.[0]);
       if (Number.isFinite(size) && size > 0) meta.fontSize = size;

@@ -3745,6 +3745,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             for (const [k, meta] of htmlTables.entries()) {
               // A comment between rows or cells hides them, as the preview
               // does, but Word's table can't hold it
+              if (meta.hasCaption) warnings?.push('An HTML table\'s <caption> isn\'t shown in Word, and import drops it. Write it on a line of its own after the table, as `: Caption {#tbl-name}`.');
               if (meta.comments) warnings?.push('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table for round-trip fidelity.');
               if (meta.rows.length > 0) {
                 // Keep this mapping explicit so HtmlTableRun/MdRun shape changes

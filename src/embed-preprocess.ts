@@ -619,7 +619,9 @@ export function sectionMarker(id: string, end = false): string {
   return '<!-- ' + (end ? '/' : '') + 'mm-section-' + id + ' -->';
 }
 
-interface FileBoundary { line: number; indent: string }
+/** Where a line of the assembled paper starts or ends a section, or starts
+ *  a table of `table` lines, with the indent of the text after it */
+interface FileBoundary { line: number; indent: string; table?: number }
 
 /** Parts of an included block that can carry inline changes. Leave
  * list and heading markers in place. Wrapping a whole section in {++ ++}
@@ -659,9 +661,11 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
   const starts = criticSpanStarts(state.src);
   if (!starts.length) return src;
   let line = 0, offset = 0;
-  const cuts = boundaries.map(({ line: i, indent }) => {
+  const cuts = boundaries.map(({ line: i, indent, table }) => {
     while (line < i) offset += lines[line++].length + 1;
-    return { indent, start: offset, end: offset + (tracked ? lines[i].length : 0) };
+    const start = offset;
+    if (table) for (; line < i + table; line++) offset += lines[line].length + 1;
+    return { indent, start, isTable: !!table, end: table ? offset - 1 : offset + (tracked ? lines[i].length : 0) };
   });
   let next = 0, copied = 0;
   const output: string[] = [];
@@ -671,7 +675,11 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     const span = criticSpanAt(state, start);
     if (!span || !('contentStart' in span) || start < copied) continue;
     while (next < cuts.length && cuts[next].start < span.contentStart) next++;
-    if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
+    // A comment keeps a table in it, which is then out of the paper
+    const cutsAt = (k: number) => span.kind !== 'comment' || !cuts[k].isTable;
+    let isCut = false;
+    for (let k = next; k < cuts.length && cuts[k].start < span.contentEnd && !isCut; k++) isCut = cutsAt(k);
+    if (!isCut) continue;
 
     const parts: { from: number; to: number }[] = [];
     let from = span.contentStart, indent = '';
@@ -687,10 +695,11 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
         });
       }
     };
-    while (next < cuts.length && cuts[next].start < span.contentEnd) {
+    for (; next < cuts.length && cuts[next].start < span.contentEnd; next++) {
+      if (!cutsAt(next)) continue;
       collect(cuts[next].start);
       indent = cuts[next].indent;
-      from = cuts[next++].end;
+      from = cuts[next].end;
     }
     collect(span.contentEnd);
     output.push(src.slice(copied, start));
@@ -870,7 +879,10 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
-        expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
+        const lines = expanded.split('\n');
+        // A change goes on after a table, which it would turn into text
+        if ('html' in loaded && !options?.forOtherTools) boundaries.push({ line: result.length, indent: parent?.note ?? note ? continuation : '', table: lines.length });
+        lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
     }
