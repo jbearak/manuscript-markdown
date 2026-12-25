@@ -254,6 +254,21 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
 
+	// Which the preview would take the text after it into, up to the next fence
+	test.each([
+		['on one line, before a space', '\\begin{equation}x\\end{equation} '],
+		['on one line, before text', '\\begin{equation}x\\end{equation}, where x is one.'],
+		['over lines, before text', env + ' where x is one.'],
+	])('stays as it is %s', (_name, equation) => {
+		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
+	test.each([['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' ']])('is wrapped %s', (_name, equation, after) => {
+		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(equation))).toBe(md(display + equation + display));
+	});
+
 	test.each([
 		// Which its wrap would join to the rest of the text by the end of another
 		['an unclosed one\'s start before it', 'Start one with\n\\begin{equation}\nand mark a note with <!-- before it.\n\nEQ\n\nAn arrow --> follows.\n'],

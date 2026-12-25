@@ -335,7 +335,8 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
  * nothing else in the paragraph can pair with what's out of it: in no quote
  * or list item, of `contained`, and with no CriticMarkup in it, nor in
  * `fences`, of two dollar signs, nor where one of those has no other. Not one
- * in code, of `notComments`.
+ * in code, of `notComments`, nor one the preview would take text after it
+ * into (see previewEndsMathAt).
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], contained: readonly ContainedParagraph[]): BareEnvironment[] {
 	if (fences.some(fence => !fence.closed)) return [];
@@ -349,7 +350,8 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			if (!source.includes('\\begin{') || overlapsAnyZone(unit.start, unit.end, fences) || CRITIC_MARKUP.test(source)) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			for (const { indent, contentStart, contentEnd, ...zone } of bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), [])) {
-				hidden.push({ ...moved(zone), indent, contentStart: unit.start + contentStart, contentEnd: unit.start + contentEnd });
+				const { start, end } = moved(zone);
+				if (previewEndsMathAt(text, start + indent, end)) hidden.push({ start, indent, contentStart: unit.start + contentStart, contentEnd: unit.start + contentEnd, end });
 			}
 		}
 	}
@@ -1206,16 +1208,7 @@ function containedEnvironments(text: string, paragraph: ContainedParagraph, endO
 		const inner = endOf('\\begin{', contentStart);
 		if (inner !== -1 && inner < at) return [];
 		const end = at + marker.length;
-		// The rest of its \end{...}'s line. VS Code's preview reads display
-		// math from a fence at a line's start to the next line with a fence,
-		// and drops the rest of that line, so prose after the closing fence,
-		// which Word keeps, went from the preview, and its equation lost its
-		// \end{...}. And it reads a fence after the opening one on its line as
-		// closing it only at the line's end, so after an environment on one
-		// line, not even white space
-		const lineEnd = text.indexOf('\n', end);
-		const rest = text.slice(end, lineEnd === -1 ? text.length : lineEnd);
-		if (rest !== '' && (!/^[ \t]*$/.test(rest) || text.lastIndexOf('\n', end - 1) < begin)) return [];
+		if (!previewEndsMathAt(text, begin, end)) return [];
 		// And the preview's display math ends the paragraph there, so the line
 		// after it starts a block of its own, as a paragraph's line can't
 		if (startsABlock(content, lineAfter(lines, at))) return [];
@@ -1224,6 +1217,20 @@ function containedEnvironments(text: string, paragraph: ContainedParagraph, endO
 		environments.push({ start: lineStart, indent: begin - lineStart, contentStart, contentEnd: at, end });
 	}
 	return environments;
+}
+
+/** Whether VS Code's preview would end the display math of an environment of
+ *  `text`, from `begin` to `end`, at its closing fence, by the rest of its
+ *  \end{...}'s line. The preview reads display math from a fence at a line's
+ *  start to the next line with a fence, and drops the rest of that line, so
+ *  prose after the closing fence, which Word keeps, went from the preview, and
+ *  its equation lost its \end{...}. And it reads a fence after the opening one
+ *  on its line as closing it only at the line's end, so after an environment
+ *  on one line, not even white space. */
+function previewEndsMathAt(text: string, begin: number, end: number): boolean {
+	const lineEnd = text.indexOf('\n', end);
+	const rest = text.slice(end, lineEnd === -1 ? text.length : lineEnd);
+	return rest === '' || /^[ \t]*$/.test(rest) && text.lastIndexOf('\n', end - 1) >= begin;
 }
 
 /** Where the line after the one of `lines` an offset of the text is on
