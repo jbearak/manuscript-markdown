@@ -9001,8 +9001,8 @@ describe('A line break Word puts in the title', () => {
   const imported = async (md: string, from: string, to: string) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     const xml = await zip.file('word/document.xml')!.async('string');
-    expect(xml).toContain(third);
-    zip.file('word/document.xml', xml.replace(third, () => to));
+    expect(xml).toContain(from);
+    zip.file('word/document.xml', xml.replace(from, () => to));
     return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
   };
   /** The text of each Title paragraph in the export of `md` */
