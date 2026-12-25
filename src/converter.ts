@@ -6254,6 +6254,11 @@ export function breaksParagraph(line: string): boolean {
   return startsBlockLine(line) || /^[ \t]{0,3}(?:=+[ \t]*|-+[ \t]*|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
 }
 
+/** A line that starts what export takes out of the text before it reads the
+ *  paragraphs, unless it's indented as code: a grid table's border or a
+ *  note's definition */
+const STARTS_BEFORE_PARAGRAPHS = /^ {0,3}(?:\+:?[-=]|\[\^[\w-]+\]:)/;
+
 /** A hidden comment's Markdown in a paragraph, `text`, with each of its
  *  lines after a line end that would end the paragraph indented by four
  *  spaces, at which none does, as code can't interrupt a paragraph, so the
@@ -6271,7 +6276,7 @@ export function breaksParagraph(line: string): boolean {
 function keepCommentInParagraph(text: string, before: string | undefined, listLinePrefix = ''): string {
   return text.replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
     if (offset === 0) return before !== undefined && !breaksParagraph(before) && breaksParagraph(before + line) ? '    ' + line : match;
-    if (breaksParagraph(line)) return end + listLinePrefix + '    ' + line;
+    if (breaksParagraph(line) || STARTS_BEFORE_PARAGRAPHS.test(line)) return end + listLinePrefix + '    ' + line;
     return /^[ \t]/.test(line) || line === '' && offset === text.length - 1 ? end + listLinePrefix + line : match;
   });
 }
@@ -17070,14 +17075,21 @@ function withCommentsApart(content: ContentItem[], inNote = false): ContentItem[
     // with it, and a line break the run ends with, before the text
     const held = content[first];
     if (held?.type !== 'html_comment' || !held.text.startsWith('<!--')) continue;
-    let next = first, onItsLine = true;
-    for (let comment = content[next]; comment?.type === 'html_comment' && comment.commentIds.size === 0; comment = content[++next]) {
+    // A Word comment that starts at one puts {#1} before it, but not one
+    // that goes on over it from the paragraph before
+    const goesOn = before && 'commentIds' in before ? before.commentIds : undefined;
+    let next = first, onItsLine = true, directive = false;
+    for (let comment = content[next]; comment?.type === 'html_comment' && [...comment.commentIds].every(id => goesOn?.has(id)); comment = content[++next]) {
       if (next > first && onItsLine && comment.text.includes('\n')) starts.push(next);
       onItsLine = !/\n[ \t]*$/.test(comment.text);
+      directive ||= comment.text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !!parseEmbedDirective(part + '-->'));
     }
-    const text = content[next];
-    if (next > first && onItsLine && text?.type === 'text' && /^[ \t]*[^\s\\]/.test(text.text)) starts.push(next);
-    if (starts.length === 0) continue;
+    let shown = next;
+    for (let item = content[shown]; item?.type === 'text' && /^[ \t]*$/.test(item.text); item = content[++shown]);
+    const text = content[shown];
+    if (next > first && onItsLine && text && text.type !== 'para' && !isStructuralBoundaryItem(text)) starts.push(next);
+    // A directive in a paragraph of its own is one
+    if (starts.length === 0 || directive) continue;
     // What's before the paragraph is before the comments, and the rest the
     // text's
     const { paraMarkRevision, indentOverride, emptyParagraphCount, blankParagraphs, ...own } = para;
