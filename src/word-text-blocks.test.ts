@@ -160,6 +160,18 @@ test('a character XML has none of is no mark of import\'s own', async () => {
   expect(back.files).toEqual([]);
 });
 
+test('a citation\'s text with the closers of the change around it stays in it', async () => {
+  for (const [change, suffix, deleted] of [['A {++[see @a, p. 3 now]++} b\n', 'x++}~~} <img src="s.png"> '], ['A {++[see @a, p. 3 now]++} b\n', 'x--}~> <img src="s.png"> ', true],
+    ['A {++[see @a, p. 3 now] $y$++} b\n', 'x++}~~}'], ['A {=={++[see @a, p. 3 now]++}==}{>>n<<} b\n', 'x==}++}~~} ![S](s.png) ']] as [string, string, boolean?][]) {
+    const docx = await edited(await exported(change), 'word/document.xml', xml => (deleted ? xml.replace(/<(\/?)w:ins\b/g, '<$1w:del') : xml).replace('&quot;suffix&quot;:&quot;', prefix => prefix + xmlText(JSON.stringify(suffix).slice(1, -1)))
+      .replace(/<m:t(?: [^>]*)?>y<\/m:t>/, () => '<m:t xml:space="preserve">y&#10;&#10;![S](s.png)&#10;&#10;z</m:t>'));
+    const back = await readsAfter(docx);
+    expect({ suffix, ...back }).toEqual({ suffix, markdown: back.markdown, files: [] });
+    // And, but for a deleted one, reads as the citation it was
+    if (!deleted) expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toContain(xmlText(JSON.stringify(suffix.trim().split(' ')[0]).slice(1, -1)));
+  }
+});
+
 test('HTML stored with a table is used only where it stays in the table\'s block', async () => {
   const source = '<div align="center">\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n';
   const docx = await exported(source);
@@ -178,4 +190,11 @@ test('HTML stored before a table that makes its block an image, or that no mark 
     expect({ before, ...back }).toEqual({ before, markdown: back.markdown, files: [] });
     expect(back.markdown).toContain('a');
   }
+});
+
+test('HTML around a table comes back without an include in it that found no file, with a warning', async () => {
+  const back = await convertDocx(await exported('<div>\n{{< include missing.md >}}\n<table><tr><td>a</td></tr></table>\n<!-- embed: x.csv\n -->\n<p>b</p>\n</div>\n'));
+  expect(back.markdown).toMatch(/^<div>\n<table>[^]*<\/table>\n[^]*<p>b<\/p>\n<\/div>\n$/);
+  expect(back.markdown).not.toContain('missing.md -->');
+  expect(back.warnings).toContain('Left out <!-- include: missing.md --> from the HTML around a table, as it would add a file to the paper.');
 });

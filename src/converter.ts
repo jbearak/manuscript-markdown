@@ -5231,22 +5231,55 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
   return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS'), commentSafe);
 }
 
-/** Whether HTML goes around a table in its block, as all that export stores
- *  does. A document made by hand could end the block there, and go on with
- *  Markdown that the next export would read. */
-function isInTableBlock(before: string, after: string): boolean {
-  const html = before + '<table><tr><td>x</td></tr></table>' + after.trimEnd();
-  // Nor holds a directive that takes a file in, on lines of its own, which
-  // export wrote none of
+const STAND_IN_TABLE = '<table><tr><td>x</td></tr></table>';
+
+/** The lines of `html` that hold only a directive that takes a file in, by
+ *  their start and end */
+function fileDirectiveLines(html: string): [start: number, end: number][] {
+  const lines: [number, number][] = [];
   const restOfLine = /[^\S\n]*(?:\n|$)/y;
   let close = -1;
-  for (const { index, 1: shortcode } of html.matchAll(/^[^\S\n]*(?:<!--\s*(?:embed|include):|(\{\{<[ \t]*include[ \t][^\n]*>\}\}[^\S\n]*$))/gim)) {
-    if (shortcode) return false;
-    if (close < index) close = html.indexOf('-->', index);
-    if (close === -1) break;
-    restOfLine.lastIndex = close + 3;
-    if (restOfLine.test(html)) return false;
+  for (const { index, 0: found, 1: shortcode } of html.matchAll(/^[^\S\n]*(?:<!--\s*(?:embed|include):|(\{\{<[ \t]*include[ \t][^\n]*>\}\}[^\S\n]*$))/gim)) {
+    if (lines.length > 0 && index < lines[lines.length - 1][1]) continue;
+    if (!shortcode) {
+      if (close < index) close = html.indexOf('-->', index);
+      if (close === -1) break;
+    }
+    restOfLine.lastIndex = shortcode ? index + found.length : close + 3;
+    if (restOfLine.test(html)) lines.push([index, restOfLine.lastIndex]);
   }
+  return lines;
+}
+
+/** The HTML `before` and `after` a table in its block, without the
+ *  directives in it that would take a file in, which go in `dropped`, as
+ *  export leaves one there where it finds no file. Undefined where the HTML
+ *  isn't in the table's block, as all that export stores is: a document made
+ *  by hand could end the block there, and go on with Markdown that the next
+ *  export would read. */
+function htmlInTableBlock(before: string, after: string, dropped: string[]): [before: string, after: string] | undefined {
+  const html = before + STAND_IN_TABLE + after, table = before.length, rest = table + STAND_IN_TABLE.length;
+  const lines = fileDirectiveLines(html);
+  if (lines.some(([start, end]) => start < rest && end > table)) return undefined;
+  const without = (from: number, to: number) => {
+    let kept = '';
+    for (const [start, end] of lines) if (start >= from && end <= to) {
+      kept += html.slice(from, start);
+      from = end;
+    }
+    return kept + html.slice(from, to);
+  };
+  const keptBefore = without(0, table), keptAfter = without(rest, html.length);
+  if (!isInTableBlock(keptBefore, keptAfter)) return undefined;
+  for (const [start, end] of lines) dropped.push(html.slice(start, end).trim());
+  return [keptBefore, keptAfter];
+}
+
+/** Whether HTML goes around a table in its block, and holds no directive
+ *  that takes a file in */
+function isInTableBlock(before: string, after: string): boolean {
+  const html = before + STAND_IN_TABLE + after.trimEnd();
+  if (fileDirectiveLines(html).length > 0) return false;
   const blocks = htmlBlocksIn(html);
   return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length
     // Not one read as an image, for an <img> it starts with, nor with a
@@ -5258,8 +5291,8 @@ function isInTableBlock(before: string, after: string): boolean {
  *  doesn't show, and its first row's text and its contents when export
  *  wrote it (see tableFirstRow and tableContentsFingerprint), the count of
  *  tables alike before it, its scope, and the count of tables alike export
- *  wrote in all */
-export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip): Promise<Map<string, [string, string, string, string, string, string, string]> | null> {
+ *  wrote in all. The directives left out of the HTML go in `dropped`. */
+export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip, dropped: string[] = []): Promise<Map<string, [string, string, string, string, string, string, string]> | null> {
   const json = await extractChunkedCustomProp(data, 'MANUSCRIPT_TABLE_HTML_AROUND');
   if (!json) return null;
   try {
@@ -5267,8 +5300,9 @@ export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip): P
     if (!parsed || typeof parsed !== 'object') return null;
     const mapping = new Map<string, [string, string, string, string, string, string, string]>();
     for (const [index, around] of Object.entries(parsed)) {
-      if (Array.isArray(around) && around.length === 7 && around.every(part => typeof part === 'string')
-        && (around[0] || around[1]) && isInTableBlock(around[0], around[1])) mapping.set(index, [around[0], around[1], around[2], around[3], around[4], around[5], around[6]]);
+      if (!Array.isArray(around) || around.length !== 7 || !around.every(part => typeof part === 'string')) continue;
+      const html = htmlInTableBlock(around[0], around[1], dropped);
+      if (html && (html[0] || html[1])) mapping.set(index, [html[0], html[1], around[2], around[3], around[4], around[5], around[6]]);
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -11795,13 +11829,15 @@ function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabel
  *  each is, but not in the span its caller writes around it, a revision's or
  *  a comment's anchor's (`anchor`), whose lines export reads as one, as an
  *  equation's (see inlineMathMarkdown), but for the line of an embed or an
- *  include, and one that makes a table of the line before. In an anchor a ==} in its suffix, which would end the span, is
- *  escaped. */
+ *  include, and one that makes a table of the line before. The
+ *  closer of such a span in its text, as a ==} in an anchor, which would end
+ *  the span, is escaped. */
 function citationText(item: ContentItem & { type: 'citation' }, anchor = inAnchor): string {
   let text = syntaxText('[' + normalizeNewlines(item.pandocKeys.join('; ')) + ']');
   if (anchor) text = text.replace(/==\}/g, '==\\}');
+  if (item.revision) text = text.replace(item.revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + '\\}');
   if (!text.includes('\n')) return text;
-  const held = anchor || !!item.revision && revisionSpanHolds(text, item.revision);
+  const held = anchor || !!item.revision;
   if (!held && linesIn === 'heading') return text.replace(/\n+/g, ' ');
   return text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (held
     ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
@@ -22353,6 +22389,7 @@ async function convertDocxWith(
   // change needs as the document is read
   const settings = extractFrontmatterSettings(zip);
   setRevisionTimezone((await settings)?.timezone);
+  const droppedDirectives: string[] = [];
   const {
     inputs,
     zoteroPrefs,
@@ -22442,7 +22479,7 @@ async function convertDocxWith(
     tableDigitsMapping: extractTableDigitsMapping(zip),
     tableDecimalMarkMapping: extractTableDecimalMarkMapping(zip),
     tableDigitGroupingMapping: extractTableDigitGroupingMapping(zip),
-    tableHtmlAroundMapping: extractTableHtmlAroundMapping(zip),
+    tableHtmlAroundMapping: extractTableHtmlAroundMapping(zip, droppedDirectives),
     tableIdentities: extractTableIdentities(zip),
     storedPipeTableMaxLineWidth: extractPipeTableMaxLineWidth(zip),
     storedGridTableMaxLineWidth: extractGridTableMaxLineWidth(zip),
@@ -23114,7 +23151,9 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]),
+    ...droppedDirectives.map(directive => 'Left out ' + directive.replace(/\s+/g, ' ').slice(0, 200) + ' from the HTML around a table, as it would add a file to the paper.'),
+    ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
