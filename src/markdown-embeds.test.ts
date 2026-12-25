@@ -947,12 +947,40 @@ test.each([
   ['in a list', '- A {--one.\n\n    Two.\n\n<!-- embed: t.csv -->\n\nM.--} b\n', '- A {--one.--}\n\n  {--Two.--}\n\n<!-- embed: t.csv -->\n\n{--M.--} b\n'],
   ['whose closer starts a line', '{++A\n\n<!-- embed: t.csv -->\n\n  ++}  b\n', '{++A++}\n\n<!-- embed: t.csv -->\n\nb\n'],
   ['in a highlight with a comment', 'A {==a\n\nb {++c\n\n<!-- embed: t.csv -->\n\nd++} e\n\nf==}{>>note<<} g.\n', 'A {#1}a\n\nb {++c++}\n\n<!-- embed: t.csv -->\n\n{++d++} e\n\nf{/1} g.\n{#1>>note<<}\n'],
-  ['that is all of a change in another', 'A {++b {--\n\n<!-- embed: t.csv -->\n\n--}++}\n', 'A {++b ++}\n\n<!-- embed: t.csv -->\n'],
+  ['that is all of a change in another', 'A {++b {--\n\n<!-- embed: t.csv -->\n\n--}++}\n', 'A {++b++}\n\n<!-- embed: t.csv -->\n'],
 ])('a tracked change over an embedded table %s goes on after it', async (_where, source, expected) => {
   // Word showed the table's HTML, as text in the change
   const doc = manuscript({ 't.csv': 'h\n1.23\n' });
   expect((await convertDocx((await doc.export(source)).docx)).markdown).toBe(expected);
   expect(doc.preview(source)).toContain('<table');
+});
+
+// A change's mark right against a block, or in a note it doesn't start in, over
+// a section or a table
+test.each([
+  ['a captioned table before its closer', 'See @tbl-a.\n\n{++A.\n\nEMBED\n\n| a |\n| --- |\n| 1 |\n\n: Cap {#tbl-a}++}\n', 'See @tbl-a.\n\n{++A.++}\n\nEMBED\n\n| a |\n| --- |\n| 1 |\n\n: Cap {#tbl-a}\n'],
+  ['a table after its opener', '{++| a |\n| --- |\n| 1 |\n\nEMBED\n\nB.++}\n', '| a |\n| --- |\n| 1 |\n\nEMBED\n\n{++B.++}\n'],
+  ['a list after its opener', '{++- one\n- two\n\nEMBED\n\nB.++}\n', '- {++one++}\n- {++two++}\n\nEMBED\n\n{++B.++}\n'],
+  ['a list after another\'s opener in it', '{++{--- one\n- two--}\n\nEMBED\n\nB.++}\n', undefined],
+  ['a heading before its closer', '{++A.\n\nEMBED\n\n# B #++}\n', '{++A.++}\n\nEMBED\n\n# {++B++}\n'],
+  ['a rule before its closer', '{++A.\n\nEMBED\n\n---++}\n\nB.\n', '{++A.++}\n\nEMBED\n\n---\n\nB.\n'],
+  ['a note after its opener', 'S[^1].\n\n{++[^1]: Note.\n\nEMBED\n\nB.++}\n', 'S[^1].\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
+  ['a note before its closer', 'S[^1].\n\n{++A.\n\nEMBED\n\nB.\n\n[^1]: Note.++}\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
+  ['a note after its opener that a paragraph follows', 'S[^1].\n\n[^1]: Note {++one.\n\nEMBED\n\nB.++} C.\n', 'S[^1].\n\nEMBED\n\n{++B.++} C.\n\n[^1]: Note {++one.++}\n'],
+  ['one in the note it ends in', 'S[^1].\n\n{++A.\n\n[^1]: Note.\n\n    EMBED\n\n    B.++}\n', 'S[^1].\n\n{++A.++}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B.++}\n'],
+  ['a highlight\'s comment in a note', 'S[^1].\n\n{==A.\n\nEMBED\n\nB.\n\n[^1]: Note.==}{>>c<<}\n', undefined],
+])('a change over an embed keeps its marks on the text beside it, with %s', async (_what, source, expected) => {
+  for (const file of ['s.md', 't.csv']) {
+    const doc = manuscript({ 's.md': 'Sec.\n', 't.csv': 'h\n1.23\n' }), embed = '<!-- embed: ' + file + ' -->';
+    const { docx } = await doc.export(source.replace('EMBED', embed));
+    if (expected !== undefined) expect((await convertDocx(docx)).markdown.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(expected.replace('EMBED', embed));
+    // No mark shows
+    const zip = await JSZip.loadAsync(docx);
+    for (const part of ['document', 'footnotes']) {
+      const xml = await zip.file('word/' + part + '.xml')?.async('string') ?? '';
+      expect(xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>|<w:instrText[^>]*>[^<]*/g, '').replace(/<[^>]*>/g, '')).not.toMatch(/[{}+=]|--/);
+    }
+  }
 });
 
 test('an embedded table\'s <pre> keeps its lines, blank ones and rows of dashes too', async () => {
