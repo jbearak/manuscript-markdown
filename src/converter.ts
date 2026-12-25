@@ -7775,7 +7775,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comme
  *  text plainly names, not of all it could have export read. */
 function addCommentImages({ paths, others, comments }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
   const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
-  const hidden = comments.reduce((sum, text) => sum + text.replace(/data:[^\s"')>]*/gi, '').length, 0);
+  const hidden = comments.reduce((sum, text) => sum + text.replace(/;base64,[A-Za-z0-9+/=]+/g, '').length, 0);
   try {
     if (hidden > MOST_HIDDEN_TEXT) throw new RangeError('Too much to read');
     for (const [file, text] of [['', markdown], ...files ?? []]) {
