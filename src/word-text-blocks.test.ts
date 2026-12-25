@@ -42,11 +42,12 @@ const BLOCKS = [
   'x\n\n![S](s.png)\n\n<!-- embed: s.csv -->\n\ny', 'x\r\r![S](s.png)', 'x\n- ![S](s.png)', '\n- ![S](s.png)', 'x\n\t- ![S](s.png)',
   'x\n# ![S](s.png)', 'x\n> ![S](s.png)', 'x\n===\n![S](s.png)', 'x\n![S](s.png)\ny', 'a|b\n-|-\n![S](s.png)|', '```\n![S](s.png)',
   'x\n<!-- embed: s.csv -->\ny', 'x\n\u00a0<!-- embed: s.csv -->\ny', 'x\n\u3000{{< include s.md >}}\ny', 'x\n<!--\nembed: s.csv -->\ny', 'x\n{{< include s.md >}}\ny', 'x\n<div>\n<img src="s.png">\n</div>',
+  'x\n2. ![S](s.png)', 'x\n*\n![S](s.png)', 'x\n\t-|-\n![S](s.png)|', 'x\n+---+\n| ![S](s.png) |\n+---+', 'x\n+---+\n| ![S](s.png) |\n+---+\ny', 'x% $ ![S](s.png)', 'x% $$\n![S](s.png)',
 ];
 const PLACES: Record<string, string> = {
-  'a paragraph': 'A $x$ b.\n', 'a heading': '# A $x$ b\n', 'a list': '- A $x$ b\n  - c $x$ d\n', 'a quote': '> A $x$ b\n', 'an alert': '> [!NOTE]\n> A $x$ b\n',
+  'a paragraph': 'A $x$ b.\n', 'a heading': '# A $x$ b\n', 'a list': '- A $x$ b\n  - c $x$ d\n', 'a list with bars': '- a|b $x$ c\n', 'a quote': '> A $x$ b\n', 'an alert': '> [!NOTE]\n> A $x$ b\n',
   'a table': '| A $x$ b |\n| --- |\n| c |\n', 'a link': 'A [$x$](https://e.com) b\n', 'a change': 'A {++$x$++} b.\n', 'a comment\'s anchor': 'A {==b $x$==}{>>n<<} c.\n',
-  'display math': '$$\nx\n$$\n', 'display math in a list': '- A\n\n  $$\n  x\n  $$\n', 'display math in a quote': '> $$\n> x\n> $$\n', 'display math in a paragraph': 'A\n$$\nx\n$$\nb\n',
+  'display math': '$$\nx\n$$\n', 'display math in a list': '- A\n\n  $$\n  x\n  $$\n', 'display math in a quote': '> $$\n> x\n> $$\n', 'display math in a paragraph': 'A\n$$\nx\n$$\nb\n', 'display math in a table': '| A $$x$$ b | c |\n| --- | --- |\n| c | d |\n',
 };
 
 for (const [place, markdown] of Object.entries(PLACES)) test('lines of an equation\'s text in ' + place + ' stay in it', async () => {
@@ -56,6 +57,23 @@ for (const [place, markdown] of Object.entries(PLACES)) test('lines of an equati
     expect({ block, ...back }).toEqual({ block, markdown: back.markdown, files: [] });
   }
 });
+
+test('a line of an equation that starts as a note\'s definition does is no note\'s', async () => {
+  // Export took the note out, and the rest of the equation and paragraph with it
+  for (const markdown of ['T[^1] A $x$ b.\n\n[^1]: note\n', 'T[^1].\n\n$$\nx\n$$\n\n[^1]: note\n', '- T[^1] {++$x$++} b.\n\n[^1]: note\n']) {
+    const docx = await edited(await exported(markdown), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">x\n[^1]: y\nz</m:t>'));
+    const { markdown: back } = await convertDocx(docx);
+    expect(back).toMatch(/\$x\n +\[\^1\]: y\nz\$|^x\n +\[\^1\]: y\nz$/m);
+    expect((await convertDocx(await exported(back))).markdown).toBe(back);
+  }
+});
+
+test('an equation\'s blank lines are taken out in time linear in them', async () => {
+  const long = await edited(await exported('A $x$ b\n'), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">x' + '\n'.repeat(400_000) + 'y\n'.repeat(400_000) + '</m:t>'));
+  const start = performance.now();
+  await convertDocx(long);
+  expect(performance.now() - start).toBeLessThan(5_000);
+}, 60_000);
 
 test('an equation\'s delimiter with a blank line in it stays in the equation', async () => {
   const back = await readsAfter(await edited(await exported('A $\\left(x\\right)$ b.\n'), 'word/document.xml',
@@ -67,7 +85,7 @@ test('an equation whose lines go on in its paragraph comes back the same', async
   for (const markdown of [
     '$$\nx % note\n= y\n    - z\n$$\n', 'A $x % note\n= y\n    - z$ b.\n', '$$\nx = a\n\t- b\n$$\n', '$$\nx\n< y\n| z\n--- w\n$$\n',
     'A {++$x\n\n- y$++} b.\n', 'A {==$x\n\ny$==}{>>c<<} b.\n', '$$\nx {++a\n\nb++}\n$$\n', '- A $x\n      - b$ c.\n', '- A\n\n  $$\n  x\n      - b\n  $$\n', '> $$\n> x\n>     - b\n> $$\n',
-    'A $a|b\n-|-$ b.\n', '+---------+-----+\n| A $x    | b   |\n| - y$ b  | c   |\n+---------+-----+\n',
+    'A $a|b\n-|-$ b.\n', '$$\nx\n    <!-- c -->\ny\n$$\n', '$$\nx % costs $5, or $6 y\n= z\n$$\n', '+---------+-----+\n| A $x    | b   |\n| - y$ b  | c   |\n+---------+-----+\n',
     // A list item's or a heading's, in a span, whose lines export reads as one
     ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}', '{++$x\n<!-- c -->$++}'].map(span => start + 'A ' + span + ' b\n')),
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
@@ -118,7 +136,7 @@ test('HTML stored with a table is used only where it stays in the table\'s block
   const source = '<div align="center">\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n';
   const docx = await exported(source);
   expect((await convertDocx(docx)).markdown).toContain('<div align="center">');
-  for (const around of ['</div>\\n\\n![S](s.png)\\n\\n', '</div>\\n\\n<!-- embed: s.csv -->\\n\\n']) {
+  for (const around of ['</div>\\n<!-- embed: s.csv -->', '</div>\\n{{< include s.md >}}', '</div>\\n\\n![S](s.png)\\n\\n', '</div>\\n\\n<!-- embed: s.csv -->\\n\\n']) {
     const back = await readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/&lt;\/div(?:&gt;|>)/, () => xmlText(around))));
     expect({ around, ...back }).toEqual({ around, markdown: back.markdown, files: [] });
     expect(back.markdown).toContain('<p>a</p>');

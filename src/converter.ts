@@ -5221,6 +5221,8 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
  *  does. A document made by hand could end the block there, and go on with
  *  Markdown that the next export would read. */
 function isInTableBlock(before: string, after: string): boolean {
+  // Nor holds a directive that takes a file in, which export wrote none of
+  if ([before, after].some(html => /^[^\S\n]*(?:<!--\s*(?:embed|include)\s*:|\{\{<[ \t]*include[ \t])/im.test(html))) return false;
   const html = before + '<table><tr><td>x</td></tr></table>' + after.trimEnd();
   const blocks = htmlBlocksIn(html);
   return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length;
@@ -10900,17 +10902,27 @@ const MATH_FENCE = '$'.repeat(2);
 function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): string {
   const grouped = groupLoneBackticks(source);
   const held = span === 'anchor' ? !grouped.includes('==}') : !!span && revisionSpanHolds('$' + grouped + '$', span);
-  const latex = held ? keepLinesInEquation(grouped, '$', true) : equationLines(grouped);
-  const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
-  return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
+  return mathToItsEnd(held ? keepLinesInEquation(grouped, '$', true) : equationLines(grouped), latex => {
+    const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
+    return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
+  });
 }
+
+/** An equation as `write` writes its `latex` between its fences, with each $
+ *  of its comments (% note) escaped where one would end it before */
+function mathToItsEnd(latex: string, write: (latex: string) => string): string {
+  const markdown = write(latex);
+  if (!latex.includes('%') || !latex.includes('$')) return markdown;
+  const match = findDollarMathAt(markdown, 0, DOCX_DOLLAR_MATH_OPTIONS);
+  return match?.kind === 'math' && match.end === markdown.length ? markdown : write(latex.replace(/\\[^]|\$/g, part => part === '$' ? '\\$' : part));
+}
+
 /** Display math of `latex` between its fences, as its own lines, those
  *  that would end its paragraph indented (see keepLinesInEquation), but in
  *  a CriticMarkup span (`inSpan`), whose lines export reads as one (see
  *  preprocessCriticMarkup), where none ends it. */
 function displayMathBlock(latex: string, inSpan = false): string {
-  const lines = canonicalizeDisplayMathLatex(latex);
-  return MATH_FENCE + '\n' + (inSpan ? lines : keepLinesInEquation(lines)) + '\n' + MATH_FENCE;
+  return mathToItsEnd(canonicalizeDisplayMathLatex(latex), lines => MATH_FENCE + '\n' + (inSpan ? lines : keepLinesInEquation(lines)) + '\n' + MATH_FENCE);
 }
 
 /** A display equation that's all of a heading, which a line end would end,
@@ -10995,11 +11007,24 @@ function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: 
 /** A line that starts with a comment, which can be a directive, or with an
  *  include shortcode */
 const INCLUDE_LINE = /^\s*(?=<!--|\{\{<[ \t]*include[ \t])/;
+/** One that starts with a whole comment, indented as code, which can't start
+ *  a block in a paragraph */
+const COMMENT_IN_PARAGRAPH = /^ {4,}<!--(?:(?!-->).)*-->/;
 /** One that takes a file in, which it does in a CriticMarkup span too */
 const FILE_LINE = /^\s*(?=<!--\s*(?:embed|include)|\{\{<[ \t]*include[ \t])/i;
 
 /** A line that makes a table of the one before it */
 const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
+
+/** A line that starts what export takes out of the text before it reads the
+ *  paragraphs, unless it's indented as code: a grid table's border or a
+ *  note's definition */
+const STARTS_BEFORE_PARAGRAPHS = /^ {0,3}(?:\+:?[-=]|\[\^[\w-]+\]:)/;
+const STARTS_NOTE = /^\[\^[\w-]+\]:/;
+
+/** A line that starts a list item, which a line left of a list item's text
+ *  does whatever its number, and with no text, as in no other paragraph */
+const STARTS_LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 
 /** `latex`, display math's lines, or inline math's up to its closing `end`,
  *  without its blank lines, and with each that would end the paragraph
@@ -11018,8 +11043,9 @@ const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
 function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   if (!readsMarkdown || end && !latex.includes('\n')) return latex;
   // A directive is one at any indent, and in a span, but not after an empty group
-  const lines = latex.split('\n').map((line, k) => k > 0 || !end ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
-  if (inSpan) return lines.join('\n');
+  const lines = latex.split('\n').map((line, k) => (k > 0 || !end) && (inSpan || !COMMENT_IN_PARAGRAPH.test(line) || holdsDirective(line)) ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
+  // Export takes a note's definition out before it reads the span
+  if (inSpan) return lines.map((line, k) => (k > 0 || !end) && STARTS_NOTE.test(line) ? '    ' + line : line).join('\n');
   // The lines export's block parse reads: each from a line on through the
   // line ends a CriticMarkup span holds, which it reads as the span's, one
   // line (see preprocessCriticMarkup), by the index of its first. Spans as
@@ -11034,16 +11060,18 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     if (i === 0 || reach <= lineEnd) starts.push(i);
   }
   const read = (k: number) => lines.slice(starts[k], starts[k + 1]).join(' ') + (k + 1 < starts.length ? '' : end);
+  const blank = new Set<number>();
   for (let k = starts.length - 1; k >= (end ? 1 : 0); k--) {
     const line = lines[starts[k]];
     // A blank line, which would end the equation's paragraph, goes
-    if (!read(k).trim()) { lines.splice(starts[k], 1); continue; }
+    if (!read(k).trim()) { blank.add(starts[k]); continue; }
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
     if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
+      || STARTS_BEFORE_PARAGRAPHS.test(line) || typeof linesIn === 'object' && STARTS_LIST_ITEM.test(line)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
-  return lines.join('\n');
+  return lines.filter((_line, i) => !blank.has(i)).join('\n');
 }
 
 /** An inline equation's `latex`, its lines as the paragraph it's in needs
@@ -11069,7 +11097,7 @@ function mathOnOneLine(latex: string): string {
  *  would start a block can be less than the four columns that keep the line
  *  in its paragraph (see keepLinesInEquation) */
 function mathInContainer(latex: string): string {
-  return latex.replace(/^ *\t[ \t]*(?=(.*))/gm, (indent, rest: string) => breaksParagraph(rest) ? indent.replace(/\t/g, '    ') : indent);
+  return latex.replace(/^ *\t[ \t]*(?=(.*))/gm, (indent, rest: string) => breaksParagraph(rest) || TABLE_DELIMITER_ROW.test(rest) ? indent.replace(/\t/g, '    ') : indent);
 }
 
 /** Display math's LaTeX with a multiline environment's rows each on a line
@@ -13377,7 +13405,7 @@ function renderInlineRange(
       // Check if this inline math is between bold/italic text items that share
       // formatting. If so, the caller (text rendering below) already handled it
       // as part of a formatting group. If not, emit standalone.
-      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex, item.revision);
+      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || mathToItsEnd(item.latex, latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex, item.revision);
       if (item.display) out += wrapWithRevision(mathText, item.revision);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
@@ -13788,7 +13816,7 @@ function renderInlineRangeWithIds(
         continue;
       }
 
-      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex, item.revision);
+      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || mathToItsEnd(item.latex, latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex, item.revision);
       if (item.display) out += wrapWithRevision(mathText, item.revision);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
@@ -14125,7 +14153,7 @@ function htmlLineCharacters(line: string, endsParagraph = false): string[] {
  *  the link it's in, if any */
 function mathCellRun(item: ContentItem): ContentItem {
   if (item.type !== 'math') return item;
-  const markdown = item.display ? MATH_FENCE + '\n' + item.latex + '\n' + MATH_FENCE : inlineMathMarkdown(item.latex);
+  const markdown = item.display ? mathToItsEnd(item.latex, latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex);
   return {
     type: 'text',
     text: markdown.replace(/\r\n?|\n/g, '\\\n'),
