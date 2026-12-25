@@ -4916,6 +4916,9 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     ['<pre>\n<table>\n</pre>\n', 0],
     ['<div><pre>\n<table>\n</pre></div>\n', 0],
     ['<table><tr><td><table><tr><td>a</td></tr></table>\n\n</td></tr></table>\n', 1],
+    // A <pre> that ends with its cell, and a comment that ends the block
+    ['<table><tr><td><pre>a</td></tr></table>\n', 0],
+    ['<table><tr><td>a <!-- b</td></tr></table>\n', 0],
   ])('warns once of an HTML table that a blank line ends in %j', async (markdown, count) => {
     const { warnings } = await convertMdToDocx(markdown);
     expect(warnings.filter(warning => warning.includes('has a blank line in it'))).toHaveLength(count);

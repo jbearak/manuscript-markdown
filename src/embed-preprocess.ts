@@ -12,7 +12,7 @@ import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
 import { citationsDefineNoLinks } from './link-definitions';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
-import { criticSpanAt, includeShortcode } from './inline-syntax';
+import { criticSpanAt, includeShortcode, type CriticSpan } from './inline-syntax';
 import { tableCaptionSource } from './captions';
 import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, mergeRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
@@ -656,15 +656,34 @@ function sectionProse(text: string, indent: string): Array<{ from: number; to: n
   return parts;
 }
 
+/** A CriticMarkup span with text in it, where it starts, and the ones in
+ *  that text */
+interface NestedSpan { start: number; span: Extract<CriticSpan, { contentStart: number }>; inner: NestedSpan[] }
+
+/** The spans in `text`, whose offset in the paper is `offset`, as export
+ *  reads them, with those in them, but not in a comment, which has none. As
+ *  each kind ends at its first closer, none is in another of its kind. */
+function spansWithin(text: string, offset: number, wanted: (from: number, to: number) => boolean): NestedSpan[] {
+  const state = { src: text, posMax: text.length };
+  return criticSpanStarts(text).flatMap(at => {
+    const span = criticSpanAt(state, at);
+    if (!span || !('contentStart' in span) || !wanted(offset + at, offset + span.end)) return [];
+    const inner = span.kind === 'comment' ? [] : spansWithin(text.slice(span.contentStart, span.contentEnd), offset + span.contentStart, () => true);
+    return [{ start: offset + at, inner, span: {
+      ...span, contentStart: offset + span.contentStart, contentEnd: offset + span.contentEnd, end: offset + span.end,
+      ...'separator' in span ? { separator: offset + span.separator } : {},
+    } }];
+  });
+}
+
 /** Keep a change spanning an include on the corresponding text in each
- * file. A boundary is between lines in preview and a hidden line of its
- * own in Word. Joining that line into the revision would print its ID.
- * Keep all line ends for preview scroll sync and file-relative links. */
+ * file, and one spanning a table on the text around it. A boundary is
+ * between lines in preview and a hidden line of its own in Word. Joining
+ * that line into the revision would print its ID. A change in another goes
+ * on the same text. Keep all line ends for preview scroll sync and
+ * file-relative links. */
 function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
   if (!boundaries.length || !src.includes('{')) return src;
-  const state = { src: maskFrontmatter(src), posMax: src.length };
-  const starts = criticSpanStarts(state.src);
-  if (!starts.length) return src;
   let line = 0, offset = 0;
   const cuts = boundaries.map(({ line: i, indent, table }) => {
     while (line < i) offset += lines[line++].length + 1;
@@ -672,78 +691,128 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     if (table) for (; line < i + table; line++) offset += lines[line].length + 1;
     return { indent, start, isTable: !!table, end: table ? offset - 1 : offset + (tracked ? lines[i].length : 0) };
   });
-  let next = 0, copied = 0;
-  const output: string[] = [];
+  /** The first cut from `from` on, by its index */
+  const cutFrom = (from: number) => {
+    let low = 0, high = cuts.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (cuts[mid].start < from) low = mid + 1; else high = mid;
+    }
+    return low;
+  };
+  const cutsIn = ({ contentStart, contentEnd }: { contentStart: number; contentEnd: number }) => cuts.slice(cutFrom(contentStart), cutFrom(contentEnd));
+  const spans = spansWithin(maskFrontmatter(src), 0, (from, to) => cutFrom(from) < cutFrom(to));
+  if (!spans.length) return src;
+
+  // What goes at `at` in place of the text up to `end`, those at the same
+  // place in order
+  const edits: { at: number; end: number; text: string }[] = [];
   let comment = 0;
   let usedIds: Set<string> | undefined;
-  for (const start of starts) {
-    const span = criticSpanAt(state, start);
-    if (!span || !('contentStart' in span) || start < copied) continue;
-    while (next < cuts.length && cuts[next].start < span.contentStart) next++;
-    // A comment keeps a table in it, which is then out of the paper
-    const cutsAt = (k: number) => span.kind !== 'comment' || !cuts[k].isTable;
-    let isCut = false;
-    for (let k = next; k < cuts.length && cuts[k].start < span.contentEnd && !isCut; k++) isCut = cutsAt(k);
-    if (!isCut) continue;
+  const newId = () => {
+    if (!usedIds) {
+      usedIds = new Set();
+      for (let at = src.indexOf('{'); at >= 0; at = src.indexOf('{', at + 1)) {
+        const marker = criticSpanAt(state, at);
+        if (marker && 'id' in marker && marker.id) usedIds.add(marker.id);
+      }
+    }
+    let id;
+    do { id = String(++comment); } while (usedIds.has(id));
+    return id;
+  };
+  const state = { src, posMax: src.length };
+  // Where the comments on a highlight whose range has an ID start
+  const bodies = new Set<number>();
+  /** Puts a span on each of `parts`, the text it goes on, and so those in it */
+  const cut = ({ start, span, inner }: NestedSpan, parts: { from: number; to: number }[]) => {
+    // A comment on a highlight has a single range across all its files.
+    // Use the existing multi-paragraph syntax to keep the whole selection.
+    const after = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
+    const body = after?.kind === 'comment' && !after.id ? after : undefined;
+    const id = body && newId();
+    // A one-sided substitution reads as a deletion or insertion.
+    const separator = span.kind === 'substitution' ? span.separator : undefined;
+    edits.push({ at: start, end: span.contentStart, text: '' });
+    if (id) edits.push({ at: parts[0].from, end: parts[0].from, text: '{#' + id + '}' });
+    else for (const { from } of parts) edits.push({ at: from, end: from, text: src.slice(start, span.contentStart) + (separator !== undefined && separator < from ? '~>' : '') });
+    let first = 0;
+    for (const nested of inner) {
+      while (first < parts.length && parts[first].to <= nested.start) first++;
+      if (bodies.has(nested.start)) continue;
+      // One whole in a part goes with it, and one out of them all, as in a
+      // note or a table of a section, stays
+      const touches = first < parts.length && parts[first].from < nested.span.end;
+      if (touches ? parts[first].from <= nested.start && nested.span.end <= parts[first].to : !cutsIn(nested.span).length) continue;
+      const within = [];
+      for (let k = first; k < parts.length && parts[k].from < nested.span.contentEnd; k++) {
+        const from = Math.max(parts[k].from, nested.span.contentStart), to = Math.min(parts[k].to, nested.span.contentEnd);
+        if (from < to && /\S/.test(src.slice(from, to))) within.push({ from, to });
+      }
+      cut(nested, within);
+    }
+    if (id) edits.push({ at: parts[parts.length - 1].to, end: parts[parts.length - 1].to, text: '{/' + id + '}' });
+    else for (const { to } of parts) edits.push({ at: to, end: to, text: (separator !== undefined && separator >= to ? '~>' : '') + src.slice(span.contentEnd, span.end) });
+    edits.push({ at: span.contentEnd, end: span.end, text: '' });
+    if (id && body) {
+      bodies.add(span.end);
+      edits.push({ at: span.end, end: body.contentStart, text: (body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>' });
+    }
+  };
+
+  for (const nested of spans) {
+    const { span } = nested;
+    if (bodies.has(nested.start)) continue;
+    // A comment keeps a table in it, which is then out of the paper, and its
+    // lines are one paragraph's
+    const comments: NestedSpan['span'][] = [];
+    const collectComments = ({ span, inner }: NestedSpan) => {
+      if (span.kind === 'comment') comments.push(span);
+      inner.forEach(collectComments);
+    };
+    collectComments(nested);
+    const hidden = new Set(comments.flatMap(span => cutsIn(span).filter(({ isTable }) => isTable)));
+    const within = cutsIn(span).filter(at => !hidden.has(at));
+    if (!within.length) continue;
+    let text = '', from = span.contentStart;
+    for (const comment of comments) {
+      if (comment === span || cutsIn(comment).some(({ isTable }) => !isTable)) continue;
+      text += src.slice(from, comment.contentStart) + src.slice(comment.contentStart, comment.contentEnd).replace(/\n/g, ' ');
+      from = comment.contentEnd;
+    }
+    text += src.slice(from, span.contentEnd);
 
     const parts: { from: number; to: number }[] = [];
-    let from = span.contentStart, indent = '';
+    let indent = '';
+    from = span.contentStart;
     const collect = (end: number) => {
-      const text = src.slice(from, end);
-      const prose = sectionProse(text, indent);
+      const piece = text.slice(from - span.contentStart, end - span.contentStart);
+      const prose = sectionProse(piece, indent);
       for (const part of prose) {
         // Keep spaces at the author's original opener and closer inside
         // the change, as in "a{++ word++}".
         parts.push({
-          from: from === span.contentStart && part === prose[0] && !text.slice(0, part.from).trim() ? from : from + part.from,
-          to: end === span.contentEnd && part === prose[prose.length - 1] && !text.slice(part.to).trim() ? end : from + part.to,
+          from: from === span.contentStart && part === prose[0] && !piece.slice(0, part.from).trim() ? from : from + part.from,
+          to: end === span.contentEnd && part === prose[prose.length - 1] && !piece.slice(part.to).trim() ? end : from + part.to,
         });
       }
     };
-    for (; next < cuts.length && cuts[next].start < span.contentEnd; next++) {
-      if (!cutsAt(next)) continue;
-      collect(cuts[next].start);
-      indent = cuts[next].indent;
-      from = cuts[next].end;
+    for (const at of within) {
+      collect(at.start);
+      indent = at.indent;
+      from = at.end;
     }
     collect(span.contentEnd);
-    output.push(src.slice(copied, start));
-    copied = span.contentStart;
-    // A comment on a highlight has a single range across all its files.
-    // Use the existing multi-paragraph syntax to keep the whole selection.
-    const body = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
-    let id: string | undefined;
-    if (body && body.kind === 'comment' && !body.id) {
-      if (!usedIds) {
-        usedIds = new Set();
-        for (let at = src.indexOf('{'); at >= 0; at = src.indexOf('{', at + 1)) {
-          const marker = criticSpanAt(state, at);
-          if (marker && 'id' in marker && marker.id) usedIds.add(marker.id);
-        }
-      }
-      do { id = String(++comment); } while (usedIds.has(id));
-    }
-    for (const piece of parts) {
-      output.push(src.slice(copied, piece.from));
-      const text = src.slice(piece.from, piece.to);
-      if (id) {
-        output.push(piece === parts[0] ? '{#' + id + '}' : '', text, piece === parts[parts.length - 1] ? '{/' + id + '}' : '');
-      } else {
-        // A one-sided substitution reads as a deletion or insertion.
-        const separator = span.kind === 'substitution' ? span.separator : undefined;
-        output.push(src.slice(start, span.contentStart), separator !== undefined && separator < piece.from ? '~>' : '',
-          text, separator !== undefined && separator >= piece.to ? '~>' : '', src.slice(span.contentEnd, span.end));
-      }
-      copied = piece.to;
-    }
-    output.push(src.slice(copied, span.contentEnd));
-    copied = span.end;
-    if (id && body && 'contentStart' in body) {
-      output.push(('resolved' in body && body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>');
-      copied = body.contentStart;
-    }
+    cut(nested, parts);
   }
-  return copied ? output.join('') + src.slice(copied) : src;
+  const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
+  const output: string[] = [];
+  let at = 0;
+  for (const k of order) {
+    output.push(src.slice(at, edits[k].at), edits[k].text);
+    at = Math.max(at, edits[k].end);
+  }
+  return output.join('') + src.slice(at);
 }
 
 function fileIdentity(path: string): string | undefined {
@@ -881,7 +950,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           } else {
             budget.left -= cells;
             // Not in the directives before a table, which is one block
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output.split('\n\n').map(part => part.startsWith('<!--') ? part : withoutMarks(part)).join('\n\n');
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output.split('\n\n').map(part => /^ {0,3}<!--/.test(part) ? part : withoutMarks(part)).join('\n\n');
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
@@ -1118,15 +1187,16 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
  *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
  *  its first that could be a pipe table's delimiter row on that line. Otherwise
  *  its tags show as text, and a list in it takes in what's after it in the
- *  document. In a <pre>, which shows them, those line ends are references. */
+ *  document. In a cell's text, which a <pre> or a style shows as it is, those
+ *  line ends are references, which read as they do. */
 function asOneBlock(html: string): string {
-  const text = normalizeNewlines(html), pres = preRanges(text);
-  let block = '', first = true, afterBlank = false, at = 0, pre = 0;
+  const text = normalizeNewlines(html), cells = cellTextRanges(text);
+  let block = '', first = true, afterBlank = false, at = 0, cell = 0;
   for (const line of text.split('\n')) {
     const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line);
     at += line.length + 1;
-    while (pre < pres.length && pres[pre].end <= end) pre++;
-    if (block && pre < pres.length && pres[pre].start <= end && (blank || afterBlank || delimiter)) {
+    while (cell < cells.length && cells[cell].end <= end) cell++;
+    if (block && cell < cells.length && cells[cell].start <= end && (blank || afterBlank || delimiter)) {
       block += '&#10;' + line;
       afterBlank = blank;
     } else if (!blank) {
@@ -1138,16 +1208,16 @@ function asOneBlock(html: string): string {
   return block;
 }
 
-/** What `html` has in each <pre>, by where it starts and ends */
-function preRanges(html: string): { start: number; end: number }[] {
+/** Where the text of the cells of `html` starts and ends, out of its tags */
+function cellTextRanges(html: string): { start: number; end: number }[] {
   const ranges: { start: number; end: number }[] = [];
-  if (!/<pre[\s>]/i.test(html)) return ranges;
-  let start = -1;
+  if (!/\n[-:| \t]*(?:\n|$)/.test(html)) return ranges;
+  let inCell = false;
   for (let at = 0; at < html.length;) {
     const piece = htmlPieceAt(html, at);
-    const tag = piece.kind === 'tag' ? /^<(\/?)pre(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
-    if (tag && !tag[1] && start < 0) start = piece.end;
-    else if (tag?.[1] && start >= 0) { ranges.push({ start, end: at }); start = -1; }
+    const tag = piece.kind === 'tag' ? /^<(\/?)(?:(t[dh])|tr|table|thead|tbody|tfoot)(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
+    if (tag) inCell = !tag[1] && !!tag[2];
+    else if (inCell && piece.kind === 'text') ranges.push({ start: at, end: piece.end });
     at = piece.end;
   }
   return ranges;

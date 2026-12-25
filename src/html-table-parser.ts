@@ -221,14 +221,16 @@ export function htmlTableEnd(html: string, start: number): number | undefined {
 }
 
 /** Whether `html`, a Markdown HTML block's, ends in a table, as at a blank
- *  line, past which the browser reads on. Not one in a <pre>, whose tags are
- *  there to show. */
+ *  line, past which the browser reads on. Not one in a <pre> that starts out
+ *  of a table, whose tags are there to show, nor one a comment with no end
+ *  runs out of, which ends there. */
 export function endsInTable(html: string): boolean {
   let open = 0, inPre = false;
   for (let at = 0; at < html.length;) {
     const piece = htmlPieceAt(html, at);
     const tag = piece.kind === 'tag' ? /^<(\/?)(table|pre)(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
-    if (tag?.[2].toLowerCase() === 'pre') inPre = !tag[1];
+    if (piece.rest) return false;
+    if (tag?.[2].toLowerCase() === 'pre') inPre = !tag[1] && open === 0;
     else if (tag && !inPre) open = Math.max(0, open + (tag[1] ? -1 : 1));
     at = piece.end;
   }

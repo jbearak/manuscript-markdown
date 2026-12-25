@@ -730,13 +730,13 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
       '/doc/table.md': '<table>\n<tr><td>\n\n1. one\n \t\n</td><td>b</td></tr>\n\n</table>\n\n<TABLE><tr><td>c</td></tr>\n\n</TABLE>\n',
     });
     expect(preprocessEmbeds('a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', resolver, '/doc/file.md')).toBe(
-      'a\n\n<table data-embed-idx="0">\n<tr><td>\n1. one\n</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
+      'a\n\n<table data-embed-idx="0">\n<tr><td>&#10;&#10;1. one&#10; \t&#10;</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
   });
 
   it.each([
-    ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a\n- one</td></tr></tbody></table>'],
-    ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b\n1. c</td>\n</tr>\n</tbody>\n</table>'],
-    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b --- | --- ---\n- c</td></tr></table>'],
+    ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a&#10;&#10;- one</td></tr></tbody></table>'],
+    ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b&#10;&#10;1. c</td>\n</tr>\n</tbody>\n</table>'],
+    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b&#10;--- | ---&#10;&#10;---\n- c</td></tr></table>'],
   ])('keeps %s in one block', (_what, file, table) => {
     expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
   });

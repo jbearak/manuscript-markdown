@@ -942,6 +942,8 @@ test.each([
   ['with text around it', '{++New.\n\n<!-- embed: t.csv -->\n\nMore.++}\n', '{++New.++}\n\n<!-- embed: t.csv -->\n\n{++More.++}\n'],
   ['alone', 'A.\n\n{--\n<!-- embed: t.csv -->\n--}\n\nB.\n', 'A.\n\n<!-- embed: t.csv -->\n\nB.\n'],
   ['in a note', 'A.[^1]\n\n[^1]: {++N.\n\n    <!-- embed: t.csv -->\n\n    M.++}\n', 'A.[^1]\n\n[^1]: {++N.++}\n\n    <!-- embed: t.csv -->\n\n    {++M.++}\n'],
+  ['in a highlight with a comment', 'A {==a\n\nb {++c\n\n<!-- embed: t.csv -->\n\nd++} e\n\nf==}{>>note<<} g.\n', 'A {#1}a\n\nb {++c++}\n\n<!-- embed: t.csv -->\n\n{++d++} e\n\nf{/1} g.\n{#1>>note<<}\n'],
+  ['that is all of a change in another', 'A {++b {--\n\n<!-- embed: t.csv -->\n\n--}++}\n', 'A {++b ++}\n\n<!-- embed: t.csv -->\n'],
 ])('a tracked change over an embedded table %s goes on after it', async (_where, source, expected) => {
   // Word showed the table's HTML, as text in the change
   const doc = manuscript({ 't.csv': 'h\n1.23\n' });
@@ -950,6 +952,9 @@ test.each([
 });
 
 test('an embedded table\'s <pre> keeps its lines, blank ones and rows of dashes too', async () => {
+  // And one that ends with its cell, or a cell a style does so in
+  const unclosed = manuscript({ 't.md': '<table><tr><td><pre>a\n---\nb</td></tr></table>\n', 'u.md': '<table><tr><td style="white-space: pre-wrap">a\n---\nb</td></tr></table>\n' });
+  for (const file of ['t.md', 'u.md']) expect(unclosed.preview('<!-- embed: ' + file + ' tables-only=true -->\n')).toContain('>a&#10;---\nb<');
   const doc = manuscript({ 't.md': '<table><tr><td><pre>Estimate\n--------\n1.23\n\n \nN</pre></td><td>a\n\nb</td></tr></table>\n' });
   const zip = await JSZip.loadAsync((await doc.export('<!-- embed: t.md tables-only=true -->\n')).docx);
   const xml = await zip.file('word/document.xml')!.async('string');
@@ -957,15 +962,23 @@ test('an embedded table\'s <pre> keeps its lines, blank ones and rows of dashes 
 });
 
 test('an embedded Markdown table\'s font may have a $ or a brace in its name', async () => {
-  const doc = manuscript({ 't.md': '<!-- table-font: A$B {C} -->\n| $a |\n| --- |\n| b |\n' });
-  const { docx } = await doc.export('<!-- embed: t.md tables-only=true -->\n');
-  expect(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).toContain('w:ascii="A$B {C}"');
+  for (const indent of ['', '  ']) {
+    const doc = manuscript({ 't.md': indent + '<!-- table-font: A$B {C} -->\n| $a |\n| --- |\n| b |\n' });
+    const { docx } = await doc.export('<!-- embed: t.md tables-only=true -->\n');
+    expect(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).toContain('w:ascii="A$B {C}"');
+  }
 });
 
-test('an embedded table in a comment stays out of the paper', async () => {
-  const doc = manuscript({ 't.csv': 'h\n1.23\n' });
-  const zip = await JSZip.loadAsync((await doc.export('A {>>\n<!-- embed: t.csv -->\n<<} b\n')).docx);
-  expect(await zip.file('word/document.xml')!.async('string')).not.toContain('<w:tbl>');
+test.each([
+  ['alone', 'A {>>\n<!-- embed: t.csv -->\n<<} b\n'],
+  ['in a change', 'A {++new {>>hide this\n\n<!-- embed: t.csv -->\n\nfor now<<} text++} b\n'],
+  ['in a change over another table', 'A {--new {>>hide this\n\n<!-- embed: t.csv -->\n\nfor now<<} text\n\n<!-- embed: s.csv -->\n\nc--} b\n'],
+])('an embedded table in a comment %s stays out of the paper', async (_where, source) => {
+  const doc = manuscript({ 't.csv': 'h\n1.23\n', 's.csv': 'h\n4\n' });
+  const zip = await JSZip.loadAsync((await doc.export(source)).docx), xml = await zip.file('word/document.xml')!.async('string');
+  expect(xml).not.toContain('1.23');
+  expect(xml).not.toMatch(/hide this|for now|&lt;|[{}]/);
+  expect(xml.includes('<w:tbl>')).toBe(source.includes('s.csv'));
 });
 
 test('a comment with a run of spaces before a table\'s settings is read in time linear in it', async () => {
