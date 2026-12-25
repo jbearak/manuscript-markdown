@@ -15,6 +15,7 @@ import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAle
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, resolvedMarkerAt, RESOLVED_MARKER, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
+import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
 import MarkdownIt from 'markdown-it';
 import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination.mjs';
 import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
@@ -37,7 +38,7 @@ import { parseImageDimension } from './image-utils';
 import { preprocessBlocks } from './block-preprocess';
 import { pushAll } from './arrays';
 import { scanOrientationDirectives } from './orientation-scan';
-import { styleFence } from './style-fence';
+import { DIRECTIVE_VALUE, styleFence } from './style-fence';
 import { withoutNonXmlCharacters } from './xml-parser';
 
 // --- Orientation sentinel regexes (hoisted for cache-friendliness in the token loop) ---
@@ -45,10 +46,10 @@ const ORIENTATION_OPEN_RE = /^<!--\s*(landscape|portrait)\s*-->$/i;
 const ORIENTATION_CLOSE_RE = /^<!--\s*\/(landscape|portrait)\s*-->$/i;
 // The other directives a comment alone in a paragraph is (see directiveRest)
 const TABLE_FONT_SIZE_RE = /^<!--\s*table-font-size:\s*(\d+(?:\.\d+)?)\s*-->$/;
-const TABLE_FONT_RE = /^<!--\s*table-font:\s*(.+?)\s*-->$/;
+const TABLE_FONT_RE = new RegExp('^<!--\\s*table-font:' + DIRECTIVE_VALUE);
 const TABLE_ORIENTATION_RE = /^<!--\s*table-orientation:\s*(landscape|portrait)\s*-->$/i;
-const TABLE_COL_WIDTHS_RE = /^<!--\s*table-col-widths:\s*(.+?)\s*-->$/;
-const TABLE_NUMBER_FORMAT_RE = /^<!--\s*table-(digits|decimal-mark|digit-grouping):\s*(.+?)\s*-->$/i;
+const TABLE_COL_WIDTHS_RE = new RegExp('^<!--\\s*table-col-widths:' + DIRECTIVE_VALUE);
+const TABLE_NUMBER_FORMAT_RE = new RegExp('^<!--\\s*table-(digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE, 'i');
 /** The comment that marks the bibliography's place, which the preview reads too */
 export const REFERENCES_RE = /^<!--\s*(?:references|bibliography)\s*-->$/i;
 const INDENT_RE = /^<!--\s*(no-indent|indent)\s*-->$/i;
@@ -613,6 +614,15 @@ export function citationTextParser(): MarkdownIt {
   return citationTextMd ??= createMarkdownIt();
 }
 
+/** The blocks that parser reads in `text`, but not what's in them, whose
+ *  read can take far longer, as time in the square of a paragraph */
+export function blocksIn(text: string): Token[] {
+  const md = citationTextParser(), tokens: Token[] = [];
+  // As its parse starts
+  md.block.parse(normalizeNewlines(text).replace(/\0/g, '\uFFFD'), md, {}, tokens);
+  return tokens;
+}
+
 /** The parser of a note's key (see noteKeyMd), made once */
 export function noteKeyParser(): MarkdownIt {
   return noteKeyMd ??= createMarkdownIt().disable('linkify');
@@ -745,6 +755,21 @@ export function linkifyAtStartBounded(md: MarkdownIt): void {
     if (link) completeUrl(link, piece);
     return link;
   };
+}
+
+/** Longer than any scheme linkify links */
+const MAX_SCHEME = 32;
+
+/** Ask markdown-it's inline linkify rule only where a link starts at the
+ *  scheme before a ://, as it reads all the paragraph's text so far for that
+ *  scheme at each. Not in the preview, whose markdown-it may be one of VS
+ *  Code's without the rule. */
+function linkifySchemesBounded(md: MarkdownIt): void {
+  md.inline.ruler.at('linkify', (state, silent) => {
+    if (!state.src.startsWith('://', state.pos)) return false;
+    const scheme = /(?:^|[^a-z0-9.+-])([a-z][a-z0-9.+-]*)$/i.exec(state.pending.slice(-MAX_SCHEME))?.[1];
+    return scheme !== undefined && !!md.linkify.matchAtStart(state.src.slice(state.pos - scheme.length)) && linkifyRule(state, silent);
+  });
 }
 
 /** The URLs and email addresses linkify finds in text, as export reads it,
@@ -1222,6 +1247,7 @@ export function createMarkdownIt(): MarkdownIt {
   md.use(criticBreaksEndLinks);
   md.use(hardBreaksEndLinks);
   md.use(linkifyAtStartBounded);
+  md.use(linkifySchemesBounded);
   md.use(criticBreaksInRawHtml);
 
   md.inline.ruler.before('emphasis', 'para_placeholder', paraPlaceholderRule);
@@ -1542,8 +1568,7 @@ export function extractFootnoteDefinitions(markdown: string, onDefinition?: (lab
     for (const line of parsed.split('\n')) {
       starts.push(starts[starts.length - 1] + line.split(LINE_PLACEHOLDER).length + 2 * (line.split(PARA_PLACEHOLDER).length - 1));
     }
-    citationTextMd ??= createMarkdownIt();
-    for (const token of citationTextMd.parse(parsed, {})) {
+    for (const token of blocksIn(parsed)) {
       if ((token.type === 'fence' || token.type === 'html_block') && token.map) {
         for (let k = starts[token.map[0]]; k < starts[token.map[1]]; k++) literal.add(k);
       }
@@ -3777,7 +3802,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
                 // block, where nothing came between them in Word.
                 const next = htmlTables[k + 1];
                 const before = k === 0 ? htmlContent.slice(0, meta.start).replace(/(^|\n)[ \t]*$/, '$1') : '';
-                const after = next ? htmlContent.slice(meta.end, next.start).replace(/(^|\n)[ \t]*$/, '$1') : htmlContent.slice(meta.end).replace(/\s+$/, '');
+                const after = next ? htmlContent.slice(meta.end, next.start).replace(/(^|\n)[ \t]*$/, '$1') : htmlContent.slice(meta.end).trimEnd();
                 if ((/\S/.test(before + after) || (next && after)) && !sharedOpener && !wrappedLatex) tableToken.tableHtmlAround = [/\S/.test(before) ? before : '', after];
                 result.push(tableToken);
               }

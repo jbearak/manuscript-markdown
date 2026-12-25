@@ -1,0 +1,50 @@
+import { describe, expect, test } from 'bun:test';
+import fc from 'fast-check';
+import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
+import { preprocessEmbeds } from './embed-preprocess';
+import { convertMdToDocx, createMarkdownIt, parseMd } from './md-to-docx';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
+import { styleFence } from './style-fence';
+
+// Text that a pattern read again from each of its spaces, blank lines or
+// links, so that a paper of some hundred kilobytes, as a Word file made by
+// hand can give, took minutes to export
+describe('text of any length is read in time linear in it', () => {
+  test.each<[string, (n: number) => string, (text: string) => unknown]>([
+    ['a style directive with a run of spaces', n => '<!-- style: a' + ' '.repeat(n) + 'b', styleFence],
+    ['a table directive with a run of spaces', n => '<!-- table-font: a' + ' '.repeat(n) + 'b\n-->\n\n| a |\n| - |\n', text => parseMd(text)],
+    ['an embedded file\'s', n => '<!-- table-digits: 1' + ' '.repeat(n) + 'b --> x\n| a |\n| - |\n',
+      text => preprocessEmbeds('<!-- embed: t.md tables-only=true -->', { resolveRelative: (_, path) => path, readFile: () => Buffer.from(text) }, 'm.md')],
+    ['links of a scheme there isn\'t', n => 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {})],
+    ['links with no address', n => 'http://('.repeat(n / 4), text => createMarkdownIt().parse(text, {})],
+  ])('%s', (_name, text, read) => {
+    expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, 4_000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+
+  test('blank lines', async () => {
+    const start = performance.now();
+    await convertMdToDocx('a' + '\n'.repeat(120_000) + 'b\n');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+});
+
+// As the patterns before read each
+const NAME = '((?:(?!-->).)+?)';
+const INLINE_RE = new RegExp('^<!--\\s*style:\\s*' + NAME + '\\s*-->([\\s\\S]*?)<!--\\s*\\/style\\s*-->$', 'i');
+const OPEN_RE = new RegExp('^<!--\\s*style:\\s*' + NAME + '\\s*-->$', 'i');
+const CLOSE_RE = /^<!--\s*\/style\s*-->$/i;
+const pieces = fc.array(fc.constantFrom('<!--', '-->', ' ', '\t', '\n', '\u2028', 'style:', '/style', 'Style:', 'a', 'b c', '-', '>', '<!-- style: a -->', '<!-- /style -->'), { maxLength: 12 }).map(all => all.join(''));
+
+test('a style directive is read as before', () => {
+  fc.assert(fc.property(fc.tuple(fc.constantFrom('', '<!-- style:', '<!-- style: x -->'), pieces, fc.constantFrom('', '-->', '<!-- /style -->')).map(all => all.join('')), comment => {
+    const text = comment.trim(), inline = INLINE_RE.exec(text), open = OPEN_RE.exec(text);
+    expect(styleFence(comment)).toEqual(inline ? { kind: 'inline', style: inline[1], content: inline[2] } : open ? { kind: 'open', style: open[1] } : CLOSE_RE.test(text) ? { kind: 'close' } : undefined);
+  }), { numRuns: 20_000 });
+});
+
+test.each(['a http://b.c d', 'xhttp://b.c', 'x+http://b.c', '(http://b.c)', 'http://http://b.c', 'http://b.c*http://d.e', 'HTTPS://b.c', '//b.c', 'a://b.c', 'x'.repeat(40) + 'http://b.c', 'x'.repeat(40) + ' http://b.c', '-http://b.c', '1http://b.c', 'http://'])('a link in %s is read as markdown-it reads it', text => {
+  const links = (md: ReturnType<typeof createMarkdownIt>) => md.parseInline(text, {})[0].children!.map(({ type, content, attrs }) => ({ type, content, attrs }));
+  const plain = createMarkdownIt();
+  plain.inline.ruler.at('linkify', linkifyRule);
+  expect(links(createMarkdownIt())).toEqual(links(plain));
+});
