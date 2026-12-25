@@ -24,7 +24,7 @@ import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './ima
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
-import { xmlBuilder, xmlParser } from './xml-parser';
+import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
@@ -45,6 +45,7 @@ import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirec
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
+import { normalizeNewlines } from './newlines';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
 import { cellParagraphMarkAt, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
@@ -3049,7 +3050,7 @@ async function loadZip(data: Uint8Array): Promise<JSZip> {
 async function readZipText(zip: JSZip, path: string): Promise<string | undefined> {
   // None the budget counted as binary (see readsAsText)
   const file = readsAsText(path) ? zip.file(path) : null;
-  return file ? decodeXml(await file.async('uint8array')) : undefined;
+  return file ? withoutNonXmlCharacters(decodeXml(await file.async('uint8array'))).text : undefined;
 }
 
 /** A .docx's custom properties, read and parsed once per package however
@@ -5184,6 +5185,15 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
   return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS'), commentSafe);
 }
 
+/** Whether HTML goes around a table in its block, as all that export stores
+ *  does. A document made by hand could end the block there, and go on with
+ *  Markdown that the next export would read. */
+function isInTableBlock(before: string, after: string): boolean {
+  const html = before + '<table><tr><td>x</td></tr></table>' + after.trimEnd();
+  const blocks = htmlBlocksIn(html);
+  return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length;
+}
+
 /** Each HTML table's HTML before and after it in its block, which Word
  *  doesn't show, and its first row's text and its contents when export
  *  wrote it (see tableFirstRow and tableContentsFingerprint), the count of
@@ -5198,7 +5208,7 @@ export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip): P
     const mapping = new Map<string, [string, string, string, string, string, string, string]>();
     for (const [index, around] of Object.entries(parsed)) {
       if (Array.isArray(around) && around.length === 7 && around.every(part => typeof part === 'string')
-        && (around[0] || around[1])) mapping.set(index, [around[0], around[1], around[2], around[3], around[4], around[5], around[6]]);
+        && (around[0] || around[1]) && isInTableBlock(around[0], around[1])) mapping.set(index, [around[0], around[1], around[2], around[3], around[4], around[5], around[6]]);
     }
     return mapping.size > 0 ? mapping : null;
   } catch {
@@ -7261,6 +7271,13 @@ function extractZoteroCitationsFromParsed(parsed: XmlNode[]): ZoteroCitation[] {
   return extractZoteroCitationsFromInstructions(extractFieldInstructions(parsed));
 }
 
+/** A field's JSON without the characters XML has none of, which its escapes
+ *  can still give, as \\u0004: import marks places in the text with some,
+ *  and takes them out once it has escaped it */
+const withoutNonXml = (value: unknown): unknown => typeof value === 'string' ? withoutNonXmlCharacters(value).text
+  : Array.isArray(value) ? value.map(withoutNonXml)
+    : isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, part]) => [key, withoutNonXml(part)])) : value;
+
 function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroCitation[] {
   const citations: ZoteroCitation[] = [];
   for (const instrText of instructions) {
@@ -7273,7 +7290,7 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
     }
 
     try {
-      const parsedData: unknown = JSON.parse(instrText.slice(jsonStart));
+      const parsedData: unknown = withoutNonXml(JSON.parse(instrText.slice(jsonStart)));
       if (!isRecord(parsedData)) throw new Error('Invalid Zotero citation payload');
       const properties = isRecord(parsedData.properties) ? parsedData.properties : {};
       const plainCitation = stringField(properties, 'plainCitation');
@@ -7526,9 +7543,12 @@ function getSurname(meta: CitationMetadata): string {
   return (typeof publisher === 'string' && publisher) || meta.journal || 'unknown';
 }
 
-/** Strip characters that are significant in Pandoc citation syntax. */
+/** Strip characters that are significant in Pandoc citation syntax, and
+ *  each line end that a blank line or one that starts a block comes after,
+ *  which would end the citation's paragraph */
 function sanitizeCitationText(text: string | number): string {
-  return String(text).replace(/[\[\];@]/g, '');
+  return String(text).replace(/[\[\];@]/g, '').replace(/(?:\r\n?|\n)(\s*)(?=(.*))/g,
+    (end, space: string, line: string) => space || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line) ? ' ' : end);
 }
 
 /** Backslash-escape what would parse as Markdown formatting in a sanitized
@@ -10792,9 +10812,10 @@ const MATH_FENCE = '$'.repeat(2);
  *  LaTeX $$, as of $ $$ $, as $$$$ was an empty display equation, which
  *  export dropped. Export reads the space as the equation's, which import
  *  leaves out, so it comes back the same. A backtick alone in it goes in a
- *  group, so none after the equation pairs with it */
+ *  group, so none after the equation pairs with it. A line of it that would
+ *  end its paragraph is indented (see keepLinesInEquation) */
 function inlineMathMarkdown(source: string): string {
-  const latex = groupLoneBackticks(source);
+  const latex = keepLinesInEquation(groupLoneBackticks(source), '$');
   const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : '';
   return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
 }
@@ -10886,7 +10907,15 @@ function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: 
   return revised !== block ? revised : displayMathBlock(latex);
 }
 
-/** `latex`, display math's lines, with each that would end the paragraph
+/** A line that starts with a comment, which can be a directive, or with an
+ *  include shortcode */
+const INCLUDE_LINE = /^[ \t]*(?:<!--|\{\{<[ \t]*include[ \t])/;
+
+/** A line that makes a table of the one before it */
+const TABLE_DELIMITER_ROW = /^ {0,3}(?=[^-]*-)[-:|][-:| \t]*$/;
+
+/** `latex`, display math's lines, or inline math's up to its closing `end`,
+ *  with each that would end the paragraph
  *  it's in indented by four spaces (see endsParagraph in md-to-docx.ts), as
  *  a row of ~~~ that would open a code block, one that starts with - and a
  *  space that would start a list, or a row of bars before a table's
@@ -10899,8 +10928,8 @@ function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: 
  *  span goes on into. Each line is read before the next as written, which
  *  a table's delimiter row, indented, isn't. None is in an HTML table's
  *  cell, which export reads as HTML. */
-function keepLinesInEquation(latex: string): string {
-  if (!readsMarkdown) return latex;
+function keepLinesInEquation(latex: string, end = ''): string {
+  if (!readsMarkdown || end && !latex.includes('\n')) return latex;
   const lines = latex.split('\n');
   // The lines export's block parse reads: each from a line on through the
   // line ends a CriticMarkup span holds, which it reads as the span's, one
@@ -10915,11 +10944,30 @@ function keepLinesInEquation(latex: string): string {
     for (; next < spans.length && spans[next][0] <= lineEnd; next++) reach = Math.max(reach, spans[next][1]);
     if (i === 0 || reach <= lineEnd) starts.push(i);
   }
-  const read = (k: number) => lines.slice(starts[k], starts[k + 1]).join(' ');
-  for (let k = starts.length - 1; k >= 0; k--) {
-    if (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)) lines[starts[k]] = '    ' + lines[starts[k]];
+  const read = (k: number) => lines.slice(starts[k], starts[k + 1]).join(' ') + (k + 1 < starts.length ? '' : end);
+  for (let k = starts.length - 1; k >= (end ? 1 : 0); k--) {
+    const line = lines[starts[k]];
+    // A directive is one at any indent, but not after an empty group. The
+    // line before inline math's second can be a table's header with the text
+    // before the equation, which isn't known here
+    if (INCLUDE_LINE.test(line)) lines[starts[k]] = '{}' + line.trimStart();
+    else if (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
+      || end && k === 1 && TABLE_DELIMITER_ROW.test(line)) lines[starts[k]] = '    ' + line;
   }
   return lines.join('\n');
+}
+
+/** An inline equation's `latex` in a heading, which a line end would end, on
+ *  one line, without the comments that ran to a line's end */
+function mathOnOneLine(latex: string): string {
+  return latex.replace(/(\\[^])|%[^\n]*(?=\n)/g, (match, escaped?: string) => escaped ? match : '').replace(/\s*\n\s*/g, ' ');
+}
+
+/** An equation's `latex` in a list item or a quote, where a tab before what
+ *  would start a block can be less than the four columns that keep the line
+ *  in its paragraph (see keepLinesInEquation) */
+function mathInContainer(latex: string): string {
+  return latex.replace(/^ *\t[ \t]*(?=(.*))/gm, (indent, rest: string) => breaksParagraph(rest) ? indent.replace(/\t/g, '    ') : indent);
 }
 
 /** Display math's LaTeX with a multiline environment's rows each on a line
@@ -18515,6 +18563,8 @@ function buildMarkdownOnce(
   // A list item's or its continuation's lines after its first, where it's
   // an HTML block, which has no lazy continuation to keep them in the item
   let listLinePrefix = '';
+  // Up to which item inline equations' lines are as their paragraph needs
+  let mathRead = 0;
   // Whether the last list item's text or continuation is an HTML block that
   // only a blank line ends, which takes in a sublist after it without one
   let listHtmlBlockOpen = false;
@@ -19508,7 +19558,7 @@ function buildMarkdownOnce(
       const textFollows = goesOnFromEquation(mergedContent[i + 1]);
       // An equation right after it in its paragraph goes on in it too
       const equationNext = equationFollows(item, mergedContent[i + 1]);
-      const commented = displayMathWithComments(item, mergedContent[i + 1]);
+      const commented = displayMathWithComments(displayMathContainer || continued?.prefix ? { ...item, latex: mathInContainer(item.latex) } : item, mergedContent[i + 1]);
       if (textFollows) pushAll(pendingEquationBodies, commented.bodies);
       const revisedMathBlock = [commented.block, ...(textFollows ? [] : commented.bodies)].join('\n');
       if (displayMathContainer) {
@@ -19631,6 +19681,17 @@ function buildMarkdownOnce(
 
     const formsKey = formsKeys[i];
     const forms = (plain.has(formsKey) || lines.changed.has(formsKey)) && !fallback.has(formsKey) ? { used: lines.changed.has(formsKey) } : undefined;
+    if (paragraphHeading || listLinePrefix || quoteLinePrefix) for (mathRead = Math.max(mathRead, i); mathRead < mergedContent.length; mathRead++) {
+      const inline = mergedContent[mathRead];
+      if (isStructuralBoundaryItem(inline)) break;
+      if (inline.type === 'math' && !inline.display && inline.latex.includes('\n')) {
+        // A list item's lines start at its text, but the renderer adds that
+        // indent to none that's in its paragraph without it
+        mergedContent[mathRead] = { ...inline, latex: paragraphHeading ? mathOnOneLine(inline.latex)
+          : quoteLinePrefix ? mathInContainer(inline.latex)
+            : keepLinesInEquation(mathInContainer(inline.latex), '$').replace(/\n(?=[ \t])/g, '\n' + listLinePrefix) };
+      }
+    }
     const rendered = renderInlineRange(mergedContent, i, comments, {
       stopBeforeDisplayMath: true, nested: paragraphNested, heading: paragraphHeading, ...(quoteLinePrefix ? {} : { listLinePrefix }), forms,
     }, renderOpts);

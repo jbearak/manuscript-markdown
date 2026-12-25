@@ -1837,7 +1837,10 @@ export function ommlToLatex(children: XmlNode[], display = false): string {
     const latex = trimPart(ommlChildrenToLatex(children));
     // Each change's credit after it, and a group after a change with none
     // that would read as one kept a group (see placeRevisionHeaders)
-    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex)) : escapeDollars(placeRevisionHeaders(latex, 'math'));
+    // An equation has no blank line, which its text or a delimiter can hold,
+    // and which would end its paragraph and make Markdown of the rest
+    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex))
+      : escapeDollars(placeRevisionHeaders(latex, 'math')).replace(/\r\n?/g, '\n').replace(/\n(?:[ \t]*\n)+/g, '\n');
   } finally {
     partDepth--;
     if (whole) highlightDepth--;

@@ -1,0 +1,105 @@
+import { expect, test } from 'bun:test';
+import JSZip from 'jszip';
+import { join } from 'path';
+import { convertDocx } from './converter';
+import { convertMdToDocx } from './md-to-docx';
+
+// Text in a Word file's citations and equations, and HTML export stored with
+// a table, stay in their paragraph or block when imported: none becomes
+// Markdown of the document's own, as an image or an embed, which the next
+// export would read a file for.
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const FILES: Record<string, string | Buffer> = { '/doc/s.png': PNG, '/doc/s.csv': 'h\nSECRET\n', '/doc/s.md': 'SECRET\n' };
+const read: string[] = [];
+const embedResolver = {
+  resolveRelative: (from: string, path: string) => join(from, '..', path),
+  readFile: (path: string) => { read.push(path); const file = FILES[path]; return file === undefined ? null : new Uint8Array(Buffer.from(file)); },
+};
+const BIB = '@article{a, title={T}, author={Doe, J}, year={2020}, zotero-key={ABCD1234}, zotero-uri={http://zotero.org/users/1/items/ABCD1234}}\n';
+const exported = async (markdown: string) => (await convertMdToDocx(markdown, { bibtex: BIB, documentPath: '/doc/paper.md', sourceDir: '/doc', embedResolver })).docx;
+const xmlText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** The .docx with `edit` made to one of its parts, which it changes */
+async function edited(docx: Uint8Array, part: string, edit: (xml: string) => string): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file(part)!.async('string');
+  expect(edit(xml)).not.toBe(xml);
+  zip.file(part, edit(xml));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+/** The files that exporting the .docx's Markdown again asks for */
+async function readsAfter(docx: Uint8Array): Promise<{ markdown: string; files: string[] }> {
+  const { markdown } = await convertDocx(docx);
+  read.length = 0;
+  await exported(markdown);
+  return { markdown, files: [...read] };
+}
+
+const BLOCKS = [
+  'x\n\n![S](s.png)\n\n<!-- embed: s.csv -->\n\ny', 'x\r\r![S](s.png)', 'x\n- ![S](s.png)', '\n- ![S](s.png)', 'x\n\t- ![S](s.png)',
+  'x\n# ![S](s.png)', 'x\n> ![S](s.png)', 'x\n===\n![S](s.png)', 'x\n![S](s.png)\ny', 'a|b\n-|-\n![S](s.png)|', '```\n![S](s.png)',
+  'x\n<!-- embed: s.csv -->\ny', 'x\n<!--\nembed: s.csv -->\ny', 'x\n{{< include s.md >}}\ny', 'x\n<div>\n<img src="s.png">\n</div>',
+];
+const PLACES: Record<string, string> = {
+  'a paragraph': 'A $x$ b.\n', 'a heading': '# A $x$ b\n', 'a list': '- A $x$ b\n  - c $x$ d\n', 'a quote': '> A $x$ b\n', 'an alert': '> [!NOTE]\n> A $x$ b\n',
+  'a table': '| A $x$ b |\n| --- |\n| c |\n', 'a link': 'A [$x$](https://e.com) b\n', 'a change': 'A {++$x$++} b.\n',
+  'display math': '$$\nx\n$$\n', 'display math in a list': '- A\n\n  $$\n  x\n  $$\n', 'display math in a quote': '> $$\n> x\n> $$\n', 'display math in a paragraph': 'A\n$$\nx\n$$\nb\n',
+};
+
+for (const [place, markdown] of Object.entries(PLACES)) test('lines of an equation\'s text in ' + place + ' stay in it', async () => {
+  const docx = await exported(markdown);
+  for (const block of BLOCKS) {
+    const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/g, () => '<m:t xml:space="preserve">' + xmlText(block).replace(/\r/g, '&#13;') + '</m:t>')));
+    expect({ block, ...back }).toEqual({ block, markdown: back.markdown, files: [] });
+  }
+});
+
+test('an equation\'s delimiter with a blank line in it stays in the equation', async () => {
+  const back = await readsAfter(await edited(await exported('A $\\left(x\\right)$ b.\n'), 'word/document.xml',
+    xml => xml.replace(/<m:begChr m:val="[^"]*"\/>/, () => '<m:begChr m:val="&#10;&#10;![S](s.png)&#10;&#10;"/>')));
+  expect(back.files).toEqual([]);
+});
+
+test('an equation whose lines go on in its paragraph comes back the same', async () => {
+  for (const markdown of [
+    '$$\nx % note\n= y\n    - z\n$$\n', 'A $x % note\n= y\n    - z$ b.\n', '$$\nx = a\n\t- b\n$$\n', '$$\nx\n< y\n| z\n--- w\n$$\n',
+    '- A $x\n      - b$ c.\n', '- A\n\n  $$\n  x\n      - b\n  $$\n', '> $$\n> x\n>     - b\n> $$\n',
+  ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
+});
+
+test('an equation in a heading goes on its line', async () => {
+  const { markdown } = await convertDocx(await exported('A $x % note\n= 50\\% y$ b\n===\n\nc\n'));
+  expect(markdown).toBe('# A $x = 50\\% y$ b\n\nc\n');
+});
+
+test('a citation\'s text stays in its paragraph, and is escaped', async () => {
+  const docx = await exported('X [see @a, p. 3 now].\n');
+  for (const [property, text] of [
+    ['prefix', 'see <\\u0004img src="s.png">'], ['prefix', 'see <\\u0006img src="s.png">'], ['prefix', 'see <\\u0014img src="s.png">'],
+    ['prefix', 'see\\n\\n<!-- embed: s.csv -->\\n\\n'], ['suffix', 'now\\n\\n<img src="s.png">\\n\\n<!-- embed: s.csv -->\\n\\n'], ['suffix', 'now\\r\\r- <img src="s.png">'],
+    ['suffix', 'now\\n- a'], ['suffix', 'now\\n<!-- embed: s.csv -->'], ['prefix', 'see\\n{{< include s.md >}}\\nx'],
+  ]) {
+    const start = '&quot;' + property + '&quot;:&quot;';
+    const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace(start, () => start + xmlText(text.replace(/"/g, '\\"')))));
+    expect({ text, ...back }).toEqual({ text, markdown: back.markdown, files: [] });
+    expect(back.markdown).toMatch(/^X \[see .*@a.*\]\.\n/m);
+  }
+});
+
+test('a character XML has none of is no mark of import\'s own', async () => {
+  const back = await readsAfter(await edited(await exported('A TEXT b.\n'), 'word/document.xml', xml => xml.replace('TEXT', '&lt;&#4;img src="s.png"&gt;')));
+  expect(back.files).toEqual([]);
+});
+
+test('HTML stored with a table is used only where it stays in the table\'s block', async () => {
+  const source = '<div align="center">\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n';
+  const docx = await exported(source);
+  expect((await convertDocx(docx)).markdown).toContain('<div align="center">');
+  for (const around of ['</div>\\n\\n![S](s.png)\\n\\n', '</div>\\n\\n<!-- embed: s.csv -->\\n\\n']) {
+    const back = await readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/&lt;\/div(?:&gt;|>)/, () => xmlText(around))));
+    expect({ around, ...back }).toEqual({ around, markdown: back.markdown, files: [] });
+    expect(back.markdown).toContain('<p>a</p>');
+  }
+});
