@@ -201,6 +201,33 @@ describe('a hidden comment', () => {
     expect(back.shown.split(/\n+/)).toEqual(['First.', ...text, 'Last.']);
   });
 
+  // As a paper no one edited has it
+  test.each([
+    '&#32;<!-- a\n| b | -->t', '&#9;<!-- a\n' + '$' + '$\nx\n' + '$' + '$ -->t', '- &#32;<!-- a\n{++a\n  b++} -->t', '- z\n- &#32;<!-- a\n| b | --><br>',
+  ])('after a space comes back as it was where it stays hidden so: %j', async paper => {
+    expect((await convertDocx((await convertMdToDocx(paper + '\n')).docx)).markdown).toBe(paper + '\n');
+  });
+
+  const CODE = '<w:p><w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr>';
+  test.each([
+    ['before its first line', CODE + hidden('<!-- c\n\nd -->') + shown('x') + '</w:p>' + CODE + shown('y') + '</w:p>', '<!-- c\n\nd -->\n\n```\nx\ny\n```'],
+    ['before its first line, split in two', CODE + hidden('<!-- c') + '<w:r>' + HIDDEN + '<w:t xml:space="preserve"> d --&gt;</w:t></w:r>' + shown('x') + '</w:p>', '<!-- c d -->\n\n```\nx\n```'],
+    ['after its last line', CODE + shown('x') + '</w:p>' + CODE + shown('y') + hidden('<!-- c -->') + '</w:p>', '```\nx\ny\n```\n\n<!-- c -->'],
+    ['before and after a line between', CODE + shown('x') + '</w:p>' + CODE + hidden('<!-- c -->') + shown('y') + hidden('<!-- d -->') + '</w:p>' + CODE + shown('z') + '</w:p>', '```\nx\ny\nz\n```\n\n<!-- c --><!-- d -->'],
+  ])('joined to a code block goes in a paragraph of its own, as code holds none: %s', async (_where, xml, markdown) => {
+    const back = await imported(xml);
+    expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
+    expect(back.shown).not.toContain('--');
+    expect(back.shown).not.toContain('`');
+  });
+
+  test('between two code blocks, joined to the second, goes back between them', async () => {
+    const paper = '```r\nx\n```\n\n<!-- c -->\n\n```r\ny\n```\n\nLast.\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:p (?:(?!<w:p )[^])*?(<w:r>(?:(?!<w:p )[^])*?&lt;!-- c --&gt;<\/w:t><\/w:r>)<\/w:p>\s*(<w:p [^>]*><w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)/, (_m, run, start) => start + run));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper);
+  });
+
   test('goes in a paragraph of its own where the document\'s first paragraph starts with it', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('First.\n')).docx);
     zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('<w:r><w:t>First.', () => hidden('<!-- c -->') + '<w:r><w:t>First.'));

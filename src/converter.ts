@@ -6240,13 +6240,39 @@ interface HtmlBlock { open: boolean; closed: boolean; from: number }
  *  table's cell, which hold only inline Markdown. Where the paragraph shows
  *  that whitespace, in its items `before` the comment, it writes it as a
  *  reference, but in a block (see `blockColumn`) where it shows nothing
- *  else but line breaks, `after` it */
+ *  else but line breaks, `after` it. There the comments go as they are too,
+ *  where inline Markdown reads them so, as those of a paper no one edited */
 function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | undefined, before: () => ContentItem[], after: () => ContentItem[]): boolean {
   if (opts?.heading || opts?.cell || out.length - from > 3 || !/^[ \t]*$/.test(out.slice(from))) return false;
   if (from > 0 || out === '' || !before().some(item => item.type === 'text' && item.text !== '')) return true;
-  const column = opts?.blockColumn;
+  const column = opts?.blockColumn, items = after();
   return column !== undefined && columnAfter(' '.repeat(column) + out) - column <= 3
-    && after().every(item => item.type === 'html_comment' || item.type === 'text' && /^(?:[ \t]|\\\n)*$/.test(item.text));
+    && items.every(item => item.type === 'html_comment' || item.type === 'text' && /^(?:[ \t]|\\\n)*$/.test(item.text))
+    || readsAsTheyAre(items);
+}
+
+/** Whether inline Markdown reads the hidden comments of `items`, a
+ *  paragraph's from the first on, whole as they are, with an x for each
+ *  word it shows. A CriticMarkup span's lines are one, as export reads
+ *  them. */
+function readsAsTheyAre(items: ContentItem[]): boolean {
+  let text = 'x';
+  const payloads: string[] = [];
+  for (const [k, item] of items.entries()) {
+    if (item.type === 'math' && item.display) break;
+    if (item.type === 'html_comment') payloads.push(markdownComment(item.text, items[k + 1]?.type === 'html_comment'));
+    text += item.type === 'html_comment' ? payloads[payloads.length - 1] : item.type === 'text' ? item.text.replace(/\S+/g, 'x') : 'x';
+  }
+  const asRead = (text: string) => {
+    let read = '', from = 0;
+    for (const [start, end] of criticPayloadRanges(text).sort(([a], [b]) => a - b)) {
+      if (start < from) continue;
+      read += text.slice(from, start) + text.slice(start, end).replace(/\n/g, ' ');
+      from = end;
+    }
+    return read + text.slice(from);
+  };
+  return readsCommentsInline(asRead(text + 'x'), payloads.map(payload => asRead('x' + payload).slice(1)));
 }
 
 /** Notes `piece`, Markdown written last, which makes the Markdown `length`
@@ -15943,6 +15969,54 @@ function codeMathAsText(content: ContentItem[]): string | undefined {
     + (one ? 'it' : 'they') + ' ' + (one ? 'is' : 'are') + ' now code text.';
 }
 
+/** Moves the hidden comments in a code block, which an edit in Word joins to
+ *  its lines, into paragraphs of their own: those its first line starts with
+ *  before the block, the others after it. A fence holds no comment, so one
+ *  in it ended it and showed. A Word comment on one stays on the code. */
+function moveHiddenCommentsOutOfCode(content: ContentItem[]): void {
+  let rebuilt: ContentItem[] | undefined;
+  for (let i = 0; i < content.length; i++) {
+    const first = content[i];
+    rebuilt?.push(first);
+    if (first.type !== 'para' || !first.isCodeBlock) continue;
+    // To what ends the block, as for codeBlockFence, but for the comments
+    let end = i + 1, found = false;
+    for (let next = content[end]; next && (next.type === 'text' || next.type === 'html_comment' || next.type === 'para' && next.isCodeBlock); next = content[++end]) found ||= next.type === 'html_comment';
+    if (!found) continue;
+    rebuilt ??= content.slice(0, i + 1);
+    const code: ContentItem[] = [], before: ContentItem[] = [], after: ContentItem[] = [];
+    for (let k = i + 1; k < end; k++) {
+      const item = content[k];
+      if (item.type !== 'html_comment') {
+        code.push(item);
+        continue;
+      }
+      const moved = k === i + 1 + before.length ? before : after;
+      if (item.commentIds.size > 0) code.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: item.commentIds, href: undefined });
+      moved.push({ ...item, commentIds: new Set(), ...moved.length === 0 && !item.counted ? { counted: false } : {} });
+    }
+    if (before.length > 0) {
+      // What's before the block is before the comments, and an empty
+      // paragraph there starts theirs, as it does a plain paragraph
+      const { emptyParagraphCount, blankParagraphs, ...own } = first;
+      rebuilt.pop();
+      const last = rebuilt[rebuilt.length - 1];
+      if (last?.type !== 'para' || !isPlainEmptyParagraph(last)) rebuilt.push({ type: 'para', ...emptyParagraphCount ? { emptyParagraphCount } : {}, ...blankParagraphs ? { blankParagraphs } : {} });
+      pushAll(rebuilt, before);
+      rebuilt.push(own);
+    }
+    pushAll(rebuilt, code);
+    if (after.length > 0) {
+      rebuilt.push({ type: 'para' });
+      pushAll(rebuilt, after);
+    }
+    i = end - 1;
+  }
+  if (!rebuilt) return;
+  content.length = 0;
+  pushAll(content, rebuilt);
+}
+
 /** Moves the comments on code alone (see commentsOnlyInCode) off the
  *  code's text, into a paragraph after the first block each is on, as
  *  comments on no text, a space between two, which is what import reads
@@ -22874,8 +22948,9 @@ async function convertDocxWith(
   // table paragraph style takes no directive for
   const documentFonts = resolveFontOverrides(fontFields);
   // Last, as paragraphs' indexes key what's read before (see
-  // moveCodeComments), and equations in code first, as text, whose
-  // comments are on code
+  // moveCodeComments), hidden comments in code first, and then equations in
+  // it, as text, whose comments are on code
+  moveHiddenCommentsOutOfCode(docContent);
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
   const lostInEmbeds = new Set<string>();
