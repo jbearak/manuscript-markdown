@@ -17022,9 +17022,11 @@ function withCommentsApart(content: ContentItem[], inNote = false): ContentItem[
   let apart: ContentItem[] | undefined;
   let copied = 0;
   for (let k = 0; k < content.length; k++) {
-    // The document's first paragraph has no item of its own
-    const para: ParaItem | undefined = k === 0 && !inNote && content[0].type === 'html_comment' ? { type: 'para' } : content[k].type === 'para' ? content[k] as ParaItem : undefined;
-    const first = content[k].type === 'para' ? k + 1 : k;
+    const item = content[k], before = content[k - 1];
+    // The document's first paragraph has no item of its own, nor a section's
+    const startsAlone = item.type === 'html_comment' && (before ? before.type !== 'para' && isStructuralBoundaryItem(before) : !inNote);
+    const para: ParaItem | undefined = item.type === 'para' ? item : startsAlone ? { type: 'para' } : undefined;
+    const first = item.type === 'para' ? k + 1 : k;
     if (!para || para.breakRevision || para.isTitle || para.isCodeBlock || para.headingLevel || para.listMeta || para.alertType) continue;
     const starts: number[] = [];
     // A space its hidden run starts with goes before it, so no line starts
