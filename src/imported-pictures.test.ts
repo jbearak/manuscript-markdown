@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import JSZip from 'jszip';
@@ -821,11 +821,15 @@ describe('an imported picture', () => {
 
   test('in a comment that a file import doesn\'t read could bring out, which text that shows ends, is warned of', async () => {
     put('secret.png', PNG);
-    put('paper/notes.md', '- one\n- two\n');
+    put('paper/notes.md', '1. one\n2. two\n');
+    const grid = '<!-- MANUSCRIPT_GRID_TABLE:' + Buffer.from(JSON.stringify({ rows: [{ cells: ['![S](../secret.png)'], header: false }] })).toString('base64') + ' -->';
     for (const [paper, hidden] of [
-      ['ONE\n\nTWO[S](../secret.png) more.\n', { ONE: '<!-- include: notes.md -->', TWO: '  <!-- b\n\n    c -->!' }],
-      ['ONE\n\nTWOimg src="../secret.png"> more.\n', { ONE: '<!-- include: notes.md -->', TWO: '  <!-- b\n\n    c --><' }],
+      ['ONE\n\nTWO[S](../secret.png) more.\n', { ONE: '<!-- include: notes.md -->', TWO: '   <!-- b\n\n     c -->!' }],
+      ['ONE\n\nTWOimg src="../secret.png"> more.\n', { ONE: '<!-- include: notes.md -->', TWO: '   <!-- b\n\n     c --><' }],
       ['<!-- embed: t.md tables-only=true -->\n\nTWO[S](../secret.png) more.\n', { TWO: '   <!-- b -->\n\n      x !' }],
+      // With the image in a grid table's data
+      ['ONE\n\nTWO\n', { ONE: '<!-- include: notes.md -->', TWO: '   <!-- a\n\n  ' + grid + ' -->' }],
+      ['<!-- embed: t.md tables-only=true -->\n\nTWO\n', { TWO: '   <!-- a\n\n  ' + grid + ' -->' }],
       // By code that one comment starts, which the file's list cuts, and another ends
       ['<!-- embed: t.md tables-only=true -->\n\nONE\n\nTWO\n', { ONE: '   <!-- a\n\n  ```\n   -->', TWO: '<!-- b\n```\n\n![S](../secret.png) -->' }],
     ] as const) {
@@ -835,6 +839,22 @@ describe('an imported picture', () => {
       const media = Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name)).length;
       expect({ paper, media, warned: warned.test(back.warnings.join()) }).toEqual({ paper, media: 1, warned: true });
     }
+  });
+
+  test('or a section that export has no room for, for the files of tables, is said to need a check', () => {
+    put('paper/t.md', '');
+    truncateSync(join(root, 'paper/t.md'), 64 * 1_048_576);
+    const table = '<!-- embed: t.md tables-only=true -->\n\n', hidden = '<!-- a -->![S](x.png)';
+    const read = (tables: string) => filesRead({ texts: new Map([['', tables + '<!-- include: s.md -->\n\nx ' + hidden + '\n'], ['s.md', 'x\n']]), directives: new Map([['.', new Set(['<!-- include: s.md -->'])]]) }, join(root, 'paper/m.md'), [hidden]).images;
+    expect(read(table)).toEqual(new Set(['x.png']));
+    expect(read(table + table)).toBeUndefined();
+  });
+
+  test('beside thousands of tables of files is said to need a check, and beside hundreds isn\'t', () => {
+    const hidden = '<!-- a ![S](x.png) -->', table = '<!-- embed: t.md tables-only=true -->\n\n';
+    const read = (count: number) => filesRead({ texts: new Map([['', table.repeat(count) + hidden + '\n']]), directives: new Map() }, join(root, 'paper/m.md'), [hidden]).images;
+    expect(read(500)).toEqual(new Set());
+    expect(read(20_000)).toBeUndefined();
   });
 
   test('or a values file that a hidden comment names isn\'t read as frontmatter after a blank line', async () => {

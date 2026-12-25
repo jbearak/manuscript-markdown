@@ -36,14 +36,15 @@ import { normalizeNewlines } from './newlines';
 /** What every image starts with */
 const IMAGE_START = /!\[|<img/i;
 
-/** What can give an image its path */
-const HOLDS_IMAGE = /!\[|<img|\]:/i;
+/** What can give an image its path, as a grid table's data does in base64 */
+const HOLDS_IMAGE = new RegExp('!\\[|<img|\\]:|' + GRID_TABLE_PLACEHOLDER_PREFIX, 'i');
 /** What starts it at the end of hidden text, where text that shows goes on
  *  with it, as a link after an exclamation mark */
 const STARTS_IMAGE = /(?:!|<(?:im?)?|\])\u200B*$/i;
 
-/** Whether hidden text can give an image its path */
-export const holdsImage = (hidden: string) => HOLDS_IMAGE.test(hidden) || STARTS_IMAGE.test(hidden);
+/** Whether hidden text can give an image its path, also by a comment it leaves
+ *  open */
+export const holdsImage = (hidden: string) => HOLDS_IMAGE.test(hidden) || STARTS_IMAGE.test(hidden) || hidden.lastIndexOf('<!--') > hidden.lastIndexOf('-->');
 
 /** Whether hidden text is as export writes a comment: up to its first -->,
  *  or a block's, up to the end of that line, or one in a paragraph, whose
@@ -80,7 +81,8 @@ function marksIn(text: string): number {
 }
 
 /** The most marks import reads that a paper hides, some megabytes of prose,
- *  and that sections have where the paper includes one again */
+ *  and that sections have where the paper includes one again, and those it
+ *  puts in place of tables, of a thousand or more */
 const MOST_MARKS = 250_000;
 /** The most a paper's parse can go over, some seconds: each mark of a
  *  paragraph with an image by its length, and each rule tried for a block */
@@ -242,6 +244,8 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
   for (const path of files.keys()) spelled.set(keyOf(path), [...spelled.get(keyOf(path)) ?? [], path]);
   // The file readFile reads next for its tables alone
   let tablesOf: string | undefined, left = MAX_DOCUMENT_EMBED_INPUT;
+  // A paper can have thousands of tables, each of which takes a parse too
+  const given = (text: string) => { spend(0, marksIn(text)); return text; };
   return {
     resolveRelative: (base, name) => {
       const path = resolve(dirname(base), name);
@@ -261,7 +265,7 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
       if (tablesOf !== path) file.read = true;
       tablesOf = undefined;
       const data = Buffer.from(file.text);
-      if (data.length > maxBytes!) cannotTell(spend);
+      if (data.length > maxBytes! || (left -= data.length) < 0) cannotTell(spend);
       return data;
     },
     unread: {
@@ -273,11 +277,11 @@ function sectionsIn(texts: ReadonlyMap<string, string>, parent: string, spend: S
           return undefined;
         }
         found.hasTable = true;
-        if (!/\.q?md$/i.test(path)) return tableOf(isPlain ? 'x' : CLOSING);
+        if (!/\.q?md$/i.test(path)) return given(tableOf(isPlain ? 'x' : CLOSING));
         found.hasMarkdownTable = true;
-        // Export reads no more Markdown than that, sections' too
+        // Export reads no more Markdown than that, with the sections'
         if ((left -= statSync(path, { throwIfNoEntry: false })?.size ?? 0) < 0) cannotTell(spend);
-        return isPlain ? tableOf('x') : tableOf(CLOSING) + '\n\n' + OPEN_LIST;
+        return given(isPlain ? tableOf('x') : tableOf(CLOSING) + '\n\n' + OPEN_LIST);
       },
       change: (text, spans) => {
         if (EMBEDDED_TABLE.test(text)) cannotTell(spend);
