@@ -162,7 +162,7 @@ function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages): 
   }
   return [
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
-    ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
+    ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: ' + listed(outside) + '.'] : [],
     ...others.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export would read. Check it: ' + listed(others) + '.'] : [],
   ];
 }

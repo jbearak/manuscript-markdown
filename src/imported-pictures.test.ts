@@ -185,7 +185,7 @@ describe('an imported picture', () => {
     expect(gone.warnings).toEqual(['The Word document has no picture for these images, and no file is there: ../gone.png, my figs/x.png.']);
     put('gone.png', PNG);
     put('paper/my figs/x.png', PNG);
-    expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../gone.png.');
+    expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: ../gone.png.');
     // A folder in the paper's whose name starts with two dots is no outside one
     const inside = await exported('![A](..figs/x.png)\n');
     put('paper/..figs/x.png', PNG);
@@ -221,20 +221,20 @@ describe('an imported picture', () => {
     const docx = await exported(markdown + '\n');
     expect(pictureWarnings(await imported(docx))).toEqual([]);
     const back = await imported(await planted(docx, hidden));
-    expect(back.warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../secret.png.');
+    expect(back.warnings.join()).toContain('files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: ../secret.png.');
     expect(back.written.filter(path => !path.endsWith('.md'))).toEqual([]);
   });
 
   test('that hidden text names as a file: URL, which export reads from the disk, is said to be outside the folder', async () => {
     put('secret.png', PNG);
     const back = await imported(await planted(await exported('Before MARK after.\n'), '<!-- a --><img src="file:/../../secret.png"><img src="ftp://e.com/x.png">'));
-    expect(back.warnings).toEqual(['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: file:/../../secret.png.']);
+    expect(back.warnings).toEqual(['The Word document has no picture for these images, which are files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: file:/../../secret.png.']);
   });
 
   test('in a hidden note that hidden text or another note refers to is said to be outside the folder', async () => {
     put('secret.png', PNG);
     const back = await imported(await planted(await exported('Before MARK after.\n'), '<!-- a -->x[^p]\n\n[^p]: Y.[^q]\n\n[^q]: ![S](../secret.png)'));
-    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
+    expect(back.warnings.join()).toContain('check that you want them there: ../secret.png.');
   });
 
   test('in a figure\'s caption, which export writes as text, gets no warning beside a comment with an image', async () => {
