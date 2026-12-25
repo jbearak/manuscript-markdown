@@ -6459,10 +6459,10 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
   let joined = false;
   // The texts of the comment at the end of `out` while it has no end, their
   // last three characters, which can start one, and its comments' IDs
-  let open: { texts: string[]; tail: string; commentIds: Set<string> } | undefined;
+  let open: { texts: string[]; tail: string; commentIds: Set<string>; otherLineEnds?: true } | undefined;
   const close = () => {
     if (open && open.texts.length > 1) {
-      out[out.length - 1] = { ...out[out.length - 1] as Extract<ContentItem, { type: 'html_comment' }>, text: open.texts.join('') };
+      out[out.length - 1] = { ...out[out.length - 1] as Extract<ContentItem, { type: 'html_comment' }>, text: open.texts.join(''), ...open.otherLineEnds ? { otherLineEnds: true } : {} };
       joined = true;
     }
     open = undefined;
@@ -6476,6 +6476,7 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
     }
     if (open && item.type === 'html_comment' && commentSetsEqual(item.commentIds, open.commentIds)) {
       open.texts.push(item.text);
+      open.otherLineEnds ??= item.otherLineEnds;
       if (end.test(open.tail + item.text)) close();
       else open.tail = (open.tail + item.text).slice(-3);
       continue;

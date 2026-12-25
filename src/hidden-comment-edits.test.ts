@@ -261,6 +261,11 @@ describe('a hidden comment', () => {
     expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(heading + '\n\nz\n');
   });
 
+  test('that Word split keeps a line end in its last part\'s text no line break', async () => {
+    const back = await imported(paragraph(shown('a') + hidden('<!-- x') + '<w:r>' + HIDDEN + '<w:t xml:space="preserve">\u200B&lt;!-- y --&gt;\n</w:t></w:r>' + shown('b')));
+    expect(back.markdown).toBe('First.\n\na<!-- x<!-- y -->\nb\n\nLast.\n');
+  });
+
   test('goes in a paragraph of its own where the document\'s first paragraph starts with it', async () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('First.\n')).docx);
     zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace('<w:r><w:t>First.', () => hidden('<!-- c -->') + '<w:r><w:t>First.'));
