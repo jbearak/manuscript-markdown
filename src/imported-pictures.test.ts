@@ -600,6 +600,24 @@ describe('an imported picture', () => {
     }
   });
 
+  test('that a file in the paper\'s folder leaves in a list or a change, or not, is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/todo.md', '# To do\n\n- one\n- two {++new++}\n');
+    put('paper/README.md', 'No tables.\n');
+    const image = '\n\n    ![S](../secret.png)';
+    for (const [paper, hidden] of [
+      ['MARK\n', '<!-- a -->\n\n<!-- include: todo.md -->' + image],
+      ['MARK\n', '<!-- a -->\n\n- x\n\n<!-- embed: README.md tables-only=true -->' + image],
+    ]) {
+      const back = await imported(await planted(await exported(paper), hidden));
+      expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
+      expect(back.warnings.join()).toMatch(warned);
+    }
+    // Or is an error, that ends the list, once other tables are as much as export reads
+    const paper = '- x\n\n<!-- embed: README.md tables-only=true -->\n\n  ~~~\n  a\n~~~\n\n![S](../secret.png)\n';
+    expect([...filesRead({ texts: new Map([['', paper]]), directives: new Map() }, join(root, 'paper/m.md'), []).images!]).toEqual(['../secret.png']);
+  });
+
   test('beside a change that spans a section, with a long line, is said to need a check', async () => {
     put('paper/s.md', 'One.\n');
     const docx = await plantedAt(await exported('x MARK\n\n<!-- include: s.md -->\n\nTWO\n\n![A](a.png)\n'), {
@@ -624,13 +642,11 @@ describe('an imported picture', () => {
     put('paper/a.png', PNG);
     const cell = 'word '.repeat(1_200), rows = Array.from({ length: 60 }, (_, k) => '| ' + (k ? 'x' : cell).padEnd(cell.length) + ' |\n').join('');
     const docx = await exported('<!-- c -->\n\n![A](a.png){width=1 height=1}\n\n| ' + 'a'.padEnd(cell.length) + ' |\n| ' + '-'.repeat(cell.length) + ' |\n' + rows + '\n<!-- include: later.md -->\n');
-    put('paper/later.md', 'It has {++one++}.\n');
+    put('output/x.png', PNG);
+    put('paper/later.md', 'It has {++one++}.\n\n![O](../output/x.png)\n\n<img src="../output/x.png">\n');
     const { markdown, warnings } = await imported(docx);
     expect(markdown).toContain('| x' + ' '.repeat(4_000));
     expect(warnings).toEqual([]);
-    // But of one that a change takes in, whose file could end it
-    const around = await imported(await plantedAt(await exported('x MARK\n\nTWO\n\n![A](a.png){width=1 height=1}\n'), { MARK: '<!-- a -->{++ `', TWO: '<!-- include: later.md -->' }));
-    expect(around.warnings.join()).toMatch(warned);
   });
 
   test('beside a table\'s directive with a long run of spaces is looked for in seconds', async () => {

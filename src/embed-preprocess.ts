@@ -104,10 +104,10 @@ export interface EmbedResolver {
    *  there's none (see rds-values.ts); undefined where the file isn't
    *  there. Without this, R is off. */
   rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
-  /** For import, which reads no table's file (see hidden-text.ts): HTML in
-   *  place of the error for one that isn't there, and a look at each change's
-   *  text, before it's put in each file it `spans` (see changesAcrossSections) */
-  unread?: { table(directive: EmbedDirective): string; change(text: string, spans: boolean): void };
+  /** For import (see hidden-text.ts): HTML in place of a table whose file it
+   *  doesn't read, and a look at each change's text, before it's put in each
+   *  file it `spans` (see changesAcrossSections) */
+  unread?: { table(directive: EmbedDirective, absolutePath: string): string | undefined; change(text: string, spans: boolean): void };
 }
 
 /** The Markdown file and the line in it, from 0, that a line of the
@@ -974,7 +974,6 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   const { resolver, workbooks, active, maxDtaFileSize } = context;
   const full = isMarkdownEmbed(directive);
   const budget = full ? context.sections : context.budget;
-  const notFound = () => !full && resolver.unread ? { html: resolver.unread.table(directive) } : embedError(directive, 'file not found');
   if (full && ++context.markdownCount > MAX_MARKDOWN_EMBEDS) return embedError(directive, 'too many Markdown sections');
   const absolutePath = resolver.resolveRelative(documentPath, directive.path);
   // Not a file on another machine, whose read would connect to it (see
@@ -1003,6 +1002,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
     if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
   }
+  const unread = full ? undefined : resolver.unread?.table(directive, absolutePath);
+  if (unread !== undefined) return { html: unread };
   const maxBytes = ext === '.dta' ? Math.max(MAX_EMBED_FILE_BYTES, maxDtaFileSize ?? 0) : MAX_EMBED_FILE_BYTES;
   // Each read charged, before it's parsed, whatever it gives, a workbook as
   // it inflates (see readWorkbook), and none read past what's left: twice
@@ -1019,7 +1020,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   let file = absolutePath;
   if (ext === '.rds' && !cached) {
     const json: RdsJson | undefined = resolver.rdsJson ? resolver.rdsJson(absolutePath, 'tables') : rdsBlocked('off', absolutePath, 'tables');
-    if (!json) return notFound();
+    if (!json) return embedError(directive, 'file not found');
     if ('message' in json) return json.pending ? { error: json.message } : embedError(directive, json.message);
     file = json.file;
   }
@@ -1030,7 +1031,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');
   }
 
-  if (!data) return notFound();
+  if (!data) return embedError(directive, 'file not found');
 
   try {
     if ('table' in data) {
