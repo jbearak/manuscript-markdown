@@ -46,6 +46,35 @@ export function criticBreaksEndLinks(md: MarkdownIt): void {
   md.core.ruler.after('inline', 'critic_breaks_in_link_titles', state => restoreTitles(state.tokens));
 }
 
+/** Pair the *, _ and ~~ beside a line break preprocessCriticMarkup wrote as
+ * a placeholder as beside the line break, which markdown-it counts as a
+ * space, where it took the placeholder for a letter: {++**x.**, a line
+ * break and ++} showed its asterisks. For the preview, which reads a
+ * change's text in its paragraph, where Word export reads it alone, with
+ * the line breaks put back. */
+export function criticBreaksAreSpaces(md: MarkdownIt): void {
+  md.inline.State = class extends md.inline.State {
+    scanDelims(start: number, canSplitWord: boolean) {
+      const { src, posMax } = this;
+      let end = start + 1;
+      while (end < posMax && src.charCodeAt(end) === src.charCodeAt(start)) end++;
+      // But not beside the sentinel alone, a character an icon's font can use
+      const before = src.endsWith(PARA_PLACEHOLDER, start) || src.endsWith(LINE_PLACEHOLDER, start);
+      const after = end < posMax && (src.startsWith(PARA_PLACEHOLDER, end) || src.startsWith(LINE_PLACEHOLDER, end));
+      if (!before && !after) return super.scanDelims(start, canSplitWord);
+      const lead = before ? '\n' : src.slice(Math.max(0, start - 2), start);
+      this.src = lead + src.slice(start, end) + (after ? '\n' : src.slice(end, Math.min(end + 2, posMax)));
+      this.posMax = this.src.length;
+      try {
+        return super.scanDelims(lead.length, canSplitWord);
+      } finally {
+        this.src = src;
+        this.posMax = posMax;
+      }
+    }
+  };
+}
+
 /** Put back the line breaks preprocessCriticMarkup wrote as placeholders
  * in CriticMarkup's text in raw inline HTML, as in a comment, z <!-- {++x,
  * a line break and y++} -->, or a tag's attribute, which hold the text as

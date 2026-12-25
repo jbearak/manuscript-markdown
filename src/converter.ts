@@ -27,8 +27,8 @@ import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
-import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
+import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
+import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
@@ -43,8 +43,8 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
+import { htmlTagEnd, isWholeComment } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
@@ -100,9 +100,6 @@ import { asUtf8, decodeXml, parsePart, relatedPartPath, relatedPartPaths } from 
 // - stopBeforeDisplayMath: body/footnote renderInlineRange calls must pass
 //   { stopBeforeDisplayMath: true }; table-cell calls (via renderInlineSegment)
 //   intentionally omit this since display math doesn't split table cells
-
-/** Matches a "Sources" heading (with or without leading `#` markers). */
-const SOURCES_HEADING_RE = /^(?:#+\s*)?Sources\s*$/;
 
 // Types
 
@@ -549,8 +546,6 @@ function checkedHtmlBlock(text: string, write: (text: string) => string, linePre
   return raw;
 }
 
-// An HTML tag, comment or the like, as markdown-it reads one, from an offset
-const HTML_TAG_AT = new RegExp(HTML_TAG_RE.source.replace(/^\^/, ''), 'y');
 /** An HTML comment's or declaration's start, or an autolink, a URL's as
  *  markdown-it reads one, of any length, with no space, control character,
  *  < or > after its scheme, or an email address's, at lastIndex */
@@ -620,8 +615,7 @@ function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[numbe
       const math = findDollarMathAt(text, i, { displayRun: 'at-least' });
       i = math?.kind === 'math' ? math.end : i + 1;
     } else if (c === '<' && /[A-Za-z/!?]/.test(text[i + 1] ?? '')) {
-      HTML_TAG_AT.lastIndex = i;
-      const end = HTML_TAG_AT.test(text) ? HTML_TAG_AT.lastIndex : -1;
+      const end = htmlTagEnd(text, i);
       if (end !== -1 && /[A-Za-z/]/.test(text[i + 1])) tags?.push([i, end]);
       i = end === -1 ? i + 1 : end;
     } else if (c === '[') {
@@ -654,10 +648,10 @@ function commentAfterIndent(text: string, start: number): boolean {
   const indent = /[ \t]+/y;
   indent.lastIndex = start;
   if (!indent.test(text) || !text.startsWith('<!--', indent.lastIndex)) return false;
-  HTML_TAG_AT.lastIndex = indent.lastIndex;
-  if (!HTML_TAG_AT.test(text)) return false;
+  const end = htmlTagEnd(text, indent.lastIndex);
+  if (end === -1) return false;
   const lineEnd = text.indexOf('\n', start);
-  return lineEnd === -1 || HTML_TAG_AT.lastIndex <= lineEnd;
+  return lineEnd === -1 || end <= lineEnd;
 }
 
 /**
@@ -729,12 +723,45 @@ function columnAfter(line: string): number {
 function afterCommentLine(output: string[]): boolean {
   let line = '';
   for (let k = output.length - 1; k >= 0; k--) {
-    const piece = k === output.length - 1 || line === '' ? output[k].replace(/\n+$/, '') : output[k];
+    const piece = k === output.length - 1 || line === '' ? withoutEnding(output[k], '\n') : output[k];
     const start = piece.lastIndexOf('\n');
     line = piece.slice(start + 1) + line;
     if (start !== -1 || (line !== '' && k === 0)) break;
   }
-  return /^(?:[ \t]*>)*[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*$/.test(line);
+  const from = /^(?:[ \t]*>)*[ \t]*<!--/.exec(line)?.[0].length;
+  const end = from === undefined ? -1 : line.indexOf('-->', from);
+  return end !== -1 && /^[ \t]*$/.test(line.slice(end + 3));
+}
+
+/** `text` without each `character` it ends with, in time linear in their
+ *  number, which a regex searches for from each one before others too */
+function withoutEnding(text: string, character: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === character) end--;
+  return text.slice(0, end);
+}
+
+/** Whether `text` ends with an HTML comment's -->, or that and what ends
+ *  ranges of comments after it, or the comments' text, on its line */
+function endsWithComment(text: string): boolean {
+  const rangeEnd = /\{\/[^}\s]+\}/y, body = /(?:\{x\})?\{>>/y, blank = /[ \t]*$/y;
+  // The first <<} after the last body asked for, which later ones share
+  let closer = 0;
+  for (let at = text.indexOf('-->'); at !== -1; at = text.indexOf('-->', at + 3)) {
+    let end = at + 3;
+    for (;;) {
+      rangeEnd.lastIndex = body.lastIndex = end;
+      if (rangeEnd.test(text)) end = rangeEnd.lastIndex;
+      else if (body.test(text)) {
+        if (closer !== -1 && closer < body.lastIndex) closer = text.indexOf('<<}', body.lastIndex);
+        if (closer === -1) break;
+        end = closer + 3;
+      } else break;
+    }
+    blank.lastIndex = end;
+    if (blank.test(text)) return true;
+  }
+  return false;
 }
 
 /** Whether an item of `target` from `index`, where a comment's range
@@ -1544,8 +1571,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   }
   for (let i = holdsValue ? -1 : text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
     if (escaped.has(i)) continue;
-    HTML_TAG_AT.lastIndex = i;
-    const tag = HTML_TAG_AT.exec(text)?.[0];
+    const tag = text.slice(i, Math.max(i, htmlTagEnd(text, i)));
     const name = tag && /^<\/?([A-Za-z][A-Za-z\d-]*)/.exec(tag)?.[1];
     if (!tag || !name || MARKDOWN_HTML_SENSITIVE_TAGS.has(name.toLowerCase())) continue;
     // One a line break of Word's is in, which Markdown would read in the
@@ -4264,7 +4290,7 @@ function keepHtmlCellSpaces(html: string): string {
   let lineStart = true;
   let afterSpace = false;
   // A tag, as a link's, with its attributes, whose values hold no < or >
-  for (const [token] of html.matchAll(/<!--(?:(?!--!?>)[\s\S])*(?:--!?>|$)|<br>|<\/?[a-z]+(?: [^<>]*)?>| |[^ <]+|</gi)) {
+  for (const [token] of html.matchAll(/<!--[\s\S]*?(?:--!?>|$)|<br>|<\/?[a-z]+(?: [^<>]*)?>| |[^ <]+|</gi)) {
     if (token === ' ') {
       out += lineStart || afterSpace ? '&#32;' : ' ';
       afterSpace = true;
@@ -4633,9 +4659,9 @@ function escapeTagLeftOpen(text: string, url: string): string {
     if (isInsideCodeRegion(1 + i, code)) continue;
     equations ??= inlineEquations(text, code);
     if (equations.some(([start, end]) => start < i && i < end)) continue;
-    HTML_TAG_AT.lastIndex = i;
-    if (HTML_TAG_AT.test(text)) {
-      i = HTML_TAG_AT.lastIndex - 1;
+    const tagEnd = htmlTagEnd(text, i);
+    if (tagEnd !== -1) {
+      i = tagEnd - 1;
       continue;
     }
     TAG_LEFT_OPEN_AT.lastIndex = i;
@@ -6270,7 +6296,7 @@ function htmlBlockGoesOn(text: string, prefix: string): boolean {
  *  an end. */
 function markdownComment(text: string, beforeComment = false, cell = false): string {
   const from = text.indexOf('<!--') + 4;
-  if (/^-?>/.test(text.slice(from)) || cell && HTML_TAG_RE.exec(text.trimStart())?.[0] === text.trimStart()) return text;
+  if (/^-?>/.test(text.slice(from)) || cell && htmlTagEnd(text.trimStart(), 0) === text.trimStart().length) return text;
   const end = /--!?>$/.exec(text);
   if (cell && end && end.index >= from) {
     const body = text.slice(from, end.index);
@@ -6308,8 +6334,8 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
   for (const item of items) {
     const last = out[out.length - 1];
     if (browser && !open && last?.type === 'html_comment' && item.type === 'html_comment' && item.text.startsWith('<!--')
-        && /^\s*<!--(?:-?>|(?:(?!--!?>)[\s\S])*--!?>)\u200B+$/.test(last.text)) {
-      out[out.length - 1] = { ...last, text: last.text.replace(/\u200B+$/, '') };
+        && last.text.endsWith('\u200B') && isWholeComment(withoutEnding(last.text, '\u200B').trimStart())) {
+      out[out.length - 1] = { ...last, text: withoutEnding(last.text, '\u200B') };
       joined = true;
     }
     if (open && item.type === 'html_comment' && commentSetsEqual(item.commentIds, open.commentIds)) {
@@ -9768,22 +9794,71 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
 }
 
-/** A parent may end with a real Sources section. Only discard an unlinked
- *  bibliography when all the text after its heading matches what export
- *  generated, with no intervening section markers, comments or edits. */
-function hasGeneratedSources(content: ContentItem[], hash: string | undefined): boolean {
-  if (!hash) return false;
+/** Text's words alone, whatever case or marks it has, between spaces */
+const wordsOf = (text: string) => ' ' + text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim() + ' ';
+
+/** The words citation styles add to a work's own, but for a letter */
+const STYLE_WORDS_RE = /^(?:\p{L}|accessed|al|and|at|available|by|doi|ed|eds|edited|et|from|https?|in|no|of|on|org|pp|retrieved|the|vol|www)$/u;
+
+/** What a work's record says of it in sentences, which no entry has */
+const PROSE_FIELDS = new Set(['abstract', 'annote', 'keyword', 'note']);
+
+/** Whether `entries` are a bibliography of `cited` and no more: each has a
+ *  work's title and year, and no word that isn't in the work's record or a
+ *  style's, nor number but the entry's own at its start, and each work has one */
+function areEntriesOf(cited: CitationMetadata[], entries: string[]): boolean {
+  const works = new Map<string, { title: string; year: string; words: Set<string>; pages: string[] }>();
+  for (const { title, year, fullItemData } of cited) {
+    // Zotero marks a title's italics with tags
+    const plain = (text: string) => wordsOf(text.replace(/<\/?(?:i|b|sub|sup|span)\b[^>]*>/g, ''));
+    const key = plain(title) + '\n' + year;
+    if (works.has(key)) continue;
+    const words = new Set<string>();
+    JSON.stringify(fullItemData, (field, value: unknown) => {
+      if (PROSE_FIELDS.has(field)) return undefined;
+      if (typeof value === 'string' || typeof value === 'number') for (const word of plain(String(value)).split(' ')) words.add(word);
+      return value;
+    });
+    works.set(key, { title: plain(title), year: wordsOf(year), words, pages: plain(String(fullItemData.page ?? '')).trim().split(' ') });
+  }
+  if ([...works.values()].some(({ title }) => !title.trim())) return false;
+  const listed = new Set<unknown>(), years = new Set(cited.map(({ year }) => year));
+  return entries.every(entry => {
+    if (!entry.trim()) return true;
+    // Without the number at its start, or the letter after a year that tells
+    // two works apart, as 2020a
+    const text = wordsOf(entry.replace(/^[^\p{L}\p{N}]*\d+(?![\p{L}\p{M}\p{N}])/u, '').replace(/\b(\d{4})[a-z]{1,3}\b/g, (word, year: string) => years.has(year) ? year : word));
+    const names = text.trim().split(' ');
+    const work = [...works.values()].find(({ title, year, words, pages }) => text.includes(title) && text.includes(year)
+      // A page range can end in its last digits alone, as 100-20
+      && names.every(word => words.has(word) || STYLE_WORDS_RE.test(word) || /^\d+$/.test(word) && pages[1]?.endsWith(word)));
+    listed.add(work);
+    return work !== undefined;
+  }) && listed.size === works.size;
+}
+
+/** Where in `content` a bibliography that no field marks starts, as once Word
+ *  has unlinked it, for import to leave it out, as the next export writes it
+ *  again: the paragraphs that end the paper, back to the last heading, line
+ *  of Sources or other content. In a paper in sections, only where all their
+ *  text is as export wrote it, by its `hash`. In another, which records none,
+ *  only after a line of Sources where each is the entry of a work the paper
+ *  cites. A section an author wrote stays, and so does the heading. */
+function unmarkedBibliographyStart(content: ContentItem[], hash: string | undefined, cited: readonly ZoteroCitation[]): number | undefined {
   const entries: string[] = [];
+  let start = content.length, heading = '';
   for (let i = content.length - 1; i >= 0; i--) {
     const item = content[i];
     if (item.type === 'text' && !item.revision && !item.commentIds.size && !item.href && !item.crossRef) continue;
-    if (item.type !== 'para') return false;
-    const text = authoredParagraphText(content, i, undefined);
-    if (SOURCES_HEADING_RE.test(text)) return bibliographyHash(entries.reverse().join('')) === hash;
-    if (!isPlainParaItem(item)) return false;
-    entries.push(text);
+    heading = item.type === 'para' ? authoredParagraphText(content, i, undefined).trim() : '';
+    if (!isPlainParaItem(item) || heading === 'Sources') break;
+    entries.push(authoredParagraphText(content, i, undefined));
+    start = i;
   }
-  return false;
+  if (!entries.some(entry => entry.trim())) return undefined;
+  if (hash !== undefined) return bibliographyHash(entries.reverse().join('')) === hash ? start : undefined;
+  if (heading !== 'Sources') return undefined;
+  return areEntriesOf(cited.flatMap(({ items }) => items), entries) ? start : undefined;
 }
 
 /** Whether a figure's caption can go on `item`, a picture alone in its
@@ -13874,7 +13949,7 @@ function renderHtmlCellParagraph(items: ContentItem[], noteLabels?: Map<string, 
   for (const [k, item] of split.entries()) {
     // Not one with a blank line, which would end the table's HTML block.
     // One with no end, which ran to the end of the cell, gets one.
-    if (item.type === 'html_comment' && item.commentIds.size === 0 && /^<!--(?:-?>|(?!-?>)(?:(?!--!?>)[\s\S])*(?:--!?>)?)$/.test(item.text)
+    if (item.type === 'html_comment' && item.commentIds.size === 0 && isWholeComment(item.text, true)
       && !/(?:\r\n?|\n)[ \t]*(?:\r\n?|\n)/.test(item.text)) {
       const html = item.text.endsWith('--!>') && item.text.length >= 8 ? item.text : markdownComment(item.text, split[k + 1]?.type === 'html_comment');
       pieces.push({ text: '', item: { type: 'text', text: '', commentIds: item.commentIds, formatting: DEFAULT_FORMATTING }, html, raw: true });
@@ -15029,10 +15104,9 @@ function htmlLinesAsText(lines: string[]): string[] {
   let plain = '';
   let from = 0;
   for (let i = 0; i < text.length; i++) {
-    const at = text[i] === '<' ? HTML_TAG_AT : text[i] === '&' ? CHARACTER_REFERENCE_AT : undefined;
-    if (!at) continue;
-    at.lastIndex = i;
-    const raw = at.exec(text)?.[0];
+    if (text[i] !== '<' && text[i] !== '&') continue;
+    CHARACTER_REFERENCE_AT.lastIndex = i;
+    const raw = text[i] === '<' ? text.slice(i, Math.max(i, htmlTagEnd(text, i))) : CHARACTER_REFERENCE_AT.exec(text)?.[0];
     if (!raw) continue;
     plain += text.slice(from, i) + mark;
     raws.push(raw);
@@ -15059,12 +15133,10 @@ function htmlLinesAsText(lines: string[]): string[] {
   });
   // A \ before one of them, which escapeMarkdownChars leaves, as it escapes
   // no character it doesn't see, but which would escape its < or &. A line
-  // that would read as the Sources heading of a bibliography Word holds as
-  // text, which import drops with all after it, starts with a reference, and
-  // one that would read as a grid table's border, with the lines between
-  // as its rows, as one indented as code was, with a \.
+  // that would read as a grid table's border, with the lines between as its
+  // rows, as one indented as code was, starts with a \.
   return escaped.join('\n').split(mark).map((part, k) => (k < raws.length && part.endsWith('\\') ? part + '\\' : part) + (raws[k] ?? ''))
-    .join('').split('\n').map(line => SOURCES_HEADING_RE.test(line) ? line.replace('S', '&#83;') : GRID_TABLE_SEPARATOR_RE.test(line) ? '\\' + line : line);
+    .join('').split('\n').map(line => GRID_TABLE_SEPARATOR_RE.test(line) ? '\\' + line : line);
 }
 
 /** A paragraph's Markdown as import writes the paragraph export makes of it
@@ -15200,7 +15272,7 @@ function withMarkdownCommentEnds(html: string): string {
   let from = 0;
   for (let i = 0; i < html.length;) {
     const piece = htmlPieceAt(html, i);
-    if (piece.kind === 'comment' && piece.rest) return out + html.slice(from).replace(/\s*$/, ' -->');
+    if (piece.kind === 'comment' && piece.rest) return out + html.slice(from).trimEnd() + ' -->';
     // But an empty one, <!--> or <!--->, which both read alike
     if (piece.kind === 'comment' && !html.startsWith('<!-->', i) && !html.startsWith('<!--->', i)) {
       const end = piece.end - (html.startsWith('--!>', piece.end - 4) ? 4 : 3);
@@ -15251,7 +15323,7 @@ function htmlBlockEnd(lines: string[], k: number, inParagraph: boolean): number 
  *  goes as the next round trip would write it (see asImportedParagraph),
  *  and a blank line between blocks, but next to a comment. Null where it reads no more as it was, as a block that ends
  *  at a marker without one, which would go on over the table (see
- *  detachedHtmlLines), or a paragraph of a Sources line. */
+ *  detachedHtmlLines). */
 function detachedTableHtml(html: string): string | undefined | null {
   const lines = withMarkdownCommentEnds(html).split('\n');
   const { inComment, preformatted, unreadable } = detachedHtmlLines(lines);
@@ -15259,14 +15331,8 @@ function detachedTableHtml(html: string): string | undefined | null {
   const out: string[] = [];
   // The lines of text since the last that isn't, which escape together
   let texts: string[] = [];
-  // A paragraph that would read as the Sources heading of a bibliography
-  // Word holds as text, which import drops with all after it, as Word's
-  // paragraph does, whatever the Markdown wrote it as: its text, with its
-  // character references read, its comments and tags gone, as an empty
-  // one's would be on the next round trip, and its lines run together
-  let sources = false;
-  // Or of lines a comment or tag goes on over, which aren't escaped, where
-  // one starts a block, as # Heading would, which ends the paragraph there
+  // Whether a comment or tag goes on over lines, which aren't escaped, one of
+  // which starts a block, as # Heading would, which ends the paragraph there
   // and shows what the comment hid
   let unread = false;
   // What `out` ends with: a paragraph of text, an HTML block or a comment.
@@ -15281,8 +15347,6 @@ function detachedTableHtml(html: string): string | undefined | null {
     last = kind;
   };
   const endTexts = () => {
-    const shown = unescapeAll(texts.join('\n').replace(/<!--[\s\S]*?-->|<[^>]*>/g, '').replace(/\\/g, '\\\\'));
-    if (SOURCES_HEADING_RE.test(shown.replace(/\s+/g, ' ').trim())) sources = true;
     const text = htmlLinesAsText(texts);
     if (texts.length > 1 && !readsAsParagraph(text.join('\n'))) unread = true;
     if (texts.length > 0) push(asImportedParagraph(text.join('\n')).split('\n'), 'text');
@@ -15356,7 +15420,7 @@ function detachedTableHtml(html: string): string | undefined | null {
     }
   }
   endTexts();
-  if (sources || unread) return null;
+  if (unread) return null;
   return out.join('\n').trim() || undefined;
 }
 
@@ -15431,7 +15495,7 @@ function renderTableOrFallback(
   // that another followed in its block, which the next table goes on from,
   // in the block, where it's the next item (see buildMarkdown), and which
   // goes otherwise
-  const join = around?.[1].match(/\s+$/)?.[0];
+  const join = around?.[1].slice(around[1].trimEnd().length) || undefined;
   const html = around && [around[0], join ? around[1].slice(0, -join.length) : around[1]];
   // A table that takes it was HTML, and stays HTML with the HTML on its
   // lines, though the format export wrote at its index, where Word added or
@@ -19888,7 +19952,7 @@ function buildMarkdownOnce(
       : entry.type === 'html_comment' ? markdownComment(entry.text, items[k + 1]?.type === 'html_comment') : '').join('').trim();
     if (amongOwnComments && solid[0]?.type === 'html_comment' && solid[solid.length - 1].type === 'html_comment'
       && items.every(entry => entry.type !== 'text' || !/[\n\r]/.test(entry.text))
-      && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && /-->(?:\{\/[^}\s]+\}|(?:\{x\})?\{>>(?:(?!<<\})[\s\S])*<<\})*[ \t]*$/.test(textOut)
+      && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && endsWithComment(textOut)
       && (/^<!--[\s\S]*?-->\s*$/.test(ownComments) || /^[ \t]*\{#/.test(textOut) && /^<!---?>$/.test(ownComments))) {
       // In ID syntax, {#1}<!-- c -->{/1}, the comments are a paragraph, not
       // an HTML block, which a line end alone joins to the paragraphs around
@@ -22673,49 +22737,21 @@ async function convertDocxWith(
   // The embeds' directives import writes, whose includes are the only live
   // ones (see escapeOtherIncludes)
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
-  const render = (tableDirective?: SectionTable) => {
+  // All the text is kept when damaged markers or unsafe paths force an inline
+  // recovery, and so is a bibliography that sections before it recorded no text of
+  const bibliographyStart = zoteroBiblData || sections && !sections.bibliographyHash ? undefined
+    : unmarkedBibliographyStart(docContent, sections?.bibliographyHash, allCitations);
+  const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {
       const written = tableDirective(item, raw);
       if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
       return written;
     });
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
+    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
-
-  // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
-  // from a line not indented, as in a note, or in an HTML block, as the
-  // HTML around a table is, or in a fenced block, as a diagram's node is.
-  // Only the parent's tail can be the bibliography. Keep all the text
-  // when damaged markers or unsafe paths forced an inline recovery.
-  if (!zoteroBiblData && markdown.includes('Sources') && (!restored || hasGeneratedSources(docContent, restored.bibliographyHash))) {
-    const lines = markdown.split('\n');
-    // The parent can still have note definitions after the bibliography,
-    // including a directive for the file that holds a note's text.
-    let start = 0, end = lines.length;
-    if (restored) {
-      if (notesMap.size) extractFootnoteDefinitions(markdown, (_label, _body, line) => { end = Math.min(end, line); });
-      for (let k = end - 1; k >= 0; k--) {
-        if (SOURCES_HEADING_RE.test(lines[k])) { start = k; break; }
-      }
-    }
-    let inHtml: Set<number> | undefined;
-    const inFence = new Set<number>();
-    for (let k = 0, fence: string | undefined; k < lines.length; k++) {
-      const m = /^ {0,3}(`{3,}|~{3,})/.exec(lines[k]);
-      if (fence !== undefined) {
-        inFence.add(k);
-        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[k].trim() === m[1]) fence = undefined;
-      } else if (m) { fence = m[1]; inFence.add(k); }
-    }
-    const sourcesIdx = lines.findIndex((l, k) => k >= start && k < end && SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
-      .flatMap(block => Array.from({ length: block.end - block.start }, (_, n) => block.start + n)))).has(k));
-    if (sourcesIdx >= 0) {
-      markdown = lines.slice(0, sourcesIdx).concat(lines.slice(end)).join('\n');
-    }
-  }
 
   // Prepend YAML frontmatter if title or Zotero prefs were found
   const fm: Frontmatter = {};
