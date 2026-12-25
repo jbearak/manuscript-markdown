@@ -31,6 +31,7 @@ import { normalizeNewlines } from './newlines';
 import { embedOptionStart, MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import { isRds, rdsBlocked } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
+import { inPapers } from './project-files';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
 import { decimalsForSig, finishedNumber, isPStyle, plainDecimal, STYLE_OPTIONS, styleOfOptions, type NumberStyle } from './value-styles';
@@ -136,9 +137,10 @@ export interface ValueSet {
   /** Those files, with the prefix their keys would have, and whether they'd
    *  have cells. A key that no file gives may be in one (see unreadFor). */
   unreadFiles: { path: string; prefix: string; cells: boolean }[];
-  /** Why each .rds file listed gives no values, or none yet, and the
-   *  prefix its keys would have, which a key no file gives is warned with */
-  rdsWaits: { prefix: string; message: string }[];
+  /** Why each file listed that the user can have read gives no values, or
+   *  none yet, as an .rds file or one outside the project, and the prefix its
+   *  keys would have, which a key no file gives is warned with */
+  waits: { prefix: string; message: string; isOutside?: boolean }[];
   sources: Map<string, ValueSource>;
   /** The files listed, resolved, in order */
   files: string[];
@@ -279,7 +281,15 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
 const TOO_LARGE = Symbol('too large');
 type ValueFileRead = Uint8Array | null | string | typeof TOO_LARGE;
 
-function readListed(resolver: EmbedResolver, absolute: string): ValueFileRead {
+/** Why a file isn't read that the paper at `documentPath` may not show (see
+ *  project-files.ts), or undefined */
+const outsideProject = ({ project }: Pick<EmbedResolver, 'project'>, absolute: string, documentPath: string) =>
+  project && !project.has(absolute, documentPath) ? 'is outside the project, so it wasn\'t read. ' + project.hint : undefined;
+
+/** The file at `absolute`, listed as `file` by the paper at `documentPath` */
+function readListed(resolver: EmbedResolver, absolute: string, file: string, documentPath: string): ValueFileRead {
+  const outside = outsideProject(resolver, absolute, documentPath);
+  if (outside) return 'Values file ' + file + ' ' + outside;
   try {
     if (!isRds(absolute)) return resolver.readFile(absolute, maxBytesOf(absolute));
     const json = resolver.rdsJson ? resolver.rdsJson(absolute) : rdsBlocked('off', absolute);
@@ -291,11 +301,11 @@ function readListed(resolver: EmbedResolver, absolute: string): ValueFileRead {
 
 /** The .rds files `markdown`'s frontmatter lists, or the paper's it names
  *  does, resolved, which export waits for R to read (see RdsReader) */
-export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile'>): string[] {
+export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile' | 'project'>): string[] {
   const paper = paperOf(markdown, documentPath, resolver);
-  if (paper) return paper.text === undefined ? [] : rdsFilesOf(paper.text, paper.path, resolver);
+  if (paper) return paper.text === undefined ? [] : rdsFilesOf(paper.text, paper.path, inPapers(resolver, documentPath));
   return valueFilesOf(markdown).map(file => resolver.resolveRelative(documentPath, file.path))
-    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && all.indexOf(file) === i);
+    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && !outsideProject(resolver, file, documentPath) && all.indexOf(file) === i);
 }
 
 /** The paper a section's `values:` names, as `values: ../paper.md`, whose
@@ -309,10 +319,12 @@ export interface PaperOfSection {
    *  turn isn't followed, so what a section shows is found in one place. */
   text?: string;
   problem?: string;
+  /** Whether the user can have it read (see ValueSet.waits) */
+  waits?: boolean;
 }
 
 /** The paper `markdown`, a section at `documentPath`, names, if any */
-export function paperOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile'>): PaperOfSection | undefined {
+export function paperOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile' | 'project'>): PaperOfSection | undefined {
   const files = valueFilesOf(markdown);
   const file = files.find(isPaper);
   if (!file) return undefined;
@@ -321,6 +333,8 @@ export function paperOf(markdown: string, documentPath: string, resolver: Pick<E
   const no = (problem: string) => ({ ...paper, problem });
   if (path === resolver.resolveRelative(documentPath, documentPath.replace(/^.*[\\/]/, ''))) return no('is this file, so it gives no values.');
   if (isForeignNetworkPath(path, documentPath)) return no('is on another computer, so it wasn\'t read.');
+  const outside = outsideProject(resolver, path, documentPath);
+  if (outside) return { ...no(outside), waits: true };
   let data: Uint8Array | null;
   try { data = resolver.readFile(path, MAX_VALUES_FILE_BYTES); } catch { return no('is too large to read.'); }
   if (!data) return no('couldn\'t be read.');
@@ -348,7 +362,7 @@ function valueSettings(markdown: string): { name: string; line: number; text: st
  *  the paper itself reads, in its format. What the section sets beside that
  *  is ignored, with a warning, but value-strict, which either may turn on. */
 function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: string, resolver: EmbedResolver, uses: boolean): ValueSet {
-  const given = paper.text === undefined ? readValuesUncached('', undefined, undefined, []) : readValues(paper.text, paper.path, resolver, uses);
+  const given = paper.text === undefined ? readValuesUncached('', undefined, undefined, []) : readValues(paper.text, paper.path, inPapers(resolver, documentPath), uses);
   const issues: ValueIssue[] = [];
   const { file, others } = paper;
   const tell = (message: string, line = file.line) => { if (!issues.some(issue => issue.message === message && issue.line === line)) issues.push({ line, message }); };
@@ -370,6 +384,7 @@ function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: st
     warnings: issues.map(issue => issue.message),
     dependencies: [paper.path, ...given.dependencies],
     unread: paper.problem ? [file.path] : given.unread,
+    waits: paper.waits ? [{ prefix: '', message: file.path + ' ' + paper.problem, isOutside: true }] : given.waits,
     unreadFiles: paper.problem ? [{ path: file.path, prefix: '', cells: true }] : given.unreadFiles,
     strict: given.strict || own.strict,
   });
@@ -436,7 +451,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   if (documentPath && resolver) {
     reads = files.map(file => {
       const absolute = resolver.resolveRelative(documentPath, file.path);
-      return isForeignNetworkPath(absolute, documentPath) ? null : readListed(resolver, absolute);
+      return isForeignNetworkPath(absolute, documentPath) ? null : readListed(resolver, absolute, file.path, documentPath);
     });
     // Kept only where every file was read, or not there
     if (!reads.includes(TOO_LARGE)) bytes = reads as (Uint8Array | null | string)[];
@@ -455,7 +470,7 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   // The files read, by their paths, as Quarto's _variables.yml in place of
   // a _variables.yaml of the same bytes, whose warnings name it
   const paths = files.map(file => file.path);
-  if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver === resolver
+  if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver?.readFile === resolver?.readFile
     && lastRead.paths.length === paths.length && lastRead.paths.every((path, i) => path === paths[i])
     && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => sameRead(b, bytes![i]))
     && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
@@ -596,7 +611,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
   // Whether a file so far gives a row or value an earlier one does with
   // another value
   let crossed = false;
-  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), beside, conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], unreadFiles: [], rdsWaits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
+  const set: ValueSet = { rows: layered(layers.rows), shadowedRows: new Map(), entry, issues: [], templates: new Map(), values: setValues, cells: new Map(), beside, conflicts: lazyTables ? layered(conflictLayers) : new Map<string, string>(), stale: new Map(), dependencies: [], unread: [], unreadFiles: [], waits: [], sources: layered(layers.sources), files: [], warnings: [], format: {} };
   let cells: ValueSet['cells'] | undefined;
   Object.defineProperty(set, 'cells', { enumerable: true, get: () => cells ??= cellIndex(cellFiles) });
   const range = frontmatterRange(markdown);
@@ -710,7 +725,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
       continue;
     }
     // The bytes readValues read already
-    const bytes = prefetched ? prefetched[index] : readListed(resolver, absolute);
+    const bytes = prefetched ? prefetched[index] : readListed(resolver, absolute, file.path, documentPath);
     if (bytes === TOO_LARGE) {
       unread();
       set.warnings.push('Values file ' + file.path + ' is larger than ' + maxBytesOf(absolute) / 1_048_576 + ' MB, so it wasn\'t read.');
@@ -719,7 +734,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (typeof bytes === 'string') {
       unread();
       set.warnings.push(bytes);
-      set.rdsWaits.push({ prefix: file.prefix ? file.prefix + '.' : '', message: bytes });
+      set.waits.push({ prefix: file.prefix ? file.prefix + '.' : '', message: bytes, isOutside: !!outsideProject(resolver, absolute, documentPath) });
       continue;
     }
     if (!bytes) {
@@ -2954,7 +2969,7 @@ function resolveWithoutHints(set: ValueSet | undefined, key: string, options: Re
   } else if (!valueOf(set, key, shortcode)) {
     result.missing = true;
     // Perhaps in an .rds file R hasn't read
-    const waits = shortcode === 'var' && set?.rdsWaits.filter(wait => key.startsWith(wait.prefix)).map(wait => wait.message);
+    const waits = shortcode === 'var' && set?.waits.filter(wait => key.startsWith(wait.prefix)).map(wait => wait.message);
     const files = set ? unreadFor(set, key, shortcode) : [];
     if (files.length) {
       result.unread = { files, message: waits && waits.length ? [...new Set(waits)].join(' ')

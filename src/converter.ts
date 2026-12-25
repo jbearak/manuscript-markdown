@@ -27,7 +27,7 @@ import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUT
 import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE, HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
+import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
@@ -42,7 +42,6 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { inSection } from './markdown-embed-paths';
 import { normalizeNewlines } from './newlines';
@@ -100,9 +99,6 @@ import { asUtf8, decodeXml, parsePart, relatedPartPath, relatedPartPaths } from 
 // - stopBeforeDisplayMath: body/footnote renderInlineRange calls must pass
 //   { stopBeforeDisplayMath: true }; table-cell calls (via renderInlineSegment)
 //   intentionally omit this since display math doesn't split table cells
-
-/** Matches a "Sources" heading (with or without leading `#` markers). */
-const SOURCES_HEADING_RE = /^(?:#+\s*)?Sources\s*$/;
 
 // Types
 
@@ -9744,22 +9740,71 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
     && !item.paraMarkRevision && !item.breakRevision && !item.listContinuation && !item.itemContinuation;
 }
 
-/** A parent may end with a real Sources section. Only discard an unlinked
- *  bibliography when all the text after its heading matches what export
- *  generated, with no intervening section markers, comments or edits. */
-function hasGeneratedSources(content: ContentItem[], hash: string | undefined): boolean {
-  if (!hash) return false;
+/** Text's words alone, whatever case or marks it has, between spaces */
+const wordsOf = (text: string) => ' ' + text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim() + ' ';
+
+/** The words citation styles add to a work's own, but for a letter */
+const STYLE_WORDS_RE = /^(?:\p{L}|accessed|al|and|at|available|by|doi|ed|eds|edited|et|from|https?|in|no|of|on|org|pp|retrieved|the|vol|www)$/u;
+
+/** What a work's record says of it in sentences, which no entry has */
+const PROSE_FIELDS = new Set(['abstract', 'annote', 'keyword', 'note']);
+
+/** Whether `entries` are a bibliography of `cited` and no more: each has a
+ *  work's title and year, and no word that isn't in the work's record or a
+ *  style's, nor number but the entry's own at its start, and each work has one */
+function areEntriesOf(cited: CitationMetadata[], entries: string[]): boolean {
+  const works = new Map<string, { title: string; year: string; words: Set<string>; pages: string[] }>();
+  for (const { title, year, fullItemData } of cited) {
+    // Zotero marks a title's italics with tags
+    const plain = (text: string) => wordsOf(text.replace(/<\/?(?:i|b|sub|sup|span)\b[^>]*>/g, ''));
+    const key = plain(title) + '\n' + year;
+    if (works.has(key)) continue;
+    const words = new Set<string>();
+    JSON.stringify(fullItemData, (field, value: unknown) => {
+      if (PROSE_FIELDS.has(field)) return undefined;
+      if (typeof value === 'string' || typeof value === 'number') for (const word of plain(String(value)).split(' ')) words.add(word);
+      return value;
+    });
+    works.set(key, { title: plain(title), year: wordsOf(year), words, pages: plain(String(fullItemData.page ?? '')).trim().split(' ') });
+  }
+  if ([...works.values()].some(({ title }) => !title.trim())) return false;
+  const listed = new Set<unknown>(), years = new Set(cited.map(({ year }) => year));
+  return entries.every(entry => {
+    if (!entry.trim()) return true;
+    // Without the number at its start, or the letter after a year that tells
+    // two works apart, as 2020a
+    const text = wordsOf(entry.replace(/^[^\p{L}\p{N}]*\d+(?![\p{L}\p{M}\p{N}])/u, '').replace(/\b(\d{4})[a-z]{1,3}\b/g, (word, year: string) => years.has(year) ? year : word));
+    const names = text.trim().split(' ');
+    const work = [...works.values()].find(({ title, year, words, pages }) => text.includes(title) && text.includes(year)
+      // A page range can end in its last digits alone, as 100-20
+      && names.every(word => words.has(word) || STYLE_WORDS_RE.test(word) || /^\d+$/.test(word) && pages[1]?.endsWith(word)));
+    listed.add(work);
+    return work !== undefined;
+  }) && listed.size === works.size;
+}
+
+/** Where in `content` a bibliography that no field marks starts, as once Word
+ *  has unlinked it, for import to leave it out, as the next export writes it
+ *  again: the paragraphs that end the paper, back to the last heading, line
+ *  of Sources or other content. In a paper in sections, only where all their
+ *  text is as export wrote it, by its `hash`. In another, which records none,
+ *  only after a line of Sources where each is the entry of a work the paper
+ *  cites. A section an author wrote stays, and so does the heading. */
+function unmarkedBibliographyStart(content: ContentItem[], hash: string | undefined, cited: readonly ZoteroCitation[]): number | undefined {
   const entries: string[] = [];
+  let start = content.length, heading = '';
   for (let i = content.length - 1; i >= 0; i--) {
     const item = content[i];
     if (item.type === 'text' && !item.revision && !item.commentIds.size && !item.href && !item.crossRef) continue;
-    if (item.type !== 'para') return false;
-    const text = authoredParagraphText(content, i, undefined);
-    if (SOURCES_HEADING_RE.test(text)) return bibliographyHash(entries.reverse().join('')) === hash;
-    if (!isPlainParaItem(item)) return false;
-    entries.push(text);
+    heading = item.type === 'para' ? authoredParagraphText(content, i, undefined).trim() : '';
+    if (!isPlainParaItem(item) || heading === 'Sources') break;
+    entries.push(authoredParagraphText(content, i, undefined));
+    start = i;
   }
-  return false;
+  if (!entries.some(entry => entry.trim())) return undefined;
+  if (hash !== undefined) return bibliographyHash(entries.reverse().join('')) === hash ? start : undefined;
+  if (heading !== 'Sources') return undefined;
+  return areEntriesOf(cited.flatMap(({ items }) => items), entries) ? start : undefined;
 }
 
 /** Whether a figure's caption can go on `item`, a picture alone in its
@@ -15069,12 +15114,10 @@ function htmlLinesAsText(lines: string[]): string[] {
   });
   // A \ before one of them, which escapeMarkdownChars leaves, as it escapes
   // no character it doesn't see, but which would escape its < or &. A line
-  // that would read as the Sources heading of a bibliography Word holds as
-  // text, which import drops with all after it, starts with a reference, and
-  // one that would read as a grid table's border, with the lines between
-  // as its rows, as one indented as code was, with a \.
+  // that would read as a grid table's border, with the lines between as its
+  // rows, as one indented as code was, starts with a \.
   return escaped.join('\n').split(mark).map((part, k) => (k < raws.length && part.endsWith('\\') ? part + '\\' : part) + (raws[k] ?? ''))
-    .join('').split('\n').map(line => SOURCES_HEADING_RE.test(line) ? line.replace('S', '&#83;') : GRID_TABLE_SEPARATOR_RE.test(line) ? '\\' + line : line);
+    .join('').split('\n').map(line => GRID_TABLE_SEPARATOR_RE.test(line) ? '\\' + line : line);
 }
 
 /** A paragraph's Markdown as import writes the paragraph export makes of it
@@ -15261,7 +15304,7 @@ function htmlBlockEnd(lines: string[], k: number, inParagraph: boolean): number 
  *  goes as the next round trip would write it (see asImportedParagraph),
  *  and a blank line between blocks, but next to a comment. Null where it reads no more as it was, as a block that ends
  *  at a marker without one, which would go on over the table (see
- *  detachedHtmlLines), or a paragraph of a Sources line. */
+ *  detachedHtmlLines). */
 function detachedTableHtml(html: string): string | undefined | null {
   const lines = withMarkdownCommentEnds(html).split('\n');
   const { inComment, preformatted, unreadable } = detachedHtmlLines(lines);
@@ -15269,14 +15312,8 @@ function detachedTableHtml(html: string): string | undefined | null {
   const out: string[] = [];
   // The lines of text since the last that isn't, which escape together
   let texts: string[] = [];
-  // A paragraph that would read as the Sources heading of a bibliography
-  // Word holds as text, which import drops with all after it, as Word's
-  // paragraph does, whatever the Markdown wrote it as: its text, with its
-  // character references read, its comments and tags gone, as an empty
-  // one's would be on the next round trip, and its lines run together
-  let sources = false;
-  // Or of lines a comment or tag goes on over, which aren't escaped, where
-  // one starts a block, as # Heading would, which ends the paragraph there
+  // Whether a comment or tag goes on over lines, which aren't escaped, one of
+  // which starts a block, as # Heading would, which ends the paragraph there
   // and shows what the comment hid
   let unread = false;
   // What `out` ends with: a paragraph of text, an HTML block or a comment.
@@ -15291,8 +15328,6 @@ function detachedTableHtml(html: string): string | undefined | null {
     last = kind;
   };
   const endTexts = () => {
-    const shown = unescapeAll(texts.join('\n').replace(/<!--[\s\S]*?-->|<[^>]*>/g, '').replace(/\\/g, '\\\\'));
-    if (SOURCES_HEADING_RE.test(shown.replace(/\s+/g, ' ').trim())) sources = true;
     const text = htmlLinesAsText(texts);
     if (texts.length > 1 && !readsAsParagraph(text.join('\n'))) unread = true;
     if (texts.length > 0) push(asImportedParagraph(text.join('\n')).split('\n'), 'text');
@@ -15366,7 +15401,7 @@ function detachedTableHtml(html: string): string | undefined | null {
     }
   }
   endTexts();
-  if (sources || unread) return null;
+  if (unread) return null;
   return out.join('\n').trim() || undefined;
 }
 
@@ -22696,49 +22731,21 @@ async function convertDocxWith(
   // The embeds' directives import writes, whose includes are the only live
   // ones (see escapeOtherIncludes)
   const directives = new Set([...embedDirectiveMapping?.values() ?? []].map(raw => raw.slice(raw.indexOf('\t') + 1).trim()));
-  const render = (tableDirective?: SectionTable) => {
+  // All the text is kept when damaged markers or unsafe paths force an inline
+  // recovery, and so is a bibliography that sections before it recorded no text of
+  const bibliographyStart = zoteroBiblData || sections && !sections.bibliographyHash ? undefined
+    : unmarkedBibliographyStart(docContent, sections?.bibliographyHash, allCitations);
+  const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {
       const written = tableDirective(item, raw);
       if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
       return written;
     });
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(docContent, comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
+    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
-
-  // Strip Sources section if present (fallback for docs without ZOTERO_BIBL field codes):
-  // from a line not indented, as in a note, or in an HTML block, as the
-  // HTML around a table is, or in a fenced block, as a diagram's node is.
-  // Only the parent's tail can be the bibliography. Keep all the text
-  // when damaged markers or unsafe paths forced an inline recovery.
-  if (!zoteroBiblData && markdown.includes('Sources') && (!restored || hasGeneratedSources(docContent, restored.bibliographyHash))) {
-    const lines = markdown.split('\n');
-    // The parent can still have note definitions after the bibliography,
-    // including a directive for the file that holds a note's text.
-    let start = 0, end = lines.length;
-    if (restored) {
-      if (notesMap.size) extractFootnoteDefinitions(markdown, (_label, _body, line) => { end = Math.min(end, line); });
-      for (let k = end - 1; k >= 0; k--) {
-        if (SOURCES_HEADING_RE.test(lines[k])) { start = k; break; }
-      }
-    }
-    let inHtml: Set<number> | undefined;
-    const inFence = new Set<number>();
-    for (let k = 0, fence: string | undefined; k < lines.length; k++) {
-      const m = /^ {0,3}(`{3,}|~{3,})/.exec(lines[k]);
-      if (fence !== undefined) {
-        inFence.add(k);
-        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[k].trim() === m[1]) fence = undefined;
-      } else if (m) { fence = m[1]; inFence.add(k); }
-    }
-    const sourcesIdx = lines.findIndex((l, k) => k >= start && k < end && SOURCES_HEADING_RE.test(l) && !inFence.has(k) && !(inHtml ??= new Set(htmlBlocksIn(markdown)
-      .flatMap(block => Array.from({ length: block.end - block.start }, (_, n) => block.start + n)))).has(k));
-    if (sourcesIdx >= 0) {
-      markdown = lines.slice(0, sourcesIdx).concat(lines.slice(end)).join('\n');
-    }
-  }
 
   // Prepend YAML frontmatter if title or Zotero prefs were found
   const fm: Frontmatter = {};

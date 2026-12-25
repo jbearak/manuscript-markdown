@@ -81,7 +81,7 @@ export async function checkDocxValues(docx: Uint8Array, markdown: string, mdPath
   // The .docx's own var fields too, as from a section the Markdown includes
   const set = readValues(markdown, mdPath, resolver, usesVar(markdown) || fields.some(field => usesVar(field.src)));
   if (set.unread.length) {
-    return { checked: fields.length, warning: 'The values in ' + name + ' weren\'t checked against the values files, as ' + set.unread.join(', ') + ' can\'t be read from ' + mdPath + '.' + set.rdsWaits.map(wait => ' ' + wait.message).join('') };
+    return { checked: fields.length, warning: 'The values in ' + name + ' weren\'t checked against the values files, as ' + set.unread.join(', ') + ' can\'t be read from ' + mdPath + '.' + set.waits.map(wait => ' ' + wait.message).join('') };
   }
   const stale = staleValues(fields, set);
   return { checked: fields.length, warning: staleValuesWarning(stale, name), ...(stale.length ? { stale } : {}) };

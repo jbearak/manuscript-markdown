@@ -280,6 +280,15 @@ export class WordCountController {
           })
         );
 
+        // Which sections a paper may read is by the open folders (see
+        // project-files.ts)
+        this.disposables.push(
+          vscode.workspace.onDidChangeWorkspaceFolders(() => {
+            this.documentCount = undefined;
+            this.scheduleUpdate();
+          })
+        );
+
         // Register onDidChangeActiveTextEditor listener
         this.disposables.push(
           vscode.window.onDidChangeActiveTextEditor(() => {
@@ -409,6 +418,7 @@ export class WordCountController {
       const resolver = this.embedFiles.resolver;
       const paper = preprocessEmbedsTracked(text, {
         resolveRelative: (base, path) => resolver.resolveRelative(base, path),
+        project: resolver.project,
         readFile: (file, limit, resolved) => {
           // Only paths the reader allows, including files missing for now.
           sections ??= new Map();
