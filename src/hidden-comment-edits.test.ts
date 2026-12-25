@@ -110,7 +110,7 @@ describe('a hidden comment', () => {
   test('of lines that start as a note or a table does comes back the same from a paper no one edited', async () => {
     for (const paper of [
       'One <!-- x\n+= 1 --> two.\n', 'One <!-- x\n+--+\n+-5 c --> two.\n', '- One <!-- x\n+- y --> two.\n', '> One <!-- x\n> [^z]: y --> two.\n',
-      '> [!NOTE]\n>     <!-- c\n> [^z]: y -->**bold** text\n', 'One.[^1]\n\n[^1]:\n\n    Two <!-- x\n    [^z]: y --> three.\n', 'One <!-- x | y\n--- z --> two.\n',
+      '> [!NOTE]\n>     <!-- c\n> [^z]: y -->**bold** text\n', '{>>a | b\n--- | ---\nc | d<<} after <!-- x -->.\n', 'One.[^1]\n\n[^1]:\n\n    Two <!-- x\n    [^z]: y --> three.\n', 'One <!-- x | y\n--- z --> two.\n',
     ]) expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
   });
 

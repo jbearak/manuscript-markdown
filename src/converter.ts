@@ -6264,16 +6264,35 @@ export function breaksParagraph(line: string): boolean {
  *  [, + and | are escaped. */
 function keepLinesInParagraph(text: string, prefix: string): string {
   if (!/\n(?:\[\^|[ \t]*\+| {0,3}[-:|])/.test(text) || startsHtmlBlock(text)) return text;
-  const lines = text.split('\n');
+  const lines = text.split('\n'), hidden = linesInComments(text);
   const indent = (starts: (line: string, k: number) => boolean) => {
-    for (let k = 1; k < lines.length; k++) if (starts(lines[k], k)) lines[k] = prefix + '    ' + lines[k];
+    for (const k of hidden) if (starts(lines[k], k)) lines[k] = prefix + '    ' + lines[k];
   };
   indent(line => /^\[\^[\w-]+\]:/.test(line));
   const isDashes = (line: string, k: number) => /^ {0,3}[-:|][-:| \t]*$/.test(line) && lines[k - 1].includes('|');
-  if (lines.some((line, k) => k > 0 && isDashes(line, k)) && !readsAsParagraph(text)) indent(isDashes);
+  if (hidden.some(k => isDashes(lines[k], k)) && !readsAsParagraph(text)) indent(isDashes);
   const isBorder = (line: string) => GRID_TABLE_SEPARATOR_RE.test(line.trim());
-  if (lines.some(isBorder) && preprocessGridTables(lines.join('\n')) !== lines.join('\n')) indent(isBorder);
+  if (hidden.some(k => isBorder(lines[k])) && preprocessGridTables(lines.join('\n')) !== lines.join('\n')) indent(isBorder);
   return lines.join('\n');
+}
+
+/** The lines of `text`, by their indices, that start in an HTML comment, but
+ *  not in a CriticMarkup span, whose lines export reads as one */
+function linesInComments(text: string): number[] {
+  const spans = criticPayloadRanges(text).sort(([a], [b]) => a - b);
+  const found: number[] = [];
+  let line = 0, lineEnd = text.indexOf('\n'), span = 0;
+  for (let open = text.indexOf('<!--'), close: number; open !== -1; open = text.indexOf('<!--', close)) {
+    while (span < spans.length && spans[span][1] <= open) span++;
+    if (span < spans.length && spans[span][0] <= open) { close = spans[span][1]; continue; }
+    close = htmlTagEnd(text, open);
+    if (close === -1) break;
+    for (; lineEnd !== -1 && lineEnd < close; lineEnd = text.indexOf('\n', lineEnd + 1)) {
+      line++;
+      if (lineEnd > open) found.push(line);
+    }
+  }
+  return found;
 }
 
 /** A hidden comment's Markdown in a paragraph, `text`, with each of its
