@@ -527,12 +527,12 @@ function linkFollows(state: Pick<StateInline, 'src' | 'md' | 'env'>, start: numb
   let known = bracketPairs.get(state);
   if (!known || known.src !== src || known.posMax !== posMax) {
     const pairs = new Map<number, number>(), open: number[] = [];
-    for (let pos = 0, next = 0; pos < posMax; pos = next === -1 ? pos + 1 : next) {
+    for (let pos = 0; pos < posMax;) {
       const ch = src.charAt(pos);
-      next = pos + 1;
       if (ch === '[') open.push(pos);
-      else if (ch !== ']') next = lookaheadStep(ahead, pos);
-      else if (open.length > 0) pairs.set(open.pop()!, pos);
+      else if (ch === ']' && open.length > 0) pairs.set(open.pop()!, pos);
+      const next = ch === '[' || ch === ']' ? -1 : lookaheadStep(ahead, pos);
+      pos = next === -1 ? pos + 1 : next;
     }
     bracketPairs.set(state, known = { src, posMax, pairs });
   }
