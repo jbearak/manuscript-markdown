@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -725,6 +725,34 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     expect(result).toContain('<br>');
   });
 
+  it('keeps an HTML table with blank lines in one block, which ends a list in it', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': '<table>\n<tr><td>\n\n1. one\n \t\n</td><td>b</td></tr>\n\n</table>\n\n<TABLE><tr><td>c</td></tr>\n\n</TABLE>\n',
+    });
+    expect(preprocessEmbeds('a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', resolver, '/doc/file.md')).toBe(
+      'a\n\n<table data-embed-idx="0">\n<tr><td>\n1. one\n</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
+  });
+
+  it.each([
+    ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a\n- one</td></tr></tbody></table>'],
+    ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b\n1. c</td>\n</tr>\n</tbody>\n</table>'],
+    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b --- | --- ---\n- c</td></tr></table>'],
+  ])('keeps %s in one block', (_what, file, table) => {
+    expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
+  });
+
+  it('writes the marks of CriticMarkup and math in a table or an error as references', () => {
+    const resolver = makeTestResolver({ '/doc/t.csv': 'a\n$5 {++b++} \\end{align}\uE000\n', '/doc/t.md': '<table title="{>>"><tr><td title="~>">$x$</td></tr></table>\n' });
+    expect(preprocessEmbeds('<!-- embed: t.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: x$.csv -->\n', resolver, '/doc/file.md')).toBe(
+      '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#36;5 &#123;++b++&#125; &#92;end&#123;align&#125;&#57344;</td></tr></tbody></table>\n\n'
+      + '<table data-embed-idx="1" title="&#123;>>"><tr><td title="&#126;>">&#36;x&#36;</td></tr></table>\n\n<p><strong>Error: could not embed x&#36;.csv \u2014 file not found</strong></p>\n');
+  });
+
+  it('writes a number format\'s line ends as references', () => {
+    const cell = { text: '1', runs: [{ type: 'text' as const, text: '1' }], source: { kind: 'number' as const, sourceFormat: '0.0\n\r\n"- x"' } };
+    expect(renderHtmlTable({ rows: [{ header: false, cells: [cell] }] } as unknown as Parameters<typeof renderHtmlTable>[0])).toContain('data-mm-format="0.0&#10;&#13;&#10;&quot;- x&quot;"');
+  });
+
   it('returns empty for .md with no tables', () => {
     const resolver = makeTestResolver({
       '/doc/notatble.md': '# Just a heading\n\nSome text.\n',
@@ -1144,7 +1172,7 @@ describe('an embed on another machine', () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     try {
       const out = preprocessEmbeds('<!-- embed: \\\\evil\\s\\a.csv -->\n\n<!-- embed: \\\\team\\docs\\b.csv -->\n', resolver, '\\\\team\\docs\\paper.md');
-      expect(out).toContain('could not embed \\\\evil\\s\\a.csv \u2014 it is on another machine');
+      expect(out).toContain('could not embed &#92;&#92;evil&#92;s&#92;a.csv \u2014 it is on another machine');
       expect(read).toEqual(['\\\\team\\docs\\b.csv']);
     } finally {
       Object.defineProperty(process, 'platform', platform);

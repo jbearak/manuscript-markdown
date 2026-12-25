@@ -4883,19 +4883,21 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
     ['a blank line after its <table>', '<table>\n\n<tr><td>a</td><td>1.25</td></tr>\n</table>'],
     ['a blank line between its rows', '<table>\n<tr><td>a</td></tr>\n\n<tr><td>1.25</td></tr>\n</table>'],
     ['a blank line after its <table> in a <div>', '<div>\n<table>\n\n<tr><td>a</td><td>1.25</td></tr>\n</table>\n</div>'],
-  ])('embeds an HTML table of a Markdown file with %s as the same table in the document', async (_name, file) => {
+  ])('embeds an HTML table of a Markdown file with %s as a table', async (_name, file) => {
     // markdown-it reads the block before the blank line, which holds no
     // table, as one export writes as text, so the table's start was
-    // skipped, but the embed reads the table to its </table>. Export
-    // writes the table, which a blank line splits, as text, in the
-    // document too
+    // skipped, but the embed reads the table to its </table>, and leaves
+    // out the blank line, which would split it, so export wrote its tags
+    // as text and import lost the directive
     const files: Record<string, string> = { 'data.csv': 'a,b\n1,2\n', 't.md': file + '\n' };
     const resolver = { resolveRelative: (_document: string, path: string) => path, readFile: (path: string) => path in files ? new TextEncoder().encode(files[path]) : null };
     const { convertDocx } = await import('./converter');
-    const back = (await convertDocx((await convertMdToDocx('<!-- embed: t.md tables-only=true -->\n', { embedResolver: resolver, documentPath: 'doc.md' })).docx)).markdown;
-    const table = file.slice(file.indexOf('<table>'), file.indexOf('</table>') + '</table>'.length);
-    expect(back).toBe(await roundTrip(table.replace('<table', '<table data-embed-idx="0"') + '\n'));
-    expect(back).toContain('<td>1.25</td>');
+    const JSZip = (await import('jszip')).default;
+    const embed = '<!-- embed: t.md tables-only=true -->\n';
+    const { docx } = await convertMdToDocx(embed, { embedResolver: resolver, documentPath: 'doc.md' });
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    expect({ tables: xml.match(/<w:tbl>/g), text: [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)/g)].map(match => match[1]) }).toEqual({ tables: ['<w:tbl>'], text: ['a', '1.25'] });
+    expect((await convertDocx(docx)).markdown).toBe(embed);
   });
 
   it.each([

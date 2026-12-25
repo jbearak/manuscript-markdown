@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import MarkdownIt from 'markdown-it';
@@ -391,7 +391,7 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   if (source) {
     attrs += ' data-mm-kind="' + escapeHtml(source.kind) + '"';
     if (source.rawValue !== undefined) attrs += ' data-mm-raw="' + source.rawValue + '"';
-    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat) + '"';
+    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat).replace(/[\r\n]/g, end => '&#' + end.charCodeAt(0) + ';') + '"';
   }
   return attrs;
 }
@@ -858,7 +858,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
-          const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
+          const { output, cells } = tagEmbeddedTables(MARKDOWN_FILE_RE.test(directive.path) ? loaded.html : asOneBlock(loaded.html), index, directive.path);
           if (cells > budget.left) {
             // None of this file's rendered text enters the document.
             budget.text = textBefore;
@@ -866,7 +866,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output;
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : withoutMarks(output);
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
@@ -954,7 +954,8 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
 }
 
 function errorHtml(message: string): string {
-  return '<p><strong>' + escapeHtml(message) + '</strong></p>';
+  // On one line, as a table's name in the file can have more
+  return '<p><strong>' + withoutMarks(escapeHtml(message.replace(/[\r\n]+/g, ' '))) + '</strong></p>';
 }
 
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
@@ -1087,6 +1088,18 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   return renderHtmlTable(meta, text);
 }
 
+/** A table's HTML as one block (CommonMark §4.6), without its blank lines, as
+ *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
+ *  its first that could be a pipe table's delimiter row on that line. Otherwise
+ *  its tags show as text, and a list in it takes in what's after it in the
+ *  document. */
+function asOneBlock(html: string): string {
+  const lines = normalizeNewlines(html).split('\n').filter(line => /[^ \t]/.test(line));
+  let first = 1;
+  while (first < lines.length && /^[-:| \t]+$/.test(lines[first])) first++;
+  return [lines.slice(0, first).join(' '), ...lines.slice(first)].join('\n');
+}
+
 /**
  * Resolve an embedded .md file by extracting table blocks (pipe, grid, HTML)
  * with their preceding table directives, converting all tables to HTML format
@@ -1116,7 +1129,7 @@ function resolveMdTables(content: string, text: { left: number }): string {
       if (block.directives.length > 0) {
         outputParts.push(block.directives.join('\n'));
       }
-      outputParts.push(html);
+      outputParts.push(asOneBlock(html));
     }
   }
 
