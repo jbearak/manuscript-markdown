@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -741,6 +741,19 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     });
     expect(preprocessEmbeds('a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', resolver, '/doc/file.md')).toBe(
       'a\n\n<table data-embed-idx="0">\n<tr><td>\n1. one\n</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
+  });
+
+  it.each([
+    ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a\n- one</td></tr></tbody></table>'],
+    ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b\n1. c</td>\n</tr>\n</tbody>\n</table>'],
+    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b --- | --- ---\n- c</td></tr></table>'],
+  ])('keeps %s in one block', (_what, file, table) => {
+    expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
+  });
+
+  it('writes a number format\'s line ends as references', () => {
+    const cell = { text: '1', runs: [{ type: 'text' as const, text: '1' }], source: { kind: 'number' as const, sourceFormat: '0.0\n\r\n"- x"' } };
+    expect(renderHtmlTable({ rows: [{ header: false, cells: [cell] }] } as unknown as Parameters<typeof renderHtmlTable>[0])).toContain('data-mm-format="0.0&#10;&#13;&#10;&quot;- x&quot;"');
   });
 
   it('returns empty for .md with no tables', () => {

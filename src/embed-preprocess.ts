@@ -156,6 +156,7 @@ export interface EmbedBudget {
  *  one a file at that limit thousands of times */
 export const MAX_DOCUMENT_EMBED_CELLS = 2 * MAX_EMBED_CELLS;
 const TOO_MANY_CELLS = 'the document’s embeds would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' cells and line breaks';
+const TOO_MANY_LINES = 'the document’s sections would hold more than ' + MAX_DOCUMENT_EMBED_CELLS + ' line breaks';
 
 // ---------------------------------------------------------------------------
 // Directive parsing
@@ -396,7 +397,7 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   if (source) {
     attrs += ' data-mm-kind="' + escapeHtml(source.kind) + '"';
     if (source.rawValue !== undefined) attrs += ' data-mm-raw="' + source.rawValue + '"';
-    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat) + '"';
+    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat).replace(/[\r\n]/g, end => '&#' + end.charCodeAt(0) + ';') + '"';
   }
   return attrs;
 }
@@ -865,7 +866,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
-          const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
+          const { output, cells } = tagEmbeddedTables(MARKDOWN_FILE_RE.test(directive.path) ? loaded.html : asOneBlock(loaded.html), index, directive.path);
           if (cells > budget.left) {
             // None of this file's rendered text enters the document.
             budget.text = textBefore;
@@ -965,7 +966,8 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
 }
 
 function errorHtml(message: string): string {
-  return '<p><strong>' + escapeHtml(message) + '</strong></p>';
+  // On one line, as a table's name in the file can have more
+  return '<p><strong>' + escapeHtml(message.replace(/[\r\n]+/g, ' ')) + '</strong></p>';
 }
 
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
@@ -1069,7 +1071,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         // Each line needs a source map entry. Count before splitting so
         // even a file of just newlines fits the same document budget.
         const breaks = lineCount(body) - 1;
-        if (breaks > budget.left) throw new Error(TOO_MANY_CELLS);
+        if (breaks > budget.left) throw new Error(TOO_MANY_LINES);
         budget.left -= breaks;
         text.left -= body.length;
         const end = closingBlockAtEnd(body);
@@ -1102,6 +1104,18 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   return renderHtmlTable(meta, text);
 }
 
+/** A table's HTML as one block (CommonMark §4.6), without its blank lines, as
+ *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
+ *  its first that could be a pipe table's delimiter row on that line. Otherwise
+ *  its tags show as text, and a list in it takes in what's after it in the
+ *  document. */
+function asOneBlock(html: string): string {
+  const lines = normalizeNewlines(html).split('\n').filter(line => /[^ \t]/.test(line));
+  let first = 1;
+  while (first < lines.length && /^[-:| \t]+$/.test(lines[first])) first++;
+  return [lines.slice(0, first).join(' '), ...lines.slice(first)].join('\n');
+}
+
 /**
  * Resolve an embedded .md file by extracting table blocks (pipe, grid, HTML)
  * with their preceding table directives, converting all tables to HTML format
@@ -1131,7 +1145,7 @@ function resolveMdTables(content: string, text: { left: number }): string {
       if (block.directives.length > 0) {
         outputParts.push(block.directives.join('\n'));
       }
-      outputParts.push(html);
+      outputParts.push(asOneBlock(html));
     }
   }
 
@@ -1295,11 +1309,9 @@ export function hasNonTableEmbedContent(content: string): boolean {
  * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
  */
 function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
-  // If already HTML, return it without its blank lines, as the first would
-  // end its HTML block (CommonMark §4.6): its tags would show as text, and a
-  // list in it take in what's after it in the document
+  // If already HTML, return as-is
   if (TABLE_START.test(tableContent.trim())) {
-    return tableContent.trim().split('\n').filter(line => /[^ \t]/.test(line)).join('\n');
+    return tableContent.trim();
   }
 
   // Run through grid table preprocessor (converts grid tables to placeholders)

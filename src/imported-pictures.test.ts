@@ -745,6 +745,19 @@ describe('an imported picture', () => {
     }
   });
 
+  test('after a comment that a text box starts, whose carriage returns import keeps, is warned of', async () => {
+    put('secret.png', PNG);
+    put('paper/a.md', '| a |\n| - |\n| 1 |\n');
+    put('paper/README.md', 'No tables.\n');
+    const embed = (name: string) => '<!-- embed: ' + name + ' tables-only=true -->', run = (inner: string) => '<w:r><w:rPr><w:vanish/></w:rPr>' + inner + '</w:r>';
+    const rest = ' a -->\n\n- x\n\n' + embed('a.md') + '\n\n    ~~~\n\n  - y\n\n' + embed('README.md') + '\n\n      ![S](../secret.png)';
+    const box = '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape><v:textbox><w:txbxContent><w:p>' + run('<w:t>\u200B&lt;!--</w:t>') + '</w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>';
+    const docx = await edited(await exported('Text\n'), (_zip, xml) => xml.replace('<w:body>', () => '<w:body><w:p>' + box
+      + run(rest.replace(/</g, '&lt;').split('\n').map(line => '<w:t xml:space="preserve">' + line).join('&#13;</w:t>') + '</w:t>') + '</w:p>'));
+    const back = await imported(docx);
+    expect({ leaks: await opened(back.markdown), warned: warned.test(back.warnings.join()) }).toEqual({ leaks: 1, warned: true });
+  });
+
   test('in a comment that comes apart in a list which a file leaves open is warned of, whatever column its text is at', async () => {
     put('secret.png', PNG);
     const embed = '<!-- embed: open.md tables-only=true -->', include = '<!-- include: todo.md -->';

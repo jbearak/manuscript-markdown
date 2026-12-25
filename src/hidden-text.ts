@@ -178,8 +178,8 @@ interface PaperFile { text: string; read?: boolean; again?: number }
 
 /** How a read takes what import can't know: whether the disk `folds` names,
  *  as on macOS and Windows, so that a file spelled otherwise is that file,
- *  and whether a table of a file it doesn't read `isPlain`, or has what closes
- *  marks before it and, from a Markdown file, leaves a list open */
+ *  and whether the `tables` of files it doesn't read are plain ones, or have
+ *  what closes marks before them, or whether a Markdown file has none */
 interface Guess { folds: boolean; tables: 'plain' | 'closing' | 'none' }
 
 /** What a read of the paper finds out */

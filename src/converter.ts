@@ -7754,7 +7754,8 @@ function unembeddedImages(contents: ContentItem[][]): Omit<UnembeddedImages, 'wr
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, hidden: [...sources, ...comments] };
+  // Each line end as export reads it, as some text keeps its \r
+  return { paths, others, hidden: [...sources, ...comments].map(normalizeNewlines) };
 }
 
 /**
