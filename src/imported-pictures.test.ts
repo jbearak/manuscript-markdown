@@ -245,18 +245,23 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual(['The Word document has no picture for these images, and no file is there: gone.png.']);
   });
 
-  test('that hidden text may name among more than import reads back is said to need a check, but not a picture\'s data', async () => {
+  test('that hidden text names among more than import reads back gets no warning, nor does it take long', async () => {
+    put('secret.png', PNG);
+    const image = '<!-- a! -->![S](../secret.png)\n\n';
     const docx = await exported('Before MARK after.\n');
-    // In V8 the first ran out of memory, and the second out of the stack
-    for (const hidden of ['<!-- a! -->' + '\n\na'.repeat(400_000), '<!-- a!\n\ndata:' + '*a'.repeat(600_000) + ' -->', '<!-- a! -->;base64,' + '==a'.repeat(400_000), '<!-- ' + 'a '.repeat(5_000_000) + '-->']) {
-      const { warnings } = await imported(await planted(docx, hidden));
-      expect(warnings.map(warning => warning.slice(0, 81))).toEqual(hidden.includes('!', 4) ? ['The Word document hides Markdown that isn\'t an image alone, which the next export'] : []);
-    }
-    const long = await edited(await planted(docx, '<!-- a! -->'), (_zip, xml) => xml.replace('after.', () => 'Some words. '.repeat(430_000)));
-    expect((await imported(long)).warnings.join()).toContain('Check it: <!-- a! -->.');
+    expect((await imported(await planted(docx, image))).warnings.join()).toContain('check that you want them there: ../secret.png.');
+    // Each of which ran out of memory, or took minutes, in V8
+    for (const hidden of [
+      'a\n\n'.repeat(400_000), '[r]: ' + 'a'.repeat(100_000) + '.png\n\n' + '![r] '.repeat(50_000), '> > \n      - a\n'.repeat(70_000), ';base64,' + '==a'.repeat(400_000),
+    ]) expect((await imported(await planted(docx, image + hidden))).warnings).toEqual([]);
+    const long = await edited(await planted(docx, image), (_zip, xml) => xml.replace('after.', () => 'Some words. '.repeat(170_000)));
+    expect((await imported(long)).warnings).toEqual([]);
+  }, 60_000);
+
+  test('commented out gets no warning, however large its data', async () => {
     const data = '<!-- ![A](data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(200_000) + ') -->';
     expect((await imported(await exported('Text.' + data + '\n'))).warnings).toEqual([]);
-  }, 60_000);
+  });
 
   test.each([
     ['a link\'s address', '[h]: https://e.com'],

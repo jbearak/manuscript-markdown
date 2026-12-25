@@ -7734,22 +7734,25 @@ function isPlainComment(hidden: string): boolean {
   return /^<!--(?!-?>)/.test(text) && text.indexOf('-->', 4) === text.length - 3 && !/!|<img/i.test(text.slice(4));
 }
 
-/** The most hidden text import reads back for images, but for the data of
- *  pictures in it, as a small file can hold millions of its paragraphs */
-const MOST_HIDDEN_TEXT = 1_000_000;
-/** The most text it reads back in all, shown text too, as many books' */
-const MOST_TEXT_READ = 5_000_000;
+/** The most characters of hidden comments that may hold an image, and of all
+ *  the text, with which import reads the Markdown back for them. A small file
+ *  can hold hidden text that takes minutes or gigabytes to read, as nested
+ *  quotes, where there's more. */
+const MOST_HIDDEN_TEXT = 100_000, MOST_TEXT_READ = 2_000_000;
+
+/** A text's length, but for the data of the pictures in it */
+const lengthWithoutPictures = (text: string) => text.replace(/;base64,[A-Za-z0-9+/]+/g, '').length;
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder, and the hidden
- *  comments, with whether one may hold others (see addCommentImages) */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comments: string[]; mayHold: boolean } {
+ *  readHiddenText), their paths from the paper's folder, and how much is
+ *  hidden in comments that may hold others (see addCommentImages) */
+function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { hidden: number } {
   const sources = new Set<string>();
-  const comments: string[] = [];
+  let hidden = 0;
   const collect = (items: ContentItem[]): void => {
     for (const item of items) {
       if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'html_comment') comments.push(item.text);
+      else if (item.type === 'html_comment') { if (!isPlainComment(item.text)) hidden += lengthWithoutPictures(item.text); }
       else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
     }
   };
@@ -7765,7 +7768,7 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comme
     if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
     else others.push(source);
   }
-  return { paths, others, comments, mayHold: !comments.every(isPlainComment) };
+  return { paths, others, hidden };
 }
 
 /** Adds to `unembedded` what a crafted document's hidden comments bring into
@@ -7774,22 +7777,21 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages & { comme
  *  Markdown, as where the hidden text is decides whether export reads an
  *  image in it: a block that starts with a comment, as a figure commented
  *  out, hides what a paragraph or a heading shows. It tells of what hidden
- *  text plainly names, not of all it could have export read. */
-function addCommentImages({ paths, others, comments }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
+ *  text plainly names, not of all it could have export read, which export
+ *  itself refuses outside the paper's project (see project-files.ts). So
+ *  import says nothing of what it doesn't read, past MOST_HIDDEN_TEXT. */
+function addCommentImages({ paths, hidden }: ReturnType<typeof unembeddedImages>, placed: string[], markdown: string, files: ReadonlyMap<string, string> | undefined): void {
+  const texts = [['', markdown], ...files ?? []];
+  if (hidden === 0 || hidden > MOST_HIDDEN_TEXT || texts.reduce((sum, [, text]) => sum + lengthWithoutPictures(text), 0) > MOST_TEXT_READ) return;
   const known = new Set([...placed, ...paths].map(path => posix.normalize(path)));
-  const size = (texts: string[]) => texts.reduce((sum, text) => sum + text.replace(/;base64,[A-Za-z0-9+/]+/g, '').length, 0);
   try {
-    if (size(comments) > MOST_HIDDEN_TEXT || size([markdown, ...files?.values() ?? []]) > MOST_TEXT_READ) throw new RangeError('Too much to read');
-    for (const [file, text] of [['', markdown], ...files ?? []]) {
+    for (const [file, text] of texts) {
       for (const image of imagesRead(text)) {
         const path = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(image) ? image : posix.join(posix.dirname(file), image);
         if (!known.has(posix.normalize(path))) paths.add(path);
       }
     }
-  } catch {
-    // Or export can't read it either, as where V8's stack ends
-    pushAll(others, comments.filter(text => !isPlainComment(text)));
-  }
+  } catch { /* Too many notes, or export can't read it either, as where V8's stack ends */ }
 }
 
 /**
@@ -22950,7 +22952,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  if (unembedded?.mayHold) addCommentImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, restored?.markdownFiles);
+  if (unembedded) addCommentImages(unembedded, imageFiles.entries.flatMap(({ placed }) => placed ? placed.path : []), markdown, restored?.markdownFiles);
   const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');
