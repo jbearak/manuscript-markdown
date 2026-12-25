@@ -11083,8 +11083,8 @@ function joinRevisedSpans(markdown: string): string {
 const BARE_LINK = '\u0007';
 
 /** In an embed's directive that import writes for its table, to tell it from
- *  one like it in hidden text once the Markdown is whole, which can't hold it,
- *  as XML excludes it too. */
+ *  one like it in hidden text once the Markdown is whole. XML excludes it, but
+ *  a field's JSON can give it (see asWritten). */
 const TABLE_DIRECTIVE = '\u0014';
 
 /**
@@ -22923,7 +22923,8 @@ async function convertDocxWith(
   for (const inFolder of written.values()) for (const directive of inFolder) directives.add(directive);
   const tables = new Map<string, Set<number>>();
   const asWritten = (file: string, text: string) => {
-    if (text.includes(TABLE_DIRECTIVE)) tables.set(file, new Set(normalizeNewlines(text).split('\n').flatMap((line, k) => line.includes(TABLE_DIRECTIVE) ? [k] : [])));
+    if (text.includes(TABLE_DIRECTIVE)) tables.set(file, new Set(normalizeNewlines(text).split('\n').flatMap((line, k) =>
+      line.includes(TABLE_DIRECTIVE) && directives.has(line.replaceAll(TABLE_DIRECTIVE, '').replace(/^\[\^[^\]]*\]:/, '').trim()) ? [k] : [])));
     return escapeOtherIncludes(text.replaceAll(TABLE_DIRECTIVE, ''), directives);
   };
   markdown = asWritten('', markdown);

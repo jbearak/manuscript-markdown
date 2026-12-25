@@ -766,6 +766,18 @@ describe('an imported picture', () => {
     expect(await opened(back.markdown)).toBe(0);
   });
 
+  // Which on Windows can be a name it shortened, as JOHNDO~1
+  test('beside an embed of a Markdown file\'s tables gets no warning in a folder with a ~1 in its name', async () => {
+    put('JOHNDO~1/paper/t.md', '| a |\n| - |\n| 1 |\n');
+    put('JOHNDO~1/paper/a.png', PNG);
+    const parent = join(root, 'JOHNDO~1/paper/m.md'), paper = '![A](a.png){width=1 height=1}\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- a note -->\n\nText.\n';
+    const { docx } = await convertMdToDocx(paper, { sourceDir: join(root, 'JOHNDO~1/paper'), documentPath: parent, embedResolver: resolver });
+    const output = markdownFileOutput(parent);
+    const back = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: output.pictures });
+    expect(back.warnings.join()).not.toMatch(warned);
+    expect(back.markdown).toBe(paper);
+  });
+
   // As ~/Dropbox is one to ~/Library/CloudStorage/Dropbox
   test.skipIf(process.platform === 'win32')('in a section that hidden text includes by another path to its folder is warned of', async () => {
     put('secret.png', PNG);
@@ -932,6 +944,46 @@ describe('an imported picture', () => {
     const back = await imported(docx);
     expect(Object.keys((await JSZip.loadAsync(await exported(back.markdown))).files).filter(name => /media\/./.test(name))).toHaveLength(1);
     expect(back.warnings.join()).toMatch(warned);
+  });
+
+  test.skipIf(process.platform === 'win32')('in a section that hidden text includes by a link is warned of only where it leads to another file', async () => {
+    put('paper/map.png', PNG);
+    put('out/a.txt', '');
+    symlinkSync(join(root, 'paper/runs/v1'), join(root, 'paper/latest'));
+    symlinkSync(join(root, 'paper/runs/v1'), join(root, 'out/latest'));
+    // The second time, where the link's folder puts the section's image
+    for (const isThere of [false, true]) for (const link of ['latest', '../out/latest']) {
+      if (isThere) put('map.png', PNG);
+      put('paper/runs/v1/s.md', 'x ![Map](../../map.png)\n');
+      const docx = await plantedAt(await exported('MARK\n\n<!-- include: runs/v1/s.md -->\n'), { MARK: '<!-- include: ' + link + '/s.md -->' });
+      rmSync(join(root, 'paper/runs'), { recursive: true });
+      const { warnings } = await imported(docx);
+      if (isThere) expect(warnings.join()).toContain('Check that you want them there: ../map.png.');
+      else expect(warnings.join()).not.toMatch(warned);
+    }
+    // Or to a file of the author's, which import doesn't read
+    put('paper/runs/v1/own.md', 'x ![Map](../../map.png)\n');
+    expect((await imported(await planted(await exported('MARK\n'), '<!-- include: latest/own.md -->'))).warnings.join()).toContain('Check it: <!-- include: latest/own.md -->.');
+    expect((await imported(await planted(await exported('MARK\n'), '<!-- include: runs/v1/own.md -->'))).warnings).toEqual([]);
+  });
+
+  // XML can't hold U+0014, by which import tells the directives it wrote, but JSON can
+  test('beside a hidden directive that a citation\'s prefix ends as import\'s own is warned of', async () => {
+    put('secret.csv', 'a\n1\n');
+    const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ADDIN ZOTERO_ITEM CSL_CITATION {"citationItems":[{"id":1,"itemData":{"id":1,"type":"book","title":"T"},"prefix":"see \\u0014"}]} </w:instrText></w:r>'
+      + '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(T)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    const docx = await edited(await plantedAt(await exported('ONETWO\n'), { ONE: '<!-- embed: ../secret.csv a=1 ', TWO: '<!-- -->' }), (_zip, xml) => xml.replace(/(?<=a=1 <\/w:t><\/w:r>)/, () => field));
+    const back = await imported(docx);
+    expect(back.markdown).toMatch(/^<!-- embed: \.\.\/secret\.csv a=1 .*-->$/m);
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.csv.');
+  });
+
+  test.skipIf(process.platform === 'win32')('beside an include that export refuses, as it links to another format, gives no warning', async () => {
+    put('paper/a.png', PNG);
+    put('out/notes.txt', 'x\n');
+    symlinkSync(join(root, 'out/notes.txt'), join(root, 'paper/n.md'));
+    const back = await imported(await exported('x\n\n<!-- include: n.md -->\n\n<!-- ![O](a.png) -->\n\ny\n'));
+    expect(back.warnings).toEqual([]);
   });
 
   test('beside an embed that export hid, or a section written since, with no comment that holds an image, gives no warning', async () => {
