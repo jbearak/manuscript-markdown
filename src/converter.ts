@@ -9721,7 +9721,7 @@ function isPlainParaItem(item: ContentItem | undefined): boolean {
 }
 
 /** Text's words alone, whatever case or marks it has, between spaces */
-const wordsOf = (text: string) => ' ' + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+const wordsOf = (text: string) => ' ' + text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim() + ' ';
 
 /** The words citation styles add to a work's own, but for a letter */
 const STYLE_WORDS_RE = /^(?:\p{L}|accessed|al|and|at|available|by|doi|ed|eds|edited|et|from|https?|in|no|of|on|org|pp|retrieved|the|vol|www)$/u;
@@ -9731,9 +9731,9 @@ const PROSE_FIELDS = new Set(['abstract', 'annote', 'keyword', 'note']);
 
 /** Whether `entries` are a bibliography of `cited` and no more: each has a
  *  work's title and year, and no word that isn't in the work's record or a
- *  style's, nor number but the entry's own, and each work has one */
+ *  style's, nor number but the entry's own at its start, and each work has one */
 function areEntriesOf(cited: CitationMetadata[], entries: string[]): boolean {
-  const works = new Map<string, { title: string; year: string; words: Set<string>; numbers: string[] }>();
+  const works = new Map<string, { title: string; year: string; words: Set<string>; pages: string[] }>();
   for (const { title, year, fullItemData } of cited) {
     // Zotero marks a title's italics with tags
     const plain = (text: string) => wordsOf(text.replace(/<\/?(?:i|b|sub|sup|span)\b[^>]*>/g, ''));
@@ -9745,19 +9745,19 @@ function areEntriesOf(cited: CitationMetadata[], entries: string[]): boolean {
       if (typeof value === 'string' || typeof value === 'number') for (const word of plain(String(value)).split(' ')) words.add(word);
       return value;
     });
-    works.set(key, { title: plain(title), year: wordsOf(year), words, numbers: [...words].filter(word => /^\d+$/.test(word)) });
+    works.set(key, { title: plain(title), year: wordsOf(year), words, pages: plain(String(fullItemData.page ?? '')).trim().split(' ') });
   }
   if ([...works.values()].some(({ title }) => !title.trim())) return false;
-  const listed = new Set<unknown>();
+  const listed = new Set<unknown>(), years = new Set(cited.map(({ year }) => year));
   return entries.every(entry => {
+    if (!entry.trim()) return true;
     // Without the number at its start, or the letter after a year that tells
     // two works apart, as 2020a
-    const text = wordsOf(entry.replace(/^\W*\d+\b/, '').replace(/\b(\d{4})[a-z]{1,3}\b/g, '$1'));
-    if (!text.trim()) return true;
+    const text = wordsOf(entry.replace(/^[^\p{L}\p{N}]*\d+(?![\p{L}\p{M}\p{N}])/u, '').replace(/\b(\d{4})[a-z]{1,3}\b/g, (word, year: string) => years.has(year) ? year : word));
     const names = text.trim().split(' ');
-    const work = [...works.values()].find(({ title, year, words, numbers }) => text.includes(title) && text.includes(year)
+    const work = [...works.values()].find(({ title, year, words, pages }) => text.includes(title) && text.includes(year)
       // A page range can end in its last digits alone, as 100-20
-      && names.every(word => words.has(word) || STYLE_WORDS_RE.test(word) || /^\d+$/.test(word) && numbers.some(number => number.endsWith(word))));
+      && names.every(word => words.has(word) || STYLE_WORDS_RE.test(word) || /^\d+$/.test(word) && pages[1]?.endsWith(word)));
     listed.add(work);
     return work !== undefined;
   }) && listed.size === works.size;

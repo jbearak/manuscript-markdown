@@ -6038,6 +6038,10 @@ describe('convertDocx (end-to-end)', () => {
     ['none for a work it cites', ''],
     ['a word of the author\'s in an entry', third + ' Main source.'],
     ['a number of the author\'s in an entry', third + ' 1,204 of 3,500.'],
+    ['words before an entry\'s number', third.replace('3.', '\u041c\u044b \u043e\u043f\u0440\u043e\u0441\u0438\u043b\u0438 1204')],
+    ['words with combining marks in an entry', third + ' \u0e14\u0e39 \u0e17\u0e35\u0e48'],
+    ['a line of marks after it', third + '</w:t></w:r></w:p><w:p><w:r><w:t>* * *'],
+    ['a number after it', third + '</w:t></w:r></w:p><w:p><w:r><w:t>1204'],
     ['a note of the author\'s in brackets in an entry', third + ' &lt;for Kenya&gt;'],
   ])('keeps a bibliography with %s', async (_what, to) => {
     const zip = await JSZip.loadAsync(sampleData);
@@ -6045,6 +6049,10 @@ describe('convertDocx (end-to-end)', () => {
     expect(xml).toContain(third);
     zip.file('word/document.xml', xml.replace(third, () => to));
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toMatch(/\n\nSources\n\n1\\\. Smith A\. Effects of climate/);
+  });
+
+  test('keeps numbers and marks after a line of Sources in a paper that cites nothing', async () => {
+    for (const end of ['1204', '???']) expect((await convertDocx((await convertMdToDocx('A.\n\nSources\n\n' + end + '\n')).docx)).markdown).toBe('A.\n\nSources\n\n' + end + '\n');
   });
 
   test('produces expected bibtex', async () => {
