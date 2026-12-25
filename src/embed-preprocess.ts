@@ -625,50 +625,86 @@ export function sectionMarker(id: string, end = false): string {
 }
 
 /** Where a line of the assembled paper starts or ends a section, or starts
- *  a table of `table` lines, with the indent of the text after it */
-interface FileBoundary { line: number; indent: string; table?: number }
+ *  a table of `table` lines */
+interface FileBoundary { line: number; table?: number }
 
-/** Parts of an included block that can carry inline changes. Leave
- * list and heading markers in place. Wrapping a whole section in {++ ++}
- * would turn its tables into text and put the closer inside a note. */
-function sectionProse(text: string, indent: string): Array<{ from: number; to: number }> {
-  if (!text.trim()) return [];
-  const original = text.split('\n');
-  const lines = original.map(line => indent && line.startsWith(indent) ? line.slice(indent.length) : line);
-  if (text.includes('[^')) extractFootnoteDefinitions(lines.join('\n'), (_label, body, line) => {
-    lines.fill('', line, line + lineCount(body));
+/** The body of the paper or of a note, as export reads each on its own: its
+ *  text, a note's without the indent of its lines, with where each line
+ *  starts in it and in the paper, and where a section or a table cuts it */
+interface PaperText {
+  text: string;
+  starts: number[];
+  offsets: number[];
+  cuts: { start: number; end: number; isTable: boolean }[];
+}
+
+/** The paper's texts that a section or a table cuts. A cut is between lines
+ *  in the preview, and a hidden line of its own in Word (`tracked`). */
+function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
+  const offsets = computeLineStarts(src);
+  const body = maskFrontmatter(src).split('\n');
+  const notes: { first: number; lines: string[] }[] = [];
+  if (src.includes('[^')) extractFootnoteDefinitions(body.join('\n'), (_label, text, first) => notes.push({ first, lines: text.split('\n') }));
+  for (const { first, lines } of notes) body.fill('', first, first + lines.length);
+  const textOf = (own: string[], first: number, cuts: FileBoundary[]): PaperText => {
+    const text = own.join('\n'), starts = computeLineStarts(text);
+    return {
+      text, starts, offsets: own.map((line, k) => offsets[first + k] + (line ? lines[first + k].length - line.length : 0)),
+      cuts: cuts.map(({ line, table }) => {
+        const start = starts[line - first], last = line - first + (table ?? 1) - 1;
+        return { start, end: table || tracked ? starts[last] + own[last].length : start, isTable: !!table };
+      }),
+    };
+  };
+  const inNotes = new Set<FileBoundary>();
+  let next = 0;
+  const texts = notes.map(({ first, lines }) => {
+    while (next < boundaries.length && boundaries[next].line < first) next++;
+    const cuts: FileBoundary[] = [];
+    for (; next < boundaries.length && boundaries[next].line < first + lines.length; next++) cuts.push(boundaries[next]);
+    for (const cut of cuts) inNotes.add(cut);
+    return cuts.length ? textOf(lines, first, cuts) : undefined;
   });
+  const cuts = boundaries.filter(cut => !inNotes.has(cut));
+  return [...cuts.length ? [textOf(body, 0, cuts)] : [], ...texts.filter(text => text !== undefined)];
+}
+
+/** Where the paragraphs' text of `text` starts and ends, which can carry
+ * inline changes. Leave list and heading markers in place. Wrapping a whole
+ * section in {++ ++} would turn its tables into text. */
+function proseRanges(text: string): Array<{ from: number; to: number }> {
+  const lines = text.split('\n');
   const starts = computeLineStarts(text);
   const tokens: Token[] = [];
-  sharedMarkdownIt.block.parse(lines.join('\n'), sharedMarkdownIt, {}, tokens);
-  const parts = [];
+  sharedMarkdownIt.block.parse(text, sharedMarkdownIt, {}, tokens);
+  const ranges = [];
   for (const token of tokens) {
     if (token.type !== 'inline' || !token.map || !token.content || tableCaptionSource(token.content)) continue;
     const [first, after] = token.map;
-    const left = original[first].lastIndexOf(token.content.split('\n', 1)[0]);
+    const left = lines[first].lastIndexOf(token.content.split('\n', 1)[0]);
     if (left < 0) continue;
     const last = after - 1;
     // An ATX heading can end with closing hashes outside its inline text.
     const from = starts[first] + left;
-    const to = first === last ? from + token.content.length : starts[last] + original[last].trimEnd().length;
-    parts.push({ from, to });
+    const to = first === last ? from + token.content.length : starts[last] + lines[last].trimEnd().length;
+    ranges.push({ from, to });
   }
-  return parts;
+  return ranges;
 }
 
 /** A CriticMarkup span with text in it, where it starts, and the ones in
  *  that text */
 interface NestedSpan { start: number; span: Extract<CriticSpan, { contentStart: number }>; inner: NestedSpan[] }
 
-/** The spans in `text`, whose offset in the paper is `offset`, as export
- *  reads them, with those in them, but not in a comment, which has none. As
- *  each kind ends at its first closer, none is in another of its kind. */
-function spansWithin(text: string, offset: number, wanted: (from: number, to: number) => boolean): NestedSpan[] {
+/** The spans in `text`, at `offset` in the one it's of, as export reads
+ *  them, with those in them, but not in a comment, which has none. As each
+ *  kind ends at its first closer, none is in another of its kind. */
+function spansWithin(text: string, offset = 0, wanted: (from: number, to: number) => boolean = () => true): NestedSpan[] {
   const state = { src: text, posMax: text.length };
   return criticSpanStarts(text).flatMap(at => {
     const span = criticSpanAt(state, at);
     if (!span || !('contentStart' in span) || !wanted(offset + at, offset + span.end)) return [];
-    const inner = span.kind === 'comment' ? [] : spansWithin(text.slice(span.contentStart, span.contentEnd), offset + span.contentStart, () => true);
+    const inner = span.kind === 'comment' ? [] : spansWithin(text.slice(span.contentStart, span.contentEnd), offset + span.contentStart);
     return [{ start: offset + at, inner, span: {
       ...span, contentStart: offset + span.contentStart, contentEnd: offset + span.contentEnd, end: offset + span.end,
       ...'separator' in span ? { separator: offset + span.separator } : {},
@@ -676,37 +712,24 @@ function spansWithin(text: string, offset: number, wanted: (from: number, to: nu
   });
 }
 
+/** The first of `ranges`, in order, that `past` is true of, by its index */
+function firstFrom<T>(ranges: readonly T[], past: (range: T) => boolean): number {
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (past(ranges[mid])) high = mid; else low = mid + 1;
+  }
+  return low;
+}
+
 /** Keep a change spanning an include on the corresponding text in each
- * file, and one spanning a table on the text around it. A boundary is
- * between lines in preview and a hidden line of its own in Word. Joining
- * that line into the revision would print its ID. A change in another goes
- * on the same text. Keep all line ends for preview scroll sync and
- * file-relative links. */
+ * file, and one spanning a table on the text around it. Joining the hidden
+ * line of a boundary into the revision would print its ID. A change in
+ * another goes on the same text. Keep all line ends for preview scroll sync
+ * and file-relative links. */
 function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
   if (!boundaries.length || !src.includes('{')) return src;
-  let line = 0, offset = 0;
-  const cuts = boundaries.map(({ line: i, indent, table }) => {
-    while (line < i) offset += lines[line++].length + 1;
-    const start = offset;
-    if (table) for (; line < i + table; line++) offset += lines[line].length + 1;
-    return { indent, start, isTable: !!table, end: table ? offset - 1 : offset + (tracked ? lines[i].length : 0) };
-  });
-  /** The first cut from `from` on, by its index */
-  const cutFrom = (from: number) => {
-    let low = 0, high = cuts.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (cuts[mid].start < from) low = mid + 1; else high = mid;
-    }
-    return low;
-  };
-  const cutsIn = ({ contentStart, contentEnd }: { contentStart: number; contentEnd: number }) => cuts.slice(cutFrom(contentStart), cutFrom(contentEnd));
-  const spans = spansWithin(maskFrontmatter(src), 0, (from, to) => cutFrom(from) < cutFrom(to));
-  if (!spans.length) return src;
-
-  // What goes at `at` in place of the text up to `end`, those at the same
-  // place in order
-  const edits: { at: number; end: number; text: string }[] = [];
+  const state = { src, posMax: src.length };
   let comment = 0;
   let usedIds: Set<string> | undefined;
   const newId = () => {
@@ -721,7 +744,76 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     do { id = String(++comment); } while (usedIds.has(id));
     return id;
   };
-  const state = { src, posMax: src.length };
+  const edits: Edit[] = [];
+  for (const { starts, offsets, ...text } of cutTexts(src, lines, boundaries, tracked)) {
+    const inPaper = (at: number) => {
+      const line = firstFrom(starts, start => start > at) - 1;
+      return offsets[line] + at - starts[line];
+    };
+    for (const edit of changesAcrossCuts(text, newId)) edits.push({ ...edit, at: inPaper(edit.at), end: inPaper(edit.end) });
+  }
+  if (!edits.length) return src;
+  const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
+  const output: string[] = [];
+  // Whether the line holds only whitespace so far, to which the spaces after
+  // a closer taken out of it would add, four of them making code
+  let at = 0, isBlank = true;
+  const push = (text: string) => {
+    output.push(text);
+    isBlank = /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n') + 1)) && (isBlank || text.includes('\n'));
+  };
+  for (const k of order) {
+    push(src.slice(at, edits[k].at));
+    push(edits[k].text);
+    at = Math.max(at, edits[k].end);
+    if (edits[k].closes && isBlank) while (src[at] === ' ' || src[at] === '\t') at++;
+  }
+  return output.join('') + src.slice(at);
+}
+
+/** What goes at `at` in place of the text up to `end`, those at the same
+ *  place in order, and whether that's a span's closer */
+interface Edit { at: number; end: number; text: string; closes?: true }
+
+/** The edits that put each span over one of `cuts` in `text` on the prose
+ *  around it, with an ID of `newId`'s where one needs it */
+function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, newId: () => string): Edit[] {
+  const cutsIn = ({ contentStart, contentEnd }: { contentStart: number; contentEnd: number }) =>
+    cuts.slice(firstFrom(cuts, cut => cut.start >= contentStart), firstFrom(cuts, cut => cut.start >= contentEnd));
+  // Each span a cut is in, but one a comment hides, as it keeps a table in
+  // it, which is then out of the paper
+  const spans = spansWithin(text, 0, (from, to) => cutsIn({ contentStart: from, contentEnd: to }).length > 0).flatMap(nested => {
+    const comments: NestedSpan['span'][] = [];
+    const collect = ({ span, inner }: NestedSpan) => {
+      if (span.kind === 'comment') comments.push(span);
+      inner.forEach(collect);
+    };
+    collect(nested);
+    const hidden = new Set(comments.flatMap(span => cutsIn(span).filter(({ isTable }) => isTable)));
+    const within = cutsIn(nested.span).filter(cut => !hidden.has(cut));
+    return within.length ? [{ nested, within, whole: comments.filter(span => span !== nested.span && cutsIn(span).every(({ isTable }) => isTable)) }] : [];
+  });
+  if (!spans.length) return [];
+  // As export reads it once they're cut: a comment that stays whole is one
+  // paragraph's, and one that doesn't quotes no note's definition
+  let read = '', from = 0;
+  for (const { contentStart, contentEnd } of spans.flatMap(({ whole }) => whole)) {
+    read += text.slice(from, contentStart) + text.slice(contentStart, contentEnd).replace(/\n/g, ' ');
+    from = contentEnd;
+  }
+  read += text.slice(from);
+  if (read.includes('[^')) {
+    for (const { nested: { start, span } } of spans) if (span.kind === 'comment') read = read.slice(0, start) + 'x'.repeat(span.contentStart - start) + read.slice(span.contentStart);
+    const lines = read.split('\n');
+    extractFootnoteDefinitions(read, (_label, body, first) => {
+      for (let k = first; k < first + lineCount(body); k++) lines[k] = ' '.repeat(lines[k].length);
+    });
+    read = lines.join('\n');
+  }
+  const prose = proseRanges(read);
+
+  const edits: Edit[] = [];
+  const state = { src: text, posMax: text.length };
   // Where the comments on a highlight whose range has an ID start
   const bodies = new Set<number>();
   /** Puts a span on each of `parts`, the text it goes on, and so those in it */
@@ -735,84 +827,49 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     const separator = span.kind === 'substitution' ? span.separator : undefined;
     edits.push({ at: start, end: span.contentStart, text: '' });
     if (id) edits.push({ at: parts[0].from, end: parts[0].from, text: '{#' + id + '}' });
-    else for (const { from } of parts) edits.push({ at: from, end: from, text: src.slice(start, span.contentStart) + (separator !== undefined && separator < from ? '~>' : '') });
+    else for (const { from } of parts) edits.push({ at: from, end: from, text: text.slice(start, span.contentStart) + (separator !== undefined && separator < from ? '~>' : '') });
     let first = 0;
     for (const nested of inner) {
       while (first < parts.length && parts[first].to <= nested.start) first++;
       if (bodies.has(nested.start)) continue;
       // One whole in a part goes with it, and one out of them all, as in a
-      // note or a table of a section, stays
+      // table of a section, stays
       const touches = first < parts.length && parts[first].from < nested.span.end;
       if (touches ? parts[first].from <= nested.start && nested.span.end <= parts[first].to : !cutsIn(nested.span).length) continue;
       const within = [];
       for (let k = first; k < parts.length && parts[k].from < nested.span.contentEnd; k++) {
         const from = Math.max(parts[k].from, nested.span.contentStart), to = Math.min(parts[k].to, nested.span.contentEnd);
-        if (from < to && /\S/.test(src.slice(from, to))) within.push({ from, to });
+        if (from < to && /\S/.test(text.slice(from, to))) within.push({ from, to });
       }
       cut(nested, within);
     }
     if (id) edits.push({ at: parts[parts.length - 1].to, end: parts[parts.length - 1].to, text: '{/' + id + '}' });
-    else for (const { to } of parts) edits.push({ at: to, end: to, text: (separator !== undefined && separator >= to ? '~>' : '') + src.slice(span.contentEnd, span.end) });
-    edits.push({ at: span.contentEnd, end: span.end, text: '' });
+    else for (const { to } of parts) edits.push({ at: to, end: to, text: (separator !== undefined && separator >= to ? '~>' : '') + text.slice(span.contentEnd, span.end) });
+    edits.push({ at: span.contentEnd, end: span.end, text: '', closes: true });
     if (id && body) {
       bodies.add(span.end);
       edits.push({ at: span.end, end: body.contentStart, text: (body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>' });
     }
   };
 
-  for (const nested of spans) {
-    const { span } = nested;
+  for (const { nested, within } of spans) {
+    const { contentStart, contentEnd } = nested.span;
     if (bodies.has(nested.start)) continue;
-    // A comment keeps a table in it, which is then out of the paper, and its
-    // lines are one paragraph's
-    const comments: NestedSpan['span'][] = [];
-    const collectComments = ({ span, inner }: NestedSpan) => {
-      if (span.kind === 'comment') comments.push(span);
-      inner.forEach(collectComments);
-    };
-    collectComments(nested);
-    const hidden = new Set(comments.flatMap(span => cutsIn(span).filter(({ isTable }) => isTable)));
-    const within = cutsIn(span).filter(at => !hidden.has(at));
-    if (!within.length) continue;
-    let text = '', from = span.contentStart;
-    for (const comment of comments) {
-      if (comment === span || cutsIn(comment).some(({ isTable }) => !isTable)) continue;
-      text += src.slice(from, comment.contentStart) + src.slice(comment.contentStart, comment.contentEnd).replace(/\n/g, ' ');
-      from = comment.contentEnd;
-    }
-    text += src.slice(from, span.contentEnd);
-
     const parts: { from: number; to: number }[] = [];
-    let indent = '';
-    from = span.contentStart;
-    const collect = (end: number) => {
-      const piece = text.slice(from - span.contentStart, end - span.contentStart);
-      const prose = sectionProse(piece, indent);
-      for (const part of prose) {
-        // Keep spaces at the author's original opener and closer inside
-        // the change, as in "a{++ word++}".
-        parts.push({
-          from: from === span.contentStart && part === prose[0] && !piece.slice(0, part.from).trim() ? from : from + part.from,
-          to: end === span.contentEnd && part === prose[prose.length - 1] && !piece.slice(part.to).trim() ? end : from + part.to,
-        });
-      }
-    };
-    for (const at of within) {
-      collect(at.start);
-      indent = at.indent;
-      from = at.end;
+    let from = contentStart;
+    for (const { start: to, end } of [...within, { start: contentEnd, end: contentEnd }]) {
+      const first = firstFrom(prose, range => range.to > from), after = Math.max(first, firstFrom(prose, range => range.from >= to));
+      const own = prose.slice(first, after).map(range => ({ from: Math.max(range.from, from), to: Math.min(range.to, to) })).filter(part => /\S/.test(text.slice(part.from, part.to)));
+      // Keep spaces at the author's original opener and closer inside
+      // the change, as in "a{++ word++}".
+      if (own.length && from === contentStart && !text.slice(from, own[0].from).trim()) own[0].from = from;
+      if (own.length && to === contentEnd && !text.slice(own[own.length - 1].to, to).trim()) own[own.length - 1].to = to;
+      parts.push(...own);
+      from = end;
     }
-    collect(span.contentEnd);
     cut(nested, parts);
   }
-  const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
-  const output: string[] = [];
-  let at = 0;
-  for (const k of order) {
-    output.push(src.slice(at, edits[k].at), edits[k].text);
-    at = Math.max(at, edits[k].end);
-  }
-  return output.join('') + src.slice(at);
+  return edits;
 }
 
 function fileIdentity(path: string): string | undefined {
@@ -906,7 +963,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
-        boundaries.push({ line: begin, indent: inNote ? continuation : '' });
+        boundaries.push({ line: begin });
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
           metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
@@ -918,7 +975,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         append(options?.forOtherTools?.section(child, absolutePath) ?? child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
-        boundaries.push({ line: result.length, indent: inNote ? continuation : '' });
+        boundaries.push({ line: result.length });
         if (id) push(continuation + sectionMarker(id, true), from);
         if (startCol) result[begin] = prefix + result[begin].slice(continuation.length);
       } else {
@@ -956,7 +1013,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
         const lines = expanded.split('\n');
         // A change goes on after a table, which it would turn into text
-        if ('html' in loaded && !options?.forOtherTools) boundaries.push({ line: result.length, indent: parent?.note ?? note ? continuation : '', table: lines.length });
+        if ('html' in loaded && !options?.forOtherTools) boundaries.push({ line: result.length, table: lines.length });
         lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
@@ -1047,7 +1104,7 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
 
 function errorHtml(message: string): string {
   // On one line, as a table's name in the file can have more
-  return '<p><strong>' + withoutMarks(escapeHtml(message.replace(/[\r\n]+/g, ' '))) + '</strong></p>';
+  return '<p><strong>' + escapeHtml(message.replace(/[\r\n]+/g, ' ')) + '</strong></p>';
 }
 
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);

@@ -3695,8 +3695,9 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         const htmlContent = token.content || '';
         // What the block is, as the orientation scan reads it too
         const kind = htmlBlockKind(htmlContent);
-        // The browser reads on past a blank line, which ends the block (CommonMark §4.6)
-        if (warnings && !warnings.includes(OPEN_TABLE_WARNING) && endsInTable(htmlContent)) warnings.push(OPEN_TABLE_WARNING);
+        // The browser reads on past a blank line, which ends the block (CommonMark §4.6).
+        // An embedded table has none, but may have one in a cell, whose end is taken for its own
+        if (warnings && !warnings.includes(OPEN_TABLE_WARNING) && !/^ {0,3}<table data-embed-idx=/i.test(htmlContent) && endsInTable(htmlContent)) warnings.push(OPEN_TABLE_WARNING);
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
           try {

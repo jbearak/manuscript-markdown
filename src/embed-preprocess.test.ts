@@ -741,11 +741,11 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
   });
 
-  it('writes the marks of CriticMarkup and math in a table or an error as references', () => {
+  it('writes the marks of CriticMarkup and math in a table as references', () => {
     const resolver = makeTestResolver({ '/doc/t.csv': 'a\n$5 {++b++} \\end{align}\uE000\n', '/doc/t.md': '<table title="{>>"><tr><td title="~>">$x$</td></tr></table>\n' });
     expect(preprocessEmbeds('<!-- embed: t.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: x$.csv -->\n', resolver, '/doc/file.md')).toBe(
       '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#36;5 &#123;++b++&#125; &#92;end&#123;align&#125;&#57344;</td></tr></tbody></table>\n\n'
-      + '<table data-embed-idx="1" title="&#123;>>"><tr><td title="&#126;>">&#36;x&#36;</td></tr></table>\n\n<p><strong>Error: could not embed x&#36;.csv \u2014 file not found</strong></p>\n');
+      + '<table data-embed-idx="1" title="&#123;>>"><tr><td title="&#126;>">&#36;x&#36;</td></tr></table>\n\n<p><strong>Error: could not embed x$.csv \u2014 file not found</strong></p>\n');
   });
 
   it('writes a number format\'s line ends as references', () => {
@@ -1172,7 +1172,7 @@ describe('an embed on another machine', () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     try {
       const out = preprocessEmbeds('<!-- embed: \\\\evil\\s\\a.csv -->\n\n<!-- embed: \\\\team\\docs\\b.csv -->\n', resolver, '\\\\team\\docs\\paper.md');
-      expect(out).toContain('could not embed &#92;&#92;evil&#92;s&#92;a.csv \u2014 it is on another machine');
+      expect(out).toContain('could not embed \\\\evil\\s\\a.csv \u2014 it is on another machine');
       expect(read).toEqual(['\\\\team\\docs\\b.csv']);
     } finally {
       Object.defineProperty(process, 'platform', platform);

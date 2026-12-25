@@ -942,6 +942,10 @@ test.each([
   ['with text around it', '{++New.\n\n<!-- embed: t.csv -->\n\nMore.++}\n', '{++New.++}\n\n<!-- embed: t.csv -->\n\n{++More.++}\n'],
   ['alone', 'A.\n\n{--\n<!-- embed: t.csv -->\n--}\n\nB.\n', 'A.\n\n<!-- embed: t.csv -->\n\nB.\n'],
   ['in a note', 'A.[^1]\n\n[^1]: {++N.\n\n    <!-- embed: t.csv -->\n\n    M.++}\n', 'A.[^1]\n\n[^1]: {++N.++}\n\n    <!-- embed: t.csv -->\n\n    {++M.++}\n'],
+  ['in a note\'s second paragraph', 'A.[^1]\n\n[^1]: N.\n\n    {++One.\n\n    Two.\n\n    <!-- embed: t.csv -->\n\n    M.++}\n', 'A.[^1]\n\n[^1]: N.\n\n    {++One.++}\n\n    {++Two.++}\n\n    <!-- embed: t.csv -->\n\n    {++M.++}\n'],
+  ['after a note\'s first line', 'A.[^1]\n\n[^1]: N {--one.\n\n    Two.\n\n    <!-- embed: t.csv -->\n\n    M.--} b\n', 'A.[^1]\n\n[^1]: N {--one.--}\n\n    {--Two.--}\n\n    <!-- embed: t.csv -->\n\n    {--M.--} b\n'],
+  ['in a list', '- A {--one.\n\n    Two.\n\n<!-- embed: t.csv -->\n\nM.--} b\n', '- A {--one.--}\n\n  {--Two.--}\n\n<!-- embed: t.csv -->\n\n{--M.--} b\n'],
+  ['whose closer starts a line', '{++A\n\n<!-- embed: t.csv -->\n\n  ++}  b\n', '{++A++}\n\n<!-- embed: t.csv -->\n\nb\n'],
   ['in a highlight with a comment', 'A {==a\n\nb {++c\n\n<!-- embed: t.csv -->\n\nd++} e\n\nf==}{>>note<<} g.\n', 'A {#1}a\n\nb {++c++}\n\n<!-- embed: t.csv -->\n\n{++d++} e\n\nf{/1} g.\n{#1>>note<<}\n'],
   ['that is all of a change in another', 'A {++b {--\n\n<!-- embed: t.csv -->\n\n--}++}\n', 'A {++b ++}\n\n<!-- embed: t.csv -->\n'],
 ])('a tracked change over an embedded table %s goes on after it', async (_where, source, expected) => {
