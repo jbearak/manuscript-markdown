@@ -757,30 +757,50 @@ export function linkifyAtStartBounded(md: MarkdownIt): void {
   };
 }
 
-/** The schemes linkify links before a ://, and what the inline rule asks for
- *  before them */
-const LINKED_SCHEME = /(?:^|[^a-z0-9.+-])(https?|ftp|mailto)$/i;
+/** What markdown-it's inline linkify rule takes for the scheme before a ://,
+ *  the end of the paragraph's text so far, any but the first of whose
+ *  characters can be a digit, +, - or . */
+const SCHEME_AT_END = /(?:^|[^a-z0-9.+-])([a-z][a-z0-9.+-]*)$/i;
+/** How much of that text is read for it, of which a scheme linkify links
+ *  takes six characters */
+const SCHEME_READ = 64;
 /** What can't be in a URL's user or host, as linkify reads them, which takes
  *  a U+FEFF, a space to \s, in them */
 const AFTER_HOST = /[/()[\]]|[^\S\uFEFF]/g;
 
 /** Ask markdown-it's inline linkify rule only where a link starts at the
  *  scheme before a ://, as it reads all the paragraph's text so far for that
- *  scheme at each, and linkify copies what it's given of the text after. The
- *  text since the last token tells the scheme where it's short, as an escape
- *  or a {++ can end just before it, and the source, which costs no copy of
- *  that text, where it's longer. A URL's user and host tell whether a link
- *  starts. Not in the preview, whose markdown-it may be one of VS Code's
- *  without the rule. */
+ *  scheme at each, and linkify copies what it's given of the text after. A
+ *  URL's user and host tell whether one does. The text so far tells the
+ *  scheme where it's short, as an escape or a {++ can end just before it,
+ *  and the source, which costs no copy of that text, where it's longer.
+ *  While markdown-it looks for the ] of a link's label, the text so far
+ *  stays what came before its [, so the rule takes a scheme of that word's
+ *  length, and finds the URL in here[http://a.b/`c](u) but not in
+ *  so[http://a.b/`c](u). Not in the preview, whose markdown-it may be one
+ *  of VS Code's without the rule. */
 function linkifySchemesBounded(md: MarkdownIt): void {
+  // Where in the source each state's text so far ends
+  const textEnds = new WeakMap<StateInline, number>();
+  md.inline.ruler.before('text', 'manuscript_text_end', (state, silent) => {
+    if (!silent) textEnds.set(state, state.pos);
+    return false;
+  });
   md.inline.ruler.at('linkify', (state, silent) => {
     if (!state.src.startsWith('://', state.pos)) return false;
-    const before = state.pending.length < 8 ? state.pending : state.src.slice(state.pos - 8, state.pos);
-    const scheme = LINKED_SCHEME.exec(before)?.[1];
+    const { pending } = state;
+    const textEnd = silent ? textEnds.get(state) ?? state.pos : state.pos;
+    const before = pending.length < SCHEME_READ ? pending : state.src.slice(textEnd - SCHEME_READ, textEnd);
+    const scheme = SCHEME_AT_END.exec(before)?.[1];
     if (scheme === undefined) return false;
     AFTER_HOST.lastIndex = state.pos + 3;
     const end = AFTER_HOST.exec(state.src)?.index ?? state.src.length;
-    return !!md.linkify.matchAtStart(state.src.slice(state.pos - scheme.length, end + 3)) && linkifyRule(state, silent);
+    if (!md.linkify.matchAtStart(state.src.slice(state.pos - scheme.length, end + 3))) return false;
+    if (!silent) return linkifyRule(state, false);
+    state.pending = before;
+    const links = linkifyRule(state, true);
+    state.pending = pending;
+    return links;
   });
 }
 

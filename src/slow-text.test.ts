@@ -19,6 +19,7 @@ describe('text of any length is read in time linear in it', () => {
     ['links of a scheme there isn\'t', n => 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
     ['links with no address', n => 'http://('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
     ['links of a scheme that runs on from a letter', n => 'xhttp://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
+    ['links in a label that never ends, after a word of a scheme\'s length', n => 'x '.repeat(n / 2) + 'here[' + 'xhttp://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
     ['links of one that runs on from a hyphen', n => '-http://b.c '.repeat(n / 8), text => createMarkdownIt().parse(text, {}), 40_000],
   ])('%s', (_name, text, read, size = 4_000) => {
     expect(growthOverSixteenfold(n => { const given = text(n); return fastestRun(() => read(given)); }, size)).toBeLessThan(GROWTH_LIMIT);
@@ -47,7 +48,10 @@ test('a style directive is read as before', () => {
 
 test.each(['a http://b.c d', 'xhttp://b.c', 'x+http://b.c', '(http://b.c)', 'http://http://b.c', 'http://b.c*http://d.e', 'HTTPS://b.c', '//b.c', 'a://b.c', 'x'.repeat(40) + 'http://b.c', 'x'.repeat(40) + ' http://b.c', '-http://b.c', '1http://b.c', 'http://',
   'x\\hhttp://b.c', 'x'.repeat(40) + '\\hhttp://b.c', 'x{++http://b.c++}', 'x{--http://b.c--}', '{==http://b.c==}{>>x: http://b.c<<}', '{~~http://b.c~>http://d.e~~}', 'x&amp;http://b.c',
-  'éhttp://a_b\uFEFFc@d.e', 'éhttp://a\uFEFFb-c.d', 'é'.repeat(40) + 'http://b.c', 'http://b.c/{++http://d.e++}'])('a link in %s is read as markdown-it reads it', text => {
+  'éhttp://a_b\uFEFFc@d.e', 'éhttp://a\uFEFFb-c.d', 'é'.repeat(40) + 'http://b.c', 'http://b.c/{++http://d.e++}',
+  // Where markdown-it looks for a label's ], it takes a scheme of the length
+  // of the word before its [
+  'here[http://a.b/\\](u)', 'so[http://a.b/\\](u)', 'note[http://a.b/`c](u) d`', 'data[http://a.b/[x](y)](u)', 'words http[xhttp://a.b/`c](u) d`', 'x '.repeat(40) + 'here[http://a.b/`c](u) d`', '![http://a.b/`c](u) d`', 'code[ftp://a.b//[x]](u)'])('a link in %s is read as markdown-it reads it', text => {
   const links = (md: ReturnType<typeof createMarkdownIt>) => md.parseInline(text, {})[0].children!.map(({ type, content, attrs }) => ({ type, content, attrs }));
   const plain = createMarkdownIt();
   plain.inline.ruler.at('linkify', linkifyRule);
