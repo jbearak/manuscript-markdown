@@ -2150,6 +2150,11 @@ function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions |
   if (isForeignNetworkPath(absPath, sourceDir)) {
     return 'Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded';
   }
+  // Nor one outside the paper's project (see project-files.ts)
+  const project = options?.embedResolver?.project;
+  if (project && !project.has(absPath, options.documentPath ?? resolve(sourceDir ?? '', 'paper.md'))) {
+    return 'Image "' + src.slice(0, 80) + '" is outside the project, so it wasn\'t embedded. ' + project.hint;
+  }
   const cached = state.imageMediaPaths.get(absPath);
   if (cached) return { absPath, mediaPath: cached, ext };
   // Do not read the same failed file at each use.

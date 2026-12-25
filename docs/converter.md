@@ -296,13 +296,13 @@ Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and 
 
 When exporting to Word, the converter:
 
-1. Reads image files from disk, resolved relative to the Markdown file's directory
+1. Reads image files from disk, resolved relative to the Markdown file's directory, in [the paper's project](specification.md#files-a-paper-can-use)
 2. Stores image binaries in `word/media/` with deduplication (multiple references to the same file share one media entry)
 3. Generates `<w:drawing><wp:inline>` OOXML with `<wp:extent>` (dimensions in EMUs), `<wp:docPr>` (alt text and filename), and `<a:blip>` (image reference)
 4. Falls back to intrinsic image dimensions when explicit dimensions are not specified
 5. Records each image's original syntax format in the `MANUSCRIPT_IMAGE_FORMATS` custom property for roundtrip fidelity
 
-An image it can't embed (a URL or data URI, an unsupported format, or a file it can't read) gets a warning, and its Markdown or `<img>` tag goes in the document as hidden text. Word doesn't show it, and import writes it back as it was. An image in a deletion exports as a deleted image, or as deleted hidden text.
+An image it can't embed (a URL or data URI, an unsupported format, or a file it can't read or that is outside the project) gets a warning, and its Markdown or `<img>` tag goes in the document as hidden text. Word doesn't show it, and import writes it back as it was. An image in a deletion exports as a deleted image, or as deleted hidden text.
 
 ### Figure and Table Captions
 
