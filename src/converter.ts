@@ -6198,8 +6198,9 @@ function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: s
     if (item.type === 'html_comment') {
       const inParagraph = k === i ? first
         : keepCommentInParagraph(markdownComment(item.text, segment[k + 1]?.type === 'html_comment'), lineBeforeComment(segment, k), opts?.listLinePrefix);
-      const markdown = opts?.heading ? keepCommentHidden(inParagraph, true)
-        : blankLines ? inParagraph : keepLinesInParagraph('x' + keepCommentHidden(inParagraph), opts?.listLinePrefix ?? '', 'quote').slice(1);
+      const keptHidden = () => keepCommentHidden(inParagraph, opts?.heading, segment[k + 1]?.type === 'html_comment');
+      const markdown = opts?.heading ? keptHidden()
+        : blankLines ? inParagraph : keepLinesInParagraph('x' + keptHidden(), opts?.listLinePrefix ?? '', 'quote').slice(1);
       const payload = shown ? markdown : withoutSpaceOutsideComments(markdown);
       if (!shown) last = k;
       payloads.push(payload);
@@ -6401,15 +6402,16 @@ function keepCommentInParagraph(text: string, before: string | undefined, listLi
  *  span the comment holds, whose lines export reads as one. And one that
  *  ends in ---> with a space before its -->, as inline Markdown reads each
  *  three hyphens in a comment together, so one before a --> alone reads on
- *  past it, though an HTML block ends there */
-function keepCommentHidden(text: string, heading = false): string {
+ *  past it, though an HTML block ends there. But not one before another
+ *  (`beforeComment`), which it reads on into, as one hidden comment */
+function keepCommentHidden(text: string, heading = false, beforeComment = false): string {
   const close = text.trimEnd().length - '-->'.length;
   let hyphens = close;
-  if (text.startsWith('--->', close - 1)) for (const from = text.indexOf('<!--') + 4; hyphens > from && text[hyphens - 1] === '-';) hyphens--;
+  if (!beforeComment && text.startsWith('--->', close - 1)) for (const from = text.indexOf('<!--') + 4; hyphens > from && text[hyphens - 1] === '-';) hyphens--;
   const comment = (close - hyphens) % 3 === 0 ? text : text.slice(0, close) + ' ' + text.slice(close);
   if (!(heading ? /\n/ : /\n[ \t]*\n/).test(comment)) return comment;
   const start = Math.max(0, comment.indexOf('<!--')), end = comment.lastIndexOf('-->');
-  if (heading && /\n[ \t]*$/.test(comment.slice(0, start))) return keepCommentHidden(comment);
+  if (heading && /\n[ \t]*$/.test(comment.slice(0, start))) return keepCommentHidden(comment, false, beforeComment);
   // Which it finds in no comment
   const spans = criticPayloadRanges(comment.replace(/<!--/g, 'text')).sort(([a], [b]) => a - b);
   let next = 0, reach = 0;
@@ -13366,8 +13368,8 @@ function renderInlineRange(
   // read once, where one would go otherwise
   let hiddenAsTheyAre: boolean | undefined;
   const asTheyAre = () => hiddenAsTheyAre ??= readsAsTheyAre(segment.slice(startIndex, segmentEnd), opts?.heading && !isInParagraphMath(segment[startIndex - 1]));
-  const keptHidden = (comment: string) => {
-    const kept = keepCommentHidden(comment, opts?.heading);
+  const keptHidden = (comment: string, i: number) => {
+    const kept = keepCommentHidden(comment, opts?.heading, segment[i + 1]?.type === 'html_comment');
     return kept !== comment && asTheyAre() ? comment : kept;
   };
   const keptComments = new Map<ContentItem, string>();
@@ -13525,11 +13527,11 @@ function renderInlineRange(
       } else {
         // As it is in a table's cell, where no line of it starts a block
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, lineBeforeComment(segment, i), opts?.listLinePrefix);
-        if (!opts?.cell) keptComments.set(item, keptHidden(inParagraph));
+        if (!opts?.cell) keptComments.set(item, keptHidden(inParagraph, i));
         let last: number;
         let held: boolean | undefined;
         const text = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
-        const written = opts?.cell ? text : keptHidden(text);
+        const written = opts?.cell ? text : keptHidden(text, i);
         [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
           blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
@@ -13782,8 +13784,8 @@ function renderInlineRangeWithIds(
   // read once, where one would go otherwise
   let hiddenAsTheyAre: boolean | undefined;
   const asTheyAre = () => hiddenAsTheyAre ??= readsAsTheyAre(segment.slice(startIndex, segmentEnd), opts?.heading && !isInParagraphMath(segment[startIndex - 1]));
-  const keptHidden = (comment: string) => {
-    const kept = keepCommentHidden(comment, opts?.heading);
+  const keptHidden = (comment: string, i: number) => {
+    const kept = keepCommentHidden(comment, opts?.heading, segment[i + 1]?.type === 'html_comment');
     return kept !== comment && asTheyAre() ? comment : kept;
   };
   const keptComments = new Map<ContentItem, string>();
@@ -13963,11 +13965,11 @@ function renderInlineRangeWithIds(
         // a table's cell, where no line of it starts a block
         const before = lineBeforeComment(segment, i);
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, before === undefined ? undefined : before + markers, opts?.listLinePrefix);
-        if (!opts?.cell) keptComments.set(item, keptHidden(inParagraph));
+        if (!opts?.cell) keptComments.set(item, keptHidden(inParagraph, i));
         let last: number;
         let held: boolean | undefined;
         const inLine = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
-        const written = opts?.cell ? inLine : keptHidden(inLine);
+        const written = opts?.cell ? inLine : keptHidden(inLine, i);
         [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
           blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph

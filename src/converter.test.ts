@@ -25465,9 +25465,10 @@ describe('HTML comments between Word runs', () => {
     ['as a line feed in Word\'s text', 'XX', run('a') + comment('<!-- x -->\n') + run('b'), 'a<!-- x -->\nb'],
     ['as a page break', 'XX', run('a') + comment('<!-- x -->').replace(/<\/w:t><\/w:r>$/, '</w:t><w:br w:type="page"/></w:r>') + run('b'), 'a<!-- x -->\nb'],
     // Where export, reading the paragraph alone, doesn't read it as Word has
-    // it: a comment that ends in --->, which inline Markdown reads on over
-    // the text after it to the next -->
-    ['after a comment that ends in --->, before text and another', 'XX', run('Source') + commentLines('\n<!-- a --->') + run('V') + commentLines('\n<!-- b -->') + run('A'), 'Source\n<!-- a --->V\n<!-- b -->A'],
+    // it: a comment that starts an HTML block. One that ends in --->, which
+    // inline Markdown reads on over the text after it to the next -->, ends
+    // before that text
+    ['after a comment that ends in --->, before text and another', 'XX', run('Source') + commentLines('\n<!-- a --->') + run('V') + commentLines('\n<!-- b -->') + run('A'), 'Source\n<!-- a - -->V\n<!-- b -->A'],
     // In a heading, a list item or a quote, which export doesn't read alone
     ['in a heading, before a comment over lines', '# XX', run('Source') + commentLines('\n<!-- c\nd -->'), '# Source\n<!-- c\nd -->'],
     ['in a heading', '# XX', run('a') + commentLines('<!-- x -->\n') + run('b'), '# a<!-- x -->\nb'],
