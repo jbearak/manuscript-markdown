@@ -56,6 +56,16 @@ export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
  *  references, has its characters back, and so has the text a tracked
  *  paragraph mark is read from (see cellParagraphMarkAt). */
 export const withoutMarks = (html: string): string => html.replace(/[$\\{}\uE000]|~(?=>)|&#000(?=0*(?:36|92|123|125|126|57344);)/g, mark => mark.length > 1 ? mark + '0' : '&#000' + mark.charCodeAt(0) + ';');
+/** How many characters of `html` withoutMarks writes as references, up to one
+ *  more than `most` */
+export function marksIn(html: string, most: number): number {
+  let count = 0;
+  for (let at = 0; at < html.length && count <= most; at++) {
+    const code = html.charCodeAt(at);
+    if (code === 0x24 || code === 0x5C || code === 0x7B || code === 0x7D || code === 0xE000 || code === 0x7E && html.charCodeAt(at + 1) === 0x3E) count++;
+  }
+  return count;
+}
 const withMarks = (html: string) => html.replace(/&#000(?:(36|92|123|125|126|57344);|0(?=0*(?:36|92|123|125|126|57344);))/g, (_ref, code: string | undefined) => code ? String.fromCharCode(+code) : '&#000');
 
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */

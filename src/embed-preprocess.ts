@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, marksIn, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -143,12 +143,20 @@ export interface EmbedOptions {
 
 /** What a document's embeds may still do: write `left` cells and line
  *  breaks, read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given),
- *  and write `text` characters of Markdown and cell text (MAX_DOCUMENT_EMBED_TEXT) */
+ *  and write `text` characters of Markdown and cell text (MAX_DOCUMENT_EMBED_TEXT),
+ *  and `marks` characters as references (MAX_DOCUMENT_EMBED_MARKS) */
 export interface EmbedBudget {
   left: number;
   input?: number;
   text?: number;
+  marks?: number;
 }
+
+/** The most characters of a document's embeds that go as references (see
+ *  withoutMarks), each eight or more. A table with more than are left keeps
+ *  them as they are, as those of a file near MAX_DOCUMENT_EMBED_TEXT would
+ *  take more memory than there is */
+const MAX_DOCUMENT_EMBED_MARKS = 2_000_000;
 
 /** The most table cells and line breaks all of a document's embeds
  *  write. Each table embed may hold
@@ -847,7 +855,7 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
       // A mark on a line of its own beside the text, or beside nothing but a
       // line end or a nonbreaking space, keeps those from the paragraph's
       // edge, where they'd show, or not, without it
-      allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
+      allPlain = [before, text, after].every(isPlain) && !/^[ \t]/.test(before) && !/^[-+=]|[-+=]$/.test(text)
         && !(opens && /^[ \t]*\n/.test(text)) && !(closes && /\n[ \t]*$/.test(text))
         && (/[^ \t\n]/.test(text) || !/^[ \t]*[^\S \t]|[^\S \t][ \t]*$/.test(whole))
         && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
@@ -1004,8 +1012,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
+            const left = budget.marks ?? MAX_DOCUMENT_EMBED_MARKS, marks = options?.forOtherTools ? 0 : marksIn(output, left);
+            if (marks <= left) budget.marks = left - marks;
             // Not in the directives before a table, which is one block
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output.split('\n\n').map(part => /^ {0,3}<!--/.test(part) ? part : withoutMarks(part)).join('\n\n');
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path))
+              : marks > left ? output : output.split('\n\n').map(part => /^ {0,3}<!--/.test(part) ? part : withoutMarks(part)).join('\n\n');
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;

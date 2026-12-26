@@ -1065,6 +1065,18 @@ test('export warns of a tracked change over an embedded table right before a sec
   expect((await exported(paper.replace('++}\n\n', '++}\n'))).warnings.join()).toContain('End it before the table');
 });
 
+test('a tracked change that starts in an item\'s later paragraph, over an embedded table, stays as it is', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), paper = '1. First.\n\n   {++Costs rose.\n\nEMBED\n\nMore.++}\n\n1. Second.\n';
+  expect(expand(paper.replace('EMBED', '<!-- embed: t.csv -->'))).toBe(paper.replace('EMBED', expand('<!-- embed: t.csv -->\n').trimEnd()));
+});
+
+test('an embedded table with millions of marks keeps them as they are, as references to them all would take too much memory', () => {
+  const { expand } = manuscript({ 'big.csv': 'h\n' + '{'.repeat(2_500_000) + '\n', 't.csv': 'h\n$5\n' }), text = expand('<!-- embed: big.csv -->\n\n<!-- embed: t.csv -->\n');
+  expect(text.length).toBeLessThan(2_501_000);
+  expect(text).toContain('{'.repeat(2_500_000));
+  expect(text).toContain('&#00036;5');
+});
+
 test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
   const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + ('a.\n\n' + embed + '\n\n').repeat(n / 100) + 'b.++}{@' + 'x'.repeat(n) + '}\n';
