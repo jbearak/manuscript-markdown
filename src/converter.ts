@@ -33,7 +33,7 @@ import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
-import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
+import { getDisplayWidth as displayWidthOf, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
@@ -17780,8 +17780,6 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
  *  pair with text around it, with its text as Word has it, and its forms */
 interface OddField { item: ContentItem & { type: 'citation' | 'math' }; text: string[] }
 
-// The longest that's read as it is
-const MAX_ODD_FIELD = 10_000;
 // What a field's text would need to hold for that: a mark of Markdown's,
 // CriticMarkup's, HTML's or math's, a line that starts a block or a blank
 // one, or a character that ends a line or that XML has none of
@@ -17838,8 +17836,8 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
 
 /** What export reads of Markdown `markdown`, a paper's body and its notes:
  *  its blocks, where its images, equations and citations are, and the rest
- *  of what it shows, without whitespace (`shown`), the images, embeds and
- *  includes in it (`files`), and each equation and citation, by its text
+ *  of what it shows, without whitespace (`shown`), the images, embeds,
+ *  includes and grid tables in it that a field may hold (`files`), and each equation and citation, by its text
  *  without what import writes in it */
 function fieldsRead(markdown: string, breaks = false): { shown: string; files: string; fields: Map<string, number> } {
   const files = documentEmbeds(markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
@@ -17852,6 +17850,7 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; files: s
         files.push(run.imageSrc ?? '');
       } else if (run.type === 'math' || run.type === 'citation') {
         shown.push('\0' + run.type);
+        if (run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) files.push(run.text);
         const text = fieldKey(run.text);
         fields.set(text, (fields.get(text) ?? 0) + 1);
       } else if (run.type === 'html_comment') shown.push('\0comment' + run.text);
@@ -17901,13 +17900,13 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     }
   };
   const form = (field: OddField) => plain.get(field) === 0 ? field.text : field.text.map(part => plainFieldText(part, field.item.type === 'math', plain.get(field)!));
-  // How plain each goes (see plainFieldText), 0 as it is. One too long to
-  // read as it is goes plain at once
-  const plain = new Map(fields.map(field => [field, field.text.some(part => part.length > MAX_ODD_FIELD) ? 3 : 0]));
+  // How plain each goes (see plainFieldText), 0 as it is
+  const plain = new Map(fields.map(field => [field, 0]));
   const keyOf = (field: OddField) => fieldKey(field.item.type === 'math' && field.item.display ? canonicalizeDisplayMathLatex(form(field)[0]) : form(field).join('; '));
   // What the paper shows with nothing odd in its fields: a letter for an
-  // equation, and a citation's keys alone
-  const expected = fieldsRead(writeWith(({ item, text }) => item.type === 'math' ? ['x'] : text.map(part => /-?@[^\s,;\]]+/.exec(part)?.[0] ?? '')), options?.breaks);
+  // equation, on two lines where that's how it goes under a heading (see
+  // headingEquationMarkdown), and a citation's keys alone
+  const expected = fieldsRead(writeWith(({ item, text }) => item.type === 'math' ? [item.display && /[\r\n$%]/.test(text[0]) ? 'x\ny' : 'x'] : text.map(part => /-?@[^\s,;\]]+/.exec(part)?.[0] ?? '')), options?.breaks);
   let asTheyAre: string | undefined;
   for (let round = 1; ; round++) {
     const markdown = writeWith(form), read = fieldsRead(markdown, options?.breaks);
@@ -17917,14 +17916,14 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     // something else, so they go as they are, if they bring no file in
     if (left.length === 0) return reads ? markdown : asTheyAre ?? markdown;
     if (round === 1 && read.files === expected.files) asTheyAre = markdown;
-    // Those export doesn't read as themselves, as one with a change of its
-    // own may not, or all, where another part of the paper reads otherwise
+    if (reads) return markdown;
+    // Those export doesn't read as themselves, or all, where another part of
+    // the paper reads otherwise
     const lost = left.filter(field => {
       const key = keyOf(field), count = read.fields.get(key) ?? 0;
       read.fields.set(key, count - 1);
       return count <= 0;
     });
-    if (reads && lost.every(({ text }) => text.some(part => criticPayloadRanges(part).length > 0))) return markdown;
     // And all at once after a few, as each could hide another
     if (round === 5) for (const field of left) plain.set(field, 3);
     else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);

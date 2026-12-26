@@ -532,6 +532,9 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
     ? (untracked ? '' : command) + '{' + latex + (endsInComment(latex) ? '\n' : '') + '}'
     : undefined;
   let latex = '';
+  // Whether it ends in a comment, which only its last piece can, as a line end
+  // goes after one that does, so none is read again
+  let inComment = false;
   for (const part of parts) {
     let piece: string | undefined;
     if (part.type === 'math') piece = part.content;
@@ -544,7 +547,7 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
       piece = oldLatex !== undefined && newLatex !== undefined ? oldLatex + newLatex : undefined;
     }
     if (piece === undefined) return undefined;
-    if (endsInComment(latex)) latex += '\n';
+    if (inComment) latex += '\n';
     // Match the private command by source position. A change with no
     // visible math generates no run, so counting output runs loses sync.
     if (changes && part.metadata) {
@@ -552,6 +555,7 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
       if (part.type === 'substitution') changes.set(latex.length + piece.indexOf(CRITIC_INSERTION_COMMAND), part);
     }
     latex += piece;
+    inComment = endsInComment(piece);
   }
   return latex;
 }
@@ -560,13 +564,21 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
  *  accepted, or rejected. */
 function equationViewLatex(parts: CriticMathPart[], accepted: boolean): string {
   let latex = '';
+  // The end of it, for a command that goes on from one piece to the next, and
+  // whether it ends in a comment, which only its last piece can, as a line end
+  // goes after one that does, so none is read again
+  let tail = '', inComment = false;
   for (const part of parts) {
     const piece = part.type === 'math' || part.type === 'highlight' ? part.content
       : part.type === 'substitution' ? (accepted ? part.newContent : part.oldContent)
         : part.type === (accepted ? 'addition' : 'deletion') ? part.content : '';
     // A newline ends a comment that would otherwise take what follows, and {}
     // a command that would otherwise run into a letter, as in {++\alpha++}x
-    if (piece) latex += (endsInComment(latex) ? '\n' : /\\[A-Za-z]+$/.test(latex) && /^[A-Za-z]/.test(piece) ? '{}' : '') + piece;
+    if (!piece) continue;
+    const apart = inComment ? '\n' : /\\[A-Za-z]+$/.test(tail) && /^[A-Za-z]/.test(piece) ? '{}' : '';
+    latex += apart + piece;
+    inComment = endsInComment((/(?<!\\)(?:\\\\)*\\$/.test(tail + apart) ? '\\' : '') + piece);
+    tail = (tail + apart + piece).slice(-99);
   }
   return latex;
 }
