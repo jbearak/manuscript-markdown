@@ -40,7 +40,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsInSpanlessBlock, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { htmlTagEnd, isWholeComment } from './inline-html-comments';
@@ -927,6 +927,9 @@ interface TextIndex {
   bracketed: number[];
   /** Where each > is, which can end a tag a run before leaves open */
   tagEnds: number[];
+  /** Where the last citation or equation starts with a > in its source,
+   *  which can end one left open in an attribute's value, or -1 */
+  sourceTagEnd?: number;
   /** Where each ] and [ of an equation's source is, and each @ that starts
    *  a key, which export's citation reads as it's written, though the index
    *  has the source as no syntax (see indexedText and
@@ -1094,6 +1097,12 @@ export class RunsAfter {
    *  open, as a link's URL's or an image's alt text's can */
   get endsTag(): boolean {
     return this.prefix.includes('>') || lowerBound(this.index.tagEnds, this.from) < this.index.tagEnds.length;
+  }
+
+  /** Whether a > in the source of a citation or an equation in these could,
+   *  past the [ or $ it starts with, which no name of an attribute has */
+  get endsValue(): boolean {
+    return this.from <= (this.index.sourceTagEnd ?? -1);
   }
 
   /** Whether the tag at `start` that `text`, the run before's, leaves open
@@ -1424,9 +1433,9 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // delimiter or an image's ! between the runs comes before. But not one
   // that goes on to its > in runs written with it with no delimiters
   // between, as one Word's runs split, a tag in Word's text as well.
-  if (after?.endsTag && text.includes('<')) {
+  if ((after?.endsTag || after?.endsValue) && text.includes('<')) {
     const open = OPEN_TAG_AT_END_RE.exec(text);
-    if (open && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
+    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*)?$/.test(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
       for (let i = open.index; i < text.length; i++) {
         if (text[i] !== '<' || !/[A-Za-z/]/.test(text[i + 1] ?? '')) continue;
         // But one of a tag that escapeSensitiveHtmlLikeTags writes as
@@ -10948,10 +10957,11 @@ const MATH_FENCE = '$'.repeat(2);
  *  group, so none after the equation pairs with it. A line of it that would
  *  end its paragraph is indented (see keepLinesInEquation), but not in the
  *  span its caller writes around it, a revision's or a comment's anchor's,
- *  where that holds it whole, as export reads the span's lines as one */
-function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): string {
-  const grouped = groupLoneBackticks(source);
-  const held = span === 'anchor' ? !grouped.includes('==}') : !!span && revisionSpanHolds('$' + grouped + '$', span);
+ *  where that holds it whole (see closersApart), as export reads the span's
+ *  lines as one, unless one starts code, HTML or a table (see linesHeld) */
+function inlineMathMarkdown(source: string, revision?: RevisionInfo, anchor = inAnchor): string {
+  const grouped = closersApart(groupLoneBackticks(source), revision);
+  const held = (!!revision || anchor) && !(anchor && grouped.includes('==}')) && linesHeld('$' + grouped + '$');
   return mathToItsEnd(held ? keepLinesInEquation(grouped, '$', true) : equationLines(grouped), latex => {
     // A $ at its end would run into the closing one, and a \ there, as in
     // a comment (% note), escape it
@@ -10960,9 +10970,26 @@ function inlineMathMarkdown(source: string, span?: RevisionInfo | 'anchor'): str
   });
 }
 
-/** The span an equation in a link, a highlight or emphasis goes in with it */
-function spanAround(item: ContentItem & { type: 'math' }): RevisionInfo | 'anchor' | undefined {
-  return item.revision ?? (inAnchor ? 'anchor' : undefined);
+/** An equation's `latex` in a span of `revision`, with a space in each
+ *  closer of the span in it, where neither the revision's own span nor a
+ *  substitution can hold it (see wrapWithRevision), as with a ++} and a ~~}
+ *  in it. LaTeX reads no space there, nor in a comment (% note). */
+function closersApart(latex: string, revision?: RevisionInfo): string {
+  if (!revision || revisionSpanHolds('$' + latex + '$', revision)) return latex;
+  return latex.replace(revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + ' }');
+}
+
+/** Whether a span can hold the lines of `markdown`, an equation or a
+ *  citation, as they are: not where one starts code, HTML or a table that
+ *  goes on to its last, in which export opens no span, so another after it
+ *  in the paragraph would be text. Nor one with a backtick, which pairs with
+ *  one in such another, where export reads a line of it as no equation's, nor
+ *  one whose last line is a quote's, which export ends before the next line.
+ *  Inline math's second line can make a table of the text before it, which
+ *  isn't known here. A heading ends at its line, so the next starts a block. */
+function linesHeld(markdown: string): boolean {
+  return !markdown.includes('\n') || !/`|\n {0,3}>[^\n]*$/.test(markdown) && !endsInSpanlessBlock((linesIn === 'heading' ? '# x ' : 'x ') + markdown + ' x')
+    && !TABLE_DELIMITER_ROW.test(markdown.split('\n', 2)[1]);
 }
 
 /** An equation as `write` writes its `latex` between its fences, with each $
@@ -10976,10 +11003,11 @@ function mathToItsEnd(latex: string, write: (latex: string) => string): string {
 
 /** Display math of `latex` between its fences, as its own lines, those
  *  that would end its paragraph indented (see keepLinesInEquation), but in
- *  a CriticMarkup span (`inSpan`), whose lines export reads as one (see
- *  preprocessCriticMarkup), where none ends it. */
-function displayMathBlock(latex: string, inSpan = false): string {
-  return mathToItsEnd(canonicalizeDisplayMathLatex(latex), lines => MATH_FENCE + '\n' + keepLinesInEquation(lines, '', inSpan) + '\n' + MATH_FENCE);
+ *  a CriticMarkup span, `span`, whose lines export reads as one (see
+ *  preprocessCriticMarkup), where none ends it (see inlineMathMarkdown). */
+function displayMathBlock(latex: string, span?: RevisionInfo | 'highlight'): string {
+  const lines = canonicalizeDisplayMathLatex(latex), apart = span === 'highlight' ? lines : closersApart(lines, span);
+  return mathToItsEnd(apart, lines => MATH_FENCE + '\n' + keepLinesInEquation(lines, '', !!span && linesHeld(MATH_FENCE + '\n' + lines + '\n' + MATH_FENCE)) + '\n' + MATH_FENCE);
 }
 
 /** A display equation that's all of a heading, which a line end would end,
@@ -11055,7 +11083,7 @@ function goesOnFromEquation(next: ContentItem | undefined): boolean {
 /** Display math of `latex`, in a span of `rev` where it has one (see
  *  wrapWithRevision), its lines as written there (see displayMathBlock) */
 function revisedDisplayMathBlock(latex: string, rev?: RevisionInfo, highlight?: string): string {
-  const block = displayMathBlock(latex, true);
+  const block = displayMathBlock(latex, rev ?? 'highlight');
   // A highlight, in a span whose lines export reads as one, as a revision's,
   // and a color but the default after it, as {==...=={red}==}; but not with
   // a revision, or around a span of the equation's own or a ==} that would
@@ -11109,8 +11137,11 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   // A directive is one at any indent, and in a span, but not after an empty group
   const lines = latex.split('\n').map((line, k) => (k > 0 || !end) && linesIn !== 'cell' && (inSpan || !COMMENT_IN_PARAGRAPH.test(line) || holdsDirective(line)) ? line.replace(inSpan ? FILE_LINE : INCLUDE_LINE, space => space + '{}') : line);
   // Export takes a note's definition and a grid table out before it reads
-  // the span, the table at any indent a list's text can have
-  if (inSpan) return lines.map((line, k) => (k > 0 || !end) && startsBeforeParagraphs(line) ? (/^ *\+/.test(line) ? '{}' : '    ') + line : line).join('\n');
+  // the paragraph or a span, the table at any indent a list's text can have
+  for (let k = end ? 1 : 0; k < lines.length; k++) {
+    if (linesIn !== 'cell' && startsBeforeParagraphs(lines[k])) lines[k] = (/^ *\+/.test(lines[k]) ? '{}' : '    ') + lines[k];
+  }
+  if (inSpan) return lines.join('\n');
   // The lines export's block parse reads: each from a line on through the
   // line ends a CriticMarkup span holds, which it reads as the span's, one
   // line (see preprocessCriticMarkup), by the index of its first. Spans as
@@ -11134,7 +11165,7 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
     if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
-      || startsBeforeParagraphs(line) || typeof linesIn === 'object' && linesIn.indent && STARTS_LIST_ITEM.test(line)
+      || typeof linesIn === 'object' && linesIn.indent && STARTS_LIST_ITEM.test(line)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
   return lines.join('\n');
@@ -11825,7 +11856,7 @@ function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabel
  *  comes after, which would end its paragraph, is a space, and in a heading
  *  each is, but not in the span its caller writes around it, a revision's or
  *  a comment's anchor's (`anchor`), whose lines export reads as one, as an
- *  equation's (see inlineMathMarkdown), but for the line of an embed or an
+ *  equation's (see inlineMathMarkdown, linesHeld), but for the line of an embed or an
  *  include, and one that makes a table of the line before. The
  *  closer of such a span in its text, as a ==} in an anchor, which would end
  *  the span, is escaped. */
@@ -11834,7 +11865,7 @@ function citationText(item: ContentItem & { type: 'citation' }, anchor = inAncho
   if (anchor) text = text.replace(/==\}/g, '==\\}');
   if (item.revision) text = text.replace(item.revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + '\\}');
   if (!text.includes('\n')) return text;
-  const held = anchor || !!item.revision;
+  const held = (anchor || !!item.revision) && linesHeld(text);
   if (!held && linesIn === 'heading') return text.replace(/\n+/g, ' ');
   return text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (startsBeforeParagraphs(line) || (held
     ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
@@ -12005,7 +12036,7 @@ function renderHighlightGroup(
     } else if (item.type === 'footnote_ref') {
       inner += footnoteRefText(item, noteLabels);
     } else if (item.type === 'math') {
-      inner += inlineMathMarkdown(item.latex, spanAround(item));
+      inner += inlineMathMarkdown(item.latex, item.revision);
       mathEnd = inner.length;
     } else if (item.type === 'citation') {
       inner += citationText(item);
@@ -12071,7 +12102,7 @@ function substitutionItemText(item: SubstitutionItem, precedingText: string, not
   if (item.type === 'citation') return citationText(item);
   // In the substitution's span
   return item.display
-    ? displayMathBlock(item.latex, true)
+    ? displayMathBlock(item.latex, item.revision ?? 'highlight')
     : inlineMathMarkdown(item.latex, item.revision);
 }
 
@@ -12722,7 +12753,8 @@ type InlineRangeOpts = {
 /** A segment's runs from the start of a paragraph to `end` as text, by
  *  `end`: their text, with anything else as a character that is no syntax,
  *  but an equation in its dollar signs, which can close math before it,
- *  with an == where its LaTeX has one (see indexedText). One
+ *  with an == where its LaTeX has one, and a citation's of either (see
+ *  indexedText). One
  *  serves each run's runsAfter, which would take time in the square of the
  *  runs each to build its own, and each starts at its paragraph, where one
  *  from the segment's start took time in the square of the paragraphs, or
@@ -12761,10 +12793,11 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
           && (spaceAt(j - 1) || latex[j - 1] === '-' && spaceAt(j - 2))) (math['@'] ??= []).push(source + j);
       }
     };
-    let text = '';
+    let text = '', sourceTagEnd = -1;
     for (let k = first; k < end; k++) {
       offsets.push(text.length);
       const item = segment[k];
+      if (item.type === 'math' && item.latex.includes('>') || item.type === 'citation' && item.pandocKeys.some(key => key.includes('>'))) sourceTagEnd = text.length;
       if (item.type === 'footnote_ref' || item.type === 'citation') bracketed.push(text.length);
       // After its $ or $$, and the == of a highlight and the [ of a link
       // (see indexedText)
@@ -12782,6 +12815,7 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     let laterEquals = -1;
     for (let k = first; k < end; k++) if (marks?.has(k)) laterEquals = offsets[k + 1 - first];
     const index = indexText(text, new Set(offsets), bracketed, laterEquals, comments);
+    index.sourceTagEnd = sourceTagEnd;
     if (math[']']) index.math = { closers: math[']'], ats: math['@'] ?? [], openers: math['['] ?? [] };
     byEnd.set(end, cached = { length: segment.length, first, offsets, index, items: segment.slice(first, end) });
   }
@@ -12820,6 +12854,9 @@ function indexedText(item: ContentItem): string {
   }
   // A linked note reference's link goes around it, as a link's below
   if (item.type === 'footnote_ref' && item.href) return '[\uFFFC](' + formatHrefForMarkdown(item.href) + ')';
+  // A citation's $ and ==, which Markdown has as they are, and which one
+  // before it pairs with
+  if (item.type === 'citation') return '\uFFFC' + item.pandocKeys.join('; ').replace(/[^=$]/g, '\uFFFC');
   if (item.type !== 'text') return '\uFFFC';
   // A link's text in its brackets, whose ] closes a citation before it
   // and whose URL's $ closes math, even where it's written as its URL
@@ -12973,7 +13010,7 @@ function emphasisGroup(
   for (let g = start; g < groupEnd; g++) {
     const item = segment[g];
     if (item.type === 'math') {
-      text += inlineMathMarkdown(item.latex, spanAround(item));
+      text += inlineMathMarkdown(item.latex, item.revision);
       mathEnd = text.length;
     } else if (item.type === 'text') {
       // Inner formatting per item, all but the bold or italic around the group
@@ -13184,7 +13221,7 @@ function linkGroup(
       for (let i = start + items.length, item = inLink(i); item && !(item.type === 'text' && item.text === '\\\n'); item = inLink(++i)) {
         line += item.type === 'image' ? pictureMarkdown(item, imageFormatMapping)
           : item.type === 'footnote_ref' ? footnoteRefText(item, noteLabels)
-          : item.type === 'math' ? inlineMathMarkdown(item.latex, spanAround(item)) : wrapWithFormatting(item.text, item.formatting);
+          : item.type === 'math' ? inlineMathMarkdown(item.latex, item.revision) : wrapWithFormatting(item.text, item.formatting);
       }
       if (startsBlockLine(line)) break;
     }
@@ -13206,7 +13243,7 @@ function linkGroup(
   // A note reference or an equation in its highlight, which Word shows on it
   const highlightedText = (item: LinkItem & { type: 'footnote_ref' | 'math' }): string => {
     const color = highlightColorOf(item);
-    const own = item.type === 'math' ? inlineMathMarkdown(item.latex, spanAround(item)) : footnoteRefText(item, noteLabels);
+    const own = item.type === 'math' ? inlineMathMarkdown(item.latex, item.revision) : footnoteRefText(item, noteLabels);
     return color ? wrapHighlight(own, color) : own;
   };
   const itemText = (k: number, after: RunsAfter): string => {
@@ -13482,7 +13519,7 @@ function renderInlineRange(
       // Check if this inline math is between bold/italic text items that share
       // formatting. If so, the caller (text rendering below) already handled it
       // as part of a formatting group. If not, emit standalone.
-      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || mathToItsEnd(item.latex, latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex, item.revision);
+      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || mathToItsEnd(closersApart(item.latex, item.revision), latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex, item.revision);
       if (item.display) out += wrapWithRevision(mathText, item.revision);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
@@ -13629,7 +13666,7 @@ function renderInlineRange(
             j = link.end;
             continue;
           }
-          [anchorText, anchorSpan] = appendRevised(anchorText, inlineMathMarkdown(seg.latex, 'anchor'), seg, anchorSpan);
+          [anchorText, anchorSpan] = appendRevised(anchorText, inlineMathMarkdown(seg.latex, seg.revision, true), seg, anchorSpan);
           if (!seg.revision) anchorMathEnd = anchorText.length;
           j++;
           continue;
@@ -13893,7 +13930,7 @@ function renderInlineRangeWithIds(
         continue;
       }
 
-      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || mathToItsEnd(item.latex, latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex, item.revision);
+      const mathText = item.display ? (opts?.heading && headingEquationAt(segment, i)) || mathToItsEnd(closersApart(item.latex, item.revision), latex => MATH_FENCE + '\n' + latex + '\n' + MATH_FENCE) : inlineMathMarkdown(item.latex, item.revision);
       if (item.display) out += wrapWithRevision(mathText, item.revision);
       else {
         [out, lastSpan] = appendRevised(out, mathText, item, lastSpan);
@@ -15572,9 +15609,10 @@ function detachedTableHtml(html: string): string | undefined | null {
   if (unread) return null;
   const detached = out.join('\n').trim();
   // An image or a table in it, which Word showed none of beside the table,
-  // and would show out of the table's block, so all of it goes in a comment
+  // and would show out of the table's block, so all of it goes in a comment,
+  // a space for each mark of one, as what's around it could make another
   if (/<(?:img|table)[\s/>]/i.test(outsideComments(detached))) {
-    return '<!-- HTML around the table:\n' + html.replace(/<!--|--!?>/g, '').trim() + '\n-->';
+    return '<!-- HTML around the table:\n' + html.replace(/<!--|--!?>/g, ' ').trim() + '\n-->';
   }
   return detached || undefined;
 }

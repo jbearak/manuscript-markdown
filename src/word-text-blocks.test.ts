@@ -92,7 +92,7 @@ test('an equation whose lines go on in its paragraph comes back the same', async
     '> A $x\n> \t\t- y$ b\n', '- a\n\n  > A $x\n  > \t- y$ b\n', '+--------------+\n| A $x         |\n|   <!-- c --> |\n| y$ b         |\n+--------------+\n',
     'A $a|b\n-|-$ b.\n', '$$\nx\n    <!-- c -->\ny\n$$\n', '$$\nx % costs $5, or $6 y\n= z\n$$\n', '+---------+-----+\n| A $x    | b   |\n| - y$ b  | c   |\n+---------+-----+\n',
     // A list item's or a heading's, in a span, whose lines export reads as one
-    ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}', '{++$x\n<!-- c -->$++}'].map(span => start + 'A ' + span + ' b\n')),
+    ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}'].map(span => start + 'A ' + span + ' b\n')),
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
 }, 60_000);
 
@@ -147,12 +147,14 @@ test('a citation\'s text ends no comment\'s anchor', async () => {
 
 test('a citation over lines in a tracked change or a comment\'s anchor comes back the same', async () => {
   for (const markdown of [
-    '- a\n  - {++[see @a, p. 3\n    now]++}\n', 'A {++[see @a, p. 3\n- now]++} b.\n', 'A {==[see @a, p. 3\n> now]==}{>>n<<} b.\n', '# A {++[see @a, p. 3\n# now]++} b\n',
+    '- a\n  - {++[see @a, p. 3\n    now]++}\n', 'A {++[see @a, p. 3\n- now]++} b.\n', '# A {++[see @a, p. 3\n# now]++} b\n',
     'A {++*b* ==[see @a, p. 3\n\nnow]==++} b.\n',
   ]) {
     const { markdown: back } = await convertDocx(await exported(markdown));
     expect(back.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(markdown);
   }
+  // But for a last line that reads as a quote's, which would end the paragraph
+  expect((await convertDocx(await exported('A {==[see @a, p. 3\n> now]==}{>>n<<} b.\n'))).markdown).toContain('A {==[see @a, p. 3 > now]==}{>>n<<} b.\n');
 });
 
 test('a character XML has none of is no mark of import\'s own', async () => {
@@ -240,4 +242,50 @@ test('a comment with a grid table\'s placeholder of another export is a comment'
   const comment = '<!-- MANUSCRIPT_GRID_TABLE:' + Buffer.from(JSON.stringify({ rows: [{ cells: [{ text: '![S](s.png)' }] }] })).toString('base64') + ' -->';
   expect((await readsAfter(await exported('A.\n\n' + comment + '\n\nB.\n'))).files).toEqual([]);
   expect((await convertDocx(await exported('A.\n\n' + comment + '\n\nB.\n'))).markdown).toBe('A.\n\n' + comment + '\n\nB.\n');
+});
+
+test('an equation or a citation in a change stays in it after one whose last lines are HTML, code or a table', async () => {
+  const cite = '[see @a, p. 3 now]', image = 'q\n\n![S](s.png)\n\nr';
+  for (const [first, second] of [['$x$', '$y$'], ['$x$', cite], [cite, '$y$']]) for (const block of ['<div>\nz', '<!-- c -->', '```\nz', '\n    z', 'a|b\n-|-\nz|', 'z`', '> z']) {
+    for (const paper of ['A {++' + first + '++} b {--' + second + '--} c\n', '- A {==' + first + '==}{>>n<<} b {++' + second + '++} c\n']) {
+      const text = 'q\n' + block, json = (line: string) => xmlText(JSON.stringify(line).slice(1, -1));
+      const docx = await edited(await exported(paper), 'word/document.xml', xml => xml.replace(/(<m:t(?: [^>]*)?>)([xy])<\/m:t>/g, (_run, open: string, name: string) => open + xmlText(name === 'x' ? text : image) + '</m:t>')
+        .replace('&quot;suffix&quot;:&quot;', start => start + json(first === cite ? text : image)));
+      const back = await readsAfter(docx);
+      expect({ paper, block, ...back }).toEqual({ paper, block, markdown: back.markdown, files: [] });
+      const count = async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).match(/<m:oMath>|ZOTERO_ITEM/g)?.length;
+      expect({ paper, block, count: await count(await exported(back.markdown)) }).toEqual({ paper, block, count: await count(docx) });
+    }
+  }
+}, 60_000);
+
+test('text that leaves a mark open pairs it with none in a citation or an equation after it', async () => {
+  for (const [open, close] of [['==a', 'b=='], ['$a', 'b$'], ['<b title="', '">']]) for (const [paper, latex] of [['A QQ [see @a, p. 3 now] c\n', false], ['# A QQ {++[see @a, p. 3 now]++} c\n', false], ['A QQ $x$ c\n', true]] as [string, boolean][]) {
+    const text = close + (latex ? ' ![S](s.png)' : ' <img src="s.png">');
+    const back = await readsAfter(await edited(await exported(paper), 'word/document.xml', xml => xml.replace('QQ', () => xmlText(open)).replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + xmlText(text) + '</m:t>')
+      .replace('&quot;suffix&quot;:&quot;', start => start + xmlText(JSON.stringify(text).slice(1, -1)))));
+    expect({ paper, open, ...back }).toEqual({ paper, open, markdown: back.markdown, files: [] });
+    expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(latex ? /<m:oMath>/ : /ZOTERO_ITEM/);
+  }
+  // But not a < that starts no tag up to one in an equation
+  const paper = 'If x <n and $y > 2$, or p <b [see @a, p. >3].\n';
+  expect((await convertDocx(await exported(paper))).markdown).toContain(paper);
+});
+
+test('an equation in a change with a closer of each span that could hold it stays in it', async () => {
+  for (const [paper, latex] of [['A {++$x$++} b\n', 'q % ++}~~} ![S](s.png)'], ['A {--$x$--} b\n', 'q % --}~> ![S](s.png)'], ['A {~~q~>$x$~~} b\n', 'q % ~~}++} ![S](s.png)'], ['{++$$\nx\n$$++}\n\nb\n', 'q % ++}~~} ![S](s.png)'], ['A {=={++$x$++}==}{>>n<<} b\n', '% ++}~~}']]) {
+    const back = await readsAfter(await edited(await exported(paper), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + xmlText(latex) + '</m:t>')));
+    expect({ paper, ...back }).toEqual({ paper, markdown: back.markdown, files: [] });
+    expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(/<m:oMath>/);
+  }
+});
+
+test('HTML in a comment by its table ends it nowhere, whatever comments are in it', async () => {
+  const docx = await exported('<div>\n<table>\n<tr><td>abc</td></tr>\n</table>\n</div>\n');
+  for (const after of ['<!-- x ---->>\n<!<!---- embed: s.csv --<!-->\n<img src="s.png">', '<p title="--<!-->">x</p>\n![S](s.png)\n<img src="s.png">']) {
+    const stored = await edited(docx, 'docProps/custom.xml', xml => xml.replace(/\\n&lt;\/div(?:&gt;|>)/, end => xmlText(JSON.stringify('\n' + after).slice(1, -1)) + end));
+    const back = await readsAfter(await edited(stored, 'word/document.xml', xml => xml.replace(/<w:r>(?:(?!<w:r>)[^])*abc<\/w:t><\/w:r>/, run => '<w:ins w:id="90" w:author="A" w:date="2024-01-01T00:00:00Z">' + run + '</w:ins>')));
+    expect({ after, ...back }).toEqual({ after, markdown: back.markdown, files: [] });
+    expect(back.markdown.match(/-->/g)).toHaveLength(1);
+  }
 });

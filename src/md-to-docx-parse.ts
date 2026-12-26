@@ -859,6 +859,15 @@ export function startsHtmlBlock(text: string): boolean {
   return citationTextMd.parse(text, {})[0]?.type === 'html_block';
 }
 
+/** Whether the last line of Markdown `text` is in a block in which export
+ *  opens no CriticMarkup span, code, HTML or a table (see criticSpans), as it
+ *  reads the blocks before it joins the lines of any span */
+export function endsInSpanlessBlock(text: string): boolean {
+  citationTextMd ??= createMarkdownIt();
+  const end = text.split('\n').length;
+  return citationTextMd.parse(text, {}).some(({ type, map }) => (type === 'html_block' || type === 'fence' || type === 'code_block' || type === 'table_open') && map?.[1] === end);
+}
+
 /** Whether Markdown `line`, after a paragraph's line and before `next`,
  *  ends the paragraph as export reads it: starts a block of its own, as a
  *  list's first item, a quote or a code fence, or a table whose delimiter
