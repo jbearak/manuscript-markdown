@@ -27,7 +27,7 @@ export interface PreprocessedBlocks {
 export function preprocessBlocks(markdown: string, inNote = false): PreprocessedBlocks {
   const grid = preprocessGridTablesWithSourceMap(markdown);
   const quotes = deLazifyBlockquotesWithLines(grid.output);
-  const containers: ContainerOptions = { lazy: inNote ? [] : endedParagraphs(grid.output, quotes).after, inNote };
+  const containers: ContainerOptions = { lazy: inNote ? [] : endedParagraphs(grid.output, quotes).after, inNote, withoutYaml: true };
   const latex = wrapBareLatexEnvironmentsWithLines(quotes.output, containers);
   return { deLazified: quotes.output, containers, output: latex.output, lines: latex.lines.map(line => grid.lines[quotes.lines[line]]) };
 }

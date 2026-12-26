@@ -431,6 +431,53 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(growthOverSixteenfold(n => { const md = text(n); return fastestRun(() => wrapBareLatexEnvironments(md)); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
 	}, 60_000);
 
+	const afterOpener = (equation: string, before = 'Use `<!--` here.', after = '') => before + '\n\n\\begin{equation}\n' + equation + '\n\\end{equation}\n\n<!-- c -->\n' + after;
+
+	test.each([
+		['with inequalities on both sides of a command', 'x<y \\implies y>x', undefined, ''],
+		['with an interval, in a paper that defines a link', 'x \\in [0, 1]', undefined, '\n[source]: https://example.org\n'],
+		['after its end in code', 'x', '- End with `\\end{equation}`.\n- Use `<!--` here.', ''],
+		['after an end that none starts', 'x', 'Write \\end{equation}\n- first.\n\nUse `<!--` here.', ''],
+		['after display math before a quotation mark', 'x', display + 'y' + display + '\n\u00AB Ainsi \u00BB.\n\nUse `<!--` here.', ''],
+		['after a byte order mark', 'x', '\uFEFFUse `<!--` here.', ''],
+		['with a range before a condition', '\\begin{cases} 1 & a<x \\\\ 0 & x>b \\end{cases}', undefined, ''],
+		['after a sample of one', 'x', '```latex\n\\begin{equation}\ny\n\\end{equation}\n```\n\nUse `<!--` here.', ''],
+		['after a sample of display math', 'x', '```\n' + display + '\ny\n' + display + '\n```\n\nUse `<!--` here.', ''],
+		['after one commented out', 'x', '<!--\n\\begin{equation}\ny\n\\end{equation}\n-->\n\nUse `<!--` here.', ''],
+	] as [string, string, string | undefined, string][])('is wrapped %s', (_what, equation, before, after) => {
+		const md = afterOpener(equation, before, after);
+		const whole = '\\begin{equation}\n' + equation + '\n\\end{equation}';
+		expect(wrapBareLatexEnvironments(md)).toBe(md.replace('\n\n' + whole, () => '\n\n' + display + whole + display));
+	});
+
+	test.each([
+		['a highlight with an = in it', '==x = 1=={yellow}', ''],
+		['a link by its label', 'n = 12 \\quad \\text{(see [data][source])}', '\n[source]: https://example.org\n'],
+		['an image by its label', 'P(\\text{![heads][coin]}) = 1/2', '\n> [Coin]: sample.png\n'],
+		['a link that is its label', 'n = 12 \\quad \\text{(see [source])}', '\n[source]: https://example.org\n'],
+		['a tag', 'x <b class="y"> z', ''],
+	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
+		const md = afterOpener(equation, undefined, after);
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
+	test('stays in a comment the browser reads from a list item, whose block ends there', () => {
+		const md = afterOpener('x', '- <!-- a\n<iframe src="x"></iframe> -->\n\nUse `<!--` first.');
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
+	test('stays in a comment the browser reads where export has taken the YAML before two rules out', () => {
+		const md = '\n---\n<p>Methods</p>\n<!-- old\n\n---\n\n' + env + '\n\n<hr>\n-->\n\nResults.\n';
+		expect(preprocessBlocks(md).output).toBe(md);
+	});
+
+	test('is found in time linear in the math on a line', () => {
+		for (const math of [display + 'x' + display, '\\begin{pmatrix}x\\end{pmatrix}']) {
+			const time = (n: number) => { const text = '```html\n<table>' + ('<tr><td>' + math + '</td></tr>').repeat(n) + '</table>\n\n```\n\n' + afterOpener('x'); return fastestRun(() => wrapBareLatexEnvironments(text)); };
+			expect(growthOverSixteenfold(time, 2_000)).toBeLessThan(GROWTH_LIMIT);
+		}
+	}, 60_000);
+
 	test('is found in time linear in a tag\'s name before inline math', () => {
 		const time = (n: number) => { const text = 'p <' + 'a'.repeat(n) + '/> $x$\n\np <!-- q\n\n' + env + '\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
 		expect(growthOverSixteenfold(time, 4_000)).toBeLessThan(GROWTH_LIMIT);

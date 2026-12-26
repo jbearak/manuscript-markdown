@@ -35,6 +35,8 @@ export interface MarkdownRegions {
 	/** With `literalHtml`, the HTML blocks it holds true of, each its own,
 	 *  sorted, as two may touch */
 	literalHtmlRegions: HtmlBlockRegion[];
+	/** With `html`, each HTML block, though one is right after another */
+	htmlBlockRegions: CodeRegion[];
 	listRegions: CodeRegion[];
 	/** With `includeLists`, each list item that no other holds, sorted, and
 	 *  the start of each block in a list item that the item's end closes, not
@@ -550,6 +552,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 		// In the order of the tokens, which is the text's, as no HTML block
 		// holds another
 		literalHtmlRegions,
+		htmlBlockRegions,
 		listRegions: options?.includeLists ? mergeRegions(listRegions) : [],
 		outerItemRegions,
 		itemClosedStarts,

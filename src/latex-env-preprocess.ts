@@ -16,6 +16,7 @@
 import { frontmatterRange } from './frontmatter';
 import MarkdownIt from 'markdown-it';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
+import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, type ContainedParagraph } from './code-regions';
 import { exportsLiterally } from './html-blocks';
@@ -68,7 +69,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// export writes as text, as a <pre> or a <div>, but not one it reads
 	// tables from, in which it reads an environment as display math (see
 	// markWrappedLatexBlocks in md-to-docx.ts)
-	const { codeRegions, blockCodeRegions, literalHtmlRegions, htmlRegions, inlineBlocks, containedParagraphs } = computeMarkdownRegions(text, { html: 'all', literalHtml: exportsLiterally, inlineBlocks: true, containedParagraphs: true });
+	const { codeRegions, blockCodeRegions, literalHtmlRegions, htmlBlockRegions, inlineBlocks, containedParagraphs } = computeMarkdownRegions(text, { html: 'all', literalHtml: exportsLiterally, inlineBlocks: true, containedParagraphs: true });
 	for (const r of codeRegions) {
 		zones.push({ start: r.start, end: r.end });
 	}
@@ -183,7 +184,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		}
 	}
 
-	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, htmlBlocks: htmlRegions, codeBlocks: blockCodeRegions };
+	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, htmlBlocks: htmlBlockRegions, codeBlocks: blockCodeRegions };
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
@@ -255,6 +256,9 @@ export interface LineSpan {
 export interface ContainerOptions {
 	lazy?: LineSpan[];
 	inNote?: boolean;
+	/** Whether the text is without the paper's YAML, as export has it, whose
+	 *  first two rules are none */
+	withoutYaml?: boolean;
 }
 
 /** `text` with each of `replacements`, in order, and `mark` before each,
@@ -328,7 +332,7 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	const replacements = decide(byMain, environments);
 	if (!inComments) return replacements;
 	for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
-	const hidden = equationsHiddenByOpener(text, comments, notComments, htmlBlocks, codeBlocks, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
+	const hidden = equationsHiddenByOpener(text, comments, notComments, htmlBlocks, codeBlocks, fences, units, inContainer, options.withoutYaml ? 0 : frontmatterRange(text)?.bodyStart ?? 0).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
 	if (hidden.length === 0) return replacements;
 	const [allByMain, all] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
 	const added = decide(allByMain, all);
@@ -394,13 +398,12 @@ function unusedPair(text: string): string | undefined {
  *  line, or one in a plain paragraph, up to the blank lines around it (see
  *  isPlainParagraph). At any other, the preview may start an HTML block where
  *  export doesn't, whose comment goes on in the browser, up to an --> that
- *  only its reading of the rest finds. */
-function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[]): (before: number) => boolean {
+ *  only its reading of the rest finds. `body` is where the YAML ends. */
+function openersAreText(text: string, body: number, htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[]): (before: number) => boolean {
 	const blank = /\n[ \t]*(?=\n)/g, blanks = /(?:[ \t]*\n)*/y;
 	// The paragraph an opener is in, or a # heading's line, which ends there,
 	// and the blank line after it. The first can be right after the YAML, which
 	// the preview's text has
-	const body = frontmatterRange(text)?.bodyStart ?? 0;
 	let start = 0, after = body, blankAt = 0, isPlain: boolean | undefined;
 	// The next <!--, the end of the first --> after it, the last mark up to
 	// that which could have it read otherwise, and the end of its line
@@ -453,7 +456,7 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
  *  ~ or tag out of its code spans, each of one backtick on either side on a
  *  line */
 function isPlainParagraph(text: string): boolean {
-	const words = text.replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd(), tag = words.search(/<(?!!--)[A-Za-z/!?]/);
+	const words = text.replace(/^\uFEFF/, '').replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd(), tag = words.search(/<(?!!--)[A-Za-z/!?]/);
 	return !/[$`\\{}~\t]/.test(words) && (tag === -1 || !words.includes('>', tag))
 		&& words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) {1,4})?(?!\d{1,9}[.)](?: |$)|[*_][*_ ]*(?: |$))[^\s>#\-+=:<&[]/.test(line));
 }
@@ -461,16 +464,29 @@ function isPlainParagraph(text: string): boolean {
 /** Where display math or an environment of `text`, those in `fences` or not,
  *  first has a line right after it that doesn't start as text does, which can
  *  start a block, as an HTML one or a list, to the preview alone, whose math
- *  ends the paragraph it's in. What's after that can read otherwise there. */
-function blockAfterMath(text: string, fences: readonly FenceZone[]): number {
-	const TEXT_LINE = /\n(?: {0,3}[\p{L}"'(\u201C\u2018$\\]|[ \t]*(?:\n|$))/uy;
-	const isText = (end: number) => {
-		TEXT_LINE.lastIndex = text.indexOf('\n', end);
-		return TEXT_LINE.lastIndex === -1 || text.indexOf('\n', end) === -1 || TEXT_LINE.test(text);
+ *  ends the paragraph it's in. What's after that can read otherwise there.
+ *  None that's in one of `blocks`, the code and HTML blocks, or that ends a
+ *  code span, is math. */
+function blockAfterMath(text: string, fences: readonly FenceZone[], blocks: ReadonlyArray<readonly Zone[]>): number {
+	const TEXT_LINE = /\n(?: {0,3}[\p{L}\p{Pi}\p{Pf}"'(\u201A\u201E\u300C\u300E$\\]|[ \t]*(?:\n|$))/uy;
+	const textLines = () => {
+		// The end of the line the last `end` is in, as many can be in one
+		let lineEnd = -1;
+		return (end: number) => {
+			if (text[end] === '`' || blocks.some(zones => zones[firstEndingAfter(zones, end - 1)]?.start < end)) return true;
+			if (lineEnd < end) lineEnd = (text.indexOf('\n', end) + 1 || text.length + 1) - 1;
+			TEXT_LINE.lastIndex = lineEnd;
+			return lineEnd === text.length || TEXT_LINE.test(text);
+		};
 	};
-	const math = fences.find(({ end }) => !isText(end))?.end ?? Infinity;
-	for (const { index, 0: { length } } of text.matchAll(/\\end\{[^{}\n]*\}/g)) {
+	let isText = textLines();
+	const math = fences.find(({ end }) => !isText(end))?.end ?? Infinity, begun = new Set<string>();
+	isText = textLines();
+	for (const { index, 0: { length }, 1: kind, 2: name } of text.matchAll(/\\(begin|end)\{([^{}\n]*)\}/g)) {
 		if (index > math) break;
+		// An \end{} alone is none's
+		if (kind === 'begin') begun.add(name);
+		if (kind === 'begin' || !begun.has(name)) continue;
 		const fence = fences[firstEndingAfter(fences, index)];
 		if (!(fence && fence.start <= index) && !isText(index + length)) return index;
 	}
@@ -478,9 +494,34 @@ function blockAfterMath(text: string, fences: readonly FenceZone[]): number {
 }
 
 /** What reads as more than text in an environment that isn't math: a blank
- *  line, a note's or a citation's mark, a comment's range, a value, a
- *  highlight, struck text, a link, an address, code or a tag */
-const MORE_THAN_TEXT = /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{<|==[^=]+==|~~|\]\(|:\/\/|`|<[/!?]?[A-Za-z][^<>]*>/;
+ *  line, a note's or a citation's mark, a comment's range, a value, struck
+ *  text, a link, an address or code */
+const MORE_THAN_TEXT = /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{<|~~|\]\(|:\/\/|`|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>|<!/;
+const TAG_AT = new RegExp(HTML_OPEN_CLOSE_TAG_RE.source.replace(/^\^/, ''), 'y');
+
+/** Whether an environment that isn't math, `source`, reads as more than text
+ *  (see MORE_THAN_TEXT): as a highlight, a tag, or a link by its label too,
+ *  where `isLabel` says it's one */
+function isMoreThanText(source: string, isLabel: (label: string) => boolean): boolean {
+	const highlight = source.indexOf('=='), instruction = source.indexOf('<?');
+	if (MORE_THAN_TEXT.test(source) || highlight !== -1 && source.includes('==', highlight + 2) || instruction !== -1 && source.includes('?>', instruction)) return true;
+	for (const { index } of source.matchAll(/<\/?[A-Za-z]/g)) {
+		TAG_AT.lastIndex = index;
+		if (TAG_AT.test(source)) return true;
+	}
+	for (const [, label] of source.matchAll(/\[([^[\]]+)\]/g)) if (isLabel(label)) return true;
+	return false;
+}
+
+/** Whether a label is of a link that a line of `text` may define, wherever it
+ *  is, looked for where one is first asked for */
+function linkLabels(text: string): (label: string) => boolean {
+	let labels: Set<string> | undefined;
+	return label => {
+		labels ??= new Set(Array.from(text.matchAll(/^(?:[ \t>*+-]|\d{1,9}[.)])*\[([^[\]]+)\]:/gm), ([, label]) => normalizeReference(label)));
+		return labels.size > 0 && labels.has(normalizeReference(label));
+	};
+}
 
 /**
  * The environments of `text` in a zone of `comments`, from a <!-- to the
@@ -496,14 +537,14 @@ const MORE_THAN_TEXT = /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{<|==[^=]+==|~~|\]\(|:\
  * so it's no heading's text, and no line before it goes on in it. In no quote
  * or list item, of `inContainer`, nor where two dollar signs, of `fences`,
  * have no others or have a blank line between. Nor one with two in it, or
- * with what's more than text in a paragraph (see MORE_THAN_TEXT). Not one in
+ * with what's more than text in a paragraph (see isMoreThanText). Not one in
  * code or CriticMarkup, of `notComments`. The caller adds none where they
  * change how other text is read (see changesNothingElse).
  */
-function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
+function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>, body: number): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
-	const areText = openersAreText(text, htmlBlocks, codeBlocks), limit = blockAfterMath(text, fences);
+	const areText = openersAreText(text, body, htmlBlocks, codeBlocks), isLabel = linkLabels(text), limit = blockAfterMath(text, fences, [htmlBlocks, codeBlocks]);
 	let next = 0;
 	for (const { start, end } of comments) {
 		while (next < units.length && units[next].end <= start) next++;
@@ -512,11 +553,11 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			if (unit.start <= start || inContainer.has(k)) continue;
 			if (unit.start > limit || !areText(unit.start)) return hidden;
 			const source = text.slice(unit.start, unit.end);
-			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || MORE_THAN_TEXT.test(source) || splitCriticMarkupInMath(source)) continue;
+			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || isMoreThanText(source, isLabel) || splitCriticMarkupInMath(source)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
-			if (/[^ \t\n]/.test(before) && !/^ {0,3}#{1,6}[ \t]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;
+			if (/[^ \t\n]/.test(before) && !/^ {0,3}#{1,6}[ \t\n]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);
 			if (!first || /[^ \t\n]/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)) continue;
