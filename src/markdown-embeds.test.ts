@@ -1032,8 +1032,28 @@ test('a change over a table stays as it is where a block other than a paragraph 
     expect(expand(paper)).toBe(paper.replace(embed, table));
   }
   expect(expand('{==Old.\n\n' + embed + '\n\n' + ends[0] + '\n==}{>>Check.<<}\n')).toBe('{==Old.\n\n' + table + '\n\n' + ends[0] + '\n==}{>>Check.<<}\n');
+  // Nor where a comment or a change is in the row or the fence's line itself,
+  // or the block goes on to the line after the change
+  for (const block of ends) for (const last of ['{>>Check.<<}++}', '{>>Check.<<}\n\nB.++}', '{==x==}++}', '++}{@Ann (2024-01-01)}\nVisits rose.', '++}\n{>>Check.<<}', '++}\n{++| 2 |++}']) {
+    // A row without outer pipes has them in its last cell, and a fence ends
+    if (last.startsWith('{') ? block === ends[1] : block.endsWith('`')) continue;
+    const paper = '{++A.\n\n' + embed + '\n\n' + block + last + '\n\nEnd.\n';
+    expect(expand(paper)).toBe(paper.replace(embed, table));
+  }
   // Another change in the paper still goes on its text
   expect(expand('{++A.\n\n' + embed + '\n\nB.++}\n\n{++C.\n\n' + embed + '\n\n' + ends[0] + '++} D.\n')).toBe('{++A.++}\n\n' + table + '\n\n{++B.++}\n\n{++C.\n\n' + table.replace('"0"', '"1"') + '\n\n' + ends[0] + '++} D.\n');
+});
+
+test('a change whose marks on each part of the text around a table would take more memory than there is stays as it is', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + '- m.\n'.repeat(n) + 'End.++}{@' + 'x'.repeat(n) + '}\n';
+  expect(expand(paper(20_000))).toBe(paper(20_000).replace(embed, table));
+  expect(expand(paper(2_000))).toContain('- {++m.++}{@xxx');
+});
+
+test('a cell with a line of ---, in a paper that starts with one, ends no YAML', () => {
+  const { expand } = manuscript({ 't.md': '<table>\n<tr><td><pre>n\n---\n1</pre></td></tr>\n</table>\n' });
+  expect(expand('---\n# Appendix\n\n{++New.\n\n<!-- embed: t.md tables-only=true -->\n\nEnd.++}\n')).toMatch(/\{\+\+New\.\+\+\}[^]*<table[^]*\{\+\+End\.\+\+\}/);
 });
 
 test('a change over a table goes on the text around it where a block starts right after a mark of its or ends right before one', () => {
@@ -1049,6 +1069,13 @@ test('an embedded table in a comment stays its directive, which the comment show
   const { expand, export: exported } = manuscript({ 't.csv': 'Cost\n$5 {x}\n', 's.md': 'Sec.{>>Or\n\n<!-- embed: t.csv -->\n\nthis?<<}\n' });
   for (const paper of ['R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n', '{~~Old $x$.{>>For\n\n<!-- embed: t.csv -->\n<<}~>New.~~}\n', '{#1}R.{/1}\n\n{#1>>For\n\n<!-- embed: t.csv -->\n<<}\n']) expect(expand(paper)).toBe(paper);
   expect(expand('<!-- embed: s.md -->\n')).toContain('Sec.{>>Or\n\n<!-- embed: t.csv -->\n\nthis?<<}');
+  // Also in a note's later paragraph, as the note is read
+  const note = 'A.[^1]\n\n[^1]: Note.\n\n    {>>See\n    <!-- embed: t.csv -->\n    <<}\n';
+  expect(expand(note)).toBe(note);
+  // But not in a comment over a section, which goes on each side of that
+  const both = expand('R.\n\n{>>Omit.\n\n<!-- embed: s.md -->\n\n<!-- embed: t.csv -->\n\nEnd.<<}\n');
+  expect(both).toContain('<table data-embed-idx="0">');
+  expect(both.match(/<!-- embed: t\.csv -->/g)).toHaveLength(1);
   const { docx } = await exported('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n');
   expect((await convertDocx(docx)).markdown.replace('\u200b', '')).toBe('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n');
 });

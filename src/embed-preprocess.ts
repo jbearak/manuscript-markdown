@@ -543,6 +543,8 @@ interface DocumentEmbed {
   startCol: number;
   source: string;
   note?: string;
+  /** In a comment of CriticMarkup's that holds no section */
+  inComment?: true;
 }
 
 /** Read the body and each note separately for preview, export, links and
@@ -553,19 +555,18 @@ export function documentEmbeds(text: string): DocumentEmbed[] {
   return embedsInBody(maskFrontmatter(normalizeNewlines(text)));
 }
 
-/** The lines of those of `embeds` that are in a comment of CriticMarkup's in
- *  `source` */
-function embedsInComments(source: string, embeds: DocumentEmbed[]): Set<number> {
-  const found = new Set<number>();
-  if (!embeds.length || !source.includes('>>')) return found;
-  const starts = computeLineStarts(source), places = embeds.map(({ line }) => starts[line]);
-  const from = (at: number) => firstFrom(places, place => place >= at);
+/** Notes which of `embeds`, those of `text` by the lines `starts` starts,
+ *  are in a comment, as export reads the text. Not in one with a section in
+ *  it, which goes on each side of it (see changesAcrossSections) */
+function noteEmbedsInComments(text: string, embeds: { embed: DocumentEmbed; at: number }[]): void {
+  if (!embeds.length || !text.includes('>>')) return;
+  const from = (at: number) => firstFrom(embeds, embed => embed.at >= at);
   const collect = ({ span, inner }: NestedSpan) => {
-    if (span.kind === 'comment') for (let k = from(span.contentStart); k < from(span.contentEnd); k++) found.add(embeds[k].line);
+    const held = embeds.slice(from(span.contentStart), from(span.contentEnd));
+    if (span.kind === 'comment' && !held.some(({ embed }) => isMarkdownEmbed(embed.directive))) for (const { embed } of held) embed.inComment = true;
     inner.forEach(collect);
   };
-  spansWithin(source, 0, (start, end) => from(start) < from(end)).forEach(collect);
-  return found;
+  spansWithin(text, 0, (start, end) => from(start) < from(end)).forEach(collect);
 }
 
 function embedsInBody(markdown: string, noteLabels?: Map<number, string>): DocumentEmbed[] {
@@ -575,14 +576,18 @@ function embedsInBody(markdown: string, noteLabels?: Map<number, string>): Docum
   const embeds: DocumentEmbed[] = [];
   const scan = (part: string, original: (index: number) => number, note?: string) => {
     if (!HAS_EMBED.test(part)) return;
-    const rows = part === markdown ? written : part.split('\n');
+    const rows = part === markdown ? written : part.split('\n'), first = embeds.length, starts: number[] = [];
     const read = embedReader(rows);
+    let at = 0;
     rows.forEach((source, index) => {
-      const directive = read(index);
+      const directive = read(index), start = at;
+      at += source.length + 1;
       if (!directive) return;
       const line = original(index);
+      starts.push(start);
       embeds.push({ directive, line, source, startCol: written[line].length - source.length, note });
     });
+    noteEmbedsInComments(part, starts.map((at, k) => ({ embed: embeds[first + k], at })));
   };
   if (!hasNotes) {
     scan(markdown, i => i);
@@ -668,14 +673,15 @@ interface PaperText {
  *  from its first section. */
 function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
   const offsets = computeLineStarts(src);
-  const body = maskFrontmatter(src).split('\n');
   // A table is a word here, as one in a change isn't yet a block of its own,
-  // so a line in it, as of a note or a fence, would be the paper's
+  // so a line in it, as of a note, a fence or the YAML's end, would be the
+  // paper's
+  const unmasked = src.split('\n');
   for (const { line, table = 0, before = 0, indent = 0 } of boundaries) for (let k = line; k < line + table; k++) {
     const at = k > line ? indent : before;
-    body[k] = (body[k].slice(0, at) + (k > line ? '' : 'x')).padEnd(body[k].length);
+    unmasked[k] = (unmasked[k].slice(0, at) + (k > line ? '' : 'x')).padEnd(unmasked[k].length);
   }
-  const masked = body.join('\n');
+  const masked = maskFrontmatter(unmasked.join('\n')), body = masked.split('\n');
   // Its lines, and by their number in the paper the marks it has from
   // others' lines, with where those start that others take out
   interface Mark { at: number; text: string }
@@ -816,18 +822,35 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
   });
 }
 
+/** A block of `text` that is no paragraph or heading, by the lines it starts
+ * on and ends before: a table, code, HTML or a rule, and whether it's whole,
+ * a table with all its lines hold in its cells, code with the fence that ends
+ * it, and HTML that ends in a tag */
+interface LeafBlock { first: number; after: number; isWhole: boolean }
+
 /** Where the paragraphs' text of `text` starts and ends, which can carry
- * inline changes, and the lines its blocks start on. Leave list and heading
- * markers in place. Wrapping a whole section in {++ ++} would turn its tables
- * into text. */
-function proseRanges(text: string): { prose: Array<{ from: number; to: number }>; blocks: Set<number> } {
+ * inline changes, and the blocks between. Leave list and heading markers in
+ * place. Wrapping a whole section in {++ ++} would turn its tables into
+ * text. */
+function proseRanges(text: string): { prose: Array<{ from: number; to: number }>; blocks: LeafBlock[] } {
   const lines = text.split('\n');
   const starts = computeLineStarts(text);
   const tokens: Token[] = [];
   sharedMarkdownIt.block.parse(text, sharedMarkdownIt, {}, tokens);
-  const prose = [], blocks = new Set<number>();
+  const prose = [], blocks: LeafBlock[] = [];
+  // The row of the table being read, and what its cells hold
+  let row: number | undefined, cells = '';
+  const shown = (text: string) => text.replace(/[\s|\\]+/g, '');
   for (const token of tokens) {
-    if (token.map && !/^(?:inline|t(?:head|body|r|h|d)_open)$/.test(token.type)) blocks.add(token.map[0]);
+    if (token.map && /^(?:table_open|fence|code_block|html_block|hr)$/.test(token.type)) {
+      const [first, after] = token.map, isWhole = token.type === 'fence' ? after - first - 2 === lineCount(token.content) - 1 : token.type !== 'html_block' || token.content.trimEnd().endsWith('>');
+      blocks.push({ first, after, isWhole });
+    } else if (token.type === 'tr_open') [row, cells] = [token.map?.[0], ''];
+    else if (token.type === 'tr_close') {
+      // Not what's in a cell the header has none of
+      if (row !== undefined && !shown(lines[row]).endsWith(shown(cells))) blocks[blocks.length - 1].isWhole = false;
+      row = undefined;
+    } else if (row !== undefined && token.type === 'inline') cells += token.content;
     if (token.type !== 'inline' || !token.map || !token.content || tableCaptionSource(token.content)) continue;
     let first = token.map[0], last = token.map[1] - 1;
     // Not a line of another text's marks alone, as of a note's definition
@@ -941,43 +964,55 @@ interface Edit { at: number; end: number; text: string; closes?: true }
  *  without it, and whether the comment on a highlight went with its closer */
 interface TakenMark { of: number; at: number; kind: 'opener' | 'separator' | 'closer'; hasComment: boolean }
 
-/** Where the changes start that have one of `marks` right before text or a
- *  comment that would go in a block in `read` which isn't a paragraph, as in
- *  a table after its last row (see proseRanges) */
-function marksInBlocks(read: string, marks: TakenMark[], { prose, blocks }: ReturnType<typeof proseRanges>): number[] {
+/** The most text the marks of changes over tables add to a paper */
+const MAX_COPIED_MARKS = 16_000_000;
+
+/** Where the changes start that can't go on the text around their tables
+ *  alone, by `marks`, theirs in order in `read`: those with a mark in a block
+ *  that's no paragraph (see proseRanges) but at its start or its end, with
+ *  nothing beside it, as a table would take in what goes on after its last
+ *  row, or over one that isn't whole, as with a comment after that */
+function changesInBlocks(read: string, marks: TakenMark[], { prose, blocks }: ReturnType<typeof proseRanges>): number[] {
   const starts = computeLineStarts(read), stuck = new Set<number>();
+  const lineOf = (at: number) => firstFrom(starts, start => start > at) - 1;
   const isProse = (at: number) => { const range = prose[firstFrom(prose, ({ to }) => to >= at)]; return !!range && range.from <= at; };
   // Where a line's text starts and ends, once for the many marks it can have
   const texts = new Map<number, { from: number; to: number }>();
   const textOf = (line: number) => {
     let found = texts.get(line);
     if (!found) {
-      const start = starts[line] ?? 0, text = line in starts ? read.slice(start, (starts[line + 1] ?? read.length + 1) - 1) : '';
-      const from = start + text.length - text.trimStart().length;
-      texts.set(line, found = { from, to: from + text.trim().length });
+      const start = starts[line] ?? 0, text = line in starts ? read.slice(start, (starts[line + 1] ?? read.length + 1) - 1) : '', { length } = text.trim();
+      const from = length ? start + text.length - text.trimStart().length : start;
+      texts.set(line, found = { from, to: from + length });
     }
     return found;
   };
+  const isBlank = (line: number) => textOf(line).from === textOf(line).to;
+  // The lines each goes over
+  const spans = new Map<number, { first: number; last: number }>();
   for (const { of, at, kind, hasComment } of marks) {
+    const line = lineOf(at), span = spans.get(of);
+    if (span) span.last = line;
+    else spans.set(of, { first: line, last: line });
     if (stuck.has(of) || isProse(at)) continue;
-    const line = firstFrom(starts, start => start > at) - 1, { from, to } = textOf(line), startsLine = from >= at;
-    // Text after it on its line can start a block of its own there
-    if (to > at) {
-      if (!startsLine || kind !== 'opener' && !blocks.has(line)) stuck.add(of);
+    if (isBlank(line)) {
+      // Its comment goes on in the paragraph before it, or starts one
+      if (hasComment && !isBlank(line - 1) && !isProse(textOf(line - 1).to)) stuck.add(of);
       continue;
     }
-    // What goes on on the line after another, but in a paragraph
-    const isTaken = (line: number, at: 'from' | 'to') => { const text = textOf(line); return text.from < text.to && !isProse(text[at]); };
-    if (hasComment ? !startsLine || isTaken(line - 1, 'to') : kind === 'separator' && isTaken(line + 1, 'from') && !blocks.has(line + 1)) stuck.add(of);
+    const block = blocks[firstFrom(blocks, ({ after }) => after > line)], { from, to } = textOf(line);
+    if (!block || block.first > line) continue;
+    const isStart = from >= at && block.first === line, isEnd = to <= at && !hasComment && block.after === line + 1;
+    if (!isStart && (kind === 'opener' || !isEnd)) stuck.add(of);
   }
+  for (const [of, { first, last }] of spans) for (let k = firstFrom(blocks, ({ after }) => after > first); blocks[k]?.first <= last; k++) if (!blocks[k].isWhole) stuck.add(of);
   return [...stuck];
 }
 
 /** The edits that put each span over one of `cuts` in `text` on the prose
  *  around it, with an ID of `newId`'s where one needs it, but not one that
- *  `stays`, and where those over tables alone start that can't go so: one
- *  with a mark right before text that isn't a paragraph's, as after a table's
- *  last row, which would take the text in */
+ *  `stays`, and where those over tables alone start that can't go so (see
+ *  changesInBlocks) */
 function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, newId: () => string, stays: (start: number, overTables: boolean) => boolean): { edits: Edit[]; stuck: number[] } {
   const cutsIn = ({ contentStart, contentEnd }: { contentStart: number; contentEnd: number }) =>
     cuts.slice(firstFrom(cuts, cut => cut.start >= contentStart), firstFrom(cuts, cut => cut.start >= contentEnd));
@@ -1060,11 +1095,12 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     // Right after the first mark there was, before spaces and marks after it
     return at + gone + (!isEnd && removed[before]?.at === at ? removed[before].mark : 0);
   };
-  const readable = proseRanges(read), stuck = marksInBlocks(read, marks, readable);
+  const readable = proseRanges(read), stuck = changesInBlocks(read, marks, readable);
   if (stuck.length) return { edits: [], stuck };
   const prose = readable.prose.map(({ from, to }) => ({ from: inText(from, false), to: inText(to, true) }));
 
   const edits: Edit[] = [];
+  let copied = 0;
   // Where the comments on a highlight whose range has an ID start
   const bodies = new Set<number>();
   /** The parts of the prose from `from` to `to` that show something */
@@ -1122,9 +1158,10 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     }
   };
 
-  for (const { nested, within } of spans) {
+  for (const { nested, within, overTables } of spans) {
     const { contentStart, contentEnd } = nested.span;
     if (bodies.has(nested.start)) continue;
+    const before = edits.length;
     const parts: { from: number; to: number }[] = [];
     let from = contentStart;
     for (const { start: to, end } of [...within, { start: contentEnd, end: contentEnd }]) {
@@ -1137,8 +1174,12 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       from = end;
     }
     cut(nested, parts, within.filter(({ isDefinition }) => isDefinition));
+    // Nor one whose marks, as with a long credit, on each part would take
+    // more memory than there is
+    if (overTables) for (let k = before; k < edits.length; k++) copied += edits[k].text.length;
+    if (copied > MAX_COPIED_MARKS) stuck.push(nested.start);
   }
-  return { edits, stuck };
+  return stuck.length ? { edits: [], stuck } : { edits, stuck };
 }
 
 function fileIdentity(path: string): string | undefined {
@@ -1195,8 +1236,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     const lines = source.split('\n');
     const folder = parentLine === undefined ? '' : folderOf(path);
     const labels = options?.trackMarkdown || options?.forOtherTools ? new Map<number, string>() : undefined;
-    const body = parentLine === undefined ? maskFrontmatter(source) : source;
-    const embeds = embedsInBody(body, labels), inComments = embedsInComments(body, embeds);
+    const embeds = embedsInBody(parentLine === undefined ? maskFrontmatter(source) : source, labels);
     let next = 0;
     for (let i = 0; i < lines.length; i++) {
       const from = parentLine ?? i;
@@ -1212,11 +1252,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         if (options?.origins) options.origins[result.length - 1] = { path, line: (parent?.firstLine ?? 0) + i };
         continue;
       }
-      const { directive, startCol, source: comment, note } = embeds[next++];
+      const { directive, startCol, source: comment, note, inComment } = embeds[next++];
       const full = isMarkdownEmbed(directive);
       // Nor in a comment, which would show the table's HTML, as it shows any
       // HTML in it
-      if (!full && (options?.markdownOnly || options?.wordCount || !options?.forOtherTools && inComments.has(i))) {
+      if (!full && (options?.markdownOnly || options?.wordCount || !options?.forOtherTools && inComment)) {
         push(indent + lines[i], from);
         continue;
       }
