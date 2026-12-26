@@ -436,18 +436,22 @@ const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/i, LONG_HTML_LINE = /^[ \t>*+\-\d.)
  *  line. Its end is no matter, as what ends the HTML before it can depend on
  *  how the lines before are read, as math or a list, which the preview and
  *  export read otherwise. But one that starts a line at its first column, with
- *  no HTML before it, is a block of its own up to its -->. */
+ *  no HTML before it, is a block of its own up to the line its --> is on, on
+ *  which it may leave another open. */
 function mayStayOpen(text: string): boolean {
-	let isHtml = false, isLong = false;
+	let isHtml = false, isLong = false, inComment = false;
 	for (const line of text.split('\n')) {
 		if (/^[ \t\r]*$/.test(line)) {
 			isHtml = isLong;
 			continue;
 		}
-		const isBlock = !isHtml && line.startsWith('<!--') && !line.includes('-->');
-		isHtml ||= HTML_LINE.test(line);
-		isLong ||= LONG_HTML_LINE.test(line);
-		if (isHtml && !isBlock && line.lastIndexOf('<!--') > line.lastIndexOf('-->')) return true;
+		const isComment = !isHtml && line.startsWith('<!--'), hasEnd = line.includes('-->');
+		if (!isComment) {
+			isHtml ||= HTML_LINE.test(line);
+			isLong ||= LONG_HTML_LINE.test(line);
+		}
+		if ((isHtml || (isComment || inComment) && hasEnd) && line.lastIndexOf('<!--') > line.lastIndexOf('-->')) return true;
+		inComment = (inComment || isComment) && !hasEnd;
 	}
 	return false;
 }
