@@ -361,7 +361,11 @@ function withWraps(text: string, replacements: Replacement[], wraps: Replacement
 	if (!FENCE_MARK) return replacements;
 	const read = (output: string) => preprocessCriticMarkupWithLines(output).output;
 	const inOrder = (wraps: Replacement[]) => replacements.concat(wraps).sort((a, b) => a.start - b.start);
-	const before = read(withReplacements(text, replacements)), equations = previewEquations(withoutYaml(before), () => true);
+	const before = read(withReplacements(text, replacements));
+	// As that step puts the paragraphs of a comment of CriticMarkup's on one
+	// line, so HTML goes on past them
+	if (before.includes('<!--') && mayStayOpen(withoutYaml(before))) return replacements;
+	const equations = previewEquations(withoutYaml(before), () => true);
 	// First without those the preview reads in display math that ends on a line
 	// after them, and then without any it reads otherwise, as each is read
 	// with the others
@@ -429,7 +433,7 @@ function equationsReachOthers(text: string): boolean {
 
 // A line that starts with HTML, in a quote or a list item too, and one of HTML
 // that goes on past a blank line, but a comment
-const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/i, LONG_HTML_LINE = /^[ \t>*+\-\d.)]*<(?:pre|script|style|textarea|!(?!--)|\?)/i;
+const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/i, LONG_HTML_LINE = /^[ \t>*+\-\d.)]*<(?:(?:pre|script|style|textarea)\b|!(?!--)|\?)/i;
 
 /** Whether HTML in `text` may leave a comment open: whether one goes on past
  *  its line, on a line that starts with HTML or on one after it, up to a blank
