@@ -3197,7 +3197,7 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       continue;
     }
     let read: ContentItem[] = [];
-    let mark: XmlNode[] | undefined;
+    let mark: XmlNode[] | undefined, closed = false;
     for (let j = i; j < nodes.length; j++) {
       if (nodes[j]['#text'] !== undefined || Object.keys(nodes[j]).some(key => TABLE_SHOWS_NOTHING.has(key))) continue;
       const p = nodes[j]['w:p'];
@@ -3209,15 +3209,16 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       if (j > i) {
         if (!parts.length && !endsSection) continue;
         if (!parts[0] || parts[0].startsWith(HIDDEN_START)) break;
+        const shown = parts.indexOf(''), rest = (shown < 0 ? parts : parts.slice(0, shown)).join('');
         // A zero-width space can be the author's or start a new comment or
-        // picture, whose opening Word may have split over several runs.
-        const shown = parts.indexOf('');
-        if (parts[0].startsWith('\u200B') && /^\u200B+(?:\s*<!--|!\[|<img\b)/i.test((shown < 0 ? parts : parts.slice(0, shown)).join(''))) break;
-        first.push({ 'w:r': [{ 'w:rPr': [{ 'w:vanish': [] }] }, { 'w:br': [] }] });
-        readHiddenText('\n', read, comments);
+        // picture, whose opening Word may have split over several runs. After
+        // a comment's end only what holds another's goes on, not a hidden space.
+        if (/^\u200B+(?:\s*<!--|!\[|<img\b)/i.test(rest) || closed && !rest.includes('-->')) break;
         while (i < j) {
           const next = nodes[++i];
-          pushAll(first, next['w:p'] ? asXmlNodes(next['w:p']).filter(c => !c['w:pPr']) : [next]);
+          if (!next['w:p']) { first.push(next); continue; }
+          pushAll(first, [{ 'w:r': [{ 'w:rPr': [{ 'w:vanish': [] }] }, { 'w:br': [] }] }, ...asXmlNodes(next['w:p']).filter(c => !c['w:pPr'])]);
+          readHiddenText('\n', read, comments);
         }
         mark = props.filter(c => c['w:rPr'] || c['w:sectPr']);
       }
@@ -3226,7 +3227,11 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       if (from) read = [];
       for (let k = from; k < parts.length; k++) readHiddenText(parts[k], read, comments);
       const last = read[read.length - 1];
-      if (last?.type !== 'html_comment' || hiddenEnd(last).closed) break;
+      if (last?.type !== 'html_comment') break;
+      // A block's text between its comments is hidden too, and a comment can
+      // go on past an arrow, as <!-- Phase I ---> Phase II --> does
+      closed = hiddenEnd(last).closed;
+      if (closed && !isHiddenBlock(last) && !readsOnPast(last)) break;
     }
     // Keep the first paragraph's style but the last one's mark. A tracked
     // Enter inside the comment leaves no change on the break after it.

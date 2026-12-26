@@ -65,6 +65,11 @@ describe('a hidden comment', () => {
     expect(back.markdown).toBe('First.\n\nRates <!-- Check -->\n\n' + after + '\n\nLast.\n');
   });
 
+  test('that ended takes no heading that starts with a hidden space after it', async () => {
+    const heading = (xml: string) => xml.replace(/(<w:p(?: [^>]*)?><w:pPr><w:pStyle w:val="Heading1"\/>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)/, '$1' + hiddenRun(' '));
+    expect(await edited('Text.\n\n<!-- a -->\n\n# Head\n', undefined, heading)).toBe('Text.\n\n<!-- a -->\n\n# Head\n');
+  });
+
   test('stops at a section break or its own end, even one split across runs', async () => {
     const end = paragraph(hiddenRun(' end -->') + shown('After.'));
     const start = shown('Rates ') + hidden('<!-- Check');
@@ -571,12 +576,16 @@ describe('a hidden comment', () => {
     ['a note', 'Text.[^1]\n\n[^1]: Rates <!-- Check source --> fell.\n'],
     ['a cell', '| A |\n| --- |\n| Rates <!-- Check source --> fell. |\n'],
     ['a Word comment', 'Rates {#1}<!-- Check source -->{/1} fell.\n\n{#1>>Why?<<}\n'],
+    ['a block with text between two', '<!-- a --> Check source. <!-- b -->\n'],
+    ['a comment with an arrow', 'Rates <!-- Phase I ---> Check source --> fell.\n'],
   ])('keeps Enter like Shift+Enter inside it in %s', async (_where, paper) => {
     const part = paper.includes('[^1]') ? 'word/footnotes.xml' : 'word/document.xml';
     const split = (at: string) => edited(paper, undefined, xml => xml.replace('Check', 'Check</w:t>' + at + '<w:t xml:space="preserve">'), part);
     const line = await split('<w:br/>');
-    expect(line).toContain('<!-- Check\n');
-    expect(await split('</w:r></w:p><w:p><w:pPr>' + HIDDEN + '</w:pPr><w:r>' + HIDDEN)).toBe(line);
+    expect(line).toMatch(/Check\n(?: {2,4})? source/);
+    const enter = '</w:r></w:p><w:p><w:pPr>' + HIDDEN + '</w:pPr>', run = '<w:r>' + HIDDEN;
+    expect(await split(enter + run)).toBe(line);
+    expect(await split(enter + enter.slice(6) + run)).toBe(await split('<w:br/><w:br/>'));
   });
 
   test('from v2.1.0 keeps the figure between comments with an indent in a paragraph or note', async () => {
