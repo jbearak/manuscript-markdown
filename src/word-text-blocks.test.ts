@@ -627,3 +627,19 @@ test('text around a table in an element with no end stays, in comments', async (
   expect(markdown).toStartWith('<!-- HTML around the table:\n<pre>Results\n-->\n\n<table>');
   expect(markdown).toEndWith('</table>\n\n<!-- HTML around the table:\nSource: Census\n-->\n\nEnd.\n');
 });
+
+test('an equation\'s tracked change is found as export finds it, past LaTeX quotes and an indented line', async () => {
+  // Read as Markdown, the quotes were a code span over the change, and the line code
+  const quotes = await exported('Rate $\\text{``low\'\'} {++x++}{@Ann} + \\text{``high\'\'}$ here.\n\nThen $y$ now.\n');
+  const embed = await edited(quotes, 'word/document.xml', xml => xml.replace('<m:t>y</m:t>', () => '<m:t xml:space="preserve">a\n&lt;!-- embed: s.csv --&gt;\nb</m:t>'));
+  expect((await convertDocx(embed, undefined, { trackedChangeAttribution: true })).markdown).toBe('Rate $\\text{``low\'\'} {++x++}{@Ann} + \\text{``high\'\'}$ here.\n\nThen $a <!-- embed: s.csv --> b$ now.\n');
+  const line = await edited(await exported('Rate $q + {++x++}{@Ann} + b\n= c$ here.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', '<m:t>5%</m:t>').replace('<m:t>q</m:t>', () => '<m:t xml:space="preserve">q\n\n    </m:t>'));
+  expect((await convertDocx(line, undefined, { trackedChangeAttribution: true })).markdown).toBe('Rate $q + {++5%++}{@Ann} + b = c$ here.\n');
+});
+
+test('a tag in the text that display math in it splits is text, whose image isn\'t read', async () => {
+  const MATH = '$' + '$', paper = 'Example: \\<img src="s.png" alt="' + MATH + 'x' + MATH + '">.\n\nChange $a + {++b++}{@Ann} + c$ here.\n', docx = await exported(paper);
+  const markdown = async (docx: Uint8Array) => (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown;
+  expect(await markdown(docx)).toBe(paper.replace(MATH + 'x' + MATH, () => '\n' + MATH + '\nx\n' + MATH));
+  expect(await markdown(await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">x\n\n+ y</m:t>')))).toBe(paper.replace(MATH + 'x' + MATH, () => '\n' + MATH + '\nx + y\n' + MATH));
+});

@@ -32,6 +32,7 @@ import { computeCodeRegions, computeLineStarts, computeMarkdownRegions, isInside
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
+import { criticMathSpans } from './critic-math';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
@@ -906,8 +907,10 @@ interface TextIndex {
   /** Where each note reference and citation is, whose [ before its ]
    *  ends a citation before it, as [^1] and [@b] do */
   bracketed: number[];
-  /** Where each > is, which can end a tag a run before leaves open */
+  /** Where each > is, which can end a tag a run before leaves open, and
+   *  whether one is past the display equation the text ends at */
   tagEnds: number[];
+  laterTagEnd?: boolean;
   /** Where each ] and [ of an equation's source is, and each @ that starts
    *  a key, which export's citation reads as it's written, though the index
    *  has the source as no syntax (see indexedText and
@@ -1074,7 +1077,7 @@ export class RunsAfter {
   /** Whether a > in these could end a tag that the run before leaves
    *  open, as a link's URL's or an image's alt text's can */
   get endsTag(): boolean {
-    return this.prefix.includes('>') || lowerBound(this.index.tagEnds, this.from) < this.index.tagEnds.length;
+    return this.prefix.includes('>') || !!this.index.laterTagEnd || lowerBound(this.index.tagEnds, this.from) < this.index.tagEnds.length;
   }
 
   /** Whether the tag at `start` that `text`, the run before's, leaves open
@@ -12678,16 +12681,34 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     // displayMathBlock), where a citation from a [ in them ends at a ] in it
     const display = segment[end];
     if (display?.type === 'math' && isInParagraphMath(display)) readMath(display.latex, text.length + 4, true);
+    const laterTagEnd = display?.type === 'math' && isInParagraphMath(display) && tagEndsFrom(segment)[end] === 1;
     const marks = laterEqualsAfter.get(segment);
     let laterEquals = -1;
     for (let k = first; k < end; k++) if (marks?.has(k)) laterEquals = offsets[k + 1 - first];
     const index = indexText(text, new Set(offsets), bracketed, laterEquals, comments);
+    if (laterTagEnd) index.laterTagEnd = true;
     if (math[']']) index.math = { closers: math[']'], ats: math['@'] ?? [], openers: math['['] ?? [] };
     byEnd.set(end, cached = { length: segment.length, first, offsets, index, items: segment.slice(first, end) });
   }
   return new RunsAfter(cached.index, cached.offsets[start - cached.first], '', false,
     { offsets: cached.offsets, items: cached.items, at: start - cached.first });
 }
+
+/** Whether a > is in each item of a segment or after it in its paragraph */
+function tagEndsFrom(segment: ContentItem[]): Uint8Array {
+  let ends = tagEndsBySegment.get(segment);
+  if (ends?.length !== segment.length) {
+    tagEndsBySegment.set(segment, ends = new Uint8Array(segment.length));
+    for (let k = segment.length - 1; k >= 0; k--) {
+      const item = segment[k];
+      if (endsInlineRange(item)) continue;
+      ends[k] = (item.type === 'math' ? item.latex : item.type === 'text' ? item.text : '').includes('>') ? 1 : ends[k + 1] ?? 0;
+    }
+  }
+  return ends;
+}
+
+const tagEndsBySegment = new WeakMap<ContentItem[], Uint8Array>();
 
 /** An item's text as an index of the runs reads it (see runsTextIndexes) */
 function indexedText(item: ContentItem): string {
@@ -17853,10 +17874,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
   if (math) {
     // A comment in a change, or in the old text of a substitution, ends in
     // it, as export reads each apart (see splitCriticMarkupInMath)
-    const cuts = criticPayloadRanges(text).flatMap(([start, end]) => {
-      const separator = text.startsWith('{~~', start - 3) ? text.slice(start, end).indexOf('~>') : -1;
-      return separator === -1 ? [start, end] : [start, start + separator, end];
-    }).sort((a, b) => a - b);
+    const cuts = criticMathSpans(text).flatMap(span => [span.contentStart, ...span.kind === 'substitution' ? [span.separator] : [], span.contentEnd]);
     text = [...cuts, text.length].map((end, k) => text.slice(cuts[k - 1] ?? 0, end).split(/[\n\r]/)
       .map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('');
   }
@@ -17882,10 +17900,9 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
     const key = /(?:^|\s)-?@[^\s,]+/.exec(line);
     if (key && (plain === 2 || !/<[A-Za-z!?/]|!\[/.test(key[0]))) keep(key.index, key.index + key[0].length);
   } else if (plain === 2) {
-    for (const [start, end] of criticPayloadRanges(line).sort(([a], [b]) => a - b)) {
-      if (start < from + 3) continue;
-      keep(start - 3, start);
-      keep(end, Math.max(end + 3, creditAfterChangeAt(line, end + 3)));
+    for (const { start, contentStart, contentEnd, end } of criticMathSpans(line)) {
+      keep(start, contentStart);
+      keep(contentEnd, end);
     }
   } else {
     for (let at = line.indexOf('{@'); at !== -1; at = line.indexOf('{@', at + 1)) {
@@ -17986,7 +18003,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // Its text with a name of its own at its end, as another can have the same
   const names = new Map(fields.map((field, k) => [field, 'x' + k + 'x']));
   const withName = (field: OddField, text: string[]) => text.map((part, k) => k < text.length - 1 ? part : part + (field.item.type === 'math' ? '' : ', ') + names.get(field)!);
-  const isTracked = new Set(fields.filter(({ item, text }) => item.type === 'math' && criticPayloadRanges(text[0]).length > 0));
+  const isTracked = new Set(fields.filter(({ item, text }) => item.type === 'math' && criticMathSpans(text[0]).length > 0));
   /** Those of `fields` that export doesn't read as themselves in the paper
    *  with each odd one as `form` has it */
   const lostOf = (fields: OddField[], form: (field: OddField) => string[]): OddField[] => {
