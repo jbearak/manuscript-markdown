@@ -1044,6 +1044,27 @@ test('a change over a table stays as it is where a block other than a paragraph 
   expect(expand('{++A.\n\n' + embed + '\n\nB.++}\n\n{++C.\n\n' + embed + '\n\n' + ends[0] + '++} D.\n')).toBe('{++A.++}\n\n' + table + '\n\n{++B.++}\n\n{++C.\n\n' + table.replace('"0"', '"1"') + '\n\n' + ends[0] + '++} D.\n');
 });
 
+test.each([
+  ['a table in a comment in a change in it would be split from the comment', '{==Results.\n\nEMBED\n\n{++New.{>>Or:\n\n| Plot |\n| --- |\n| ![Draft](s.png) |\n\nCheck.<<}++} Done.==}{>>Review.<<}\n'],
+  ['its first text would define a link', '{++[95% CI]: 1.23\u20131.88{>>Check!<<}\n\nEMBED\n\nResults.++}\n'],
+  ['its last text defines a link with the comment after it', '{==See [the report][r].\n\nEMBED\n\n[r]: https://example.org/r==}{>>Source?<<}\n'],
+  ['an address would take in the end of a comment\'s range', '{==Costs rose.\n\nEMBED\n\nSource: https://example.org/data==}{>>Check this.<<}\n'],
+  ['a row has a comment after its empty cell', '{++Before.\n\nEMBED\n\n| Estimate |\n| --- |\n|   |{>>Choose one.<<}\n\nAfter.++}\n'],
+  ['a row has a cell more, whose text ends its others\'', '{++Before.\n\nEMBED\n\nA | B\n--- | ---\n1 | 2 | 12 |\n\nAfter.++}\n'],
+  ['it ends in a note, and would take in a grid table', 'See [^1].\n\n{++Before.\n\nEMBED\n\n+-----+------+\n| Max | Star |\n+-----+------+\n| Foo | Bar  |\n+-----+------+\n\n[^1]: After.++}\n'],
+])('a change over a table stays as it is where %s', (_why, source) => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  expect(expand(source.replace('EMBED', embed))).toBe(source.replace('EMBED', table));
+  // And not another in the paper
+  expect(expand(source.replace('EMBED', embed) + '\n{++A.\n\n' + embed + '\n\nB.++}\n')).toEndWith('\n\n{++A.++}\n\n' + table.replace('"0"', '"1"') + '\n\n{++B.++}\n');
+});
+
+test('a change over a section in a note stays as it is where a table\'s row would take in what goes on after it', async () => {
+  const doc = manuscript({ 's.md': 'Sec.\n' }), note = (end: string) => 'S[^1].\n\n[^1]: Note.\n\n    {++New.\n\n    <!-- embed: s.md -->\n\n    | City |\n    | --- |\n    | Tokyo |' + end + '\n';
+  for (const [end, kept] of [['++} More words.', 'More words.'], ['++}{>>Check this.<<}', '{>>Check this.<<}']]) expect((await convertDocx((await doc.export(note(end))).docx)).markdown).toContain(kept);
+  expect(doc.expand(note('\n\n    B.++}'))).toContain('{++B.++}');
+});
+
 test('a change whose marks on each part of the text around a table would take more memory than there is stays as it is', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
   const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + '- m.\n'.repeat(n) + 'End.++}{@' + 'x'.repeat(n) + '}\n';

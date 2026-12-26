@@ -19,7 +19,7 @@ import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListI
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { extractFootnoteDefinitions, parseMd, type MdRun } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
@@ -659,9 +659,63 @@ interface PaperText {
   text: string;
   starts: number[];
   offsets: number[];
-  cuts: { start: number; end: number; isTable: boolean; isDefinition: boolean }[];
+  cuts: { start: number; end: number; isSection: boolean; isDefinition: boolean }[];
   /** Where the marks in it that another text takes out start, in the paper */
   others: ReadonlySet<number>;
+  isNote: boolean;
+}
+
+/** `src` with a word in place of each embedded table, as long as it was */
+function withoutTables(src: string, boundaries: readonly FileBoundary[]): string {
+  const lines = src.split('\n');
+  for (const { line, table = 0, before = 0, indent = 0 } of boundaries) for (let k = line; k < line + table; k++) {
+    const at = k > line ? indent : before;
+    lines[k] = (lines[k].slice(0, at) + (k > line ? '' : 'x')).padEnd(lines[k].length);
+  }
+  return lines.join('\n');
+}
+
+/** What export reads of `markdown`, its body and its notes: the words it and
+ *  its comments show, but those that are Markdown's in one text and none in
+ *  another, as a list's numbers, the comments, the images, and how many
+ *  tables it has */
+function shownIn(markdown: string): { words: Map<string, number>; comments: Map<string, number>; images: Map<string, number>; tables: number } {
+  const words = new Map<string, number>(), comments = new Map<string, number>(), images = new Map<string, number>();
+  const add = (found: Map<string, number>, key: string) => { found.set(key, (found.get(key) ?? 0) + 1); };
+  const addWords = (text: string) => {
+    for (const [word] of text.replace(/<\/?[A-Za-z][^<>]*>|\{#[^{}]*\}|\[(?:![A-Za-z]+|[ xX])\]|^[ \t]*\d{1,9}[.)](?=[ \t])/gm, ' ').matchAll(/[\p{L}\p{N}]+/gu)) add(words, word);
+  };
+  const read = (runs: readonly MdRun[]): string => {
+    let text = '';
+    for (const run of runs) {
+      if (run.commentText !== undefined) for (const body of [run.commentText, ...run.replies?.map(reply => reply.text) ?? []]) {
+        add(comments, body.replace(/\s+/g, ' ').trim());
+        addWords(body);
+      }
+      if (run.type === 'image') add(images, run.imageSrc ?? '');
+      else if (run.type === 'softbreak' || run.type === 'hardbreak') text += '\n';
+      else if (run.type === 'html_comment' || run.type === 'critic_comment') continue;
+      else text += run.oldRuns || run.newRuns ? read(run.oldRuns ?? []) + ' ' + read(run.newRuns ?? []) : run.innerRuns ? read(run.innerRuns) : run.text + ' ' + (run.newText ?? '');
+    }
+    return text;
+  };
+  let tables = 0;
+  const texts: [string, boolean][] = [];
+  const { cleaned } = extractFootnoteDefinitions(maskFrontmatter(markdown), (_label, body) => { texts.push([body, true]); });
+  for (const [text, inNote] of [[cleaned, false] as [string, boolean], ...texts]) for (const { type, runs, rows, language, tableCaption } of parseMd(preprocessGridTables(text), [], false, undefined, undefined, undefined, inNote)) {
+    if (type === 'table') tables++;
+    addWords((language ?? '') + '\n' + read(runs) + '\n' + read(tableCaption?.runs ?? []));
+    for (const row of rows ?? []) for (const cell of row.cells) addWords(read(cell.runs));
+  }
+  return { words, comments, images, tables };
+}
+
+/** Whether `after` shows the words `before` does, with each comment whole, no
+ *  image that hasn't, and as many tables or more, as a change can hold one
+ *  only as text */
+function showsAsMuch(after: ReturnType<typeof shownIn>, before: ReturnType<typeof shownIn>): boolean {
+  const holds = (all: Map<string, number>, some: Map<string, number>) => [...some].every(([key, count]) => (all.get(key) ?? 0) >= count);
+  return after.tables >= before.tables && holds(after.words, before.words) && holds(before.words, after.words) && holds(after.comments, before.comments) && holds(before.images, after.images);
 }
 
 /** The paper's texts that a section or a table cuts. A cut is between lines
@@ -673,15 +727,9 @@ interface PaperText {
  *  from its first section. */
 function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
   const offsets = computeLineStarts(src);
-  // A table is a word here, as one in a change isn't yet a block of its own,
-  // so a line in it, as of a note, a fence or the YAML's end, would be the
-  // paper's
-  const unmasked = src.split('\n');
-  for (const { line, table = 0, before = 0, indent = 0 } of boundaries) for (let k = line; k < line + table; k++) {
-    const at = k > line ? indent : before;
-    unmasked[k] = (unmasked[k].slice(0, at) + (k > line ? '' : 'x')).padEnd(unmasked[k].length);
-  }
-  const masked = maskFrontmatter(unmasked.join('\n')), body = masked.split('\n');
+  // As one in a change isn't yet a block of its own, so a line in it, as of a
+  // note, a fence or the YAML's end, would be the paper's
+  const masked = maskFrontmatter(withoutTables(src, boundaries)), body = masked.split('\n');
   // Its lines, and by their number in the paper the marks it has from
   // others' lines, with where those start that others take out
   interface Mark { at: number; text: string }
@@ -811,12 +859,12 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
     if (isPaper) for (const { line, marks } of kept) order[line] = { line, at: 0, text: marks.reduce((text, mark) => text.padEnd(mark.at, '\u00a0') + mark.text, '') };
     const text = order.map(({ text }) => text).join('\n'), starts = computeLineStarts(text);
     return {
-      text, starts, others,
+      text, starts, others, isNote: !isPaper,
       offsets: order.map(({ line, at }) => offsets[line] + at),
       // Not a section's end at the end of a note
       cuts: cuts.filter(({ line }) => line <= order[order.length - 1].line).sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
         const at = firstFrom(order, ({ line: number }) => number >= line), last = at + (table || note || 1) - 1;
-        return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isTable: !!table, isDefinition: !!note };
+        return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isSection: !table && note === undefined, isDefinition: !!note };
       }),
     };
   });
@@ -923,37 +971,68 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
     const line = firstFrom(starts, start => start > at) - 1;
     return offsets[line] + at - starts[line];
   } }));
-  // Those over tables that stay as they are in each text, by where they start
-  // in the paper, and all of them where one that stays has others stay each
-  // time
-  const stays = new Set<number>();
-  let edits: Edit[] = [];
-  for (let round = 1, count = -1; count < stays.size && round <= 5; round++) {
-    count = stays.size;
-    edits = [];
+  // Those over a section in the paper itself, which can't stay in a note either
+  const fixed = new Set<number>();
+  for (const { text, inPaper } of texts) changesAcrossCuts(text, newId, (start, canStay) => {
+    if (!canStay) fixed.add(inPaper(start));
+    return true;
+  });
+  /** What goes on each change's text, with those that start at one of `stays`
+   *  in the paper as they are, or all that can stay (see changesInBlocks), and
+   *  where the others of those start */
+  const editsWith = (stays: ReadonlySet<number>, round = 1): { edits: Edit[]; stays: ReadonlySet<number>; placed: number[] } => {
+    comment = 0;
+    // All where one that stays has others stay each time
+    const all = round === 5;
+    const edits: Edit[] = [], stuck: number[] = [], placed = new Set<number>();
     for (const { text, others, inPaper } of texts) {
-      const read = changesAcrossCuts(text, newId, (start, overTables) => overTables && round === 5 || stays.has(inPaper(start)));
-      for (const start of read.stuck) stays.add(inPaper(start));
+      const read = changesAcrossCuts(text, newId, (start, canStay) => {
+        const isStuck = canStay && (all || stays.has(inPaper(start)));
+        if (canStay && !isStuck) placed.add(inPaper(start));
+        return isStuck;
+      }, start => fixed.has(inPaper(start)));
+      for (const start of read.stuck) stuck.push(inPaper(start));
       for (const edit of read.edits) if (!others.has(inPaper(edit.at))) edits.push({ ...edit, at: inPaper(edit.at), end: inPaper(edit.end) });
     }
-  }
-  if (!edits.length) return src;
-  const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
-  const output: string[] = [];
-  // Whether the line holds only whitespace so far, to which the spaces after
-  // a closer taken out of it would add, four of them making code
-  let at = 0, isBlank = true;
-  const push = (text: string) => {
-    output.push(text);
-    isBlank = /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n') + 1)) && (isBlank || text.includes('\n'));
+    return stuck.length ? editsWith(new Set([...stays, ...stuck]), round + 1) : { edits, stays, placed: [...placed].sort((a, b) => a - b) };
   };
-  for (const k of order) {
-    push(src.slice(at, edits[k].at));
-    push(edits[k].text);
-    at = Math.max(at, edits[k].end);
-    if (edits[k].closes && isBlank) while (src[at] === ' ' || src[at] === '\t') at++;
+  const edited = (text: string, edits: readonly Edit[]): string => {
+    const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
+    const output: string[] = [];
+    // Whether the line holds only whitespace so far, to which the spaces after
+    // a closer taken out of it would add, four of them making code
+    let at = 0, isBlank = true;
+    const push = (text: string) => {
+      output.push(text);
+      isBlank = /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n') + 1)) && (isBlank || text.includes('\n'));
+    };
+    for (const k of order) {
+      push(text.slice(at, edits[k].at));
+      push(edits[k].text);
+      at = Math.max(at, edits[k].end);
+      if (edits[k].closes && isBlank) while (text[at] === ' ' || text[at] === '\t') at++;
+    }
+    return output.join('') + text.slice(at);
+  };
+  let placed = editsWith(new Set());
+  // Those stay as they are where the paper would show less, or more, as a mark
+  // an address takes in, which only export's own reading of it can tell, with
+  // a word in each table's place. By halves, as one leaves the others as they
+  // were
+  if (placed.placed.length) {
+    const masked = withoutTables(src, boundaries), before = shownIn(edited(masked, editsWith(new Set(), 5).edits));
+    const { stays, placed: starts } = placed, lost = new Set(stays);
+    let reads = 0;
+    const loses = (some: readonly number[]) => ++reads > 40 || !showsAsMuch(shownIn(edited(masked, editsWith(new Set([...stays, ...starts.filter(start => !some.includes(start))])).edits)), before);
+    const check = (some: readonly number[]) => {
+      if (!some.length || !loses(some)) return;
+      if (some.length === 1) lost.add(some[0]);
+      else for (const half of [some.slice(0, some.length >> 1), some.slice(some.length >> 1)]) check(half);
+    };
+    check(starts);
+    if (lost.size > stays.size) placed = editsWith(lost);
   }
-  return output.join('') + src.slice(at);
+  return placed.edits.length ? edited(src, placed.edits) : src;
 }
 
 /** What goes at `at` in place of the text up to `end`, those at the same
@@ -1011,21 +1090,21 @@ function changesInBlocks(read: string, marks: TakenMark[], { prose, blocks }: Re
 
 /** The edits that put each span over one of `cuts` in `text` on the prose
  *  around it, with an ID of `newId`'s where one needs it, but not one that
- *  `stays`, and where those over tables alone start that can't go so (see
- *  changesInBlocks) */
-function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, newId: () => string, stays: (start: number, overTables: boolean) => boolean): { edits: Edit[]; stuck: number[] } {
+ *  `stays`, and where those start that can't go so and can stay, over tables
+ *  alone or in a note (see changesInBlocks) */
+function changesAcrossCuts({ text, cuts, isNote }: Pick<PaperText, 'text' | 'cuts' | 'isNote'>, newId: () => string, stays: (start: number, canStay: boolean) => boolean, isFixed: (start: number) => boolean = () => false): { edits: Edit[]; stuck: number[] } {
   const cutsIn = ({ contentStart, contentEnd }: { contentStart: number; contentEnd: number }) =>
     cuts.slice(firstFrom(cuts, cut => cut.start >= contentStart), firstFrom(cuts, cut => cut.start >= contentEnd));
   // Each span a cut is in, and the comments in it that none is in
   const spans = spansWithin(text, 0, (from, to) => cutsIn({ contentStart: from, contentEnd: to }).length > 0).flatMap(nested => {
-    const within = cutsIn(nested.span), overTables = within.every(({ isTable }) => isTable), whole = new Set<NestedSpan['span']>();
-    if (!within.length || stays(nested.start, overTables)) return [];
+    const within = cutsIn(nested.span), canStay = (isNote || !within.some(({ isSection }) => isSection)) && !isFixed(nested.start), whole = new Set<NestedSpan['span']>();
+    if (!within.length || stays(nested.start, canStay)) return [];
     const collect = ({ span, inner }: NestedSpan) => {
       if (span.kind === 'comment' && !cutsIn(span).length) whole.add(span);
       inner.forEach(collect);
     };
     collect(nested);
-    return [{ nested, within, whole, overTables }];
+    return [{ nested, within, whole, canStay }];
   });
   if (!spans.length) return { edits: [], stuck: [] };
   // As export reads it once they're cut: without the marks of those, which go
@@ -1076,8 +1155,8 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       without(span.contentEnd, hasComment ? after.end : span.end, 'closer', hasComment);
     }
   };
-  for (const { nested, whole, overTables } of spans) {
-    of = overTables ? nested.start : undefined;
+  for (const { nested, whole, canStay } of spans) {
+    of = canStay ? nested.start : undefined;
     readSpan(nested, whole);
   }
   push(text.slice(from));
@@ -1158,7 +1237,7 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     }
   };
 
-  for (const { nested, within, overTables } of spans) {
+  for (const { nested, within, canStay } of spans) {
     const { contentStart, contentEnd } = nested.span;
     if (bodies.has(nested.start)) continue;
     const before = edits.length;
@@ -1176,8 +1255,8 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     cut(nested, parts, within.filter(({ isDefinition }) => isDefinition));
     // Nor one whose marks, as with a long credit, on each part would take
     // more memory than there is
-    if (overTables) for (let k = before; k < edits.length; k++) copied += edits[k].text.length;
-    if (copied > MAX_COPIED_MARKS) stuck.push(nested.start);
+    if (canStay) for (let k = before; k < edits.length; k++) copied += edits[k].text.length;
+    if (canStay && copied > MAX_COPIED_MARKS) stuck.push(nested.start);
   }
   return stuck.length ? { edits: [], stuck } : { edits, stuck };
 }
