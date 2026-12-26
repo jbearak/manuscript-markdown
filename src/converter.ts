@@ -5303,7 +5303,7 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
 }
 
 /** The start of an image, a chart or a video in HTML */
-const MEDIA_TAG_RE = /<(?:img|svg|picture|video|audio|iframe|object|embed)\b/i;
+const MEDIA_TAG_RE = /<(?:img|svg|picture|video|audio|iframe|object|embed|canvas|math)\b/i;
 
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
@@ -14290,9 +14290,9 @@ const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textar
 function apartFromTable(before: string, after: string): (string | undefined)[] {
   const apart = [before, after].map(detachedTableHtml);
   if (!apart.includes(null)) return apart.map(html => html ?? undefined);
-  // One with text, in a comment too, as a table's source is, a web address in
-  // < and >, or an image
-  return [before, after].map(html => MEDIA_TAG_RE.test(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(/<(?![a-z][a-z\d+.-]+:)[/!?A-Za-z][^<>]*>/gi, '')) ? tableHtmlComment(html) : undefined);
+  // One with text, in a comment too, as a table's source is, a web or an email
+  // address in < and >, or an image
+  return [before, after].map(html => MEDIA_TAG_RE.test(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(/<(?![a-z][a-z\d+.-]+:|[^\s<>]*@)[/!?A-Za-z][^<>]*>/gi, '')) ? tableHtmlComment(html) : undefined);
 }
 
 /** The HTML around a table in its block as a comment, where it can't go as
@@ -17942,7 +17942,7 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
 }
 
 /** An odd field's text on one line, without an equation's comments that ran to
- *  a line's end, and with the spaces in its lines, as \text{} shows them.
+ *  a line's end, or where `plain` is 2 or more to its own, and with the spaces in its lines, as \text{} shows them.
  *  Where `plain` is 2 or 3, with nothing in it that Markdown reads, too, but a
  *  citation's key: a space or an empty group in each mark of more than one
  *  character, and a backtick, and in a citation a quote and a >, as the curly
@@ -17954,8 +17954,8 @@ function plainFieldText(text: string, math: boolean, plain: number, keepsDollars
     // A comment in a change, or in the old text of a substitution, ends in
     // it, as export reads each apart (see splitCriticMarkupInMath)
     const cuts = criticMathSpans(text).flatMap(span => [span.contentStart, ...span.kind === 'substitution' ? [span.separator] : [], span.contentEnd]);
-    text = [...cuts, text.length].map((end, k) => text.slice(cuts[k - 1] ?? 0, end).split(/[\n\r]/)
-      .map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('');
+    text = [...cuts, text.length].map((end, part) => text.slice(cuts[part - 1] ?? 0, end).split(/[\n\r]/)
+      .map((line, k, lines) => k === lines.length - 1 && (plain === 1 || part < cuts.length) ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('').trimEnd();
   }
   // eslint-disable-next-line no-control-regex
   let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, space => /[^ ]/.test(space) ? ' ' : space);
@@ -18010,12 +18010,14 @@ function plainFieldText(text: string, math: boolean, plain: number, keepsDollars
  *  citations are, and the rest of what it shows, without whitespace
  *  (`shown`), the images, embeds, includes, values and grid tables in it that
  *  a field may hold (`files`), and each equation and citation, by its text without
- *  what import writes in it, with how many there are of it (`fields`) */
-function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: string; files: string; fields: Map<string, number> } {
+ *  what import writes in it, with how many there are of it (`fields`), and how
+ *  many equations are (`equations`) */
+function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: string; files: string; fields: Map<string, number>; equations: number } {
   markdown = normalizeNewlines(markdown);
   // After a line of text, as a rule it starts with, which a blank line goes
   // after in the end, is no start of YAML up to the next one
   const files = documentEmbeds('x\n\n' + markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
+  let equations = 0;
   const read = (runs: MdRun[]): void => {
     for (const run of runs) {
       for (const inner of [run.innerRuns, run.oldRuns, run.newRuns]) if (inner) read(inner);
@@ -18027,6 +18029,7 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: 
       } else if (run.type === 'math' || run.type === 'citation') {
         shown.push('\0' + run.type);
         if (run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) files.push(run.text);
+        if (run.type === 'math') equations++;
         const text = fieldKey(run.text);
         fields.set(text, (fields.get(text) ?? 0) + 1);
       } else if (run.type === 'html_comment') shown.push('\0comment' + run.text);
@@ -18047,7 +18050,7 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: 
   // once, with the number of times, as many can take one in by a long path
   const times = new Map<string, number>();
   for (const file of files) times.set(file, (times.get(file) ?? 0) + 1);
-  return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math').replace(/\0heading\0paragraph(?=\0math)/g, '\0heading'), blocks: blocks.join(), files: [...times].map(([file, count]) => count + ' ' + file).join('\n'), fields };
+  return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math').replace(/\0heading\0paragraph(?=\0math)/g, '\0heading'), blocks: blocks.join(), files: [...times].map(([file, count]) => count + ' ' + file).join('\n'), fields, equations };
 }
 
 const fieldKey = (text: string) => text.replace(/[\s{}\\[\]]+/g, '');
@@ -18102,6 +18105,10 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     // One with changes in it reads as several, the last with its end
     return fields.filter(field => isTracked.has(field) ? !ends.has(names.get(field)!) : !read.has(keyOf(field, withName(field, form(field)))));
   };
+  // An equation with changes in it reads as several, which `shown` has as one,
+  // and so would one that a $ in its comment splits
+  const isSame = (read: ReturnType<typeof fieldsRead>, expected: ReturnType<typeof fieldsRead>) => read.shown === expected.shown && read.files === expected.files
+    && (isTracked.size > 0 || read.equations === expected.equations);
   // How plain each goes at most: one with changes in it only as far as it
   // keeps them, at first, as another that isn't yet plain can hide it
   let mostTracked = 2;
@@ -18113,7 +18120,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     for (const field of fields) plain.set(field, 0);
     for (let round = 1; ; round++) {
       const markdown = writeWith(form), read = fieldsRead(markdown, options?.breaks);
-      if (read.shown === expected.shown && read.files === expected.files) return markdown;
+      if (isSame(read, expected)) return markdown;
       if (round === 1 && read.files === expected.files) asTheyAre ??= markdown;
       const left = fields.filter(field => plain.get(field)! < most(field));
       if (left.length === 0) {
@@ -18137,7 +18144,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   for (const field of fields) plain.set(field, 0);
   const written = writeWith(form), asWritten = fieldsRead(written, options?.breaks);
   let expected = readWith(field => standIn(field));
-  if (asWritten.shown === expected.shown && asWritten.files === expected.files) return written;
+  if (isSame(asWritten, expected)) return written;
   // One that reads as none with nothing odd in it can as it is, or plainer, as
   // where its $5 is all that keeps a $ before it from the next. So it goes in
   // the first of those forms that reads as it, and the paper it's compared

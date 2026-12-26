@@ -746,15 +746,24 @@ test('import warns of the caption and source around an HTML table whose first ro
 
 test('a chart or a link around a table that comes back in another format stays, in a comment', async () => {
   const source = 'Source: <a\n  href="https://example.org/a"\n>Registry</a>';
-  for (const media of ['<svg role="img" aria-label="Rising"><path d="M0 0"/></svg>', '<video controls src="v.mp4"></video>', '<object data="c.svg"></object>', '<https://example.org/data>']) {
+  for (const media of ['<svg role="img" aria-label="Rising"><path d="M0 0"/></svg>', '<video controls src="v.mp4"></video>', '<object data="c.svg"></object>', '<https://example.org/data>', '<!-- <data@example.org> -->', '<canvas aria-label="Cases"></canvas>']) {
     const paper = '<figure>\n' + media + '\n' + CITIES + '\n' + source + '\n</figure>\n';
     const docx = await exported(paper);
     expect((await convertDocx(docx)).markdown).toContain(media);
     const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', INSERTED));
-    expect(markdown).toContain(media);
+    expect(markdown).toContain(media.replace(/<!-- | -->/g, ''));
     expect(markdown).toContain('Registry');
     expect((await exported(markdown)).length).toBeGreaterThan(0);
   }
+});
+
+test('an equation whose comment has two dollar signs stays one equation inline', async () => {
+  const MATH = '$' + '$', docx = await exported(MATH + '\nc=C/N % columns: year US$ $/person\n' + MATH + '\n\nWe report HERE for each site.\n');
+  const inline = await edited(docx, 'word/document.xml', xml => {
+    const math = xml.match(/<m:oMath>[^]*?<\/m:oMath>/)![0];
+    return xml.replace(/<m:oMathPara>[^]*?<\/m:oMathPara>/, '').replace('HERE', () => '</w:t></w:r>' + math + '<w:r><w:t xml:space="preserve">');
+  });
+  expect((await convertDocx(inline)).markdown).toContain('We report $c=C/N$ for each site.');
 });
 
 test('what\'s typed after an equation\'s comment is no part of it', async () => {
