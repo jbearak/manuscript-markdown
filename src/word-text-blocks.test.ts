@@ -744,6 +744,19 @@ test('import warns of the caption and source around an HTML table whose first ro
   expect((await convertDocx(await edited(map, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <figure> <img alt="Map" src="s.png"> </figure>']);
 });
 
+test('a chart or a link around a table that comes back in another format stays, in a comment', async () => {
+  const source = 'Source: <a\n  href="https://example.org/a"\n>Registry</a>';
+  for (const media of ['<svg role="img" aria-label="Rising"><path d="M0 0"/></svg>', '<video controls src="v.mp4"></video>', '<object data="c.svg"></object>', '<https://example.org/data>']) {
+    const paper = '<figure>\n' + media + '\n' + CITIES + '\n' + source + '\n</figure>\n';
+    const docx = await exported(paper);
+    expect((await convertDocx(docx)).markdown).toContain(media);
+    const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', INSERTED));
+    expect(markdown).toContain(media);
+    expect(markdown).toContain('Registry');
+    expect((await exported(markdown)).length).toBeGreaterThan(0);
+  }
+});
+
 test('what\'s typed after an equation\'s comment is no part of it', async () => {
   const typed = async (paper: string, edit: (xml: string) => string) => (await convertDocx(await edited(await exported(paper), 'word/document.xml', edit))).markdown;
   const END = /(% check<\/m:t><\/m:r>)/, plus = (start: string) => start + '<m:r><m:t>+</m:t></m:r><m:r><m:t>6%</m:t></m:r>';
@@ -777,6 +790,11 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   for (const [suffix, plain] of [['\\n\\n# Head', ' # Head'], ['\\n\\n&lt;!-- embed: s.csv --&gt;\\n\\nmore', ' <!-- embed: s.csv --> more']]) {
     const broken = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('at $5 per day&quot;', () => 'at $5 per day' + suffix + '&quot;'));
     expect((await convertDocx(broken)).markdown).toBe(paper.replace('per day]', () => 'per day' + plain + ']'));
+  }
+  // Nor does it hide an image between its $ and the one before it
+  for (const [before, after] of [['![Map](s.png) ', ''], ['', ' and ![Map](s.png)']]) {
+    const map = paper.replace('[@a', () => before + '[@a').replace('per day]', () => 'per day]' + after);
+    expect((await convertDocx(await exported(map))).markdown).toBe(map);
   }
   // Nor does it take a file in, on a line that starts no block
   for (const line of ['\\t&lt;!-- embed: s.csv --&gt;', '\u00A0&lt;!-- embed: s.csv --&gt;', '\\t&lt;!-- include: s.md --&gt;']) {

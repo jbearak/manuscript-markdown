@@ -14287,8 +14287,8 @@ const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textar
 function apartFromTable(before: string, after: string): (string | undefined)[] {
   const apart = [before, after].map(detachedTableHtml);
   if (!apart.includes(null)) return apart.map(html => html ?? undefined);
-  // One with text, in a comment too, as a table's source is
-  return [before, after].map(html => /<img\b/i.test(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(/<[/!?A-Za-z][^<>]*>/g, '')) ? tableHtmlComment(html) : undefined);
+  // One with text, in a comment too, as a table's source is, or an image
+  return [before, after].map(html => holdsText(html.replace(/<!--|--!?>/g, ' ')) ? tableHtmlComment(html) : undefined);
 }
 
 /** The HTML around a table in its block as a comment, where it can't go as
@@ -18139,12 +18139,15 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // the first of those forms that reads as it, and the paper it's compared
   // with has it so too
   const hidden = new Set(lostOf(fields, standIn)), own = new Map<OddField, number>();
+  // What the paper takes in with those plain, in which none names a file, as
+  // where they read as none, an image between two $ is part of an equation
+  const filesApart = hidden.size > 0 ? readWith(field => hidden.has(field) ? plainText(field, 2) : standIn(field)).files : '';
   for (let level = 0; level < 3; level++) {
     const left = [...hidden].filter(field => !own.has(field) && !isTracked.has(field));
     if (left.length === 0) break;
     const form = (field: OddField) => hidden.has(field) ? plainText(field, own.get(field) ?? level) : standIn(field);
     // Nor one that takes a file in, as an <!-- embed: --> on a line of its own
-    if (readWith(form).files !== expected.files) continue;
+    if (readWith(form).files !== filesApart) continue;
     const lost = new Set(lostOf(left, form));
     for (const field of left) if (!lost.has(field)) own.set(field, level);
   }
