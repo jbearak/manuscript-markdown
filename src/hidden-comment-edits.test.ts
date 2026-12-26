@@ -689,6 +689,11 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('that ends in <!--> leaves the invisible plus sign of the next comment out', async () => {
+    const paper = 'T <!--- a ---><!--><!-- b -->\n';
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+  });
+
   test('with an invisible plus sign of its author\'s keeps it, also where Word splits its run there and in a file exported before', async () => {
     const paper = 'It took 2½ years.\n\n<!-- Was <mn>2</mn><mo>\u2064</mo><mfrac> here -->\n\nSee <!-- 2\u2064 -->![Map \u2064](m.png) below.\n';
     const asBefore = (xml: string) => withoutHiddenStarts(xml).replace(/\u200B+(?=&lt;!--)/g, '\u200B'), split = '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">';

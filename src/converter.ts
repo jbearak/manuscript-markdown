@@ -6674,13 +6674,14 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
  *  image, in a run that Word may have joined to others. What's held before one
  *  is left of a comment deleted there, as its ZWSPs, which would count as the
  *  next one's. One with no ZWSP after it is the author's, and so is one that
- *  ends a run in a comment that hasn't its end, a --!> too, as a cell's has,
- *  or in an image that hasn't its own. */
+ *  ends a run in a comment that hasn't its end, or in an image that hasn't
+ *  its own. A cell's --!> counts here, as does the --> of <!--> that
+ *  inline Markdown reads on to past a --->. */
 function readHiddenText(runText: string, target: ContentItem[], ...rest: PartsAfter): void {
   if (!runText.includes(HIDDEN_START)) return readHiddenPart(runText, target, ...rest);
   runText.split(HIDDEN_START_RE).forEach((part, k) => {
     const last = target[target.length - 1];
-    const goesOn = last?.type === 'html_comment' ? !hiddenEnd(last).closed && !hiddenEnd(last).tail.endsWith('--!>')
+    const goesOn = last?.type === 'html_comment' ? !hiddenEnd(last).closed && !/(?:--!>|<!-->)$/.test(hiddenEnd(last).tail)
       : last?.type === 'image' && last.markdown !== undefined && !last.markdown.endsWith('\u200B');
     if (k > 0 && !part && goesOn) part = HIDDEN_START;
     else if (k > 0) pendingHiddenText.delete(target);
