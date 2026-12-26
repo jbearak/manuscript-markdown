@@ -354,7 +354,8 @@ export function isCommentsWithIds(token: MdToken): boolean {
 
 /** Assign sequential htmlCommentIndex to each HTML comment token, mark its
  *  first comment's run, which an edit in Word can join to text, and return
- *  maps from index → blankLinesBefore/After count (only for non-default values). */
+ *  maps from index → blankLinesBefore/After count (only for non-default values),
+ *  the first with -1 where the comment of index 0 opens the paper. */
 export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map<number, number>; afterGaps: Map<number, number>; keys: string[] } {
   const beforeGaps = new Map<number, number>();
   const afterGaps = new Map<number, number>();
@@ -374,6 +375,9 @@ export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map
       keys.push(commentKey(comment.text));
       if (token.blankLinesBefore !== undefined && token.blankLinesBefore !== 1) {
         beforeGaps.set(idx, token.blankLinesBefore);
+        // One that opens the paper has none as nothing is before it, which
+        // import can't tell from one right under a line, so a -1 says so
+        if (token === tokens[0] && token.blankLinesBefore === 0) beforeGaps.set(-1, 1);
       }
       if (token.blankLinesAfter !== undefined && token.blankLinesAfter !== 1) {
         afterGaps.set(idx, token.blankLinesAfter);

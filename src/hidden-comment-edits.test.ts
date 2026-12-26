@@ -615,9 +615,12 @@ describe('a hidden comment', () => {
       // And where a line break is typed before it
       expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(paper);
     }
-    // Where Word splits one at a --->, its rest goes, with the image in it
-    const split = await edited('See <!-- Phase I ---> Phase II \u200B![Map](m.png) draft --> below.\n', undefined, xml => asBefore(xml).replace(' Phase II', () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve"> Phase II'));
-    expect(split).not.toContain('Map');
+    // Where Word splits one after a --->, in two or more, its rest is still its
+    // own, and a comment after it another
+    const paper = 'See <!-- Phase I ---> Phase II. Hide \u200B![Map](m.png) for now. --><!-- end --> below.\n', split = '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">';
+    for (const places of [[' Phase II'], [' Hide'], [' Phase II', ' for now'], ['![Map]', 'now. '], [' for now. --']]) {
+      expect(await edited(paper, undefined, xml => places.reduce((xml, place) => xml.replace(place === ' for now. --' ? '--&gt;\u200B' : place, found => split + found), asBefore(xml)))).toBe(paper);
+    }
   });
 
   test('joined to an include that found no file goes back apart from it', async () => {
@@ -628,6 +631,27 @@ describe('a hidden comment', () => {
     }
     // And in a list item or a note, where a comment has no number
     for (const [paper, part] of [['- Results.\n\n  ' + include + '\n\n  <!-- draft\n  the numbers -->\n\n  Text.\n', 'word/document.xml'], ['N[^1]\n\n[^1]: Note.\n\n    ' + include + '\n\n    <!-- draft -->\n\n    Text.\n', 'word/footnotes.xml']]) expect(await edited(paper, 'draft', xml => xml, part)).toBe(paper);
+    // And with a space before it
+    for (const [first, second, mark] of [[' ' + include, '<!-- draft -->', 'draft'], ['<!-- draft -->', ' ' + include, 'methods'], [' <!-- draft -->', include, 'methods']]) {
+      const paper = 'Rates fell.\n\n' + first + '\n\n' + second + '\n\nThey rose.\n';
+      expect((await edited(paper, mark, xml => xml)).replace(/^ (?=<)/gm, '')).toBe(paper.replace(/^ (?=<)/gm, ''));
+    }
+  });
+
+  test('that opens the paper has a blank line before it where something else comes to', async () => {
+    const moved = (text: string) => (xml: string) => { const paragraph = xml.match(/<w:p[ >](?:(?!<\/w:p>)[^])*<\/w:p>/g)!.find(p => p.includes(text))!; return xml.replace(paragraph, '').replace('<w:body>', () => '<w:body>' + paragraph); };
+    const paper = '<!-- note -->\n\nIntro.\n\n<!-- methods -->\n\nMethods.\n';
+    expect(await edited(paper, undefined, moved('methods'))).toBe('<!-- methods -->\n\n<!-- note -->\n\nIntro.\n\nMethods.\n');
+    expect(await edited(paper, undefined, moved('Methods'))).toBe('Methods.\n\n<!-- note -->\n\nIntro.\n\n<!-- methods -->\n');
+    for (const same of [paper, '---\ntitle: T\n---\n' + paper, '# Methods\n<!-- note -->\n\nIntro.\n']) expect(await edited(same, undefined, xml => xml)).toBe(same);
+  });
+
+  test('beside an include in a paragraph\'s text stays beside it where that text goes', async () => {
+    const include = '<!-- draft --><!-- include: methods.md -->';
+    for (const paper of ['Rates fell.\n\nMethods.' + include + '\n\nThey rose.\n', 'N[^1]\n\n[^1]: Note.\n\n    Methods.' + include + '\n\n    More.\n', '- Item.\n\n  Methods.' + include + '\n\n  More.\n']) {
+      expect(await edited(paper, undefined, xml => xml.replace(/<w:r>(?:(?!<w:r>)[^])*Methods\.<\/w:t><\/w:r>/, ''), paper.startsWith('N') ? 'word/footnotes.xml' : undefined)).toBe(paper.replace('Methods.', ''));
+    }
+    expect(await edited('Rates fell.\n\n~~' + include + '~~\n\nThey rose.\n', undefined, xml => xml)).toContain(include);
   });
 
   test('in a block with text between two in a note stays hidden with a space typed before it', async () => {
