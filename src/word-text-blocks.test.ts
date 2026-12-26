@@ -686,13 +686,35 @@ test('a citation\'s locator, backslash and amount stay as they are where a mark 
 
 test('a < before display math after an = is escaped only where the math ends a tag from it', async () => {
   const MATH = '$' + '$';
-  for (const before of ['For a<b let x =', 'If n<N then x =', '- so x<y =', 'Where a<b and c="d']) {
-    const indent = before.startsWith('-') ? '  ' : '', paper = before + '\n' + [MATH, 'b - a', MATH].map(line => indent + line + '\n').join('');
+  for (const [before, math] of [['For a<b let x =', 'b - a'], ['If n<N then x =', 'b - a'], ['- so x<y =', 'b - a'], ['Where a<b and c="d', 'b - a'], ['For a<b let x = $z$ and', 'x > 1'], ['For a<b let *x* = $z$ and', 'x > 1']]) {
+    const indent = before.startsWith('-') ? '  ' : '', paper = before + '\n' + [MATH, math, MATH].map(line => indent + line + '\n').join('');
     expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
   }
   const paper = 'For a\\<b let x =\n' + MATH + '\nb > a\n' + MATH + '\n';
   expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
 });
+
+test('a tag before display math in it, in runs of other formatting, is text, whose image isn\'t read', async () => {
+  const MATH = '$' + '$', docx = await exported('Example: \\<img src="s.png" width=**300** alt="' + MATH + 'x' + MATH + '">.\n');
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">x\n\n+ y</m:t>')));
+  const next = await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string');
+  expect([next.includes('<w:drawing>'), next.includes('&lt;img src=')]).toEqual([false, true]);
+});
+
+test('a citation\'s prefix shows no backslash where its text goes plain', async () => {
+  const docx = await exported('Run it [for \\`grep\\`, see @a, p. 3 now].\n\nRemove the {--optional--} flag.\n');
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot; now&quot;', () => '&quot;suffix&quot;:&quot; for {--verbose}&quot;')));
+  expect(markdown).toBe('Run it [for \u2018grep\u2018, see @a, p. 3 for { --verbose}].\n\nRemove the {--optional--} flag.\n');
+});
+
+test('runs that each leave a tag open before display math are read in time linear in them', async () => {
+  const MATH = '$' + '$', n = 20_000, run = (text: string, italic = '') => '<w:r>' + italic + '<w:t xml:space="preserve">' + text + '</w:t></w:r>';
+  const ranks = Array.from({ length: n }, (_, k) => run('&lt;x' + k + ' = ') + run(String(k), '<w:rPr><w:i/></w:rPr>')).join('');
+  const docx = await edited(await exported('RANKS\n' + MATH + '\nx\n' + MATH + '\n'), 'word/document.xml', xml => xml.replace(/<w:r>(?:(?!<w:r>)[^])*?RANKS<\/w:t><\/w:r>/, () => ranks).replace('<m:t>x</m:t>', () => '<m:t>' + 'x + '.repeat(100_000) + 'y</m:t>'));
+  const start = performance.now();
+  await convertDocx(docx);
+  expect(performance.now() - start).toBeLessThan(5_000);
+}, 60_000);
 
 test('inequalities with unknowns, as 1<?<3, are read in time linear in them', async () => {
   const many = Array.from({ length: 30_000 }, (_, k) => k % 67 + '<?<' + (k % 67 + 2)).join(', ');

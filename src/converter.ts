@@ -910,8 +910,9 @@ interface TextIndex {
   /** Where each > is, which can end a tag a run before leaves open */
   tagEnds: number[];
   /** The display math the paragraph goes on in right after the text, as its
-   *  place in its segment */
-  display?: { segment: ContentItem[]; at: number };
+   *  place in its segment, and once it's read, the text from it on (see
+   *  endsPastDisplay) */
+  display?: { segment: ContentItem[]; at: number; after?: string };
   /** Where each ] and [ of an equation's source is, and each @ that starts
    *  a key, which export's citation reads as it's written, though the index
    *  has the source as no syntax (see indexedText and
@@ -1083,18 +1084,24 @@ export class RunsAfter {
 
   /** Whether `open`, a tag the text before leaves open, ends past the display
    *  math of the paragraph's that comes after these, as in an attribute's
-   *  value, as far as the 10,000 characters after it show */
+   *  value, as far as 10,000 characters of each show */
   endsPastDisplay(open: string): boolean {
-    if (!this.index.display) return false;
-    const { segment, at } = this.index.display;
-    let after = '';
-    for (let k = at; k < segment.length && after.length < 10_000; k++) {
-      const item = segment[k];
-      if (item.type === 'math' && item.display) after += '\n$' + '$\n' + item.latex + '\n$' + '$\n';
-      else if (isMarkdownBlockEdge(item)) break;
-      else after += item.type === 'html_comment' ? item.text : indexedText(item);
+    const { display, text } = this.index;
+    if (!display) return false;
+    const before = this.prefix + text.slice(this.from, this.from + 10_000);
+    // Not one whose text goes on to another <, with no quote for it to be in
+    if (this.from + 10_000 < text.length || !/["']/.test(open) && /^[^"'<]*</.test(before)) return false;
+    if (display.after === undefined) {
+      display.after = '';
+      for (let k = display.at; k < display.segment.length && display.after.length < 10_000; k++) {
+        const item = display.segment[k];
+        if (item.type === 'math' && item.display) display.after += '\n$' + '$\n' + item.latex + '\n$' + '$\n';
+        else if (isMarkdownBlockEdge(item)) break;
+        else display.after += item.type === 'html_comment' ? item.text : indexedText(item);
+      }
+      display.after = display.after.slice(0, 10_000);
     }
-    return HTML_OPEN_CLOSE_TAG_RE.test(open + after);
+    return HTML_OPEN_CLOSE_TAG_RE.test(open + before + display.after);
   }
 
   /** Whether the tag at `start` that `text`, the run before's, leaves open
@@ -1429,7 +1436,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // hold.
   if (after && text.includes('<')) {
     const open = OPEN_TAG_AT_END_RE.exec(text);
-    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*)?$/.test(open[0]) && after.endsPastDisplay(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
+    if (open && (after.endsTag || after.endsPastDisplay(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
       for (let i = open.index; i < text.length; i++) {
         if (text[i] !== '<' || !/[A-Za-z/]/.test(text[i + 1] ?? '')) continue;
         // But one of a tag that escapeSensitiveHtmlLikeTags writes as
@@ -17922,7 +17929,13 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
     // Its key goes up to a comma (see citationPandocKeys), and stays as it
     // is but where that isn't it and it could start a tag or an image
     const key = /(?:^|\s)-?@[^\s,]+/.exec(line);
-    if (key && (plain === 2 || !/<[A-Za-z!?/]|!\[/.test(key[0]))) keep(key.index, key.index + key[0].length);
+    if (key) {
+      // What's before it is Markdown, whose \ before a mark that goes as
+      // another character would show
+      out = apart(line.slice(0, key.index).replace(/\\([^])/g, (escape, mark: string) => '`"\'>'.includes(mark) || plain === 3 && mark === '$' ? mark : escape));
+      from = key.index;
+      if (plain === 2 || !/<[A-Za-z!?/]|!\[/.test(key[0])) keep(from, from + key[0].length);
+    }
   } else if (plain === 2) {
     for (const span of criticMathSpans(line)) {
       keep(span.start, span.contentStart);
