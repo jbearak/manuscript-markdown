@@ -5304,17 +5304,18 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
 }
 
 // A tag that shows without any text, and the attributes that say nothing but
-// how a tag is laid out
+// how a tag is laid out, not those by which a link finds it
 const MEDIA_TAG_RE = /^<(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b/i;
-const LAYOUT_ATTRIBUTE_RE = /^(?:class|id|name|style|width|height|v?align|border|bgcolor|color|face|size|clear|noshade|compact|cell(?:padding|spacing)|(?:col|row)?span|cols|rows|nowrap|scope|frame|rules|role|dir|(?:xml:)?lang|xmlns(?::\w+)?|translate|hidden|open|start|type|rel|target|tabindex|aria-(?:hidden|labelledby|describedby|live))$/i;
+const LAYOUT_ATTRIBUTE_RE = /^(?:class|style|width|height|v?align|border|bgcolor|color|face|size|clear|noshade|compact|cell(?:padding|spacing)|(?:col|row)?span|cols|rows|nowrap|scope|frame|rules|role|dir|(?:xml:)?lang|xmlns(?::\w+)?|translate|hidden|open|start|type|rel|target|tabindex|aria-(?:hidden|labelledby|describedby|live))$/i;
 
 /** Whether `html` has an image, a chart or a video, or a tag with an address or
- *  a label in it, as a link around an icon has, or an image as its style */
+ *  a label in it, as a link around an icon has, or an image as its style, or a
+ *  place a link goes to */
 function holdsMedia(html: string): boolean {
   for (const [tag] of html.matchAll(HTML_TAGS_RE)) {
     if (MEDIA_TAG_RE.test(tag)) return true;
     for (const [, name, quoted = ''] of tag.matchAll(/\s([a-z_:][\w:.-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/gi)) {
-      if (/[^\s"']/.test(quoted) && (!LAYOUT_ATTRIBUTE_RE.test(name) || /^style$/i.test(name) && /\burl\(/i.test(quoted))) return true;
+      if (/[^\s"']/.test(quoted) && (!LAYOUT_ATTRIBUTE_RE.test(name) || /^style$/i.test(name) && /\burl\(|image|content\s*:/i.test(quoted))) return true;
     }
   }
   return false;
@@ -17958,6 +17959,16 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
   return [...fields, ...ending];
 }
 
+/** An equation's LaTeX without its comments, or, where `keepsLast`, those that
+ *  ran to a line's end. A comment in a change, or in the old text of a
+ *  substitution, ends in it, as export reads each apart (see
+ *  splitCriticMarkupInMath). */
+function withoutLatexComments(text: string, keepsLast: boolean): string {
+  const cuts = criticMathSpans(text).flatMap(span => [span.contentStart, ...span.kind === 'substitution' ? [span.separator] : [], span.contentEnd]);
+  return [...cuts, text.length].map((end, part) => text.slice(cuts[part - 1] ?? 0, end).split(/[\n\r]/)
+    .map((line, k, lines) => k === lines.length - 1 && keepsLast ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('').trimEnd();
+}
+
 /** An odd field's text on one line, without an equation's comments that ran to
  *  a line's end, or where `plain` is 2 or more to its own, and with the spaces in its lines, as \text{} shows them.
  *  Where `plain` is 2 or 3, with nothing in it that Markdown reads, too, but a
@@ -17967,13 +17978,7 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
  *  2 leaves as they are, without their credits, and with a citation's dollar
  *  signs as fullwidth ones */
 function plainFieldText(text: string, math: boolean, plain: number): string {
-  if (math) {
-    // A comment in a change, or in the old text of a substitution, ends in
-    // it, as export reads each apart (see splitCriticMarkupInMath)
-    const cuts = criticMathSpans(text).flatMap(span => [span.contentStart, ...span.kind === 'substitution' ? [span.separator] : [], span.contentEnd]);
-    text = [...cuts, text.length].map((end, part) => text.slice(cuts[part - 1] ?? 0, end).split(/[\n\r]/)
-      .map((line, k, lines) => k === lines.length - 1 && plain === 1 ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('').trimEnd();
-  }
+  if (math) text = withoutLatexComments(text, plain === 1);
   // eslint-disable-next-line no-control-regex
   let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, space => /[^ ]/.test(space) ? ' ' : space);
   // Not as an amount of money, which $5 and a space start (see
@@ -18146,8 +18151,8 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   };
   // An equation with changes in it reads as several, `parts` more than its
   // one in all, which `shown` has as one, and so would one that a comment
-  // splits, by a $ in it or by its line end in a change, which goes here
-  const withoutDollars = (latex: string) => plainFieldText(latex, true, 1).replace(/\\?\$/g, '');
+  // splits, by a $ in it or in a highlight, which goes here
+  const withoutDollars = (latex: string) => withoutLatexComments(latex, false).replace(/\\?\$/g, '');
   const parts = [...isTracked].reduce((sum, { item, text }) => sum + Math.max(0, fieldsRead(item.type === 'math' && item.display ? '$' + '$\n' + withoutDollars(text[0]) + '\n$' + '$' : '$' + withoutDollars(text[0]) + '$').equations - 1), 0);
   // How plain each goes at most: one with changes in it only as far as it
   // keeps them, at first, as another that isn't yet plain can hide it
@@ -18193,7 +18198,11 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       // it, as in a cell of an HTML table, or where it reads none with a prefix, as
       // before a link. Those go as they are, or else plain, where that brings in
       // no file and ends no block, and the others are read with them so
-      const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
+      const lost = new Set(lostOf(fields, standIn)), lostSo = lostOf(fields, form);
+      // But one with changes in it may read as itself without them
+      if (mostTracked < 3 && lostSo.some(field => isTracked.has(field) && !lost.has(field))) continue;
+      for (const field of lostSo) lost.add(field);
+      const others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
       if (lost.size > 0) for (const level of [0, 1, 3]) {
         for (const field of lost) plain.set(field, Math.min(level, most(field)));
         const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
@@ -18223,7 +18232,9 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     if (withThem !== undefined && isNeeded) return withThem;
     escapesDollars = false;
     const without = settled(expected);
-    return withThem !== undefined && most < plainness() ? withThem : without;
+    if (withThem === undefined) return without;
+    // Nor alike, where one that reads as none in any form has a $ in it
+    return plainness() <= most && isSame(fieldsRead(without, options?.breaks), fieldsRead(withThem, options?.breaks)) ? without : withThem;
   } finally {
     escapesDollars = false;
   }

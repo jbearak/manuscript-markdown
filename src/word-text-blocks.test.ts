@@ -743,7 +743,7 @@ test('import warns of the caption and source around an HTML table whose first ro
   expect((await convertDocx(map)).warnings).toEqual([]);
   expect((await convertDocx(await edited(map, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <figure> <img alt="Map" src="s.png"> </figure>']);
   // Or of a link around an icon, or a chart a script draws, but not of a tag that says nothing
-  for (const [html, warned] of [['<a href="https://example.org/a.csv" aria-label="Data"><i class="fa"></i></a>', 1], ['<div class="flourish" data-src="story/1"></div>', 1], ['<a href="\n  https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<div role="img" style="height:9em;background-image:url(s.png)"></div>', 1], ['<blockquote cite="https://example.org/registry"></blockquote>', 1], ['<form action="https://example.org/a.csv"></form>', 1], ['<a title=">65 years" href="https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<font face="Arial" size="2" class="a b=c"></font>', 0], ['<span class="spacer" title=""></span>', 0], ['<div class="col" id="t1" style="width: 5em" role="group"></div>', 0]] as const) {
+  for (const [html, warned] of [['<a href="https://example.org/a.csv" aria-label="Data"><i class="fa"></i></a>', 1], ['<div class="flourish" data-src="story/1"></div>', 1], ['<a href="\n  https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<div role="img" style="height:9em;background-image:url(s.png)"></div>', 1], ['<blockquote cite="https://example.org/registry"></blockquote>', 1], ['<form action="https://example.org/a.csv"></form>', 1], ['<a title=">65 years" href="https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<font face="Arial" size="2" class="a b=c"></font>', 0], ['<span class="spacer" title=""></span>', 0], ['<div class="col" style="width: 5em" role="group"></div>', 0], ['<a id="table2"></a>', 1], ['<a name="table2"></a>', 1], ['<div role="img" style="background-image: image-set(\'s.png\' 1x)"></div>', 1]] as const) {
     const docx = await exported('<figure>\n' + html + '\n<table>\n<tr><th>County</th><th>Rate</th></tr>\n<tr><td>Lake</td><td>7</td></tr>\n</table>\n</figure>\n');
     expect((await convertDocx(docx)).warnings).toEqual([]);
     expect((await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toHaveLength(warned);
@@ -843,6 +843,9 @@ test('a citation or an equation that a dollar sign of the text\'s hides comes ba
   const typed = await edited(await exported(plainly(', including TAX')), 'word/document.xml', xml => xml.replace('including TAX&quot;', 'including\\ntax&quot;'));
   expect((await convertDocx(typed)).markdown).toBe(plainly(', including\ntax'));
   expect((await convertDocx(await exported('Costs (\\$/day) are in ![Map](s.png) and US\\$/day.\n'))).markdown).toBe('Costs (\\$/day) are in ![Map](s.png) and US$/day.\n');
+  // Nor does one stay hidden where another, before a link, reads as none in any form
+  const { markdown: beforeLink } = await convertDocx(await exported('Costs (\\$/day) [@b, p. 3] and [see @a, in US$]**[data](http://e.org/a)** rose.\n'));
+  expect(beforeLink).toStartWith('Costs (\\$/day) [@b, p. 3] and ');
   // But not for a field that export reads as none whatever is in it, as in an HTML table's cell
   const cell = await exported('It costs \\$5 a day.\n\n| Sites | Rate |\n| --- | --- |\n| $n<N$ | 7 |\n| Rural | 8 |\n');
   const { markdown } = await convertDocx(await edited(cell, 'word/document.xml', xml => xml.replace(/<w:tc>((?:(?!<\/w:tc>)[^])*?Sites(?:(?!<\/w:tc>)[^])*<\/w:tc>)\s*<w:tc>(?:(?!<\/w:tc>)[^])*<\/w:tc>/, (_all, first: string) => '<w:tc>' + (first.includes('<w:tcPr>') ? first.replace('<w:tcPr>', '<w:tcPr><w:gridSpan w:val="2"/>') : '<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>' + first))));
@@ -850,10 +853,23 @@ test('a citation or an equation that a dollar sign of the text\'s hides comes ba
   expect(markdown).toStartWith('It costs $5 a day.\n');
 }, 30_000);
 
+test('an inserted equation with two changes in it stays an equation without their credits', async () => {
+  const change = (tag: string, id: number, text: string) => '<m:r><w:' + tag + ' w:id="' + id + '" w:author="B" w:date="2026-01-01T00:00:00Z"><w:rPr/><m:t>' + text + '</m:t></w:' + tag + '></m:r>';
+  const docx = await edited(await exported('The cost is {++$c=pq$++}{@A} per case.\n'), 'word/document.xml', xml => xml.replace('<m:r><m:t>q</m:t></m:r>', () => change('del', 97, 'q') + change('ins', 98, 'r')).replace('<m:r><m:t>p</m:t></m:r>', run => change('ins', 99, '2') + run));
+  const { markdown } = await convertDocx(docx, 'authorYearTitle', { trackedChangeAttribution: false });
+  const again = await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string');
+  expect(again.match(/<m:oMath>/g)).toHaveLength(1);
+  expect(again).toContain('<w:ins ');
+});
+
 test('an equation with a comment inside a highlight stays one', async () => {
   const docx = await edited(await exported('We estimate $C=pq % verify\n+t$ per case.\n'), 'word/document.xml', xml => xml.replace(/<m:r>(?:(?!<\/m:r>)[^])*<\/m:r>/g, run => !/>[pq+t]<|verify/.test(run) ? run
     : run.includes('<w:rPr>') ? run.replace('</w:rPr>', '<w:highlight w:val="yellow"/></w:rPr>') : run.replace('<m:t>', '<w:rPr><w:highlight w:val="yellow"/></w:rPr><m:t>')));
   expect((await convertDocx(docx)).markdown).toBe('We estimate $C={==pq +t==}$ per case.\n');
+  // Or with one that ends it
+  const last = await edited(await exported('We estimate $C=pq % verify$ per case.\n'), 'word/document.xml', xml => xml.replace(/<m:r>(?:(?!<\/m:r>)[^])*<\/m:r>/g, run => !/>[pq]<|verify/.test(run) ? run
+    : run.includes('<w:rPr>') ? run.replace('</w:rPr>', '<w:highlight w:val="yellow"/></w:rPr>') : run.replace('<m:t>', '<w:rPr><w:highlight w:val="yellow"/></w:rPr><m:t>')));
+  expect((await convertDocx(last)).markdown).toMatch(/^We estimate \$C=\{==pq *==\}\$ per case\.\n$/);
 });
 
 test('a citation keeps its place whatever amount of money is in it', async () => {
