@@ -2,6 +2,13 @@ import type MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import html_inline from 'markdown-it/lib/rules_inline/html_inline.mjs';
 
+/** What a zero-width space of the author's in a comment is in the comment's
+ *  hidden run in Word, a private-use character no one sees there, as one of
+ *  its own starts each comment, which import tells them by */
+const HELD_SPACE = '\uF20B';
+export const holdZeroWidthSpaces = (text: string): string => text.replace(/\u200B/g, HELD_SPACE);
+export const zeroWidthSpacesHeld = (text: string): string => text.includes(HELD_SPACE) ? text.split(HELD_SPACE).join('\u200B') : text;
+
 /**
  * Read a comment in a paragraph's text, `<!-- ... -->`, as markdown-it's
  * html_inline does, in time linear in the text. Its regex reads the text

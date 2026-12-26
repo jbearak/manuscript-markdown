@@ -566,6 +566,28 @@ describe('a hidden comment', () => {
     expect(await edited(heading, undefined, xml => joinRuns(xml).replace(/check --&gt;(?=\u200B)/, '$&ask'))).toBe('# Results <!-- check -->ask<!-- draft ![Map](m.png) -->\n\nEnd.\n');
   });
 
+  test('with zero-width spaces of its own keeps them, whole or split, and hides an image after one', async () => {
+    const split = (xml: string) => xml.replace(/--&gt;(?=(?:(?!<w:r>)[^])*?(?:Hide|\u0E2A))/, end => end + '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">');
+    for (const paper of ['<!-- draft --> \u200B![Map](m.png)<!-- end -->\n', '<!-- draft --><!-- Hide \u200B![Map](m.png) for now -->\n', 'Text <!-- draft --><!-- \u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35\u200B\u0E42\u0E25\u0E01 --> on.\n']) {
+      expect(await edited(paper, undefined, xml => xml)).toBe(paper);
+      if (/Hide|\u0E2A/.test(paper)) expect(await edited(paper, undefined, split)).toBe(paper);
+      // And in a file exported before they were held apart
+      expect(await edited(paper, undefined, xml => xml.replace(/\uF20B/g, '\u200B'))).toBe(paper);
+    }
+  });
+
+  test('whose run Word joins to that of a block with an empty one stays hidden', async () => {
+    const quote = '> <!-- check --> <!-->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
+    expect(await edited(quote, 'draft', xml => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200B+&lt;!-- draft)/, ''))).toBe(quote);
+  });
+
+  test('after spaces in many runs is read in time linear in them', async () => {
+    const start = performance.now();
+    const spaces = (text: string) => ('<w:r>' + HIDDEN + text + '</w:r>').repeat(32_000);
+    for (const text of ['<w:t xml:space="preserve">                </w:t>', '<w:br/>']) expect((await imported(paragraph(shown('Text') + '<w:r>' + HIDDEN + '<w:t>\u200B</w:t></w:r>' + spaces(text) + '<w:r>' + HIDDEN + '<w:t>&lt;!-- c --&gt;</w:t></w:r>'))).shown).not.toContain('c');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 30_000);
+
   test('after many words with a zero-width space each is read in time linear in them, in a run or in many', async () => {
     const start = performance.now();
     for (const words of [hidden('ask<!-- a -->\u200B'.repeat(40_000)), hidden('ask').repeat(40_000)]) await imported(paragraph(words + hidden('<!-- hc -->') + shown('Text')));

@@ -36,9 +36,14 @@ export function commentNumbers(keys: readonly string[], stored: readonly string[
       // Ones whose text Word changed, as many as there were
       while (from < to) take(from++, first++);
     } else {
-      const places = placesOf(stored, first, end);
+      const places = placesOf(stored, first, end), passed = new Map<string, number>();
       for (; from < to; from++) {
-        const next = nextFrom(places.get(keys[from]), first);
+        const all = places.get(keys[from]);
+        if (!all) continue;
+        let k = passed.get(keys[from]) ?? 0;
+        while (k < all.length && all[k] < first) k++;
+        passed.set(keys[from], k);
+        const next = all[k];
         if (next === undefined) continue;
         take(from, next);
         first = next + 1;
@@ -98,15 +103,4 @@ function inOrder(some: Map<string, number>, others: Map<string, number>): (reado
   const run: [number, number][] = [];
   for (let k = ends[ends.length - 1] ?? -1; k !== -1; k = before[k]) run.push(pairs[k]);
   return run.reverse();
-}
-
-/** The first of `places`, in order, from `from` on */
-function nextFrom(places: readonly number[] | undefined, from: number): number | undefined {
-  if (!places) return undefined;
-  let low = 0, high = places.length;
-  while (low < high) {
-    const mid = (low + high) >> 1;
-    if (places[mid] < from) low = mid + 1; else high = mid;
-  }
-  return places[low];
 }
