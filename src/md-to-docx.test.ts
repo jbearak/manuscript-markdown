@@ -85,6 +85,7 @@ function makeState(): DocxGenState {
     consecutiveReplyParaIds: new Set(),
     htmlCommentGaps: new Map(),
     htmlCommentAfterGaps: new Map(),
+    htmlCommentKeys: [],
     listIndent: 'spaces',
     tableFontSizes: new Map(),
     tableFonts: new Map(),
@@ -4971,7 +4972,8 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
   const afters = [...blocks, ['an embed directive', '<!-- embed: data.csv -->\n', ''] as [string, string, string]];
   const enders: Array<[string, string, string]> = [
     ['a grid table', '  +---+\n  | a |\n  +---+', '- i\n\n  +---+ | a | +---+\n'],
-    ['an embed directive', '  <!-- embed: data.csv -->', '- i\n\n  <!-- embed: data.csv -->\n'],
+    // Which is none on the next export either
+    ['an embed directive', '  <!-- embed: data.csv -->', '- i\n\n  <!-- --><!-- embed: data.csv -->\n'],
   ];
   // Not a table after an embed in the item: import writes the embed's
   // directive, which export left in the item, before the table (on main too)
@@ -5539,9 +5541,9 @@ describe('callout-labels DOCX export', () => {
   });
 
   it('writes a comment Word put at the start of an alert\'s text after a marker that\'s a paragraph of its own after the line of >', async () => {
-    // Where it starts a paragraph, as in a quote's paragraph after its
-    // first, and the four spaces that keep one on the line after a marker
-    // in the marker's paragraph would make code
+    // Where it starts a paragraph, whose HTML block would show it, so it
+    // goes after the text, and the four spaces that keep one on the line
+    // after a marker in the marker's paragraph would make code
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const zip = await JSZip.loadAsync((await convertMdToDocx(hidden + '> [!NOTE]\n>\n> body\n')).docx);
@@ -5550,7 +5552,7 @@ describe('callout-labels DOCX export', () => {
     const edited = xml.replace(/<w:r>(?:(?!<w:r>)[^])*?>body<\/w:t><\/w:r>/, run => comment + run);
     expect(edited).not.toBe(xml);
     zip.file('word/document.xml', edited);
-    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(hidden + '> [!NOTE]\n>\n> <!-- c -->body\n');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(hidden + '> [!NOTE]\n>\n> body<!-- c -->\n');
   });
 
   it.each([
