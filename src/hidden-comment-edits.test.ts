@@ -542,6 +542,8 @@ describe('a hidden comment', () => {
     ['joined to text', 'A.\n\n<!-- a -->\n\nB.\n<!-- b -->\nC.\n\n\n<!-- c -->\nD.\n', ' a ', xml => xml, paper => paper.replace('A.\n\n', 'A.')],
     ['that others have the text of, joined to text', 'A.\n\n<!-- T -->\n\nB.\n<!-- T -->\nC.\n\n\n<!-- T -->\nD.\n', ' T ', xml => xml, paper => paper.replace('A.\n\n', 'A.')],
     ['deleted', 'A.\n<!-- a -->\nB.\n\n\n<!-- b -->\nC.\n\n<!-- c -->\n\nD.\n', undefined, xml => xml.replace(runOf('a'), ''), paper => paper.replace('\n<!-- a -->\n', '\n\n')],
+    ['whose text changes to that of others', 'Intro.\n<!-- draft -->\nStart.\n\n<!-- done -->\nEnd.\n\n\n<!-- done -->\n\n\nNext.\n', undefined, xml => xml.replace('-- draft --', '-- done --'), paper => paper.replace('draft', 'done')],
+    ['pasted after others it has the text of one of', '<!-- a -->\nOne.\n\n<!-- T -->\nTwo.\n\n<!-- b -->\n\nThree.\n\n<!-- T -->\n\nFour.\n', undefined, xml => xml.replace('>Three.</w:t></w:r>', end => end + runOf('a').exec(xml)![0]), paper => paper.replace('Three.', '$&<!-- a -->')],
     ['pasted again at the end', 'A.\n<!-- a -->\nB.\n\n\n<!-- b -->\nC.\n\nD.\n', undefined, xml => xml.replace('>D.</w:t></w:r>', end => end + runOf('a').exec(xml)![0]), paper => paper.replace('D.', '$&<!-- a -->')],
   ])('%s leaves the blank lines of the others as they were', async (_what, paper, joined, edit, after) => {
     expect(await edited(paper, joined, edit)).toBe(after(paper));
@@ -555,6 +557,20 @@ describe('a hidden comment', () => {
     // Or made a heading
     expect(await edited('> Rose.\n>\n> <!-- old -->![Draft](g.png)<!-- end -->\n', undefined, xml => xml.replace(/<w:pStyle w:val="GitHubBlockquote"\/>(?=(?:(?!<w:pStyle)[^])*old)/, '<w:pStyle w:val="Heading2"/>'))).toContain('## <!-- old ![Draft](g.png) end -->');
   });
+
+  test('whose run Word joins to that of a block of them, or to that of one with a word typed after it, stays hidden', async () => {
+    const joinRuns = (xml: string) => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200B+&lt;!-- draft)/, '');
+    const quote = '> <!-- check --> <!-- todo -->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
+    expect(await edited(quote, 'draft', joinRuns)).toBe(quote);
+    const heading = 'Results <!-- check --><!-- draft\n![Map](m.png) -->\n===\n\nEnd.\n';
+    expect(await edited(heading, undefined, xml => joinRuns(xml).replace(/check --&gt;(?=\u200B)/, '$&ask'))).toBe('# Results <!-- check -->ask<!-- draft ![Map](m.png) -->\n\nEnd.\n');
+  });
+
+  test('after many words with a zero-width space each is read in time linear in them, in a run or in many', async () => {
+    const start = performance.now();
+    for (const words of [hidden('ask<!-- a -->\u200B'.repeat(40_000)), hidden('ask').repeat(40_000)]) await imported(paragraph(words + hidden('<!-- hc -->') + shown('Text')));
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 30_000);
 
   test('in a block of spaces, or many with a ---> in them, is read in time linear in them', async () => {
     const start = performance.now();
