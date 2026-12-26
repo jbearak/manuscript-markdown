@@ -534,8 +534,28 @@ describe('a hidden comment', () => {
   });
 
   test('drops the hidden indent of a block in a note\'s first and later paragraphs', async () => {
-    const paper = 'N[^1]\n\n[^1]:   <!-- a --> x <!-- b -->\n\n     <!-- c -->\n\n      <!-- d --> text\n';
-    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe('N[^1]\n\n[^1]: <!-- a --> x <!-- b -->\n\n    <!-- c -->\n\n      <!-- d --> text\n');
+    const paper = 'N[^1]\n\n[^1]:   <!-- a --> x <!-- b -->\n\n     <!-- c -->\n';
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe('N[^1]\n\n[^1]: <!-- a --> x <!-- b -->\n\n    <!-- c -->\n');
+    // Word shows this one, with its space
+    const shown = 'N[^1]\n\n[^1]: &#32;\\<!-- a --> x\n';
+    expect((await convertDocx((await convertMdToDocx(shown)).docx)).markdown).toBe(shown);
+  });
+
+  test('in a block with text between comments, and a Word comment on it, keeps the text hidden and the Word comment', async () => {
+    const over = (block: string) => '{#1}\n' + block + '\n{/1}\n{#1>>@Alice (2024-01-15 10:30) | Review<<}', written = '{#1}<!-- hide\nx PRIVATE end -->{/1}\n{#1>>@Alice (2024-01-15 10:30) | Review<<}';
+    const inNote = (text: string) => 'N[^1]\n\n[^1]: Start.\n\n    ' + text.replace(/\n(?=.)/g, '\n    ') + '\n';
+    for (const block of ['<!-- hide\n\nx --> PRIVATE <!-- end -->', '  <!-- hide\nx --> PRIVATE <!-- end -->']) {
+      const { markdown } = await convertDocx((await convertMdToDocx(inNote(over(block)))).docx);
+      expect(markdown).toBe(inNote(written));
+      const { docx } = await convertMdToDocx(markdown), zip = await JSZip.loadAsync(docx);
+      const shown = (await zip.file('word/footnotes.xml')!.async('string')).replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '');
+      expect(shown).not.toContain('PRIVATE');
+      expect(await zip.file('word/comments.xml')!.async('string')).toContain('Review');
+      expect((await convertDocx(docx)).markdown).toBe(markdown);
+    }
+    // In the body, the paragraphs before and after it stay apart from it
+    const paper = 'A.\n\n' + over('<!-- hide\nx --> PRIVATE <!-- end -->') + '\n\nZ.\n';
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe('A.\n\n' + written + '\n\nZ.\n');
   });
 
   test('in a block that Word moves into a cell keeps the figure between its comments hidden', async () => {
@@ -694,10 +714,10 @@ describe('a hidden comment', () => {
     }
   });
 
-  test('that ends in <!--> leaves the invisible plus sign of the next comment out', async () => {
-    const paper = 'T <!--- a ---><!--><!-- b -->\n';
-    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
-  });
+  test.each(['T <!--- a ---><!--><!-- b -->\n', '<table>\n  <tr>\n    <td>\n      <p><!-- a <!---><!-- b --></p>\n    </td>\n  </tr>\n</table>\n'])(
+    'that ends in <!--> or <!---> leaves the invisible plus sign of the next comment out: %s', async paper => {
+      expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+    });
 
   test('with an invisible plus sign of its author\'s keeps it, also where Word splits its run there and in a file exported before', async () => {
     const paper = 'It took 2½ years.\n\n<!-- Was <mn>2</mn><mo>\u2064</mo><mfrac> here -->\n\nSee <!-- 2\u2064 -->![Map \u2064](m.png) below.\n';

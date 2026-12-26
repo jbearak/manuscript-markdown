@@ -6680,13 +6680,13 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
  *  is left of a comment deleted there, as its ZWSPs, which would count as the
  *  next one's. One with no ZWSP after it is the author's, and so is one that
  *  ends a run in a comment that hasn't its end, or in an image that hasn't
- *  its own. A cell's --!> counts here, as does the --> of <!--> that
- *  inline Markdown reads on to past a --->. */
+ *  its own. A cell's --!> counts here, as does the --> of a <!--> or <!--->
+ *  that inline Markdown reads on to past a --->, or a cell to its end. */
 function readHiddenText(runText: string, target: ContentItem[], ...rest: PartsAfter): void {
   if (!runText.includes(HIDDEN_START)) return readHiddenPart(runText, target, ...rest);
   runText.split(HIDDEN_START_RE).forEach((part, k) => {
     const last = target[target.length - 1];
-    const goesOn = last?.type === 'html_comment' ? !hiddenEnd(last).closed && !/(?:--!>|<!-->)$/.test(hiddenEnd(last).tail)
+    const goesOn = last?.type === 'html_comment' ? !hiddenEnd(last).closed && !/(?:--!>|<!---?>)$/.test(hiddenEnd(last).tail)
       : last?.type === 'image' && last.markdown !== undefined && !last.markdown.endsWith('\u200B');
     if (k > 0 && !part && goesOn) part = HIDDEN_START;
     else if (k > 0) pendingHiddenText.delete(target);
@@ -16910,7 +16910,7 @@ function alertGlyphForType(alertType: GfmAlertType): string | undefined {
  * commentIdsSplitAtTables).
  */
 function startCommentsAfterAlertLabels(content: ContentItem[], inlineByGroup: Map<number, boolean> | null | undefined,
-  takesNoRanges: (table: TableItem, index: number) => boolean, forceIdCommentIds: Set<string>): ContentItem[] {
+  takesNoRanges: (table: TableItem, index: number) => boolean): ContentItem[] {
   // The items that go in place of each item changed, by its index
   const changed = new Map<number, ContentItem[]>();
   let splitAtTables: Set<string> | undefined;
@@ -16969,8 +16969,7 @@ function startCommentsAfterAlertLabels(content: ContentItem[], inlineByGroup: Ma
     let next = i + 2 + takes.length - (takes[takes.length - 1] < last.text.length ? 1 : 0);
     // Where the label has a paragraph of its own, the text a comment
     // goes on over starts in the alert's next paragraph.
-    const nextParagraph = sameAlert(para, alertParagraph(content[next]));
-    if (nextParagraph) next++;
+    if (sameAlert(para, alertParagraph(content[next]))) next++;
     while (content[next]?.type === 'text' && (content[next] as TextItem).text === '') next++;
     const after = content[next];
     // The label's comments go on in the text after the separator, and so
@@ -16982,9 +16981,6 @@ function startCommentsAfterAlertLabels(content: ContentItem[], inlineByGroup: Ma
     if (!after || !('commentIds' in after)
         || ![label, ...separator].every(text => [...text.commentIds].every(id => after.commentIds?.has(id)))
         || separator.some(text => [...text.commentIds].some(id => !label.commentIds.has(id)))) continue;
-    // A range moved to a hidden block still needs ID syntax. A comment
-    // after the block would be text in it, which the next export shows.
-    if (nextParagraph && after.type === 'html_comment') for (const id of label.commentIds) forceIdCommentIds.add(id);
     const stayOpen = (ids: Set<string>) => new Set([...ids].filter(id => open.has(id)));
     changed.set(i + 1, [{ ...label, commentIds: stayOpen(label.commentIds) }]);
     takes.forEach((take, k) => {
@@ -19008,11 +19004,8 @@ function buildMarkdownOnce(
     embedDirectiveMapping,
   };
   const takesNoRanges = (table: TableItem, index: number) => cellsTakeNoRanges(table, rangeSettings, index);
-  // A comment that needs ID syntax anywhere, as where it overlaps another,
-  // takes it everywhere, or its body could be written twice.
-  const forceIdCommentIds = new Set<string>();
   const mergedContent = mergeConsecutiveRuns(withoutHiddenCommentSpace(options?.calloutLabels === false ? joinedContent
-    : startCommentsAfterAlertLabels(joinedContent, options?.blockquoteAlertInlineByGroup, takesNoRanges, forceIdCommentIds)));
+    : startCommentsAfterAlertLabels(joinedContent, options?.blockquoteAlertInlineByGroup, takesNoRanges)));
   // The block edges before each item, which key its paragraph, and the
   // paragraphs that may take the forms buildMarkdown reads back
   const formsKeys = edgesBefore(mergedContent);
@@ -19023,6 +19016,10 @@ function buildMarkdownOnce(
   // appear (see where it's built, after collectCommentMetadata)
   const commentIdRemap = new Map<string, string>();
   const usedRemapIds = new Set<string>();
+  // Comments that overlap anywhere in the document should use ID syntax
+  // consistently across all their occurrences (including non-overlapping
+  // paragraphs), to avoid mixed-format duplicate comment body emission.
+  const forceIdCommentIds = new Set<string>();
   const emittedIdCommentBodies = new Set<string>();
   let nextRemapId = 1;
   function nextAvailableNumericId(): string {
@@ -19302,9 +19299,9 @@ function buildMarkdownOnce(
   // The paragraph as it's written, its comments as they are, with ID
   // syntax around ranges, and an x for each word of its text and anything
   // else, which a paragraph reads as text, as its text is escaped to be,
-  // with its line ends, after which a comment would start a line. Not one
-  // whose comments' hidden runs hold text outside them, which their HTML
-  // block hid, but which a paragraph shows, as <!-- b -->c<!-- d -->.
+  // with its line ends, after which a comment would start a line. A block
+  // that holds text outside its comments, as <!-- b -->c<!-- d -->, is one
+  // comment in a paragraph, without its blank lines (see withCommentsHidden).
   const readsBack = (paragraph: ContentItem[]): boolean => {
     let text = '';
     const payloads: string[] = [];
@@ -19328,10 +19325,11 @@ function buildMarkdownOnce(
         afterOpener = true;
       }
       if (item.type === 'html_comment') {
-        const payload = markdownComment(item.text, paragraph[k + 1]?.type === 'html_comment');
-        // Text outside its comments, which their HTML block hid, but which
-        // a paragraph shows
-        if (/\S/.test(outsideComments(payload))) return false;
+        let payload = markdownComment(item.text, paragraph[k + 1]?.type === 'html_comment');
+        if (/\S/.test(outsideComments(payload))) {
+          if (!hasTextOutsideComments(payload)) return false;
+          payload = '<!-- ' + withoutCommentMarks(payload).trim().replace(/\n[ \t]*(?=\n)/g, '') + ' -->';
+        }
         payloads.push(payload);
         // But for the indent export put in its run, which goes after ID
         // syntax at the line's start (see where it's dropped)
@@ -21396,9 +21394,7 @@ function buildMarkdownOnce(
         const write = (text: string) => {
           const broken = (beforeMath ? text : text.replace(HARD_BREAK_AT_END, (_m, backslashes: string) => backslashes + '<br>'))
             .replace(HARD_BREAK_BEFORE_HIGHLIGHT_CLOSE_AT_END, (_m, backslashes: string, close: string) => backslashes + '<br>' + close);
-          // Keep a visible HTML block's indent with it, as in "  <!-- a --> x".
-          const indent = nextIndex === partStart + 1 && bodyMerged[partStart].type === 'text' && NOTE_COMMENT_INDENT.test(broken);
-          const atStart = !indent && (partStart === 0 || isMarkdownBlockEdge(bodyMerged[partStart - 1]));
+          const atStart = partStart === 0 || isMarkdownBlockEdge(bodyMerged[partStart - 1]);
           return beforeMath && /^[ \t]* $/.test(broken) ? keepParagraphWhitespace(broken.slice(0, -1), atStart, true) + ' '
             : beforeMath ? beforeParagraphMath(keepParagraphWhitespace(broken, atStart, true))
               : withoutEndSpaces(keepParagraphWhitespace(broken, atStart, true));
