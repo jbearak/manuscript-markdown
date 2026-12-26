@@ -576,6 +576,18 @@ describe('a hidden comment', () => {
     }
   });
 
+  test.each([['a quote', '> Quote.\n>\n> BLOCK\n>\n> More.\n'], ['a list item', '- Item.\n\n  BLOCK\n\n  More.\n'], ['a note', 'N[^1]\n\n[^1]: Note.\n\n    BLOCK\n\n    More.\n']])('in a block in %s that a hidden word is typed after stays hidden', async (_where, paper) => {
+    for (const block of ['<!-- draft --> old <!-- end -->', '<!-- draft --> ![Map](m.png) <!-- end -->']) for (const typed of [' check', '.']) {
+      const part = paper.startsWith('N') ? 'word/footnotes.xml' : 'word/document.xml', run = (text: string) => '<w:r w:rsidR="00B71234">' + HIDDEN + '<w:t xml:space="preserve">' + text + '</w:t></w:r>';
+      for (const edit of [(xml: string) => xml.replace(/end --&gt;<\/w:t><\/w:r>/, end => end + run(typed)), (xml: string) => xml.replace('end --&gt;', end => end + typed)]) {
+        const markdown = await edited(paper.replace('BLOCK', block), undefined, edit, part);
+        expect(markdown).toContain(block.slice(0, 10));
+        const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file(part)!.async('string');
+        expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '').replace(/<[^>]*>/g, '')).not.toMatch(/draft|old|check|end/);
+      }
+    }
+  });
+
   test('whose run Word joins to that of a block with an empty one stays hidden', async () => {
     const quote = '> <!-- check --> <!-->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
     expect(await edited(quote, 'draft', xml => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200B+&lt;!-- draft)/, ''))).toBe(quote);

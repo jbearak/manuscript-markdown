@@ -16,6 +16,7 @@ describe('commentNumbers', () => {
     ['with a stretch copied down over ones with the same text', 'atmat', 'atmt', '0 1 2 ~0 3'],
     ['with one of the same deleted', 'atbt', 'atbtt', '0 1 2 3'],
     ['with ones between two of the same', 'xtaytbz', 'xtatbz', '0 1 2 - 3 4 5'],
+    ['with all of them pasted again', 'atbtctatbtct', 'atbtct', '0 1 2 3 4 5 ~0 ~1 ~2 ~3 ~4 ~5'],
     ['with none left', '', 'abc', ''],
   ])('finds each %s', (_what, keys, stored, expected) => {
     expect(of(keys, stored)).toBe(expected);

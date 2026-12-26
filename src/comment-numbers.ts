@@ -50,22 +50,28 @@ export function commentNumbers(keys: readonly string[], stored: readonly string[
       }
     }
   }
-  // One moved, or a copy, has the number of one that isn't there now, or
-  // else of any, and one whose text Word changed, the one after the last's
+  // One moved, or a copy, has the number after that of the one before it, as
+  // in a stretch of them, or else of one that isn't there now, or of any, and
+  // one whose text Word changed, the one after the last's
   const places = placesOf(stored, 0, stored.length), left = new Map<string, number>();
-  let last = -1;
+  let last = -1, before = -1;
   keys.forEach((key, at) => {
     if (numbers[at]) {
-      last = numbers[at].number;
+      last = before = numbers[at].number;
       return;
     }
     const all = places.get(key);
-    if (all) {
+    if (all && stored[before + 1] === key) numbers[at] = { number: ++before, isMoved: true };
+    else if (all) {
       let k = left.get(key) ?? 0;
       while (k < all.length && taken.has(all[k])) k++;
       left.set(key, k + 1);
-      numbers[at] = { number: all[Math.min(k, all.length - 1)], isMoved: true };
-    } else if (last + 1 < stored.length && !taken.has(last + 1)) take(at, ++last);
+      before = all[Math.min(k, all.length - 1)];
+      numbers[at] = { number: before, isMoved: true };
+    } else if (last + 1 < stored.length && !taken.has(last + 1)) {
+      take(at, ++last);
+      before = last;
+    }
   });
   return numbers;
 }

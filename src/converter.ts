@@ -6246,9 +6246,10 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
   // Each comment, or a run of them that was a block of its own with text
   // outside them, which the block hid, as one, as the runs hold them. Text
   // outside others is as it was, and so is a block's no edit joined to more
-  // or made a heading. A word typed after one in its run is the paragraph's
+  // or made a heading, or typed a hidden word after. A word typed after
+  // another comment in its run is the paragraph's
   const isJoined = inHeading || items.filter(item => !isBlankText(item)).length > 1;
-  const blocks = items.filter(item => item.type === 'html_comment').map(item => isHiddenBlock(item) && (!!item.counted || isJoined));
+  const blocks = items.filter(item => item.type === 'html_comment').map(item => isHiddenBlock(item) && (!!item.counted || isJoined || !item.text.trimEnd().endsWith('-->')));
   payloads = payloads.map((payload, k) => blocks[k] || !holdsText(payload) ? payload : payload.slice(0, payload.lastIndexOf('-->') + 3));
   if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
   const closes = (payload: string) => payload.includes('-->', payload.lastIndexOf('<!--') + 4) || /<!---?>\s*$/.test(payload);
