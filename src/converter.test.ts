@@ -13276,12 +13276,12 @@ describe('HTML around a table in its block', () => {
   });
 
   test.each([
-    ['a <pre> around it', '<pre>\n', '\n</pre>\n'],
-    ['a <pre> after it whose end is in a comment', '', '\nSource <pre><!-- </pre> -->\n    run()\n</pre>\n'],
-    ['a <script> after it whose end is in a comment', '', '\n<span>a</span> <script>// </pre>\nrun()\n</script>\n'],
-    ['a comment over lines after text, one of which starts with a tag', '', '\nSource <!-- hidden\n<div>secret</div> -->\n'],
-    ['a comment over lines after text, one of which would be a heading', '', '\nSource <!-- hidden\n# Sources\nsecret -->\n'],
-  ])('drops %s, which Markdown reads otherwise, from around a table that leaves HTML', async (_name, beforeHtml, afterHtml) => {
+    ['a <pre> around it', '<pre>\n', '\n</pre>\n', ''],
+    ['a <pre> after it whose end is in a comment', '', '\nSource <pre><!-- </pre> -->\n    run()\n</pre>\n', 'Source <pre>  </pre>  \n    run()\n</pre>'],
+    ['a <script> after it whose end is in a comment', '', '\n<span>a</span> <script>// </pre>\nrun()\n</script>\n', '<span>a</span> <script>// </pre>\nrun()\n</script>'],
+    ['a comment over lines after text, one of which starts with a tag', '', '\nSource <!-- hidden\n<div>secret</div> -->\n', 'Source   hidden\n<div>secret</div>'],
+    ['a comment over lines after text, one of which would be a heading', '', '\nSource <!-- hidden\n# Sources\nsecret -->\n', 'Source   hidden\n# Sources\nsecret'],
+  ])('puts the text of %s, which Markdown reads otherwise, in a comment where the table leaves HTML', async (_name, beforeHtml, afterHtml, kept) => {
     // The <pre> before it, as a block of its own, went on over the table,
     // and an end in a comment ended it early. A line in a comment a line of
     // text starts that starts a block, as a heading, ended the paragraph,
@@ -13292,7 +13292,7 @@ describe('HTML around a table in its block', () => {
     expect(tracked).not.toBe(xml);
     zip.file('word/document.xml', tracked);
     const markdown = strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
-    expect(markdown).toBe('+----------+-----+\n| {++XX++} | b   |\n+----------+-----+\n');
+    expect(markdown).toBe('+----------+-----+\n| {++XX++} | b   |\n+----------+-----+\n' + (kept && '\n<!-- HTML around the table:\n' + kept + '\n-->\n'));
   });
 
   test.each([

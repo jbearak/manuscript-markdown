@@ -14186,6 +14186,16 @@ function lastTextIndexOf(html: string, opener: string): number {
  *  (see renderHtmlTable) */
 const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textarea)(?=[\s>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[)/i;
 
+/** The HTML before and after a table in its block as blocks of their own (see
+ *  detachedTableHtml). Where one can't be read so as it was, as a <pre>
+ *  before the table and its end after it, each with text or an image in it as
+ *  a comment, and its tags alone not at all */
+function apartFromTable(before: string, after: string): (string | undefined)[] {
+  const apart = [before, after].map(detachedTableHtml);
+  if (!apart.includes(null)) return apart.map(html => html ?? undefined);
+  return [before, after].map(html => /<img\b/i.test(html) || /\S/.test(outsideComments(html).replace(/<[/!?A-Za-z][^<>]*>/g, '')) ? tableHtmlComment(html) : undefined);
+}
+
 /** The HTML around a table in its block as a comment, where it can't go as
  *  blocks of its own */
 function tableHtmlComment(html: string): string {
@@ -14294,10 +14304,9 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
   // where its end is before it or in the table, so the HTML before the
   // table goes as blocks of its own, as it does around a table in another
   // format, and the table starts one, on lines of its own, as the next
-  // import writes a table with no HTML before it; and neither goes where
-  // that can't be read as it was. A block whose end is after the table, as
-  // a <pre>'s around it, goes on over the line end.
-  let before = around?.[0] ?? '', after = around?.[1] ?? '', lead = '';
+  // import writes a table with no HTML before it. A block whose end is after
+  // the table, as a <pre>'s around it, goes on over the line end.
+  let before = around?.[0] ?? '', after = around?.[1] ?? '', lead = '', apart = false;
   const ends = oneLine ? htmlBlockEndMarker(before.trimStart()) : undefined;
   if (ends && !ends.test(lines.join('') + after)) {
     // And where the block's end was in a cell, as a </pre> or ?> there,
@@ -14309,20 +14318,19 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
   } else if (oneLine && lines.slice(1).some(line => /[\r\n]/.test(line))
     && (!ends || ends.test(before) || lines.slice(1).some(line => ends.test(line)))) {
     const detached = detachedTableHtml(before);
+    apart = detached === null;
     if (detached) lead = detached + '\n\n';
-    if (detached === null) after = '';
-    before = '';
+    if (!apart) before = '';
     oneLine = false;
   }
   lines[0] = lines[0].slice((around?.[0] ?? '').length);
   lines.push('</table>');
   let html = oneLine ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n');
   // Nor beside a table whose cells end what it opened, as a </pre> in a
-  // comment there: it goes as blocks of its own before and after the table,
-  // or as comments where one can't be read as it was
-  if ((before || after) && !isInTableBlock(before, html, after)) {
-    const apart = [before, after].map(detachedTableHtml), parts = apart.includes(null) ? [before, after].map(html => html.trim() && tableHtmlComment(html)) : apart;
-    html = [parts[0], html, parts[1]].filter(Boolean).join('\n\n');
+  // comment there
+  if ((before || after) && (apart || !isInTableBlock(before, html, after))) {
+    const [first, last] = apartFromTable(before, after);
+    html = [first, html, last].filter(Boolean).join('\n\n');
   } else html = before + html + after;
   // Comment bodies go after the table, as in a pipe table: a blank line in
   // one would end the table's HTML
@@ -15479,8 +15487,11 @@ function detachedTableHtml(html: string): string | undefined | null {
   const detached = out.join('\n').trim();
   // An image or a table in it, which Word showed none of beside the table,
   // and would show out of the table's block, so all of it goes in a comment,
-  // a space for each mark of one, as what's around it could make another
-  if (/<(?:img|table)[\s/>]/i.test(outsideComments(detached))) {
+  // a space for each mark of one, as what's around it could make another.
+  // And one export reads there, as in a comment that starts after another on
+  // its line, which is none in a block of its own
+  const read = /<(?:img|table)[\s/>]/i.test(detached) ? fieldsRead(detached) : undefined;
+  if (read && (read.files || read.shown.includes('\0table') || /<(?:img|table)[\s/>]/i.test(outsideComments(detached)))) {
     return tableHtmlComment(html);
   }
   return detached || undefined;
@@ -15591,11 +15602,7 @@ function renderTableOrFallback(
   };
   const r = (body: string) => {
     if (openAround) commentsOpenAfterTable(item.rows, openAround, renderOpts);
-    // Neither, where one can't be read as it was, as a <pre> before the
-    // table and its end after it
-    let before = html && detachedTableHtml(html[0]);
-    let after = html && detachedTableHtml(html[1]);
-    if (before === null || after === null) before = after = undefined;
+    const [before, after] = html ? apartFromTable(html[0], html[1]) : [];
     return { directivePrefix: fontPrefix, body, ...(before ? { before } : {}), ...(after ? { after } : {}) };
   };
   // Which an HTML table passes on where the HTML after it ends what's
@@ -17912,8 +17919,12 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; files: s
       read(token.runs);
     }
   });
-  // An equation split at a change in it reads as several
-  return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math'), files: files.join('\n'), fields };
+  // An equation split at a change in it reads as several, and one alone in a
+  // heading goes in it or after it (see headingEquationMarkdown). Each file
+  // once, with the number of times, as many can take one in by a long path
+  const times = new Map<string, number>();
+  for (const file of files) times.set(file, (times.get(file) ?? 0) + 1);
+  return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math').replace(/\0heading\0paragraph(?=\0math)/g, '\0heading'), files: [...times].map(([file, count]) => count + ' ' + file).join('\n'), fields };
 }
 
 const fieldKey = (text: string) => text.replace(/[\s{}\\[\]]+/g, '');

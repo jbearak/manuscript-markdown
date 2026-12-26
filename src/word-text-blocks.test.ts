@@ -504,3 +504,35 @@ test('text stored around a table goes in comments where a comment in a cell ends
   expect(markdown).toStartWith('<!-- HTML around the table:\n<pre>Results\n-->\n\n<table>');
   expect(markdown).toEndWith('</table>\n\n<!-- HTML around the table:\nSource: Census\n</pre>\n-->\n');
 });
+
+// A pipe table once a tracked change is in it
+const INSERTED = (xml: string) => xml.replace(/<w:r>(?:(?!<w:r>)[^])*York<\/w:t><\/w:r>/, run => '<w:ins w:id="90" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">New </w:t></w:r></w:ins>' + run);
+const CITIES = '<table>\n<tr><th>City</th></tr>\n<tr><td>York</td></tr>\n</table>';
+
+test('HTML around a table that goes in blocks of its own brings in no image or table a comment there hid', async () => {
+  for (const hid of ['<img src="s.png">', '<table><tr><td>x</td></tr></table>']) {
+    const docx = await exported('<div>\n' + CITIES + '\n<!-- Source: Census --> <!-- Old\n' + hid + '\n-->\n</div>\n');
+    const back = await readsAfter(await edited(docx, 'word/document.xml', INSERTED));
+    expect(back.files).toEqual([]);
+    expect(back.markdown).toContain('| {++New ++}York |\n\n<!-- HTML around the table:\nSource: Census');
+    expect((await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)).toHaveLength(1);
+  }
+});
+
+test('text around a table in a <pre> goes in comments where the table comes back in another format', async () => {
+  const docx = await exported('<pre>Results\n' + CITIES + '\nSource: Census\n</pre>\n');
+  expect((await convertDocx(await edited(docx, 'word/document.xml', INSERTED))).markdown)
+    .toBe('<!-- HTML around the table:\n<pre>Results\n-->\n\n| City |\n| --- |\n| {++New ++}York |\n\n<!-- HTML around the table:\nSource: Census\n</pre>\n-->\n');
+});
+
+test('an equation alone in a heading hides no other field that reads otherwise', async () => {
+  const heading = '# $' + '$r = 5\\%$' + '$\n\n';
+  expect((await convertDocx(await exported(heading + 'A $q\n= y$ b.\n===\n'))).markdown).toBe(heading + '# A $q = y$ b.\n');
+  expect((await convertDocx(await withTexts('# $' + '$x$' + '$\n', ['q\n\n- y']))).markdown).toBe('# $' + '$q - y$' + '$\n');
+});
+
+test('an equation\'s text of one image many times by a long path is read back in time and space linear in it', async () => {
+  const docx = await withTexts('A $x$ b.\n', ['q\n\n' + '![p][id] '.repeat(48_000) + '\n\n[id]: ' + 'a'.repeat(48_000) + '.png\n\nz']), start = performance.now();
+  await convertDocx(docx);
+  expect(performance.now() - start).toBeLessThan(5_000);
+}, 60_000);
