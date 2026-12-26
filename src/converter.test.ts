@@ -11827,6 +11827,20 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     expect(views[2]).toBe(views[0]);
   });
 
+  test('puts no comment before a link in a paragraph that starts with one, or in a code block, where it would show', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('QQ<!-- c -->[see @roe2019] QQ [x](https://e.org) e.\n', { bibtex })).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const imported = async (edited: string) => {
+      zip.file('word/document.xml', edited);
+      return strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).trim();
+    };
+    const run = /<w:r>(?:(?!<w:r>)[^])*?<w:t(?: [^>]*)?>[^<]*(?:QQ|c --&gt;)[^<]*<\/w:t><\/w:r>/g;
+    expect(await imported(xml.replace(run, text => text.includes('QQ') ? '' : text))).toBe('<!-- c -->[see @roe2019][x](https://e.org) e.');
+    const code = await imported(xml.replace(run, '').replace(/<w:p [^>]*>/, start => start + '<w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr>'));
+    expect(code).toContain('```');
+    expect(code).toContain('[see @roe2019][x](https://e.org) e.');
+  });
+
   test('keeps a citation\'s field right after a link', async () => {
     const { views, markdowns } = await trips('S [x](https://e.org)[see @roe2019] e.');
     expect(markdowns[1]).toBe(markdowns[0]);

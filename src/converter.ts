@@ -12158,13 +12158,16 @@ function keylessCitationRun(item: ContentItem): ContentItem {
  *  there has its [ escaped (see escapeBracketAfterCitation). Only where
  *  neither is changed or in a comment's range, nor the citation highlighted,
  *  whose delimiters mostly go between the two, and in whose spans an HTML
- *  comment is text, as it is in a code block. Nor before a link of its URL
+ *  comment is text, as it is in a code block, and in a paragraph that starts
+ *  with a comment, which can make its line HTML. Nor before a link of its URL
  *  alone, which mostly goes without its [ (see bareLinkChoice). */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
   // The citation right before the item, where it's such a one
   let citation: string | undefined;
-  let inCode = false;
+  // Whether a comment here would be text, and whether the item is its
+  // paragraph's first, but for empty text
+  let asText = false, isFirst = true;
   const isPlain = (item: ContentItem) => 'commentIds' in item && item.commentIds.size === 0 && !('revision' in item && item.revision);
   items.forEach((item, k) => {
     if (citation !== undefined && isPlain(item) && 'href' in item && item.href !== undefined) {
@@ -12175,11 +12178,18 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
         apart.push({ type: 'html_comment', text: '<!-- -->', commentIds: new Set() });
       }
     }
-    if (item.type === 'para') inCode = !!item.isCodeBlock;
+    const isEmpty = item.type === 'text' && item.text === '';
+    if (item.type === 'para') {
+      asText = !!item.isCodeBlock;
+      isFirst = !item.headingLevel;
+    } else if (isFirst && !isEmpty) {
+      asText ||= item.type === 'html_comment';
+      isFirst = false;
+    }
     if (item.type === 'citation') {
-      const own = !inCode && isPlain(item) && item.pandocKeys.length > 0 && !item.formatting?.highlight ? citationText(item) : undefined;
+      const own = !asText && isPlain(item) && item.pandocKeys.length > 0 && !item.formatting?.highlight ? citationText(item) : undefined;
       citation = own !== undefined && citationEndInText(own, 0) === own.length - 1 ? own : undefined;
-    } else if (item.type !== 'text' || item.text !== '' || !isPlain(item)) citation = undefined;
+    } else if (!isEmpty || !isPlain(item)) citation = undefined;
     apart?.push(item);
   });
   return apart ?? items;
