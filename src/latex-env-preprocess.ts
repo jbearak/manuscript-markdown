@@ -55,9 +55,9 @@ export function computeInertZones(text: string): Zone[] {
  *  and for decideParagraphs, the zones of steps 1 to 3 alone, sorted and
  *  merged, those of step 4, in order, and the lines of each paragraph and
  *  heading (see inlineBlocks in code-regions.ts), and the zones of step 2,
- *  in order, and of steps 1 and 3, and the HTML blocks (see
- *  equationsHiddenByOpener) */
-function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[]; comments: Zone[]; notComments: Zone[]; htmlBlocks: Zone[] } {
+ *  in order, and of steps 1 and 3, and the HTML and code
+ *  blocks (see equationsHiddenByOpener) */
+function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[]; comments: Zone[]; notComments: Zone[]; htmlBlocks: Zone[]; codeBlocks: Zone[] } {
 	const zones: Zone[] = [];
 
 	// 1. Code regions (fenced blocks + inline code spans), as export reads
@@ -181,7 +181,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		}
 	}
 
-	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, htmlBlocks: htmlRegions };
+	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, htmlBlocks: htmlRegions, codeBlocks: blockCodeRegions };
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
@@ -301,7 +301,7 @@ interface Replacement {
 function latexReplacements(text: string, options: ContainerOptions): Replacement[] {
 	// Fast path: no \begin{ means nothing to do
 	if (!text.includes('\\begin{')) return [];
-	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments, notComments, htmlBlocks } = inertZonesAndLiteralHtml(text);
+	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments, notComments, htmlBlocks, codeBlocks } = inertZonesAndLiteralHtml(text);
 	const byMain = bareEnvironments(text, (begin, end) => holdsEither(begin, end, zones), literalHtml);
 	const environments = bareEnvironments(text, (begin, end) => holdsEither(begin, end, steps), literalHtml);
 	// A note's body's quotes and items as main reads them (see ContainerOptions)
@@ -326,7 +326,7 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	const replacements = decide(byMain, environments);
 	if (!inComments) return replacements;
 	for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
-	const hidden = equationsHiddenByOpener(text, comments, notComments, htmlBlocks, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
+	const hidden = equationsHiddenByOpener(text, comments, notComments, htmlBlocks, codeBlocks, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
 	if (hidden.length === 0) return replacements;
 	const [allByMain, all] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
 	const added = decide(allByMain, all);
@@ -385,66 +385,59 @@ function unusedPair(text: string): string | undefined {
 	}
 }
 
-/** Whether the <!-- of `text` at a place, asked for in order, is text in the
- *  preview too, or a comment that ends in its own block: in no HTML block, of
- *  `htmlBlocks`, that goes on without its -->, nor after display math, an
- *  environment or an end of a change over a blank line in its lines, up to
- *  the blank line before them, but in code, each of which can start a block
- *  there that export reads otherwise, nor the first of a line in a quote or
- *  an item, which starts one there */
-function openersInText(text: string, htmlBlocks: readonly Zone[]): (at: number) => boolean {
-	const MARK = /\$\$|\\(?:begin|end)\{|\{(?:\+\+|--|~~|==|>>)|(?:\+\+|--|~~|==|<<)\}/g;
+/** Whether every <!-- of `text` before a place, asked for in order, is text in
+ *  Word and in the preview, or a comment that ends in its own block. That's
+ *  one in an HTML block, of `htmlBlocks`, that has its -->, in a code block,
+ *  of `codeBlocks`, or in a paragraph, up to the blank lines around it, that
+ *  has its --> or is plain (see isPlainParagraph). In any other, the preview
+ *  may start an HTML block where export doesn't, whose comment goes on in the
+ *  browser, up to an --> that only its reading of the rest finds. */
+function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[]): (before: number) => boolean {
 	const blank = /\n[ \t]*(?=\n)/g;
-	let end = 0, firstMark = Infinity, last = 0;
-	return at => {
-		// Where it's the first of its line, but for a quote's or an item's
-		// markers, from the one asked for before it
-		const before = text.slice(last, at), line = before.lastIndexOf('\n');
-		const startsLine = (line !== -1 || last === 0) && /^(?:[ \t>]|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))*$/.test(before.slice(line + 1));
-		last = at + 1;
-		const block = htmlBlocks[firstEndingAfter(htmlBlocks, at)];
-		if (block && block.start <= at) return text.slice(at, block.end).includes('-->');
-		if (at >= end) {
-			let start = 0;
-			while (at >= end) {
-				start = blank.lastIndex = end;
-				const found = blank.exec(text);
-				end = found ? found.index + found[0].length : text.length + 1;
-			}
-			const lines = text.slice(start, end), code = lines.includes('`') ? codeSpansIn(lines) : [];
-			// The openers of changes, by the characters that end each
-			const opened = new Map<string, number[]>();
-			firstMark = Infinity;
-			for (const { index, 0: mark } of lines.matchAll(MARK)) {
-				if (isInsideCodeRegion(index, code)) continue;
-				const closer = mark.startsWith('{') ? mark === '{>>' ? '<<}' : mark.slice(1) + '}' : undefined;
-				if (closer) (opened.get(closer) ?? opened.set(closer, []).get(closer)!).push(start + index);
-				else if (!(mark.endsWith('}') && opened.get(mark)?.pop() !== undefined)) firstMark = Math.min(firstMark, start + index);
-			}
-			for (const [first] of opened.values()) if (first !== undefined) firstMark = Math.min(firstMark, first);
+	let start = 0, after = 0, isPlain: boolean | undefined;
+	// The next <!--, the end of the first --> after it, and whether what's
+	// up to that from the first <!-- it ends has no mark in it
+	let opener = text.indexOf('<!--'), end = 0, isClean = false;
+	const holding = (zones: readonly Zone[], at: number) => {
+		const zone = zones[firstEndingAfter(zones, at)];
+		return zone && zone.start <= at ? zone : undefined;
+	};
+	const isText = (at: number) => {
+		if (at + 4 > end - 3) {
+			const close = text.indexOf('-->', at + 4);
+			end = close === -1 ? Infinity : close + 3;
+			isClean = close !== -1 && !/[$`\\{}]/.test(text.slice(at, end));
 		}
-		return firstMark > at && (!startsLine || text.slice(at, end).includes('-->'));
+		if (holding(codeBlocks, at)) return true;
+		const block = holding(htmlBlocks, at);
+		if (block) return end <= block.end;
+		while (at >= after) {
+			start = blank.lastIndex = after;
+			const found = blank.exec(text);
+			after = found ? found.index + found[0].length : text.length + 1;
+			// A # heading ends at its line
+			for (; text[start] === '\n'; start++);
+			const lineEnd = text.indexOf('\n', start);
+			if (at < lineEnd && lineEnd < after && /^#{1,6} /.test(text.slice(start, start + 7))) after = lineEnd;
+			isPlain = undefined;
+		}
+		return isClean && end <= after || (isPlain ??= isPlainParagraph(text.slice(start, after)));
+	};
+	return before => {
+		for (; opener !== -1 && opener < before; opener = text.indexOf('<!--', opener + 4)) if (!isText(opener)) return false;
+		return true;
 	};
 }
 
-/** The code spans of a paragraph's text, each from a run of backticks to the
- *  next as long */
-function codeSpansIn(text: string): Zone[] {
-	const runs = [...text.matchAll(/`+/g)].map(({ index, 0: { length } }) => ({ start: index, end: index + length }));
-	const byLength = new Map<number, number[]>(), spans: Zone[] = [];
-	for (let k = runs.length - 1; k >= 0; k--) {
-		const length = runs[k].end - runs[k].start, later = byLength.get(length);
-		if (later) later.push(k); else byLength.set(length, [k]);
-	}
-	for (let k = 0; k < runs.length; k++) {
-		const later = byLength.get(runs[k].end - runs[k].start)!;
-		while (later.length > 0 && later[later.length - 1] <= k) later.pop();
-		const close = later[later.length - 1];
-		if (close === undefined) continue;
-		spans.push({ start: runs[k].start, end: runs[close].end });
-		k = close;
-	}
-	return spans;
+/** Whether `text`, from one blank line to the next, or a # heading's line, is
+ *  a paragraph, a heading, list items or a pipe table to export and to the
+ *  preview, whatever is before it: each line starts with a word, a quote mark,
+ *  emphasis, code or a |, past an item's marker, and it has no dollar sign,
+ *  backslash, brace, ~ or tag out of its code spans, each of one backtick on
+ *  either side on a line */
+function isPlainParagraph(text: string): boolean {
+	const words = text.replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd();
+	return !/[$`\\{}~\t]|<(?!!--|[ =\d])/.test(words) && words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) )?(?:[\p{L}\d"'(“‘|]|[*_]{1,2}[\p{L}\d])/u.test(line));
 }
 
 /**
@@ -453,9 +446,9 @@ function codeSpansIn(text: string): Zone[] {
  * heading's or a pipe table's text, or is a whole comment there, <!-->: those
  * in a paragraph that starts after it and ends before the -->, a directive's
  * or an arrow, as a comment in a paragraph's text ends with it. But none past
- * a <!-- the browser may read as a comment's start (see openersInText). Only
- * one that is all of its paragraph, of `units`, so that its wrap changes no other text, in Word or in the
- * preview, whose display math ends the paragraph it's in, with a blank line
+ * a <!-- the browser may read as a comment's start (see openersAreText). Only
+ * one that is all of its paragraph, of `units`, so that its wrap changes no
+ * other text, in Word or in the preview, whose display math ends the paragraph it's in, with a blank line
  * or a # heading before it and a blank line after it, so it's no heading's
  * text, and no line before it goes on in it. With no spaces before it, which
  * could have it in a list item that only the preview reads, after display
@@ -466,17 +459,15 @@ function codeSpansIn(text: string): Zone[] {
  * code, of `notComments`. The caller adds none where they change how other
  * text is read (see changesNothingElse).
  */
-function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
+function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
-	const isInText = openersInText(text, htmlBlocks);
+	const areText = openersAreText(text, htmlBlocks, codeBlocks);
 	for (const { start, end } of comments) {
-		// One the browser may read as a comment's start, up to an --> only the
-		// browser's reading of the rest finds
-		for (let at = start; at !== -1 && at < end; at = text.indexOf('<!--', at + 4)) if (!isInText(at)) return hidden;
 		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
+			if (!areText(unit.start)) return hidden;
 			const source = text.slice(unit.start, unit.end);
 			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{</.test(source)) continue;
 			// The line before it, and what's after its last line's end, blank to

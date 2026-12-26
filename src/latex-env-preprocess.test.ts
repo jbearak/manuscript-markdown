@@ -245,9 +245,16 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md(env))).toBe(md('$' + '$' + env + '$' + '$'));
 	});
 
-	test('is wrapped after one over a blank line in the opener\'s paragraph, which stays, as its wrap could make the opener\'s a comment', () => {
-		const md = (equation: string) => 'p <!-- q\n' + env.replace('x', 'x\n\ny') + '\n\nmid\n\n' + equation + '\n\n<!-- c -->\n';
-		expect(wrapBareLatexEnvironments(md(env))).toBe(md('$' + '$' + env + '$' + '$'));
+	test.each([
+		['an environment over a blank line', 'p <!-- q\n' + env.replace('x', 'x\n\ny') + '\n\nmid'],
+		['a tracked change', '{++New.++}{>>Why?<<} Write `<!--` first.'],
+		['a dollar sign', 'For $5, write `<!--` first.'],
+		['a tag', 'Write<br>`<!--` first.'],
+		['an unpaired backtick', 'Write ``<!--` first.'],
+		['an indent', '  Write `<!--` first.'],
+	])('stays as it is after an opener whose paragraph has %s, in which the preview might read it otherwise', (_what, before) => {
+		const md = before + '\n\n' + env + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
 
 	test('one that would go on over a table is wrapped from the last start before its end, as the wrap would take the text after it into the table', () => {
@@ -311,7 +318,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		// the text CriticMarkup's step leaves
 		const span = (fence: string) => 'Old {--text.\n\n' + display + '\na = b--}\n' + display + '\n\nWrite `<!--` first.\n\n' + env + '\n\n<!-- c -->\n\n' + fence + '\\begin{equation}b\\end{equation}' + fence + ', b.\n\n# Methods\n';
 		expect(wrapBareLatexEnvironments(span(''))).toBe(span(display));
-		expect(wrapBareLatexEnvironments(critic.replace('$5', '5'))).toBe(critic.replace('$5', '5').replace(env, () => display + env + display));
 	});
 
 	test.each([
@@ -330,14 +336,15 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test.each([
 		['display math and an HTML block', display + 'y = 3' + display + '\n<br>\n- Estimate <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
 		['a change over a blank line', '1. {++Fit the model.\n\nCheck the residuals.++}\n2. <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
+		['display math and code after an escaped backtick', 'Count the \\` character.\n' + display + 'n = 3' + display + '\n<small>\nRun `count`. <!-- old model\n\nEQ\n\n<hr>\n-->\n</small>\n\nResults.\n'],
 		['a quote\'s marker', '> <!-- old\n\nWrite `<!--` first.\n\nEQ\n\n<hr>\n-->\n'],
 		['an HTML block, past an arrow and another opener', '<p align="center">Draft</p>\n<!-- old notes\n\nIn the model A --> B.\n\nWrite `<!--` to start one.\n\nEQ\n\n<hr>\n-->\n'],
 	])('stays as it is in a comment only the browser reads, after %s', (_what, md) => {
 		expect(wrapBareLatexEnvironments(md.replace('EQ', env))).toBe(md.replace('EQ', env));
 	});
 
-	test('is wrapped after a backtick with no other in an earlier paragraph, a comment in an HTML block and a change in the opener\'s', () => {
-		for (const before of ['A backtick (`) starts code.\n\nUse `\\begin{equation}` for equations and `<!--` for comments.', '<div>\n<!-- note -->\n</div>\n\nWrite `<!--` first.', '{++New.++}{>>Why?<<} Write `<!--` first.']) {
+	test('is wrapped after a backtick with no other in an earlier paragraph, and a comment in an HTML block', () => {
+		for (const before of ['A backtick (`) starts code.\n\nUse `\\begin{equation}` for equations and `<!--` for comments.', '<div>\n<!-- note -->\n</div>\n\nWrite `<!--` first.', '~~~latex\n\\begin{itemize}\n<!-- a\n~~~\n\nWrite `<!--` first.']) {
 			expect(wrapBareLatexEnvironments(before + '\n\n' + env + '\n\n<!-- c -->\n')).toBe(before + '\n\n' + display + env + display + '\n\n<!-- c -->\n');
 		}
 	});
@@ -354,6 +361,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));
 	});
 
+	test('is wrapped before an opener that could be a comment\'s start, which leaves none after it', () => {
+		const md = (equation: string, later: string) => 'Write `<!--` first.\n\n' + equation + '\n\n' + display + 'y = 1' + display + '\nSource <!-- updated -->\n\n' + display + 'y = 1' + display + '\nSource <!-- old\n\n' + later + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env, env))).toBe(md(display + env + display, env));
+	});
+
 	test.each([
 		// Which its wrap would join to the rest of the text by the end of another
 		['an unclosed one\'s start before it', 'Start one with\n\\begin{equation}\nand mark a note with <!-- before it.\n\nEQ\n\nAn arrow --> follows.\n'],
@@ -366,6 +378,15 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test('is found in time linear in the equations and a run of one private-use character', () => {
 		const time = (n: number) => { const text = 'Write `<!--` here.\n\n' + (env + '\n\n').repeat(n) + '<!-- ' + '\uE102'.repeat(30 * n) + ' -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
 		expect(growthOverSixteenfold(time, 100)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
+
+	test.each([
+		['the comments in a table\'s attributes', (n: number) => '<table>\n' + '<tr><td title="<!--">Start</td></tr>\n'.repeat(n) + '<tr><td title="-->">End</td></tr>\n</table>\n\nUse `<!--` here.\n\n' + env + '\n\n<!-- c -->\n'],
+		['the openers of a paragraph', (n: number) => 'p <!-- q '.repeat(n) + '\n\n' + env + '\n\n<!-- c -->\n'],
+		['the openers before one comment in a paragraph', (n: number) => 'p <!-- q '.repeat(n) + '$ -->\n\nUse `<!--` here.\n\n' + env + '\n\n<!-- c -->\n'],
+		['the paragraphs with an opener', (n: number) => 'p <!-- q\n\n'.repeat(n) + env + '\n\n<!-- c -->\n'],
+	])('is found in time linear in %s', (_what, text) => {
+		expect(growthOverSixteenfold(n => { const md = text(n); return fastestRun(() => wrapBareLatexEnvironments(md)); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
 	}, 60_000);
 
 	test('is found in time linear in a tag\'s name before inline math', () => {
