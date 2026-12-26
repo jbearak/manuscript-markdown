@@ -332,9 +332,6 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	return changesNothingElse(text, replacements, added, new Set(hidden.map(({ start }) => start))) ? added : replacements;
 }
 
-/** A character no Markdown needs, for changesNothingElse to find a fence by */
-const FENCE_MARK = '\uE002';
-
 /**
  * Whether the wraps of `hidden`, by where their environments start, the only
  * ones in `added` that `replacements` hasn't, change how nothing else is
@@ -345,9 +342,12 @@ const FENCE_MARK = '\uE002';
  */
 function changesNothingElse(text: string, replacements: Replacement[], added: Replacement[], hidden: ReadonlySet<number>): boolean {
 	const others = added.filter(({ start }) => !hidden.has(start));
-	if (text.includes(FENCE_MARK) || others.length !== replacements.length || others.length + hidden.size !== added.length
+	if (others.length !== replacements.length || others.length + hidden.size !== added.length
 		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
-	const fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
+	// A character the text hasn't, to find each new fence by
+	let mark = 0xE002;
+	while (text.includes(String.fromCharCode(mark))) if (++mark > 0xF8FF) return false;
+	const FENCE_MARK = String.fromCharCode(mark), fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
 	const marked = withReplacements(text, added.map(wrap => {
 		if (!hidden.has(wrap.start)) return wrap;
 		const open = wrap.replacement.indexOf(fence);
@@ -368,10 +368,6 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	return own.length === hidden.size && JSON.stringify(rest) === JSON.stringify(previewEquations(before, () => true));
 }
 
-/** A heading's underline, right after its text, and a line of a quote */
-const UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*(?:\n|$)/;
-const QUOTE_LINE = /^ {0,3}>/;
-
 /**
  * The environments of `text` in a zone of `comments`, from a <!-- to the
  * first --> after it, that no comment holds: those in a paragraph that starts
@@ -381,12 +377,13 @@ const QUOTE_LINE = /^ {0,3}>/;
  * one that's a whole comment, <!-->, hid it, up to a directive's --> or an
  * arrow. Only one that is all of its paragraph, of `units`, so that its wrap
  * changes no other text, in Word or in the preview, whose display math ends
- * the paragraph it's in. And in no quote or list item, of `inContainer`, nor in
- * an underlined heading, or on a line that goes on a quote's paragraph, nor
- * where two dollar signs, of `fences`, have no others or have a blank line
- * between. Nor one with two in it, or with a change or a comment over a blank
- * line. Not one in code, of `notComments`. The caller adds none where they
- * change how other text is read (see changesNothingElse).
+ * the paragraph it's in, with a blank line or a # heading before it and a
+ * blank line after it, so it's no heading's text, and no line before it goes
+ * on in it. And in no quote or list item, of `inContainer`, nor where two
+ * dollar signs, of `fences`, have no others or have a blank line between. Nor
+ * one with two in it, or with a change or a comment over a blank line. Not one
+ * in code, of `notComments`. The caller adds none where they change how other
+ * text is read (see changesNothingElse).
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
@@ -397,7 +394,9 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
 			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n/.test(source)) continue;
-			if (UNDERLINE.test(text.slice(unit.end, unit.end + 1000)) || QUOTE_LINE.test(text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start))) continue;
+			// The line before it, and what's after its last line's end
+			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
+			if (/\S/.test(before) && !/^ {0,3}#{1,6}[ \t]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);
 			if (!first || /\S/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)) continue;

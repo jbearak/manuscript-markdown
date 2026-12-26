@@ -208,6 +208,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a <!-- in a table before a comment in another\'s cell', '| <!-- a |\n| - |\n\n' + env + '\n\n| 1 <!-- c --> | 2 |\n| - | - |\n'],
 		['a <!-- in a list item before a comment in the next', '- p <!-- q\n\n' + env + '\n\n- r <!-- c -->\n'],
 		['a <!-- in code in a paragraph', 'Use `<!--` here.\n\n' + env + '\n\nr <!-- c --> s\n'],
+		['a <!-- in a paragraph, with a private-use character in the comment', 'p <!-- q\n\n' + env + '\n\n<!-- \uE002 -->\n'],
 		['a <!-- after a comment on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
 		['an HTML comment\'s opener in a fenced code block', '```\n<!--\n```\n\n' + env + '\n\n<!-- landscape -->\n\nText\n\n<!-- /landscape -->\n'],
 		['an HTML comment\'s opener after a > in a fenced code block', '```\nx > y\n<!--\n```\n\n' + env + '\n\n<!-- c -->\n'],
@@ -276,6 +277,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['after display math with an escaped dollar sign right before another', display + '\nx \\text{\\' + display + 'y$}\n' + display + '\n\n' + env],
 		// Whose fences would change how text elsewhere is read
 		['after a fence in code and one in text', 'Use `' + display + '` or ' + display + ' here.\n\nFirst.{++\nSecond.++}\n\n' + env],
+		['on the line after one that ends in a line break', display + '\nx=1\n***\n    ' + display + ' So\\\n' + env],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
@@ -310,6 +312,13 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	])('beside %s changes nothing else', (_where, md) => {
 		const text = md.replace('EQ', env), wrapped = wrapBareLatexEnvironments(text);
 		expect(wrapped.replace(display + env + display, env)).toBe(wrapBareLatexEnvironments(md).replace('EQ', env));
+	});
+
+	test('is found in time linear in the openers in a table under a row of quote markers', () => {
+		const text = (n: number) => '>'.repeat(n) + ' a | b\n---|---\n' + '{++a '.repeat(n) + ' | x\nend++} | y\n\nWrite `<!--` here.\n\n' + env + '\n\n<!-- c -->\n';
+		const start = performance.now();
+		expect(wrapBareLatexEnvironments(text(30_000))).not.toBe(text(30_000));
+		expect(performance.now() - start).toBeLessThan(1_500);
 	});
 
 	test('is found in time linear in the openers on a line of code or a table', () => {

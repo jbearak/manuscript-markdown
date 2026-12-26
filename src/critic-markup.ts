@@ -321,6 +321,10 @@ function regionAt(offset: number, regions: readonly CodeRegion[]): CodeRegion | 
   return undefined;
 }
 
+// Where each table's first line's text starts, past the indent and quote
+// markers, found once, as each opener in the table asks for it
+const tableTextStarts = new WeakMap<CodeRegion, number>();
+
 /** Whether an opener at `offset` is in a pipe table's cell (see
  *  tableRegions): in a table, but for at the start of its first line's
  *  text, past the indent and quote markers, where a span opens before the
@@ -334,9 +338,13 @@ function regionAt(offset: number, regions: readonly CodeRegion[]): CodeRegion | 
 function isInTableCell(source: string, offset: number, tableRegions: readonly CodeRegion[], joinedEnd = -1): boolean {
   const region = regionAt(offset, tableRegions);
   if (!region || joinedEnd >= region.start) return false;
-  let textStart = region.start;
-  while (textStart < offset && (source[textStart] === ' ' || source[textStart] === '\t' || source[textStart] === '>')) textStart++;
-  return offset !== textStart;
+  let textStart = tableTextStarts.get(region);
+  if (textStart === undefined) {
+    textStart = region.start;
+    while (textStart < region.end && (source[textStart] === ' ' || source[textStart] === '\t' || source[textStart] === '>')) textStart++;
+    tableTextStarts.set(region, textStart);
+  }
+  return offset > textStart;
 }
 
 interface CriticLeadingBreakAnalysis extends CriticBlockAnalysis {
