@@ -1023,7 +1023,8 @@ test('a change over a table stays as it is where a block other than a paragraph 
       '{~~' + start + embed + '\n\n' + block + '~>See B.~~}\n', '{~~' + start + block + '~>See B.\n\n' + embed + '\n\nC.~~}\n',
       '{++' + start + embed + '\n\n' + block + '++}{>>Check.<<}\n', '{==' + start + embed + '\n\n' + block + '==}{>>Check.<<}\n', '{++' + start + embed + '\n\n' + block + '++} Then more.\n',
       'A {++' + ends[1] + '\n\n' + embed + '\n\n++}\n',
-    ]) expect(expand(paper)).toBe(paper.replace(embed, table));
+    // Text after a fence's last line leaves the fence open, and the embed in it
+    ]) expect(expand(paper)).toBe(paper.includes('`~>See B.\n') ? paper : paper.replace(embed, table));
   }
   // Nor where they're on the next line, but for a comment after a fence
   for (const last of ['~>\nSee B.~~}', '\n~>See B.~~}']) for (const block of ends.filter(block => !block.endsWith('`'))) {
