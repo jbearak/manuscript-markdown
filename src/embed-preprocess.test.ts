@@ -5,6 +5,7 @@ import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { extractHtmlTables } from './html-table-parser';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -746,6 +747,13 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     expect(preprocessEmbeds('<!-- embed: t.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: x$.csv -->\n', resolver, '/doc/file.md')).toBe(
       '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#36;5 &#123;++b++&#125; &#92;end&#123;align&#125;&#57344;</td></tr></tbody></table>\n\n'
       + '<table data-embed-idx="1" title="&#123;>>"><tr><td title="&#126;>">&#36;x&#36;</td></tr></table>\n\n<p><strong>Error: could not embed x$.csv \u2014 file not found</strong></p>\n');
+  });
+
+  it('keeps the marks of a comment in a table\'s cell in the comment', () => {
+    const comment = '<!-- cost $5 {x} a\\b ~> &#36; -->', resolver = makeTestResolver({ '/doc/t.md': '<table><tr><td>a ' + comment + '</td></tr></table>\n' });
+    const table = preprocessEmbeds('<!-- embed: t.md tables-only=true -->\n', resolver, '/doc/file.md');
+    expect(table).not.toMatch(/[$\\{}]|~>/);
+    expect(extractHtmlTables(table)[0].rows[0].cells[0].runs.find(run => run.type === 'html_comment')?.text).toBe(comment);
   });
 
   it('writes a number format\'s line ends as references', () => {

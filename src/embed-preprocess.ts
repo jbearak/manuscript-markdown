@@ -637,7 +637,7 @@ interface PaperText {
   text: string;
   starts: number[];
   offsets: number[];
-  cuts: { start: number; end: number; isTable: boolean }[];
+  cuts: { start: number; end: number; isTable: boolean; isDefinition: boolean }[];
   /** Where the marks in it that another text takes out start, in the paper */
   others: ReadonlySet<number>;
 }
@@ -737,7 +737,7 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
       offsets: order.map(({ line, text }) => offsets[line] + (text ? lines[line].length - text.length : 0)),
       cuts: cuts.sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
         const at = firstFrom(order, ({ line: number }) => number >= line), last = at + (table || note || 1) - 1;
-        return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isTable: !!table };
+        return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isTable: !!table, isDefinition: !!note };
       }),
     };
   });
@@ -754,10 +754,13 @@ function proseRanges(text: string): Array<{ from: number; to: number }> {
   const ranges = [];
   for (const token of tokens) {
     if (token.type !== 'inline' || !token.map || !token.content || tableCaptionSource(token.content)) continue;
-    const [first, after] = token.map;
+    let first = token.map[0], last = token.map[1] - 1;
+    // Not a line of another text's marks alone, as of a note's definition
+    // right under the paragraph (see cutTexts)
+    while (first < last && !lines[first].trim()) first++;
+    while (last > first && !lines[last].trim()) last--;
     const left = lines[first].lastIndexOf(token.content.split('\n', 1)[0]);
     if (left < 0) continue;
-    const last = after - 1;
     // An ATX heading can end with closing hashes outside its inline text.
     const from = starts[first] + left;
     const to = first === last ? from + token.content.length : starts[last] + lines[last].trimEnd().length;
@@ -921,8 +924,15 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
   const edits: Edit[] = [];
   // Where the comments on a highlight whose range has an ID start
   const bodies = new Set<number>();
-  /** Puts a span on each of `parts`, the text it goes on, and so those in it */
-  const cut = ({ start, span, inner }: NestedSpan, parts: { from: number; to: number }[]) => {
+  /** The parts of the prose from `from` to `to` that show something */
+  const proseIn = (from: number, to: number) => {
+    const first = firstFrom(prose, range => range.to > from), after = Math.max(first, firstFrom(prose, range => range.from >= to));
+    return prose.slice(first, after).map(range => ({ from: Math.max(range.from, from), to: Math.min(range.to, to) })).filter(part => /\S/.test(text.slice(part.from, part.to)));
+  };
+  /** Puts a span on each of `parts`, the text it goes on, and so those in it,
+   *  one that starts in a note's text that's left out of it (`definitions`)
+   *  there too, as are then those in that one */
+  const cut = ({ start, span, inner }: NestedSpan, parts: { from: number; to: number }[], definitions: PaperText['cuts']) => {
     // A comment on a highlight has a single range across all its files.
     // Use the existing multi-paragraph syntax to keep the whole selection.
     const after = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
@@ -952,12 +962,13 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       // table of a section, stays
       const touches = first < parts.length && parts[first].from < nested.span.end;
       if (touches ? parts[first].from <= nested.start && nested.span.end <= parts[first].to : !cutsIn(nested.span).length) continue;
-      const within = [];
+      const definition = definitions.find(({ start, end }) => start <= nested.start && nested.start < end);
+      const within = definition ? proseIn(nested.span.contentStart, Math.min(nested.span.contentEnd, definition.end)) : [];
       for (let k = first; k < parts.length && parts[k].from < nested.span.contentEnd; k++) {
         const from = Math.max(parts[k].from, nested.span.contentStart), to = Math.min(parts[k].to, nested.span.contentEnd);
         if (from < to && /\S/.test(text.slice(from, to))) within.push({ from, to });
       }
-      cut(nested, within);
+      cut(nested, within, definition ? [] : definitions);
     }
     if (id) edits.push({ at: parts[parts.length - 1].to, end: parts[parts.length - 1].to, text: '{/' + id + '}' });
     else for (const { to } of parts) edits.push({ at: to, end: to, text: (separator !== undefined && separator >= to ? '~>' : '') + text.slice(span.contentEnd, span.end) });
@@ -974,8 +985,7 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     const parts: { from: number; to: number }[] = [];
     let from = contentStart;
     for (const { start: to, end } of [...within, { start: contentEnd, end: contentEnd }]) {
-      const first = firstFrom(prose, range => range.to > from), after = Math.max(first, firstFrom(prose, range => range.from >= to));
-      const own = prose.slice(first, after).map(range => ({ from: Math.max(range.from, from), to: Math.min(range.to, to) })).filter(part => /\S/.test(text.slice(part.from, part.to)));
+      const own = proseIn(from, to);
       // Keep spaces at the author's original opener and closer inside
       // the change, as in "a{++ word++}".
       if (own.length && from === contentStart && !text.slice(from, own[0].from).trim()) own[0].from = from;
@@ -983,7 +993,7 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       pushAll(parts, own);
       from = end;
     }
-    cut(nested, parts);
+    cut(nested, parts, within.filter(({ isDefinition }) => isDefinition));
   }
   return edits;
 }

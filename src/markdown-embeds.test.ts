@@ -973,6 +973,8 @@ test.each([
   ['a substitution that goes into a note', 'S[^1].\n\n{~~A~>new.\n\n[^1]: Note.\n\n    EMBED\n\n    B~~} end.\n', 'S[^1].\n\n{~~A~>new.~~}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B++} end.\n'],
   ['a note over which it goes with its ~> in it', 'S[^1].\n\n{~~A.\n\n[^1]: Note~>one.\n\nEMBED\n\nB~~} end.\n', 'S[^1].\n\n{--A.--}\n\nEMBED\n\n{++B++} end.\n\n[^1]: {~~Note~>one.~~}\n'],
   ['a note over which it goes with one in it', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n\nC--} end.\n', 'S[^1].\n\n{--A.--}\n\n{--C--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    {--Later.--}\n', 'S[^1].\n\n{--A.\n\nC--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n'],
+  ['a note right under a paragraph', 'S[^1].\n\n{++A.\n\nEMBED\n\nB.\n[^1]: Note.++}\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
+  ['a change in a note under it', 'S[^1].\n\n{==A.\n\nEMBED\n\n[^1]: Old {++new.\n\n    More.++}\n\nB.==} end.\n', undefined],
   ['a ~> at a heading\'s start', '{~~A.\n\nEMBED\n\n# ~>b~~} x\n', '{--A.--}\n\nEMBED\n\n# {++b++} x\n'],
   ['a ~> at a line\'s end in it', '{~~A.\n\nEMBED\n\nb~>\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{~~b~> c~~} x\n'],
   ['a ~> between two of its paragraphs', '{~~A.\n\nEMBED\n\nb~>\n\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{--b--}\n\n{++c++} x\n'],
@@ -988,6 +990,19 @@ test.each([
       const xml = await zip.file('word/' + part + '.xml')?.async('string') ?? '';
       expect(xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>|<w:instrText[^>]*>[^<]*/g, '').replace(/<[^>]*>/g, '')).not.toMatch(/[{}+=]|--/);
     }
+  }
+});
+
+test('a change in a note keeps its mark on the note\'s first paragraph where a wider one goes over a section', async () => {
+  for (const [open, close, from, to] of [['{==', '==}', '{--', '--}'], ['{--', '--}', '{==', '==}']]) for (const [inner, paper] of [
+    ['one', 'S[^1].\n\n' + open + 'A.\n\n<!-- embed: s.md -->\n\n[^1]: Old {++new.\n\n    More.++}\n\nB.' + close + ' end.\n'],
+    ['two', 'S[^1].\n\n' + open + 'A.\n\n<!-- embed: s.md -->\n\n[^1]: Old {++new ' + from + 'one\n\n    two' + to + '.\n\n    More.++}\n\nB.' + close + ' end.\n'],
+    ['a table', 'S[^1].\n\n' + open + 'A.\n\n[^1]: Old {++new.\n\n    <!-- embed: t.csv -->\n\n    More.++}' + close + '\n'],
+  ]) {
+    const { docx } = await manuscript({ 's.md': 'Sec.\n', 't.csv': 'h\n1.23\n' }).export(paper);
+    const notes = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
+    expect({ inner, notes }).toEqual({ inner, notes: expect.stringMatching(/<w:ins [^>]*>(?:(?!<\/w:ins>)[^])*>new[. ]/) as unknown as string });
+    expect(notes.replace(/<[^>]*>/g, '')).not.toMatch(/\{[+=-]|[+=-]\}/);
   }
 });
 

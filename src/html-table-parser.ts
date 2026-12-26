@@ -50,8 +50,12 @@ export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
  *  \uE000, of critic-markup.ts's placeholders, which its cells and attributes
  *  read alike. The steps before the parse look for those across the paper, so a
  *  price in a table could pair with a $ outside it, or a mark there end a change. The
- *  number step's own text too, as a currency from an Excel format. */
-export const withoutMarks = (html: string) => html.replace(/[$\\{}\uE000]|~(?=>)/g, mark => '&#' + mark.charCodeAt(0) + ';');
+ *  number step's own text too, as a currency from an Excel format. In a
+ *  comment, which holds no references, as ones with zeros that few would
+ *  write, which parseHtmlCellRuns reads back (see marksInComment). */
+export const withoutMarks = (html: string, zeros = ''): string => html.replace(/<!--[^]*?(?:-->|$)|[$\\{}\uE000]|~(?=>)/g, mark => (
+  mark.startsWith('<!--') ? '<!--' + withoutMarks(mark.slice(4), '000') : '&#' + zeros + mark.charCodeAt(0) + ';'));
+const marksInComment = (comment: string) => comment.replace(/&#000(\d+);/g, (_ref, code: string) => String.fromCharCode(+code));
 
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
 export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
@@ -628,7 +632,7 @@ export function parseHtmlCellRuns(cellHtml: string, preserveSpaces = false, base
     // goes in the paragraph before it, or else the one after it, as it
     // starts none, which would show as an empty one.
     if (match[0].startsWith('<!--')) {
-      pushRun({ type: 'html_comment', text: match[0] });
+      pushRun({ type: 'html_comment', text: marksInComment(match[0]) });
       continue;
     }
     if (match[1] !== undefined) {
