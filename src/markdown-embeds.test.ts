@@ -1014,6 +1014,25 @@ test('a section right above a note\'s definition cuts a change over both before 
   }
 });
 
+test.each(['t.csv', 's.md'])('new text and a comment at the end of a block that a change over %s ends with go on the text before it', file => {
+  const { expand } = manuscript({ 's.md': 'Methods.', 't.csv': 'h\n1\n' });
+  const embed = '<!-- embed: ' + file + ' -->', inPlace = expand(embed + '\n').trimEnd(), prose = file === 's.md';
+  const row = '| a |\n| - |\n| 1 |';
+  for (const block of [row, '```\nx\n```', '<table><tr><td>1</td></tr></table>']) {
+    // As the change, highlight or comment is written on the section's text
+    const on = (open: string, close: string, last: string) => (prose ? open + 'Old.' + close + '\n\n' + open + inPlace + last : open + 'Old.' + last + '\n\n' + inPlace) + '\n\n' + block;
+    expect(expand('{~~Old.\n\n' + embed + '\n\n' + block + '~>See B.~~}\n')).toBe(on('{~~', '~>~~}', '~>See B.~~}') + '\n');
+    expect(expand('{++Old.\n\n' + embed + '\n\n' + block + '++}{>>Check.<<}\n')).toBe(on('{++', '++}', '++}{>>Check.<<}') + '\n');
+    expect(expand('{==Old.\n\n' + embed + '\n\n' + block + '\n==}{>>Check.<<}\n')).toBe((prose ? '{#1}Old.\n\n' + inPlace : '{#1}Old.') + '{/1}{#1>>Check.<<}\n\n' + (prose ? '' : inPlace + '\n\n') + block + '\n\n');
+  }
+});
+
+test('a table in a comment has its marks as its file has them', () => {
+  const { expand } = manuscript({ 't.csv': 'Cost\n$5 {x}\n' });
+  expect(expand('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n')).toContain('<td>$5 {x}</td>');
+  expect(expand('R.\n\n<!-- embed: t.csv -->\n')).toContain('<td>&#36;5 &#123;x&#125;</td>');
+});
+
 test('a substitution over a note with a ~> in its code replaces the text it did', async () => {
   const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export('Results.[^1]\n\n{~~Old method.\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n\nOld conclusion.~>New conclusion.~~}\n');
   expect((await convertDocx(docx)).markdown).toBe('Results.[^1]\n\n{~~Old method.\n\nOld conclusion.~>New conclusion.~~}\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n');

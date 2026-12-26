@@ -1,6 +1,6 @@
 import { pushAll } from './arrays';
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, withMarks, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -904,6 +904,28 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
   return output.join('') + src.slice(at);
 }
 
+/** `text` with the marks in the tables its comments hold as their files have
+ *  them (see withoutMarks), as a comment shows its text as it is. Not where
+ *  one would end the comment */
+function commentsWithMarks(text: string): string {
+  const tables = [...text.matchAll(/<table data-embed-idx=/g)].map(({ index }) => index);
+  if (!tables.length || !text.includes('>>')) return text;
+  const holdsTable = (from: number, to: number) => firstFrom(tables, at => at >= from) < firstFrom(tables, at => at >= to);
+  const parts: string[] = [];
+  let from = 0;
+  const read = ({ span, inner }: NestedSpan) => {
+    inner.forEach(read);
+    const { contentStart, contentEnd } = span;
+    if (span.kind !== 'comment' || !holdsTable(contentStart, contentEnd)) return;
+    const shown = withMarks(text.slice(contentStart, contentEnd));
+    if (shown.includes('<<}')) return;
+    parts.push(text.slice(from, contentStart), shown);
+    from = contentEnd;
+  };
+  spansWithin(text, 0, holdsTable).forEach(read);
+  return parts.join('') + text.slice(from);
+}
+
 /** What goes at `at` in place of the text up to `end`, those at the same
  *  place in order, and whether that's a span's closer */
 interface Edit { at: number; end: number; text: string; closes?: true }
@@ -951,6 +973,13 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     if (startsLine) while (text[from] === ' ' || text[from] === '\t') from++;
     removed.push({ at: length, length: from - start, mark: end - start });
   };
+  // Whether a block's last line, as a table's row, a fence or a tag, is
+  // before `at` on its line, or on the line before it where that has nothing
+  const endsBlock = (at: number) => {
+    let start = text.lastIndexOf('\n', at - 1);
+    if (start > 0 && !text.slice(start, at).trim()) start = text.lastIndexOf('\n', start - 1);
+    return /(?:\||`{3}|~{3}|>|\$\$)[ \t]*\n?[ \t]*$/.test(text.slice(start + 1, at));
+  };
   const readSpan = ({ start, span, inner }: NestedSpan, whole: ReadonlySet<NestedSpan['span']>) => {
     if (start < from) return;
     if (whole.has(span)) {
@@ -961,7 +990,13 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       let separator = span.kind === 'substitution' ? span.separator : Infinity;
       for (const nested of [...inner, undefined]) {
         if (separator < (nested?.start ?? span.contentEnd)) {
-          if (separator >= from) without(separator, separator + 2);
+          if (separator >= from && endsBlock(separator)) {
+            // A block's end, as a table's row, after which the new text is
+            // a paragraph (see cut)
+            push(text.slice(from, separator));
+            push('\n\n');
+            from = separator + 2;
+          } else if (separator >= from) without(separator, separator + 2);
           separator = Infinity;
         }
         if (nested) readSpan(nested, whole);
@@ -1001,6 +1036,15 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
    *  one that starts in a note's text that's left out of it (`definitions`)
    *  there too, as are then those in that one */
   const cut = ({ start, span, inner }: NestedSpan, parts: { from: number; to: number }[], definitions: PaperText['cuts']) => {
+    // What a substitution puts at the end of a block's line, as after a
+    // table's row, which would take it in, goes with the text before that
+    const lineEnd = (at: number) => { const end = text.indexOf('\n', at); return end < 0 ? text.length : end; };
+    const newText = span.kind === 'substitution' && endsBlock(span.separator) ? parts.find(({ from }) => from >= span.separator && from < lineEnd(span.separator)) : undefined;
+    const last = newText && parts[parts.indexOf(newText) - 1];
+    if (newText && last && span.kind === 'substitution') {
+      parts = parts.filter(part => part !== newText);
+      edits.push({ at: span.separator, end: newText.to, text: '' });
+    }
     // A comment on a highlight has a single range across all its files.
     // Use the existing multi-paragraph syntax to keep the whole selection.
     const after = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
@@ -1039,12 +1083,23 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       cut(nested, within, definition ? [] : definitions);
     }
     if (id) edits.push({ at: parts[parts.length - 1].to, end: parts[parts.length - 1].to, text: '{/' + id + '}' });
-    else for (const { to } of parts) edits.push({ at: to, end: to, text: (separator !== undefined && separator >= to ? '~>' : '') + text.slice(span.contentEnd, span.end) });
+    else for (const part of parts) edits.push({ at: part.to, end: part.to, text: (separator !== undefined && separator >= part.to ? '~>' : '')
+      + (newText && part === last ? text.slice(newText.from, newText.to).trim() : '') + text.slice(span.contentEnd, span.end) });
     edits.push({ at: span.contentEnd, end: span.end, text: '', closes: true });
-    if (id && body) {
-      bodies.add(span.end);
-      edits.push({ at: span.end, end: body.contentStart, text: (body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>' });
+    const bodyMark = body && id ? (body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>' : '';
+    if (body) bodies.add(span.end);
+    // The comments after it there, or after such new text, go on the last
+    // text it goes on too
+    if (parts.length && (endsBlock(span.contentEnd) && parts[parts.length - 1].to <= text.lastIndexOf('\n', span.contentEnd) || last && last === parts[parts.length - 1])) {
+      let end = span.end;
+      for (let after = criticSpanAt(state, end); after?.kind === 'comment' && !cutsIn(after).length; after = criticSpanAt(state, end)) end = after.end;
+      if (end > span.end) {
+        edits.push({ at: parts[parts.length - 1].to, end: parts[parts.length - 1].to, text: bodyMark + text.slice(body ? body.contentStart : span.end, end) });
+        edits.push({ at: span.end, end, text: '' });
+        return;
+      }
     }
+    if (body) edits.push({ at: span.end, end: body.contentStart, text: bodyMark });
   };
 
   for (const { nested, within } of spans) {
@@ -1228,6 +1283,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   sourceLines.push(lineCount(source));
   let output = result.join('\n');
   if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown);
+  output = commentsWithMarks(output);
   // An initial thematic break from a section can look like YAML once
   // another section supplies a closing rule. Four dashes stay a rule.
   if (!frontmatterRange(source)) {
