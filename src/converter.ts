@@ -5304,8 +5304,9 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
 }
 
 /** The start of an image, a chart or a video in HTML, or a tag with an address
- *  or a label in it, as a link around an icon has, or an image as its style */
-const MEDIA_TAG_RE = /<(?:(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?:href|src|data(?:-[\w-]+)?|aria-label|alt|title|value|background)\s*=\s*(?:["']\s*)?[^\s"'>]|[a-z][^<>]*\burl\()/i;
+ *  or a label in it, as a link around an icon has, so with any attribute but
+ *  those that say how it's laid out, or an image as its style */
+const MEDIA_TAG_RE = /<(?:(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?!(?:class|id|name|style|width|height|v?align|border|bgcolor|color|cell(?:padding|spacing)|(?:col|row)?span|scope|frame|rules|role|dir|lang|hidden|open|start|type|rel|target|tabindex|aria-(?:hidden|labelledby|describedby|live))\s*=)[a-z][\w:.-]*\s*=\s*(?:["']\s*)?[^\s"'>]|[a-z][^<>]*\burl\()/i;
 
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
@@ -17959,7 +17960,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
     // it, as export reads each apart (see splitCriticMarkupInMath)
     const cuts = criticMathSpans(text).flatMap(span => [span.contentStart, ...span.kind === 'substitution' ? [span.separator] : [], span.contentEnd]);
     text = [...cuts, text.length].map((end, part) => text.slice(cuts[part - 1] ?? 0, end).split(/[\n\r]/)
-      .map((line, k, lines) => k === lines.length - 1 && (plain === 1 || part < cuts.length) ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('').trimEnd();
+      .map((line, k, lines) => k === lines.length - 1 && plain === 1 ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('').trimEnd();
   }
   // eslint-disable-next-line no-control-regex
   let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, space => /[^ ]/.test(space) ? ' ' : space);
@@ -18194,16 +18195,23 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   for (const field of fields) plain.set(field, 0);
   const written = writeWith(form), asWritten = fieldsRead(written, options?.breaks);
   // What the paper is to read as: with nothing odd in its fields, and each $ of
-  // the text's escaped, as one can pair with one past it, whatever is between.
-  // Where the escapes change nothing they aren't written, nor where the paper
-  // as main writes it reads so, as one whose $5 keeps a $ before it apart from
-  // the next
+  // the text's escaped, as one can pair with one past it, whatever is between
   const unescaped = writeWith(standIn);
   try {
     escapesDollars = true;
     const escaped = writeWith(standIn), expected = fieldsRead(escaped, options?.breaks);
-    if (escaped === unescaped || isSame(fieldsRead(unescaped, options?.breaks), expected)) escapesDollars = false;
-    return isSame(asWritten, expected, parts) ? written : settled(expected);
+    // The paper stays as main writes it where that reads so, as with a
+    // citation whose $5 keeps a $ before it apart from the next
+    if (isSame(asWritten, expected, parts)) return written;
+    // Else they're written where they change how that reads, or, with a $ in a
+    // field that one of the text's pairs with, how many of the fields read
+    if (escaped === unescaped) escapesDollars = false;
+    else if (isSame(fieldsRead(unescaped, options?.breaks), expected)) {
+      const lost = lostOf(fields, form).length;
+      escapesDollars = false;
+      escapesDollars = lost < lostOf(fields, form).length;
+    }
+    return settled(expected);
   } finally {
     escapesDollars = false;
   }
