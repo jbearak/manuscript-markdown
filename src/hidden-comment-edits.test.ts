@@ -615,6 +615,9 @@ describe('a hidden comment', () => {
       // And where a line break is typed before it
       expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(paper);
     }
+    // Where Word splits one at a --->, its rest goes, with the image in it
+    const split = await edited('See <!-- Phase I ---> Phase II \u200B![Map](m.png) draft --> below.\n', undefined, xml => asBefore(xml).replace(' Phase II', () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve"> Phase II'));
+    expect(split).not.toContain('Map');
   });
 
   test('joined to an include that found no file goes back apart from it', async () => {
@@ -623,6 +626,8 @@ describe('a hidden comment', () => {
       const paper = 'Rates fell.\n\n' + first + '\n\n' + second + '\n\nThey rose.\n';
       expect(await edited(paper, mark, xml => xml)).toBe(paper);
     }
+    // And in a list item or a note, where a comment has no number
+    for (const [paper, part] of [['- Results.\n\n  ' + include + '\n\n  <!-- draft\n  the numbers -->\n\n  Text.\n', 'word/document.xml'], ['N[^1]\n\n[^1]: Note.\n\n    ' + include + '\n\n    <!-- draft -->\n\n    Text.\n', 'word/footnotes.xml']]) expect(await edited(paper, 'draft', xml => xml, part)).toBe(paper);
   });
 
   test('in a block with text between two in a note stays hidden with a space typed before it', async () => {

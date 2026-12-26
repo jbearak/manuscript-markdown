@@ -6288,7 +6288,7 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
       const k = fromEnd ? comments.length - places.length - 1 : places.length, beside = places[places.length - 1];
       // By its end first, as many can start as it does
       const comment = comments[k], tail = comment.slice(-20);
-      if (!fromEnd && beside && start < beside.end || !keyed.startsWith(tail, keyedAt[start] + comment.length - tail.length) || !keyed.startsWith(comment, keyedAt[start])) continue;
+      if (beside && (fromEnd ? keyedAt[beside.start] - keyedAt[start] < comment.length : start < beside.end) || !keyed.startsWith(tail, keyedAt[start] + comment.length - tail.length) || !keyed.startsWith(comment, keyedAt[start])) continue;
       let end = start;
       while (keyedAt[end] - keyedAt[start] < comments[k].length) end++;
       if (!fromEnd || !beside || end <= beside.start) places.push({ start, end, bare: bare(wanted[k]) });
@@ -6704,6 +6704,11 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const end = rest.indexOf('\u200B');
     lastItem.markdown += end === -1 ? rest : rest.slice(0, end + 1);
     rest = end === -1 ? '' : rest.slice(end + 1);
+  } else if (continues && !newPayload && lastItem.type === 'html_comment' && !lastItem.isHeld && hiddenEnd(lastItem).tail.endsWith('--->')) {
+    // The rest of one that inline Markdown reads on past a --->, in a file
+    // exported before its zero-width spaces were held in it, any of which it
+    // may have, so it goes, as it did
+    rest = '';
   }
   // Where the next <!-- is, from the end of `rest`, and 0 where there's none,
   // searched once for the many ZWSPs text can have
@@ -17486,12 +17491,16 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     // that goes on over it from before the paragraph
     for (; noted < k; noted++) noteIds([content[noted]]);
     // One that export wrote as a paragraph of its own, as an include that found
-    // no file, goes back in one, apart from the comments beside it
-    let next = first, onItsLine = true, directive = false, wasAlone = false;
+    // no file, goes back in one, apart from the comments beside it: one with a
+    // number, or any where the paragraph shows nothing, as export writes the
+    // comments of one that does in one run, but not after the empty one that
+    // keeps one from code from being a directive (see
+    // moveHiddenCommentsOutOfCode)
+    let next = first, onItsLine = true, directive = false, wasAlone = false, hidesAll: boolean | undefined;
     for (let comment = content[next]; comment?.type === 'html_comment' && [...comment.commentIds].every(id => idsBefore.has(id)); comment = content[++next]) {
       // An embed over lines is a comment to export
       const isDirective = comment.text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
-      const isAlone = isDirective && !!comment.counted;
+      const isAlone = isDirective && (!!comment.counted || (hidesAll ??= held.text !== '<!-- -->' && !goesOnFrom(content, first, true)));
       if (next > first && onItsLine && (isAlone || wasAlone || comment.text.includes('\n'))) starts.push(next);
       onItsLine = !/\n[ \t]*$/.test(comment.text);
       wasAlone = isAlone;
