@@ -259,6 +259,8 @@ export interface ContainerOptions {
 	/** Whether the text is without the paper's YAML, as export has it, whose
 	 *  first two rules are none */
 	withoutYaml?: boolean;
+	/** Whether the document defines a LaTeX command, in the text or outside it */
+	definesCommand?: boolean;
 }
 
 /** `text` with each of `replacements`, in order, and `mark` before each,
@@ -332,7 +334,9 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	// though its CriticMarkup's step reads it
 	const withoutYaml = options.withoutYaml || options.inNote ? (text: string) => text : blankYaml;
 	const taken = mergeZones([...byMain, ...environments].map(({ start, end }) => ({ start, end })));
-	const hidden = equationsAfterOpener(withoutYaml(text), comments, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
+	// None where the paper defines a command, which one that a comment hides,
+	// once it's math, could define again
+	const hidden = options.definesCommand || DEFINES_COMMAND.test(withoutYaml(text)) ? [] : equationsAfterOpener(withoutYaml(text), comments, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
 	return withWraps(text, replacements, toReplacements(text, hidden), withoutYaml);
 }
 
@@ -409,21 +413,18 @@ function unusedPair(text: string): string | undefined {
  *  what it shows but text, with the web addresses the preview links too */
 const paragraphReader = new MarkdownIt();
 
-// A command that defines another
-const DEFINER = /\\(?:(?:[egx]?def|let|futurelet|global|long)(?![A-Za-z])|(?:re)?newcommand|providecommand)/.source;
-const DEFINES_COMMAND = new RegExp(DEFINER);
-// And one that may define another each time it's used: in every scope, or with
-// another definition after it on its line
-const DEFINES_DEFINER = new RegExp('\\\\(?:[gx]def|global)(?![A-Za-z])|' + DEFINER + '[^\\n]*' + DEFINER);
+// A LaTeX command that defines another, which KaTeX keeps for the equations
+// after it, and which can define one more each time it's used
+const DEFINES_COMMAND = /\\(?:(?:[egx]?def|let|futurelet|global|long)(?![A-Za-z])|(?:re)?newcommand|providecommand)/;
+/** Whether the text of `markdown`, not its YAML, has one */
+export const definesLatexCommand = (markdown: string): boolean => DEFINES_COMMAND.test(blankYaml(markdown));
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
  *  `isLabel` says a line may define it, or a note's mark, no code or tag, and
  *  none of what the tool reads: a citation's mark, a comment's range, a value,
- *  a highlight or CriticMarkup, nor a character's reference. Nor does it define
- *  a command, which KaTeX keeps for the equations after it. */
+ *  a highlight or CriticMarkup, nor a character's reference. */
 function isPlainText(source: string, isLabel: (label: string) => boolean): boolean {
-	if (DEFINES_COMMAND.test(source)) return false;
 	if (/@|\{#[\w-]+(?:\}|>>)|\{\/[\w-]+\}|<!--|\]\(/.test(source) || source.includes('{{<') && source.includes('>}}')
 		|| source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
 	for (let at = source.indexOf('[^'); at !== -1; at = source.indexOf('[^', at + 2)) if (footnoteRefAt(source, at)) return false;
@@ -450,10 +451,9 @@ function holdsTag(text: string): boolean {
 // Past each escaped character, so that a \[ starts none
 const LABEL = /\\[^]|\[((?:[^[\]\\]|\\[^])+)\]/g;
 const DEFINED_LABEL = new RegExp(LABEL.source + ':', 'g');
-// Its label's unaccented letters and digits alone, in the case that markdown-it
-// compares, as each parser reads the spaces, the line ends and the > of a
-// quote's lines in one its own way
-const labelKey = (label: string) => normalizeReference(label).replace(/[^A-Z0-9]+/g, '');
+// Its label as markdown-it compares it, but for the spaces, the line ends and
+// the > of a quote's lines in it, which each parser reads its own way
+const labelKey = (label: string) => normalizeReference(label).replace(/[\s>]+/g, '');
 
 /** Whether `text` may define a link by a label: any that has a : after it,
  *  wherever it is, as each parser finds the definitions of its own blocks. In
@@ -462,7 +462,7 @@ function labelsOf(text: string, inNote: boolean): (label: string) => boolean {
 	if (inNote) return () => true;
 	let labels: Set<string> | undefined;
 	return label => {
-		labels ??= new Set(Array.from(text.matchAll(DEFINED_LABEL)).flatMap(([, label]) => label && !label.startsWith('^') ? [labelKey(label)] : []));
+		labels ??= new Set(Array.from(text.matchAll(DEFINED_LABEL)).flatMap(([, label]) => label ? [labelKey(label)] : []));
 		return labels.size > 0 && labels.has(labelKey(label));
 	};
 }
@@ -491,7 +491,6 @@ function equationsAfterOpener(text: string, withYaml: Zone[], inNote: boolean): 
 	// both are the same
 	const opened = withYaml.filter(({ start }) => !text.startsWith('<!--', start)), past = opened.at(-1)?.end ?? 0;
 	const comments = opened.concat(own.filter(({ start }) => start >= past));
-	if (comments.length === 0 || DEFINES_DEFINER.test(text)) return [];
 	const inContainer = new Set<number>(), units = exportUnits(text, inlineBlocks, inContainer), found: BareEnvironment[] = [];
 	for (const { start } of contained) {
 		// But in a comment of CriticMarkup's, whose lines aren't export's

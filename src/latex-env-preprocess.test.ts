@@ -10,6 +10,7 @@ import MarkdownIt from 'markdown-it';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
 import { vscodeMath } from './preview-math-read';
 import { wrapBareLatexEnvironmentsWithMap } from './preview/preprocess-with-map';
+import { preprocessFootnotesWithMap } from './preview/preview-footnotes';
 import { preprocessBlocks } from './block-preprocess';
 
 describe('wrapBareLatexEnvironments', () => {
@@ -477,7 +478,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test.each([
 		['with inequalities on both sides of a command', 'x<y \\implies y>x', undefined, ''],
 		['with an interval, in a paper that defines a link', 'x \\in [0, 1]', undefined, '\n[source]: https://example.org\n'],
-		['in a paper that defines a command', '\\E(x) = 1', '$$\\newcommand{\\E}{\\mathbb{E}}$$\n\nUse `<!--` here.', ''],
+		['in a paper whose YAML defines a command', '\\E(x) = 1', '---\nheader-includes: \\newcommand{\\E}{\\mathbb{E}}\n---\n\nUse `<!--` here.', ''],
+		['with letters no label has', 'x \\in [α, β]', undefined, '\n[Δ]: https://example.org\n'],
 		['after its end in code', 'x', '- End with `\\end{equation}`.\n- Use `<!--` here.', ''],
 		['after an end that none starts', 'x', 'Write \\end{equation}\n- first.\n\nUse `<!--` here.', ''],
 		['after display math before a quotation mark', 'x', display + 'y' + display + '\n\u00AB Ainsi \u00BB.\n\nUse `<!--` here.', ''],
@@ -506,6 +508,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a link whose label has a bracket', 'n = 12 \\quad \\text{(see [data][a\\]b])}', '\n[a\\]b]: https://example.org\n'],
 		['an image by a label over two lines with a > in it', 'P(\\text{![age > 65]}) = 0.4', '\n[age\n    > 65]: sample.png\n'],
 		['an image by a label whose small letters are others', 'P(\\text{![İstanbul]}) = 0.2', '\n[' + 'İstanbul'.toLowerCase() + ']: sample.png\n'],
+		['a link by a label that starts as a note\'s', 'R = [^{13}C]', '\n[^{13}C]: https://example.org\n'],
 		['a web address', 'n = 12 \\quad \\text{(see https://example.org)}', ''],
 		['one that the preview alone links', 'n = 12 \\quad \\text{(see //example.org/data)}', ''], ['one by its number', 'u = \\text{//127.0.0.1:8080/data}', ''],
 		['a tag', 'x <b class="y"> z', ''],
@@ -517,11 +520,18 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test.each(['\\gdef\\R{\\text{Revenue}} \\R = 10', '\\def\\R{r} \\R = 10', '\\renewcommand{\\R}{r} \\R = 10'])('stays as it is where it defines a command, which KaTeX keeps for the next: %s', equation => {
 		const md = afterOpener(equation, undefined, '\nLet $x \\in \\R$.\n');
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
-		// Nor one that a command it uses may define
-		const setter = '$$\\newcommand{\\setunit}[1]{' + (equation.startsWith('\\gdef') ? '\n\\gdef' : '\\renewcommand') + '{\\unit}{\\mathrm{#1}}}\\setunit{m}$$\n\n' + afterOpener('\\setunit{km} x = 3 \\unit');
+		// Nor in a paper that defines one, on any line, which it may use
+		const setter = '$$\\newcommand{\\setunit}[1]{\n' + equation.slice(0, equation.indexOf(' ')) + '}\\setunit{m}$$\n\n' + afterOpener('\\setunit{km} x = 3 \\unit');
 		expect(wrapBareLatexEnvironments(setter)).toBe(setter);
 		// But not one whose name starts so
 		expect(wrapBareLatexEnvironments(afterOpener('a \\leftarrow b'))).toContain(display);
+	});
+
+	test('in a note stays as it is in the preview where the paper defines a command', () => {
+		const paper = (define: string) => define + 'Text.[^1]\n\n[^1]: Use `<!--` first.\n\n    \\begin{equation}\n    \\setunit{km}\n    \\end{equation}\n\n    <!-- c -->\n', define = '$$\\newcommand{\\setunit}[1]{\\gdef\\unit{#1}}$$\n\n';
+		const wrapped = (markdown: string) => wrapBareLatexEnvironmentsWithMap(preprocessFootnotesWithMap(markdown).output).output;
+		expect(wrapped(paper(define))).not.toContain(display + '\\begin');
+		expect(wrapped(paper(''))).toContain(display + '\\begin');
 	});
 
 	test('in a note stays as it is with what the paper may define as a link', async () => {

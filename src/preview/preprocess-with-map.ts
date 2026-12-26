@@ -11,7 +11,7 @@
 import { LineMap } from './line-map';
 import type { SectionFolders } from '../markdown-embed-paths';
 import { preprocessGridTablesWithSourceMap, type GridSources } from '../grid-table-preprocess';
-import { wrapBareLatexEnvironmentsWithLines } from '../latex-env-preprocess';
+import { definesLatexCommand, wrapBareLatexEnvironmentsWithLines } from '../latex-env-preprocess';
 import { paragraphsExportEnds } from '../block-preprocess';
 import { preprocessCriticMarkupWithLines } from '../critic-markup';
 import { formatTableNumbers, type TableNumberFormat } from '../table-number-format';
@@ -58,7 +58,8 @@ export function formatTableNumbersWithMap(src: string, format: TableNumberFormat
  *  it reads as main does (see withNotesApart in preview-footnotes.ts) */
 export function wrapBareLatexEnvironmentsWithMap(src: string): { output: string; map: LineMap } {
   if (!src.includes('\\begin{')) return { output: src, map: LineMap.identity() };
-  return withNotesApart(src, (text, inNote) => wrapBareLatexEnvironmentsWithLines(text, inNote ? { inNote } : { lazy: paragraphsExportEnds(text) }));
+  const definesCommand = definesLatexCommand(src);
+  return withNotesApart(src, (text, inNote) => wrapBareLatexEnvironmentsWithLines(text, inNote ? { inNote, definesCommand } : { lazy: paragraphsExportEnds(text), definesCommand }));
 }
 
 /** Preprocess CriticMarkup and return the output with a line map, in the
