@@ -996,6 +996,19 @@ test('an embedded HTML table with a blank line in it shows whatever line of HTML
   }
 });
 
+test('a tracked change over an embedded table with its marks on lines of their own shows as over a paragraph', async () => {
+  const { export: exported, expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  const xmlOf = async (paper: string) => (await (await JSZip.loadAsync((await exported(paper)).docx)).file('word/document.xml')!.async('string')).replace(/<w:tbl>[^]*<\/w:tbl>/, '');
+  expect(expand('{++\nCosts rose.\n\n' + embed + '\n\nSales fell.\n++}\n')).toBe('\n{++Costs rose.++}\n\n' + table + '\n\n{++Sales fell.++}\n\n');
+  for (const breaks of ['', '---\nbreaks: true\n---\n\n']) {
+    const paper = breaks + '{++\nCosts rose.\n\n' + embed + '\n\nSales fell.\n++}\n', texts = (xml: string) => [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)|<w:br\/>/g)].map(([, text]) => text);
+    expect(texts(await xmlOf(paper))).toEqual(['Costs rose.', 'Sales fell.']);
+  }
+  // But not where text on their line, or a no-break space the marks keep from
+  // the paragraph's edge, would read otherwise
+  for (const paper of ['Old {++\nCosts rose.\n\nEMBED\n\nMore.++}\n', '{++Costs rose.\n\nEMBED\n\nSales fell\n++}.\n', '{++Costs rose.\n\nEMBED\n\n++}\u00a0Next.\n', 'Next.\u00a0{++\n\nEMBED\n\nMore.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+});
+
 test('text after a line of a no-break space under an embedded table stays, and a tracked change over both', async () => {
   const cell = '<table>\n<tr><td>First.\n\nSecond.</td></tr>\n</table>\n', { export: exported, expand } = manuscript({ 't.csv': 'h\n1\n', 't.md': cell });
   const csv = '<!-- embed: t.csv -->', table = expand(csv + '\n').trimEnd();
