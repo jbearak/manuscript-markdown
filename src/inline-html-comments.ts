@@ -5,9 +5,12 @@ import html_inline from 'markdown-it/lib/rules_inline/html_inline.mjs';
 /** What a zero-width space of the author's in a comment is in the comment's
  *  hidden run in Word, a private-use character no one sees there, as one of
  *  its own starts each comment, which import tells them by */
-const HELD_SPACE = '\uF20B';
-export const holdZeroWidthSpaces = (text: string): string => text.replace(/\u200B/g, HELD_SPACE);
-export const zeroWidthSpacesHeld = (text: string): string => text.includes(HELD_SPACE) ? text.split(HELD_SPACE).join('\u200B') : text;
+const HELD_SPACE = '\uF20B', HELD_START = '\uF20C';
+/** What export writes before each comment and image it hides, an invisible plus
+ *  sign, which no text needs (see readHiddenText in converter.ts) */
+export const HIDDEN_START = '\u2064';
+export const holdZeroWidthSpaces = (text: string): string => text.replace(/\u200B/g, HELD_SPACE).replaceAll(HIDDEN_START, HELD_START);
+export const zeroWidthSpacesHeld = (text: string): string => text.replaceAll(HELD_SPACE, '\u200B').replaceAll(HELD_START, HIDDEN_START);
 
 /**
  * Read a comment in a paragraph's text, `<!-- ... -->`, as markdown-it's

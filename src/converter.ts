@@ -43,7 +43,7 @@ import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
-import { htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
+import { HIDDEN_START, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { type CommentNumber, commentNumbers } from './comment-numbers';
@@ -6218,6 +6218,14 @@ function withoutCommentMarks(block: string): string {
   return parts.map((part, k) => (k < parts.length - 1 ? withoutEnding(part, ' ') : part).replace(k > 0 ? /^ +/ : /^/, '')).join(' ');
 }
 
+/** `line`, which text goes on after, up to the closing fence of display math
+ *  on it, without what closes the marks around the equation, as a highlight's
+ *  == or a tracked change's ++} */
+function fenceOnLine(line: string): string | undefined {
+  const at = line.indexOf(MATH_FENCE);
+  return at !== -1 && at === line.lastIndexOf(MATH_FENCE) && /^[\s>]*$/.test(line.slice(0, at)) ? line.slice(0, at + MATH_FENCE.length) : undefined;
+}
+
 /** A paragraph's Markdown, `text`, with the hidden comments of its `items`
  *  as they are where export hides them all in it, as it does those of a
  *  paper no one edited, which it wrote. An edit in Word can join one to text
@@ -6231,9 +6239,10 @@ function withoutCommentMarks(block: string): string {
  *  a comment is a <br>, as one at a line's start starts a block, and those
  *  that start the paragraph go past the text they start, where it shows them
  *  else. Each form is read as export reads it, with `write`, which gives the
- *  paragraph's lines what's before them, a heading's # or an equation on the
- *  line too (`goesOnLine`), so none is a guess, and shows what the paragraph
- *  does. The first form export hides them all in is it, or
+ *  paragraph's lines what's before them, on its line too (`goesOnLine`): a
+ *  heading's #, or an equation or a Word comment on it. So none is a guess,
+ *  and each shows what the paragraph does. The first form export hides them
+ *  all in is it, or
  *  else `text` */
 function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false, goesOnLine = false): string {
   let payloads = commentPayloads(items);
@@ -6605,17 +6614,14 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
 }
 
 /** Reads a hidden run's text, `runText`, into `target` (see readHiddenPart), in
- *  parts, each from a ZWNJ on, with which export starts each comment and
- *  image. What's held before one is left of a comment deleted there, as its
- *  ZWSPs, which would count as the next one's. One at a run's end is the
- *  author's in a comment that hasn't its end, a --!> too, as a cell's has. */
+ *  parts, each after a HIDDEN_START, which export puts before each comment and
+ *  image, in a run that Word may have joined to others. What's held before one
+ *  is left of a comment deleted there, as its ZWSPs, which would count as the
+ *  next one's. */
 function readHiddenText(runText: string, target: ContentItem[], ...rest: PartsAfter): void {
-  if (!runText.includes('\u200C')) return readHiddenPart(runText, target, ...rest);
-  runText.split(/\u200C(?=\u200B|$)/).forEach((part, k) => {
-    const last = target[target.length - 1];
-    if (k > 0 && !part && last?.type === 'html_comment' && !hiddenEnd(last).closed && !hiddenEnd(last).tail.endsWith('--!>')) part = '\u200C';
-    else if (k > 0) pendingHiddenText.delete(target);
-    if (part) readHiddenPart(part, target, ...rest);
+  runText.split(HIDDEN_START).forEach((part, k, { length }) => {
+    if (k > 0) pendingHiddenText.delete(target);
+    if (part || length === 1) readHiddenPart(part, target, ...rest);
   });
 }
 
@@ -20793,9 +20799,9 @@ function buildMarkdownOnce(
     // line is one's or in one, the lines of an equation it goes on after, and
     // an alert's marker
     const lineStart = lastLine(output), indent = /^[ \t]*/.exec(lineStart)![0], start = lineStart.slice(indent.length);
-    const linesBefore = listItemOf(columnAfter(indent)) + (itemBefore && currentPara?.listMeta && /^(?:[-*+]|\d+[.)])[ \t]/.test(start) ? lineStart + 'x\n\n' : '')
-      + (start.endsWith(MATH_FENCE) ? lineStart + '\n' + lineStart.slice(0, -MATH_FENCE.length) + 'x\n' : alertNextLine ? lineStart + '[!NOTE]\n' : '');
-    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + lineStart + prefixLines(text), listLinePrefix, false, !!paragraphHeading || start.endsWith(MATH_FENCE));
+    const fence = fenceOnLine(lineStart), linesBefore = listItemOf(columnAfter(indent)) + (itemBefore && currentPara?.listMeta && /^(?:[-*+]|\d+[.)])[ \t]/.test(start) ? lineStart + 'x\n\n' : '')
+      + (fence ? fence + '\n' + fence.slice(0, -MATH_FENCE.length) + 'x\n' : alertNextLine ? lineStart + '[!NOTE]\n' : '');
+    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + (fence ?? lineStart) + prefixLines(text), listLinePrefix, false, !!paragraphHeading || !!fence || lineStart.endsWith('<<}'));
     if (withHidden !== textOut) [textOut, opensBlock] = [withHidden, undefined];
     textOut = prefixLines(textOut);
     // Inline math right after an equation's closing fence would run into
@@ -20955,8 +20961,8 @@ function buildMarkdownOnce(
         // and before the lines of one in the paragraph after it
         const before = paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]);
         // or after a style's fence on its line (see isStyledLine)
-        const lineStart = before.endsWith(MATH_FENCE) ? before + '\nx\n' + before : isStyledLine(bodyMerged, partStart, entry.customStyleName) ? 'x ' : '';
-        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true, before.endsWith(MATH_FENCE));
+        const fence = fenceOnLine(before), lineStart = fence ? fence + '\nx\n' + fence : isStyledLine(bodyMerged, partStart, entry.customStyleName) ? 'x ' : '';
+        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true, !!fence || before.endsWith('<<}'));
       };
       // The part that holds the paragraph's text and display math so far,
       // which an equation in the paragraph goes on in, on the next line, and

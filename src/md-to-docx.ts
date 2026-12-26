@@ -26,7 +26,7 @@ import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
-import { holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
+import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -911,7 +911,7 @@ export function generateRun(text: string, rPr: string): string {
 function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
-  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;'));
+  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;').replaceAll(HIDDEN_START, '&#' + HIDDEN_START.charCodeAt(0) + ';'));
   return source ? generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t') : '';
 }
 
@@ -959,16 +959,18 @@ function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = '
   // vanish hides the run in Word Desktop; white color makes it invisible in Word Online
   // (which shows hidden text in editing mode regardless of showDraftContent).
   // Schema order: vanish precedes color in CT_RPr.
-  let xml = '<w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>';
+  // After a mark by which import tells its ZWSPs from those left of a comment
+  // deleted before it (see readHiddenText), as nothing shows them. In a run of
+  // its own, as earlier versions read a comment only from its ZWSPs on, which
+  // Word doesn't join to the next, as it isn't formatted alike
+  let xml = '<w:r><w:rPr><w:noProof/><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>' + textXml(HIDDEN_START) + '</w:r><w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>';
   for (let i = 0; i < lines.length; i++) {
     if (i > 0) {
       xml += '<w:br/>';
     }
     const line = lines[i];
     if (i === 0) {
-      // A ZWNJ, by which import tells its ZWSPs from those left of a comment
-      // deleted before it (see readHiddenText), as nothing shows them
-      xml += textXml('\u200C\u200B' + line);
+      xml += textXml('\u200B' + line);
     } else if (line.length > 0) {
       xml += textXml(line);
     }

@@ -95,7 +95,7 @@ async function whatWordHides(docx: Uint8Array): Promise<string> {
   for (const [run] of (await bodyOf(docx)).matchAll(/<w:r[ >][\s\S]*?<\/w:r>/g)) {
     if (hiddenRPr.test(run)) for (const [, t] of run.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>|<w:br\/>/g)) out += t ?? '\n';
   }
-  return out.replace(/[ \t\u200B\u200C]/g, '').replace(/\n+(?=&lt;!--)|(?<=--&gt;)\n+/g, '').replace(/\n{2,}/g, '\n');
+  return out.replace(/[ \t​]/g, '').replace(/\n+(?=&lt;!--)|(?<=--&gt;)\n+/g, '').replace(/\n{2,}/g, '\n');
 }
 
 /** Text Word shows, with what may start a block, or end a comment */
