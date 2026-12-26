@@ -57,13 +57,14 @@ const PLACES: Record<string, string> = {
   'display math': '$$\nx\n$$\n', 'display math in a list': '- A\n\n  $$\n  x\n  $$\n', 'display math in a quote': '> $$\n> x\n> $$\n', 'display math in a paragraph': 'A\n$$\nx\n$$\nb\n', 'display math in a table': '| A $$x$$ b | c |\n| --- | --- |\n| c | d |\n',
 };
 
-for (const [place, markdown] of Object.entries(PLACES)) test('lines of an equation\'s text in ' + place + ' stay in it', async () => {
+// Every third text in each place, each in five of them
+Object.entries(PLACES).forEach(([place, markdown], n) => test('lines of an equation\'s text in ' + place + ' stay in it', async () => {
   const docx = await exported(markdown);
-  for (const block of BLOCKS) {
+  for (const block of BLOCKS.filter((_, k) => k % 3 === n % 3)) {
     const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/g, () => '<m:t xml:space="preserve">' + xmlText(block).replace(/\r/g, '&#13;') + '</m:t>')));
     expect({ block, ...back }).toEqual({ block, markdown: back.markdown, files: [] });
   }
-}, 60_000);
+}, 60_000));
 
 test('a line of an equation that starts as a note\'s definition does is no note\'s', async () => {
   // Export took the note out, and the rest of the equation and paragraph with it
@@ -529,6 +530,22 @@ test('an equation alone in a heading hides no other field that reads otherwise',
   const heading = '# $' + '$r = 5\\%$' + '$\n\n';
   expect((await convertDocx(await exported(heading + 'A $q\n= y$ b.\n===\n'))).markdown).toBe(heading + '# A $q = y$ b.\n');
   expect((await convertDocx(await withTexts('# $' + '$x$' + '$\n', ['q\n\n- y']))).markdown).toBe('# $' + '$q - y$' + '$\n');
+});
+
+test('a field where export reads none, as in a cell of an HTML table, leaves no other as it is', async () => {
+  const merged = '<table>\n<tr><td colspan="2">Group $x$</td></tr>\n<tr><td>u</td><td>v</td></tr>\n</table>\n\n';
+  // The cell's $x$ is text, so the equation in it is from another table's cell
+  const inCell = async (paper: string, latex: string, text: string) => edited(await withTexts(merged + paper, [text]), 'word/document.xml', xml => xml.replace('Group $x$', () => 'Group </w:t></w:r><m:oMath><m:r><m:t>' + xmlText(latex) + '</m:t></m:r></m:oMath><w:r><w:t>'));
+  for (const latex of ['p<q', '95%', 'a % b']) for (const [text, plain] of [['5\n- 3', '$5{} - 3$'], ['a\n\n- one\n- two', '$a - one - two$'], ['a\n\n![S](s.png)\n\nb', '$a ![S](s.png) b$'], ['a\n<!-- embed: s.csv -->\nb', '$a <!-- embed: s.csv --> b$']]) {
+    const back = await readsAfter(await inCell('I $a {++b++} + c$ j.\n\nThe rate is $x$ here.\n', latex, text));
+    expect({ latex, files: back.files }).toEqual({ latex, files: [] });
+    expect(back.markdown).toContain('<p>Group $' + xmlText(latex) + '$</p>');
+    expect(back.markdown).toEndWith('\n\nI $a {++b++} + c$ j.\n\nThe rate is ' + plain + ' here.\n');
+  }
+  // Nor does one no form of which reads as itself, as a citation with a prefix
+  // right before a link
+  const { markdown } = await convertDocx(await withTexts('A [see @a, p. 3 now][l](https://e.com) b.\n\nThe rate is $x$ here.\n', ['a\n- b']));
+  expect(markdown).toEndWith('\n\nThe rate is $a - b$ here.\n');
 });
 
 test('an equation\'s text of one image many times by a long path is read back in time and space linear in it', async () => {

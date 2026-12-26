@@ -5254,11 +5254,11 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   const shown = (html: string) => html.replace(/\s+/g, ' ').trim().slice(0, 200);
   const oneBlock = (html: string) => html.replace(/\n(?:[ \t]*\n)+/g, '\n');
   const kept = [[keptBefore, keptAfter], [oneBlock(keptBefore), oneBlock(keptAfter)]].find(([before, after]) => isInTableBlock(before, STAND_IN_TABLE, after));
+  for (const [start, end] of lines) warnings.push('Left out ' + shown(html.slice(start, end)) + ' from the HTML around a table, as it would add a file to the paper.');
   if (!kept) {
     if (/[^\s<>/]/.test((keptBefore + keptAfter).replace(/<\/?[a-z][^<>]*>/gi, ''))) warnings.push('Left out the HTML around a table, as it no longer reads as part of the table: ' + shown(keptBefore + ' ' + keptAfter));
     return undefined;
   }
-  for (const [start, end] of lines) warnings.push('Left out ' + shown(html.slice(start, end)) + ' from the HTML around a table, as it would add a file to the paper.');
   return [kept[0], kept[1]];
 }
 
@@ -17892,7 +17892,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
  *  of what it shows, without whitespace (`shown`), the images, embeds,
  *  includes and grid tables in it that a field may hold (`files`), and each equation and citation, by its text
  *  without what import writes in it */
-function fieldsRead(markdown: string, breaks = false): { shown: string; files: string; fields: Map<string, number> } {
+function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: string; files: string; fields: Map<string, number> } {
   markdown = normalizeNewlines(markdown);
   const files = documentEmbeds(markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
   const read = (runs: MdRun[]): void => {
@@ -17910,11 +17910,12 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; files: s
       } else if (run.type === 'html_comment') shown.push('\0comment' + run.text);
     }
   };
-  const texts: string[] = [];
+  const texts: string[] = [], blocks: string[] = [];
   const { cleaned } = extractFootnoteDefinitions(markdown, (_label, body) => { texts.push(body); });
   [cleaned, ...texts].forEach((text, k) => {
     for (const token of parseMd(text, [], breaks, undefined, undefined, undefined, k > 0)) {
       shown.push('\0' + token.type);
+      blocks.push(token.type);
       if (token.rows) for (const row of token.rows) for (const cell of row.cells) read(cell.runs);
       read(token.runs);
     }
@@ -17924,7 +17925,7 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; files: s
   // once, with the number of times, as many can take one in by a long path
   const times = new Map<string, number>();
   for (const file of files) times.set(file, (times.get(file) ?? 0) + 1);
-  return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math').replace(/\0heading\0paragraph(?=\0math)/g, '\0heading'), files: [...times].map(([file, count]) => count + ' ' + file).join('\n'), fields };
+  return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math').replace(/\0heading\0paragraph(?=\0math)/g, '\0heading'), blocks: blocks.join(), files: [...times].map(([file, count]) => count + ' ' + file).join('\n'), fields };
 }
 
 const fieldKey = (text: string) => text.replace(/[\s{}\\[\]]+/g, '');
@@ -17957,35 +17958,64 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       for (const field of fields) set(field, field.text);
     }
   };
-  const form = (field: OddField) => plain.get(field) === 0 ? field.text : field.text.map(part => plainFieldText(part, field.item.type === 'math', plain.get(field)!));
   // How plain each goes (see plainFieldText), 0 as it is
-  const plain = new Map(fields.map(field => [field, 0]));
-  const keyOf = (field: OddField) => fieldKey(field.item.type === 'math' && field.item.display ? canonicalizeDisplayMathLatex(form(field)[0]) : form(field).join('; '));
-  // What the paper shows with nothing odd in its fields: a letter for an
-  // equation, on two lines where that's how it goes under a heading (see
-  // headingEquationMarkdown), and a citation's keys alone
-  const expected = fieldsRead(writeWith(({ item, text }) => item.type === 'math' ? [item.display && /[\r\n$%]/.test(text[0]) ? 'x\ny' : 'x'] : text.map(part => /-?@[^\s,;\]]+/.exec(part)?.[0] ?? '')), options?.breaks);
-  let asTheyAre: string | undefined;
-  for (let round = 1; ; round++) {
-    const markdown = writeWith(form), read = fieldsRead(markdown, options?.breaks);
-    const reads = read.shown === expected.shown && read.files === expected.files;
-    const left = fields.filter(field => plain.get(field)! < 3);
-    // Where the paper reads otherwise with all of them plain too, that's for
-    // something else, so they go as they are, if they bring no file in
-    if (left.length === 0) return reads ? markdown : asTheyAre ?? markdown;
-    if (round === 1 && read.files === expected.files) asTheyAre = markdown;
-    if (reads) return markdown;
-    // Those export doesn't read as themselves, or all, where another part of
-    // the paper reads otherwise
-    const lost = left.filter(field => {
-      const key = keyOf(field), count = read.fields.get(key) ?? 0;
-      read.fields.set(key, count - 1);
-      return count <= 0;
-    });
-    // And all at once after a few, as each could hide another
-    if (round === 5) for (const field of left) plain.set(field, 3);
-    else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);
+  const plain = new Map<OddField, number>();
+  const plainText = (field: OddField, level: number) => level === 0 ? field.text : field.text.map(part => plainFieldText(part, field.item.type === 'math', level));
+  const form = (field: OddField) => plainText(field, plain.get(field)!);
+  const keyOf = ({ item }: OddField, text: string[]) => fieldKey(item.type === 'math' && item.display ? canonicalizeDisplayMathLatex(text[0]) : text.join('; '));
+  // One with nothing odd in it: a letter for an equation, on two lines where
+  // that's how it goes under a heading (see headingEquationMarkdown), and a
+  // citation's keys alone
+  const standIn = ({ item, text }: OddField, name = '') => item.type === 'math' ? ['x' + name + (item.display && /[\r\n$%]/.test(text[0]) ? '\ny' : '')]
+    : text.map((part, k) => (/-?@[^\s,;\]]+/.exec(part)?.[0] ?? '') + (name && k === text.length - 1 ? ', x' + name : ''));
+  const readWith = (form: (field: OddField) => string[]) => fieldsRead(writeWith(form), options?.breaks);
+  let read: ReturnType<typeof fieldsRead>;
+  const lostOf = (fields: OddField[]) => fields.filter(field => {
+    const key = keyOf(field, form(field)), count = read.fields.get(key) ?? 0;
+    read.fields.set(key, count - 1);
+    return count <= 0;
+  });
+  let asTheyAre: string | undefined, allPlain = '';
+  /** The Markdown in which `fields` read as themselves, and the paper as
+   *  `expected`, with the others as `plain` has them */
+  const settle = (fields: OddField[], expected: ReturnType<typeof fieldsRead>): string | undefined => {
+    for (const field of fields) plain.set(field, 0);
+    for (let round = 1; ; round++) {
+      const markdown = writeWith(form);
+      read = fieldsRead(markdown, options?.breaks);
+      if (read.shown === expected.shown && read.files === expected.files) return markdown;
+      if (round === 1 && read.files === expected.files) asTheyAre ??= markdown;
+      const left = fields.filter(field => plain.get(field)! < 3);
+      if (left.length === 0) {
+        allPlain ||= markdown;
+        return undefined;
+      }
+      // Those export doesn't read as themselves, or all, where another part of
+      // the paper reads otherwise, and all at once after a few, as each could
+      // hide another
+      const lost = lostOf(left);
+      if (round === 5) for (const field of left) plain.set(field, 3);
+      else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);
+    }
+  };
+  const expected = readWith(field => standIn(field)), settled = settle(fields, expected);
+  if (settled !== undefined) return settled;
+  // Some may be where export reads no equation or citation, whatever is in
+  // it, as in a cell of an HTML table, or where it reads none with a prefix, as
+  // before a link. Those go as they are, or else plain, where that brings in
+  // no file and ends no block, and the others are read with them so
+  const names = new Map(fields.map((field, k) => [field, standIn(field, String(k))]));
+  const named = readWith(field => names.get(field)!), inPlace = fields.filter(field => named.fields.has(keyOf(field, names.get(field)!)));
+  const lost = new Set(lostOf(inPlace)), others = inPlace.filter(field => !lost.has(field)), themselves = new Set(others);
+  if (others.length > 0 && others.length < fields.length) for (const level of [0, 3]) {
+    for (const field of fields) if (!themselves.has(field)) plain.set(field, level);
+    const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
+    const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
+    if (markdown !== undefined) return markdown;
   }
+  // Else the paper reads otherwise for something else, so all go as they are,
+  // if they bring no file in
+  return asTheyAre ?? allPlain;
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
