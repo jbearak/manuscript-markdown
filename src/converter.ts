@@ -357,10 +357,19 @@ let spanOpeners = { apart: true, kept: false };
 const SPAN_OPENER_RE = /\\[^]|\{(?=\+\+|--|~~|==|>>|#)/g;
 /** `text`, of an equation or a citation, as it is, for buildMarkdown to
  *  check that no span starts in it, or else with `apart` in place of the {
- *  of each that could, which one after a \ can't, nor one in `within`, the
- *  spans that end in the text */
-function openersKept(text: string, apart: string, within: Array<[number, number]> = []): string {
-  const written = text.replace(SPAN_OPENER_RE, (part, at: number) => part === '{' && !within.some(([from, to]) => from - 3 <= at && at < to) ? apart : part);
+ *  of each that could, which one after a \ can't. But not of a span it ends
+ *  itself, whose lines export reads as one there, as in an equation (`from`,
+ *  its fence before it), unless a line end comes first in it, which export
+ *  moves the opener past */
+function openersKept(text: string, apart: string, fence = ''): string {
+  if (text.search(SPAN_OPENER_RE) === -1) return text;
+  const spans = criticPayloadRanges(fence + text + fence).map(([start, end]) => [start - fence.length, end - fence.length]).filter(([start]) => !/^[ \t]*\n/.test(text.slice(start, start + 80)))
+    .sort(([a], [b]) => a - b);
+  let next = 0, reach = 0;
+  const written = text.replace(SPAN_OPENER_RE, (part, at: number) => {
+    for (; next < spans.length && spans[next][0] <= at + '{++'.length; next++) reach = Math.max(reach, spans[next][1]);
+    return part === '{' && at >= reach ? apart : part;
+  });
   if (written === text || spanOpeners.apart) return written;
   spanOpeners.kept = true;
   return text;
@@ -11030,7 +11039,7 @@ function inlineMathMarkdown(source: string, revision?: RevisionInfo, anchor = in
  *  of one it ends itself, whose lines export reads as one there. LaTeX
  *  reads no space there, nor in a comment (% note). */
 function closersApart(source: string, revision?: RevisionInfo): string {
-  const latex = openersKept(source, '{ ', criticPayloadRanges(source));
+  const latex = openersKept(source, '{ ', '\n' + MATH_FENCE + '\n');
   if (!revision || revisionSpanHolds('$' + latex + '$', revision)) return latex;
   return latex.replace(revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + ' }');
 }
