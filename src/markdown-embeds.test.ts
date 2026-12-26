@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
 import { convertDocx } from './converter';
-import { parseEmbedDirective, preprocessEmbeds, type EmbedResolver } from './embed-preprocess';
+import { parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 import { findEmbedPathRanges } from './embed-link-provider';
 import { markdownFileOutput } from './markdown-embed-import';
 import { convertMdToDocx } from './md-to-docx';
@@ -939,223 +939,62 @@ test.each([
 });
 
 test.each([
-  ['with text around it', '{++New.\n\n<!-- embed: t.csv -->\n\nMore.++}\n', '{++New.++}\n\n<!-- embed: t.csv -->\n\n{++More.++}\n'],
-  ['alone', 'A.\n\n{--\n<!-- embed: t.csv -->\n--}\n\nB.\n', 'A.\n\n<!-- embed: t.csv -->\n\nB.\n'],
-  ['in a note', 'A.[^1]\n\n[^1]: {++N.\n\n    <!-- embed: t.csv -->\n\n    M.++}\n', 'A.[^1]\n\n[^1]: {++N.++}\n\n    <!-- embed: t.csv -->\n\n    {++M.++}\n'],
-  ['in a note\'s second paragraph', 'A.[^1]\n\n[^1]: N.\n\n    {++One.\n\n    Two.\n\n    <!-- embed: t.csv -->\n\n    M.++}\n', 'A.[^1]\n\n[^1]: N.\n\n    {++One.++}\n\n    {++Two.++}\n\n    <!-- embed: t.csv -->\n\n    {++M.++}\n'],
-  ['after a note\'s first line', 'A.[^1]\n\n[^1]: N {--one.\n\n    Two.\n\n    <!-- embed: t.csv -->\n\n    M.--} b\n', 'A.[^1]\n\n[^1]: N {--one.--}\n\n    {--Two.--}\n\n    <!-- embed: t.csv -->\n\n    {--M.--} b\n'],
-  ['in a list', '- A {--one.\n\n    Two.\n\n<!-- embed: t.csv -->\n\nM.--} b\n', '- A {--one.--}\n\n  {--Two.--}\n\n<!-- embed: t.csv -->\n\n{--M.--} b\n'],
-  ['whose closer starts a line', '{++A\n\n<!-- embed: t.csv -->\n\n  ++}  b\n', '{++A++}\n\n<!-- embed: t.csv -->\n\nb\n'],
-  ['in a highlight with a comment', 'A {==a\n\nb {++c\n\n<!-- embed: t.csv -->\n\nd++} e\n\nf==}{>>note<<} g.\n', 'A {#1}a\n\nb {++c++}\n\n<!-- embed: t.csv -->\n\n{++d++} e\n\nf{/1} g.\n{#1>>note<<}\n'],
-  ['that is all of a change in another', 'A {++b {--\n\n<!-- embed: t.csv -->\n\n--}++}\n', 'A {++b++}\n\n<!-- embed: t.csv -->\n'],
-])('a tracked change over an embedded table %s goes on after it', async (_where, source, expected) => {
+  ['with text around it', '{++New.\n\nEMBED\n\nMore.++}\n', '{++New.++}\n\nEMBED\n\n{++More.++}\n'],
+  ['on the lines next to it', 'Old. {--New.\nEMBED\nMore.--} Rest.\n', 'Old. {--New.--}\n\nEMBED\n\n{--More.--} Rest.\n'],
+  ['between its marks\' lines', '{++\n\nNew.\n\nEMBED\n\n++}\n', '{++New.++}\n\nEMBED\n'],
+  ['and another', 'A{++ b.\n\nEMBED\n\nC\nd.\n\nEMBED\n\nE++}.\n', 'A{++ b.++}\n\nEMBED\n\n{++C d.++}\n\nEMBED\n\n{++E++}.\n'],
+  ['with its settings', '{++New.\n\n<!-- table-digits: 1 -->\nEMBED\n\nMore.++}\n', '{++New.++}\n\n<!-- table-digits: 1 -->\nEMBED\n\n{++More.++}\n'],
+])('a tracked change over an embedded table %s goes on the text around it', async (_where, source, expected) => {
   // Word showed the table's HTML, as text in the change
-  const doc = manuscript({ 't.csv': 'h\n1.23\n' });
-  expect((await convertDocx((await doc.export(source)).docx)).markdown).toBe(expected);
-  expect(doc.preview(source)).toContain('<table');
+  const doc = manuscript({ 't.csv': 'h\n1.23\n' }), embed = '<!-- embed: t.csv -->', paper = source.replaceAll('EMBED', embed);
+  const xml = await (await JSZip.loadAsync((await doc.export(paper)).docx)).file('word/document.xml')!.async('string');
+  expect(xml.match(/<w:tbl>/g)).toHaveLength(source.split('EMBED').length - 1);
+  expect(xml.replace(/<[^>]*>/g, '')).not.toMatch(/&lt;(?:t|\/)|[{}]/);
+  expect((await convertDocx((await doc.export(paper)).docx)).markdown).toBe(expected.replaceAll('EMBED', embed));
+  expect(doc.preview(paper)).toContain('<table');
 });
 
-// A change's mark right against a block, or in a note it doesn't start in, over
-// a section or a table
-test.each([
-  ['a captioned table before its closer', 'See @tbl-a.\n\n{++A.\n\nEMBED\n\n| a |\n| --- |\n| 1 |\n\n: Cap {#tbl-a}++}\n', 'See @tbl-a.\n\n{++A.++}\n\nEMBED\n\n| a |\n| --- |\n| 1 |\n\n: Cap {#tbl-a}\n'],
-  ['a table after its opener', '{++| a |\n| --- |\n| 1 |\n\nEMBED\n\nB.++}\n', '| a |\n| --- |\n| 1 |\n\nEMBED\n\n{++B.++}\n'],
-  ['a list after its opener', '{++- one\n- two\n\nEMBED\n\nB.++}\n', '- {++one++}\n- {++two++}\n\nEMBED\n\n{++B.++}\n'],
-  ['a list after another\'s opener in it', '{++{--- one\n- two--}\n\nEMBED\n\nB.++}\n', undefined],
-  ['a heading before its closer', '{++A.\n\nEMBED\n\n# B #++}\n', '{++A.++}\n\nEMBED\n\n# {++B++}\n'],
-  ['a rule before its closer', '{++A.\n\nEMBED\n\n---++}\n\nB.\n', '{++A.++}\n\nEMBED\n\n---\n\nB.\n'],
-  ['a note after its opener', 'S[^1].\n\n{++[^1]: Note.\n\nEMBED\n\nB.++}\n', 'S[^1].\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
-  ['a note before its closer', 'S[^1].\n\n{++A.\n\nEMBED\n\nB.\n\n[^1]: Note.++}\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
-  ['a note after its opener that a paragraph follows', 'S[^1].\n\n[^1]: Note {++one.\n\nEMBED\n\nB.++} C.\n', 'S[^1].\n\nEMBED\n\n{++B.++} C.\n\n[^1]: Note {++one.++}\n'],
-  ['one in the note it ends in', 'S[^1].\n\n{++A.\n\n[^1]: Note.\n\n    EMBED\n\n    B.++}\n', 'S[^1].\n\n{++A.++}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B.++}\n'],
-  ['a note with one in it before a heading', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n# B--} x\n', 'S[^1].\n\n{--A.--}\n\n# {--B--} x\n\n[^1]: Note.\n\n    EMBED\n', 'S[^1].\n\n{--A.\n\n\\# B--} x\n\n[^1]: Note.\n\n    EMBED\n'],
-  ['a substitution that goes out of a note', 'S[^1].\n\n[^1]: {~~Note.\n\n    EMBED\n\nB~>new~~} end.\n', 'S[^1].\n\n{~~B~>new~~} end.\n\n[^1]: {--Note.--}\n\n    EMBED\n'],
-  ['a substitution that goes into a note', 'S[^1].\n\n{~~A~>new.\n\n[^1]: Note.\n\n    EMBED\n\n    B~~} end.\n', 'S[^1].\n\n{~~A~>new.~~}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B++} end.\n'],
-  ['a note over which it goes with its ~> in it', 'S[^1].\n\n{~~A.\n\n[^1]: Note~>one.\n\nEMBED\n\nB~~} end.\n', 'S[^1].\n\n{--A.--}\n\nEMBED\n\n{++B++} end.\n\n[^1]: {~~Note~>one.~~}\n'],
-  ['a note over which it goes with one in it', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n\nC--} end.\n', 'S[^1].\n\n{--A.--}\n\n{--C--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    {--Later.--}\n', 'S[^1].\n\n{--A.\n\nC--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n'],
-  ['a note right under a paragraph', 'S[^1].\n\n{++A.\n\nEMBED\n\nB.\n[^1]: Note.++}\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
-  ['a change of a note\'s own in it', 'S[^1].\n\n{++A.\n\nEMBED\n\n[^1]: N. {++own++}\n\nB.++} end.\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++} end.\n\n[^1]: N. {++own++}\n'],
-  ['a change in a note under it', 'S[^1].\n\n{==A.\n\nEMBED\n\n[^1]: Old {++new.\n\n    More.++}\n\nB.==} end.\n', undefined],
-  ['a ~> at a heading\'s start', '{~~A.\n\nEMBED\n\n# ~>b~~} x\n', '{--A.--}\n\nEMBED\n\n# {++b++} x\n'],
-  ['a ~> at a line\'s end in it', '{~~A.\n\nEMBED\n\nb~>\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{~~b~> c~~} x\n'],
-  ['a ~> between two of its paragraphs', '{~~A.\n\nEMBED\n\nb~>\n\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{--b--}\n\n{++c++} x\n'],
-  ['a highlight\'s comment in a note', 'S[^1].\n\n{==A.\n\nEMBED\n\nB.\n\n[^1]: Note.==}{>>c<<}\n', undefined],
-])('a change over an embed keeps its marks on the text beside it, with %s', async (_what, source, withSection, withTable = withSection) => {
-  for (const [file, expected] of [['s.md', withSection], ['t.csv', withTable]] as const) {
-    const doc = manuscript({ 's.md': 'Sec.\n', 't.csv': 'h\n1.23\n' }), embed = '<!-- embed: ' + file + ' -->';
-    const { docx } = await doc.export(source.replace('EMBED', embed));
-    if (expected !== undefined) expect((await convertDocx(docx)).markdown.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(expected.replace('EMBED', embed));
-    // No mark shows
-    const zip = await JSZip.loadAsync(docx);
-    for (const part of ['document', 'footnotes']) {
-      const xml = await zip.file('word/' + part + '.xml')?.async('string') ?? '';
-      expect(xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>|<w:instrText[^>]*>[^<]*/g, '').replace(/<[^>]*>/g, '')).not.toMatch(/[{}+=]|--/);
-    }
-  }
-});
-
-test('a change over a section leaves a note it only goes over as it is, but from a section in it', async () => {
-  const doc = manuscript({ 's.md': 'Methods.\n', 't.csv': 'h\n1.23\n' }), back = async (paper: string) => (await convertDocx((await doc.export(paper)).docx)).markdown;
-  for (const embed of ['<!-- embed: s.md -->', '<!-- embed: t.csv -->']) {
-    expect(await back('T[^1]\n\n{--Old.\n\n' + embed + '\n\n[^1]: First.\n\n    Second {++new++}.\n\nEnd.--}\n')).toBe('T[^1]\n\n{--Old.--}\n\n' + embed + '\n\n{--End.--}\n\n[^1]: First.\n\n    Second {++new++}.\n');
-    // One whose label is on a line of its own
-    expect(await back('See [^1].\n\n{--Old text.\n\n' + embed + '\n\n[^1]:\n    Dates are approximate.\n\nOld conclusion.--}\n')).toBe('See [^1].\n\n{--Old text.--}\n\n' + embed + '\n\n{--Old conclusion.--}\n\n[^1]: Dates are approximate.\n');
-  }
-  expect(await back('T[^1]\n\n{--Old.\n\n[^1]: First.\n\n    Second {++new++}.\n\n    <!-- embed: s.md -->\n\n    Third.\n\nEnd.--}\n')).toContain('[^1]: First.\n\n    Second {++new++}.\n\n    <!-- embed: s.md -->\n\n    {--Third.--}\n');
-});
-
-test('a section right above a note\'s definition cuts a change over both before the note', () => {
-  const { expand } = manuscript({ 's.md': 'Methods.\n' });
-  const note = '[^1]: See {++the++} archive.\n\n    Later.\n';
-  for (const gap of ['\n', '\n\n']) {
-    expect(expand('T[^1]\n\n{--Old.\n\n<!-- embed: s.md -->' + gap + note + '\nEnd.--}\n')).toBe('T[^1]\n\n{--Old.--}\n\n{--Methods.--}\n' + gap + note + '\n{--End.--}\n');
-    // And one in the note before it, before that note
-    expect(expand('T[^2][^1]\n\n{--Old.\n\n[^2]: First.\n\n    <!-- embed: s.md -->' + gap + note + '\nEnd.--}\n')).toBe('T[^2][^1]\n\n{--Old.--}\n\n[^2]: First.\n\n    {--Methods.--}\n    ' + gap + note + '\n{--End.--}\n');
-  }
-});
-
-test('a change over a table stays as it is where a block other than a paragraph would take in what goes on after one of its marks', () => {
-  const { expand } = manuscript({ 't.csv': 'h\n1\n' });
-  const embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
-  const ends = ['| a |\n| - |\n| 1 |', 'a | b\n--- | ---\n1 | 2', '```\nx\n```', '<table><tr><td>1</td></tr></table>'];
-  for (const block of ends) for (const start of ['Old.\n\n', '\n\n']) {
-    for (const paper of [
-      '{~~' + start + embed + '\n\n' + block + '~>See B.~~}\n', '{~~' + start + block + '~>See B.\n\n' + embed + '\n\nC.~~}\n',
-      '{++' + start + embed + '\n\n' + block + '++}{>>Check.<<}\n', '{==' + start + embed + '\n\n' + block + '==}{>>Check.<<}\n', '{++' + start + embed + '\n\n' + block + '++} Then more.\n',
-      'A {++' + ends[1] + '\n\n' + embed + '\n\n++}\n',
-    // Text after a fence's last line leaves the fence open, and the embed in it
-    ]) expect(expand(paper)).toBe(paper.includes('`~>See B.\n') ? paper : paper.replace(embed, table));
-  }
-  // Nor where they're on the next line, but for a comment after a fence
-  for (const last of ['~>\nSee B.~~}', '\n~>See B.~~}']) for (const block of ends.filter(block => !block.endsWith('`'))) {
-    const paper = '{~~Old.\n\n' + embed + '\n\n' + block + last + '\n';
-    expect(expand(paper)).toBe(paper.replace(embed, table));
-  }
-  expect(expand('{==Old.\n\n' + embed + '\n\n' + ends[0] + '\n==}{>>Check.<<}\n')).toBe('{==Old.\n\n' + table + '\n\n' + ends[0] + '\n==}{>>Check.<<}\n');
-  // Nor where a comment or a change is in the row or the fence's line itself,
-  // or the block goes on to the line after the change
-  for (const block of ends) for (const last of ['{>>Check.<<}++}', '{>>Check.<<}\n\nB.++}', '{==x==}++}', '++}{@Ann (2024-01-01)}\nVisits rose.', '++}\n{>>Check.<<}', '++}\n{++| 2 |++}']) {
-    // A row without outer pipes has them in its last cell, and a fence ends
-    if (last.startsWith('{') ? block === ends[1] : block.endsWith('`')) continue;
-    const paper = '{++A.\n\n' + embed + '\n\n' + block + last + '\n\nEnd.\n';
-    expect(expand(paper)).toBe(paper.replace(embed, table));
-  }
-  // Another change in the paper still goes on its text
-  expect(expand('{++A.\n\n' + embed + '\n\nB.++}\n\n{++C.\n\n' + embed + '\n\n' + ends[0] + '++} D.\n')).toBe('{++A.++}\n\n' + table + '\n\n{++B.++}\n\n{++C.\n\n' + table.replace('"0"', '"1"') + '\n\n' + ends[0] + '++} D.\n');
+test('a tracked change keeps its author on each part of the text around an embedded table', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->';
+  expect(expand('{++A.\n\n' + embed + '\n\nB.++}{@Ann (2024-01-01)}\n')).toBe('{++A.++}{@Ann (2024-01-01)}\n\n' + expand(embed + '\n').trimEnd() + '\n\n{++B.++}{@Ann (2024-01-01)}\n');
+  // With citations, a cross-reference, a note's mark and emphasis in it
+  const cited = '*Costs* rose by 5% (*p* < 0.05), [see @smith, p. 3; @jones].[^1]';
+  expect(expand('{++' + cited + '\n\n' + embed + '\n\n@smith and @fig-x agree.++}\n')).toBe('{++' + cited + '++}\n\n' + expand(embed + '\n').trimEnd() + '\n\n{++@smith and @fig-x agree.++}\n');
 });
 
 test.each([
-  ['a table in a comment in a change in it would be split from the comment', '{==Results.\n\nEMBED\n\n{++New.{>>Or:\n\n| Plot |\n| --- |\n| ![Draft](s.png) |\n\nCheck.<<}++} Done.==}{>>Review.<<}\n'],
-  ['its first text would define a link', '{++[95% CI]: 1.23\u20131.88{>>Check!<<}\n\nEMBED\n\nResults.++}\n'],
-  ['its last text defines a link with the comment after it', '{==See [the report][r].\n\nEMBED\n\n[r]: https://example.org/r==}{>>Source?<<}\n'],
-  ['an address would take in the end of a comment\'s range', '{==Costs rose.\n\nEMBED\n\nSource: https://example.org/data==}{>>Check this.<<}\n'],
-  ['a row has a comment after its empty cell', '{++Before.\n\nEMBED\n\n| Estimate |\n| --- |\n|   |{>>Choose one.<<}\n\nAfter.++}\n'],
-  ['a row has a cell more, whose text ends its others\'', '{++Before.\n\nEMBED\n\nA | B\n--- | ---\n1 | 2 | 12 |\n\nAfter.++}\n'],
-  ['it ends in a note, and would take in a grid table', 'See [^1].\n\n{++Before.\n\nEMBED\n\n+-----+------+\n| Max | Star |\n+-----+------+\n| Foo | Bar  |\n+-----+------+\n\n[^1]: After.++}\n'],
-])('a change over a table stays as it is where %s', (_why, source) => {
+  ['alone', '{++\n\nEMBED\n\n++}'], ['with a list', '{++A.\n\nEMBED\n\n- b\n- c++}'], ['with a numbered line', '{++A\n2. b.\n\nEMBED\n\nC.++}'], ['with a table', '{++A.\n\nEMBED\n\n| a |\n| - |\n| 1 |++}'],
+  ['in a list', '- A {++b.\n\n    C.\n\nEMBED\n\nd++}'], ['with a comment', '{++A.{>>b<<}\n\nEMBED\n\nC.++}'], ['with a comment on it', '{++A.\n\nEMBED\n\nC.++}{>>b<<}'], ['with a change in it', '{++A {--b--}.\n\nEMBED\n\nC.++}'],
+  ['with text that would define a link', '{++[95% CI]: 1.23\n\nEMBED\n\nC.++}'], ['with a note', '{++A.\n\nEMBED\n\n[^1]: N.++}'], ['with an address', '{++See https://example.org/a\n\nEMBED\n\nC.++}'], ['with one without its scheme', '{++See example.org/a\n\nEMBED\n\nC.++}'],
+  ['with a plus sign before its closer', '{++A+\n\nEMBED\n\nC.++}'], ['with a caption', '{++A.\n\nEMBED\n\n: Cap {#tbl-a}++}'], ['with a hidden comment', '{++A.\n\n<!-- b -->\n\nEMBED\n\nC.++}'], ['with an equation', '{++A $x$.\n\nEMBED\n\nC.++}'],
+  ['with a line of code', '{++A.\n\nEMBED\n\n    c++}'], ['in a quote', '> {++A.\n\nEMBED\n\nC.++}'], ['with a word before its citation\'s end', '{++[@a](b).\n\nEMBED\n\nC.++}'],
+  ['that is a substitution', '{~~A.\n\nEMBED\n\nC.~>d~~}'], ['that is a highlight', '{==A.\n\nEMBED\n\nC.==}{>>d<<}'],
+])('a tracked change over an embedded table %s stays as it is', (_what, source) => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
-  expect(expand(source.replace('EMBED', embed))).toBe(source.replace('EMBED', table));
-  // And not another in the paper
-  expect(expand(source.replace('EMBED', embed) + '\n{++A.\n\n' + embed + '\n\nB.++}\n')).toEndWith('\n\n{++A.++}\n\n' + table.replace('"0"', '"1"') + '\n\n{++B.++}\n');
+  const paper = source + ' End.\n';
+  expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+  expect(preprocessEmbedsTracked(paper.replace('EMBED', embed), { readFile: () => new TextEncoder().encode('h\n1\n'), resolveRelative: (_from, path) => path }, 'paper.md').warnings.join()).toContain('End it before the table');
+  // But not another in the paper
+  expect(expand(paper.replace('EMBED', embed) + '\n{++A.\n\n' + embed + '\n\nB.++}\n')).toEndWith('\n\n{++A.++}\n\n' + table.replace('"0"', '"1"') + '\n\n{++B.++}\n');
 });
 
-test('a change over a section in a note stays as it is where a table\'s row would take in what goes on after it', async () => {
-  const doc = manuscript({ 's.md': 'Sec.\n' }), note = (end: string) => 'S[^1].\n\n[^1]: Note.\n\n    {++New.\n\n    <!-- embed: s.md -->\n\n    | City |\n    | --- |\n    | Tokyo |' + end + '\n';
-  for (const [end, kept] of [['++} More words.', 'More words.'], ['++}{>>Check this.<<}', '{>>Check this.<<}']]) expect((await convertDocx((await doc.export(note(end))).docx)).markdown).toContain(kept);
-  expect(doc.expand(note('\n\n    B.++}'))).toContain('{++B.++}');
-});
-
-test('a change whose marks on each part of the text around a table would take more memory than there is stays as it is', () => {
-  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
-  const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + '- m.\n'.repeat(n) + 'End.++}{@' + 'x'.repeat(n) + '}\n';
-  expect(expand(paper(20_000))).toBe(paper(20_000).replace(embed, table));
-  expect(expand(paper(2_000))).toContain('- {++m.++}{@xxx');
-});
+test('a tracked change over embedded tables is read in time linear in it', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), end = '\n\n<!-- embed: t.csv -->\n\nB.++}\n\n';
+  const start = performance.now();
+  for (const text of ['-@a.b ', '*a ', 'a.a.', '[see ', '_a', 'a.a/', 'w.\n\n', '1. ']) expand('{++' + text.repeat(40_000) + end);
+  expand(('{++[@a' + '; @b'.repeat(20) + ']' + end).repeat(3_000));
+  expect(performance.now() - start).toBeLessThan(5_000);
+}, 60_000);
 
 test('a cell with a line of ---, in a paper that starts with one, ends no YAML', () => {
   const { expand } = manuscript({ 't.md': '<table>\n<tr><td><pre>n\n---\n1</pre></td></tr>\n</table>\n' });
   expect(expand('---\n# Appendix\n\n{++New.\n\n<!-- embed: t.md tables-only=true -->\n\nEnd.++}\n')).toMatch(/\{\+\+New\.\+\+\}[^]*<table[^]*\{\+\+End\.\+\+\}/);
 });
 
-test('a change over a table goes on the text around it where a block starts right after a mark of its or ends right before one', () => {
-  const { expand } = manuscript({ 't.csv': 'h\n1\n' });
-  const embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd(), row = '| a |\n| - |\n| 1 |';
-  expect(expand('{++' + row + '\n\n' + embed + '\n\nB.++}\n')).toBe(row + '\n\n' + table + '\n\n{++B.++}\n');
-  expect(expand('{++A.\n\n' + embed + '\n\n' + row + '++}\n')).toBe('{++A.++}\n\n' + table + '\n\n' + row + '\n');
-  expect(expand('{~~A.\n\n' + embed + '\n~>' + row + '~~}\n')).toBe('{~~A.~>~~}\n\n' + table + '\n\n' + row + '\n');
-  expect(expand('{==A.\n\n' + embed + '\n==}{>>Check.<<}\n')).toBe('{#1}A.{/1}\n\n' + table + '\n\n{#1>>Check.<<}\n');
-});
-
-test('an embedded table in a comment stays its directive, which the comment shows', async () => {
-  const { expand, export: exported } = manuscript({ 't.csv': 'Cost\n$5 {x}\n', 's.md': 'Sec.{>>Or\n\n<!-- embed: t.csv -->\n\nthis?<<}\n' });
-  for (const paper of ['R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n', '{~~Old $x$.{>>For\n\n<!-- embed: t.csv -->\n<<}~>New.~~}\n', '{#1}R.{/1}\n\n{#1>>For\n\n<!-- embed: t.csv -->\n<<}\n']) expect(expand(paper)).toBe(paper);
-  expect(expand('<!-- embed: s.md -->\n')).toContain('Sec.{>>Or\n\n<!-- embed: t.csv -->\n\nthis?<<}');
-  // Also in a note's later paragraph, as the note is read
-  const note = 'A.[^1]\n\n[^1]: Note.\n\n    {>>See\n    <!-- embed: t.csv -->\n    <<}\n';
-  expect(expand(note)).toBe(note);
-  // But not in a comment over a section, which goes on each side of that
-  const both = expand('R.\n\n{>>Omit.\n\n<!-- embed: s.md -->\n\n<!-- embed: t.csv -->\n\nEnd.<<}\n');
-  expect(both).toContain('<table data-embed-idx="0">');
-  expect(both.match(/<!-- embed: t\.csv -->/g)).toHaveLength(1);
-  const { docx } = await exported('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n');
-  expect((await convertDocx(docx)).markdown.replace('\u200b', '')).toBe('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n');
-});
-
-test('a substitution over a note with a ~> in its code replaces the text it did', async () => {
-  const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export('Results.[^1]\n\n{~~Old method.\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n\nOld conclusion.~>New conclusion.~~}\n');
-  expect((await convertDocx(docx)).markdown).toBe('Results.[^1]\n\n{~~Old method.\n\nOld conclusion.~>New conclusion.~~}\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n');
-});
-
-test('a comment over a section with a table in it goes on each side of the section', async () => {
-  const { docx } = await manuscript({ 's.md': '<!-- embed: t.csv -->\n', 't.csv': 'h\n1.23\n' }).export('{>>Omit for now.\n\n<!-- embed: s.md -->\n\nEnd.<<}\n');
-  expect((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)).toHaveLength(1);
-  expect((await convertDocx(docx)).markdown).toContain('<!-- embed: s.md -->\n\n{>>End.<<}\n');
-});
-
-test('a change of the body\'s over a note with a table and a change of its own leaves both as they are', async () => {
-  for (const [open, close] of [['{++', '++}'], ['{~~', '~>new~~}'], ['{==', '==}{>>c<<}']]) {
-    const paper = 'S[^1].\n\n' + open + 'A' + close + '.\n\n{++B.\n\n[^1]: N.\n\n    <!-- embed: t.csv -->\n\n    {++own++} ' + open + 'O' + close + '\n\nC.++}\n';
-    const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export(paper);
-    expect((await convertDocx(docx)).markdown).toContain(paper.replace(/\n\n\[\^1\]:[^]*/, '\n\nC.++}\n\n[^1]: N.\n\n    <!-- embed: t.csv -->\n\n    {++own++} ' + open + 'O' + close + '\n').slice(paper.indexOf('{++B')));
-  }
-});
-
-test('a change goes over a note whose code holds its closer', async () => {
-  const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export('S[^1].\n\n{++A.\n\n<!-- embed: t.csv -->\n\n[^1]: Ends in `++}`.\n\nB.++} end.\n');
-  expect((await convertDocx(docx)).markdown).toContain('S[^1].\n\n{++A.++}\n\n<!-- embed: t.csv -->\n\n{++B.++} end.\n\n[^1]: Ends in `++}`.\n');
-});
-
-test('the preview keeps a change over a note whose section starts with a table', () => {
-  const files: Record<string, string> = { 's.md': '<!-- embed: t.csv -->\n\nText.\n', 't.csv': 'h\n1.23\n' };
-  const out = preprocessEmbeds('S[^1].\n\n{++New.\n\n[^1]: <!-- embed: s.md -->\n\n    More.++}\n', { readFile: path => new TextEncoder().encode(files[path]), resolveRelative: (_from, path) => path }, 'paper.md');
-  for (const word of ['New.', 'Text.', 'More.']) expect(out).toContain('{++' + word + '++}');
-});
-
 test('a change goes on after an embedded table whatever its cells\' lines start', async () => {
   for (const cell of ['\n[^1]: n\n```', '\n[^9]: n\n~~~\n', '\n[^1]: n\n<!-- q', '<!-- '.repeat(6_000) + '-->']) {
     const { docx } = await manuscript({ 't.md': '<table><tr><td>' + cell + '</td></tr></table>\n' }).export('S[^1].\n\n{++In\n\n<!-- embed: t.md tables-only=true -->\n\nout++} end.\n\n[^1]: N.\n');
     expect((await convertDocx(docx)).markdown).toContain('S[^1].\n\n{++In++}\n\n<!-- embed: t.md tables-only=true -->\n\n{++out++} end.\n\n[^1]: N.\n');
-  }
-});
-
-test('a change over many notes with sections takes time in its length, on a long line too', () => {
-  const notes = Array.from({ length: 4_000 }, (_, i) => i), resolver: EmbedResolver = { readFile: () => new TextEncoder().encode('Sec.\n'), resolveRelative: (_from, path) => path };
-  const paper = notes.map(i => '[^' + i + ']').join('') + 'word '.repeat(40_000) + '{++A.\n\n' + notes.map(i => '[^' + i + ']: N.\n\n    <!-- embed: s.md -->\n\n    L.\n\n').join('') + 'B.++}\n';
-  const start = performance.now();
-  expect(preprocessEmbeds(paper, resolver, 'paper.md')).toContain('{++B.++}');
-  expect(performance.now() - start).toBeLessThan(2_500);
-}, 60_000);
-
-test('a change in a note keeps its mark on the note\'s first paragraph where a wider one goes over a section', async () => {
-  for (const [open, close, from, to] of [['{==', '==}', '{--', '--}'], ['{--', '--}', '{==', '==}']]) for (const [inner, paper] of [
-    ['one', 'S[^1].\n\n' + open + 'A.\n\n<!-- embed: s.md -->\n\n[^1]: Old {++new.\n\n    More.++}\n\nB.' + close + ' end.\n'],
-    ['two', 'S[^1].\n\n' + open + 'A.\n\n<!-- embed: s.md -->\n\n[^1]: Old {++new ' + from + 'one\n\n    two' + to + '.\n\n    More.++}\n\nB.' + close + ' end.\n'],
-    ['a table', 'S[^1].\n\n' + open + 'A.\n\n[^1]: Old {++new.\n\n    <!-- embed: t.csv -->\n\n    More.++}' + close + '\n'],
-  ]) {
-    const { docx } = await manuscript({ 's.md': 'Sec.\n', 't.csv': 'h\n1.23\n' }).export(paper);
-    const notes = await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string');
-    expect({ inner, notes }).toEqual({ inner, notes: expect.stringMatching(/<w:ins [^>]*>(?:(?!<\/w:ins>)[^])*>new[. ]/) as unknown as string });
-    expect(notes.replace(/<[^>]*>/g, '')).not.toMatch(/\{[+=-]|[+=-]\}/);
   }
 });
 
@@ -1175,18 +1014,6 @@ test('an embedded Markdown table\'s font may have a $ or a brace in its name', a
     const { docx } = await doc.export('<!-- embed: t.md tables-only=true -->\n');
     expect(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).toContain('w:ascii="A$B {C}"');
   }
-});
-
-test.each([
-  ['alone', 'A {>>\n<!-- embed: t.csv -->\n<<} b\n'],
-  ['in a change', 'A {++new {>>hide this\n\n<!-- embed: t.csv -->\n\nfor now<<} text++} b\n'],
-  ['in a change over another table', 'A {--new {>>hide this\n\n<!-- embed: t.csv -->\n\nfor now<<} text\n\n<!-- embed: s.csv -->\n\nc--} b\n'],
-])('an embedded table in a comment %s stays out of the paper', async (_where, source) => {
-  const doc = manuscript({ 't.csv': 'h\n1.23\n', 's.csv': 'h\n4\n' });
-  const zip = await JSZip.loadAsync((await doc.export(source)).docx), xml = await zip.file('word/document.xml')!.async('string');
-  expect(xml).not.toContain('1.23');
-  expect(xml).not.toMatch(/hide this|for now|&lt;|[{}]/);
-  expect(xml.includes('<w:tbl>')).toBe(source.includes('s.csv'));
 });
 
 test('a comment with a run of spaces before a table\'s settings is read in time linear in it', async () => {

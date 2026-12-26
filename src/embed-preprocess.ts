@@ -1,4 +1,3 @@
-import { pushAll } from './arrays';
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
@@ -13,13 +12,13 @@ import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
 import { citationsDefineNoLinks } from './link-definitions';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
-import { criticSpanAt, includeShortcode, type CriticSpan } from './inline-syntax';
+import { criticSpanAt, includeShortcode } from './inline-syntax';
 import { tableCaptionSource } from './captions';
 import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, mergeRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
-import { extractFootnoteDefinitions, parseMd, type MdRun } from './md-to-docx-parse';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
 import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
@@ -543,8 +542,6 @@ interface DocumentEmbed {
   startCol: number;
   source: string;
   note?: string;
-  /** In a comment of CriticMarkup's that holds no section */
-  inComment?: true;
 }
 
 /** Read the body and each note separately for preview, export, links and
@@ -555,20 +552,6 @@ export function documentEmbeds(text: string): DocumentEmbed[] {
   return embedsInBody(maskFrontmatter(normalizeNewlines(text)));
 }
 
-/** Notes which of `embeds`, those of `text` by the lines `starts` starts,
- *  are in a comment, as export reads the text. Not in one with a section in
- *  it, which goes on each side of it (see changesAcrossSections) */
-function noteEmbedsInComments(text: string, embeds: { embed: DocumentEmbed; at: number }[]): void {
-  if (!embeds.length || !text.includes('>>')) return;
-  const from = (at: number) => firstFrom(embeds, embed => embed.at >= at);
-  const collect = ({ span, inner }: NestedSpan) => {
-    const held = embeds.slice(from(span.contentStart), from(span.contentEnd));
-    if (span.kind === 'comment' && !held.some(({ embed }) => isMarkdownEmbed(embed.directive))) for (const { embed } of held) embed.inComment = true;
-    inner.forEach(collect);
-  };
-  spansWithin(text, 0, (start, end) => from(start) < from(end)).forEach(collect);
-}
-
 function embedsInBody(markdown: string, noteLabels?: Map<number, string>): DocumentEmbed[] {
   const hasNotes = markdown.includes('[^');
   if (!HAS_EMBED.test(markdown) && !(noteLabels && hasNotes)) return [];
@@ -576,18 +559,14 @@ function embedsInBody(markdown: string, noteLabels?: Map<number, string>): Docum
   const embeds: DocumentEmbed[] = [];
   const scan = (part: string, original: (index: number) => number, note?: string) => {
     if (!HAS_EMBED.test(part)) return;
-    const rows = part === markdown ? written : part.split('\n'), first = embeds.length, starts: number[] = [];
+    const rows = part === markdown ? written : part.split('\n');
     const read = embedReader(rows);
-    let at = 0;
     rows.forEach((source, index) => {
-      const directive = read(index), start = at;
-      at += source.length + 1;
+      const directive = read(index);
       if (!directive) return;
       const line = original(index);
-      starts.push(start);
       embeds.push({ directive, line, source, startCol: written[line].length - source.length, note });
     });
-    noteEmbedsInComments(part, starts.map((at, k) => ({ embed: embeds[first + k], at })));
   };
   if (!hasNotes) {
     scan(markdown, i => i);
@@ -645,294 +624,117 @@ export function sectionMarker(id: string, end = false): string {
   return '<!-- ' + (end ? '/' : '') + 'mm-section-' + id + ' -->';
 }
 
-/** Where a line of the assembled paper starts a section, or its end is
- *  before one (`isEnd`), with the line it starts on where it's in a note
- *  (`inNote`), or starts a table of `table` lines, after `before` characters
- *  of the first and `indent` of the others, or where a change goes into a
- *  note or out of one, over `note` lines, which none of its marks go on */
-interface FileBoundary { line: number; isEnd?: boolean; inNote?: number; table?: number; before?: number; indent?: number; note?: number }
+interface FileBoundary { line: number; indent: string }
 
-/** The body of the paper or of a note, as export reads each on its own: its
- *  text, a note's without the indent of its lines, with where each line
- *  starts in it and in the paper, and where a section or a table cuts it */
-interface PaperText {
-  text: string;
-  starts: number[];
-  offsets: number[];
-  cuts: { start: number; end: number; isSection: boolean; isDefinition: boolean }[];
-  /** Where the marks in it that another text takes out start, in the paper */
-  others: ReadonlySet<number>;
-  isNote: boolean;
-}
-
-/** `src` with a word in place of each embedded table, as long as it was */
-function withoutTables(src: string, boundaries: readonly FileBoundary[]): string {
-  const lines = src.split('\n');
-  for (const { line, table = 0, before = 0, indent = 0 } of boundaries) for (let k = line; k < line + table; k++) {
-    const at = k > line ? indent : before;
-    lines[k] = (lines[k].slice(0, at) + (k > line ? '' : 'x')).padEnd(lines[k].length);
+/** Parts of an included block that can carry inline changes. Leave
+ * list and heading markers in place. Wrapping a whole section in {++ ++}
+ * would turn its tables into text and put the closer inside a note. */
+function sectionProse(text: string, indent: string): Array<{ from: number; to: number }> {
+  if (!text.trim()) return [];
+  const original = text.split('\n');
+  const lines = original.map(line => indent && line.startsWith(indent) ? line.slice(indent.length) : line);
+  if (text.includes('[^')) extractFootnoteDefinitions(lines.join('\n'), (_label, body, line) => {
+    lines.fill('', line, line + lineCount(body));
+  });
+  const starts = computeLineStarts(text);
+  const tokens: Token[] = [];
+  sharedMarkdownIt.block.parse(lines.join('\n'), sharedMarkdownIt, {}, tokens);
+  const parts = [];
+  for (const token of tokens) {
+    if (token.type !== 'inline' || !token.map || !token.content || tableCaptionSource(token.content)) continue;
+    const [first, after] = token.map;
+    const left = original[first].lastIndexOf(token.content.split('\n', 1)[0]);
+    if (left < 0) continue;
+    const last = after - 1;
+    // An ATX heading can end with closing hashes outside its inline text.
+    const from = starts[first] + left;
+    const to = first === last ? from + token.content.length : starts[last] + original[last].trimEnd().length;
+    parts.push({ from, to });
   }
-  return lines.join('\n');
+  return parts;
 }
 
-/** What export reads of `markdown`, its body and its notes: the words it and
- *  its comments show, but those that are Markdown's in one text and none in
- *  another, as a list's numbers, the comments, the images, and how many
- *  tables it has */
-function shownIn(markdown: string): { words: Map<string, number>; comments: Map<string, number>; images: Map<string, number>; tables: number } {
-  const words = new Map<string, number>(), comments = new Map<string, number>(), images = new Map<string, number>();
-  const add = (found: Map<string, number>, key: string) => { found.set(key, (found.get(key) ?? 0) + 1); };
-  const addWords = (text: string) => {
-    for (const [word] of text.replace(/<\/?[A-Za-z][^<>]*>|\{#[^{}]*\}|\[(?:![A-Za-z]+|[ xX])\]|^[ \t]*\d{1,9}[.)](?=[ \t])/gm, ' ').matchAll(/[\p{L}\p{N}]+/gu)) add(words, word);
-  };
-  const read = (runs: readonly MdRun[]): string => {
-    let text = '';
-    for (const run of runs) {
-      if (run.commentText !== undefined) for (const body of [run.commentText, ...run.replies?.map(reply => reply.text) ?? []]) {
-        add(comments, body.replace(/\s+/g, ' ').trim());
-        addWords(body);
-      }
-      if (run.type === 'image') add(images, run.imageSrc ?? '');
-      else if (run.type === 'softbreak' || run.type === 'hardbreak') text += '\n';
-      else if (run.type === 'html_comment' || run.type === 'critic_comment') continue;
-      else text += run.oldRuns || run.newRuns ? read(run.oldRuns ?? []) + ' ' + read(run.newRuns ?? []) : run.innerRuns ? read(run.innerRuns) : run.text + ' ' + (run.newText ?? '');
-    }
-    return text;
-  };
-  let tables = 0;
-  const texts: [string, boolean][] = [];
-  const { cleaned } = extractFootnoteDefinitions(maskFrontmatter(markdown), (_label, body) => { texts.push([body, true]); });
-  for (const [text, inNote] of [[cleaned, false] as [string, boolean], ...texts]) for (const { type, runs, rows, language, tableCaption } of parseMd(preprocessGridTables(text), [], false, undefined, undefined, undefined, inNote)) {
-    if (type === 'table') tables++;
-    addWords((language ?? '') + '\n' + read(runs) + '\n' + read(tableCaption?.runs ?? []));
-    for (const row of rows ?? []) for (const cell of row.cells) addWords(read(cell.runs));
-  }
-  return { words, comments, images, tables };
-}
+/** Keep a change spanning an include on the corresponding text in each
+ * file. A boundary is between lines in preview and a hidden line of its
+ * own in Word. Joining that line into the revision would print its ID.
+ * Keep all line ends for preview scroll sync and file-relative links. */
+function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
+  if (!boundaries.length || !src.includes('{')) return src;
+  const state = { src: maskFrontmatter(src), posMax: src.length };
+  const starts = criticSpanStarts(state.src);
+  if (!starts.length) return src;
+  let line = 0, offset = 0;
+  const cuts = boundaries.map(({ line: i, indent }) => {
+    while (line < i) offset += lines[line++].length + 1;
+    return { indent, start: offset, end: offset + (tracked ? lines[i].length : 0) };
+  });
+  let next = 0, copied = 0;
+  const output: string[] = [];
+  let comment = 0;
+  let usedIds: Set<string> | undefined;
+  for (const start of starts) {
+    const span = criticSpanAt(state, start);
+    if (!span || !('contentStart' in span) || start < copied) continue;
+    while (next < cuts.length && cuts[next].start < span.contentStart) next++;
+    if (next === cuts.length || cuts[next].start >= span.contentEnd) continue;
 
-/** Whether `after` shows the words `before` does, with each comment whole, no
- *  image that hasn't, and as many tables or more, as a change can hold one
- *  only as text */
-function showsAsMuch(after: ReturnType<typeof shownIn>, before: ReturnType<typeof shownIn>): boolean {
-  const holds = (all: Map<string, number>, some: Map<string, number>) => [...some].every(([key, count]) => (all.get(key) ?? 0) >= count);
-  return after.tables >= before.tables && holds(after.words, before.words) && holds(before.words, after.words) && holds(after.comments, before.comments) && holds(before.images, after.images);
-}
-
-/** The paper's texts that a section or a table cuts. A cut is between lines
- *  in the preview, and a hidden line of its own in Word (`tracked`). A change
- *  over one that goes into, out of or over a note, as over the end of the
- *  paper and its notes, has all its marks in the paper's and in the note's,
- *  and a cut where it starts or ends in the note. A note's definition in it
- *  stays out of it, but not its later paragraphs, in one it only goes over
- *  from its first section. */
-function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
-  const offsets = computeLineStarts(src);
-  // As one in a change isn't yet a block of its own, so a line in it, as of a
-  // note, a fence or the YAML's end, would be the paper's
-  const masked = maskFrontmatter(withoutTables(src, boundaries)), body = masked.split('\n');
-  // Its lines, and by their number in the paper the marks it has from
-  // others' lines, with where those start that others take out
-  interface Mark { at: number; text: string }
-  interface OwnText { first: number; after: number; lines: string[]; cuts: FileBoundary[]; marks: Map<number, Mark[]>; others: Set<number> }
-  const own = (first: number, lines: string[]): OwnText => ({ first, after: first + lines.length, lines, cuts: [], marks: new Map(), others: new Set() });
-  const notes: OwnText[] = [];
-  if (src.includes('[^')) extractFootnoteDefinitions(masked, (_label, text, first) => { notes.push(own(first, text.split('\n'))); });
-  const paper = own(0, body);
-  const noteFrom = (line: number) => firstFrom(notes, ({ after }) => after > line);
-  const noteOf = (line: number) => {
-    const note = notes[noteFrom(line)];
-    return note && note.first <= line ? note : undefined;
-  };
-  // Each in the text its directive is in, not one its own text or the line
-  // after it is in. And each note's first section
-  const sectionIn = new Map<OwnText, FileBoundary>();
-  for (const cut of boundaries) {
-    const line = cut.table ? cut.line : cut.inNote, note = line === undefined ? undefined : noteOf(line);
-    (note ?? paper).cuts.push(cut);
-    if (note && !cut.table && !sectionIn.has(note)) sectionIn.set(note, cut);
-  }
-  for (const { first, after } of notes) body.fill('', first, after);
-  if (notes.length) {
-    const lineOf = (at: number) => firstFrom(offsets, start => start > at) - 1;
-    const across = ({ start, end }: { start: number; end: number }) => noteFrom(lineOf(start)) < firstFrom(notes, ({ first }) => first > lineOf(end - 1))
-      && firstFrom(boundaries, cut => lineIn(cut) >= lineOf(start)) < firstFrom(boundaries, cut => lineIn(cut) > lineOf(end - 1));
-    const lineIn = ({ line, isEnd }: FileBoundary) => isEnd ? line - 1 : line;
-    const state = { src: masked, posMax: masked.length };
-    // The changes that are whole in one of the texts, read alone as export
-    // does, by where they start, and where they end. Not one over another's
-    // opener, whose closer may be that one's
-    const whole = new Map<number, NestedSpan['span']>(), wholeEnds = new Set<number>();
-    const readAlone = (text: string, inPaper: (at: number) => number) => {
-      const add = ({ start, span, inner }: NestedSpan) => {
-        inner.forEach(add);
-        if (text.slice(span.contentStart, span.contentEnd).includes(text.slice(start, start + 3))) return;
-        const { contentStart, contentEnd, end } = span;
-        whole.set(inPaper(start), { ...span, contentStart: inPaper(contentStart), contentEnd: inPaper(contentEnd), end: inPaper(end), ...'separator' in span ? { separator: inPaper(span.separator) } : {} });
-        wholeEnds.add(inPaper(contentEnd));
-      };
-      spansWithin(text).forEach(add);
-    };
-    const readTexts = () => {
-      readAlone(body.map((line, k) => line.padEnd(lines[k].length)).join('\n'), at => at);
-      for (const { first, lines: own } of notes) {
-        const text = own.join('\n'), begins = computeLineStarts(text);
-        readAlone(text, at => {
-          const line = firstFrom(begins, start => start > at) - 1;
-          return offsets[first + line] + lines[first + line].length - own[line].length + at - begins[line];
+    const parts: { from: number; to: number }[] = [];
+    let from = span.contentStart, indent = '';
+    const collect = (end: number) => {
+      const text = src.slice(from, end);
+      const prose = sectionProse(text, indent);
+      for (const part of prose) {
+        // Keep spaces at the author's original opener and closer inside
+        // the change, as in "a{++ word++}".
+        parts.push({
+          from: from === span.contentStart && part === prose[0] && !text.slice(0, part.from).trim() ? from : from + part.from,
+          to: end === span.contentEnd && part === prose[prose.length - 1] && !text.slice(part.to).trim() ? end : from + part.to,
         });
       }
     };
-    let isRead = false;
-    for (const { start, span: read } of spansWithin(masked, 0, (start, end) => across({ start, end }))) {
-      let span = read;
-      const starts = noteOf(lineOf(start));
-      // A change of the body's over a note, or of a note's, whose closer or
-      // ~> comes after one of the other's
-      if (starts !== noteOf(lineOf(span.contentEnd)) || span.kind === 'substitution' && starts !== noteOf(lineOf(span.separator))) {
-        if (!isRead) readTexts();
-        isRead = true;
-        const own = whole.get(start);
-        if (own ? !across({ start, end: own.end }) : wholeEnds.has(span.contentEnd)) continue;
-        span = own ?? span;
-      }
-      const ends = noteOf(lineOf(span.contentEnd));
-      if (starts && starts === ends) continue;
-      const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
-      const marks: [number, number][] = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2] satisfies [number, number]] : [], [span.contentEnd, span.end]];
-      const cutNotes = new Set<OwnText | undefined>([starts]);
-      for (let k = noteFrom(lineOf(start)) + (starts ? 1 : 0); k < notes.length && offsets[notes[k].first] < span.contentEnd; k++) {
-        const note = notes[k], section = sectionIn.get(note);
-        // From its first section, where the change goes on over it, or else
-        // its second paragraph
-        const cutBySection = note !== ends && section;
-        const paragraph = cutBySection ? section.line - note.first : note.lines.indexOf('', note.lines.findIndex(line => line !== ''));
-        // Its definition too, where a substitution's ~> is in it
-        const all = span.kind === 'substitution' && noteOf(lineOf(span.separator)) === note;
-        const isCut = after?.kind !== 'comment' && paragraph >= 0 && offsets[note.first + paragraph] < span.contentEnd && (note === ends || cutBySection);
-        // One the change only goes over leaves the paper's as it is, as one
-        // with a paragraph in a table's place does, but where a section in it
-        // cuts both or the ~> is out of the paper's
-        if (note === ends || all || section) paper.cuts.push({ line: note.first, note: 0 });
-        if (!all && !isCut) continue;
-        cutNotes.add(note);
-        note.cuts.push({ line: note.first, note: all ? 0 : paragraph });
-        if (note !== ends) note.cuts.push({ line: note.after, note: 0 });
-      }
-      if (starts) for (const text of [paper, starts]) text.cuts.push({ line: starts.after, note: 0 });
-      /** Puts the marks on others' lines in `text`. Each text takes out its
-       *  own, where the change is cut in it, and the paper's those of a note
-       *  it isn't cut in */
-      const keep = (text: OwnText, marked = marks) => {
-        for (const [begin, end] of marked) for (let line = lineOf(begin); line < offsets.length && offsets[line] < end; line++) {
-          const note = noteOf(line);
-          if (text === paper ? !note : note === text) continue;
-          if (text !== paper || cutNotes.has(note)) text.others.add(begin);
-          const at = Math.max(0, begin - offsets[line]), kept = text.marks.get(line);
-          const mark = { at, text: lines[line].slice(at, end - offsets[line]) };
-          if (kept) kept.push(mark); else text.marks.set(line, [mark]);
+    while (next < cuts.length && cuts[next].start < span.contentEnd) {
+      collect(cuts[next].start);
+      indent = cuts[next].indent;
+      from = cuts[next++].end;
+    }
+    collect(span.contentEnd);
+    output.push(src.slice(copied, start));
+    copied = span.contentStart;
+    // A comment on a highlight has a single range across all its files.
+    // Use the existing multi-paragraph syntax to keep the whole selection.
+    const body = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
+    let id: string | undefined;
+    if (body && body.kind === 'comment' && !body.id) {
+      if (!usedIds) {
+        usedIds = new Set();
+        for (let at = src.indexOf('{'); at >= 0; at = src.indexOf('{', at + 1)) {
+          const marker = criticSpanAt(state, at);
+          if (marker && 'id' in marker && marker.id) usedIds.add(marker.id);
         }
-      };
-      // The comment on a highlight stays the body's
-      keep(paper, after?.kind === 'comment' ? [...marks, [span.end, after.end]] : marks);
-      for (const note of cutNotes) if (note) keep(note);
+      }
+      do { id = String(++comment); } while (usedIds.has(id));
+    }
+    for (const piece of parts) {
+      output.push(src.slice(copied, piece.from));
+      const text = src.slice(piece.from, piece.to);
+      if (id) {
+        output.push(piece === parts[0] ? '{#' + id + '}' : '', text, piece === parts[parts.length - 1] ? '{/' + id + '}' : '');
+      } else {
+        // A one-sided substitution reads as a deletion or insertion.
+        const separator = span.kind === 'substitution' ? span.separator : undefined;
+        output.push(src.slice(start, span.contentStart), separator !== undefined && separator < piece.from ? '~>' : '',
+          text, separator !== undefined && separator >= piece.to ? '~>' : '', src.slice(span.contentEnd, span.end));
+      }
+      copied = piece.to;
+    }
+    output.push(src.slice(copied, span.contentEnd));
+    copied = span.end;
+    if (id && body && 'contentStart' in body) {
+      output.push(('resolved' in body && body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>');
+      copied = body.contentStart;
     }
   }
-  return [paper, ...notes].filter(({ cuts }) => cuts.length).map(({ first, lines: ownLines, cuts, marks, others }) => {
-    // The marks' lines before and after its own, a blank line between those
-    // that aren't next to each other
-    const order: { line: number; at: number; text: string }[] = [];
-    const add = (line: number, at: number, text: string) => {
-      const last = order.length ? order[order.length - 1].line : line - 1;
-      if (last < line - 1) order.push({ line: line - 1, at: 0, text: '' });
-      order.push({ line, at, text });
-    };
-    // After a space that makes no code, so a cut where the line starts is
-    // before the mark
-    const addMarks = ({ line, marks }: { line: number; marks: Mark[] }) => { for (const { at, text } of marks) add(line, at - 1, '\u00a0' + text); };
-    const kept = [...marks].sort(([a], [b]) => a - b).map(([line, marks]) => ({ line, marks: marks.sort((a, b) => a.at - b.at) }));
-    const isPaper = ownLines === body;
-    let k = 0;
-    for (; k < kept.length && kept[k].line < first; k++) addMarks(kept[k]);
-    ownLines.forEach((text, at) => add(first + at, lines[first + at].length - text.length, text));
-    for (; k < kept.length && !isPaper; k++) addMarks(kept[k]);
-    // The paper's go on the notes' lines, after such spaces
-    if (isPaper) for (const { line, marks } of kept) order[line] = { line, at: 0, text: marks.reduce((text, mark) => text.padEnd(mark.at, '\u00a0') + mark.text, '') };
-    const text = order.map(({ text }) => text).join('\n'), starts = computeLineStarts(text);
-    return {
-      text, starts, others, isNote: !isPaper,
-      offsets: order.map(({ line, at }) => offsets[line] + at),
-      // Not a section's end at the end of a note
-      cuts: cuts.filter(({ line }) => line <= order[order.length - 1].line).sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
-        const at = firstFrom(order, ({ line: number }) => number >= line), last = at + (table || note || 1) - 1;
-        return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isSection: !table && note === undefined, isDefinition: !!note };
-      }),
-    };
-  });
-}
-
-/** A block of `text` that is no paragraph or heading, by the lines it starts
- * on and ends before: a table, code, HTML or a rule, and whether it's whole,
- * a table with all its lines hold in its cells, code with the fence that ends
- * it, and HTML that ends in a tag */
-interface LeafBlock { first: number; after: number; isWhole: boolean }
-
-/** Where the paragraphs' text of `text` starts and ends, which can carry
- * inline changes, and the blocks between. Leave list and heading markers in
- * place. Wrapping a whole section in {++ ++} would turn its tables into
- * text. */
-function proseRanges(text: string): { prose: Array<{ from: number; to: number }>; blocks: LeafBlock[] } {
-  const lines = text.split('\n');
-  const starts = computeLineStarts(text);
-  const tokens: Token[] = [];
-  sharedMarkdownIt.block.parse(text, sharedMarkdownIt, {}, tokens);
-  const prose = [], blocks: LeafBlock[] = [];
-  // The row of the table being read, and what its cells hold
-  let row: number | undefined, cells = '';
-  const shown = (text: string) => text.replace(/[\s|\\]+/g, '');
-  for (const token of tokens) {
-    if (token.map && /^(?:table_open|fence|code_block|html_block|hr)$/.test(token.type)) {
-      const [first, after] = token.map, isWhole = token.type === 'fence' ? after - first - 2 === lineCount(token.content) - 1 : token.type !== 'html_block' || token.content.trimEnd().endsWith('>');
-      blocks.push({ first, after, isWhole });
-    } else if (token.type === 'tr_open') [row, cells] = [token.map?.[0], ''];
-    else if (token.type === 'tr_close') {
-      // Not what's in a cell the header has none of
-      if (row !== undefined && !shown(lines[row]).endsWith(shown(cells))) blocks[blocks.length - 1].isWhole = false;
-      row = undefined;
-    } else if (row !== undefined && token.type === 'inline') cells += token.content;
-    if (token.type !== 'inline' || !token.map || !token.content || tableCaptionSource(token.content)) continue;
-    let first = token.map[0], last = token.map[1] - 1;
-    // Not a line of another text's marks alone, as of a note's definition
-    // right under the paragraph (see cutTexts)
-    while (first < last && !lines[first].trim()) first++;
-    while (last > first && !lines[last].trim()) last--;
-    const left = lines[first].lastIndexOf(token.content.split('\n', 1)[0]);
-    if (left < 0) continue;
-    // An ATX heading can end with closing hashes outside its inline text.
-    const from = starts[first] + left;
-    const to = first === last ? from + token.content.length : starts[last] + lines[last].trimEnd().length;
-    prose.push({ from, to });
-  }
-  return { prose, blocks };
-}
-
-/** A CriticMarkup span with text in it, where it starts, and the ones in
- *  that text */
-interface NestedSpan { start: number; span: Extract<CriticSpan, { contentStart: number }>; inner: NestedSpan[] }
-
-/** The spans in `text`, at `offset` in the one it's of, as export reads
- *  them, with those in them, but not in a comment, which has none. As each
- *  kind ends at its first closer, none is in another of its kind. */
-function spansWithin(text: string, offset = 0, wanted: (from: number, to: number) => boolean = () => true): NestedSpan[] {
-  const state = { src: text, posMax: text.length };
-  return criticSpanStarts(text).flatMap(at => {
-    const span = criticSpanAt(state, at);
-    if (!span || !('contentStart' in span) || !wanted(offset + at, offset + span.end)) return [];
-    const inner = span.kind === 'comment' ? [] : spansWithin(text.slice(span.contentStart, span.contentEnd), offset + span.contentStart);
-    return [{ start: offset + at, inner, span: {
-      ...span, contentStart: offset + span.contentStart, contentEnd: offset + span.contentEnd, end: offset + span.end,
-      ...'separator' in span ? { separator: offset + span.separator } : {},
-    } }];
-  });
+  return copied ? output.join('') + src.slice(copied) : src;
 }
 
 /** The first of `ranges`, in order, that `past` is true of, by its index */
@@ -945,320 +747,81 @@ function firstFrom<T>(ranges: readonly T[], past: (range: T) => boolean): number
   return low;
 }
 
-/** Keep a change spanning an include on the corresponding text in each
- * file, and one spanning a table on the text around it. Joining the hidden
- * line of a boundary into the revision would print its ID. A change in
- * another goes on the same text. Keep all line ends for preview scroll sync
- * and file-relative links. */
-function changesAcrossSections(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): string {
-  if (!boundaries.length || !src.includes('{')) return src;
-  const state = { src, posMax: src.length };
-  let comment = 0;
-  let usedIds: Set<string> | undefined;
-  const newId = () => {
-    if (!usedIds) {
-      usedIds = new Set();
-      for (let at = src.indexOf('{'); at >= 0; at = src.indexOf('{', at + 1)) {
-        const marker = criticSpanAt(state, at);
-        if (marker && 'id' in marker && marker.id) usedIds.add(marker.id);
-      }
-    }
-    let id;
-    do { id = String(++comment); } while (usedIds.has(id));
-    return id;
-  };
-  const texts = cutTexts(src, lines, boundaries, tracked).map(({ starts, offsets, others, ...text }) => ({ text, others, inPaper: (at: number) => {
-    const line = firstFrom(starts, start => start > at) - 1;
-    return offsets[line] + at - starts[line];
-  } }));
-  // Those over a section in the paper itself, which can't stay in a note either
-  const fixed = new Set<number>();
-  for (const { text, inPaper } of texts) changesAcrossCuts(text, newId, (start, canStay) => {
-    if (!canStay) fixed.add(inPaper(start));
-    return true;
-  });
-  /** What goes on each change's text, with those that start at one of `stays`
-   *  in the paper as they are, or all that can stay (see changesInBlocks), and
-   *  where the others of those start */
-  const editsWith = (stays: ReadonlySet<number>, round = 1): { edits: Edit[]; stays: ReadonlySet<number>; placed: number[] } => {
-    comment = 0;
-    // All where one that stays has others stay each time
-    const all = round === 5;
-    const edits: Edit[] = [], stuck: number[] = [], placed = new Set<number>();
-    for (const { text, others, inPaper } of texts) {
-      const read = changesAcrossCuts(text, newId, (start, canStay) => {
-        const isStuck = canStay && (all || stays.has(inPaper(start)));
-        if (canStay && !isStuck) placed.add(inPaper(start));
-        return isStuck;
-      }, start => fixed.has(inPaper(start)));
-      for (const start of read.stuck) stuck.push(inPaper(start));
-      for (const edit of read.edits) if (!others.has(inPaper(edit.at))) edits.push({ ...edit, at: inPaper(edit.at), end: inPaper(edit.end) });
-    }
-    return stuck.length ? editsWith(new Set([...stays, ...stuck]), round + 1) : { edits, stays, placed: [...placed].sort((a, b) => a - b) };
-  };
-  const edited = (text: string, edits: readonly Edit[]): string => {
-    const order = edits.map((_, k) => k).sort((a, b) => edits[a].at - edits[b].at || a - b);
-    const output: string[] = [];
-    // Whether the line holds only whitespace so far, to which the spaces after
-    // a closer taken out of it would add, four of them making code
-    let at = 0, isBlank = true;
-    const push = (text: string) => {
-      output.push(text);
-      isBlank = /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n') + 1)) && (isBlank || text.includes('\n'));
-    };
-    for (const k of order) {
-      push(text.slice(at, edits[k].at));
-      push(edits[k].text);
-      at = Math.max(at, edits[k].end);
-      if (edits[k].closes && isBlank) while (text[at] === ' ' || text[at] === '\t') at++;
-    }
-    return output.join('') + text.slice(at);
-  };
-  let placed = editsWith(new Set());
-  // Those stay as they are where the paper would show less, or more, as a mark
-  // an address takes in, which only export's own reading of it can tell, with
-  // a word in each table's place. By halves, as one leaves the others as they
-  // were
-  if (placed.placed.length) {
-    const masked = withoutTables(src, boundaries), before = shownIn(edited(masked, editsWith(new Set(), 5).edits));
-    const { stays, placed: starts } = placed, lost = new Set(stays);
-    let reads = 0;
-    const loses = (some: readonly number[]) => ++reads > 40 || !showsAsMuch(shownIn(edited(masked, editsWith(new Set([...stays, ...starts.filter(start => !some.includes(start))])).edits)), before);
-    const check = (some: readonly number[]) => {
-      if (!some.length || !loses(some)) return;
-      if (some.length === 1) lost.add(some[0]);
-      else for (const half of [some.slice(0, some.length >> 1), some.slice(some.length >> 1)]) check(half);
-    };
-    check(starts);
-    if (lost.size > stays.size) placed = editsWith(lost);
-  }
-  return placed.edits.length ? edited(src, placed.edits) : src;
+/** The lines of the assembled paper an embed's tables are on */
+interface EmbeddedTables { line: number; lines: number }
+
+// Text that reads the same with a change around it as without, a part at a
+// time: words and punctuation, *emphasis*, [@citations], @labels and the
+// marks of notes
+const WORDS = String.raw`(?:[\p{L}\p{M}\p{N} .,;:!?'"()%/\u00A0\u00A7\u00B0\u00B1\u00D7\u2013\u2014\u2018\u2019\u201C\u201D\u2026\u2212\n]|(?<![-+])[-+](?![-+])|(?<= )[<>=](?=[ =\d.]))`;
+const CITED = String.raw`-?@[\p{L}\p{N}_](?:[\p{L}\p{N}_:.-]*[\p{L}\p{N}_])?`;
+const PLAIN_RE = new RegExp([
+  WORDS + '+',
+  String.raw`(?<![\p{L}\p{N}*_])(\*\*?|__?)(?=[\p{L}\p{N}])` + WORDS + String.raw`+(?<=[\p{L}\p{N}.%])\1(?![\p{L}\p{N}*_])`,
+  String.raw`\[(?:\^[\p{L}\p{N}_-]+|(?:[\p{L}., ]+ )?` + CITED + String.raw`(?:,[\p{L}\p{N}., –-]*)?(?:; ?` + CITED + String.raw`(?:,[\p{L}\p{N}., –-]*)?)*)\](?![([:{])`,
+  String.raw`(?<![\p{L}\p{N}.@])` + CITED,
+].join('|'), 'uy');
+/** A web address, which would take in a mark after it */
+const ADDRESS_RE = /:\/\/|www\.|(?<!\S)(?=\S*\p{L}\.\p{L})\S*\//iu;
+function isPlain(text: string): boolean {
+  PLAIN_RE.lastIndex = 0;
+  while (PLAIN_RE.lastIndex < text.length) if (!PLAIN_RE.test(text)) return false;
+  return !ADDRESS_RE.test(text);
 }
+/** A paragraph's line that could start another block, or a caption */
+const BLOCK_LINE_RE = /^(?:\s|\d{1,9}[.)](?:\s|$)|[-+*:<>=](?:\s|$)|[-+=:<>]|table:)/i;
 
-/** What goes at `at` in place of the text up to `end`, those at the same
- *  place in order, and whether that's a span's closer */
-interface Edit { at: number; end: number; text: string; closes?: true }
-
-/** A mark of the change that starts at `of`, where it was in what's read
- *  without it, and whether the comment on a highlight went with its closer */
-interface TakenMark { of: number; at: number; kind: 'opener' | 'separator' | 'closer'; hasComment: boolean }
-
-/** The most text the marks of changes over tables add to a paper */
-const MAX_COPIED_MARKS = 16_000_000;
-
-/** Where the changes start that can't go on the text around their tables
- *  alone, by `marks`, theirs in order in `read`: those with a mark in a block
- *  that's no paragraph (see proseRanges) but at its start or its end, with
- *  nothing beside it, as a table would take in what goes on after its last
- *  row, or over one that isn't whole, as with a comment after that */
-function changesInBlocks(read: string, marks: TakenMark[], { prose, blocks }: ReturnType<typeof proseRanges>): number[] {
-  const starts = computeLineStarts(read), stuck = new Set<number>();
+/** Puts a tracked insertion or deletion over embedded tables on the
+ *  paragraphs around them, as it would turn a table's HTML into text. Only
+ *  where all of those are plain (see isPlain) in the body, outside any list
+ *  or quote, where each reads alone as in the change. Any other change, or
+ *  one over a section, goes as it is. Returns whether one over no section
+ *  does, but a comment. */
+function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundaries: FileBoundary[]): boolean {
+  if (!tables.length) return false;
+  // Each embed as a word, which the change can go on over
+  const words = lines.slice();
+  for (const { line, lines: count } of tables) words.fill('', line + 1, line + count)[line] = 'x';
+  const src = maskFrontmatter(words.join('\n')), state = { src, posMax: src.length }, starts = computeLineStarts(src);
   const lineOf = (at: number) => firstFrom(starts, start => start > at) - 1;
-  const isProse = (at: number) => { const range = prose[firstFrom(prose, ({ to }) => to >= at)]; return !!range && range.from <= at; };
-  // Where a line's text starts and ends, once for the many marks it can have
-  const texts = new Map<number, { from: number; to: number }>();
-  const textOf = (line: number) => {
-    let found = texts.get(line);
-    if (!found) {
-      const start = starts[line] ?? 0, text = line in starts ? read.slice(start, (starts[line + 1] ?? read.length + 1) - 1) : '', { length } = text.trim();
-      const from = length ? start + text.length - text.trimStart().length : start;
-      texts.set(line, found = { from, to: from + length });
-    }
-    return found;
-  };
-  const isBlank = (line: number) => textOf(line).from === textOf(line).to;
-  // The lines each goes over
-  const spans = new Map<number, { first: number; last: number }>();
-  for (const { of, at, kind, hasComment } of marks) {
-    const line = lineOf(at), span = spans.get(of);
-    if (span) span.last = line;
-    else spans.set(of, { first: line, last: line });
-    if (stuck.has(of) || isProse(at)) continue;
-    if (isBlank(line)) {
-      // Its comment goes on in the paragraph before it, or starts one
-      if (hasComment && !isBlank(line - 1) && !isProse(textOf(line - 1).to)) stuck.add(of);
-      continue;
-    }
-    const block = blocks[firstFrom(blocks, ({ after }) => after > line)], { from, to } = textOf(line);
-    if (!block || block.first > line) continue;
-    const isStart = from >= at && block.first === line, isEnd = to <= at && !hasComment && block.after === line + 1;
-    if (!isStart && (kind === 'opener' || !isEnd)) stuck.add(of);
-  }
-  for (const [of, { first, last }] of spans) for (let k = firstFrom(blocks, ({ after }) => after > first); blocks[k]?.first <= last; k++) if (!blocks[k].isWhole) stuck.add(of);
-  return [...stuck];
-}
-
-/** The edits that put each span over one of `cuts` in `text` on the prose
- *  around it, with an ID of `newId`'s where one needs it, but not one that
- *  `stays`, and where those start that can't go so and can stay, over tables
- *  alone or in a note (see changesInBlocks) */
-function changesAcrossCuts({ text, cuts, isNote }: Pick<PaperText, 'text' | 'cuts' | 'isNote'>, newId: () => string, stays: (start: number, canStay: boolean) => boolean, isFixed: (start: number) => boolean = () => false): { edits: Edit[]; stuck: number[] } {
-  const cutsIn = ({ contentStart, contentEnd }: { contentStart: number; contentEnd: number }) =>
-    cuts.slice(firstFrom(cuts, cut => cut.start >= contentStart), firstFrom(cuts, cut => cut.start >= contentEnd));
-  // Each span a cut is in, and the comments in it that none is in
-  const spans = spansWithin(text, 0, (from, to) => cutsIn({ contentStart: from, contentEnd: to }).length > 0).flatMap(nested => {
-    const within = cutsIn(nested.span), canStay = (isNote || !within.some(({ isSection }) => isSection)) && !isFixed(nested.start), whole = new Set<NestedSpan['span']>();
-    if (!within.length || stays(nested.start, canStay)) return [];
-    const collect = ({ span, inner }: NestedSpan) => {
-      if (span.kind === 'comment' && !cutsIn(span).length) whole.add(span);
-      inner.forEach(collect);
-    };
-    collect(nested);
-    return [{ nested, within, whole, canStay }];
-  });
-  if (!spans.length) return { edits: [], stuck: [] };
-  // As export reads it once they're cut: without the marks of those, which go
-  // on the text, so a block right after an opener or before a closer is one,
-  // and with a comment that stays whole on one line, a paragraph's
-  let from = 0, length = 0, startsLine = true;
-  const pieces: string[] = [];
-  // Read from each piece, as reading the end of all of them would take time
-  // in their length
-  const push = (piece: string) => {
-    pieces.push(piece);
-    length += piece.length;
-    let k = piece.length;
-    while (k > 0 && (piece[k - 1] === ' ' || piece[k - 1] === '\t')) k--;
-    if (k > 0) startsLine = piece[k - 1] === '\n';
-  };
-  const removed: { at: number; length: number; mark: number }[] = [];
-  // Those marks of the change being read, where it's over tables alone
-  const marks: TakenMark[] = [];
-  let of: number | undefined;
-  const state = { src: text, posMax: text.length };
-  const without = (start: number, end: number, kind: TakenMark['kind'], hasComment = false) => {
-    push(text.slice(from, start));
-    if (of !== undefined) marks.push({ of, at: length, kind, hasComment });
-    from = end;
-    // Nor do the spaces after one at a line's start make code
-    if (startsLine) while (text[from] === ' ' || text[from] === '\t') from++;
-    removed.push({ at: length, length: from - start, mark: end - start });
-  };
-  const readSpan = ({ start, span, inner }: NestedSpan, whole: ReadonlySet<NestedSpan['span']>) => {
-    if (start < from) return;
-    if (whole.has(span)) {
-      push(text.slice(from, span.contentStart) + text.slice(span.contentStart, span.contentEnd).replace(/\n/g, ' '));
-      from = span.contentEnd;
-    } else if (cutsIn(span).length) {
-      without(start, span.contentStart, 'opener');
-      let separator = span.kind === 'substitution' ? span.separator : Infinity;
-      for (const nested of [...inner, undefined]) {
-        if (separator < (nested?.start ?? span.contentEnd)) {
-          if (separator >= from) without(separator, separator + 2, 'separator');
-          separator = Infinity;
-        }
-        if (nested) readSpan(nested, whole);
+  const isBlank = (line: number) => !words[line]?.trim();
+  let isLeft = false;
+  for (const start of criticSpanStarts(src)) {
+    const span = criticSpanAt(state, start);
+    if (!span || !('contentStart' in span) || span.kind === 'comment') continue;
+    let first = lineOf(start), last = lineOf(span.contentEnd);
+    let table = firstFrom(tables, ({ line }) => line > first);
+    if (!(tables[table]?.line < last)) continue;
+    while (!isBlank(first - 1)) first--;
+    while (!isBlank(last + 1)) last++;
+    const boundary = boundaries[firstFrom(boundaries, ({ line }) => line >= first)];
+    if (boundary && boundary.line <= last) continue;
+    const marked: { line: number; text: string }[] = [];
+    let allPlain = span.kind === 'addition' || span.kind === 'deletion', hasText = false;
+    for (let line = first; allPlain && line <= last; line++) {
+      if (tables[table]?.line === line) {
+        line += tables[table++].lines - 1;
+        continue;
       }
-      // And the comment on a highlight
-      const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
-      const hasComment = after?.kind === 'comment' && !after.id;
-      without(span.contentEnd, hasComment ? after.end : span.end, 'closer', hasComment);
+      if (isBlank(line)) continue;
+      const from = line;
+      while (!isBlank(line + 1)) line++;
+      // A table's settings
+      if (words.slice(from, line + 1).every(text => TABLE_DIRECTIVE_RE.test(text) && text.trimEnd().endsWith('-->'))) continue;
+      const at = starts[from], end = starts[line] + words[line].trimEnd().length;
+      const opens = start >= at, closes = span.contentEnd < end;
+      const before = opens ? src.slice(at, start) : '', after = closes ? src.slice(span.end, end) : '';
+      const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
+      allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
+        && !(opens ? whole.trimStart() : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
+      hasText ||= /\S/.test(text);
+      marked.push({ line: from, text: before + (/\S/.test(text) ? src.slice(start, span.contentStart) + text + src.slice(span.contentEnd, span.end) : text) + after });
     }
-  };
-  for (const { nested, whole, canStay } of spans) {
-    of = canStay ? nested.start : undefined;
-    readSpan(nested, whole);
+    // One over tables alone has nowhere to go
+    if (allPlain && hasText) for (const { line, text } of marked) text.split('\n').forEach((row, k) => { lines[line + k] = row; });
+    else isLeft = true;
   }
-  push(text.slice(from));
-  let read = pieces.join('');
-  if (read.includes('[^')) {
-    const lines = read.split('\n');
-    extractFootnoteDefinitions(read, (_label, body, first) => {
-      for (let k = first; k < first + lineCount(body); k++) lines[k] = ' '.repeat(lines[k].length);
-    });
-    read = lines.join('\n');
-  }
-  let before = 0, gone = 0;
-  const inText = (at: number, isEnd: boolean) => {
-    for (; before < removed.length && removed[before].at < at; before++) gone += removed[before].length;
-    // Right after the first mark there was, before spaces and marks after it
-    return at + gone + (!isEnd && removed[before]?.at === at ? removed[before].mark : 0);
-  };
-  const readable = proseRanges(read), stuck = changesInBlocks(read, marks, readable);
-  if (stuck.length) return { edits: [], stuck };
-  const prose = readable.prose.map(({ from, to }) => ({ from: inText(from, false), to: inText(to, true) }));
-
-  const edits: Edit[] = [];
-  let copied = 0;
-  // Where the comments on a highlight whose range has an ID start
-  const bodies = new Set<number>();
-  /** The parts of the prose from `from` to `to` that show something */
-  const proseIn = (from: number, to: number) => {
-    const first = firstFrom(prose, range => range.to > from), after = Math.max(first, firstFrom(prose, range => range.from >= to));
-    return prose.slice(first, after).map(range => ({ from: Math.max(range.from, from), to: Math.min(range.to, to) })).filter(part => /\S/.test(text.slice(part.from, part.to)));
-  };
-  /** Puts a span on each of `parts`, the text it goes on, and so those in it,
-   *  one that starts in a note's text that's left out of it (`definitions`)
-   *  there too, as are then those in that one */
-  const cut = ({ start, span, inner }: NestedSpan, parts: { from: number; to: number }[], definitions: PaperText['cuts']) => {
-    // A comment on a highlight has a single range across all its files.
-    // Use the existing multi-paragraph syntax to keep the whole selection.
-    const after = span.kind === 'highlight' && parts.length ? criticSpanAt(state, span.end) : undefined;
-    const body = after?.kind === 'comment' && !after.id ? after : undefined;
-    const id = body && newId();
-    // A one-sided substitution reads as a deletion or insertion.
-    const separator = span.kind === 'substitution' ? span.separator : undefined;
-    edits.push({ at: start, end: span.contentStart, text: '' });
-    // Which goes with each side's text, unless a part has it, or text that's
-    // in none, as code, is on both its sides
-    if (separator !== undefined && !parts.some(({ from, to }) => from <= separator && separator + 2 <= to)) {
-      let before = Math.max(span.contentStart, text.lastIndexOf('\n', separator) + 1), after = text.indexOf('\n', separator);
-      after = after < 0 ? span.contentEnd : Math.min(span.contentEnd, after);
-      for (const { from, to } of parts) {
-        if (to <= separator) before = Math.max(before, to);
-        else if (from > separator) after = Math.min(after, from);
-      }
-      if (!text.slice(before, separator).trim() || !text.slice(separator + 2, after).trim()) edits.push({ at: separator, end: separator + 2, text: '' });
-    }
-    if (id) edits.push({ at: parts[0].from, end: parts[0].from, text: '{#' + id + '}' });
-    else for (const { from } of parts) edits.push({ at: from, end: from, text: text.slice(start, span.contentStart) + (separator !== undefined && separator < from ? '~>' : '') });
-    let first = 0;
-    for (const nested of inner) {
-      while (first < parts.length && parts[first].to <= nested.start) first++;
-      if (bodies.has(nested.start)) continue;
-      // One whole in a part goes with it, and one out of them all, as in a
-      // table of a section, stays
-      const touches = first < parts.length && parts[first].from < nested.span.end;
-      if (touches ? parts[first].from <= nested.start && nested.span.end <= parts[first].to : !cutsIn(nested.span).length) continue;
-      const definition = definitions.find(({ start, end }) => start <= nested.start && nested.start < end);
-      const within = definition ? proseIn(nested.span.contentStart, Math.min(nested.span.contentEnd, definition.end)) : [];
-      for (let k = first; k < parts.length && parts[k].from < nested.span.contentEnd; k++) {
-        const from = Math.max(parts[k].from, nested.span.contentStart), to = Math.min(parts[k].to, nested.span.contentEnd);
-        if (from < to && /\S/.test(text.slice(from, to))) within.push({ from, to });
-      }
-      cut(nested, within, definition ? [] : definitions);
-    }
-    if (id) edits.push({ at: parts[parts.length - 1].to, end: parts[parts.length - 1].to, text: '{/' + id + '}' });
-    else for (const { to } of parts) edits.push({ at: to, end: to, text: (separator !== undefined && separator >= to ? '~>' : '') + text.slice(span.contentEnd, span.end) });
-    edits.push({ at: span.contentEnd, end: span.end, text: '', closes: true });
-    if (id && body) {
-      bodies.add(span.end);
-      edits.push({ at: span.end, end: body.contentStart, text: (body.resolved ? RESOLVED_MARKER : '') + '{#' + id + '>>' });
-    }
-  };
-
-  for (const { nested, within, canStay } of spans) {
-    const { contentStart, contentEnd } = nested.span;
-    if (bodies.has(nested.start)) continue;
-    const before = edits.length;
-    const parts: { from: number; to: number }[] = [];
-    let from = contentStart;
-    for (const { start: to, end } of [...within, { start: contentEnd, end: contentEnd }]) {
-      const own = proseIn(from, to);
-      // Keep spaces at the author's original opener and closer inside
-      // the change, as in "a{++ word++}".
-      if (own.length && from === contentStart && !text.slice(from, own[0].from).trim()) own[0].from = from;
-      if (own.length && to === contentEnd && !text.slice(own[own.length - 1].to, to).trim()) own[own.length - 1].to = to;
-      pushAll(parts, own);
-      from = end;
-    }
-    cut(nested, parts, within.filter(({ isDefinition }) => isDefinition));
-    // Nor one whose marks, as with a long credit, on each part would take
-    // more memory than there is
-    if (canStay) for (let k = before; k < edits.length; k++) copied += edits[k].text.length;
-    if (canStay && copied > MAX_COPIED_MARKS) stuck.push(nested.start);
-  }
-  return stuck.length ? { edits: [], stuck } : { edits, stuck };
+  return isLeft;
 }
 
 function fileIdentity(path: string): string | undefined {
@@ -1285,7 +848,7 @@ function fileIdentity(path: string): string | undefined {
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
   const sourceLines: number[] = [];
-  const boundaries: FileBoundary[] = [];
+  const boundaries: FileBoundary[] = [], tables: EmbeddedTables[] = [];
   const folderOf = (file: string) => relative(dirname(documentPath), dirname(file)).split(sep).join('/');
   const push = (line: string, from: number, folder?: string) => {
     if (folder) (folders ??= new Map()).set(result.length, folder);
@@ -1331,11 +894,9 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         if (options?.origins) options.origins[result.length - 1] = { path, line: (parent?.firstLine ?? 0) + i };
         continue;
       }
-      const { directive, startCol, source: comment, note, inComment } = embeds[next++];
+      const { directive, startCol, source: comment, note } = embeds[next++];
       const full = isMarkdownEmbed(directive);
-      // Nor in a comment, which would show the table's HTML, as it shows any
-      // HTML in it
-      if (!full && (options?.markdownOnly || options?.wordCount || !options?.forOtherTools && inComment)) {
+      if ((options?.markdownOnly || options?.wordCount) && !full) {
         push(indent + lines[i], from);
         continue;
       }
@@ -1353,9 +914,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const { absolutePath, identity, markdown: child, firstLine } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
-        const inNote = parent?.note ?? note, boundariesBefore = boundaries.length;
-        const inNoteAt = inNote === undefined ? undefined : begin;
-        boundaries.push({ line: begin, inNote: inNoteAt });
+        const inNote = parent?.note ?? note;
+        boundaries.push({ line: begin, indent: inNote ? continuation : '' });
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
           metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
@@ -1367,16 +927,9 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         append(options?.forOtherTools?.section(child, absolutePath) ?? child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
-        boundaries.push({ line: result.length, isEnd: true, inNote: inNoteAt });
+        boundaries.push({ line: result.length, indent: inNote ? continuation : '' });
         if (id) push(continuation + sectionMarker(id, true), from);
-        if (startCol) {
-          result[begin] = prefix + result[begin].slice(continuation.length);
-          // Where a table it starts with is on that line
-          for (let k = boundariesBefore; k < boundaries.length && boundaries[k].line === begin; k++) {
-            const { before } = boundaries[k];
-            if (before !== undefined) boundaries[k].before = before + prefix.length - continuation.length;
-          }
-        }
+        if (startCol) result[begin] = prefix + result[begin].slice(continuation.length);
       } else {
         let expanded: string;
         if ('error' in loaded) {
@@ -1411,8 +964,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
         const lines = expanded.split('\n');
-        // A change goes on after a table, which it would turn into text
-        if ('html' in loaded && !options?.forOtherTools) boundaries.push({ line: result.length, table: lines.length, before: prefix.length, indent: continuation.length });
+        if ('html' in loaded && !options?.forOtherTools) tables.push({ line: result.length, lines: lines.length });
         lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
@@ -1423,6 +975,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   for (const [label, owner] of noteOwners) owner.push(label);
   for (const label of duplicates) warnings.push('The paper defines [^' + label + '] more than once. Only the last definition is used.');
   sourceLines.push(lineCount(source));
+  if (changesAroundTables(result, tables, boundaries)) warnings.push('A tracked change or highlight over an embedded table shows the table\'s HTML in Word as text. End it before the table and start another after it.');
   let output = result.join('\n');
   if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown);
   // An initial thematic break from a section can look like YAML once

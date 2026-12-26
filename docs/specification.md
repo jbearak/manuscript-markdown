@@ -843,7 +843,9 @@ All included files share the document’s limits of 64 million characters and 20
 
 Word import restores the parent directives and writes the edited sections separately, keeping existing files. Import warns and keeps the manuscript together in one file if the section markers are incomplete, a path leads outside the output folder, or a file or directory name starts with a dot. See [Writing a paper in separate files](guides/research-paper.md#writing-a-paper-in-separate-files) for an example.
 
-When a tracked change spans an include, each file receives the change to its own prose. Tables, code blocks and note definitions keep their structure outside the inline change, as does an [embedded table](embedded-tables.md) that a change spans. A comment can cover the entire selection. If a change over an embedded table also holds another table or a code block, put a blank line between that and any text or comment after it, as in the new text of a replacement. Otherwise Word shows the embedded table's HTML. Inside a comment, an embed isn't read, and the comment shows its directive.
+When a tracked change spans an include, each file receives the change to its own prose. Tables, code blocks and note definitions keep their structure outside the inline change. A comment can cover the entire selection.
+
+A tracked insertion or deletion over an [embedded table](embedded-tables.md) goes on the paragraphs around the table, not on the table itself, where they're all plain text, with emphasis, citations and marks of notes at most. Where it also holds anything else, as a list, a heading, a link, an equation or a comment, Word shows the embedded table's HTML as text, as it does under a replacement or a highlight, and export warns. End the change before the table and start another after it instead.
 
 If you move an embedded table to another section in Word, import adjusts its path to keep the same data source. It does the same when recovering sections inline. If the Word file lacks the original path information needed for inline recovery, import warns and keeps the table’s Word contents.
 
