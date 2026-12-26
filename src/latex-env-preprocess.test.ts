@@ -207,6 +207,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a <!-- in a table before a comment in another\'s cell', '| <!-- a |\n| - |\n\n' + env + '\n\n| 1 <!-- c --> | 2 |\n| - | - |\n'],
 		['a <!-- in a list item before a comment in the next', '- p <!-- q\n\n' + env + '\n\n- r <!-- c -->\n'],
 		['a <!-- in code in a paragraph', 'Use `<!--` here.\n\n' + env + '\n\nr <!-- c --> s\n'],
+		['a <!-- in a paragraph, with every private-use character in the comment', 'p <!-- q\n\n' + env + '\n\n<!-- ' + Array.from({ length: 6400 }, (_, k) => String.fromCharCode(0xE000 + k)).join('') + ' -->\n'],
 		['a <!-- in a paragraph, with a private-use character in the comment', 'p <!-- q\n\n' + env + '\n\n<!-- \uE002 -->\n'],
 		['an HTML comment\'s opener in a fenced code block', '```\n<!--\n```\n\n' + env + '\n\n<!-- landscape -->\n\nText\n\n<!-- /landscape -->\n'],
 		['an HTML comment\'s opener after a > in a fenced code block', '```\nx > y\n<!--\n```\n\n' + env + '\n\n<!-- c -->\n'],
@@ -230,6 +231,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		// Which the browser reads, though Markdown ends the block at a blank line
 		['that starts in an HTML block', '<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
 		['that starts in an HTML block after a <!-- in a paragraph', 'p <!-- q\n\n<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
+		['that starts in an HTML block after an equation the preview ends there', env.replace('x', 'y').replace(/^/, display).replace(/$/, display) + '\n<small>\nS <!-- old\n\n' + env + '\n\n<hr>\n-->\n</small>\n'],
+		['that starts in an HTML block after display math, which the preview ends there', display + 'x' + display + '\n<small>\nS <!-- old\n\n' + env + '\n\n<hr>\n-->\n</small>\n'],
 		['that starts in a <div>', '<div>\n<!-- old\n\n' + env + '\n\n-->\n</div>\n'],
 		['that starts in a list item', '- a\n\n  <!-- old\n\n' + env + '\n\n-->\n'],
 		['that starts after another on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
@@ -286,6 +289,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a note\'s mark in it', env.replace('x', 'x[^a]') + '\n\nSecond.[^b]\n\n[^a]: A note.\n[^b]: B note.'],
 		['with a comment\'s text in it', '{#n}Rate{/n}\n\n' + env.replace('x', 'x % {#n>>Check units.<<}')],
 		['with a citation in it', env.replace('x', 'x \\text{[@a]}')],
+		['with a citation after a prefix in it', env.replace('x', 'x \\text{[see @a]}')],
+		['with the end of a comment\'s range in it', '{#n}Rate.\n\n' + env.replace('x', 'x {/n}') + '\n\n{#n>>Check units.<<}'],
 		['on the line after one that ends in a line break', display + '\nx=1\n***\n    ' + display + ' So\\\n' + env],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
@@ -322,6 +327,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		const text = md.replace('EQ', env), wrapped = wrapBareLatexEnvironments(text);
 		expect(wrapped.replace(display + env + display, env)).toBe(wrapBareLatexEnvironments(md).replace('EQ', env));
 	});
+
+	test('is found in time linear in the equations and a run of one private-use character', () => {
+		const time = (n: number) => { const text = 'Write `<!--` here.\n\n' + (env + '\n\n').repeat(n) + '<!-- ' + '\uE102'.repeat(30 * n) + ' -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
+		expect(growthOverSixteenfold(time, 100)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
 
 	test('is found in time linear in a tag\'s name before inline math', () => {
 		const time = (n: number) => { const text = 'p <' + 'a'.repeat(n) + '/> $x$\n\np <!-- q\n\n' + env + '\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };

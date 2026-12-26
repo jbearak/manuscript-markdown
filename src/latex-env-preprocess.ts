@@ -345,10 +345,7 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	const others = added.filter(({ start }) => !hidden.has(start));
 	if (others.length !== replacements.length || others.length + hidden.size !== added.length
 		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
-	// More of a character no Markdown needs than the text has in a row, to find
-	// each new fence by
-	const FENCE_MARK = (text.match(/\uE002+/g) ?? []).reduce((mark, run) => run.length < mark.length ? mark : run + '\uE002', '\uE002');
-	const fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
+	const FENCE_MARK = unusedPair(text), fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
 	const marked = withReplacements(text, added.map(wrap => {
 		if (!hidden.has(wrap.start)) return wrap;
 		const open = wrap.replacement.indexOf(fence);
@@ -369,6 +366,19 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	return own.length === hidden.size && JSON.stringify(rest) === JSON.stringify(previewEquations(before, () => true));
 }
 
+/** Two private-use characters, which no Markdown needs, that `text` hasn't
+ *  side by side, to find each new fence by. It has fewer such pairs than
+ *  there are */
+function unusedPair(text: string): string {
+	const FIRST = 0xE100, COUNT = 0xF8FF - FIRST + 1, isOurs = (at: number) => text.charCodeAt(at) >= FIRST && text.charCodeAt(at) < FIRST + COUNT;
+	const pairs = new Set<string>();
+	for (let at = 0; at + 1 < text.length; at++) if (isOurs(at) && isOurs(at + 1)) pairs.add(text.slice(at, at + 2));
+	for (let k = 0; ; k++) {
+		const pair = String.fromCharCode(FIRST + k % COUNT, FIRST + Math.floor(k / COUNT) % COUNT);
+		if (!pairs.has(pair)) return pair;
+	}
+}
+
 /**
  * The environments of `text` in a zone of `comments`, from a <!-- to the
  * first --> after it, that no comment holds, as the <!-- is a paragraph's, a
@@ -376,7 +386,8 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
  * in a paragraph that starts after it and ends before the -->, a directive's
  * or an arrow, as a comment in a paragraph's text ends with it. But not after
  * a <!-- in an HTML block, of `htmlBlocks`, which the browser reads as a
- * comment's start over all to its -->. Only one that is all of its paragraph,
+ * comment's start over all to its -->, or after display math in a paragraph,
+ * where the preview can read one. Only one that is all of its paragraph,
  * of `units`, so that its wrap changes no other text, in Word or in the
  * preview, whose display math ends the paragraph it's in, with a blank line
  * or a # heading before it and a blank line after it, so it's no heading's
@@ -390,15 +401,28 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
+	// Where each paragraph's first two dollar signs or environment are
+	const nextOf = (mark: string) => {
+		let next = text.indexOf(mark);
+		return (from: number) => {
+			if (next !== -1 && next < from) next = text.indexOf(mark, from);
+			return next === -1 ? Infinity : next;
+		};
+	};
+	const [nextFence, nextBegin] = [nextOf('$' + '$'), nextOf('\\begin{')];
+	const mathAt = units.map(({ start }) => Math.min(nextFence(start), nextBegin(start)));
+	const isAfterMath = (at: number) => { const k = firstEndingAfter(units, at); return k < units.length && units[k].start <= at && mathAt[k] < at; };
 	for (const { start, end } of comments) {
-		// The first <!-- in an HTML block, which starts a comment there
+		// The first <!-- in an HTML block, which starts a comment there, or
+		// after display math in its paragraph, which the preview ends there, so
+		// a tag can start an HTML block
 		let inHtml = start;
-		while (inHtml !== -1 && inHtml < end && !isInsideCodeRegion(inHtml, htmlBlocks)) inHtml = text.indexOf('<!--', inHtml + 4);
+		while (inHtml !== -1 && inHtml < end && !isInsideCodeRegion(inHtml, htmlBlocks) && !isAfterMath(inHtml)) inHtml = text.indexOf('<!--', inHtml + 4);
 		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3 && (inHtml === -1 || units[k].start < inHtml); k++) {
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
-			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[[\^@]|\{#|<<\}/.test(source)) continue;
+			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}/.test(source)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
