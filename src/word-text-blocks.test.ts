@@ -831,7 +831,7 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   const plainly = (suffix: string) => 'Using the daily rate (\\$/day) [@a, p. 3' + suffix + '], we obtain\n' + MATH + '\nC=5d\n' + MATH + ', where costs are in US\\$.\n';
   for (const suffix of ['', ', in USD', ', including 5% tax', ', for p<q', '%', ', see https://example.org']) expect((await convertDocx(await exported(plainly(suffix)))).markdown).toBe(plainly(suffix));
   // Nor one that pairs with one in the field, which stays as it is, beside another that goes plain
-  for (const paper of ['At a rate (\\$/day) [@a, p. 3, in US$], we stop.\n', '# Costs (\\$) [@a, in US$]\n', 'Costs (\\$)\n' + MATH + '\nC = p q % in US$ per day\n' + MATH + '\n']) {
+  for (const paper of ['At a rate (\\$/day) [@a, p. 3, in US$], we stop.\n', '# Costs (\\$) [@a, in US$]\n', 'Costs (\\$)\n' + MATH + '\nC = p q % in US$ per day\n' + MATH + '\n', 'At a rate (\\$/day) we get\n' + MATH + '\nC = p q % in US$\n' + MATH + '.\n']) {
     expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
     const beside = await edited(await exported(paper + '\nThen $Z$ here.\n'), 'word/document.xml', xml => xml.replace('<m:t>Z</m:t>', () => '<m:t xml:space="preserve">a\n\nb</m:t>'));
     expect((await convertDocx(beside)).markdown).toBe(paper + '\nThen $a b$ here.\n');

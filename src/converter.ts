@@ -18172,6 +18172,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   /** The Markdown in which as many of the fields as can read as themselves, and
    *  the paper as `expected`, which has nothing odd in them */
   const settled = (expected: ReturnType<typeof fieldsRead>): string => {
+    asTheyAre = undefined;
     for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
       allPlain = '';
       const all = settle(fields, expected);
@@ -18203,15 +18204,14 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     // The paper stays as main writes it where that reads so, as with a
     // citation whose $5 keeps a $ before it apart from the next
     if (isSame(asWritten, expected, parts)) return written;
-    // Else they're written where they change how that reads, or, with a $ in a
-    // field that one of the text's pairs with, how many of the fields read
-    if (escaped === unescaped) escapesDollars = false;
-    else if (isSame(fieldsRead(unescaped, options?.breaks), expected)) {
-      const lost = lostOf(fields, form).length;
-      escapesDollars = false;
-      escapesDollars = lost < lostOf(fields, form).length;
-    }
-    return settled(expected);
+    // Else they're written where they change how that reads, or where the
+    // fields stay plainer without, as with a $ in one that the text's pairs with
+    const isNeeded = escaped !== unescaped && !isSame(fieldsRead(unescaped, options?.breaks), expected);
+    const withThem = escaped !== unescaped ? settled(expected) : undefined, plainness = () => [...plain.values()].reduce((sum, level) => sum + level, 0), most = plainness();
+    if (withThem !== undefined && (isNeeded || most === 0)) return withThem;
+    escapesDollars = false;
+    const without = settled(expected);
+    return withThem !== undefined && most < plainness() ? withThem : without;
   } finally {
     escapesDollars = false;
   }
