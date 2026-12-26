@@ -512,7 +512,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a web address', 'n = 12 \\quad \\text{(see https://example.org)}', ''],
 		['one that the preview alone links', 'n = 12 \\quad \\text{(see //example.org/data)}', ''], ['one by its number', 'u = \\text{//127.0.0.1:8080/data}', ''],
 		['a tag', 'x <b class="y"> z', ''],
-		['math of its own', 'D = 1 \\quad \\text{if $\\frac{x}{y} > 1$}', ''], ['a subscript in its text', 'D = 1 \\quad \\text{if $x_i > 1$}', ''],
+		['math of its own', 'D = 1 \\quad \\text{if $\\frac{x}{y} > 1$}', ''], ['a subscript in its text', 'D = 1 \\quad \\text{if $x_i > 1$}', ''], ['a derivative in its text', 'D = 1 \\quad \\text{if $f\'\'(x) > 0$}', ''],
 	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
 		const md = afterOpener(equation, undefined, after);
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
@@ -532,6 +532,10 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		const open = (html: string) => afterOpener('\\setunit{km} d = 2\\unit', html, '\nIt is $d = 5\\unit$.\n'), hidden = open('<div>\n<!-- Old\n');
 		expect(wrapBareLatexEnvironments(hidden)).toBe(hidden);
 		expect(wrapBareLatexEnvironments(open('<div>\n<!-- Old -->\n</div>\n\nUse `<!--` here.'))).toContain(display + '\\begin');
+		// Or in the preview alone, where math before the block ends sooner, or where the browser reads its two as one
+		for (const html of [display + 'd = vt' + display + '\n<small>\nSource: survey. <!-- Old\n', '> ' + display + 'd = vt' + display + '\n> <small>\n> Source: survey. <!-- Old\n', '- <div>\n  <!-- Old\n<script>\n// <!-- c -->\n</script>\n\nUse `<!--` here.']) expect(wrapBareLatexEnvironments(open(html))).toBe(open(html));
+		const link = afterOpener('p = 1 \\quad \\text{(see [CDC])}', '---\ntitle: T\n---\u00A0\n\n[CDC]: https://www.cdc.gov/\n\n---\n\nUse `<!--` here.\n');
+		expect(wrapBareLatexEnvironments(link)).toBe(link);
 		const header = '\n---\ntitle: T\nabstract: |\n  We used [CDC].\n\n  [CDC]: https://www.cdc.gov/\n---\n\n' + afterOpener('p = 1 \\quad \\text{(see [CDC])}');
 		expect(wrapBareLatexEnvironments(header)).toBe(header);
 	});

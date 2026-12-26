@@ -13,7 +13,6 @@
  * where that paragraph's own parse is sure of it (see decideContainers).
  */
 
-import { frontmatterRange } from './frontmatter';
 import MarkdownIt from 'markdown-it';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { normalizeReference, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
@@ -339,11 +338,15 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	return withWraps(text, replacements, toReplacements(text, hidden), withoutYaml);
 }
 
+// As VS Code reads it: from its first line, --- with any whitespace after it,
+// even a nonbreaking space, to the next such line
+const PREVIEW_YAML = /^---[^\S\n]*\n(?:[^]*?\n)??---[^\S\n]*(?:\n|$)/;
+
 /** `text` with spaces for its YAML, each offset and line as it was. After a
  *  blank line it's none to VS Code, whose preview shows it */
 function blankYaml(text: string): string {
-	const start = text.startsWith('---') ? frontmatterRange(text)?.bodyStart ?? 0 : 0;
-	return text.slice(0, start).replace(/[^\n]/g, ' ') + text.slice(start);
+	const end = PREVIEW_YAML.exec(text)?.[0].length ?? 0;
+	return text.slice(0, end).replace(/[^\n]/g, ' ') + text.slice(end);
 }
 
 /**
@@ -423,9 +426,16 @@ const DEFINES_COMMAND = /\\(?:(?:[egx]?def|let|futurelet|global|long)(?![A-Za-z]
  *  over what's after it, as the settings can define one too */
 export function equationsReachOthers(markdown: string): boolean {
 	const text = blankYaml(markdown);
-	return DEFINES_COMMAND.test(text) || text.includes('<!--') && computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions
-		.map(({ start, end }) => text.slice(start, end)).some(block => block.lastIndexOf('<!--') > block.lastIndexOf('-->'));
+	// Or one comment starts in another, whose end can be in the next block
+	const endsInComment = (block: string) => block.split('-->').some((part, k, { length }) => part.includes('<!--') && (k === length - 1 || part.indexOf('<!--') !== part.lastIndexOf('<!--')));
+	// As the blocks are read here, and any lines up to a blank one with a tag
+	// at the start of one, as math before them ends sooner in the preview
+	return DEFINES_COMMAND.test(text) || text.includes('<!--') && (text.split(/\n(?:[ \t\r>]*\n)+/).some(lines => endsInComment(lines) && STARTS_WITH_TAG.test(lines))
+		|| computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions.some(({ start, end }) => endsInComment(text.slice(start, end))));
 }
+
+// In a quote or a list item too
+const STARTS_WITH_TAG = /^[ \t>*+\-\d.)]*<\/?[a-z]/im;
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
@@ -436,9 +446,9 @@ function isPlainText(source: string, isLabel: (label: string) => boolean): boole
 	if (/@|\{#[\w-]+(?:\}|>>)|\{\/[\w-]+\}|<!--|\]\(/.test(source) || source.includes('{{<') && source.includes('>}}')
 		|| source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
 	// Nor math of its own with more in it than signs, as \text{if $x > 0$} has,
-	// as Word writes what a \text{} holds flat
+	// as Word writes what a \text{} holds flat, a prime as an apostrophe
 	const maths = source.replace(/\\\$/g, '').split('$');
-	if (maths.length % 2 === 0 || maths.some((math, k) => k % 2 === 1 && /[\\^_{}]/.test(math))) return false;
+	if (maths.length % 2 === 0 || maths.some((math, k) => k % 2 === 1 && /[\\^_{}']/.test(math))) return false;
 	for (let at = source.indexOf('[^'); at !== -1; at = source.indexOf('[^', at + 2)) if (footnoteRefAt(source, at)) return false;
 	for (const [, label] of source.matchAll(LABEL)) if (label && isLabel(label)) return false;
 	for (const [reference] of source.matchAll(/&(?:#\w+|[a-z]\w*);/gi)) if (unescapeAll(reference) !== reference) return false;
