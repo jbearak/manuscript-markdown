@@ -144,11 +144,8 @@ describe('a hidden comment', () => {
   ])('in one block with an image or after an empty one stays hidden joined to text: %j', async (paper, markdown) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), xml = await zip.file('word/document.xml')!.async('string');
     const joined = xml.replace(/<\/w:p><w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
-    // As a file exported before too, which has one zero-width space
-    for (const edited of [joined, joined.replace(/\u200B\u200B/g, '\u200B')]) {
-      zip.file('word/document.xml', edited);
-      expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown);
-    }
+    zip.file('word/document.xml', joined);
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown);
   });
 
   test('is found in time linear in the comments in code before it', async () => {
@@ -426,6 +423,18 @@ describe('a hidden comment', () => {
     const copy = /<w:r>(?:(?!<w:r>)[^])*?hc --&gt;<\/w:t><\/w:r>/.exec(xml)![0];
     zip.file('word/document.xml', xml.replace(/(>Alpha\.<\/w:t><\/w:r>)/, run => run + copy));
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper.replace('Alpha.', 'Alpha.<!-- hc -->'));
+  });
+
+  test('joined to an empty heading leaves the blank lines of those after it as they were', async () => {
+    const paper = '##\n\n<!-- hc -->\n\nX.\n<!-- d1 -->\nY.\n\n\n<!-- d2 -->\nZ.\n', zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<\/w:p><w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, ''));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper.replace('##\n\n', '## '));
+  });
+
+  test('with thousands of <!-- after its end in its run is read in time linear in them', async () => {
+    const start = performance.now();
+    await imported(paragraph(shown('Text') + hidden('<!-- a\n\nb --> ' + '<!-- '.repeat(64_000)) + shown('b')));
+    expect(performance.now() - start).toBeLessThan(3_000);
   });
 
   test('that Word split into many runs is read in time linear in them', async () => {

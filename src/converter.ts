@@ -6209,19 +6209,22 @@ function readHidden(markdown: string, after: string, inNote: boolean): { hidden:
  *  else `text` */
 function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false): string {
   const payloads = commentPayloads(items), written = payloads.join('');
-  const COMMENT = /<!--(?:-?>|[^]*?-->)/g, bare = (text: string) => text.replace(/\s+/g, '');
+  const bare = (text: string) => text.replace(/\s+/g, '');
+  // A payload's comments, and what's outside them. Past the last -->, where
+  // no comment ends, a <!-- isn't searched for one
+  const COMMENT = /<!--(?:-?>|[^]*?-->)/g, ended = (payload: string) => payload.slice(0, payload.lastIndexOf('-->') + 3);
   // One line apiece without a mark in them, which inline Markdown reads
   // wherever they go but at a line's start, nor text between them
-  const holdsText = (payload: string) => payload.includes('-->') && /\S/.test(payload.replace(COMMENT, ''));
+  const holdsText = (payload: string) => payload.includes('-->') && /\S/.test(ended(payload).replace(COMMENT, '') + payload.slice(ended(payload).length));
   if (!written || !/(?:^|\n)[ \t]*<!--/.test(text) && !/[\n{}$`~=+|]|--->/.test(written) && !payloads.some(holdsText)) return text;
   // Each comment, or a run of them that was a block of its own with text
   // outside them, which the block hid, as one, as the runs hold them. Text
-  // outside others is as it was, where they're all of their paragraph
-  const blocks = items.filter(item => item.type === 'html_comment').map(item => !!item.counted), isAlone = items.every(item => item.type === 'html_comment' || item.type === 'text' && item.text === '');
-  if (isAlone && payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
+  // outside others is as it was
+  const blocks = items.filter(item => item.type === 'html_comment').map(item => !!item.counted);
+  if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
   const closes = (payload: string) => payload.includes('-->', payload.lastIndexOf('<!--') + 4) || /<!---?>\s*$/.test(payload);
   const wanted = payloads.flatMap((payload, k) => holdsText(payload) ? [payload.trim()]
-    : k > 0 && !closes(payloads[k - 1]) ? [] : payload.match(COMMENT) ?? [payload]);
+    : k > 0 && !closes(payloads[k - 1]) ? [] : (payload.includes('-->') ? ended(payload).match(COMMENT) : null) ?? [payload]);
   // And where it is in the text, which has them in order, some with their
   // lines indented (see keepCommentInParagraph): past the same characters in
   // code or escaped, which are text, as those of a Word comment or an equation
@@ -18984,14 +18987,17 @@ function buildMarkdownOnce(
   const htmlCommentAfterGaps = options?.htmlCommentAfterGaps;
   let htmlCommentIndex = 0;
   // The texts of the numbered comments that are still paragraphs of their
-  // own, of which one in a paragraph's text is a copy pasted there, as it's
+  // own, no heading or list item an edit joined one to, of which one in a
+  // paragraph's text is a copy pasted there, as it's
   // more likely than a second paragraph of the same comment
   const ownNumbered = new Set<string>();
   mergedContent.forEach((item, k) => {
-    if (item.type !== 'html_comment' || !item.counted || !isMarkdownBlockEdge(mergedContent[k - 1])) return;
+    const para = mergedContent[k - 1];
+    if (item.type !== 'html_comment' || !item.counted || !isMarkdownBlockEdge(para) || para?.type === 'math'
+      || para?.type === 'para' && (para.headingLevel || para.listMeta || para.isCodeBlock || para.blockquoteLevel)) return;
     let next = k + 1;
     for (let after = mergedContent[next]; after && (after.type === 'html_comment' || isBlankText(after)); after = mergedContent[++next]);
-    if (isMarkdownBlockEdge(mergedContent[next])) ownNumbered.add(item.text);
+    if (isMarkdownBlockEdge(mergedContent[next]) && mergedContent[next]?.type !== 'math') ownNumbered.add(item.text);
   });
   let lastRenderedHtmlCommentIndex: number | undefined;
   // Whether that comment went in ID syntax, a paragraph (see where it is set)
