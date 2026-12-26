@@ -638,6 +638,12 @@ describe('a hidden comment', () => {
       const paper = 'Methods.\n\n<!-- We compared {==both samples==}{>>' + long + '<<}.\n\nWe report the difference below. -->\n\nResults.\n';
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
     }
+    // And goes on one line where a > starts a line of the paragraph's own, as in feedback quoted in Word
+    for (const words of [200, 240, 1_400]) {
+      const quoted = await edited('We compared {==both samples==}{>>Review<<}.<!-- draft\n![Model](x.png) -->\n', undefined, xml => xml.replace('Review', () => 'From reviewer 2:</w:t><w:br/><w:t xml:space="preserve">&gt; ' + 'Say how. '.repeat(words)), 'word/comments.xml');
+      expect(quoted).toContain('From reviewer 2:\n> Say how.');
+      expect(quoted).toEndWith('<<}.<!-- draft ![Model](x.png) -->\n');
+    }
   });
 
   test('joined to an include that found no file goes back apart from it', async () => {

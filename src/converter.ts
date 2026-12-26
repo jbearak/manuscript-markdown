@@ -28,7 +28,7 @@ import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUT
 import { xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
+import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
@@ -6212,19 +6212,22 @@ function readHidden(markdown: string, after: string, inNote: boolean): { hidden:
   return { hidden: hidden.replace(/\s+/g, ''), shown: shown.replace(/\s+/g, '') };
 }
 
+/** The most characters of a paragraph's Word comments read back with it */
+const MOST_COMMENT_TEXT = 10_000;
+
 /** `markdown` with an x for what each Word comment in it says, where they say
- *  a lot: export reads that as none of the paragraph's, but it can take
- *  minutes to, as it's written as it is, thousands of lines of > and >>>>,
- *  say. Not where it's short, as a ++} in one can end a change that a hidden
- *  comment starts, nor in a hidden comment, whose text it is. */
+ *  a lot, which can take minutes to read, as it's written as it is,
+ *  thousands of lines of > and >>>>, say. Not where it's less, as what one
+ *  says can change how a hidden comment after it is read, by a > that starts
+ *  a line of it or a ++}, nor in a hidden comment, whose text it is. */
 function withoutLongWordComments(markdown: string): string {
   const open = /<!--|\{(?:#[^\s{}>]+)?>>/g, kept: string[] = [];
   let from = 0, left = 0, hasEnd = true;
   for (let m = open.exec(markdown); m; m = open.exec(markdown)) {
     const isHidden = m[0] === '<!--';
     if (isHidden && !hasEnd) continue;
-    const end = markdown.indexOf(isHidden ? '-->' : '<<}', open.lastIndex);
-    if (end === -1) {
+    const end = isHidden ? htmlTagEnd(markdown, m.index) - 3 : markdown.indexOf('<<}', open.lastIndex);
+    if (end < 0) {
       if (!isHidden) break;
       hasEnd = false;
       continue;
@@ -6236,7 +6239,7 @@ function withoutLongWordComments(markdown: string): string {
     }
     open.lastIndex = end + 3;
   }
-  return left < 2_000 ? markdown : kept.join('') + markdown.slice(from);
+  return left < MOST_COMMENT_TEXT ? markdown : kept.join('') + markdown.slice(from);
 }
 
 /** The text of a block of comments and between them, `block`, with a space
@@ -6404,9 +6407,12 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
     // later one can, but as the text is where no edit joined it to one
     const closers = 'z ++} --} ~~} ==} <<}';
     const joined = items.some(item => item.type === 'html_comment' && item.counted) && items.some(item => item.type !== 'html_comment');
-    if (hides(text, places.map(({ bare }) => bare).join(''), joined ? closers : 'z')) return text;
+    // Where what its Word comments say isn't read, only those of one line,
+    // which are hidden whatever starts a line before them
+    const isUnread = withoutLongWordComments(text) !== text;
+    if (!(isUnread && places.some(({ start, end }) => text.slice(start, end).includes('\n'))) && hides(text, places.map(({ bare }) => bare).join(''), joined ? closers : 'z')) return text;
     for (const after of [closers, 'z']) {
-      for (const inside of insides) {
+      for (const inside of isUnread ? insides.slice(2) : insides) {
         for (const later of [false, true]) {
           const written = withInside(inside, later);
           if (!written) continue;
@@ -8306,8 +8312,11 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   };
   for (const items of contents) { collect(items); end(); }
   const images: string[] = [];
-  let left = MOST_HIDDEN_TEXT, shown: string[] | undefined;
-  const isShown = (path: string) => (shown ??= written.map(text => emptyComments(text).text)).some(text => text.includes(path)) || !written.some(text => text.includes(path));
+  let left = MOST_HIDDEN_TEXT, shown: string[][] | undefined;
+  // With its escapes read, as export reads a path, and in no comment as
+  // Markdown reads one, nor as HTML does, in which a ---> ends one
+  const asPath = (text: string) => unescapeAll(text).replace(/(?:%[0-9a-f]{2})+/gi, bytes => { try { return decodeURIComponent(bytes); } catch { return bytes; } });
+  const isShown = (path: string) => (shown ??= written.map(text => [emptyComments(text).text, outsideHiddenComments(text)].map(asPath))).some(readings => readings.every(text => text.includes(path)));
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
     left -= text.length;

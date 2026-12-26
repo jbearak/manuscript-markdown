@@ -387,11 +387,19 @@ describe('an imported picture', () => {
       expect(back.warnings).toEqual([]);
     }
     // Or in a comment of R Markdown's kind, whether its file is there or not
-    for (const old of ['../output/x.png', '../output/gone.png']) {
+    put('output/Figure 1.png', PNG);
+    for (const old of ['../output/x.png', '../output/gone.png', '../output/Figure%201.png', '<../output/Figure 1.png>']) {
       const back = await imported(await edited(await exported('First.\n\n<!--- ![O](' + old + ') --->\n\nLast.\n'), (_zip, xml) => join(xml)));
       expect(back.markdown).toContain('First.<!--- ![O](' + old + ') -');
       expect(back.warnings).toEqual([]);
     }
+  });
+
+  test('in an R Markdown comment in an HTML table\'s cell gets no warning', async () => {
+    put('.git/HEAD', '');
+    put('output/x.png', PNG);
+    const paper = '<table>\n  <tr>\n    <td>\n      <p>A<!--- <img src="../output/x.png"> ---></p>\n    </td>\n  </tr>\n</table>\n';
+    expect((await imported(await exported(paper))).warnings).toEqual([]);
   });
 
   test('in a hidden comment stays in it, also after a blank line, and gets no warning', async () => {
