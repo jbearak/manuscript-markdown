@@ -698,6 +698,19 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('beside others, or before a line break, that no line reads as a directive comes back as it was', async () => {
+    const include = '<!-- include: methods.md -->';
+    for (const paper of ['- Protocol\n\n  <!-- draft --> ' + include + '\n- Analysis\n', 'Methods.\n\n' + include + '<br>\n\nResults.\n', '- Protocol\n\n  <!--\u00A0include: methods.md -->\n', '- ' + include + '\n\n  ' + include + '\n\n  <img src="flow.png">\n- Results\n', '> ' + include + '\n>\n> ' + include + '\n']) {
+      expect(await edited(paper, undefined, xml => xml)).toBe(paper);
+    }
+    // Nor is one that an image after it in its item kept from being one, joined
+    // to the comment before it, in the next paragraph's style
+    const taking = (xml: string) => xml.replace(/<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?((?:(?!<\/w:p>)[^])*draft(?:(?!<\/w:p>)[^])*)<\/w:p>(<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?)/, '$2$1');
+    expect(await edited('- <!-- draft -->\n  ' + include + '\n\n  <img src="flow.png">\n- Results\n', undefined, taking)).toStartWith('<!-- draft -->' + include + '\n');
+    // Nor is one in a note's first paragraph, without its text
+    expect(await edited('N[^1]\n\n[^1]: Methods.' + include + '\n', undefined, xml => xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*Methods\.<\/w:t><\/w:r>/, ''), 'word/footnotes.xml')).toBe('N[^1]\n\n[^1]: <!-- -->' + include + '\n');
+  });
+
   test('after thousands of empty hidden runs is read in time linear in them', async () => {
     const empty = '<w:r>' + HIDDEN + '<w:t/></w:r>', space = hidden(' '.repeat(32)), start = performance.now();
     for (const runs of [hidden('\u200B\u200B') + (space + empty).repeat(16_000) + hidden('<!-- c -->'), hidden('\u200B\u200B<!-- c -->') + '<w:r>' + HIDDEN + '<w:br/></w:r>' + (space + empty).repeat(16_000)]) {

@@ -6063,7 +6063,7 @@ function commentBlocks(segment: ContentItem[], from: number, end: number): { tex
     if (isBlankText(item) && item.text === '') continue;
     if (item.type !== 'html_comment' || item.commentIds.size > 0) return undefined;
     const text = markdownComment(item.text, segment[k + 1]?.type === 'html_comment');
-    if (holdsDirective(text)) return undefined;
+    if (holdsDirective(text.replaceAll(INERT_MARK, ''))) return undefined;
     let at = 0;
     for (let open = text.indexOf('<!--'); open !== -1; open = text.indexOf('<!--', at)) {
       const close = text.indexOf('-->', open + 4);
@@ -13623,7 +13623,7 @@ function renderInlineRange(
       deferBounds = { directive: false, lastBreak: -1 };
       for (let k = startIndex; k < segmentEnd; k++) {
         const item = segment[k];
-        if (item.type === 'html_comment' && holdsDirective(item.text)) deferBounds.directive = true;
+        if (item.type === 'html_comment' && holdsDirective(item.text.replaceAll(INERT_MARK, ''))) deferBounds.directive = true;
         else if (item.type === 'text' && /[\r\n]/.test(item.text)) deferBounds.lastBreak = k;
       }
     }
@@ -17509,6 +17509,39 @@ function isStyledLine(content: readonly ContentItem[], k: number, noteStyle: str
   return styleOf(content[end]) !== style && (k === 0 || (before < 0 ? noteStyle : styleOf(content[before])) !== style);
 }
 
+/** Starts a hidden comment that would be a directive on a line of its own, but
+ *  wasn't one where it was, while its paragraph is written */
+const INERT_MARK = '\u0013';
+/** Whether a comment in `text` alone on its line would be a directive. An embed
+ *  over lines is a comment to export */
+const isDirective = (text: string): boolean => text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
+
+/** `content` with a mark in each such comment. A file exported before doesn't
+ *  say which they are */
+function withInertDirectives(content: ContentItem[]): ContentItem[] {
+  if (!content.some(item => item.type === 'html_comment' && item.isHeld && !wasBlock(item) && isDirective(item.text))) return content;
+  return content.map(item => item.type === 'html_comment' && item.isHeld && !wasBlock(item) && isDirective(item.text) ? { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK) } : item);
+}
+
+/** `markdown` without those marks, and with an empty comment before each
+ *  directive with one that export would read as one, as in a paragraph of its
+ *  own out of the quote it was in, or left alone in its text */
+function withInertDirectivesApart(markdown: string): string {
+  if (!markdown.includes(INERT_MARK)) return markdown;
+  const pieces = markdown.split(INERT_MARK), plain = pieces.join(''), embeds = new Set(documentEmbeds(plain).map(({ line }) => line));
+  let out = pieces[0], at = out.length, line = out.split('\n').length - 1;
+  for (const piece of pieces.slice(1)) {
+    // After its <!--
+    const start = at - 4, close = plain.indexOf('-->', at), lineStart = plain.lastIndexOf('\n', start - 1) + 1, lineEnd = close === -1 ? -1 : plain.indexOf('\n', close);
+    const isAlone = close !== -1 && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start)) && !/[^ \t]/.test(plain.slice(close + 3, lineEnd === -1 ? plain.length : lineEnd));
+    if (isAlone && (embeds.has(line) || directiveRest(plain.slice(start, close + 3)) !== undefined)) out = out.slice(0, -4) + '<!-- --><!--';
+    out += piece;
+    at += piece.length;
+    line += piece.split('\n').length - 1;
+  }
+  return out;
+}
+
 /** `content` with the hidden comments that start a paragraph in paragraphs
  *  of their own before it, where its text goes on on their line, or a comment
  *  over lines does, as an edit in Word joins a comment's paragraph to the
@@ -17521,11 +17554,9 @@ function isStyledLine(content: readonly ContentItem[], k: number, noteStyle: str
  *  tracked breaks have joined what they do, which starts no line. A comment
  *  Word split at an <!-- in it is one, whose parts stay together. One
  *  that was in the text in the paper too, as in **<!-- c -->a**, takes no
- *  number of those on their own, by which export stores their blank lines. And
- *  one that would be a directive there, but wasn't in the paper, as in a quote
- *  or a paragraph's text, goes after an empty comment, which keeps it one. */
+ *  number of those on their own, by which export stores their blank lines. */
 function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: string): ContentItem[] {
-  const content = joinSplitComments(items, false);
+  const content = withInertDirectives(joinSplitComments(items, false));
   let apart: ContentItem[] | undefined;
   let copied = 0;
   // The Word comments on what's before the paragraph
@@ -17557,27 +17588,19 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     // One that export wrote as a paragraph of its own, as an include that found
     // no file, goes back in one, apart from the comments beside it. An embed
     // over lines is a comment to export
-    const isDirective = (text: string) => text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
     const isOwn = (item: ContentItem | undefined) => item?.type === 'html_comment' && wasBlock(item) && isDirective(item.text);
     // A space its hidden run starts with goes before it, so its line starts
     // no block, but one after it can, or it was one itself
-    if (!held.text.startsWith('<!--') && !(/^[ \t]+<!--/.test(held.text) && (isDirective(held.text) && held.isHeld || isOwn(content[first + 1]) || /\n[ \t]*\n/.test(held.text)
+    if (!held.text.startsWith('<!--') && !(/^[ \t]+<!--/.test(held.text) && (isOwn(held) || held.text.includes(INERT_MARK) || isOwn(content[first + 1]) || /\n[ \t]*\n/.test(held.text)
       || held.text.split('\n').some((line, n) => n > 0 && (breaksParagraph(line) || /^\[\^[\w-]+\]:/.test(line)))))) continue;
     // A Word comment that starts at one puts {#1} before it, but not one
     // that goes on over it from before the paragraph
     for (; noted < k; noted++) noteIds([content[noted]]);
-    // Those that an empty comment goes before
-    const guarded = new Set<number>();
     let next = first, onItsLine = true, directive = false, wasAlone = false;
     for (let comment = content[next]; comment?.type === 'html_comment' && [...comment.commentIds].every(id => idsBefore.has(id)); comment = content[++next]) {
       const isAlone = isOwn(comment);
       if (next > first && onItsLine && (isAlone || wasAlone || comment.text.includes('\n'))) starts.push(next);
-      // One that starts a line would be a directive there, which it wasn't
-      // where it was, nor is in a quote. An older file doesn't say
-      if (!isAlone && isDirective(comment.text)) {
-        if (!comment.isHeld) directive = true;
-        else if (!para.blockquoteLevel && (next === first || !onItsLine || starts[starts.length - 1] === next)) guarded.add(next);
-      }
+      directive ||= !isAlone && isDirective(comment.text);
       onItsLine = !/\n[ \t]*$/.test(comment.text);
       wasAlone = isAlone;
     }
@@ -17593,26 +17616,22 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     if (next > first && onItsLine && text && !isStructuralBoundaryItem(text) && !(text.type === 'math' && text.display) && !breakStays(text)
       && (text.type !== 'html_comment' || goesOnFrom(content, shown, true))) starts.push(next);
     // A directive in a paragraph of its own is one
-    if (starts.length === 0 && guarded.size === 0 || directive) continue;
+    if (starts.length === 0 || directive) continue;
     // What's before the paragraph is before the comments, and the rest the
     // text's
     const { paraMarkRevision, indentOverride, emptyParagraphCount, blankParagraphs, ...own } = para;
-    const out = apart ??= [], copy = (comment: ContentItem) => {
-      if (comment.type === 'html_comment' && guarded.has(copied)) out.push({ type: 'html_comment', text: '<!-- -->', commentIds: new Set(comment.commentIds), counted: !!comment.counted });
-      out.push(comment);
-    };
+    apart ??= [];
     for (; copied < k; copied++) apart.push(content[copied]);
-    if (first > k) apart.push(starts.length === 0 ? para : { ...own, ...emptyParagraphCount ? { emptyParagraphCount } : {}, ...blankParagraphs ? { blankParagraphs } : {} });
+    if (first > k) apart.push({ ...own, ...emptyParagraphCount ? { emptyParagraphCount } : {}, ...blankParagraphs ? { blankParagraphs } : {} });
     copied = first;
     const alone = !goesOnFrom(content, shown);
     for (const start of starts) {
       for (const at = copied; copied < start; copied++) {
         const comment = content[copied];
-        copy(comment.type === 'html_comment' && copied === at && !comment.counted && !(alone && at === first) ? { ...comment, counted: false } : comment);
+        apart.push(comment.type === 'html_comment' && copied === at && !comment.counted && !(alone && at === first) ? { ...comment, counted: false } : comment);
       }
       apart.push(start < starts[starts.length - 1] ? own : { ...own, ...paraMarkRevision ? { paraMarkRevision } : {}, ...indentOverride ? { indentOverride } : {} });
     }
-    for (; copied < next; copied++) copy(content[copied]);
   }
   for (; apart && copied < content.length; copied++) apart.push(content[copied]);
   return apart ?? content;
@@ -18321,7 +18340,7 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
 export function buildMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2]): string {
   const fallback = new Set<number>();
   const markdown = buildMarkdownOnce(content, comments, options, fallback, true);
-  return placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, '');
+  return withInertDirectivesApart(placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, ''));
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
@@ -19221,7 +19240,7 @@ function buildMarkdownOnce(
   const numbered = new Set<number>();
   if (options?.htmlCommentKeys) {
     const counted = mergedContent.flatMap(item => item.type === 'html_comment' && item.counted ? [item] : []);
-    commentNumbers(counted.map(({ text }) => commentKey(text)), options.htmlCommentKeys).forEach((number, k) => {
+    commentNumbers(counted.map(({ text }) => commentKey(text.replaceAll(INERT_MARK, ''))), options.htmlCommentKeys).forEach((number, k) => {
       counted[k].number = number;
       if (number) numbered.add(number.number);
     });

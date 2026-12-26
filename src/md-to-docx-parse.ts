@@ -3,6 +3,7 @@
 // MdToken and MdRun, that md-to-docx.ts writes WordprocessingML from. What
 // the parsers read is decided with the preview, in inline-syntax.ts, so the
 // preview shows what export writes. Split out of md-to-docx.ts.
+import { documentEmbeds } from './embed-preprocess';
 import type { Scene } from './mermaid/scene';
 import type { DiagramSize } from './mermaid/cell-options';
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
@@ -4422,14 +4423,24 @@ function blankLineBeforeItem(line: number, sourceLines: string[] | undefined, dr
   }
   return false;
 }
-/** Marks each comment of a list item's `blocks`, whose first line is `line`, as
- *  one that is no directive there, by which import keeps it from becoming one
- *  once an edit in Word takes it out of the item. An include or an embed is one
- *  on a line of its own (see embedReader), but not on the marker's, and no
- *  other directive is in an item. */
-function markInert(blocks: MdToken[], line: string): void {
-  const takesFile = /^[ \t]*<!--[ \t]*(?:embed|include):/.test(line);
-  for (const { runs } of blocks) for (const run of runs) if (run.type === 'html_comment' && !takesFile) run.isInert = true;
+/** Marks each comment of a list item's `blocks`, which start on `line` of
+ *  `lines`, as one that is no directive there, by which import keeps it from
+ *  becoming one once an edit in Word takes it out of the item. Not one that
+ *  export reads an include or an embed on, as one whose file it didn't find,
+ *  but no other directive is in an item. */
+function markInert(blocks: MdToken[], lines: string[], line: number): void {
+  const comments = blocks.flatMap(({ runs }) => runs.filter(({ type }) => type === 'html_comment'));
+  if (comments.length === 0 || comments.some(({ text }) => holdsDirective(text)) && embedLinesOf(lines).has(line)) return;
+  for (const run of comments) run.isInert = true;
+}
+
+const embedLines = new WeakMap<string[], Set<number>>();
+/** The lines of a document's `lines` that export reads an include or an
+ *  embed on */
+function embedLinesOf(lines: string[]): Set<number> {
+  let found = embedLines.get(lines);
+  if (!found) embedLines.set(lines, found = new Set(documentEmbeds(lines.join('\n')).map(({ line }) => line)));
+  return found;
 }
 
 
@@ -4550,7 +4561,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
           let blocks: MdToken[] = [];
           const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], gridCell, 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
           if (fate === 'skipped') continue;
-          markInert(blocks, sourceLines?.[itemTokens[j].map?.[0] ?? -1] ?? '');
+          markInert(blocks, sourceLines ?? [], itemTokens[j].map?.[0] ?? -1);
           const first = !foundFirstParagraph && childSegments.length === 0 && blocks.length === 1;
           const directive = !first && blocks.length === 1 && blocks[0].runs.length === 1 && blocks[0].runs[0].type === 'html_comment'
             && itemDropsComment(blocks[0].runs[0].text);
