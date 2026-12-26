@@ -3158,14 +3158,85 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
   // Only where credits are written: otherwise the name shows nowhere, and
   // clearing it on some revisions but not others, as when a tool renumbers
   // them, would keep their changes from joining as they did before
-  if (revisionHeadersOn() && /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path) && (renamed || /<w:(?:ins|del)\s/.test(text))) {
+  if (revisionHeadersOn() && bodyOrNotes && (renamed || /<w:(?:ins|del)\s/.test(text))) {
     await clearDefaultAuthors(zip, nodes);
   }
   if (renamed || text.includes('<w:commentReference')) anchorReferenceOnlyComments(nodes);
+  if (bodyOrNotes && text.includes('vanish')) joinHiddenComments(nodes);
   return renamed || text.includes('<m:oMath') ? normalizeTrackedMath(nodes) : nodes;
+}
+
+/** The nonempty hidden runs of a paragraph, with '' for anything that shows. */
+function hiddenParts(nodes: XmlNode[], parts: string[]): void {
+  for (const node of nodes) {
+    const key = Object.keys(node).find(k => k !== ':@') ?? '';
+    const run = asXmlNodes(node[key]);
+    if (Object.hasOwn(TABLE_CONTENT.paragraph, key)) hiddenParts(run, parts);
+    else if (key === 'w:r' && run.some(c => c['w:rPr'] && isToggleOn(asXmlNodes(c['w:rPr']), 'w:vanish'))) {
+      const { runText } = hiddenRunText(withCharactersAsText(run));
+      if (runText) parts.push(runText);
+    } else if (paragraphCarriesContent([node])) parts.push('');
+  }
+}
+
+/** Enter inside a hidden comment splits the paragraph in Word. Read it as
+ *  Shift+Enter before the document and note walks count paragraphs and list
+ *  items. Keep the runs themselves, including both ends of any ranges. */
+function joinHiddenComments(nodes: XmlNode[]): void {
+  let kept = 0;
+  const comments = new Set<string>();
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i], first = node['w:p'];
+    nodes[kept++] = node;
+    if (!Array.isArray(first)) {
+      for (const value of Object.values(node)) if (Array.isArray(value)) joinHiddenComments(value);
+      continue;
+    }
+    let read: ContentItem[] = [];
+    let mark: XmlNode[] | undefined;
+    for (let j = i; j < nodes.length; j++) {
+      if (nodes[j]['#text'] !== undefined || Object.keys(nodes[j]).some(key => TABLE_SHOWS_NOTHING.has(key))) continue;
+      const p = nodes[j]['w:p'];
+      if (!Array.isArray(p)) break;
+      const parts: string[] = [];
+      hiddenParts(p, parts);
+      const props = asXmlNodes(p.find(c => c['w:pPr'])?.['w:pPr']);
+      const endsSection = props.some(c => c['w:sectPr']);
+      if (j > i) {
+        if (!parts.length && !endsSection) continue;
+        if (!parts[0] || parts[0].startsWith(HIDDEN_START)) break;
+        // A zero-width space can be the author's or start a new comment or
+        // picture, whose opening Word may have split over several runs.
+        const shown = parts.indexOf('');
+        if (parts[0].startsWith('\u200B') && /^\u200B+(?:\s*<!--|!\[|<img\b)/i.test((shown < 0 ? parts : parts.slice(0, shown)).join(''))) break;
+        first.push({ 'w:r': [{ 'w:rPr': [{ 'w:vanish': [] }] }, { 'w:br': [] }] });
+        readHiddenText('\n', read, comments);
+        while (i < j) {
+          const next = nodes[++i];
+          pushAll(first, next['w:p'] ? asXmlNodes(next['w:p']).filter(c => !c['w:pPr']) : [next]);
+        }
+        mark = props.filter(c => c['w:rPr'] || c['w:sectPr']);
+      }
+      if (endsSection) break;
+      const from = parts.lastIndexOf('') + 1;
+      if (from) read = [];
+      for (let k = from; k < parts.length; k++) readHiddenText(parts[k], read, comments);
+      const last = read[read.length - 1];
+      if (last?.type !== 'html_comment' || hiddenEnd(last).closed) break;
+    }
+    // Keep the first paragraph's style but the last one's mark. A tracked
+    // Enter inside the comment leaves no change on the break after it.
+    if (mark) {
+      const props = first.find(c => c['w:pPr']);
+      if (props) props['w:pPr'] = [...asXmlNodes(props['w:pPr']).filter(c => !c['w:rPr']), ...mark];
+      else if (mark.length) first.unshift({ 'w:pPr': mark });
+    }
+  }
+  nodes.length = kept;
 }
 
 /**
@@ -5961,7 +6032,13 @@ function readHiddenRun(runChildren: XmlNode[], rPrChildren: XmlNode[] | undefine
     return runChildren.flatMap(c => isField(c) ? [c]
       : (c['w:t'] ?? c['w:delText']) !== undefined && nodeText(asXmlNodes(c['w:t'] ?? c['w:delText'])) !== '' ? [{ [HIDDEN_TEXT]: [] }] : []);
   }
-  // Text from w:t/w:delText, with breaks, so multiline payloads survive
+  const { runText, otherLineEnds } = hiddenRunText(runChildren);
+  readHiddenText(runText, target, activeComments, revision, link, otherLineEnds);
+  return [];
+}
+
+/** Text from w:t/w:delText, with breaks, so multiline payloads survive */
+function hiddenRunText(runChildren: XmlNode[]): { runText: string; otherLineEnds: boolean } {
   let runText = '';
   // Whether it holds a line end that isn't a line break of Word's: one of
   // its text's, or a page or column break
@@ -5977,8 +6054,7 @@ function readHiddenRun(runChildren: XmlNode[], rPrChildren: XmlNode[] | undefine
       runText += '\n';
     }
   }
-  readHiddenText(runText, target, activeComments, revision, link, otherLineEnds);
-  return [];
+  return { runText, otherLineEnds };
 }
 
 /** A plain line break, a \ and a line end: the Markdown before it, and the
