@@ -6018,9 +6018,11 @@ function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, op
   const inLine = (line: string, payloads: string[]) => readsCommentsInline((opts?.heading ? '# ' : '') + 'x<br>' + line, payloads, false, opts?.heading) && !/\S/.test(outsideComments(payloads.join('')));
   if (inLine(line, payloads) || opts?.heading && inLine(changesOnOneLine(line), payloads.map(changesOnOneLine))) return [trailing.before + '<br>' + payloads[0], last, undefined];
   const forms = opts?.forms;
-  const held = forms && blocks?.();
+  // One of several comments that ends in ---> goes on the line with them, as
+  // a block with one in it isn't read back (see readsAsWord)
+  const held = forms && !((shown || payloads.length > 1) && line.includes('--->')) && blocks?.();
   if (!forms || !held) {
-    const joined = (shown || payloads.length > 1) && line.includes('\n') ? rest(false) : undefined;
+    const joined = (shown || payloads.length > 1) && /\n|--->/.test(line) ? rest(false) : undefined;
     // The blank lines left are a CriticMarkup span's, which export reads as one
     const asRead = (text: string) => text.replace(/\n(?:[ \t]*\n)+/g, '\n');
     if (joined && inLine(asRead(joined.line), joined.payloads.map(asRead))) return [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined];
@@ -6183,8 +6185,8 @@ interface RestOfLine { line: string; raw: string; payloads: string[]; last: numb
  *  index of the last of them. Those after it are as that left them, as it
  *  left them after text. The line with them all as it left them, as it's
  *  written after a \ and a line end, is `raw`. Without its comments' blank
- *  lines but with `blankLines`, nor a table's lines (see keepCommentHidden
- *  and keepLinesInParagraph). Each item is read once or twice, for the one
+ *  lines but with `blankLines`, nor a table's lines, and with each ended by
+ *  itself (see keepCommentHidden and keepLinesInParagraph). Each item is read once or twice, for the one
  *  break before it */
 function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: string, opts: InlineRangeOpts | undefined, blankLines = true): RestOfLine {
   const payloads: string[] = [];
@@ -6198,7 +6200,7 @@ function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: s
     if (item.type === 'html_comment') {
       const inParagraph = k === i ? first
         : keepCommentInParagraph(markdownComment(item.text, segment[k + 1]?.type === 'html_comment'), lineBeforeComment(segment, k), opts?.listLinePrefix);
-      const keptHidden = () => keepCommentHidden(inParagraph, opts?.heading, segment[k + 1]?.type === 'html_comment');
+      const keptHidden = () => keepCommentHidden(inParagraph, opts?.heading, blankLines && segment[k + 1]?.type === 'html_comment');
       const markdown = opts?.heading ? keptHidden()
         : blankLines ? inParagraph : keepLinesInParagraph('x' + keptHidden(), opts?.listLinePrefix ?? '', 'quote').slice(1);
       const payload = shown ? markdown : withoutSpaceOutsideComments(markdown);

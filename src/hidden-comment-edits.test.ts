@@ -81,6 +81,8 @@ describe('a hidden comment', () => {
     ['the paragraph after it', paragraph(shown('One.')) + paragraph(hidden('<!-- c -->') + shown('Text')), 'One.\n\n<!-- c -->\n\nText', ['One.', 'Text']],
     ['the paragraph after it, over lines, the first an embed', paragraph(shown('One.')) + paragraph(hidden('<!-- embed: t.csv\nonce done -->') + shown('Text')), 'One.\n\n<!-- embed: t.csv\nonce done -->\n\nText', ['One.', 'Text']],
     ['one over lines after it, itself with an empty one at its end', paragraph(shown('One.')) + paragraph(hidden('<!-- c <!-->') + hidden('<!-- d\nb -->')), 'One.\n\n<!-- c <!-->\n\n<!-- d\nb -->', ['One.']],
+    ['a paragraph after it that starts with a line break, itself ending in three hyphens', paragraph(shown('One.')) + paragraph(hidden('<!-- c --->') + '<w:r><w:br/></w:r>' + shown('Text')), 'One.\n\n<br><!-- c - -->Text', ['One.', 'Text']],
+    ['one after it that a line break is before, itself ending in three hyphens', paragraph(shown('One.')) + paragraph(hidden('<!-- c --->') + '<w:r><w:br/></w:r>' + hidden('<!-- d -->')), 'One.\n\n<br><!-- c - --><!-- d -->', ['One.']],
     ['the paragraph after it, with a blank line in it', paragraph(hidden('<!-- a\n\nb -->') + shown('Text ') + hidden('<!-- c -->') + shown('more')), '<!-- a\n\nb -->\n\nText <!-- c -->more', ['Text more']],
     ['another over lines, and to text', paragraph(hidden('<!-- a -->') + hidden('<!-- b\nc -->') + shown('Text')), '<!-- a -->\n\n<!-- b\nc -->\n\nText', ['Text']],
     ['an equation', paragraph(hidden('<!-- c -->') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + shown(' is y')), '<!-- c -->\n\n$x$ is y', ['x is y']],
