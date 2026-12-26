@@ -18660,12 +18660,16 @@ function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Com
       return readFieldParagraph(markdown, local.breaks);
     };
     // Stand in for a field without changing whether it fits on a heading's
-    // line (headingEquationMarkdown), or how its comment goes around it.
-    const expected = read(items.map(item => form(item, true, (text, math) => {
-      if (!math) return /-?@[^\s,]+/.exec(text)?.[0] ?? '@x';
-      if (item.type === 'math' && item.display && /[\r\n$%]/.test(text)) return 'x\ny';
-      return item.type === 'math' && item.commentIds?.size && text.includes('==}') ? 'x==}' : 'x';
-    })));
+    // line (headingEquationMarkdown), how its comment goes around it, or
+    // whether it takes a highlight, which keeps it apart from one beside it.
+    const expected = read(items.map(item => {
+      const standIn = form(item, true, (text, math) => {
+        if (!math) return /-?@[^\s,]+/.exec(text)?.[0] ?? '@x';
+        if (item.type === 'math' && item.display && /[\r\n$%]/.test(text)) return 'x\ny';
+        return item.type === 'math' && item.commentIds?.size && text.includes('==}') ? 'x==}' : 'x';
+      });
+      return standIn.type === 'math' ? { ...standIn, highlight: highlightColorOf(item) } : standIn;
+    }));
     let chosen = items;
     forms: for (const write of [undefined, oneLine, plainField]) {
       for (const escape of canEscape ? [false, true] : [false]) {
