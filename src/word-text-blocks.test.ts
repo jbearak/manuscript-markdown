@@ -797,7 +797,7 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
     expect((await convertDocx(await exported(map))).markdown).toBe(map);
   }
   // Whatever the amount, or where its $ and one in the text hide the citation
-  for (const [text, amount] of [['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'at $5/day'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'US$5–10'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'A$5k'], ['Costs ($/day) use [@a, AMOUNT] and ![Map](s.png), so', '$5–$10']]) {
+  for (const [text, amount] of [['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'at $5/day'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'p. US$5–10'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'in A$5k'], ['Costs ($/day) use [@a, AMOUNT] and ![Map](s.png), so', 'at $5–$10']]) {
     const map = text.replace('AMOUNT', () => amount) + '\n' + MATH + '\nC=5d\n' + MATH;
     expect((await convertDocx(await exported(map + ' in US$.\n'))).markdown).toStartWith(map);
   }
