@@ -278,15 +278,20 @@ describe('display math in a heading', () => {
   });
 
   // Which Markdown reads as a line end, so on the heading's line it ended
-  // the heading in the equation. After the heading, import writes it as one
+  // the heading in the equation. After the heading, import writes it as it
+  // is, and export reads it as a line end, as on main, so it comes back
+  // once as one
   it.each([
-    ['a carriage return', 'x&#13;y'],
-    ['a carriage return and a line feed', 'x&#13;&#10;y'],
-  ])('keeps an equation holding %s out of the heading\'s line', async (_name, text) => {
+    ['a carriage return', 'x&#13;y', 'x\ry'],
+    ['a carriage return and a line feed', 'x&#13;&#10;y', 'x\r\ny'],
+  ])('keeps an equation holding %s out of the heading\'s line', async (_name, text, latex) => {
     const back = await fromWord('# **XX**\n', xml => xml.replace(bold, () => equation.replace('>x<', '>' + text + '<')));
-    expect(back).toBe('# \n\n' + fence + '\nx\ny\n' + fence + '\n');
-    expect(await roundTrip(back)).toBe(back);
-    expect(await paragraphs(await roundTrip(back))).toEqual(await paragraphs(back));
+    expect(back).toBe('# \n\n' + fence + '\n' + latex + '\n' + fence + '\n');
+    const next = await roundTrip(back);
+    expect(next).toBe('# \n\n' + fence + '\nx\ny\n' + fence + '\n');
+    expect(await roundTrip(next)).toBe(next);
+    expect(await paragraphs(next)).toEqual(await paragraphs(back));
+    expect(await paragraphs(await roundTrip(next))).toEqual(await paragraphs(back));
   });
 
   // Export writes the space before an equation after text in the heading's

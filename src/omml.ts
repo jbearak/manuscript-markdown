@@ -4,7 +4,6 @@
 // already contain literal characters (e.g. &amp; → &).
 
 import { creditAfterChangeAt, markedRevisionHeader, placeRevisionHeaders, REVISION_MARKS_RE, sameCredit } from './revision-metadata';
-import { normalizeNewlines } from './newlines';
 import { symbolFontCharacter } from './symbol-font';
 import { xmlOn } from './xml-elements';
 import { wordNumbersTag } from './latex-to-omml';
@@ -1838,8 +1837,7 @@ export function ommlToLatex(children: XmlNode[], display = false): string {
     const latex = trimPart(ommlChildrenToLatex(children));
     // Each change's credit after it, and a group after a change with none
     // that would read as one kept a group (see placeRevisionHeaders)
-    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex))
-      : normalizeNewlines(escapeDollars(placeRevisionHeaders(latex, 'math')));
+    return partDepth > 1 ? beforeCloser(apartFromMarkup(latex)) : escapeDollars(placeRevisionHeaders(latex, 'math'));
   } finally {
     partDepth--;
     if (whole) highlightDepth--;
@@ -2068,19 +2066,15 @@ function beforeCloser(latex: string): string {
 /** Whether the last line of `latex` ends in a comment: has a % after no
  *  backslash or an even run of them, as \\% has, but not \% */
 export function endsInLatexComment(latex: string): boolean {
-  return latexCommentStart(latex, latex.lastIndexOf('\n') + 1) < latex.length;
-}
-
-/** Where the comment in `latex`'s line from `from` starts, or its length */
-export function latexCommentStart(latex: string, from = 0): number {
-  for (let at = from; at < latex.length; at++) {
+  const lineStart = latex.lastIndexOf('\n') + 1;
+  for (let at = lineStart; at < latex.length; at++) {
     const char = latex.charCodeAt(at);
     if (char === 0x5C) at++;
-    else if (char === 0x25) return at;
+    else if (char === 0x25) return true;
     // A change's credit, whose % escapes are its name's
     else if (char === 0x7B) at = Math.max(at, creditAfterChangeAt(latex, at) - 1);
   }
-  return latex.length;
+  return false;
 }
 
 /** `parts`, an environment's rows or a row's cells, joined by `separator`,

@@ -134,7 +134,7 @@ describe('table number formatting', () => {
   test('formats grid table placeholder data', () => {
     const grid = preprocessGridTables('+-------+\n| 12.30 |\n+-------+');
     const result = formatTableNumbers(grid, { decimalMark: 'midpoint' });
-    const decoded = Buffer.from(result.output.split(GRID_TABLE_PLACEHOLDER_PREFIX)[1].split(' ')[0], 'base64').toString();
+    const decoded = Buffer.from(result.output.match(/MANUSCRIPT_GRID_TABLE:([^ ]+)/)![1], 'base64').toString();
     expect(decoded).toContain('12\u00b730');
   });
 
@@ -939,7 +939,7 @@ describe('table number formatting', () => {
     expect(mapped.sourceMap[0].sourceStart).toBe(0);
     expect(mapped.sourceMap[0].sourceEnd).toBe(grid.length);
     expect(mapped.output.slice(mapped.sourceMap[0].outputStart, mapped.sourceMap[0].outputEnd))
-      .toStartWith(GRID_TABLE_PLACEHOLDER_PREFIX);
+      .toStartWith('<!-- MANUSCRIPT_GRID_TABLE:');
 
     const duplicate = '```\n' + mapped.output + '\n```\n' + grid;
     const duplicateMap = preprocessGridTablesWithSourceMap(duplicate);
