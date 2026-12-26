@@ -1731,6 +1731,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
         afterText ??= after ? after.dollars() : '';
         // with formatting's delimiters between the runs, or not
         if (opensMath(i, '') || (afterText && opensMath(i, '\u0001'))) escaped.add(i);
+        else hasDollars = true;
       }
     }
     if (!escaped.has(i)) nearest = i;
@@ -5303,8 +5304,8 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
 }
 
 /** The start of an image, a chart or a video in HTML, or a tag with an address
- *  or a label in it, as a link around an icon has */
-const MEDIA_TAG_RE = /<(?:(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?:href|src|data(?:-[\w-]+)?|aria-label|alt|title|value)\s*=\s*["']?[^\s"'>])/i;
+ *  or a label in it, as a link around an icon has, or an image as its style */
+const MEDIA_TAG_RE = /<(?:(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?:href|src|data(?:-[\w-]+)?|aria-label|alt|title|value|background)\s*=\s*(?:["']\s*)?[^\s"'>]|[a-z][^<>]*\burl\()/i;
 
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
@@ -18056,12 +18057,17 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: 
   return { shown: shown.join('').replace(/\s+/g, '').replace(/(?:\0math)+/g, '\0math').replace(/\0heading\0paragraph(?=\0math)/g, '\0heading'), blocks: blocks.join(), files: [...times].map(([file, count]) => count + ' ' + file).join('\n'), fields, equations };
 }
 
+/** Whether both are of papers that read alike, or `read` with as many as
+ *  `more` equations more */
+const isSame = (read: ReturnType<typeof fieldsRead>, expected: ReturnType<typeof fieldsRead>, more = 0): boolean => read.shown === expected.shown && read.files === expected.files
+  && read.equations <= expected.equations + more && (more > 0 || read.equations === expected.equations);
+
 const fieldKey = (text: string) => text.replace(/[\s{}\\[\]]+/g, '');
 
 /** Whether each $ of the text's is escaped, not just one that would open math
  *  in its own text, as one can pair with a $ in a citation or an equation
- *  after it (see buildMarkdown) */
-let escapesDollars = false;
+ *  after it (see buildMarkdown), and whether the text has had any that isn't */
+let escapesDollars = false, hasDollars = false;
 
 /** The Markdown of a document's content, its body and notes, as import
  *  writes it. Each paragraph that takes a form main doesn't write (see
@@ -18073,7 +18079,8 @@ let escapesDollars = false;
  *  and where it reads otherwise than with nothing odd in them, as with an
  *  image or an embed in it, those that don't read as themselves are written
  *  as plain text of theirs (see plainFieldText), and all of them where that
- *  isn't it */
+ *  isn't it. And where a $ of the text's pairs with one past it, over a
+ *  citation, an equation or an image, each is escaped */
 export function buildMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2]): string {
   const write = () => {
     const fallback = new Set<number>();
@@ -18081,7 +18088,18 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     return placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, '');
   };
   const fields = oddFields(content, options?.notes?.map.values() ?? []);
-  if (fields.length === 0) return write();
+  if (fields.length === 0) {
+    hasDollars = false;
+    const written = write();
+    if (!hasDollars) return written;
+    try {
+      escapesDollars = true;
+      const escaped = write();
+      return escaped === written || isSame(fieldsRead(written, options?.breaks), fieldsRead(escaped, options?.breaks)) ? written : escaped;
+    } finally {
+      escapesDollars = false;
+    }
+  }
   const set = ({ item }: OddField, text: string[]) => { if (item.type === 'math') item.latex = text[0]; else item.pandocKeys = text; };
   const writeWith = (form: (field: OddField) => string[]) => {
     for (const field of fields) set(field, form(field));
@@ -18115,10 +18133,9 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   };
   // An equation with changes in it reads as several, `parts` more than its
   // one in all, which `shown` has as one, and so would one that a $ in its
-  // comment splits
-  const parts = [...isTracked].reduce((sum, { item, text }) => sum + Math.max(0, fieldsRead(item.type === 'math' && item.display ? '$' + '$\n' + text[0] + '\n$' + '$' : '$' + text[0] + '$').equations - 1), 0);
-  const isSame = (read: ReturnType<typeof fieldsRead>, expected: ReturnType<typeof fieldsRead>) => read.shown === expected.shown && read.files === expected.files
-    && read.equations <= expected.equations + parts && (parts > 0 || read.equations === expected.equations);
+  // comment splits, which goes here
+  const withoutDollars = (latex: string) => latex.replace(/\\?\$/g, '');
+  const parts = [...isTracked].reduce((sum, { item, text }) => sum + Math.max(0, fieldsRead(item.type === 'math' && item.display ? '$' + '$\n' + withoutDollars(text[0]) + '\n$' + '$' : '$' + withoutDollars(text[0]) + '$').equations - 1), 0);
   // How plain each goes at most: one with changes in it only as far as it
   // keeps them, at first, as another that isn't yet plain can hide it
   let mostTracked = 2;
@@ -18130,7 +18147,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     for (const field of fields) plain.set(field, 0);
     for (let round = 1; ; round++) {
       const markdown = writeWith(form), read = fieldsRead(markdown, options?.breaks);
-      if (isSame(read, expected)) return markdown;
+      if (isSame(read, expected, parts)) return markdown;
       if (round === 1 && read.files === expected.files) asTheyAre ??= markdown;
       const left = fields.filter(field => plain.get(field)! < most(field));
       if (left.length === 0) {
@@ -18176,23 +18193,17 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   };
   for (const field of fields) plain.set(field, 0);
   const written = writeWith(form), asWritten = fieldsRead(written, options?.breaks);
-  let expected = readWith(standIn);
-  if (isSame(asWritten, expected)) return written;
-  // Where one reads as none even with nothing odd in it, a $ of the text's can
-  // pair with one past it, so the paper it's compared with reads wrong itself.
-  // Then each $ of the text's is escaped, where that has more of them read, but
-  // where the paper as main writes it reads so, as one whose $5 keeps a $
-  // before it apart from the next
-  const hidden = lostOf(fields, standIn).length;
+  // What the paper is to read as: with nothing odd in its fields, and each $ of
+  // the text's escaped, as one can pair with one past it, whatever is between.
+  // Where the escapes change nothing they aren't written, nor where the paper
+  // as main writes it reads so, as one whose $5 keeps a $ before it apart from
+  // the next
+  const unescaped = writeWith(standIn);
   try {
-    if (hidden > 0) {
-      escapesDollars = true;
-      if (lostOf(fields, standIn).length < hidden) {
-        expected = readWith(standIn);
-        if (isSame(asWritten, expected)) return written;
-      } else escapesDollars = false;
-    }
-    return settled(expected);
+    escapesDollars = true;
+    const escaped = writeWith(standIn), expected = fieldsRead(escaped, options?.breaks);
+    if (escaped === unescaped || isSame(fieldsRead(unescaped, options?.breaks), expected)) escapesDollars = false;
+    return isSame(asWritten, expected, parts) ? written : settled(expected);
   } finally {
     escapesDollars = false;
   }
