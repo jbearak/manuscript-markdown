@@ -6283,17 +6283,32 @@ function changesOnOneLine(text: string): string {
 /** Whether inline Markdown reads the hidden comments of `items`, a
  *  paragraph's from the first on, or a `heading`'s, whole as they are, with
  *  an x for each word it shows. A CriticMarkup span can start in one and end
- *  in another, or at an ==} or <<} of the text, which import doesn't escape,
- *  and export reads the lines between as one */
-function readsAsTheyAre(items: ContentItem[], heading = false): boolean {
+ *  in another, at an ==} or <<} of the text, which import doesn't escape, or
+ *  with a tracked change or, but with IDs (`withIds`), a comment's range,
+ *  whose closers import writes, and export reads the lines between as one */
+function readsAsTheyAre(items: ContentItem[], heading = false, withIds = false): boolean {
   let text = heading ? '# x' : 'x';
   const payloads: Array<[number, number]> = [];
+  const revisionOf = (item: ContentItem | undefined) => item && 'revision' in item ? item.revision : undefined;
+  const idsOf = (item: ContentItem | undefined) => !withIds && item && 'commentIds' in item && item.commentIds?.size ? [...item.commentIds].sort().join() : '';
+  // Whether a deletion and the insertion after it are a substitution
+  let substitutes = false;
   for (const [k, item] of items.entries()) {
     if (item.type === 'math' && item.display) break;
-    const from = text.length;
-    text += item.type === 'html_comment' ? markdownComment(item.text, items[k + 1]?.type === 'html_comment')
-      : item.type === 'text' ? item.text.replace(/\S+/g, word => 'x' + (word.match(/(?:==|<<)\}/g) ?? []).join('')) : 'x';
-    if (item.type === 'html_comment') payloads.push([from, text.length]);
+    const revision = revisionOf(item), next = revisionOf(items[k + 1]), ids = idsOf(item);
+    if (ids && ids !== idsOf(items[k - 1])) text += '{==';
+    if (item.type === 'html_comment') {
+      const from = text.length;
+      text += markdownComment(item.text, items[k + 1]?.type === 'html_comment');
+      payloads.push([from, text.length]);
+    } else {
+      const word = item.type === 'text' ? item.text.replace(/\S+/g, word => 'x' + (word.match(/(?:==|<<)\}/g) ?? []).join('')) : 'x';
+      const before = substitutes;
+      substitutes = revision?.type === 'deletion' && next?.type === 'addition' && sameCredit(next, revision) && !ids && !idsOf(items[k + 1]);
+      text += !revision ? word : (before ? '~>' : substitutes ? '{~~' : revision.type === 'addition' ? '{++' : '{--') + word
+        + (before ? '~~}' : substitutes ? '' : revision.type === 'addition' ? '++}' : '--}');
+    }
+    if (ids && ids !== idsOf(items[k + 1])) text += '==}{>>x<<}';
   }
   const read = changesOnOneLine(text + 'x');
   return readsCommentsInline(read, payloads.map(([from, to]) => read.slice(from, to)), false, heading);
@@ -6327,7 +6342,7 @@ export function breaksParagraph(line: string): boolean {
   // The whitespace after a rule's last character goes to that character's
   // own [ \t]*, not to one after the group too, which would try each split
   // of it between the two, in time in the square of its length
-  return startsBlockLine(line) || /^[ \t]{0,3}(?:=+[ \t]*|-+[ \t]*|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+  return startsBlockLine(line) || /^[ \t]{0,3}(?:=+[ \t]*|-+[ \t]*|(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
 }
 
 /** A paragraph's Markdown, `text`, with each line of its hidden comments
@@ -6470,7 +6485,15 @@ function markdownComment(text: string, beforeComment = false, cell = false): str
  *  goes with it. */
 function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[] {
   const ended = browser ? (text: string) => /^\s*<!--(?:-?>|[\s\S]*?--!?>)/.test(text)
-    : (text: string) => text.includes('-->', text.lastIndexOf('<!--') + 4) || /^\s*<!---?>\s*$/.test(text);
+    : (text: string) => {
+      // Each comment in it, to the end of the last
+      for (let at = text.indexOf('<!--'), close: number; at !== -1; at = text.indexOf('<!--', close)) {
+        const empty = /^-?>/.exec(text.slice(at + 4, at + 6));
+        close = empty ? at + 4 + empty[0].length : text.indexOf('-->', at + 4) + 3;
+        if (close === 2) return false;
+      }
+      return true;
+    };
   const end = browser ? /--!?>/ : /-->/;
   const out: ContentItem[] = [];
   let joined = false;
@@ -13783,7 +13806,7 @@ function renderInlineRangeWithIds(
   // Whether inline Markdown hides the paragraph's comments as they are,
   // read once, where one would go otherwise
   let hiddenAsTheyAre: boolean | undefined;
-  const asTheyAre = () => hiddenAsTheyAre ??= readsAsTheyAre(segment.slice(startIndex, segmentEnd), opts?.heading && !isInParagraphMath(segment[startIndex - 1]));
+  const asTheyAre = () => hiddenAsTheyAre ??= readsAsTheyAre(segment.slice(startIndex, segmentEnd), opts?.heading && !isInParagraphMath(segment[startIndex - 1]), true);
   const keptHidden = (comment: string, i: number) => {
     const kept = keepCommentHidden(comment, opts?.heading, segment[i + 1]?.type === 'html_comment');
     return kept !== comment && asTheyAre() ? comment : kept;
@@ -17315,7 +17338,8 @@ function withCommentsApart(items: ContentItem[], inNote = false): ContentItem[] 
     for (let comment = content[next]; comment?.type === 'html_comment' && [...comment.commentIds].every(id => idsBefore.has(id)); comment = content[++next]) {
       if (next > first && onItsLine && comment.text.includes('\n')) starts.push(next);
       onItsLine = !/\n[ \t]*$/.test(comment.text);
-      directive ||= comment.text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !!parseEmbedDirective(part + '-->'));
+      // An embed over lines is a comment to export
+      directive ||= comment.text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
     }
     let shown = next;
     for (let item = content[shown]; item?.type === 'text' && /^[ \t]*$/.test(item.text); item = content[++shown]);

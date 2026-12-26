@@ -52,6 +52,7 @@ describe('a hidden comment', () => {
     ['after a space, with a table in it', paragraph(shown(' ') + hidden('<!-- one\n\nb | c\n--|--\n-->') + shown('Text')), '&#32;<!-- one\nb | c\n    --|--\n-->Text', [' Text']],
     ['joined to a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n\n- two\nthree -->') + shown(' more') + '</w:p>', '# Text<!-- one - two three --> more', ['Text more']],
     ['after a paragraph break a tracked change deletes at a heading\'s end', '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + shown('Text') + '</w:p>' + paragraph(hidden('<!-- one\ntwo -->') + shown('Next')), '# Text{--\n\n--}<!-- one two -->Next', ['Text', 'Next']],
+    ['with a line of dashes and spaces', paragraph(shown('Text') + hidden('<!-- a  b\n\n--  --\n1  2 -->')), 'Text<!-- a  b\n    --  --\n1  2 -->', ['Text']],
     // Which inline Markdown reads on past
     ['ending in three hyphens', paragraph(shown('Text') + hidden('<!--- one\ntwo --->')), 'Text<!--- one\ntwo - -->', ['Text']],
     ['ending in three hyphens in a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n---->') + '</w:p>', '# Text<!-- one -- -->', ['Text']],
@@ -78,6 +79,8 @@ describe('a hidden comment', () => {
   // Which starts an HTML block in Markdown, so export showed it with the text
   test.each([
     ['the paragraph after it', paragraph(shown('One.')) + paragraph(hidden('<!-- c -->') + shown('Text')), 'One.\n\n<!-- c -->\n\nText', ['One.', 'Text']],
+    ['the paragraph after it, over lines, the first an embed', paragraph(shown('One.')) + paragraph(hidden('<!-- embed: t.csv\nonce done -->') + shown('Text')), 'One.\n\n<!-- embed: t.csv\nonce done -->\n\nText', ['One.', 'Text']],
+    ['one over lines after it, itself with an empty one at its end', paragraph(shown('One.')) + paragraph(hidden('<!-- c <!-->') + hidden('<!-- d\nb -->')), 'One.\n\n<!-- c <!-->\n\n<!-- d\nb -->', ['One.']],
     ['the paragraph after it, with a blank line in it', paragraph(hidden('<!-- a\n\nb -->') + shown('Text ') + hidden('<!-- c -->') + shown('more')), '<!-- a\n\nb -->\n\nText <!-- c -->more', ['Text more']],
     ['another over lines, and to text', paragraph(hidden('<!-- a -->') + hidden('<!-- b\nc -->') + shown('Text')), '<!-- a -->\n\n<!-- b\nc -->\n\nText', ['Text']],
     ['an equation', paragraph(hidden('<!-- c -->') + '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' + shown(' is y')), '<!-- c -->\n\n$x$ is y', ['x is y']],
@@ -282,6 +285,9 @@ describe('a hidden comment', () => {
     'a <!-- {==b\n\nc --> d ==} e\n',
     'a <!-- {>>b\n\nc --> **d <<} e**\n',
     '# a <!-- {++b --> d <!-- e++} -->\n',
+    'a <!-- {++b\n\nc --> d {++e++} f\n',
+    'a <!-- {~~b\n\nc --> d {~~e~>g~~} f\n',
+    'a <!-- {==b\n\nc --> d {==e==}{>>n<<} f\n',
     '> a <!-- {++b\n>\n> c --> d <!-- e++} -->\n',
     // On the line of an equation, where a line after it starts no block
     MATH + '\nx\n' + MATH + '&#32;<!-- c\n2. d --> e\n',
