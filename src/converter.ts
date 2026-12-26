@@ -12694,7 +12694,8 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     { offsets: cached.offsets, items: cached.items, at: start - cached.first });
 }
 
-/** Whether a > is in each item of a segment or after it in its paragraph */
+/** Whether a > is in each item of a segment or after it in its paragraph.
+ *  Not in a heading's, whose display math goes after the heading */
 function tagEndsFrom(segment: ContentItem[]): Uint8Array {
   let ends = tagEndsBySegment.get(segment);
   if (ends?.length !== segment.length) {
@@ -12704,6 +12705,12 @@ function tagEndsFrom(segment: ContentItem[]): Uint8Array {
       if (endsInlineRange(item)) continue;
       ends[k] = (item.type === 'math' ? item.latex : item.type === 'text' ? item.text : '').includes('>') ? 1 : ends[k + 1] ?? 0;
     }
+    const of = ends;
+    let inHeading = false;
+    segment.forEach((item, k) => {
+      if (item.type === 'para') inHeading = !!item.headingLevel;
+      else if (inHeading) of[k] = 0;
+    });
   }
   return ends;
 }
