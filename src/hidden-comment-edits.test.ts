@@ -754,7 +754,14 @@ describe('a hidden comment', () => {
     for (const start of ['', '- ', '1. ', '> ', '> [!NOTE]\n> ', '# ', 'One\\\n', 'Study.[^1]\n\n[^1]: ']) {
       const paper = start + '**<!-- check -->Results.** Mortality fell.\n', part = start.startsWith('Study') ? 'word/footnotes.xml' : undefined;
       const unedited = await edited(paper, undefined, xml => xml);
-      for (const breaks of [BREAK, BREAK.repeat(2), BREAK + ' ' + BREAK]) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks), part)).toBe(unedited);
+      for (const breaks of [BREAK, BREAK.repeat(2), BREAK + ' ' + BREAK, BREAK + '    ']) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks), part)).toBe(unedited);
+    }
+  });
+
+  test('with whitespace typed before it in a run of its own stays as it was', async () => {
+    for (const typed of ['<w:br/>', '<w:tab/>', '<w:t xml:space="preserve">  </w:t>', '<w:br/><w:tab/>']) for (const paper of ['Rates <!-- check --> fell.\n', '- <!-- check -->Rates fell.\n', '<!-- check -->\n\nRates fell.\n']) {
+      const split = (xml: string) => xml.replace(/<w:r>(<w:rPr>(?:(?!<\/w:rPr>)[^])*<w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr>)<w:t(?: [^>]*)?>(\u200B+)(?=&lt;!-- check)/, (_all, props: string, marks: string) => '<w:r>' + props + '<w:t>' + marks + '</w:t></w:r><w:r>' + props + typed + '</w:r><w:r>' + props + '<w:t xml:space="preserve">');
+      expect(await edited(paper, undefined, split)).toBe(await edited(paper, undefined, xml => xml));
     }
   });
 

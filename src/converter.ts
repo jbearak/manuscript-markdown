@@ -6625,10 +6625,10 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     return;
   }
   // Spaces and line breaks before a <!-- to come, or ZWSPs before those, in
-  // many runs, unread
+  // many runs, unread. One typed in a run of its own is none of the comment's
   if (pending?.isSpace && pending.at === target.length && (/^\s+$/.test(runText) || pending.isSpace === 'marks' && /^\u200B+$/.test(runText))) {
-    pending.text += runText;
-    if (!runText.startsWith('\u200B')) pending.isSpace = 'spaces';
+    if (runText.startsWith('\u200B')) pending.text += runText;
+    else pending.isSpace = 'spaces';
     pendingHiddenText.set(target, pending);
     return;
   }
@@ -17596,7 +17596,7 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
   content.forEach((item, k) => {
     if (isAtStart && item.type === 'html_comment' && /^\s*\n[ \t]*<!--/.test(item.text) && goesOnFrom(content, k + 1)) {
       if (content === items) content = items.slice();
-      content[k] = { ...item, text: item.text.replace(/^\s*\n(?=[ \t]*<!--)/, '') };
+      content[k] = { ...item, text: item.text.trimStart() };
     }
     isAtStart = isStructuralBoundaryItem(item) ? item.type !== 'para' || !item.isCodeBlock : item.type === 'text' && (/\n[ \t]*$/.test(item.text) || isAtStart && /^[ \t]*$/.test(item.text));
   });
