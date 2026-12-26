@@ -533,6 +533,20 @@ describe('a hidden comment', () => {
     }
   });
 
+  const runOf = (text: string) => new RegExp('<w:r>(?:(?!<w:r>)[^])*?&lt;!-- ' + text + ' --&gt;</w:t></w:r>');
+  test.each<[string, string, string | undefined, (xml: string) => string, (paper: string) => string]>([
+    ['cut and pasted at the end of an earlier paragraph', 'Methods.\n\nSample.\n<!-- a -->\nResults.\n\n\n\n<!-- b -->\n\nBy year.\n\n<!-- c -->\n\nEnd.\n',
+      undefined, xml => { const run = runOf('c').exec(xml)![0]; return xml.replace(run, '').replace('>Methods.</w:t></w:r>', end => end + run); }, paper => paper.replace('<!-- c -->\n\n', '').replace('Methods.', '$&<!-- c -->')],
+    ['joined to the paragraph of the next one', 'Methods.\n\n<!-- check dates -->\n\n<!-- ask Jane -->\n\nResults.\n<!-- Table 2 -->\nBy year.\n\n\n\n<!-- cut? -->\n\nEnd.\n',
+      'ask Jane', xml => xml, paper => paper.replace('dates -->\n\n', 'dates -->')],
+    ['joined to text', 'A.\n\n<!-- a -->\n\nB.\n<!-- b -->\nC.\n\n\n<!-- c -->\nD.\n', ' a ', xml => xml, paper => paper.replace('A.\n\n', 'A.')],
+    ['that others have the text of, joined to text', 'A.\n\n<!-- T -->\n\nB.\n<!-- T -->\nC.\n\n\n<!-- T -->\nD.\n', ' T ', xml => xml, paper => paper.replace('A.\n\n', 'A.')],
+    ['deleted', 'A.\n<!-- a -->\nB.\n\n\n<!-- b -->\nC.\n\n<!-- c -->\n\nD.\n', undefined, xml => xml.replace(runOf('a'), ''), paper => paper.replace('\n<!-- a -->\n', '\n\n')],
+    ['pasted again at the end', 'A.\n<!-- a -->\nB.\n\n\n<!-- b -->\nC.\n\nD.\n', undefined, xml => xml.replace('>D.</w:t></w:r>', end => end + runOf('a').exec(xml)![0]), paper => paper.replace('D.', '$&<!-- a -->')],
+  ])('%s leaves the blank lines of the others as they were', async (_what, paper, joined, edit, after) => {
+    expect(await edited(paper, joined, edit)).toBe(after(paper));
+  });
+
   test('in a block with text between two, which only comments share a paragraph with, stays hidden', async () => {
     const block = '<!-- was: --> Rates fell. <!-- cut -->', after = '<!-- hc:\n- which year? -->';
     const joined = '<!-- was: Rates fell. cut --><!-- hc: - which year? -->';

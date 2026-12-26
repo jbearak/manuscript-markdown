@@ -46,6 +46,7 @@ import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTI
 import { htmlTagEnd, isWholeComment, outsideHiddenComments } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
+import { commentKey } from './md-to-docx-custom-props';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
 import { cellParagraphMarkAt, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
 import { publicStyleNameForZoteroId, zoteroStyleIdForName } from './csl-loader';
@@ -5461,6 +5462,20 @@ export async function extractFrontmatterBlankLines(data: Uint8Array | JSZip): Pr
     }
   }
   return null;
+}
+
+/** What each comment export numbered is found by, by its number (see
+ *  commentKey), or null in a file exported before it stored them, or one with
+ *  no blank lines stored */
+export async function extractHtmlCommentKeys(data: Uint8Array | JSZip): Promise<string[] | null> {
+  const json = await extractChunkedCustomProp(data, 'MANUSCRIPT_HTML_COMMENT_KEYS_');
+  if (!json) return null;
+  try {
+    const keys: unknown = JSON.parse(json);
+    return Array.isArray(keys) && keys.every(key => typeof key === 'string') ? keys : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function extractHtmlCommentAfterGapMapping(data: Uint8Array | JSZip): Promise<Map<number, number> | null> {
@@ -18172,7 +18187,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; htmlCommentKeys?: readonly string[] | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -19056,19 +19071,22 @@ function buildMarkdownOnce(
   const htmlCommentGaps = options?.htmlCommentGaps;
   const htmlCommentAfterGaps = options?.htmlCommentAfterGaps;
   let htmlCommentIndex = 0;
-  // The texts of the numbered comments that are still paragraphs of their
-  // own, no heading or list item an edit joined one to, of which one in a
-  // paragraph's text is a copy pasted there, as it's
-  // more likely than a second paragraph of the same comment
-  const ownNumbered = new Set<string>();
-  mergedContent.forEach((item, k) => {
-    const para = mergedContent[k - 1];
-    if (item.type !== 'html_comment' || !item.counted || !isMarkdownBlockEdge(para) || para?.type === 'math'
-      || para?.type === 'para' && (para.headingLevel || para.listMeta || para.isCodeBlock || para.blockquoteLevel)) return;
-    let next = k + 1;
-    for (let after = mergedContent[next]; after && (after.type === 'html_comment' || isBlankText(after)); after = mergedContent[++next]);
-    if (isMarkdownBlockEdge(mergedContent[next]) && mergedContent[next]?.type !== 'math') ownNumbered.add(item.text);
-  });
+  // The numbers of the comments export numbered, by what finds each (see
+  // commentKey), as an edit in Word can move or copy one, or join it to text
+  const commentNumbers = new Map<string, number[]>();
+  options?.htmlCommentKeys?.forEach((key, number) => { (commentNumbers.get(key) ?? commentNumbers.set(key, []).get(key)!).push(number); });
+  // The number of a comment, the next with its text after the last, or else
+  // the last before it, or the next one where none has its text
+  const numberOf = (text: string): number => {
+    const numbers = commentNumbers.size > 0 ? commentNumbers.get(commentKey(text)) : undefined;
+    if (!numbers) return htmlCommentIndex;
+    let low = 0, high = numbers.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (numbers[mid] < htmlCommentIndex) low = mid + 1; else high = mid;
+    }
+    return numbers[low];
+  };
   let lastRenderedHtmlCommentIndex: number | undefined;
   // Whether that comment went in ID syntax, a paragraph (see where it is set)
   let lastHtmlCommentIsParagraph = false;
@@ -20380,9 +20398,9 @@ function buildMarkdownOnce(
     const solid = items.filter(entry => entry.type !== 'text' || /[^ \t]/.test(entry.text));
     const ownComments = items.map((entry, k) => entry.type === 'text' ? entry.text
       : entry.type === 'html_comment' ? markdownComment(entry.text, items[k + 1]?.type === 'html_comment') : '').join('').trim();
-    // The comments export numbered, which an edit in Word may have joined to
-    // the paragraph's text, or to one another, but no copy of one
-    const numbered = items.filter(entry => entry.type === 'html_comment' && entry.counted && !ownNumbered.has(entry.text)).length;
+    // The numbers of the comments export numbered, which an edit in Word may
+    // have joined to the paragraph's text, or to one another
+    const numbers = items.flatMap(entry => entry.type === 'html_comment' && entry.counted ? [numberOf(entry.text)] : []);
     if (amongOwnComments && solid[0]?.type === 'html_comment' && solid[solid.length - 1].type === 'html_comment'
       && items.every(entry => entry.type !== 'text' || !/[\n\r]/.test(entry.text))
       && /^[ \t]*(?:\{#[^}\s]+\})*<!--/.test(textOut) && endsWithComment(textOut)
@@ -20400,7 +20418,11 @@ function buildMarkdownOnce(
       lastHtmlCommentIsParagraph = paragraph || rendered.deferredComments.some(body => body.startsWith('\n'));
       const first = solid[0];
       const counted = !(first.type === 'html_comment' && first.counted === false);
-      const storedGap = counted ? htmlCommentGaps?.get(htmlCommentIndex) : undefined;
+      // The first from the last one's on, and those that follow it here, as
+      // joined to it, not one moved or copied there
+      let commentNumber = numbers.length === 0 ? htmlCommentIndex : -maxOf(numbers.map(number => number < htmlCommentIndex ? -Infinity : -number));
+      if (commentNumber === Infinity) commentNumber = maxOf(numbers);
+      const storedGap = counted ? htmlCommentGaps?.get(commentNumber) : undefined;
       // A blank line, where export stored none
       if (output.length === 0) documentStartCommentGap = storedGap ?? 1;
       if (output.length > 0) {
@@ -20447,10 +20469,12 @@ function buildMarkdownOnce(
         }
       }
       if (counted) {
-        htmlCommentIndex += Math.max(1, numbered);
-        lastRenderedHtmlCommentIndex = htmlCommentIndex - 1;
+        const joined = new Set(numbers);
+        while (joined.has(commentNumber + 1)) commentNumber++;
+        lastRenderedHtmlCommentIndex = commentNumber;
+        htmlCommentIndex = commentNumber + 1;
       }
-    } else htmlCommentIndex += numbered;
+    } else for (const number of numbers) if (number === htmlCommentIndex) htmlCommentIndex++;
     if (paragraphHeading) {
       // A run of # that ends a heading's text, after a space or tab or as
       // all of it, is its closing sequence to Markdown, which drops it
@@ -22720,6 +22744,7 @@ async function convertDocxWith(
     storedFieldOrder,
     storedFrontmatterLayout,
     htmlCommentAfterGapMapping,
+    htmlCommentKeys,
     sentinelGapMapping,
     styleBlockEdges,
     defaultTableColWidths,
@@ -22783,6 +22808,7 @@ async function convertDocxWith(
     storedFieldOrder: extractFrontmatterFieldOrder(zip),
     storedFrontmatterLayout: extractFrontmatterLayout(zip),
     htmlCommentAfterGapMapping: extractHtmlCommentAfterGapMapping(zip),
+    htmlCommentKeys: extractHtmlCommentKeys(zip),
     sentinelGapMapping: extractSentinelGapMapping(zip),
     styleBlockEdges: extractStyleBlockEdges(zip),
     defaultTableColWidths: extractDefaultTableColWidths(zip),
@@ -23181,6 +23207,7 @@ async function convertDocxWith(
     listIndent: storedListIndent ?? 'spaces',
     htmlCommentGaps: htmlCommentGapMapping,
     htmlCommentAfterGaps: htmlCommentAfterGapMapping,
+    htmlCommentKeys,
     sentinelGaps: sentinelGapMapping,
   };
   // The embeds' directives import writes, whose includes are the only live

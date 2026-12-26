@@ -2,6 +2,7 @@
 // reads back to write the Markdown as it was: Zotero's, and the layout, IDs
 // and spacing Word doesn't keep. Split out of md-to-docx.ts, whose header's
 // invariants hold here too.
+import { fingerprint } from './table-metadata';
 import { BibtexEntry } from './bibtex-parser';
 import type { DocxGenState, MdToken } from './md-to-docx';
 import { Frontmatter, type FrontmatterLayout, noteTypeToNumber, serializeFrontmatter } from './frontmatter';
@@ -354,9 +355,10 @@ export function isCommentsWithIds(token: MdToken): boolean {
 /** Assign sequential htmlCommentIndex to each HTML comment token, mark its
  *  first comment's run, which an edit in Word can join to text, and return
  *  maps from index → blankLinesBefore/After count (only for non-default values). */
-export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map<number, number>; afterGaps: Map<number, number> } {
+export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map<number, number>; afterGaps: Map<number, number>; keys: string[] } {
   const beforeGaps = new Map<number, number>();
   const afterGaps = new Map<number, number>();
+  const keys: string[] = [];
   let idx = 0;
   for (const token of tokens) {
     // Not one in a list item, which import writes after the item's indent
@@ -367,7 +369,9 @@ export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map
       || isCommentsWithIds(token);
     if (isHtmlComment) {
       token.htmlCommentIndex = idx;
-      token.runs.find(run => run.type === 'html_comment')!.counted = true;
+      const comment = token.runs.find(run => run.type === 'html_comment')!;
+      comment.counted = true;
+      keys.push(commentKey(comment.text));
       if (token.blankLinesBefore !== undefined && token.blankLinesBefore !== 1) {
         beforeGaps.set(idx, token.blankLinesBefore);
       }
@@ -377,7 +381,7 @@ export function annotateHtmlCommentIndices(tokens: MdToken[]): { beforeGaps: Map
       idx++;
     }
   }
-  return { beforeGaps, afterGaps };
+  return { beforeGaps, afterGaps, keys };
 }
 
 export function htmlCommentGapProps(gaps: Map<number, number>): CustomPropEntry[] {
@@ -387,6 +391,16 @@ export function htmlCommentGapProps(gaps: Map<number, number>): CustomPropEntry[
     mapping[String(index)] = count;
   }
   return chunkCustomProps('MANUSCRIPT_HTML_COMMENT_GAPS_', JSON.stringify(mapping));
+}
+
+/** What import finds a numbered comment's number by, for its blank lines, as
+ *  an edit in Word can move or copy it, or join it to text */
+export const commentKey = (text: string): string => fingerprint(text.replace(/[\s\u200B]+/g, ''));
+
+/** The keys of the comments export numbered, in order, where it stores the
+ *  blank lines of any */
+export function htmlCommentKeyProps(keys: readonly string[], ...gaps: Map<number, number>[]): CustomPropEntry[] {
+  return gaps.some(({ size }) => size > 0) ? chunkCustomProps('MANUSCRIPT_HTML_COMMENT_KEYS_', JSON.stringify(keys)) : [];
 }
 
 export function htmlCommentAfterGapProps(gaps: Map<number, number>): CustomPropEntry[] {

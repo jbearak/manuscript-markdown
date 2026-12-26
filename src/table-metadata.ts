@@ -77,7 +77,7 @@ export function tableFirstRowText(cells: string[]): string {
 }
 
 /** Text's length and hash, which tell it from other text in little room */
-function fingerprint(text: string): string {
+export function fingerprint(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return text.length + ':' + (hash >>> 0).toString(16);

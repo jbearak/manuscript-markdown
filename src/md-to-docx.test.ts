@@ -85,6 +85,7 @@ function makeState(): DocxGenState {
     consecutiveReplyParaIds: new Set(),
     htmlCommentGaps: new Map(),
     htmlCommentAfterGaps: new Map(),
+    htmlCommentKeys: [],
     listIndent: 'spaces',
     tableFontSizes: new Map(),
     tableFonts: new Map(),
