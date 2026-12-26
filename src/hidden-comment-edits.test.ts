@@ -75,6 +75,14 @@ describe('a hidden comment', () => {
     expect(await edited('Intro.\n\n<!-- a -->\n\n' + block + '\n', undefined, typed)).toBe('Intro.\n\n<!-- a -->\n\n' + back + '\n');
   });
 
+  test('keeps Enter inside it in a list item whose number is a tracked change', async () => {
+    const item = (id: number) => '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/><w:ins w:id="' + id + '" w:author="A" w:date="2024-01-01T00:00:00Z"/></w:numPr></w:pPr>';
+    const items = (enter: string) => edited('- Next.\n', undefined, xml => xml.replace(/<w:body>/, '$&' + item(91) + shown('Rates ') + hidden('<!-- Check') + enter + hiddenRun(' source -->') + shown(' fell.') + '</w:p>'));
+    const line = await items('<w:r>' + HIDDEN + '<w:br/></w:r>');
+    expect(line).toContain('- Rates <!-- Check\n   source --> fell.');
+    expect(await items('</w:p>' + item(92))).toBe(line);
+  });
+
   test('that ended takes in no hidden text left of a comment whose start a coauthor deleted', async () => {
     const paper = (second: string) => '1. <!-- Verify counts. -->\n2. ' + second + '\n3. Costs.\n';
     const start = (xml: string) => xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*\u2064<\/w:t><\/w:r>(?=(?:(?!<\/w:p>)[^])*Ann)/, '').replace(/\u200B+&lt;!-- Ann: /, 'Lee: ');

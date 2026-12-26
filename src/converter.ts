@@ -3206,7 +3206,8 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       hiddenParts(p, parts);
       const props = asXmlNodes(p.find(c => c['w:pPr'])?.['w:pPr']);
       const endsSection = props.some(c => c['w:sectPr']);
-      const ownStyle = JSON.stringify(props.filter(c => c['w:pStyle'] || c['w:numPr']));
+      // Without a tracked list number's change, which has an ID of its own
+      const ownStyle = JSON.stringify(props.flatMap(c => c['w:pStyle'] ? [c] : asXmlNodes(c['w:numPr']).filter(n => !n['w:ins'])));
       if (j === i) style = ownStyle;
       else {
         // Its hidden text up to what shows or a comment or picture of its own.
