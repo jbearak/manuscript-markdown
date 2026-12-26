@@ -12152,11 +12152,13 @@ function keylessCitationRun(item: ContentItem): ContentItem {
   };
 }
 
-/** Whether anything but empty text goes on in the paragraph after items[k] */
-function goesOnAfter(items: ContentItem[], k: number): boolean {
+/** Whether items[k], a hidden comment, is right before a link, but for empty
+ *  text, which each Word comment on it goes on over */
+function isBeforeLink(items: ContentItem[], k: number): boolean {
+  const item = items[k];
   let next = items[++k];
   while (next?.type === 'text' && next.text === '') next = items[++k];
-  return !isMarkdownBlockEdge(next);
+  return !!next && 'href' in next && next.href !== undefined && 'commentIds' in item && [...item.commentIds].every(id => next.commentIds.has(id));
 }
 
 /** `items` with an empty HTML comment, <!-- -->, between a citation whose key
@@ -12172,8 +12174,8 @@ function goesOnAfter(items: ContentItem[], k: number): boolean {
  *  <!--, another <! or a <? in the paragraph, as in a citation's text,
  *  which the comment would end. Nor before a link
  *  of its URL alone, which mostly goes without its [ (see bareLinkChoice).
- *  And without such a comment an edit in Word left at the start of a
- *  paragraph's text, or in code, which would show it, and the link as text. */
+ *  And without such a comment before a link that an edit in Word left at the
+ *  start of a paragraph's text, or in code, which would show both as text. */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
   // The citation right before the item, where it's such a one
@@ -12185,7 +12187,7 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   // Whether the item is in code
   let inCode = false;
   items.forEach((item, k) => {
-    if (item.type === 'html_comment' && item.text === '<!-- -->' && isPlain(item) && (inCode || isFirst && goesOnAfter(items, k))) {
+    if (item.type === 'html_comment' && item.text === '<!-- -->' && (inCode || isFirst) && isBeforeLink(items, k)) {
       apart ??= items.slice(0, k);
       return;
     }
@@ -14549,7 +14551,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
     for (const c of rowCells) {
       // space + content + space + |, but for the comments import adds (see
       // citationsApartFromLinks), which make no other table of it
-      width += 1 + getDisplayWidth(c.text.replaceAll('<!-- -->', '')) + 1 + 1;
+      width += 1 + getDisplayWidth(c.text.replace(/(?<=\])<!-- -->(?=[^\s`])/g, '')) + 1 + 1;
     }
     if (width > maxLineWidth) return null;
   }
