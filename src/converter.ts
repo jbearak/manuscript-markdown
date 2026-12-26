@@ -6239,7 +6239,7 @@ function withoutLongWordComments(markdown: string): string {
     }
     open.lastIndex = end + 3;
   }
-  return left < MOST_COMMENT_TEXT ? markdown : kept.join('') + markdown.slice(from);
+  return left <= MOST_COMMENT_TEXT ? markdown : kept.join('') + markdown.slice(from);
 }
 
 /** The text of a block of comments and between them, `block`, with a space
@@ -8266,6 +8266,9 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
  *  there's more. */
 const MOST_HIDDEN_TEXT = 10_000;
 
+// Where a link goes, in Markdown or HTML, not an image
+const LINK_TARGET_RE = /(?<!!)\[[^[\]]*\]\((?:<[^<>\n]*>|[^()\s]*)|\shref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/gi;
+
 /** The images that `contents` names in hidden text beside its HTML comments,
  *  as after one in its hidden run, which a document can hold and import writes
  *  as it is, their paths from the paper's folder, given each comment's
@@ -8314,9 +8317,10 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   const images: string[] = [];
   let left = MOST_HIDDEN_TEXT, shown: string[][] | undefined;
   // With its escapes read, as export reads a path, and in no comment as
-  // Markdown reads one, nor as HTML does, in which a ---> ends one
+  // Markdown reads one, nor as HTML does, in which a ---> ends one. Nor
+  // where a link goes, as one to the figure that a comment has
   const asPath = (text: string) => unescapeAll(text).replace(/(?:%[0-9a-f]{2})+/gi, bytes => { try { return decodeURIComponent(bytes); } catch { return bytes; } });
-  const isShown = (path: string) => (shown ??= written.map(text => [emptyComments(text).text, outsideHiddenComments(text)].map(asPath))).some(readings => readings.every(text => text.includes(path)));
+  const isShown = (path: string) => (shown ??= written.map(text => [emptyComments(text).text, outsideHiddenComments(text)].map(text => asPath(text.replace(LINK_TARGET_RE, ''))))).some(readings => readings.every(text => text.includes(path)));
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
     left -= text.length;
