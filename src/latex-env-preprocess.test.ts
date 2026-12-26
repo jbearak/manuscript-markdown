@@ -195,6 +195,12 @@ describe('wrapBareLatexEnvironments in time linear in the text', () => {
 describe('a bare environment after an opener in a code block, or a comment\'s that no HTML block holds', () => {
 	const env = '\\begin{equation}\nx\n\\end{equation}';
 	const display = '$' + '$';
+	// The preview's HTML, with VS Code's math
+	const previewed = (text: string) => {
+		const md = new MarkdownIt({ html: true });
+		vscodeMath(md);
+		return md.use(manuscriptMarkdownPlugin).render(text);
+	};
 	// An opener in a code block, and a closer after the environment, a
 	// directive's own --> too
 	const cases: Array<[string, string]> = [
@@ -228,14 +234,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['that an HTML block leaves open', '<table>\n<tr><td>1</td></tr>\n</table>\n<!-- old\n' + env + '\n\nmore -->\n'],
 		['that a table\'s cell leaves open', '<table>\n<tr><td>1 <!-- old\n' + env + '\n\nmore --></td></tr>\n</table>\n'],
 		['over several paragraphs in an HTML block', '<!-- a\n\n' + env + '\n\ne -->\n'],
-		// Which the browser reads, though Markdown ends the block at a blank line
-		['that starts in an HTML block', '<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
-		['that starts in an HTML block after a <!-- in a paragraph', 'p <!-- q\n\n<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
-		['that starts in an HTML block after an equation the preview ends there', env.replace('x', 'y').replace(/^/, display).replace(/$/, display) + '\n<small>\nS <!-- old\n\n' + env + '\n\n<hr>\n-->\n</small>\n'],
-		['that starts in an HTML block after display math, which the preview ends there', display + 'x' + display + '\n<small>\nS <!-- old\n\n' + env + '\n\n<hr>\n-->\n</small>\n'],
-		['that starts in a <div>', '<div>\n<!-- old\n\n' + env + '\n\n-->\n</div>\n'],
-		['that starts in a list item', '- a\n\n  <!-- old\n\n' + env + '\n\n-->\n'],
-		['that starts after another on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
 	])('leaves one alone in a comment %s', (_name, md) => {
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
@@ -253,9 +251,9 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a code block after display math, in a list only the preview reads', 'Use `<!--` first.\n\n' + display + 'x = 1' + display + '\n2. Substitute.\n\n    <!-- old model'],
 		['an unpaired backtick', 'Write ``<!--` first.'],
 		['an indent', '  Write `<!--` first.'],
-	])('stays as it is after an opener whose paragraph has %s, in which the preview might read it otherwise', (_what, before) => {
-		const md = before + '\n\n' + env + '\n\n<!-- c -->\n';
-		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	])('is wrapped after an opener whose paragraph has %s', (_what, before) => {
+		const md = (equation: string) => before + '\n\n' + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env)).replace(/(?<=^p <!-- q\n)\$\$|\$\$(?=\n\nmid)/g, '')).toBe(md(display + env + display));
 	});
 
 	test('one that would go on over a table is wrapped from the last start before its end, as the wrap would take the text after it into the table', () => {
@@ -333,11 +331,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md(equation))).toBe(md(display + equation + display));
 	});
 
-	test('stays as it is in a comment the preview reads after an environment over a blank line', () => {
-		const md = (begin: string, end: string) => begin + '\na &= b \\\\\n' + (end === '\\end{align}' ? '\n' : '') + 'y &= x\n' + end + '\n<small>\nSource <!-- old\n\n' + env + '\n\n<hr>\n-->\n</small>\n';
-		expect(wrapBareLatexEnvironments(md('\\begin{align}', '\\end{align}'))).toBe(md(display + '\\begin{align}', '\\end{align}' + display));
-	});
-
 	test.each([
 		['display math and an HTML block', display + 'y = 3' + display + '\n<br>\n- Estimate <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
 		['a change over a blank line', '1. {++Fit the model.\n\nCheck the residuals.++}\n2. <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
@@ -347,8 +340,22 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['display math, a tag and fences', 'Use `<!--` first.\n\n' + display + 'x = 1' + display + '\n<br>\n```\none\n\ntwo\n```\n\n```\n<p>Title</p>\n<!--\n```\n\nEQ\n\n<!-- end -->\n'],
 		['a quote\'s marker', '> <!-- old\n\nWrite `<!--` first.\n\nEQ\n\n<hr>\n-->\n'],
 		['an HTML block, past an arrow and another opener', '<p align="center">Draft</p>\n<!-- old notes\n\nIn the model A --> B.\n\nWrite `<!--` to start one.\n\nEQ\n\n<hr>\n-->\n'],
-	])('stays as it is in a comment only the browser reads, after %s', (_what, md) => {
-		expect(wrapBareLatexEnvironments(md.replace('EQ', env))).toBe(md.replace('EQ', env));
+		['an environment over a blank line', '\\begin{align}\na &= b \\\\\n\ny &= x\n\\end{align}\n<small>\nSource <!-- old\n\nEQ\n\n<hr>\n-->\n</small>\n'],
+		['a list item, whose block ends there', '- <!-- a\n<iframe src="x"></iframe> -->\n\nUse `<!--` first.\n\nEQ\n\n<!-- c -->\n'],
+		['two rules', '\n---\n<p>Methods</p>\n<!-- old\n\n---\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
+		['one that starts in an HTML block', '<p>b</p>\n<!-- old\n\n' + 'EQ' + '\n\n<hr>\n-->\n'],
+		['one that starts in an HTML block after a <!-- in a paragraph', 'p <!-- q\n\n<p>b</p>\n<!-- old\n\n' + 'EQ' + '\n\n<hr>\n-->\n'],
+		['one that starts in an HTML block after an equation the preview ends there', env.replace('x', 'y').replace(/^/, display).replace(/$/, display) + '\n<small>\nS <!-- old\n\n' + 'EQ' + '\n\n<hr>\n-->\n</small>\n'],
+		['one that starts in an HTML block after display math, which the preview ends there', display + 'x' + display + '\n<small>\nS <!-- old\n\n' + 'EQ' + '\n\n<hr>\n-->\n</small>\n'],
+		['one that starts in a <div>', '<div>\n<!-- old\n\n' + 'EQ' + '\n\n-->\n</div>\n'],
+		['one that starts in a list item', '- a\n\n  <!-- old\n\n' + 'EQ' + '\n\n-->\n'],
+		['one that starts after another on its line', '<!-- a --> <!--\n\n' + 'EQ' + '\n\n<!-- c -->\n'],
+	])('is hidden still in a comment only the browser reads, after %s', (_what, md) => {
+		// Wrapped or not, as Markdown reads it out of the comment
+		const visible = (md: string) => previewed(md).replace(/<!--[^]*?(?:-->|$)/g, '');
+		const base = md.replace('EQ', 'Qq'), text = md.replace('EQ', env.replace('x', 'Qq'));
+		if (!visible(base).includes('Qq')) expect(visible(text)).not.toContain('Qq');
+		expect(wrapBareLatexEnvironments(text).replace(display + env.replace('x', 'Qq') + display, env.replace('x', 'Qq'))).toBe(wrapBareLatexEnvironments(base).replace('Qq', env.replace('x', 'Qq')));
 	});
 
 	test('is wrapped after a backtick with no other in an earlier paragraph, and a comment in an HTML block', () => {
@@ -370,41 +377,41 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	});
 
 	test.each([
-		['a closed comment after an equation in its paragraph and an indented one', '    <!--\n\nLet $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.', false],
-		['a closed comment after an equation in its paragraph', 'Let $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.', true],
-		['a heading right under another', '## Syntax\n### Opening one with `<!--`', true],
-		['a comparison with letters', 'If x<y, use `<!--` to hide the row.', true],
-		['a tag', 'If <b>x</b>, use `<!--` to hide the row.', false],
-		['emphasis of a bracket', '**(Optional)** Use `<!--` first.', true],
-		['a marker and two spaces', '1.  Use `<!--` first.', true],
-		['Japanese quote marks', '\u300C\u6CE8\u300D `<!--` first.', true],
-		['a rule', '***\n\n***\nUse `<!--` first.', false],
-		['the YAML and a fence right after it', '---\ntitle: Paper\n---\n```html\n<!--\n```\n\nUse `<!--` first.', true],
-		['the YAML with one in it', '---\ntitle: "What <!-- does"\n---\n\nUse `<!--` first.', true],
-		['a code block with one closed on its line, right under a line', 'As here:\n```html\n<!-- a note -->\n```\n\nUse `<!--` first.', true],
-		['a code block with one open, right under a line', 'As here:\n```html\n<!-- a note\n```\n\nUse `<!--` first.', false],
-		['the YAML and a fence', '---\ntitle: Paper\n---\n\n```html\n<!-- sample -->\n```\n\nUse `<!--` first.', true],
-		['display math with a line of text right after it', display + 'x = 1' + display + '\nwhere x is one.\n\nUse `<!--` first.', true],
-		['display math with a tag right after it', display + 'x = 1' + display + '\n<br>\n\nUse `<!--` first.', false],
-		['a comparison', 'For p<.05, use `<!--` to flag the row.', true],
-		['the YAML, right after it', '---\ntitle: Methods\n---\nUse `<!--` first.', true],
-		['strong emphasis', '***Note*** the `<!--` here.', true],
-		['a first line of spaces', '  \nUse `<!--` first.', true],
-		['an arrow and quote marks', '„x <- 1“ needs no `<!--`.', true],
-		['lines of spaces', 'Words.\n  \n \n\nUse `<!--` first.', true],
-	])('after %s is read by the rule', (_what, before, isWrapped) => {
+		['a closed comment after an equation in its paragraph and an indented one', '    <!--\n\nLet $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.'],
+		['a closed comment after an equation in its paragraph', 'Let $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.'],
+		['a heading right under another', '## Syntax\n### Opening one with `<!--`'],
+		['a comparison with letters', 'If x<y, use `<!--` to hide the row.'],
+		['a tag', 'If <b>x</b>, use `<!--` to hide the row.'],
+		['emphasis of a bracket', '**(Optional)** Use `<!--` first.'],
+		['a marker and two spaces', '1.  Use `<!--` first.'],
+		['Japanese quote marks', '\u300C\u6CE8\u300D `<!--` first.'],
+		['a rule', '***\n\n***\nUse `<!--` first.'],
+		['the YAML and a fence right after it', '---\ntitle: Paper\n---\n```html\n<!--\n```\n\nUse `<!--` first.'],
+		['the YAML with one in it', '---\ntitle: "What <!-- does"\n---\n\nUse `<!--` first.'],
+		['a code block with one closed on its line, right under a line', 'As here:\n```html\n<!-- a note -->\n```\n\nUse `<!--` first.'],
+		['a code block with one open, right under a line', 'As here:\n```html\n<!-- a note\n```\n\nUse `<!--` first.'],
+		['the YAML and a fence', '---\ntitle: Paper\n---\n\n```html\n<!-- sample -->\n```\n\nUse `<!--` first.'],
+		['display math with a line of text right after it', display + 'x = 1' + display + '\nwhere x is one.\n\nUse `<!--` first.'],
+		['display math with a tag right after it', display + 'x = 1' + display + '\n<br>\n\nUse `<!--` first.'],
+		['a comparison', 'For p<.05, use `<!--` to flag the row.'],
+		['the YAML, right after it', '---\ntitle: Methods\n---\nUse `<!--` first.'],
+		['strong emphasis', '***Note*** the `<!--` here.'],
+		['a first line of spaces', '  \nUse `<!--` first.'],
+		['an arrow and quote marks', '„x <- 1“ needs no `<!--`.'],
+		['lines of spaces', 'Words.\n  \n \n\nUse `<!--` first.'],
+	])('is wrapped after %s', (_what, before) => {
 		const md = (equation: string) => before + '\n\n' + equation + '\n\n<!-- c -->\n';
-		expect(wrapBareLatexEnvironments(md(env))).toBe(md(isWrapped ? display + env + display : env));
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));
 	});
 
-	test('stays as it is after an environment with a list right after it, which only the preview reads', () => {
-		const md = (fence: string) => fence + '\\begin{align}\nx = 1\n\\end{align}' + fence + '\n2. Two.\n\nUse `<!--` first.\n\n' + env + '\n\n<!-- c -->\n';
+	test('is wrapped after an environment with a list right after it, which only the preview reads', () => {
+		const md = (fence: string) => fence + '\\begin{align}\nx = 1\n\\end{align}' + fence + '\n2. Two.\n\nUse `<!--` first.\n\n' + (fence && display) + env + (fence && display) + '\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(''))).toBe(md(display));
 	});
 
-	test('is wrapped before an opener that could be a comment\'s start, which leaves none after it', () => {
+	test('is wrapped before an opener that could be a comment\'s start, and after it', () => {
 		const md = (equation: string, later: string) => 'Write `<!--` first.\n\n' + equation + '\n\n' + display + 'y = 1' + display + '\nSource <!-- updated -->\n\n' + display + 'y = 1' + display + '\nSource <!-- old\n\n' + later + '\n\n<!-- c -->\n';
-		expect(wrapBareLatexEnvironments(md(env, env))).toBe(md(display + env + display, env));
+		expect(wrapBareLatexEnvironments(md(env, env))).toBe(md(display + env + display, display + env + display));
 	});
 
 	test.each([
@@ -443,6 +450,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a range before a condition', '\\begin{cases} 1 & a<x \\\\ 0 & x>b \\end{cases}', undefined, ''],
 		['after a sample of one', 'x', '```latex\n\\begin{equation}\ny\n\\end{equation}\n```\n\nUse `<!--` here.', ''],
 		['after a sample of display math', 'x', '```\n' + display + '\ny\n' + display + '\n```\n\nUse `<!--` here.', ''],
+		['after display math with a label in code', 'x', '- Write `' + display + 'x' + display + ' {#eq-x}` for one.\n- Use `<!--` here.', ''],
+		['after code between angle brackets', 'x', 'Write <`a`> or `<!--` here.', ''],
+		['after an underscore that starts a line', 'x', '_ is a blank, and `<!--` opens a comment.', ''],
+		['after a sample of a comment indented by two spaces', 'x', 'As here:\n\n  ```html\n  <!-- a\n  ```\n\nUse `<!--` here.', ''],
+		['after a YAML title over lines with one in it', 'x', '---\ntitle: |\n  <!-- starts a comment\n---\n\nUse `<!--` here.', ''],
 		['after one commented out', 'x', '<!--\n\\begin{equation}\ny\n\\end{equation}\n-->\n\nUse `<!--` here.', ''],
 	] as [string, string, string | undefined, string][])('is wrapped %s', (_what, equation, before, after) => {
 		const md = afterOpener(equation, before, after);
@@ -455,21 +467,26 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a link by its label', 'n = 12 \\quad \\text{(see [data][source])}', '\n[source]: https://example.org\n'],
 		['an image by its label', 'P(\\text{![heads][coin]}) = 1/2', '\n> [Coin]: sample.png\n'],
 		['a link that is its label', 'n = 12 \\quad \\text{(see [source])}', '\n[source]: https://example.org\n'],
+		['a link whose definition goes over lines of a quote', 'n = 12 \\quad \\text{(see [data][source])}', '\n> [source]:\n> https://example.org\n'],
+		['a link whose label has a bracket', 'n = 12 \\quad \\text{(see [data][a\\]b])}', '\n[a\\]b]: https://example.org\n'],
+		['a web address', 'n = 12 \\quad \\text{(see www.example.org)}', ''],
 		['a tag', 'x <b class="y"> z', ''],
 	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
 		const md = afterOpener(equation, undefined, after);
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
 
-	test('stays in a comment the browser reads from a list item, whose block ends there', () => {
-		const md = afterOpener('x', '- <!-- a\n<iframe src="x"></iframe> -->\n\nUse `<!--` first.');
-		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	test('in a note stays as it is with what the paper may define as a link', async () => {
+		const note = (text: string) => 'Text.[^1]\n\n[^1]: Use `<!--` first.\n\n    \\begin{equation}\n    P(\\text{' + text + '}) = 1/2\n    \\end{equation}\n\n    <!-- c -->\n\n[coin]: https://example.org\n';
+		const xml = async (md: string) => (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/footnotes.xml')!.async('string');
+		expect(await xml(note('[heads][coin]'))).toContain('<w:hyperlink');
+		expect(await xml(note('heads'))).toContain('<m:oMath>');
 	});
 
-	test('stays in a comment the browser reads where export has taken the YAML before two rules out', () => {
-		const md = '\n---\n<p>Methods</p>\n<!-- old\n\n---\n\n' + env + '\n\n<hr>\n-->\n\nResults.\n';
-		expect(preprocessBlocks(md).output).toBe(md);
-	});
+	test('is found in time linear in the math on a line before one of spaces', () => {
+		const time = (n: number) => { const text = (display + 'x' + display + ' ').repeat(n) + '\n' + ' '.repeat(4 * n) + '\n\n' + afterOpener('x'); return fastestRun(() => wrapBareLatexEnvironments(text)); };
+		expect(growthOverSixteenfold(time, 1_000)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
 
 	test('is found in time linear in the math on a line', () => {
 		for (const math of [display + 'x' + display, '\\begin{pmatrix}x\\end{pmatrix}']) {

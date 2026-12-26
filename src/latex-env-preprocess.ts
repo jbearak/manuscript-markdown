@@ -16,7 +16,6 @@
 import { frontmatterRange } from './frontmatter';
 import MarkdownIt from 'markdown-it';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, type ContainedParagraph } from './code-regions';
 import { exportsLiterally } from './html-blocks';
@@ -58,9 +57,9 @@ export function computeInertZones(text: string): Zone[] {
  *  and for decideParagraphs, the zones of steps 1 to 3 alone, sorted and
  *  merged, those of step 4, in order, and the lines of each paragraph and
  *  heading (see inlineBlocks in code-regions.ts), and the zones of step 2,
- *  in order, and of steps 1 and 3, and the HTML and code
- *  blocks (see equationsHiddenByOpener) */
-function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[]; comments: Zone[]; notComments: Zone[]; htmlBlocks: Zone[]; codeBlocks: Zone[] } {
+ *  in order, and of steps 1 and 3, and the links the text defines (see
+ *  equationsAfterOpener) */
+function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[]; comments: Zone[]; notComments: Zone[]; linkDefinitions?: Record<string, unknown> } {
 	const zones: Zone[] = [];
 
 	// 1. Code regions (fenced blocks + inline code spans), as export reads
@@ -69,7 +68,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// export writes as text, as a <pre> or a <div>, but not one it reads
 	// tables from, in which it reads an environment as display math (see
 	// markWrappedLatexBlocks in md-to-docx.ts)
-	const { codeRegions, blockCodeRegions, literalHtmlRegions, htmlBlockRegions, inlineBlocks, containedParagraphs } = computeMarkdownRegions(text, { html: 'all', literalHtml: exportsLiterally, inlineBlocks: true, containedParagraphs: true });
+	const { codeRegions, blockCodeRegions, literalHtmlRegions, linkDefinitions, inlineBlocks, containedParagraphs } = computeMarkdownRegions(text, { html: 'all', literalHtml: exportsLiterally, inlineBlocks: true, containedParagraphs: true });
 	for (const r of codeRegions) {
 		zones.push({ start: r.start, end: r.end });
 	}
@@ -184,7 +183,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		}
 	}
 
-	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, htmlBlocks: htmlBlockRegions, codeBlocks: blockCodeRegions };
+	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, linkDefinitions };
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
@@ -307,7 +306,7 @@ interface Replacement {
 function latexReplacements(text: string, options: ContainerOptions): Replacement[] {
 	// Fast path: no \begin{ means nothing to do
 	if (!text.includes('\\begin{')) return [];
-	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments, notComments, htmlBlocks, codeBlocks } = inertZonesAndLiteralHtml(text);
+	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments } = inertZonesAndLiteralHtml(text);
 	const byMain = bareEnvironments(text, (begin, end) => holdsEither(begin, end, zones), literalHtml);
 	const environments = bareEnvironments(text, (begin, end) => holdsEither(begin, end, steps), literalHtml);
 	// A note's body's quotes and items as main reads them (see ContainerOptions)
@@ -331,51 +330,56 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	};
 	const replacements = decide(byMain, environments);
 	if (!inComments) return replacements;
-	for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
-	const hidden = equationsHiddenByOpener(text, comments, notComments, htmlBlocks, codeBlocks, fences, units, inContainer, options.withoutYaml ? 0 : frontmatterRange(text)?.bodyStart ?? 0).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
-	if (hidden.length === 0) return replacements;
-	const [allByMain, all] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
-	const added = decide(allByMain, all);
-	return changesNothingElse(text, replacements, added, new Set(hidden.map(({ start }) => start))) ? added : replacements;
+	// The preview's text has the paper's YAML, which its parse takes out first
+	const yaml = options.withoutYaml || options.inNote ? 0 : frontmatterRange(text)?.bodyStart ?? 0;
+	if (replacements.length > 0 && replacements[0].start < yaml) return replacements;
+	const body = text.slice(0, yaml).replace(/[^\n]/g, ' ') + text.slice(yaml);
+	const taken = mergeZones([...byMain, ...environments].map(({ start, end }) => ({ start, end })));
+	const hidden = equationsAfterOpener(body, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
+	return withWraps(body, replacements, toReplacements(text, hidden));
 }
 
 /**
- * Whether the wraps of `hidden`, by where their environments start, the only
- * ones in `added` that `replacements` hasn't, change how nothing else is
- * read: neither CriticMarkup, whose step pairs dollar signs across the text
- * to tell a comment, a tag and a table from math, nor the preview's other
- * equations, as its display math goes on from a fence to the next line with
- * one, whatever is between. The preview reads each as display math.
+ * `replacements` and those of `wraps` that change how nothing else is read:
+ * neither CriticMarkup, whose step pairs dollar signs across the text to tell
+ * a comment, a tag and a table from math, nor the preview's other equations, as
+ * its display math goes on from a fence to the next line with one, whatever is
+ * between. The preview reads each of them as display math over its own lines.
+ * One it doesn't goes as it was, and so do all where something else changes.
  */
-function changesNothingElse(text: string, replacements: Replacement[], added: Replacement[], hidden: ReadonlySet<number>): boolean {
-	const others = added.filter(({ start }) => !hidden.has(start));
-	if (others.length !== replacements.length || others.length + hidden.size !== added.length
-		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
-	const FENCE_MARK = unusedPair(text), fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
-	if (!FENCE_MARK) return false;
-	const marked = withReplacements(text, added.map(wrap => {
-		if (!hidden.has(wrap.start)) return wrap;
-		const open = wrap.replacement.indexOf(fence);
-		return { ...wrap, replacement: wrap.replacement.slice(0, open) + opening + wrap.replacement.slice(open + 2, -2) + closing };
-	}));
+function withWraps(text: string, replacements: Replacement[], wraps: Replacement[]): Replacement[] {
+	const FENCE_MARK = wraps.length > 0 && unusedPair(text), fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
+	if (!FENCE_MARK) return replacements;
 	const read = (output: string) => preprocessCriticMarkupWithLines(output).output;
-	const before = read(withReplacements(text, replacements)), after = read(marked);
-	if (after.split(opening).join('').split(closing).join('') !== before) return false;
-	// The preview reads its math in the text of that step, whose lines are the
-	// same in both, as no wrap adds one
-	const lineAt = lineFinder(after);
-	const lines = new Map<number, number>(), wrapped = new Set<number>();
-	for (let at = after.indexOf(opening); at !== -1; at = after.indexOf(opening, at + 1)) {
-		const first = lineAt(at), last = lineAt(after.indexOf(closing, at));
-		lines.set(first, last);
-		for (let line = first; line <= last; line++) wrapped.add(line);
+	const inOrder = (wraps: Replacement[]) => replacements.concat(wraps).sort((a, b) => a.start - b.start);
+	const before = read(withReplacements(text, replacements)), equations = previewEquations(before, () => true);
+	// Without those the preview reads otherwise, once more, as each is read
+	// with the others
+	for (let tries = 0; tries < 3 && wraps.length > 0; tries++) {
+		const after = read(withReplacements(text, inOrder(wraps.map(wrap => {
+			const open = wrap.replacement.indexOf(fence);
+			return { ...wrap, replacement: wrap.replacement.slice(0, open) + opening + wrap.replacement.slice(open + 2, -2) + closing };
+		}))));
+		if (after.split(opening).join('').split(closing).join('') !== before) return replacements;
+		// The preview reads its math in the text of that step, whose lines are
+		// the same in both, as no wrap adds one
+		const lineAt = lineFinder(after), lines: number[][] = [], wrapped = new Set<number>();
+		for (let at = after.indexOf(opening); at !== -1; at = after.indexOf(opening, at + 1)) {
+			const first = lineAt(at), last = lineAt(after.indexOf(closing, at));
+			lines.push([first, last]);
+			for (let line = first; line <= last; line++) wrapped.add(line);
+		}
+		const own = new Set<number>(), rest: PreviewEquation[] = [], ends = new Map(lines as [number, number][]);
+		for (const equation of previewEquations(after.split(FENCE_MARK).join(''), () => true)) {
+			if (equation.display && ends.get(equation.startLine) === equation.endLine) own.add(equation.startLine);
+			else rest.push(equation);
+		}
+		if (lines.length !== wraps.length) return replacements;
+		if (own.size < wraps.length) wraps = wraps.filter((_wrap, k) => own.has(lines[k][0]));
+		// But for the inline math in one's \text{}, which was math on its own
+		else return JSON.stringify(rest) === JSON.stringify(equations.filter(({ startLine }) => !wrapped.has(startLine))) ? inOrder(wraps) : replacements;
 	}
-	const own: PreviewEquation[] = [], rest: PreviewEquation[] = [];
-	for (const equation of previewEquations(after.split(FENCE_MARK).join(''), () => true)) {
-		(equation.display && lines.get(equation.startLine) === equation.endLine ? own : rest).push(equation);
-	}
-	// But for the inline math in one's \text{}, which was math on its own
-	return own.length === hidden.size && JSON.stringify(rest) === JSON.stringify(previewEquations(before, () => true).filter(({ startLine }) => !wrapped.has(startLine)));
+	return replacements;
 }
 
 /** Two private-use characters, which no Markdown needs, that `text` hasn't
@@ -391,180 +395,62 @@ function unusedPair(text: string): string | undefined {
 	}
 }
 
-/** Whether every <!-- of `text` before a place, asked for in order, is text in
- *  Word and in the preview, or a comment that ends in its own block. That's
- *  one in an HTML block, of `htmlBlocks`, that has its -->, one in a fenced
- *  code block, of `codeBlocks`, after a blank line, one with its --> on its
- *  line, or one in a plain paragraph, up to the blank lines around it (see
- *  isPlainParagraph). At any other, the preview may start an HTML block where
- *  export doesn't, whose comment goes on in the browser, up to an --> that
- *  only its reading of the rest finds. `body` is where the YAML ends. */
-function openersAreText(text: string, body: number, htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[]): (before: number) => boolean {
-	const blank = /\n[ \t]*(?=\n)/g, blanks = /(?:[ \t]*\n)*/y;
-	// The paragraph an opener is in, or a # heading's line, which ends there,
-	// and the blank line after it. The first can be right after the YAML, which
-	// the preview's text has
-	let start = 0, after = body, blankAt = 0, isPlain: boolean | undefined;
-	// The next <!--, the end of the first --> after it, the last mark up to
-	// that which could have it read otherwise, and the end of its line
-	let opener = text.indexOf('<!--', body), end = 0, mark = -1, line = -1;
-	const holding = (zones: readonly Zone[], at: number) => {
-		const zone = zones[firstEndingAfter(zones, at)];
-		return zone && zone.start <= at ? zone : undefined;
-	};
-	const isText = (at: number, before: number) => {
-		if (at + 4 > end - 3) {
-			const close = text.indexOf('-->', at + 4);
-			end = close === -1 ? Infinity : close + 3;
-			mark = at - 1;
-			for (let k = close; k > at && mark < at; k--) if ('$`\\{}'.includes(text[k])) mark = k;
-		}
-		if (at >= line) line = text.indexOf('\n', at) + 1 || Infinity;
-		if (mark < at && end <= line) return true;
-		const code = holding(codeBlocks, at);
-		if (code) {
-			const above = text.slice(Math.max(0, code.start - 100), code.start);
-			return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && (/\n[ \t]*\n$/.test(above) || code.start - body < 100 && !text.slice(body, code.start).trim());
-		}
-		const block = holding(htmlBlocks, at);
-		if (block) return end <= block.end && block.end <= before;
-		while (at >= after) {
-			blanks.lastIndex = after;
-			blanks.exec(text);
-			start = blanks.lastIndex;
-			if (start >= blankAt) {
-				blank.lastIndex = start;
-				const found = blank.exec(text);
-				blankAt = found ? found.index : text.length;
-			}
-			const lineEnd = text.indexOf('\n', start);
-			after = lineEnd !== -1 && lineEnd < blankAt && /^#{1,6} /.test(text.slice(start, start + 7)) ? lineEnd : blankAt + 1;
-			isPlain = undefined;
-		}
-		return isPlain ??= isPlainParagraph(text.slice(start, after));
-	};
-	return before => {
-		for (; opener !== -1 && opener < before; opener = text.indexOf('<!--', opener + 4)) if (!isText(opener, before)) return false;
-		return true;
-	};
-}
+/** The parse of an environment that isn't math as a paragraph's text, for
+ *  what it shows but text */
+const paragraphReader = new MarkdownIt({ html: true });
+paragraphReader.use(linearInlineComments);
 
-/** Whether `text`, from one blank line to the next, or a # heading's line, is
- *  a paragraph, a heading, list items or a pipe table to export and to the
- *  preview, whatever is before it: no line starts with what starts another
- *  block, past an item's marker, and it has no dollar sign, backslash, brace,
- *  ~ or tag out of its code spans, each of one backtick on either side on a
- *  line */
-function isPlainParagraph(text: string): boolean {
-	const words = text.replace(/^\uFEFF/, '').replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd(), tag = words.search(/<(?!!--)[A-Za-z/!?]/);
-	return !/[$`\\{}~\t]/.test(words) && (tag === -1 || !words.includes('>', tag))
-		&& words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) {1,4})?(?!\d{1,9}[.)](?: |$)|[*_][*_ ]*(?: |$))[^\s>#\-+=:<&[]/.test(line));
-}
-
-/** Where display math or an environment of `text`, those in `fences` or not,
- *  first has a line right after it that doesn't start as text does, which can
- *  start a block, as an HTML one or a list, to the preview alone, whose math
- *  ends the paragraph it's in. What's after that can read otherwise there.
- *  None that's in one of `blocks`, the code and HTML blocks, or that ends a
- *  code span, is math. */
-function blockAfterMath(text: string, fences: readonly FenceZone[], blocks: ReadonlyArray<readonly Zone[]>): number {
-	const TEXT_LINE = /\n(?: {0,3}[\p{L}\p{Pi}\p{Pf}"'(\u201A\u201E\u300C\u300E$\\]|[ \t]*(?:\n|$))/uy;
-	const textLines = () => {
-		// The end of the line the last `end` is in, as many can be in one
-		let lineEnd = -1;
-		return (end: number) => {
-			if (text[end] === '`' || blocks.some(zones => zones[firstEndingAfter(zones, end - 1)]?.start < end)) return true;
-			if (lineEnd < end) lineEnd = (text.indexOf('\n', end) + 1 || text.length + 1) - 1;
-			TEXT_LINE.lastIndex = lineEnd;
-			return lineEnd === text.length || TEXT_LINE.test(text);
-		};
-	};
-	let isText = textLines();
-	const math = fences.find(({ end }) => !isText(end))?.end ?? Infinity, begun = new Set<string>();
-	isText = textLines();
-	for (const { index, 0: { length }, 1: kind, 2: name } of text.matchAll(/\\(begin|end)\{([^{}\n]*)\}/g)) {
-		if (index > math) break;
-		// An \end{} alone is none's
-		if (kind === 'begin') begun.add(name);
-		if (kind === 'begin' || !begun.has(name)) continue;
-		const fence = fences[firstEndingAfter(fences, index)];
-		if (!(fence && fence.start <= index) && !isText(index + length)) return index;
-	}
-	return math;
-}
-
-/** What reads as more than text in an environment that isn't math: a blank
- *  line, a note's or a citation's mark, a comment's range, a value, struck
- *  text, a link, an address or code */
-const MORE_THAN_TEXT = /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{<|~~|\]\(|:\/\/|`|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>|<!/;
-const TAG_AT = new RegExp(HTML_OPEN_CLOSE_TAG_RE.source.replace(/^\^/, ''), 'y');
-
-/** Whether an environment that isn't math, `source`, reads as more than text
- *  (see MORE_THAN_TEXT): as a highlight, a tag, or a link by its label too,
- *  where `isLabel` says it's one */
-function isMoreThanText(source: string, isLabel: (label: string) => boolean): boolean {
-	const highlight = source.indexOf('=='), instruction = source.indexOf('<?');
-	if (MORE_THAN_TEXT.test(source) || highlight !== -1 && source.includes('==', highlight + 2) || instruction !== -1 && source.includes('?>', instruction)) return true;
-	for (const { index } of source.matchAll(/<\/?[A-Za-z]/g)) {
-		TAG_AT.lastIndex = index;
-		if (TAG_AT.test(source)) return true;
-	}
-	for (const [, label] of source.matchAll(/\[([^[\]]+)\]/g)) if (isLabel(label)) return true;
-	return false;
-}
-
-/** Whether a label is of a link that a line of `text` may define, wherever it
- *  is, looked for where one is first asked for */
-function linkLabels(text: string): (label: string) => boolean {
-	let labels: Set<string> | undefined;
-	return label => {
-		labels ??= new Set(Array.from(text.matchAll(/^(?:[ \t>*+-]|\d{1,9}[.)])*\[([^[\]]+)\]:/gm), ([, label]) => normalizeReference(label)));
-		return labels.size > 0 && labels.has(normalizeReference(label));
-	};
+/** Whether `source`, an environment that isn't math, shows nothing but text,
+ *  which its wrap would lose: no link or image, by its label too, as
+ *  `references`, the paper's definitions, have it, no code or tag, and none of
+ *  what the tool reads: a note's or a citation's mark, a comment's range, a
+ *  value, a highlight, CriticMarkup, or an address. In a note, whose links the
+ *  paper can define, with none known, no [label] at all. */
+function isPlainText(source: string, references: Record<string, unknown> | undefined): boolean {
+	if (/\[\^|@|\{[#/]|<<\}|\{\{<|<[!?]|:\/\/|www\.|mailto:|[\w-]\.[a-z]{2}/i.test(source) || source.indexOf('==') !== source.lastIndexOf('==')
+		|| splitCriticMarkupInMath(source) || !references && /\[[^\]]*\]/.test(source)) return false;
+	const [{ children }] = paragraphReader.parseInline(source, { references: { ...references } });
+	return !!children?.every(({ type }) => /^(?:text|softbreak|hardbreak|(?:em|strong)_(?:open|close))$/.test(type));
 }
 
 /**
- * The environments of `text` in a zone of `comments`, from a <!-- to the
- * first --> after it, that no comment holds, as the <!-- is a paragraph's, a
- * heading's or a pipe table's text, or is a whole comment there, <!-->: those
- * in a paragraph that starts after it and ends before the -->, a directive's
- * or an arrow, as a comment in a paragraph's text ends with it. But none past
- * a <!-- the browser may read as a comment's start (see openersAreText), or
- * past a block that only the preview may read (see blockAfterMath). Only one
- * that is all of its paragraph, of `units`, so that its wrap changes no other
- * text, in Word or in the preview, whose display math ends the paragraph it's
- * in, with a blank line or a # heading before it and a blank line after it,
- * so it's no heading's text, and no line before it goes on in it. In no quote
- * or list item, of `inContainer`, nor where two dollar signs, of `fences`,
- * have no others or have a blank line between. Nor one with two in it, or
- * with what's more than text in a paragraph (see isMoreThanText). Not one in
- * code or CriticMarkup, of `notComments`. The caller adds none where they
- * change how other text is read (see changesNothingElse).
+ * The environments of `text` in a zone of step 2, from a <!-- to the first -->
+ * after it, that no comment holds: each a paragraph of its own to export's
+ * block parse, where a comment over paragraphs is a block of its own, and one
+ * in a paragraph's text ends with it. So the <!-- is text there, as in "Use
+ * `<!--` for comments.", or a comment's that ends before. Only the browser may
+ * read the comment on to a later -->, past an HTML block, and it hides the
+ * equation then, wrapped or not.
+ *
+ * Only one that is all of its paragraph, with a blank line or a # heading
+ * before it and a blank line after it, so that its wrap changes no other text,
+ * in Word or in the preview, whose display math ends the paragraph it's in. In
+ * no quote or list item, nor in code, CriticMarkup or two dollar signs, and
+ * that shows nothing but text (see isPlainText).
  */
-function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>, body: number): BareEnvironment[] {
-	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
-	const hidden: BareEnvironment[] = [];
-	const areText = openersAreText(text, body, htmlBlocks, codeBlocks), isLabel = linkLabels(text), limit = blockAfterMath(text, fences, [htmlBlocks, codeBlocks]);
+function equationsAfterOpener(text: string, inNote: boolean): BareEnvironment[] {
+	const { inlineBlocks, contained, fences, comments, notComments, linkDefinitions } = inertZonesAndLiteralHtml(text);
+	const inContainer = new Set<number>(), units = exportUnits(text, inlineBlocks, inContainer), found: BareEnvironment[] = [];
+	for (const { start } of contained) inContainer.add(firstEndingAfter(units, start));
+	const references = inNote ? undefined : linkDefinitions ?? {};
 	let next = 0;
 	for (const { start, end } of comments) {
 		while (next < units.length && units[next].end <= start) next++;
 		for (let k = next; k < units.length && units[k].end <= end - 3; k++) {
 			const unit = units[k];
-			if (unit.start <= start || inContainer.has(k)) continue;
-			if (unit.start > limit || !areText(unit.start)) return hidden;
-			const source = text.slice(unit.start, unit.end);
-			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || isMoreThanText(source, isLabel) || splitCriticMarkupInMath(source)) continue;
+			if (unit.start <= start || inContainer.has(k) || !text.startsWith('\\begin{', unit.start)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
 			if (/[^ \t\n]/.test(before) && !/^ {0,3}#{1,6}[ \t\n]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;
-			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
+			const source = text.slice(unit.start, unit.end), moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);
-			if (!first || /[^ \t\n]/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)) continue;
-			hidden.push({ ...moved(first), indent: first.indent, contentStart: unit.start + first.contentStart, contentEnd: unit.start + first.contentEnd });
+			if (!first || /[^ \t\n]/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)
+				|| /\n[ \t]*\n|\$\$/.test(source) || overlapsAnyZone(unit.start, unit.end, fences) || !isPlainText(source, references)) continue;
+			found.push({ ...moved(first), indent: first.indent, contentStart: unit.start + first.contentStart, contentEnd: unit.start + first.contentEnd });
 		}
 	}
-	return hidden;
+	return found;
 }
 
 function toReplacements(text: string, environments: BareEnvironment[]): Replacement[] {
