@@ -974,6 +974,7 @@ test.each([
   ['a note over which it goes with its ~> in it', 'S[^1].\n\n{~~A.\n\n[^1]: Note~>one.\n\nEMBED\n\nB~~} end.\n', 'S[^1].\n\n{--A.--}\n\nEMBED\n\n{++B++} end.\n\n[^1]: {~~Note~>one.~~}\n'],
   ['a note over which it goes with one in it', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n\nC--} end.\n', 'S[^1].\n\n{--A.--}\n\n{--C--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    {--Later.--}\n', 'S[^1].\n\n{--A.\n\nC--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n'],
   ['a note right under a paragraph', 'S[^1].\n\n{++A.\n\nEMBED\n\nB.\n[^1]: Note.++}\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
+  ['a change of a note\'s own in it', 'S[^1].\n\n{++A.\n\nEMBED\n\n[^1]: N. {++own++}\n\nB.++} end.\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++} end.\n\n[^1]: N. {++own++}\n'],
   ['a change in a note under it', 'S[^1].\n\n{==A.\n\nEMBED\n\n[^1]: Old {++new.\n\n    More.++}\n\nB.==} end.\n', undefined],
   ['a ~> at a heading\'s start', '{~~A.\n\nEMBED\n\n# ~>b~~} x\n', '{--A.--}\n\nEMBED\n\n# {++b++} x\n'],
   ['a ~> at a line\'s end in it', '{~~A.\n\nEMBED\n\nb~>\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{~~b~> c~~} x\n'],
@@ -991,6 +992,25 @@ test.each([
       expect(xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>|<w:instrText[^>]*>[^<]*/g, '').replace(/<[^>]*>/g, '')).not.toMatch(/[{}+=]|--/);
     }
   }
+});
+
+test('a change of the body\'s over a note with a table and a change of its own leaves both as they are', async () => {
+  for (const [open, close] of [['{++', '++}'], ['{~~', '~>new~~}'], ['{==', '==}{>>c<<}']]) {
+    const paper = 'S[^1].\n\n' + open + 'A' + close + '.\n\n{++B.\n\n[^1]: N.\n\n    <!-- embed: t.csv -->\n\n    {++own++} ' + open + 'O' + close + '\n\nC.++}\n';
+    const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export(paper);
+    expect((await convertDocx(docx)).markdown).toContain(paper.replace(/\n\n\[\^1\]:[^]*/, '\n\nC.++}\n\n[^1]: N.\n\n    <!-- embed: t.csv -->\n\n    {++own++} ' + open + 'O' + close + '\n').slice(paper.indexOf('{++B')));
+  }
+});
+
+test('a change goes over a note whose code holds its closer', async () => {
+  const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export('S[^1].\n\n{++A.\n\n<!-- embed: t.csv -->\n\n[^1]: Ends in `++}`.\n\nB.++} end.\n');
+  expect((await convertDocx(docx)).markdown).toContain('S[^1].\n\n{++A.++}\n\n<!-- embed: t.csv -->\n\n{++B.++} end.\n\n[^1]: Ends in `++}`.\n');
+});
+
+test('the preview keeps a change over a note whose section starts with a table', () => {
+  const files: Record<string, string> = { 's.md': '<!-- embed: t.csv -->\n\nText.\n', 't.csv': 'h\n1.23\n' };
+  const out = preprocessEmbeds('S[^1].\n\n{++New.\n\n[^1]: <!-- embed: s.md -->\n\n    More.++}\n', { readFile: path => new TextEncoder().encode(files[path]), resolveRelative: (_from, path) => path }, 'paper.md');
+  for (const word of ['New.', 'Text.', 'More.']) expect(out).toContain('{++' + word + '++}');
 });
 
 test('a change goes on after an embedded table whatever its cells\' lines start', async () => {

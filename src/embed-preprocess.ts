@@ -686,8 +686,44 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
     const sections = boundaries.filter(({ table }) => !table);
     const holdsSection = (from: number, to: number) => firstFrom(sections, ({ line }) => line >= from) < firstFrom(sections, ({ line }) => line >= to);
     const state = { src: masked, posMax: masked.length };
-    for (const { start, span } of spansWithin(masked, 0, (start, end) => across({ start, end }))) {
-      const starts = noteOf(lineOf(start)), ends = noteOf(lineOf(span.contentEnd));
+    // The changes that are whole in one of the texts, read alone as export
+    // does, by where they start, and where they end. Not one over another's
+    // opener, whose closer may be that one's
+    const whole = new Map<number, NestedSpan['span']>(), wholeEnds = new Set<number>();
+    const readAlone = (text: string, inPaper: (at: number) => number) => {
+      const add = ({ start, span, inner }: NestedSpan) => {
+        inner.forEach(add);
+        if (text.slice(span.contentStart, span.contentEnd).includes(text.slice(start, start + 3))) return;
+        const { contentStart, contentEnd, end } = span;
+        whole.set(inPaper(start), { ...span, contentStart: inPaper(contentStart), contentEnd: inPaper(contentEnd), end: inPaper(end), ...'separator' in span ? { separator: inPaper(span.separator) } : {} });
+        wholeEnds.add(inPaper(contentEnd));
+      };
+      spansWithin(text).forEach(add);
+    };
+    const readTexts = () => {
+      readAlone(body.map((line, k) => line.padEnd(lines[k].length)).join('\n'), at => at);
+      for (const { first, lines: own } of notes) {
+        const text = own.join('\n'), begins = computeLineStarts(text);
+        readAlone(text, at => {
+          const line = firstFrom(begins, start => start > at) - 1;
+          return offsets[first + line] + lines[first + line].length - own[line].length + at - begins[line];
+        });
+      }
+    };
+    let isRead = false;
+    for (const { start, span: read } of spansWithin(masked, 0, (start, end) => across({ start, end }))) {
+      let span = read;
+      const starts = noteOf(lineOf(start));
+      // A change of the body's over a note, or of a note's, whose closer
+      // comes after one of the other's
+      if (starts !== noteOf(lineOf(span.contentEnd))) {
+        if (!isRead) readTexts();
+        isRead = true;
+        const own = whole.get(start);
+        if (own ? !across({ start, end: own.end }) : wholeEnds.has(span.contentEnd)) continue;
+        span = own ?? span;
+      }
+      const ends = noteOf(lineOf(span.contentEnd));
       if (starts && starts === ends) continue;
       const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
       const marks: [number, number][] = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2] satisfies [number, number]] : [], [span.contentEnd, span.end]];
@@ -886,22 +922,30 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
   // As export reads it once they're cut: without the marks of those, which go
   // on the text, so a block right after an opener or before a closer is one,
   // and with a comment that stays whole on one line, a paragraph's
-  let read = '', from = 0;
+  let from = 0, length = 0, startsLine = true;
+  const pieces: string[] = [];
+  // Read from each piece, as reading the end of all of them would take time
+  // in their length
+  const push = (piece: string) => {
+    pieces.push(piece);
+    length += piece.length;
+    let k = piece.length;
+    while (k > 0 && (piece[k - 1] === ' ' || piece[k - 1] === '\t')) k--;
+    if (k > 0) startsLine = piece[k - 1] === '\n';
+  };
   const removed: { at: number; length: number; mark: number }[] = [];
   const state = { src: text, posMax: text.length };
   const without = (start: number, end: number) => {
-    read += text.slice(from, start);
-    // Nor do the spaces after one at a line's start make code
-    let k = read.length;
-    while (k > 0 && (read[k - 1] === ' ' || read[k - 1] === '\t')) k--;
+    push(text.slice(from, start));
     from = end;
-    if (k === 0 || read[k - 1] === '\n') while (text[from] === ' ' || text[from] === '\t') from++;
-    removed.push({ at: read.length, length: from - start, mark: end - start });
+    // Nor do the spaces after one at a line's start make code
+    if (startsLine) while (text[from] === ' ' || text[from] === '\t') from++;
+    removed.push({ at: length, length: from - start, mark: end - start });
   };
   const readSpan = ({ start, span, inner }: NestedSpan, whole: ReadonlySet<NestedSpan['span']>) => {
     if (start < from) return;
     if (whole.has(span)) {
-      read += text.slice(from, span.contentStart) + text.slice(span.contentStart, span.contentEnd).replace(/\n/g, ' ');
+      push(text.slice(from, span.contentStart) + text.slice(span.contentStart, span.contentEnd).replace(/\n/g, ' '));
       from = span.contentEnd;
     } else if (cutsIn(span).length) {
       without(start, span.contentStart);
@@ -919,7 +963,8 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
     }
   };
   for (const { nested, whole } of spans) readSpan(nested, new Set(whole));
-  read += text.slice(from);
+  push(text.slice(from));
+  let read = pieces.join('');
   if (read.includes('[^')) {
     const lines = read.split('\n');
     extractFootnoteDefinitions(read, (_label, body, first) => {
@@ -1102,7 +1147,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const { absolutePath, identity, markdown: child, firstLine } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
-        const inNote = parent?.note ?? note;
+        const inNote = parent?.note ?? note, boundariesBefore = boundaries.length;
         boundaries.push({ line: begin });
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
@@ -1117,7 +1162,14 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         if (id && result[result.length - 1].trim()) push('', from);
         boundaries.push({ line: result.length });
         if (id) push(continuation + sectionMarker(id, true), from);
-        if (startCol) result[begin] = prefix + result[begin].slice(continuation.length);
+        if (startCol) {
+          result[begin] = prefix + result[begin].slice(continuation.length);
+          // Where a table it starts with is on that line
+          for (let k = boundariesBefore; k < boundaries.length && boundaries[k].line === begin; k++) {
+            const { before } = boundaries[k];
+            if (before !== undefined) boundaries[k].before = before + prefix.length - continuation.length;
+          }
+        }
       } else {
         let expanded: string;
         if ('error' in loaded) {

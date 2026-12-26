@@ -754,6 +754,9 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     const table = preprocessEmbeds('<!-- embed: t.md tables-only=true -->\n', resolver, '/doc/file.md');
     expect(table).not.toMatch(/[$\\{}]|~>/);
     expect(extractHtmlTables(table)[0].rows[0].cells[0].runs.find(run => run.type === 'html_comment')?.text).toBe(comment);
+    // A table of the paper's own holds none of the references that writes
+    const own = '<!-- &#00036; &#0000; -->';
+    expect(extractHtmlTables('<table><tr><td>a ' + own + '</td></tr></table>')[0].rows[0].cells[0].runs.find(run => run.type === 'html_comment')?.text).toBe(own);
   });
 
   it('writes a number format\'s line ends as references', () => {

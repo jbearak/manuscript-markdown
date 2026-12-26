@@ -3482,6 +3482,8 @@ function codeBlockLines(run: MdRun): MdRun[] {
 
 export const HTML_AROUND_TABLE_WARNING = 'HTML around a table in its HTML block not shown in Word (kept in the Markdown on round-trip).';
 const OPEN_TABLE_WARNING = 'An HTML table has a blank line in it, or no </table>, so its tags show in Word as text. Take the blank line out.';
+/** The warnings that have it, so as not to search them for each block */
+const openTableWarned = new WeakSet<string[]>();
 const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.';
 const SHARED_HTML_AROUND_TABLES_WARNING = 'HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.';
 
@@ -3697,7 +3699,10 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         const kind = htmlBlockKind(htmlContent);
         // The browser reads on past a blank line, which ends the block (CommonMark §4.6).
         // An embedded table has none, but may have one in a cell, whose end is taken for its own
-        if (warnings && !warnings.includes(OPEN_TABLE_WARNING) && !/^ {0,3}<table data-embed-idx=/i.test(htmlContent) && endsInTable(htmlContent)) warnings.push(OPEN_TABLE_WARNING);
+        if (warnings && !openTableWarned.has(warnings) && !/^ {0,3}<table data-embed-idx=/i.test(htmlContent) && endsInTable(htmlContent)) {
+          warnings.push(OPEN_TABLE_WARNING);
+          openTableWarned.add(warnings);
+        }
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
           try {
