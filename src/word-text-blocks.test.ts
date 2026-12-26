@@ -737,6 +737,9 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   // And where another field in the paper goes plain
   const both = await edited(await exported(paper + '\nThen $x$ now.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">a\n&lt;!-- embed: s.csv --&gt;\nb</m:t>'));
   expect((await convertDocx(both)).markdown).toBe(paper + '\nThen $a <!-- embed: s.csv --> b$ now.\n');
+  // Nor where a $ in the text pairs with a later one whatever the citation has
+  const costs = 'With costs in $\n' + MATH + '\nC = 0.05 p\n' + MATH + '&#32;[@a, p. 3 (A$)][\\$5 in @a]shows in US$\n';
+  expect((await convertDocx(await exported('With costs in \\$\n' + MATH + '\nC = 0.05 p\n' + MATH + '\n[@a, p. 3 (A$)][$5 in @a]shows in US$\n'))).markdown).toBe(costs);
 });
 
 test('an equation keeps its tracked change where a citation before it holds the start of one', async () => {

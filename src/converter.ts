@@ -18128,10 +18128,16 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   const own = new Set(hidden.filter(field => !broken.has(field) && !isTracked.has(field))), rest = fields.filter(field => !own.has(field));
   const withOwn = (form: (field: OddField) => string[]) => (field: OddField) => own.has(field) ? field.text : form(field);
   if (own.size > 0) expected = readWith(withOwn(standIn));
+  // Where one reads as none even with nothing odd in it, as after a $ in the
+  // text that pairs with one past it, the paper it's compared with can be the
+  // one that reads wrong, so another than main writes has to read more of them
+  const fieldsIn = (read: ReturnType<typeof fieldsRead>) => read.shown.split('\0math').length + read.shown.split('\0citation').length;
+  const isUnsure = hidden.length > own.size && asWritten.files === expected.files;
+  const orWritten = (markdown: string) => isUnsure && fieldsIn(asWritten) >= fieldsIn(fieldsRead(markdown, options?.breaks)) ? written : markdown;
   for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
     allPlain = '';
     const settled = settle(rest, expected);
-    if (settled !== undefined) return settled;
+    if (settled !== undefined) return orWritten(settled);
     // Some may be where export reads no equation or citation, whatever is in
     // it, as in a cell of an HTML table, or where it reads none with a prefix, as
     // before a link. Those go as they are, or else plain, where that brings in
@@ -18141,7 +18147,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       for (const field of rest) if (!themselves.has(field)) plain.set(field, Math.min(level, most(field)));
       const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
       const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
-      if (markdown !== undefined) return markdown;
+      if (markdown !== undefined) return orWritten(markdown);
     }
   }
   // Else the paper reads otherwise for something else, so all go as they are,
