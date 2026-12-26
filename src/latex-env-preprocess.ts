@@ -16,13 +16,13 @@
 import { frontmatterRange } from './frontmatter';
 import MarkdownIt from 'markdown-it';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
+import { normalizeReference, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, type ContainedParagraph } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { splitCriticMarkupInMath } from './critic-math';
 import { criticCloserSearch, preprocessCriticMarkupWithLines } from './critic-markup';
-import { linearInlineComments } from './inline-html-comments';
+import { htmlTagEnd, linearInlineComments } from './inline-html-comments';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { previewEquations, type PreviewEquation } from './preview-math-read';
 import { equationShowsText } from './latex-to-omml';
@@ -355,9 +355,12 @@ function withWraps(text: string, replacements: Replacement[], wraps: Replacement
 	const read = (output: string) => preprocessCriticMarkupWithLines(output).output;
 	const inOrder = (wraps: Replacement[]) => replacements.concat(wraps).sort((a, b) => a.start - b.start);
 	const before = read(withReplacements(text, replacements)), equations = previewEquations(withoutYaml(before), () => true);
-	// Without those the preview reads otherwise, once more, as each is read
+	// First without those the preview reads in display math that ends on a line
+	// after them, and then without any it reads otherwise, as each is read
 	// with the others
-	for (let tries = 0; tries < 3 && wraps.length > 0; tries++) {
+	const inDisplay = new Set<number>();
+	for (const { startLine, endLine, display } of equations) if (display) for (let line = startLine; line <= endLine; line++) inDisplay.add(line);
+	for (let tries = 0; tries < 4 && wraps.length > 0; tries++) {
 		const after = read(withReplacements(text, inOrder(wraps.map(wrap => {
 			const open = wrap.replacement.indexOf(fence);
 			return { ...wrap, replacement: wrap.replacement.slice(0, open) + opening + wrap.replacement.slice(open + 2, -2) + closing };
@@ -371,12 +374,16 @@ function withWraps(text: string, replacements: Replacement[], wraps: Replacement
 			lines.push([first, last]);
 			for (let line = first; line <= last; line++) wrapped.add(line);
 		}
+		if (lines.length !== wraps.length) return replacements;
+		if (tries === 0 && lines.some(([first]) => inDisplay.has(first))) {
+			wraps = wraps.filter((_wrap, k) => !inDisplay.has(lines[k][0]));
+			continue;
+		}
 		const own = new Set<number>(), rest: PreviewEquation[] = [], ends = new Map(lines as [number, number][]);
 		for (const equation of previewEquations(withoutYaml(after.split(FENCE_MARK).join('')), () => true)) {
 			if (equation.display && equation.closed && ends.get(equation.startLine) === equation.endLine) own.add(equation.startLine);
 			else rest.push(equation);
 		}
-		if (lines.length !== wraps.length) return replacements;
 		if (own.size < wraps.length) wraps = wraps.filter((_wrap, k) => own.has(lines[k][0]));
 		// But for the inline math in one's \text{}, which was math on its own
 		else return JSON.stringify(rest) === JSON.stringify(equations.filter(({ startLine }) => !wrapped.has(startLine))) ? inOrder(wraps) : replacements;
@@ -399,24 +406,40 @@ function unusedPair(text: string): string | undefined {
 
 /** The parse of an environment that isn't math as a paragraph's text, for
  *  what it shows but text, with the web addresses the preview links too */
-const paragraphReader = new MarkdownIt({ html: true, linkify: true });
-paragraphReader.use(linearInlineComments);
+const paragraphReader = new MarkdownIt();
+// As the preview and export have it, with no address without its scheme
+const addresses = new MarkdownIt().linkify.set({ fuzzyLink: false });
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
- *  `isLabel` says a line may define it, no code or tag, and none of what the
- *  tool reads: a note's or a citation's mark, a comment's range, a value, a
- *  highlight or CriticMarkup, nor a character's reference. */
+ *  `isLabel` says a line may define it, or a note's mark, no code or tag, and
+ *  none of what the tool reads: a citation's mark, a comment's range, a value,
+ *  a highlight or CriticMarkup, nor a character's reference. */
 function isPlainText(source: string, isLabel: (label: string) => boolean): boolean {
-	if (/\[\^|@|\{[#/]|<<\}|\{\{<|<!--|\][([]|&(?:#\w+|[a-z]\w*);/i.test(source) || source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
+	if (/@|\{#[\w-]+(?:\}|>>)|\{\/[\w-]+\}|<!--|\]\(/.test(source) || source.includes('{{<') && source.includes('>}}')
+		|| source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
 	for (const [, label] of source.matchAll(LABEL)) if (isLabel(label)) return false;
-	// Which linkify searches for a web address in time past its length
-	if (source.length > 10_000 && /[\w-]\.[a-z]{2}|www\.|:\/\/|mailto:/i.test(source)) return false;
+	for (const [reference] of source.matchAll(/&(?:#\w+|[a-z]\w*);/gi)) if (unescapeAll(reference) !== reference) return false;
+	if (addresses.test(source) || holdsTag(source)) return false;
 	const [{ children }] = paragraphReader.parseInline(source, {});
 	return !!children?.every(({ type }) => /^(?:text|softbreak|hardbreak|(?:em|strong)_(?:open|close))$/.test(type));
 }
 
+/** Whether `text` has an HTML tag, or a declaration, as markdown-it's
+ *  html_inline reads one, in time linear in it: one that starts with <! or <?
+ *  is read to its end, and only where it has one */
+function holdsTag(text: string): boolean {
+	const last = text.lastIndexOf('>'), instruction = text.lastIndexOf('?>'), section = text.lastIndexOf(']]>');
+	for (let at = text.indexOf('<'); at !== -1 && at < last; at = text.indexOf('<', at + 1)) {
+		if (at > instruction && text[at + 1] === '?' || at > section && text.startsWith('<![CDATA[', at)) continue;
+		if (htmlTagEnd(text, at) !== -1) return true;
+	}
+	return false;
+}
+
 const LABEL = /\[((?:[^[\]\\]|\\[^])+)\]/g;
+// Its label, as each parser compares them, without the > a quote's lines have
+const labelKey = (label: string) => normalizeReference(label.replace(/[\s>]+/g, ' '));
 
 /** Whether `text` may define a link by a label: any that has a : after it,
  *  wherever it is, as each parser finds the definitions of its own blocks. In
@@ -425,8 +448,8 @@ function labelsOf(text: string, inNote: boolean): (label: string) => boolean {
 	if (inNote) return () => true;
 	let labels: Set<string> | undefined;
 	return label => {
-		labels ??= new Set(Array.from(text.matchAll(new RegExp(LABEL.source + ':', 'g')), ([, label]) => normalizeReference(label)));
-		return labels.size > 0 && labels.has(normalizeReference(label));
+		labels ??= new Set(Array.from(text.matchAll(new RegExp(LABEL.source + ':', 'g')), ([, label]) => labelKey(label)));
+		return labels.size > 0 && labels.has(labelKey(label));
 	};
 }
 

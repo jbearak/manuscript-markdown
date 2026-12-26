@@ -308,7 +308,9 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with an image whose path has spaces in it', env.replace('x', 'P(\\text{![heads](Coin (1).png)}) = 1/2')],
 		['with a link by its label in it, defined after a change over lines', env.replace('x', 'n = 10\\ \\text{(see [data][sample])}') + '\n\n{>>Use a\n<pre> tag here?<<}\n[sample]: https://example.org'],
 		['with a link by its label alone in it, defined right after display math', env.replace('x', 'n = 10\\ \\text{(see [sample])}') + '\n\n' + display + 'n=10' + display + '\n[sample]: https://example.org'],
-		['with a web address in it', env.replace('x', 'y = \\text{see www.example.org}')],
+		['with a web address in it', env.replace('x', 'y = \\text{see https://example.org}')],
+		['with an image by its label in it, which a quote defines over two lines', env.replace('x', 'P(\\text{![coin toss]}) = 1/2') + '\n\n> [coin\n> toss]: sample.png'],
+		['with a character\'s reference in it', env.replace('x', 'a \\text{ &lt; } b')],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
@@ -331,6 +333,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
 		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
 		['with a function\'s name in it', env.replace('x', 'f(x) = \\text{np.sin}(x)'), ''], ['with a factorial after a <', env.replace('x', '!n<!(n+1)'), ''], ['with brackets no line defines', env.replace('x', 'x \\in [0, 1]'), ''],
+		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
+		['with a name with a dot in it, over many lines', env.replace('x', '\\text{np.sin}(X) = \\begin{bmatrix}\n' + '0.123456789 & 0.123456789 \\\\\n'.repeat(500) + '\\end{bmatrix}'), ''],
 	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(equation))).toBe(md(display + equation + display));
@@ -499,7 +503,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a link that is its label', 'n = 12 \\quad \\text{(see [source])}', '\n[source]: https://example.org\n'],
 		['a link whose definition goes over lines of a quote', 'n = 12 \\quad \\text{(see [data][source])}', '\n> [source]:\n> https://example.org\n'],
 		['a link whose label has a bracket', 'n = 12 \\quad \\text{(see [data][a\\]b])}', '\n[a\\]b]: https://example.org\n'],
-		['a web address', 'n = 12 \\quad \\text{(see www.example.org)}', ''],
+		['a web address', 'n = 12 \\quad \\text{(see https://example.org)}', ''],
 		['a tag', 'x <b class="y"> z', ''],
 	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
 		const md = afterOpener(equation, undefined, after);
@@ -516,6 +520,19 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test('is found in time linear in the math on a line before one of spaces', () => {
 		const time = (n: number) => { const text = (display + 'x' + display + ' ').repeat(n) + '\n' + ' '.repeat(4 * n) + '\n\n' + afterOpener('x'); return fastestRun(() => wrapBareLatexEnvironments(text)); };
 		expect(growthOverSixteenfold(time, 1_000)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
+
+	test('is wrapped but for those between a line of display math with more after it and the next one', () => {
+		const eq = (k: number, fence = '') => '\n\n' + fence + env.replace('x', 'x_' + k) + fence;
+		for (const more of ['.', ' (1)', ', where E is energy.']) for (const between of [1, 2, 3, 8]) {
+			const md = (fence: string) => 'Use `<!--` here.' + eq(0, fence) + '\n\n' + display + 'E = mc^2' + display + more + Array.from({ length: between }, (_, k) => eq(k + 1)).join('') + '\n\n' + display + 'z = 3' + display + '\n\nFinally:' + eq(9, fence) + '\n\n<!-- c -->\n';
+			expect(wrapBareLatexEnvironments(md(''))).toBe(md(display));
+		}
+	});
+
+	test('is found in time linear in its inequalities with a factorial', () => {
+		const time = (n: number) => { const text = 'Use `<!--` here.\n\n\\begin{align*}\n' + '!a_1 &<!b_1 \\\\\n'.repeat(n) + '\\end{align*}\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
+		expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
 	}, 60_000);
 
 	test('is found in time linear in its equations and link definitions', () => {
