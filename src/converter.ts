@@ -17527,20 +17527,14 @@ const INERT_MARK = '\u0013';
  *  over lines is a comment to export */
 const isDirective = (text: string): boolean => text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
 
-/** `content` with a mark in each such comment, and two in one still alone in
- *  its paragraph of a list item. That goes as it was, as what kept it from
- *  being one, as a fence after it with no end, is the paper's to fix, but where
- *  its line is in no item any more. A file exported before doesn't say which
- *  they are. */
+/** `content` with a mark in each such comment. A file exported before doesn't
+ *  say which they are. */
 function withInertDirectives(content: ContentItem[]): ContentItem[] {
-  let para: ParaItem | undefined, marked: ContentItem[] | undefined;
+  let marked: ContentItem[] | undefined;
   content.forEach((item, k) => {
-    if (item.type === 'para') para = item;
     if (item.type !== 'html_comment' || !item.isHeld || wasBlock(item) || !isDirective(item.text)) return;
-    const next = content[k + 1];
-    const inItem = item.asBlock && (para?.generatedListContinuation || para?.listContinuation) && content[k - 1] === para && (!next || isStructuralBoundaryItem(next));
     marked ??= content.slice();
-    marked[k] = { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK.repeat(inItem ? 2 : 1)) };
+    marked[k] = { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK) };
   });
   return marked ?? content;
 }
@@ -17566,22 +17560,16 @@ function withInertDirectivesApart(markdown: string): string {
     at += piece.length;
   };
   add(pieces[0]);
-  let inItem = false;
   for (const piece of pieces.slice(1)) {
-    // Between two marks
-    if (piece === '') {
-      inItem = true;
-      continue;
-    }
     // After its <!--
     const start = at - 4;
-    if (isFirst && (!inItem || start === lineStart) && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start))) {
+    if (isFirst && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start))) {
       const close = plain.indexOf('-->', at), lineEnd = plain.indexOf('\n', Math.max(close, at));
       // The whole line can be one, as a style's around text, or an include
       // with another comment after it
       if (embeds.has(line) || close !== -1 && directiveRest(plain.slice(start, lineEnd === -1 ? plain.length : lineEnd)) !== undefined) out += ' --><!--';
     }
-    isFirst = inItem = false;
+    isFirst = false;
     add(piece);
   }
   return out;
@@ -17602,6 +17590,16 @@ function withInertDirectivesApart(markdown: string): string {
  *  number of those on their own, by which export stores their blank lines. */
 function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: string): ContentItem[] {
   let content = withInertDirectives(joinSplitComments(items, false));
+  // A line break typed before a comment that starts a paragraph, or a line of
+  // it, as an alert's text does, breaks no line
+  let isAtStart = true;
+  content.forEach((item, k) => {
+    if (isAtStart && item.type === 'html_comment' && /^\s*\n[ \t]*<!--/.test(item.text) && goesOnFrom(content, k + 1)) {
+      if (content === items) content = items.slice();
+      content[k] = { ...item, text: item.text.replace(/^\s*\n(?=[ \t]*<!--)/, '') };
+    }
+    isAtStart = isStructuralBoundaryItem(item) ? item.type !== 'para' || !item.isCodeBlock : item.type === 'text' && (/\n[ \t]*$/.test(item.text) || isAtStart && /^[ \t]*$/.test(item.text));
+  });
   let apart: ContentItem[] | undefined;
   let copied = 0;
   // The Word comments on what's before the paragraph
@@ -17628,14 +17626,8 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     if (!para || para.isTitle || para.isCodeBlock || para.headingLevel || para.listMeta || para.alertType) continue;
     const starts: number[] = [];
     // A line break its hidden run ends with goes before the text
-    let held = content[first];
+    const held = content[first];
     if (held?.type !== 'html_comment' || inNote && isStyledLine(content, first, noteStyle)) continue;
-    // Nor do those typed before it break a line there
-    if (/^\s*\n[ \t]*<!--/.test(held.text) && goesOnFrom(content, first + 1)) {
-      held = { ...held, text: held.text.replace(/^\s*\n(?=[ \t]*<!--)/, '') };
-      if (content === items) content = items.slice();
-      content[first] = held;
-    }
     // One that export wrote as a paragraph of its own, as an include that found
     // no file, goes back in one, apart from the comments beside it. An embed
     // over lines is a comment to export

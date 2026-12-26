@@ -4972,7 +4972,8 @@ describe('Blocks after a code fence in an HTML block or a list item', () => {
   const afters = [...blocks, ['an embed directive', '<!-- embed: data.csv -->\n', ''] as [string, string, string]];
   const enders: Array<[string, string, string]> = [
     ['a grid table', '  +---+\n  | a |\n  +---+', '- i\n\n  +---+ | a | +---+\n'],
-    ['an embed directive', '  <!-- embed: data.csv -->', '- i\n\n  <!-- embed: data.csv -->\n'],
+    // Which is none on the next export either
+    ['an embed directive', '  <!-- embed: data.csv -->', '- i\n\n  <!-- --><!-- embed: data.csv -->\n'],
   ];
   // Not a table after an embed in the item: import writes the embed's
   // directive, which export left in the item, before the table (on main too)

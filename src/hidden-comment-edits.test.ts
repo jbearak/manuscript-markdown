@@ -740,17 +740,22 @@ describe('a hidden comment', () => {
   });
 
   test('that would be a directive takes no file in once its list item\'s number or bullet is taken off', async () => {
-    for (const directive of ['include: methods.md', 'embed: sample.csv']) {
-      const item = '- Recruitment\n\n  <!-- ' + directive + ' -->\n\n  <img src="flow.svg">\n- Analysis\n';
-      expect(await edited(item, undefined, xml => xml)).toContain('\n  <!-- ' + directive + ' -->\n');
-      expect(await edited('Study design\n\n' + item, undefined, xml => xml.replace(/<w:numPr>[^]*?<\/w:numPr>/, ''))).toContain('\n<!-- --><!-- ' + directive + ' -->\n');
+    for (const directive of ['include: methods.md', 'embed: sample.csv']) for (const indent of ['  ', '    ']) {
+      const item = '- Recruitment\n\n' + indent + '<!-- ' + directive + ' -->\n\n' + indent + '<img src="flow.svg">\n- Analysis\n';
+      expect(await edited(item, undefined, xml => xml)).toMatch(new RegExp('\\n +<!-- ' + directive + ' -->\\n'));
+      expect(await edited('Study design\n\n' + item, undefined, xml => xml.replace(/<w:numPr>[^]*?<\/w:numPr>/, ''))).toMatch(new RegExp('\\n *<!-- --><!-- ' + directive + ' -->\\n'));
+      // Or once the image after it is gone
+      expect(await edited(item, undefined, xml => xml.replace(/<w:p [^>]*>(?:(?!<w:p )[^])*?flow\.svg[^]*?<\/w:p>/, ''))).toMatch(new RegExp('\\n +<!-- --><!-- ' + directive + ' -->\\n'));
     }
   });
 
   test('with a line break typed before it, after what it starts with, stays hidden', async () => {
-    const paper = '**<!-- check -->Results.** Mortality fell.\n', BREAK = '</w:t><w:br/><w:t xml:space="preserve">';
-    const unedited = await edited(paper, undefined, xml => xml);
-    for (const breaks of [BREAK, BREAK.repeat(2), BREAK + ' ' + BREAK]) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks))).toBe(unedited);
+    const BREAK = '</w:t><w:br/><w:t xml:space="preserve">';
+    for (const start of ['', '- ', '1. ', '> ', '> [!NOTE]\n> ', '# ', 'One\\\n', 'Study.[^1]\n\n[^1]: ']) {
+      const paper = start + '**<!-- check -->Results.** Mortality fell.\n', part = start.startsWith('Study') ? 'word/footnotes.xml' : undefined;
+      const unedited = await edited(paper, undefined, xml => xml);
+      for (const breaks of [BREAK, BREAK.repeat(2), BREAK + ' ' + BREAK]) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks), part)).toBe(unedited);
+    }
   });
 
   test('stays in its quote or list item above a table with settings', async () => {
