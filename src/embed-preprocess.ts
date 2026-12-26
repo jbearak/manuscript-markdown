@@ -835,7 +835,7 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
         break;
       }
       // A table's settings
-      if (rows.slice(from, line + 1).every(row => TABLE_DIRECTIVE_RE.test(row) && row.indexOf('-->') === row.trimEnd().length - 3)) {
+      if (rows.slice(from, line + 1).every(row => TABLE_DIRECTIVE_RE.test(row) && row.search(/--!?>/) === row.trimEnd().length - 3)) {
         stretches.push([]);
         continue;
       }
@@ -845,11 +845,13 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
       const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
       // A line end right inside the change's marks shows nothing over several
       // paragraphs, but a space in one, unless the marks go past it, which
-      // text on their line would keep them from. And a nonbreaking space at the
-      // paragraph's edge is lost where no mark of it stays before it
+      // text on their line would keep them from. Not one with a space beside
+      // it, which can make it a line break. And a nonbreaking space, or a line
+      // end, at the paragraph's edge is lost where no mark of it stays before it
       const inside = (edge: RegExp, beside: string) => edge.test(text) && /[^ \t\n]/.test(beside);
       allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
-        && !(/[^ \t\n]/.test(text) ? inside(/^[ \t]*\n/, before) || inside(/\n[ \t]*$/, after) : /^[^\S \t\n]|[^\S \t\n]$/.test(whole))
+        && !(/[^ \t\n]/.test(text) ? inside(/^\n/, before) || inside(/\n$/, after) || /^(?:[ \t]+\n|\n[ \t\n])|[ \t\n]\n$|\n[ \t]+$/.test(text)
+          : /^[^\S \t\n]|[^\S \t\n]$/.test(whole) || opens && /\n[ \t]*$/.test(before) || closes && /^[ \t]*\n/.test(after))
         && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
       parts.push({ line: from, before, text, after });
       if (/[^ \t\n]/.test(text)) stretches[stretches.length - 1].push(parts[parts.length - 1]);

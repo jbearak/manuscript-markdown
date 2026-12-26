@@ -1006,7 +1006,7 @@ test('a tracked change over an embedded table with its marks on lines of their o
   }
   // But not where text on their line, or a no-break space the marks keep from
   // the paragraph's edge, would read otherwise
-  for (const paper of ['Old {++\nCosts rose.\n\nEMBED\n\nMore.++}\n', '{++Costs rose.\n\nEMBED\n\nSales fell\n++}.\n', '{++Costs rose.\n\nEMBED\n\n++}\u00a0Next.\n', 'Next.\u00a0{++\n\nEMBED\n\nMore.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+  for (const paper of ['Old {++\nCosts rose.\n\nEMBED\n\nMore.++}\n', '{++Costs rose.\n\nEMBED\n\nSales fell\n++}.\n', '{++Costs rose.\n\nEMBED\n\n++}\u00a0Next.\n', 'Next.\u00a0{++\n\nEMBED\n\nMore.++}\n', '{++New.\n\nEMBED\n\nLast.  \n++}\n', '{++\n New.\n\nEMBED\n\nLast.++}\n', 'Old.\n{++\n\nEMBED\n\nNew.++}\n', '{++New.\n\nEMBED\n\n++}\nOld.\n', '{++New.\n\n<!-- table-font: Arial --!> Prices rose. <!-- draft -->\n\nEMBED\n\nAfter.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
 });
 
 test('text after a line of a no-break space under an embedded table stays, and a tracked change over both', async () => {
@@ -1024,11 +1024,20 @@ test('text after a line of a no-break space under an embedded table stays, and a
 
 test('an embedded table\'s cell keeps a tracked paragraph mark, and an author\'s own references as text', async () => {
   const table = (before: string, after: string) => '<table>\n  <tr>\n    <td>\n      <p>One.' + before + '</p>\n      <p>' + after + 'Two.</p>\n    </td>\n  </tr>\n</table>\n';
-  for (const [file, tracked, text] of [[table('{++', '++}'), 'ins', 'One.Two.'], [table('{--', '--}{@Ann (2024-01-01)}'), 'del', 'One.Two.'], ['| a |\n| - |\n| <p>One.{++</p><p>++}Two.</p> |\n', 'ins', 'One.Two.'], [table('&#123;++', '++&#125;'), '', 'One.{++++}Two.']]) {
+  for (const [file, tracked, text] of [[table('{++', '++}'), 'ins', 'One.Two.'], [table('{--', '--}{@Ann (2024-01-01)}'), 'del', 'One.Two.'], ['| a |\n| - |\n| <p>One.{++</p><p>++}Two.</p> |\n', 'ins', 'One.Two.'], [table('&#123;++', '++&#125;'), '', 'One.{++++}Two.'], [table('&#000123;++', '++&#000125;'), '', 'One.{++++}Two.'], [table('&#0000123;++', '++}'), '', 'One.{++++}Two.']]) {
     const { docx } = await manuscript({ 't.md': file }).export('<!-- embed: t.md tables-only=true -->\n');
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'), cell = xml.match(/<w:tc>(?:(?!<\/w:tc>)[^])*<\/w:tc>/g)!.at(-1)!;
     expect([cell.match(/<w:(ins|del) /)?.[1] ?? '', cell.replace(/<[^>]*>/g, '').trim()]).toEqual([tracked, text]);
   }
+});
+
+test('an embedded table whose currency has a line end in its Excel format stays one block', async () => {
+  const sheet = XLSX.utils.aoa_to_sheet([['Cost'], [0]]), book = XLSX.utils.book_new();
+  sheet.A2.z = '[$USD\n\n]0.0;(0.0);-';
+  XLSX.utils.book_append_sheet(book, sheet, 'S');
+  const embedResolver: EmbedResolver = { resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file), readFile: () => new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })) };
+  const paper = '<!-- table-digits: 1 -->\n<!-- embed: t.xlsx -->\n', { docx } = await convertMdToDocx(paper, { documentPath, embedResolver });
+  expect((await convertDocx(docx)).markdown).toBe(paper);
 });
 
 test('a dollar sign the number step writes from an Excel format is escaped in the paper for other tools', () => {
