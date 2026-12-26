@@ -16005,7 +16005,12 @@ function moveHiddenCommentsOutOfCode(content: ContentItem[]): void {
     // To what ends the block, as for codeBlockFence, but for the comments
     let end = i + 1, found = false;
     for (let next = content[end]; next && (next.type === 'text' || next.type === 'html_comment' || next.type === 'para' && next.isCodeBlock); next = content[++end]) found ||= next.type === 'html_comment';
-    if (!found) continue;
+    if (!found) {
+      // All of the block at once, which each of its lines would read again
+      if (rebuilt) pushAll(rebuilt, content.slice(i + 1, end));
+      i = end - 1;
+      continue;
+    }
     rebuilt ??= content.slice(0, i + 1);
     const code: ContentItem[] = [], before: ContentItem[] = [], after: ContentItem[] = [];
     for (let k = i + 1; k < end; k++) {

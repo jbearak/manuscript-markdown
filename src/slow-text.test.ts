@@ -47,6 +47,13 @@ describe('text of any length is read in time linear in it', () => {
     expect(performance.now() - start).toBeLessThan(5_000);
   }, 60_000);
 
+  test('lines of code are imported in it', async () => {
+    const { docx } = await convertMdToDocx('```\n' + 'x\n'.repeat(60_000) + '```\n');
+    const start = performance.now();
+    await convertDocx(docx);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+
   test('blank lines', async () => {
     const start = performance.now();
     await convertMdToDocx('a' + '\n'.repeat(120_000) + 'b\n');
