@@ -2213,6 +2213,42 @@ describe('Word\'s symbol characters and zero-width spaces in an equation', () =>
     'A $\\text{\u200B\\% c}$ B.\n',
   ])('%j keeps its zero-width spaces, and again', expectStable);
 
+  test.each([
+    ['typed in Word', run('6') + run('%') + run('+s'), '6\\%+s'],
+    ['already escaped across runs', run('6\\') + run('%+s'), '6\\%+s'],
+    ['after two backslashes', run('6\\') + run('\\%+s'), '6\\\\\\%+s'],
+    ['after a hidden comment', run('r') + hiddenRun(' % check') + run('+') + run('6%'), 'r+6\\% % check'],
+    ['in a fraction', '<m:f><m:num>' + run('6%+s') + '</m:num><m:den>' + run('12') + '</m:den></m:f>', '\\frac{6\\%+s}{12}'],
+  ])('a percent sign %s stays visible', async (_name, omml, latex) => {
+    expect(importOmml(omml)).toBe(latex);
+    const markdown = 'A $' + latex + '$ B.\n';
+    expect((await convertDocx(await wordDocx(omml, false))).markdown).toBe(markdown);
+    await expectStable(markdown);
+  });
+
+  test('a final hidden comment stays after text added in Word', () => {
+    const start = run('r') + hiddenRun(' % check') + '<w:bookmarkEnd w:id="7"/>' + run('');
+    expect(importOmml(start)).toBe('r % check');
+    expect(importOmml(start + '<w:ins w:id="9" w:author="Jo">' + run('5%') + '</w:ins>' + run('+b'))).toBe('r{++5\\%++}{@Jo}+b % check');
+    expect(importOmml(start + '<m:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><m:t>b</m:t></m:r>')).toBe('r{==b==} % check');
+    expect(importOmml('<m:f><m:num>' + start + run('b') + '</m:num><m:den>' + run('n') + '</m:den></m:f>')).toBe('\\frac{rb % check\n}{n}');
+  });
+
+  test('a comment split across hidden runs keeps its text and any line end', () => {
+    const split = (end: string) => run('r') + hiddenRun(' % ch') + hiddenRun('eck' + end).replace('\u200B', '') + run('+s');
+    expect(importOmml(split(''))).toBe('r+s % check');
+    expect(importOmml(split('\n'))).toBe('r % check\n+s');
+  });
+
+  test('adding + 6% after a hidden comment in a heading keeps the equation on its line', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('# Net $r % check$\n')).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace('</m:oMath>', run('+ 6%') + '</m:oMath>'));
+    const markdown = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    expect(markdown).toBe('# Net $r+ 6\\% % check$\n');
+    await expectStable(markdown);
+  });
+
   // Guards: the comments in an equation stay comments, hidden in Word
   test.each([
     '$$\na % note\nb\n$$\n',
@@ -2647,7 +2683,7 @@ describe('a number and a space of another kind at the start of an inline equatio
 // at the equation's start or end it closed the equation, as $ $x$ for $x,
 // and in the middle, as $x$y$, it left no equation. Import writes it as \$
 // now, as a style's group does, and export writes \$ in math as Word's $
-describe('a dollar sign in an equation', () => {
+describe('a dollar or percent sign in an equation', () => {
   const inline = (latex: string) => 'c $' + latex + '$ b.\n';
   const display = (latex: string) => '$'.repeat(2) + '\n' + latex + '\n' + '$'.repeat(2) + '\n';
   const table = (cell: string) => '| h |\n| --- |\n| ' + cell + ' |\n';
@@ -2744,6 +2780,29 @@ describe('a dollar sign in an equation', () => {
     await expectTrips(inline(latex), text);
   });
 
+  test.each([
+    ['inline math', inline('\\alpha = 5\\%'), 'α = 5%'],
+    ['display math', display('\\alpha = 5\\%'), 'α = 5%'],
+    ['a fraction', inline('\\frac{5\\%}{n}'), '5%n'],
+    ['a script', inline('x_{5\\%}'), 'x5%'],
+    ['a matrix', inline('\\begin{matrix} 5\\% & x \\end{matrix}'), ' 5%  x '],
+    ['an aligned row', display('\\begin{aligned}\nx&=5\\% \\\\\ny&=6\\%\n\\end{aligned}'), '\nx&amp;=5% \ny&amp;=6%\n'],
+    ['an insertion', inline('x={++5\\%++}'), 'x=5%'],
+    ['an equation with a command Word gets as text', inline('\\foo 5\\%+a\\_b'), '\\foo 5%+a\\_b'],
+  ])('a percent sign in %s shows without its backslash and comes back escaped', async (_name, markdown, text) => {
+    await expectTrips(markdown, text);
+  });
+
+  test.each([
+    ['typed in Word', run('5%')],
+    ['from an older export', run('5\\%')],
+    ['from an older export split across runs', run('5\\') + run('%')],
+  ])('a percent sign %s comes back with one backslash and exports without it', async (_name, omml) => {
+    const markdown = (await convertDocx(await wordDocx(omml, inline('y')))).markdown;
+    expect(markdown).toBe(inline('5\\%'));
+    await expectTrips(markdown, '5%');
+  });
+
   // A backslash before it in Word's text, as export wrote for \$ before, or
   // in the run before, comes back as \$, as on main, which export now
   // writes as Word's $
@@ -2832,6 +2891,7 @@ describe('a brace in an equation', () => {
     ['inline math', inline('\\{x\\}'), '{x}'],
     ['display math', display('\\{x\\}'), '{x}'],
     ['inline math, with spaces', inline('x \\{ y \\} z'), 'x { y } z'],
+    ['inline math after \\%', inline('\\% \\{x\\}'), '% {x}'],
   ])('\\{ and \\} in %s export as the brace, and come back, and again', async (_name, markdown, text) => {
     await expectTrips(markdown, text);
   });
@@ -2936,8 +2996,8 @@ describe('a brace in an equation', () => {
     await expectTrips(markdown, text);
   });
 
-  test('after a % in Word\'s text, comes back raw, as on main, and again', async () => {
-    const markdown = inline('50%{x}');
+  test('after a percent sign typed in Word, stays a literal brace', async () => {
+    const markdown = inline('50\\%\\{x\\}');
     expect((await convertDocx(await wordDocx(run('50%{x}'), inline('y')))).markdown).toBe(markdown);
     const once = await equations(markdown);
     const twice = (await convertDocx((await convertMdToDocx(markdown)).docx)).markdown;
@@ -2945,7 +3005,7 @@ describe('a brace in an equation', () => {
     expect(await equations(twice)).toEqual(once);
   });
 
-  // An equation whose Word text holds LaTeX, a \ or a %, keeps its braces
+  // An equation whose Word text holds LaTeX, a \, keeps its braces
   // as they are, as on main, as which are LaTeX's is LaTeX's reading of the
   // text, as where Word splits export's \begin{array}{cc} into the runs
   // \begin and {array}{cc}, where it's edited
@@ -2993,7 +3053,6 @@ describe('a brace in an equation', () => {
   test.each([
     ['after a command export writes as text', inline('\\foo\\{x\\}'), '\\foo\\{x\\}'],
     ['in an environment export writes as text', inline('\\begin{array}{cc} \\{a\\} & b \\end{array}'), '\\begin{array}{cc} \\{a\\} &amp; b \\end{array}'],
-    ['after \\%', inline('\\% \\{x\\}'), '\\% \\{x\\}'],
     // Alike in the equation and each view, so the change is tracked in place
     ['beside an insertion of a command export writes as text', inline('\\{x\\} {++\\foo++}'), '\\{x\\} \\foo'],
     ['beside a deletion of a command export writes as text', inline('\\{x\\} {--\\foo--}'), '\\{x\\} \\foo'],
@@ -3001,19 +3060,20 @@ describe('a brace in an equation', () => {
     await expectTrips(markdown, text);
   });
 
-  // The number Word holds for a \tag counts: its \% is a bare %
+  // A percent sign in Word's equation number is no LaTeX either
   test.each([
     ['display math', display('\\{x\\} \\tag{50\\%}')],
     ['a row of gather*', display('\\begin{gather*}\n\\{x\\} \\tag{50\\%} \\\\\ny\n\\end{gather*}')],
     ['a tracked change', display('{++a++} \\{x\\} \\tag{50\\%}')],
-  ])('\\{ and \\} before an equation number holding \\%% in %s come back as on main, and again', async (_name, markdown) => {
+  ])('\\{ and \\} before an equation number holding \\%% in %s show as braces and come back, and again', async (_name, markdown) => {
     const once = await equations(markdown);
+    expect(once.map(shown).join('')).toContain('{x}');
     const twice = (await convertDocx((await convertMdToDocx(markdown)).docx)).markdown;
     expect(twice).toBe(markdown);
     expect(await equations(twice)).toEqual(once);
   });
 
-  // Word gets no number for a \tag in a change, so its \% doesn't count
+  // Word gets no number for a \tag in a change
   test.each([
     ['an insertion', display('\\{x\\} {++\\tag{50\\%}++}'), '{x} '],
     ['a deletion', display('\\{x\\} {--\\tag{50\\%}--}'), '{x} '],
@@ -3127,6 +3187,7 @@ describe('an underscore, a # or an & in an equation', () => {
   test.each([
     ['\\_ in inline math', inline('a\\_b'), 'a_b'],
     ['\\# in inline math', inline('a\\#b'), 'a#b'],
+    ['\\# after \\%', inline('\\% a\\#b'), '% a#b'],
     ['\\& in inline math', inline('a\\&b'), 'a&amp;b'],
     ['\\_ in display math', display('a\\_b'), 'a_b'],
     ['\\_ in a subscript', inline('x_{\\_}'), 'x_'],
@@ -3176,11 +3237,10 @@ describe('an underscore, a # or an & in an equation', () => {
     await expectTrips(markdown, text);
   });
 
-  // An equation whose Word text holds LaTeX, a \ or a %, keeps its _, # and
+  // An equation whose Word text holds LaTeX, a \, keeps its _, # and
   // & as they are, as on main, and exports its \_, \# and \& as written
   test.each([
     ['after a command export writes as text', inline('\\foo a\\_b'), '\\foo a\\_b'],
-    ['after \\%', inline('\\% a\\#b'), '\\% a\\#b'],
     ['in an environment export writes as text', inline('\\begin{array}{cc} a\\&b & c \\end{array}'), '\\begin{array}{cc} a\\&amp;b &amp; c \\end{array}'],
     // Alike in the equation and each view, so the change is tracked in place
     ['beside an insertion of a command export writes as text', inline('a\\_b {++\\foo++}'), 'a\\_b \\foo'],
@@ -3198,11 +3258,11 @@ describe('an underscore, a # or an & in an equation', () => {
     // Typed in Word: LaTeX, as on main
     ['\\alpha and _', run('\\alpha_b'), inline('\\alpha_b')],
     ['a \\ and #', run('a\\#b'), inline('a\\#b')],
-    ['a % and &', run('50%&amp;'), inline('50%&')],
+    ['a % and &', run('50%&amp;'), inline('50\\%\\&')],
     ['upright', '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>a_b</m:t></m:r>', inline('\\text{a\\_b}')],
     ['in a bold group', '<m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>a_b</m:t></m:r>', inline('\\mathbf{a\\_b}')],
     ['in a comment', run('a') + '<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:vanish/></w:rPr><m:t xml:space="preserve">\u200B % a_b#c&amp;d\n</m:t></m:r>' + run('c'), inline('a % a_b#c&d\nc')],
-  ])('%s, from Word, comes back as on main', async (_name, omml, markdown) => {
+  ])('%s, from Word, keeps its meaning', async (_name, omml, markdown) => {
     expect((await convertDocx(await wordDocx(omml, inline('y')))).markdown).toBe(markdown);
   });
 });
@@ -3395,13 +3455,13 @@ describe('a lone backslash in an equation', () => {
 
   // Word's \ before each character import writes as a command, as α, which
   // came back as \\alpha, and before others, which LaTeX reads on from the
-  // \, as x\b, and come back as typed, but LaTeX's escapes and spaces: \#,
-  // \$, \&, \_, \{, \}, \|, \!, \, \: and \;, which older exports wrote,
-  // or a Word user typed, and which stay so, as on main
+  // \, as x\b, and come back as typed, except LaTeX's escapes and spaces
+  // \#, \$, \%, \&, \_, \{, \}, \|, \!, \, \: and \;, which export reads
+  // as LaTeX (see the tests for older exports above)
   const symbols = Array.from({ length: 0x20000 - 0xA0 }, (_, k) => String.fromCodePoint(0xA0 + k))
     .filter(character => !/^[\uD800-\uDFFF]$/.test(character) && unicodeToLatex(character) !== character);
   const characters = [...new Set([
-    ...Array.from({ length: 0x7E - 0x20 }, (_, k) => String.fromCharCode(0x21 + k)).filter(character => !/[!#$&,:;_{|}]/.test(character)),
+    ...Array.from({ length: 0x7E - 0x20 }, (_, k) => String.fromCharCode(0x21 + k)).filter(character => !/[!#$%&,:;_{|}]/.test(character)),
     ...symbols, '′', '″', '→', 'é', '\uE000',
   ])];
   const xmlText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -3437,8 +3497,8 @@ describe('a lone backslash in an equation', () => {
     ['\\ before $', run('x\\') + run('$y'), inline('x\\$y')],
     // A comment's \ is its text
     ['\\ in a comment', run('a') + hidden(' % c\\\n') + run('b'), inline('a % c\\\nb')],
-    ['\\ in a comment Word\'s % starts', run('a%c\\α'), inline('a%c\\\\alpha')],
-  ])('%s, from Word, comes back as on main', async (_name, omml, markdown) => {
+    ['\\ after Word\'s %, which is text', run('a%c\\α'), inline('a\\%c\\backslash\\alpha')],
+  ])('%s, from Word, keeps its meaning', async (_name, omml, markdown) => {
     expect((await convertDocx(await wordDocx(omml, inline('y')))).markdown).toBe(markdown);
   });
 

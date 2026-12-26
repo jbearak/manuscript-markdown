@@ -25,7 +25,7 @@ import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './ima
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
-import { xmlBuilder, xmlParser } from './xml-parser';
+import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
@@ -2446,6 +2446,7 @@ function parseCslAuthors(value: unknown): CitationMetadata['authors'] {
 /** How a part is read, by a parser that reads entities as every parser does
  *  (see xmlParser), however many a long manuscript has */
 const parserOptions = {
+  dropNonXmlReferences: true,
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
   preserveOrder: true,
@@ -3095,7 +3096,9 @@ async function loadZip(data: Uint8Array): Promise<JSZip> {
 async function readZipText(zip: JSZip, path: string): Promise<string | undefined> {
   // None the budget counted as binary (see readsAsText)
   const file = readsAsText(path) ? zip.file(path) : null;
-  return file ? decodeXml(await file.async('uint8array')) : undefined;
+  // Import uses characters XML excludes as marks in its text. Drop any
+  // supplied by the part itself, and their references in parserOptions.
+  return file ? withoutNonXmlCharacters(decodeXml(await file.async('uint8array'))).text : undefined;
 }
 
 /** A .docx's custom properties, read and parsed once per package however
@@ -7772,6 +7775,20 @@ function extractZoteroCitationsFromParsed(parsed: XmlNode[]): ZoteroCitation[] {
   return extractZoteroCitationsFromInstructions(extractFieldInstructions(parsed));
 }
 
+/** JSON escapes in a citation can supply import's marks even in valid XML.
+ *  Visit the field's strings without recursing through nested arrays. Other
+ *  JSON, such as a stored table's first row, uses U+001F itself. */
+function removeNonXmlFromCitation(field: Record<string, unknown>): void {
+  const pending = [field];
+  while (pending.length) {
+    const container = pending.pop()!;
+    for (const [key, value] of Object.entries(container)) {
+      if (typeof value === 'string') container[key] = withoutNonXmlCharacters(value).text;
+      else if (value && typeof value === 'object') pending.push(value as Record<string, unknown>);
+    }
+  }
+}
+
 function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroCitation[] {
   const citations: ZoteroCitation[] = [];
   for (const instrText of instructions) {
@@ -7786,6 +7803,7 @@ function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroC
     try {
       const parsedData: unknown = JSON.parse(instrText.slice(jsonStart));
       if (!isRecord(parsedData)) throw new Error('Invalid Zotero citation payload');
+      removeNonXmlFromCitation(parsedData);
       const properties = isRecord(parsedData.properties) ? parsedData.properties : {};
       const plainCitation = stringField(properties, 'plainCitation');
       const cslItems = Array.isArray(parsedData.citationItems)

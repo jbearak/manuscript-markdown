@@ -213,17 +213,19 @@ The aliases `\le`, `\ge`, `\ne`, `\rightarrow`, `\gets`, `\lnot`, `\wedge`, and 
 
 A `'` in math exports as the prime ′. On re-import, a ′ in a subscript, superscript, or limit comes back as `\prime`, and one at the base level of the equation as `'`. An apostrophe inside `\text{}` stays an apostrophe.
 
-A command the converter doesn't know exports as literal text, such as `\foo` in the equation. The export warns once for each such command. Escaped characters such as `\%` outside `\text{}` also export as written, backslash included, but without a warning. Inside `\text{}`, `\mathrm{}`, and the math alphabets below, they export as the plain character. `\$`, `\{`, `\}`, `\_`, `\#` and `\&` are the exceptions: they export as the character anywhere in an equation, but for all of them but `\$` in an equation whose text in Word holds LaTeX, and for `\#` and `\&` in a row of an equation array, as below.
+A command the converter doesn't know exports as literal text, such as `\foo` in the equation. The export warns once for each such command. If KaTeX doesn't know the command either, the preview shows an error for the equation.
+
+Word shows `\$` and `\%` as a dollar sign and a percent sign, even alongside a command such as `\foo`. It also shows `\{`, `\}`, `\_`, `\#` and `\&` as their characters unless the equation's text in Word holds LaTeX. In a row of an equation array, `\#` and `\&` keep their backslashes too, as described below. Inside `\text{}`, `\mathrm{}` and the math alphabets below, all seven escapes give their characters.
 
 Import writes a dollar sign in a Word equation as `\$`, since a bare `$` would end the equation, so Word's `$x` comes back as `$\$x$`. A `\$` that an older version exported to Word as text, backslash included, comes back as `\$` and exports as a dollar sign.
 
 Import writes a brace in a Word equation as `\{` or `\}` too, since export reads a bare one as a group's brace, which Word doesn't show: Word's `{x}` comes back as `$\{x\}$`, not as `$x$`. A brace in a style's group, as `\mathbf{\{x\}}`, or in `\text{}`, already came back so.
 
-An equation whose text in Word holds a backslash or a `%`, as the `\begin{array}{cc}` or `\foo` that export writes as text for what Word has no form for does, keeps its braces as written, as before: which of them are LaTeX's, as a command's argument, is LaTeX's reading of the text, which Word may split into runs anywhere. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.
+If the equation's text in Word contains a backslash, import keeps the braces as written. They may belong to a LaTeX command such as `\begin{array}{cc}` or `\foo` that Word holds as text, possibly split across runs. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.
 
 A brace the equation doesn't close, as in `$x { y$`, or one that closes nothing, as in `$x } y$`, exports as the character, which comes back as `\{` or `\}`, or as written in an equation whose text in Word holds LaTeX, as `$\foo { x$`, where it's unmatched again. Export dropped it, so Word showed `x y`. The group of a command or a script that the equation doesn't close, as in `\frac{a}{b` or `x^{2`, still closes at the equation's end, as LaTeX's error recovery closes it.
 
-Import writes an underscore, a `#` or an `&` in a Word equation as `\_`, `\#` or `\&` too, in the equations whose braces it escapes, those whose text in Word holds no backslash and no `%`. Export read a bare `_` as a subscript, so Word's `a_b` came back as `$a_b$`, and the next export made `b` a subscript of `a`. An `&` in a matrix's cell split the cell in two, and a bare `#` or `&` elsewhere isn't valid LaTeX.
+Import writes an underscore, a `#` or an `&` in a Word equation as `\_`, `\#` or `\&` too, in the equations whose braces it escapes, those whose text in Word holds no backslash. Export read a bare `_` as a subscript, so Word's `a_b` came back as `$a_b$`, and the next export made `b` a subscript of `a`. An `&` in a matrix's cell split the cell in two, and a bare `#` or `&` elsewhere isn't valid LaTeX.
 
 In a row of an equation array, as in `aligned`, `gathered` or `cases`, or in display math with a `\tag`, which Word holds as such a row, a `#` or an `&` stays as it is, as before: Word reads a `#` there as the row's equation number (see Equation numbers) and an `&` as its alignment point, as LaTeX reads an `&`. Export writes `\#` and `\&` there as written, backslash included, as before. A `\_`, `\#` or `\&` that an older version exported to Word as text, backslash included, comes back as written, and exports as the character where nothing else in the equation holds LaTeX.
 
@@ -239,9 +241,11 @@ Elsewhere it exports as text, backslash included, as before. That's before Word 
 
 Before a space, it exports as text too, as before, whether the space is one TeX skips, as in `$x\backslash \alpha$`, or a control space, as in `$x\backslash\ \alpha$`. Export writes both as a space, and import reads that back as a space TeX skips, so `$x\backslash\ \alpha$` comes back as `$x\backslash \alpha$`, as before. A space at the end of a part, as import writes before a matrix's `&`, doesn't count.
 
-A backslash before Word text that LaTeX reads on from it stays as it is, as before. It may be LaTeX typed in Word, or a `\{`, `\$`, `\_`, `\#` or `\&` that an older version exported as text. So Word's `x\` and `b` come back as `$x\b$`, `x\` and `{y` as `$x\{y$`, `x\^2` as `$x\^2$`, and `x\ y` as `$x\ y$`, which LaTeX reads as a space. A backslash in a comment is the comment's text, as before.
+A backslash before Word text that LaTeX reads on from it stays as it is, as before. It may be LaTeX typed in Word, or a `\{`, `\$`, `\%`, `\_`, `\#` or `\&` that an older version exported as text. So Word's `x\` and `b` come back as `$x\b$`, `x\` and `{y` as `$x\{y$`, `x\^2` as `$x\^2$`, and `x\ y` as `$x\ y$`, which LaTeX reads as a space. A backslash in a comment is the comment's text, as before.
 
-A `^`, `~` or `%` in a Word equation still comes back as it is. Word's `a^b` comes back as `$a^b$`, which the next export makes a superscript, and `a%b` as `$a%b$`, whose `%b` exports as a comment. Word's `a~b` comes back as `$a~b$`, which exports as Word's `a~b` again, but LaTeX shows `~` as a space.
+Import writes a `%` typed in a Word equation as `\%` so the rest of the line stays visible. Word's `6%+s` comes back as `$6\%+s$` and exports as `6%+s` again. A `\%` that an older version exported with the backslash comes back as `\%` too.
+
+A `^` or a `~` in a Word equation still comes back as it is. Word's `a^b` comes back as `$a^b$`, which the next export makes a superscript. Word's `a~b` comes back as `$a~b$`, which exports as Word's `a~b` again, but LaTeX shows `~` as a space.
 
 ## Dots
 
@@ -540,10 +544,10 @@ x + y%       % line continuation (suppresses newline whitespace)
 + z
 ```
 
-Escaped `\%` is not treated as a comment. LaTeX shows it as a percent sign. Word shows it as written, backslash included, as with the other escaped characters outside `\text{}`:
+Write `\%` for a percent sign. The preview and Word both show `%` and hide the comment that starts at the next unescaped `%`.
 
 ```latex
-50\% discount   % LaTeX shows 50% discount, Word 50\% discount
+\alpha = 5\%   % significance level
 ```
 
 ### Line continuation
@@ -567,6 +571,8 @@ This is standard LaTeX behavior: because `%` starts a comment, everything from t
 ### Roundtrip behavior
 
 When a LaTeX equation containing `%` comments is exported to Word `.docx`, the comments are stripped from the visible equation but preserved as hidden elements within the OMML structure. They are invisible in Word. On re-import from `.docx` back to Markdown, the comments are restored at their original positions — including any whitespace before the `%`, so vertically aligned comments stay aligned after roundtrip.
+
+If you add more math after a hidden comment that ended the equation, import keeps the comment at the end. For example, adding `+6%` to the equation in `$r % check$` gives `$r+6\% % check$`.
 
 A comment inside `\mathbf{}`, `\mathrm{}`, or another alphabet command splits it in two: `\mathbf{x% note` with `y}` on the next line comes back as `\mathbf{x}% note` with `\mathbf{y}` on the next line. A comment inside `\text{}` splits it the same way: `\text{a b% note` with `c d}` on the next line comes back as `\text{a b}% note` with `\text{c d}` on the next line. A part of one word comes back as `\mathrm{}`, as `\text{ab}` does. A comment in an `\operatorname{}` name is still lost.
 

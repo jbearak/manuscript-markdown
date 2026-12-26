@@ -494,13 +494,11 @@ type RunContext = 'math' | 'name';
  *
  * - A function name is text with its symbols inline, as \operatorname{} allows.
  * - A bare run is math: symbols become commands, and ′ is ' at the base level
- *   and \prime in a script or limit (a raw ′ breaks pdflatex). Reserved
- *   characters stay as they are, since the export keeps math escapes such as
- *   \% and unknown commands as literal text, but for { } _ # &, which take a
- *   backslash where the equation holds no LaTeX (see escapeReserved), and a
- *   lone \ before a symbol written as a command, which is \backslash (see
- *   literalBackslashesIn), as is one before what import writes after the run
- *   (see ommlChildrenToLatex).
+ *   and \prime in a script or limit (a raw ′ breaks pdflatex). A visible %
+ *   takes a backslash (see literalBackslashesIn), as do { } _ # & where
+ *   the equation holds no LaTeX (see escapeReserved). A lone \ before a
+ *   symbol written as a command is \backslash, as is one before what
+ *   import writes after the run (see ommlChildrenToLatex).
  * - An upright run with spaces, apostrophes, or reserved characters is text
  *   (see textModeLatex): \mathrm{} drops spaces and reads ' as a prime.
  * - Any other styled run is math in a group, \mathrm{} or an alphabet such
@@ -563,10 +561,10 @@ function inArrayRow<T>(inRow: boolean, read: () => T): T {
  * no LaTeX. As they were, export read them as LaTeX: Word's {x} came back
  * as a group, whose braces export dropped, and x{y as one, a_b as a
  * subscript, and a&b in a matrix's cell as two cells. With no backslash in
- * the equation's text, none is escaped already, or a command's argument,
- * and with no %, none is a comment's. A # or an & in a row of an equation
- * array stays as it is, as before: Word reads it there as the row's number
- * or its alignment point (see rowNumber and translateEqArray).
+ * the equation's text, none is escaped already, or a command's argument.
+ * A # or an & in a row of an equation array stays as it is, as before.
+ * Word reads it there as the row's number or its alignment point (see
+ * rowNumber and translateEqArray).
  */
 function escapeReserved(text: string): string {
   if (!escapingReserved) return text;
@@ -575,7 +573,7 @@ function escapeReserved(text: string): string {
 
 /**
  * Whether the text of an equation's bare runs, `nodes` and all in them,
- * holds LaTeX: a \ or a %, as the \begin{array}{cc} or \foo that export
+ * holds LaTeX: a \, as the \begin{array}{cc} or \foo that export
  * writes as text does. Import keeps such an equation's reserved characters
  * as they are, as before, as which of them are LaTeX's, as an argument's
  * braces, and which Word's is LaTeX's reading of the text, across runs
@@ -589,7 +587,7 @@ function holdsLatexText(nodes: XmlNode[]): boolean {
     const children = asXmlNodes(node[key]);
     if (key !== 'm:r') return holdsLatexText(children);
     const text = runPieces(children).map(piece => piece.text).join('');
-    return /[\\%]/.test(text) && runStyleOf(children).bare && !isCommentRun(children, text);
+    return text.includes('\\') && runStyleOf(children).bare && !isCommentRun(children, text);
   }));
 }
 
@@ -632,10 +630,12 @@ function textEnd(latex: string, start: TextEnd): TextEnd {
  * text before the run leaves a lone \: the run's first \ then pairs with
  * it, as x\ and \α are \\ and \alpha, as before, and a \ before the run's
  * first character is ommlChildrenToLatex's to write. A \ in a comment is the
- * comment's text and stays.
+ * comment's text and stays. Export hides comments in runs of their own,
+ * so a visible % is always text. Write it as \% or the next export would
+ * hide it and the rest of its line. Older exports already wrote the \.
  */
 function literalBackslashesIn(text: string, start: TextEnd): string {
-  if (!text.includes('\\')) return text;
+  if (!/[\\%]/.test(text)) return text;
   let written = '';
   let from = 0;
   let { lone, comment } = start;
@@ -653,7 +653,10 @@ function literalBackslashesIn(text: string, start: TextEnd): string {
       written += text.slice(from, at - 1) + '\\backslash';
       from = at;
     }
-    if (ch === '%' && !lone) comment = true;
+    if (ch === '%' && !lone) {
+      written += text.slice(from, at) + '\\';
+      from = at;
+    }
     lone = false;
   }
   return written + text.slice(from);
@@ -2112,6 +2115,10 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
   // and an insertion came back as x\{++...++}
   let text = TEXT_START;
   const heldBackslash = () => text.lone ? '\\backslash' : '';
+  // Only a comment at the end has no line end. Keep it at the end even
+  // when someone types more in Word. A new line before the added text
+  // would end a heading or turn + 6 into a list.
+  let trailingComment = '';
   for (let i = 0; i < children.length; i++) {
     // Word's highlight on part of an equation, on each of its runs, as
     // {==...==} around them, as export writes it (see CRITIC_HIGHLIGHT_COMMAND
@@ -2159,6 +2166,21 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
       let latex = shown !== undefined ? translateRun(asXmlNodes(node['m:r']), text)
         : text.lone && bracketed ? translateDelimiter(asXmlNodes(node['m:d']), true) : translateNode(node);
       if (!latex) continue;
+      if (shown === undefined && node['m:r'] !== undefined && !latex.includes('\n') && endsInLatexComment(latex)) {
+        // Word can split the comment itself into several hidden runs.
+        while (children[i + 1]?.['m:r'] !== undefined) {
+          const next = asXmlNodes(children[i + 1]['m:r']);
+          if (!isHiddenRun(next)) break;
+          const more = shownText(next);
+          latex += more;
+          i++;
+          if (more.includes('\n')) break;
+        }
+        if (!latex.includes('\n')) {
+          trailingComment += latex;
+          continue;
+        }
+      }
       // LaTeX reads on from a held \ into Word's text that import writes as
       // it is, not as a command, as α as \alpha, and into brackets that stay
       // bare, as «y» or (a,b), as before
@@ -2170,8 +2192,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
       if (markupEndsInCommand && /^[A-Za-z]/.test(latex)) latex = '{}' + latex;
       markupEndsInCommand = false;
       if (shown === undefined) {
-        // Import's LaTeX, in a comment only where one goes on through it, as
-        // Word's % before it starts one, or where it ends in one
+        // Import's LaTeX may itself end in a comment
         text = { lone: false, comment: (text.comment && !latex.includes('\n')) || endsInLatexComment(latex) };
         result.append(latex);
         continue;
@@ -2207,6 +2228,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     result.add(markup.slice(0, 3) + markedRevisionHeader(change, true) + markup.slice(3));
     markupEndsInCommand = contents.some(latex => /\\[A-Za-z]+$/.test(latex));
   }
+  if (trailingComment) return result.toString() + heldBackslash() + trailingComment;
   return result.toString() + (text.lone ? '\\' : '');
 }
 
