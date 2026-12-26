@@ -28,7 +28,7 @@ import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUT
 import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown-it/lib/common/utils.mjs';
+import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
@@ -6276,9 +6276,9 @@ function fenceOnLine(line: string): string | undefined {
  *  paragraph's lines what's before them, on its line too (`goesOnLine`): a
  *  heading's #, or an equation or a Word comment on it. So none is a guess,
  *  and each shows what the paragraph does. The first form export hides them
- *  all in is it, or
- *  else `text` */
-function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false, goesOnLine = false): string {
+ *  all in is it, or else `text`. `kept` gets the text of each comment that
+ *  is hidden whole then, with nothing after it that shows. */
+function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false, goesOnLine = false, kept?: Set<string>): string {
   let payloads = commentPayloads(items);
   const written = payloads.join('');
   const bare = (text: string) => text.replace(/\s+/g, '');
@@ -6297,7 +6297,8 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
   // another comment in its run is the paragraph's
   const isJoined = goesOnLine || items.filter(item => !isBlankText(item)).length > 1 || !/^ {0,3}<!--/.test(text);
   const blocks = items.filter(item => item.type === 'html_comment').map(item => isHiddenBlock(item) && (!!item.counted || isJoined || !item.text.trimEnd().endsWith('-->')));
-  payloads = payloads.map((payload, k) => blocks[k] || !holdsText(payload) ? payload : payload.slice(0, payload.lastIndexOf('-->') + 3));
+  const whole = payloads.map((payload, k) => blocks[k] || !holdsText(payload));
+  payloads = payloads.map((payload, k) => whole[k] ? payload : payload.slice(0, payload.lastIndexOf('-->') + 3));
   if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
   const closes = (payload: string) => payload.includes('-->', payload.lastIndexOf('<!--') + 4) || /<!---?>\s*$/.test(payload);
   const commentsIn = (payload: string) => goesOn(payload) || !payload.includes('-->') ? undefined : payload.slice(0, payload.lastIndexOf('-->') + 3).match(/<!--(?:-?>|[^]*?-->)/g);
@@ -6354,7 +6355,11 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
     if (places.length === 0 || places.length < wanted.length || tried.has(key)) continue;
     tried.add(key);
     const form = hiddenAt(places);
-    if (form !== undefined) return form;
+    if (form === undefined) continue;
+    // Each alone, and all of them, as Word can split one in several
+    const texts = items.flatMap(item => item.type === 'html_comment' ? item.text : []);
+    if (kept) for (const text of [...texts.filter((_text, k) => whole[k]), ...whole.includes(false) ? [] : [texts.join('')]]) kept.add(text);
+    return form;
   }
   return text;
 
@@ -8284,23 +8289,6 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
  *  there's more. */
 const MOST_HIDDEN_TEXT = 10_000;
 
-// A link's text and where it goes, and then where an image is: in Markdown,
-// in HTML, or where a definition, not a note's, says
-const LINK_RE = /(?<!!)\[[^[\]]*\]\((?:<[^<>\n]*>|[^()\s]*)/g;
-const IMAGE_PATH_RE = /\]\(\s*(?:<([^<>\n]*)>|((?:[^()\s\\]|\\.|\([^()\s]*\))+))|\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|^[ \t>]*\[(?!\^)[^\]\n]+\]:\s*(?:<([^<>\n]*)>|(\S+))/gim;
-
-// A line that starts with a comment, in a quote or a list item too, an HTML
-// block's, which shows no image of Markdown's
-const COMMENT_LINE_RE = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*<!--.*$/gm;
-
-/** The paths of the images in Markdown `text`, or those that look like one,
- *  with their escapes read, as export reads them */
-function imagePathsIn(text: string): Set<string> {
-  const decoded = (bytes: string) => { try { return decodeURIComponent(bytes); } catch { return bytes; } };
-  return new Set([...text.replace(COMMENT_LINE_RE, line => line.replaceAll('](', '] (')).replace(LINK_RE, '').matchAll(IMAGE_PATH_RE)]
-    .map(match => unescapeAll(match.slice(1).find(path => path !== undefined)!).replace(/(?:%[0-9a-f]{2})+/gi, decoded)));
-}
-
 /** The images that `contents` names in hidden text beside its HTML comments,
  *  as after one in its hidden run, which a document can hold and import writes
  *  as it is, their paths from the paper's folder, given each comment's
@@ -8308,32 +8296,35 @@ function imagePathsIn(text: string): Set<string> {
  *  nothing else in the document takes time to read: each paragraph that hides
  *  any, its comments empty, and an x for whatever Word shows, with a line end
  *  after a line break or display math, as a line that starts with a comment
- *  is an HTML block's, which shows no image. Not one that the Markdown,
- *  `written`, has in its comments alone, as those an edit joined to text can
- *  go in one with what's between them. It's for a warning of what hidden text
- *  plainly names, not of all it could have export read, which export itself
- *  refuses outside the paper's project (see project-files.ts). */
-function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined, written: readonly string[]): string[] {
+ *  is an HTML block's, which shows no image. Not of the comments import wrote
+ *  so that all in them is hidden, `kept`, as it does where an edit joined them
+ *  to text, nor of one that is all a comment to a browser, as R Markdown's
+ *  <!--- a ---> is. It's for a warning of what hidden text plainly names, not
+ *  of all it could have export read, which export itself refuses outside the
+ *  paper's project (see project-files.ts). */
+function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined, kept: ReadonlySet<string>): string[] {
   const hidden = new Map<string, string[]>(); // the paragraphs of each folder
-  let line = '', folder = '.', before = '', shows = false, inline = false;
+  let line = '', texts = '', folder = '.', before = '', shows = false, inline = false;
   // Where `heading`, a line starts no block, nor in a table's cell
   const end = (heading = false) => {
     const { text, beside } = emptyComments(line);
-    if (beside) {
+    // Word can split one in several
+    if (beside && !kept.has(texts)) {
       // A space before the first is written as a reference, but not where
       // comments are all of the paragraph
       const paragraph = (shows && /^[ \t]/.test(text) ? 'x' : '') + text;
       const all = hidden.get(folder);
       if (all) all.push(paragraph); else hidden.set(folder, [paragraph]);
     }
-    line = '';
+    line = texts = '';
     before = heading ? 'x' : '';
     shows = inline = heading;
   };
   const collect = (items: ContentItem[]): void => {
     for (const [k, item] of items.entries()) {
       if (item.type === 'html_comment') {
-        line += before + markdownComment(item.text, items[k + 1]?.type === 'html_comment');
+        line += before + (kept.has(item.text) || /^\s*<!--(?!-?>)/.test(item.text) && isWholeComment(item.text.trim()) ? '<!-- -->' : markdownComment(item.text, items[k + 1]?.type === 'html_comment'));
+        texts += item.text;
         before = '';
         folder = folders?.get(item) ?? '.';
       } else if (isStructuralBoundaryItem(item)) {
@@ -8347,19 +8338,13 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   };
   for (const items of contents) { collect(items); end(); }
   const images: string[] = [];
-  let left = MOST_HIDDEN_TEXT, shown: Set<string> | undefined;
-  // In no comment as Markdown reads one, nor as HTML does, in which a --->
-  // ends one
-  const isShown = (path: string) => (shown ??= new Set(written.flatMap(text => {
-    const [markdown, html] = [emptyComments(text).text, outsideHiddenComments(text)].map(imagePathsIn);
-    return [...markdown].filter(path => html.has(path));
-  }))).has(path);
+  let left = MOST_HIDDEN_TEXT;
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
     left -= text.length;
     if (left < 0) break;
     try {
-      for (const path of new Set(imagesRead(text))) if (isShown(path)) images.push(/^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(path) ? path : posix.join(folder, path));
+      for (const path of imagesRead(text)) images.push(/^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(path) ? path : posix.join(folder, path));
     } catch { /* Export can't read it either, as where V8's stack ends */ }
   }
   return images;
@@ -18614,7 +18599,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; htmlCommentKeys?: readonly string[] | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
+  options: { tableIndent?: string; keptHidden?: Set<string>; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; htmlCommentKeys?: readonly string[] | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -20998,7 +20983,7 @@ function buildMarkdownOnce(
     const lineStart = lastLine(output), indent = /^[ \t]*/.exec(lineStart)![0], start = lineStart.slice(indent.length);
     const fence = fenceOnLine(lineStart), linesBefore = listItemOf(columnAfter(indent)) + (itemBefore && currentPara?.listMeta && /^(?:[-*+]|\d+[.)])[ \t]/.test(start) ? lineStart + 'x\n\n' : '')
       + (fence ? fence + '\n' + fence.slice(0, -MATH_FENCE.length) + 'x\n' : alertNextLine ? lineStart + '[!NOTE]\n' : '');
-    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + (fence ?? lineStart) + prefixLines(text), listLinePrefix, false, !!paragraphHeading || !!fence || lineStart.endsWith('<<}'));
+    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + (fence ?? lineStart) + prefixLines(text), listLinePrefix, false, !!paragraphHeading || !!fence || lineStart.endsWith('<<}'), options?.keptHidden);
     if (withHidden !== textOut) [textOut, opensBlock] = [withHidden, undefined];
     textOut = prefixLines(textOut);
     // Inline math right after an equation's closing fence would run into
@@ -21159,7 +21144,7 @@ function buildMarkdownOnce(
         const before = paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]);
         // or after a style's fence on its line (see isStyledLine)
         const fence = fenceOnLine(before), lineStart = fence ? fence + '\nx\n' + fence : isStyledLine(bodyMerged, partStart, entry.customStyleName) ? 'x ' : '';
-        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true, !!fence || before.endsWith('<<}'));
+        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true, !!fence || before.endsWith('<<}'), options?.keptHidden);
       };
       // The part that holds the paragraph's text and display math so far,
       // which an equation in the paragraph goes on in, on the next line, and
@@ -23575,7 +23560,9 @@ async function convertDocxWith(
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
   const lostInEmbeds = new Set<string>();
+  const keptHidden = new Set<string>();
   const renderOptions: Parameters<typeof buildMarkdown>[2] = {
+    keptHidden,
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
     tableFontName: tableTextDefaultFont(documentFonts),
@@ -23876,9 +23863,7 @@ async function convertDocxWith(
     if (images.size === 0) images = undefined;
   }
   if (unembedded) {
-    // Not those the document has a picture of too, which it shows already
-    const placed = new Set(imageFiles.entries.flatMap(({ placed }) => placed ? posix.normalize(placed.path) : []));
-    for (const path of imagesBesideComments(contents, restored?.folders, [markdown, ...restored?.markdownFiles?.values() ?? []])) if (!placed.has(posix.normalize(path))) unembedded.paths.add(path);
+    for (const path of imagesBesideComments(contents, restored?.folders, keptHidden)) unembedded.paths.add(path);
   }
   const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
