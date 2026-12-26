@@ -5298,9 +5298,20 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
     for (const line of without.left) warnings.push('Left out ' + shown(line) + ' from the HTML around a table, as it would add a file to the paper.');
     return [kept[0], kept[1]];
   }
-  // Each side apart, as a tag one leaves open would take in the other's text
-  if ([before, after].some(html => /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')))) warnings.push('Left out the HTML around a table, as it no longer reads as part of the table: ' + shown(before + ' ' + after));
+  if (holdsText(before, after)) warnings.push('Left out the HTML around a table, as it no longer reads as part of the table: ' + shown(before + ' ' + after));
   return undefined;
+}
+
+/** Whether the HTML `before` or `after` a table has text out of its tags,
+ *  each side apart, as a tag one leaves open would take in the other's */
+const holdsText = (...sides: string[]): boolean => sides.some(html => /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
+
+/** The HTML that export stored with the tables of `mapping`, with text in it,
+ *  that no table took (`used`), each as a warning: of one whose first row
+ *  Word changed, or that's gone, as which table is whose is told by it */
+function unusedTableHtmlWarnings(mapping: Map<string, readonly string[]> | null | undefined, used: ReadonlySet<string>): string[] {
+  return [...mapping ?? []].filter(([key, [before, after]]) => !used.has(key) && holdsText(before, after))
+    .map(([, [before, after]]) => 'Left out the HTML around a table whose first row changed, or that\'s gone: ' + (before + ' ' + after).replace(/\s+/g, ' ').trim().slice(0, 200));
 }
 
 /** The HTML before and after `table` in its block without the lines in it
@@ -17925,13 +17936,14 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
   return [...fields, ...ending];
 }
 
-/** An odd field's text on one line, without an equation's comments that ran
- *  to a line's end, and with the spaces in its lines, as \text{} shows them. Where `plain` is 2 or 3, with nothing in it that Markdown
- *  reads, too, but a citation's key: a space or an empty group in each mark
- *  of more than one character, and a backtick, and in a citation a quote and
- *  a >, as the curly one and a ›; and where it's 3, in an equation's own
- *  tracked changes, which 2 leaves as they are, without their credits, and
- *  with a citation's dollar signs as fullwidth ones */
+/** An odd field's text on one line, without an equation's comments that ran to
+ *  a line's end, and with the spaces in its lines, as \text{} shows them.
+ *  Where `plain` is 2 or 3, with nothing in it that Markdown reads, too, but a
+ *  citation's key: a space or an empty group in each mark of more than one
+ *  character, and a backtick, and in a citation a quote and a >, as the curly
+ *  one and a ›; and where it's 3, in an equation's own tracked changes, which
+ *  2 leaves as they are, without their credits, and with a citation's dollar
+ *  signs as fullwidth ones */
 function plainFieldText(text: string, math: boolean, plain: number): string {
   if (math) {
     // A comment in a change, or in the old text of a substitution, ends in
@@ -18121,18 +18133,26 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   const written = writeWith(form), asWritten = fieldsRead(written, options?.breaks);
   let expected = readWith(field => standIn(field));
   if (asWritten.shown === expected.shown && asWritten.files === expected.files) return written;
-  // One that reads as itself as it is, but not with nothing odd in it, as
-  // where its $5 is all that keeps a $ before it from the next, is as it should
-  // be, and so is what's around it
-  const hidden = lostOf(fields, standIn), broken = new Set(hidden.length > 0 ? lostOf(fields, form) : []);
-  const own = new Set(hidden.filter(field => !broken.has(field) && !isTracked.has(field))), rest = fields.filter(field => !own.has(field));
-  const withOwn = (form: (field: OddField) => string[]) => (field: OddField) => own.has(field) ? field.text : form(field);
+  // One that reads as none with nothing odd in it can as it is, or plainer, as
+  // where its $5 is all that keeps a $ before it from the next. So it goes in
+  // the first of those forms that reads as it, and the paper it's compared
+  // with has it so too
+  const hidden = new Set(lostOf(fields, standIn)), own = new Map<OddField, number>();
+  for (let level = 0; level < 3; level++) {
+    const left = [...hidden].filter(field => !own.has(field) && !isTracked.has(field));
+    if (left.length === 0) break;
+    const lost = new Set(lostOf(left, field => hidden.has(field) ? plainText(field, own.get(field) ?? level) : standIn(field)));
+    for (const field of left) if (!lost.has(field)) own.set(field, level);
+  }
+  for (const [field, level] of own) plain.set(field, level);
+  const rest = fields.filter(field => !own.has(field));
+  const withOwn = (form: (field: OddField) => string[]) => (field: OddField) => own.has(field) ? plainText(field, own.get(field)!) : form(field);
   if (own.size > 0) expected = readWith(withOwn(standIn));
   // Where one reads as none even with nothing odd in it, as after a $ in the
   // text that pairs with one past it, the paper it's compared with can be the
   // one that reads wrong, so another than main writes has to read more of them
-  const fieldsIn = (read: ReturnType<typeof fieldsRead>) => read.shown.split('\0math').length + read.shown.split('\0citation').length;
-  const isUnsure = hidden.length > own.size && asWritten.files === expected.files;
+  const fieldsIn = (read: ReturnType<typeof fieldsRead>) => [...read.fields.values()].reduce((sum, count) => sum + count, 0);
+  const isUnsure = hidden.size > own.size && asWritten.files === expected.files;
   const orWritten = (markdown: string) => isUnsure && fieldsIn(asWritten) >= fieldsIn(fieldsRead(markdown, options?.breaks)) ? written : markdown;
   for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
     allPlain = '';
@@ -18162,7 +18182,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
+  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string>; usedTableHtml?: Set<string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
@@ -18693,6 +18713,8 @@ function buildMarkdownOnce(
   for (const id of idOverComments) forceIdCommentIds.add(id);
 
   const noteLabels = options?.notes?.assignedLabels;
+  const usedTableHtmlAround = options?.usedTableHtml ?? new Set<string>();
+  usedTableHtmlAround.clear();
   const renderOpts = {
     alwaysUseCommentIds: options?.alwaysUseCommentIds,
     timezone: options?.timezone,
@@ -18719,7 +18741,7 @@ function buildMarkdownOnce(
     tableDigitGroupingMapping: settingsRead(options?.tableDigitGroupingMapping),
     tableHtmlAroundMapping: options?.tableHtmlAroundMapping ?? undefined,
     tablesWrittenAt: writtenAt,
-    usedTableHtmlAround: new Set<string>(),
+    usedTableHtmlAround,
     tablesAlike,
     tablesAlikeRendered: new Map<string, number>(),
     landscapeTableIndices: indicesRead(options?.landscapeTableIndices),
@@ -23082,7 +23104,7 @@ async function convertDocxWith(
   // comments are on code
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
-  const lostInEmbeds = new Set<string>();
+  const lostInEmbeds = new Set<string>(), usedTableHtml = new Set<string>();
   const renderOptions: Parameters<typeof buildMarkdown>[2] = {
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
@@ -23106,6 +23128,7 @@ async function convertDocxWith(
     gridTableMaxLineWidth: resolvedGridTableMaxLineWidth,
     commentIdMapping,
     notes: notesMap.size > 0 ? { map: notesMap, assignedLabels, lostInEmbeds } : undefined,
+    usedTableHtml,
     codeBlockLangs: codeBlockLangMapping,
     noteCodeBlockStarts,
     blockquoteGaps: byReadGroup(blockquoteGapMapping, quoteGroups, 'between', derivedBlockquoteGaps) ?? derivedBlockquoteGaps,
@@ -23396,7 +23419,7 @@ async function convertDocxWith(
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
   return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]),
-    ...tableHtmlWarnings,
+    ...tableHtmlWarnings, ...unusedTableHtmlWarnings(tableHtmlAroundMapping, usedTableHtml),
     ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES

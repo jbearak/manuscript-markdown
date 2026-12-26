@@ -723,6 +723,20 @@ test('an equation keeps its tracked changes where a citation\'s dollar sign hid 
   }
 });
 
+test('an equation in an HTML table\'s cell keeps none in the text from going on one line', async () => {
+  const paper = '<table>\n<tr><th colspan="2">Stratum LABEL</th></tr>\n<tr><td>Exposed</td><td>Controls</td></tr>\n</table>\n\nWe calculate\\\n$q=1-p$\\\n$x$.\n';
+  const docx = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('Stratum LABEL', () => 'Stratum </w:t></w:r><m:oMath><m:r><m:t>p&lt;q</m:t></m:r></m:oMath><w:r><w:t>').replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">V=p(1\n- p)</m:t>'));
+  expect((await convertDocx(docx)).markdown).toEndWith('We calculate\\\n$q=1-p$\\\n$V=p(1 - p)$.\n');
+});
+
+test('import warns of the caption and source around an HTML table whose first row changed', async () => {
+  const paper = '<div>\n<p>Mortality by county</p>\n<table>\n<tr><th>County</th><th>Rate</th></tr>\n<tr><td>Lake</td><td>7</td></tr>\n</table>\n<p>Source: 2025 registry</p>\n</div>\n', docx = await exported(paper);
+  expect((await convertDocx(docx)).warnings).toEqual([]);
+  const { markdown, warnings } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('>Rate<', '>Rate per 100,000<')));
+  expect(markdown).toContain('Rate per 100,000');
+  expect(warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <div> <p>Mortality by county</p> <p>Source: 2025 registry</p> </div>']);
+});
+
 test('a percent sign typed in an equation is text, and stays with what\'s after it', async () => {
   for (const [paper, markdown] of [['# Rate $\\frac{x+s}{12}$\n', '# Rate $\\frac{6\\%+s}{12}$\n'], ['Rate $x+s$ now.\n', 'Rate $6\\%+s$ now.\n']]) {
     const typed = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', '<m:t>6</m:t></m:r><m:r><m:t>%</m:t>'));
@@ -737,6 +751,11 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   // And where another field in the paper goes plain
   const both = await edited(await exported(paper + '\nThen $x$ now.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">a\n&lt;!-- embed: s.csv --&gt;\nb</m:t>'));
   expect((await convertDocx(both)).markdown).toBe(paper + '\nThen $a <!-- embed: s.csv --> b$ now.\n');
+  // Or where the citation's own text ends its paragraph, which goes on a line
+  for (const [suffix, plain] of [['\\n\\n# Head', ' # Head'], ['\\n\\n&lt;!-- embed: s.csv --&gt;\\n\\nmore', ' <!-- embed: s.csv --> more']]) {
+    const broken = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('at $5 per day&quot;', () => 'at $5 per day' + suffix + '&quot;'));
+    expect((await convertDocx(broken)).markdown).toBe(paper.replace('per day]', () => 'per day' + plain + ']'));
+  }
   // Nor where a $ in the text pairs with a later one whatever the citation has
   const costs = 'With costs in $\n' + MATH + '\nC = 0.05 p\n' + MATH + '&#32;[@a, p. 3 (A$)][\\$5 in @a]shows in US$\n';
   expect((await convertDocx(await exported('With costs in \\$\n' + MATH + '\nC = 0.05 p\n' + MATH + '\n[@a, p. 3 (A$)][$5 in @a]shows in US$\n'))).markdown).toBe(costs);

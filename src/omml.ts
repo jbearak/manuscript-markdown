@@ -560,13 +560,14 @@ function inArrayRow<T>(inRow: boolean, read: () => T): T {
 /**
  * A bare run's `text` with each {, } and _ escaped, as \{, \} and \_, and
  * each # and & as \# and \&, which export writes as Word's characters (see
- * parseCommand in latex-to-omml.ts), in an equation whose Word text holds
- * no LaTeX. As they were, export read them as LaTeX: Word's {x} came back
- * as a group, whose braces export dropped, and x{y as one, a_b as a
- * subscript, and a&b in a matrix's cell as two cells. With no backslash in
- * the equation's text, none is escaped already, or a command's argument. A # or an & in a row of an equation
- * array stays as it is, as before: Word reads it there as the row's number
- * or its alignment point (see rowNumber and translateEqArray).
+ * parseCommand in latex-to-omml.ts), in an equation whose Word text holds no
+ * LaTeX. As they were, export read them as LaTeX: Word's {x} came back as a
+ * group, whose braces export dropped, and x{y as one, a_b as a subscript, and
+ * a&b in a matrix's cell as two cells. With no backslash in the equation's
+ * text, none is escaped already, or a command's argument. A # or an & in a
+ * row of an equation array stays as it is, as before: Word reads it there as
+ * the row's number or its alignment point (see rowNumber and
+ * translateEqArray).
  */
 function escapeReserved(text: string): string {
   if (!escapingReserved) return text;
