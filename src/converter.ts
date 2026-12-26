@@ -7385,12 +7385,21 @@ function extractZoteroCitationsFromParsed(parsed: XmlNode[]): ZoteroCitation[] {
   return extractZoteroCitationsFromInstructions(extractFieldInstructions(parsed));
 }
 
-/** A field's JSON without the characters XML has none of, which its escapes
- *  can still give, as \\u0004: import marks places in the text with some,
- *  and takes them out once it has escaped it */
-const withoutNonXml = (value: unknown): unknown => typeof value === 'string' ? withoutNonXmlCharacters(value).text
-  : Array.isArray(value) ? value.map(withoutNonXml)
-    : isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, part]) => [key, withoutNonXml(part)])) : value;
+/** A field's parsed JSON without the characters XML has none of, which its
+ *  escapes can still give, as \\u0004: import marks places in the text with
+ *  some, and takes them out once it has escaped it. In place, and with no
+ *  call for each level, which many arrays in one another would run out of */
+function withoutNonXml(parsed: unknown): unknown {
+  const holder: Record<string, unknown> = { parsed };
+  for (const within: Array<Record<string, unknown> | unknown[]> = [holder]; within.length > 0;) {
+    const container = within.pop() as Record<string, unknown>;
+    for (const [key, part] of Object.entries(container)) {
+      if (typeof part === 'string') container[key] = withoutNonXmlCharacters(part).text;
+      else if (isRecord(part) || Array.isArray(part)) within.push(part);
+    }
+  }
+  return holder.parsed;
+}
 
 function extractZoteroCitationsFromInstructions(instructions: string[]): ZoteroCitation[] {
   const citations: ZoteroCitation[] = [];

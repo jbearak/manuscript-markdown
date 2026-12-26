@@ -133,6 +133,11 @@ test('a citation\'s text stays in its paragraph, and is escaped', async () => {
   }
 });
 
+test('a citation whose field has a deeply nested part keeps its text', async () => {
+  const docx = await edited(await exported('X [see @a, p. 3 now].\n'), 'word/document.xml', xml => xml.replace('{&quot;citationID&quot;:', start => '{&quot;other&quot;:' + '['.repeat(50_000) + ']'.repeat(50_000) + ',' + start.slice(1)));
+  expect((await convertDocx(docx)).markdown).toStartWith('X [see @a, p. 3 now].\n');
+});
+
 test('a citation\'s text ends no comment\'s anchor', async () => {
   for (const markdown of ['X {==b [see @a, p. 3 now]==}{>>n<<}.\n', '# X {#1}b [see @a, p. 3 now]{/1} c {#2}d{/2}.\n\n{#1>>n<<}\n\n{#2>>m<<}\n']) {
     const docx = await exported(markdown);
