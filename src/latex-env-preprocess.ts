@@ -331,7 +331,7 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	// though its CriticMarkup's step reads it
 	const withoutYaml = options.withoutYaml || options.inNote ? (text: string) => text : blankYaml;
 	const taken = mergeZones([...byMain, ...environments].map(({ start, end }) => ({ start, end })));
-	const hidden = equationsAfterOpener(withoutYaml(text), !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
+	const hidden = equationsAfterOpener(withoutYaml(text), comments, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
 	return withWraps(text, replacements, toReplacements(text, hidden), withoutYaml);
 }
 
@@ -444,9 +444,16 @@ function labelsOf(text: string, inNote: boolean): (label: string) => boolean {
  * in Word or in the preview, whose display math ends the paragraph it's in. In
  * no quote or list item, nor in code, CriticMarkup or two dollar signs, and
  * that shows nothing but text (see isPlainText).
+ *
+ * `text` is without the paper's YAML, and `withYaml` are the zones of step 2
+ * with it.
  */
-function equationsAfterOpener(text: string, inNote: boolean): BareEnvironment[] {
-	const { inlineBlocks, contained, fences, comments, notComments } = inertZonesAndLiteralHtml(text);
+function equationsAfterOpener(text: string, withYaml: Zone[], inNote: boolean): BareEnvironment[] {
+	const { inlineBlocks, contained, fences, comments: own, notComments } = inertZonesAndLiteralHtml(text);
+	// One the YAML opens is no comment's either, up to its -->, after which
+	// both are the same
+	const opened = withYaml.filter(({ start }) => !text.startsWith('<!--', start)), past = opened.at(-1)?.end ?? 0;
+	const comments = opened.concat(own.filter(({ start }) => start >= past));
 	const inContainer = new Set<number>(), units = exportUnits(text, inlineBlocks, inContainer), found: BareEnvironment[] = [];
 	for (const { start } of contained) inContainer.add(firstEndingAfter(units, start));
 	const isLabel = labelsOf(text, inNote);

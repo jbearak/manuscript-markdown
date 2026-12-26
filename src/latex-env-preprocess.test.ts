@@ -341,6 +341,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md('', ''))).toBe(spaces < 4 ? md(display, display) : md('', ''));
 	});
 
+	test.each([['', ''], [' and another in the text', 'Use `<!--` first.\n\n'], [' and a comment in the text', '<!-- b -->\n\nUse `<!--` first.\n\n']])('is wrapped after a YAML title with one in it%s', (_more, before) => {
+		const md = (equation: string) => '---\ntitle: What <!-- means\n---\n\n' + before + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));
+	});
+
 	test('is wrapped under a YAML block with an equation in it, whose own reading is as it was', () => {
 		const yaml = '---\nabstract: |\n  \\begin{align}\n  A&=B\n  \\end{align}\n---\n\n';
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + '\n\n<!-- c -->\n';
