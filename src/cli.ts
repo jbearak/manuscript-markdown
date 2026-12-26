@@ -441,11 +441,15 @@ export function assertNoDocxToMdConflicts(
   }
 }
 
+function cliProject(roots: readonly string[]) {
+  const folders = [...workingFolder(), ...roots];
+  return projectFiles(() => folders, 'To use it, pass --root with a folder it is in.');
+}
+
 /** Files read from disk, relative to the document, for embeds and values */
 function fileResolver(roots: readonly string[]): import('./embed-preprocess').EmbedResolver {
-  const folders = [...workingFolder(), ...roots];
   return {
-    project: projectFiles(() => folders, 'To use it, pass --root with a folder it is in.'),
+    project: cliProject(roots),
     readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
       try {
         // The bytes read, not a copy of them, as a large file's are held twice
@@ -621,7 +625,7 @@ async function runDocxToMd(options: CliOptions) {
   const sections = markdownFileOutput(mdPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
-    pictures: sections.pictures,
+    pictures: () => sections.pictures(cliProject(options.roots)),
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
     trackedChangeAttribution: options.trackedChangeAttribution,
