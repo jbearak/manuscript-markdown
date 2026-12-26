@@ -572,7 +572,7 @@ describe('a hidden comment', () => {
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
       if (/Hide|\u0E2A/.test(paper)) expect(await edited(paper, undefined, split)).toBe(paper);
       // And in a file exported before they were held apart
-      expect(await edited(paper, undefined, xml => xml.replace(/\uF20B/g, '\u200B'))).toBe(paper);
+      expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'))).toBe(paper);
     }
   });
 
@@ -587,6 +587,33 @@ describe('a hidden comment', () => {
       }
     }
   });
+
+  test('in a block of them that Word split anywhere, also in the start of one, stays hidden', async () => {
+    const run = (text: string) => '<w:r w:rsidR="00B71234">' + HIDDEN + '<w:t xml:space="preserve">' + text + '</w:t></w:r>';
+    for (const [paper, part] of [['> <!-- draft --> <!-- check -->\n>\n> Results.\n', 'word/document.xml'], ['- Item.\n\n  <!-- draft --><!-- check -->\n\n  Results.\n', 'word/document.xml'], ['N[^1]\n\n[^1]: Note.\n\n    <!-- draft --> <!-- check -->\n\n    Results.\n', 'word/footnotes.xml']]) {
+      const block = /<!-- draft -->.*?-->/.exec(paper)![0];
+      for (let at = 1; at < block.length; at++) {
+        // In two there, and in one each past it
+        for (const pieces of [[block.slice(0, at), block.slice(at)], [block.slice(0, at), ...block.slice(at)]]) {
+          const markdown = await edited(paper, undefined, xml => xml.replace(/<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(\u200B+)&lt;!-- draft[^<]*<\/w:t><\/w:r>/, (_run, marks: string) => pieces.map((piece, k) => run((k === 0 ? marks : '') + lines(piece))).join('')), part);
+          expect({ paper, pieces: pieces.length, at, markdown }).toEqual({ paper, pieces: pieces.length, at, markdown: paper });
+        }
+      }
+    }
+  }, 60_000);
+
+  test('with a ---> in it keeps an image after it apart where Word splits off the end of its run', async () => {
+    const paper = 'See <!-- Phase I ---> Phase II -->![Flow](missing.png) below.\n';
+    const markdown = await edited(paper, undefined, xml => xml.replace(/<\/w:t><\/w:r><w:r>(?:(?!<w:t)[^])*<w:t(?: [^>]*)?>(?=\u200B!)/, '').replace(/(missing\.png\))(\u200B)/, (_mark, image: string, end: string) => image + '</w:t></w:r><w:r>' + HIDDEN + '<w:t>' + end));
+    expect(markdown).toBe(paper);
+  });
+
+  test('after thousands of runs of zero-width spaces alone is read in time linear in them', async () => {
+    const start = performance.now();
+    const { markdown } = await imported(paragraph(shown('Text') + ('<w:r>' + HIDDEN + '<w:t>' + '\u200B'.repeat(64) + '</w:t></w:r>').repeat(40_000) + hidden('<!-- c -->')));
+    expect(markdown).toBe('First.\n\nText<!-- c -->\n\nLast.\n');
+    expect(performance.now() - start).toBeLessThan(8_000);
+  }, 60_000);
 
   test('whose run Word joins to that of a block with an empty one stays hidden', async () => {
     const quote = '> <!-- check --> <!-->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
