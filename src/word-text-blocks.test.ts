@@ -606,3 +606,24 @@ test('a comment sign that starts a change in an equation starts a comment past a
     .replace(/<m:r><m:t>\\\\<\/m:t><\/m:r>/g, '').match(/<m:oMath>[^]*<\/m:oMath>/)![0].replace(/ w:(?:id|date)="[^"]*"/g, '');
   expect(await changes(100)).toBe(await changes(2));
 });
+
+test('a comment sign in an equation\'s tracked change takes in none of what comes after the change', async () => {
+  const docx = await exported('Rate $a {++x++}{@Ann} + b\n= c$ here\n===\n');
+  const percent = await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', '<m:t>5%</m:t>'));
+  expect((await convertDocx(percent, undefined, { trackedChangeAttribution: true })).markdown).toBe('# Rate $a {++5%++}{@Ann} + b = c$ here\n');
+});
+
+test('a citation that export reads as text has no value from its text', async () => {
+  const { docx } = await convertMdToDocx('See [@-Smith2020, p. 3 now] also.\n', { bibtex: BIB.replace('{a,', '{-Smith2020,') });
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml
+    .replace(/&quot;suffix&quot;:&quot; now&quot;/, () => '&quot;suffix&quot;:&quot; by {{&lt; var x &gt;}}&quot;,&quot;prefix&quot;:&quot;see&quot;')));
+  expect(markdown).toStartWith('See [see @-Smith2020, p. 3 by { { < var x');
+  expect(await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string')).not.toContain('MANUSCRIPT_VALUE');
+});
+
+test('text around a table in an element with no end stays, in comments', async () => {
+  const docx = await exported('<pre>Results\n' + CITIES + '\nSource: Census\n</pre>\n\nEnd.\n');
+  const { markdown } = await convertDocx(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/\\n&lt;\/pre&gt;|\\n&lt;\/pre>/, '')));
+  expect(markdown).toStartWith('<!-- HTML around the table:\n<pre>Results\n-->\n\n<table>');
+  expect(markdown).toEndWith('</table>\n\n<!-- HTML around the table:\nSource: Census\n-->\n\nEnd.\n');
+});

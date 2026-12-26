@@ -14307,14 +14307,15 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
   // format, and the table starts one, on lines of its own, as the next
   // import writes a table with no HTML before it. A block whose end is after
   // the table, as a <pre>'s around it, goes on over the line end.
-  let before = around?.[0] ?? '', after = around?.[1] ?? '', lead = '', apart = false;
+  const after = around?.[1] ?? '';
+  let before = around?.[0] ?? '', lead = '', apart = false;
   const ends = oneLine ? htmlBlockEndMarker(before.trimStart()) : undefined;
   if (ends && !ends.test(lines.join('') + after)) {
     // And where the block's end was in a cell, as a </pre> or ?> there,
-    // which goes as the cell is written, the block would go on over the
-    // text after the table, so the HTML around it goes, and the table is
-    // written as one with none
-    before = after = '';
+    // which goes as the cell is written, or a later edit took it, the block
+    // would go on over the text after the table, so the HTML around it goes
+    // apart from the table, which is written as one with none
+    apart = true;
     oneLine = false;
   } else if (oneLine && lines.slice(1).some(line => /[\r\n]/.test(line))
     && (!ends || ends.test(before) || lines.slice(1).some(line => ends.test(line)))) {
@@ -17849,7 +17850,16 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
  *  a >, as the curly one and a ›; and where it's 3, in an equation's own
  *  tracked changes, which 2 leaves as they are, without their credits */
 function plainFieldText(text: string, math: boolean, plain: number): string {
-  if (math) text = text.split(/[\n\r]/).map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n');
+  if (math) {
+    // A comment in a change, or in the old text of a substitution, ends in
+    // it, as export reads each apart (see splitCriticMarkupInMath)
+    const cuts = criticPayloadRanges(text).flatMap(([start, end]) => {
+      const separator = text.startsWith('{~~', start - 3) ? text.slice(start, end).indexOf('~>') : -1;
+      return separator === -1 ? [start, end] : [start, start + separator, end];
+    }).sort((a, b) => a - b);
+    text = [...cuts, text.length].map((end, k) => text.slice(cuts[k - 1] ?? 0, end).split(/[\n\r]/)
+      .map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('');
+  }
   // eslint-disable-next-line no-control-regex
   let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, ' ');
   // Not as an amount of money, which $5 and a space start (see
@@ -17891,8 +17901,8 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
 /** What export reads of Markdown `markdown`, a paper's body and its notes:
  *  its blocks, alone too (`blocks`), where its images, equations and
  *  citations are, and the rest of what it shows, without whitespace
- *  (`shown`), the images, embeds, includes and grid tables in it that a field
- *  may hold (`files`), and each equation and citation, by its text without
+ *  (`shown`), the images, embeds, includes, values and grid tables in it that
+ *  a field may hold (`files`), and each equation and citation, by its text without
  *  what import writes in it, with how many there are of it (`fields`) */
 function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: string; files: string; fields: Map<string, number> } {
   markdown = normalizeNewlines(markdown);
@@ -17902,6 +17912,7 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: 
   const read = (runs: MdRun[]): void => {
     for (const run of runs) {
       for (const inner of [run.innerRuns, run.oldRuns, run.newRuns]) if (inner) read(inner);
+      if (run.value) files.push(run.value.src);
       if (run.type === 'text') shown.push(run.text);
       else if (run.type === 'image') {
         shown.push('\0image');
