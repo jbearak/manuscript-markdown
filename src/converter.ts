@@ -40,7 +40,7 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsInSpanlessBlock, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { htmlTagEnd, isWholeComment } from './inline-html-comments';
@@ -330,6 +330,24 @@ let readsMarkdown = true;
 // column their text starts at, and the indent of an item's lines, a quote's
 // '' (see equationLines, citationText)
 let linesIn: 'heading' | 'cell' | { indent: string; column: number } | undefined;
+/** Before and after the text of an equation or a citation whose lines only
+ *  hold in the CriticMarkup span around it, for buildMarkdown to find. A Word
+ *  document can't hold it, which XML excludes. */
+const HELD_MARK = '\u0017';
+/** Whether a span holds the lines in it, as export reads them as one, with
+ *  those that only it holds marked, or, where export opens no span there,
+ *  the lines go as outside one (see buildMarkdown) */
+let spansHold = false;
+/** `write` with no span taken to hold its lines, as in a table's cell */
+function withoutHeldLines<T>(write: () => T): T {
+  const outer = spansHold;
+  spansHold = false;
+  try {
+    return write();
+  } finally {
+    spansHold = outer;
+  }
+}
 /** Whether what's written goes in the span of a comment's anchor, {==...==},
  *  whose lines export reads as one, too (see anchored) */
 let inAnchor = false;
@@ -10958,16 +10976,18 @@ const MATH_FENCE = '$'.repeat(2);
  *  end its paragraph is indented (see keepLinesInEquation), but not in the
  *  span its caller writes around it, a revision's or a comment's anchor's,
  *  where that holds it whole (see closersApart), as export reads the span's
- *  lines as one, unless one starts code, HTML or a table (see linesHeld) */
+ *  lines as one (see linesHeld) */
 function inlineMathMarkdown(source: string, revision?: RevisionInfo, anchor = inAnchor): string {
   const grouped = closersApart(groupLoneBackticks(source), revision);
-  const held = (!!revision || anchor) && !(anchor && grouped.includes('==}')) && linesHeld('$' + grouped + '$');
-  return mathToItsEnd(held ? keepLinesInEquation(grouped, '$', true) : equationLines(grouped), latex => {
+  const write = (lines: string) => mathToItsEnd(lines, latex => {
     // A $ at its end would run into the closing one, and a \ there, as in
     // a comment (% note), escape it
     const after = latex.endsWith('$') && !isEscapedAt(latex, latex.length - 1) ? ' ' : isEscapedAt(latex, latex.length) ? ' {}' : '';
     return '$' + (latex.startsWith('$') ? ' ' : '') + latex + after + '$';
   });
+  const apart = () => write(equationLines(grouped));
+  if (!revision && !anchor || anchor && grouped.includes('==}')) return apart();
+  return '$' + linesHeld(write(keepLinesInEquation(grouped, '$', true)).slice(1, -1), () => apart().slice(1, -1)) + '$';
 }
 
 /** An equation's `latex` in a span of `revision`, with a space in each
@@ -10979,17 +10999,34 @@ function closersApart(latex: string, revision?: RevisionInfo): string {
   return latex.replace(revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + ' }');
 }
 
-/** Whether a span can hold the lines of `markdown`, an equation or a
- *  citation, as they are: not where one starts code, HTML or a table that
- *  goes on to its last, in which export opens no span, so another after it
- *  in the paragraph would be text. Nor one with a backtick, which pairs with
- *  one in such another, where export reads a line of it as no equation's, nor
- *  one whose last line is a quote's, which export ends before the next line.
- *  Inline math's second line can make a table of the text before it, which
- *  isn't known here. A heading ends at its line, so the next starts a block. */
-function linesHeld(markdown: string): boolean {
-  return !markdown.includes('\n') || !/`|\n {0,3}>[^\n]*$/.test(markdown) && !endsInSpanlessBlock((linesIn === 'heading' ? '# x ' : 'x ') + markdown + ' x')
-    && !TABLE_DELIMITER_ROW.test(markdown.split('\n', 2)[1]);
+/** `held`, an equation's or a citation's text with its lines as a span holds
+ *  them, marked where they'd go as `apart` outside one, or that where none
+ *  holds them */
+function linesHeld(held: string, apart: () => string): string {
+  if (!held.includes('\n')) return held;
+  const outside = apart();
+  return outside === held ? held : spansHold ? HELD_MARK + held + HELD_MARK : outside;
+}
+
+/** Whether export reads each of the lines marked with HELD_MARK in
+ *  `markdown`, a document's or a note's, in a span whose lines it joins, by
+ *  its own reader of them, as it opens none in code, HTML or an equation,
+ *  whatever starts those */
+function spansHoldMarked(markdown: string): boolean {
+  const [text, ...rest] = markdown.split(HELD_MARK);
+  let plain = text;
+  const held: Array<[number, number]> = [];
+  rest.forEach((part, k) => {
+    if (k % 2 === 0) held.push([plain.length, plain.length + part.length]);
+    plain += part;
+  });
+  if (held.length === 0) return true;
+  const spans = criticPayloadRanges(plain).sort(([a], [b]) => a - b);
+  let next = 0;
+  return held.every(([start, end]) => {
+    while (next < spans.length && spans[next][1] < end) next++;
+    return next < spans.length && spans[next][0] <= start;
+  });
 }
 
 /** An equation as `write` writes its `latex` between its fences, with each $
@@ -11006,8 +11043,9 @@ function mathToItsEnd(latex: string, write: (latex: string) => string): string {
  *  a CriticMarkup span, `span`, whose lines export reads as one (see
  *  preprocessCriticMarkup), where none ends it (see inlineMathMarkdown). */
 function displayMathBlock(latex: string, span?: RevisionInfo | 'highlight'): string {
-  const lines = canonicalizeDisplayMathLatex(latex), apart = span === 'highlight' ? lines : closersApart(lines, span);
-  return mathToItsEnd(apart, lines => MATH_FENCE + '\n' + keepLinesInEquation(lines, '', !!span && linesHeld(MATH_FENCE + '\n' + lines + '\n' + MATH_FENCE)) + '\n' + MATH_FENCE);
+  const canonical = canonicalizeDisplayMathLatex(latex), source = span === 'highlight' ? canonical : closersApart(canonical, span);
+  const write = (inSpan: boolean) => mathToItsEnd(source, lines => MATH_FENCE + '\n' + keepLinesInEquation(lines, '', inSpan) + '\n' + MATH_FENCE);
+  return span ? MATH_FENCE + linesHeld(write(true).slice(2, -2), () => write(false).slice(2, -2)) + MATH_FENCE : write(false);
 }
 
 /** A display equation that's all of a heading, which a line end would end,
@@ -11865,11 +11903,11 @@ function citationText(item: ContentItem & { type: 'citation' }, anchor = inAncho
   if (anchor) text = text.replace(/==\}/g, '==\\}');
   if (item.revision) text = text.replace(item.revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + '\\}');
   if (!text.includes('\n')) return text;
-  const held = (anchor || !!item.revision) && linesHeld(text);
-  if (!held && linesIn === 'heading') return text.replace(/\n+/g, ' ');
-  return text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (startsBeforeParagraphs(line) || (held
-    ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
-    : space.includes('\n') || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line))) ? ' ' : end);
+  const write = (held: boolean) => !held && linesIn === 'heading' ? text.replace(/\n+/g, ' ')
+    : text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (startsBeforeParagraphs(line) || (held
+      ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
+      : space.includes('\n') || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line))) ? ' ' : end);
+  return anchor || item.revision ? '[' + linesHeld(write(true).slice(1, -1), () => write(false).slice(1, -1)) + ']' : write(false);
 }
 
 /** A note reference's or citation's run formatting, kept when highlighted:
@@ -17939,9 +17977,26 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
  *  paragraph as main writes it, so each paragraph is written twice at most
  *  and read once */
 export function buildMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2]): string {
-  const fallback = new Set<number>();
-  const markdown = buildMarkdownOnce(content, comments, options, fallback, true);
-  return placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, '');
+  const write = () => {
+    const fallback = new Set<number>();
+    const markdown = buildMarkdownOnce(content, comments, options, fallback, true);
+    return placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, '');
+  };
+  // An equation's or a citation's lines in a span as it holds them, where
+  // export reads each such span, in the body and in each note, and as
+  // outside a span where it reads any otherwise
+  const outer = spansHold;
+  spansHold = true;
+  let markdown: string;
+  try {
+    markdown = write();
+  } finally {
+    spansHold = outer;
+  }
+  if (!markdown.includes(HELD_MARK)) return markdown;
+  const texts: string[] = [];
+  texts.push(extractFootnoteDefinitions(markdown, (_label, body) => { texts.push(body); }).cleaned);
+  return texts.every(spansHoldMarked) ? markdown.replaceAll(HELD_MARK, '') : withoutHeldLines(write);
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
@@ -19907,7 +19962,7 @@ function buildMarkdownOnce(
         continue;
       }
       const storedFormat = renderOpts?.tableFormatMapping?.get(String(tableIndex));
-      const tableResult = renderTableOrFallback(item, comments, options, renderOpts, storedFormat, tableIndex);
+      const tableResult = withoutHeldLines(() => renderTableOrFallback(item, comments, options, renderOpts, storedFormat, tableIndex));
       // One that goes on in the HTML block of the table before it, with
       // nothing between them in Word, and no HTML before it of its own
       if (tableJoin !== undefined && output[output.length - 1] === '\n\n' && tableResult.body.startsWith('<table')) output[output.length - 1] = tableJoin;
@@ -20625,7 +20680,7 @@ function buildMarkdownOnce(
             continue;
           } else {
             const noteStoredFormat = noteRenderOpts?.tableFormatMapping?.get(String(tableIndex));
-            const noteTableResult = renderTableOrFallback(item, comments, options, noteRenderOpts, noteStoredFormat, tableIndex, noteScopes.get(entry));
+            const noteTableResult = withoutHeldLines(() => renderTableOrFallback(item, comments, options, noteRenderOpts, noteStoredFormat, tableIndex, noteScopes.get(entry)));
             if (noteTableJoin?.at === bi - 1 && noteTableResult.body.startsWith('<table')) {
               bodyParts[bodyParts.length - 1] += noteTableJoin.join + noteTableResult.body;
             } else {

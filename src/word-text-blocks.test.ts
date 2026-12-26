@@ -92,7 +92,7 @@ test('an equation whose lines go on in its paragraph comes back the same', async
     '> A $x\n> \t\t- y$ b\n', '- a\n\n  > A $x\n  > \t- y$ b\n', '+--------------+\n| A $x         |\n|   <!-- c --> |\n| y$ b         |\n+--------------+\n',
     'A $a|b\n-|-$ b.\n', '$$\nx\n    <!-- c -->\ny\n$$\n', '$$\nx % costs $5, or $6 y\n= z\n$$\n', '+---------+-----+\n| A $x    | b   |\n| - y$ b  | c   |\n+---------+-----+\n',
     // A list item's or a heading's, in a span, whose lines export reads as one
-    ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}'].map(span => start + 'A ' + span + ' b\n')),
+    ...['- ', '# '].flatMap(start => ['{++$x % note\n- y$++}', '{--$x\n\ny$--}', '{==$\\text{a\n b}$==}{>>c<<}', '{~~$x\n- y$~>$z$~~}', '{++$x\n<!-- c -->$++}'].map(span => start + 'A ' + span + ' b\n')),
   ]) expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
 }, 60_000);
 
@@ -147,14 +147,12 @@ test('a citation\'s text ends no comment\'s anchor', async () => {
 
 test('a citation over lines in a tracked change or a comment\'s anchor comes back the same', async () => {
   for (const markdown of [
-    '- a\n  - {++[see @a, p. 3\n    now]++}\n', 'A {++[see @a, p. 3\n- now]++} b.\n', '# A {++[see @a, p. 3\n# now]++} b\n',
+    '- a\n  - {++[see @a, p. 3\n    now]++}\n', 'A {++[see @a, p. 3\n- now]++} b.\n', 'A {==[see @a, p. 3\n> now]==}{>>n<<} b.\n', '# A {++[see @a, p. 3\n# now]++} b\n',
     'A {++*b* ==[see @a, p. 3\n\nnow]==++} b.\n',
   ]) {
     const { markdown: back } = await convertDocx(await exported(markdown));
     expect(back.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(markdown);
   }
-  // But for a last line that reads as a quote's, which would end the paragraph
-  expect((await convertDocx(await exported('A {==[see @a, p. 3\n> now]==}{>>n<<} b.\n'))).markdown).toContain('A {==[see @a, p. 3 > now]==}{>>n<<} b.\n');
 });
 
 test('a character XML has none of is no mark of import\'s own', async () => {
@@ -258,6 +256,19 @@ test('an equation or a citation in a change stays in it after one whose last lin
     }
   }
 }, 60_000);
+
+test('an equation in a change stays in it between two texts that hide its start from export', async () => {
+  // Code from a backtick in one equation, or in a comment, to one in another
+  // goes over the change's opener, so export would read none there
+  const image = 'q\n\n![S](s.png)\n\nr';
+  for (const [paper, texts] of [['A {++$x$++} b {==$x$==}{>>n<<} c $x$ d\n', ['`a', image, 'b`']], ['A {==m==}{>>NN<<} b {++$x$++} c {==o==}{>>NN<<} d\n', [image]]] as [string, string[]][]) {
+    let k = 0;
+    const docx = await edited(await exported(paper), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/g, () => '<m:t xml:space="preserve">' + xmlText(texts[k++ % texts.length]) + '</m:t>'));
+    const back = await readsAfter(paper.includes('NN') ? await edited(docx, 'word/comments.xml', xml => xml.replace(/NN/g, 'n ` &lt;b title=&quot; m')) : docx);
+    expect({ paper, ...back }).toEqual({ paper, markdown: back.markdown, files: [] });
+    expect((await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).match(/<m:oMath>/g)).toHaveLength(texts.length);
+  }
+});
 
 test('text that leaves a mark open pairs it with none in a citation or an equation after it', async () => {
   for (const [open, close] of [['==a', 'b=='], ['$a', 'b$'], ['<b title="', '">']]) for (const [paper, latex] of [['A QQ [see @a, p. 3 now] c\n', false], ['# A QQ {++[see @a, p. 3 now]++} c\n', false], ['A QQ $x$ c\n', true]] as [string, boolean][]) {
