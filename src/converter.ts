@@ -17517,10 +17517,20 @@ const INERT_MARK = '\u0013';
 const isDirective = (text: string): boolean => text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
 
 /** `content` with a mark in each such comment. A file exported before doesn't
- *  say which they are */
+ *  say which they are, and one still alone in its paragraph of a list item goes
+ *  as it was, as what kept it from being one, as a fence after it with no end,
+ *  is the paper's to fix. */
 function withInertDirectives(content: ContentItem[]): ContentItem[] {
-  if (!content.some(item => item.type === 'html_comment' && item.isHeld && !wasBlock(item) && isDirective(item.text))) return content;
-  return content.map(item => item.type === 'html_comment' && item.isHeld && !wasBlock(item) && isDirective(item.text) ? { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK) } : item);
+  let para: ParaItem | undefined, marked: ContentItem[] | undefined;
+  content.forEach((item, k) => {
+    if (item.type === 'para') para = item;
+    if (item.type !== 'html_comment' || !item.isHeld || wasBlock(item) || !isDirective(item.text)) return;
+    const next = content[k + 1];
+    if (item.asBlock && (para?.generatedListContinuation || para?.listContinuation) && content[k - 1] === para && (!next || isStructuralBoundaryItem(next))) return;
+    marked ??= content.slice();
+    marked[k] = { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK) };
+  });
+  return marked ?? content;
 }
 
 /** `markdown` without those marks, and with an empty comment before each
