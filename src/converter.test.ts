@@ -25437,6 +25437,8 @@ describe('HTML comments between Word runs', () => {
     // Whose line that would start a block the paragraph indents
     ['after one over lines, one a heading\'s', run('a') + commentLines('<!-- x\n# y -->\n') + run('b'), 'a<!-- x\n    # y -->\\\nb', 1],
     ['after it, before text that would start a block', run('a') + commentLines('<!-- x -->\n') + run('# b'), 'a<!-- x -->\\\n\\# b', 1],
+    // Which gets a space before its -->, as inline Markdown reads it on
+    ['before one that ends in --->, before text and another', run('Source') + commentLines('\n<!-- a --->') + run('V') + commentLines('\n<!-- b -->') + run('A'), 'Source<br><!-- a - -->V<br><!-- b -->A', 2],
   ])('writes a Word line break in a comment\'s hidden run outside the comment, %s, as one of its own', async (_name, runs, md, count) => {
     // In the comment's text, its line end read as a space, which the next
     // export showed, or started an HTML block before the next comment,
@@ -25464,11 +25466,6 @@ describe('HTML comments between Word runs', () => {
     // A line feed in Word's text, or a page break, which no line break is
     ['as a line feed in Word\'s text', 'XX', run('a') + comment('<!-- x -->\n') + run('b'), 'a<!-- x -->\nb'],
     ['as a page break', 'XX', run('a') + comment('<!-- x -->').replace(/<\/w:t><\/w:r>$/, '</w:t><w:br w:type="page"/></w:r>') + run('b'), 'a<!-- x -->\nb'],
-    // Where export, reading the paragraph alone, doesn't read it as Word has
-    // it: a comment that starts an HTML block. One that ends in --->, which
-    // inline Markdown reads on over the text after it to the next -->, ends
-    // before that text
-    ['after a comment that ends in --->, before text and another', 'XX', run('Source') + commentLines('\n<!-- a --->') + run('V') + commentLines('\n<!-- b -->') + run('A'), 'Source\n<!-- a - -->V\n<!-- b -->A'],
     // In a heading, a list item or a quote, which export doesn't read alone
     ['in a heading, before a comment over lines', '# XX', run('Source') + commentLines('\n<!-- c\nd -->'), '# Source\n<!-- c\nd -->'],
     ['in a heading', '# XX', run('a') + commentLines('<!-- x -->\n') + run('b'), '# a<!-- x -->\nb'],
@@ -25490,6 +25487,8 @@ describe('HTML comments between Word runs', () => {
     ['before another line break and text', comment('<!-- a -->') + lineBreak + lineBreak + run('after'), '<br><!-- a -->\\\nafter', 2],
     ['before text in the break\'s run', comment('<!-- a -->') + '<w:r><w:br/><w:t>after</w:t></w:r>', '<br><!-- a -->after', 1],
     ['before another, at the paragraph\'s end', comment('<!-- a -->') + lineBreak + comment('<!-- b -->'), '<br><!-- a --><!-- b -->', 1],
+    // Which gets a space before its -->, as inline Markdown reads it on
+    ['before text, after a comment that ends in --->', comment('<!-- a --->') + lineBreak + run('after'), '<br><!-- a - -->after', 1],
   ])('writes a Word line break after the hidden comments its paragraph starts with before them, %s', async (_name, runs, md, count) => {
     // The comment started an HTML block, which ran to the end of its line,
     // so export showed the \ after it, and the comment, as text, and the
@@ -25516,9 +25515,6 @@ describe('HTML comments between Word runs', () => {
     ['at its paragraph\'s end', 'XX', comment('<!-- a -->') + lineBreak, '<!-- a --><br>'],
     // Whose space goes as a reference, after which no block starts
     ['after a space', 'XX', comment(' <!-- a -->') + lineBreak + run('after'), '&#32;<!-- a -->\\\nafter'],
-    // Which export, reading the paragraph alone, doesn't read as Word has it:
-    // inline Markdown reads a comment that ends in ---> on to the next -->
-    ['after a comment that ends in --->', 'XX', comment('<!-- a --->') + lineBreak + run('after'), '<!-- a --->\\\nafter'],
   ])('writes a Word line break after the hidden comments its paragraph starts with as main does, %s', async (_name, md, runs, expected) => {
     const docx = await withRuns(runs, md);
     expect(strip((await convertDocx(docx)).markdown)).toBe(expected + '\n');
