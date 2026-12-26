@@ -630,7 +630,7 @@ describe('a hidden comment', () => {
     const markdown = await edited(paper, undefined, xml => xml.replace(run, start => shown(' ') + start), 'word/footnotes.xml');
     const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file('word/footnotes.xml')!.async('string');
     expect(markdown).toContain('<!-- draft and check -->');
-    expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toMatch(/draft|and|check/);
+    expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '').replace(/<[^>]*>/g, '')).not.toMatch(/draft|and|check/);
   });
 
   test('after thousands of runs of zero-width spaces alone is read in time linear in them', async () => {
