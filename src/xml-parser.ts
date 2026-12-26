@@ -117,13 +117,14 @@ export function withoutNonXmlCharacters(text: string): { text: string; removed: 
 /** Text with each reference read as what it stands for, in one pass, so
  *  that &amp;#65; is the text &#65;: one to one of the five entities XML
  *  declares, or to a character. One to no character of XML's, or to an
- *  entity XML doesn't declare, is left as it is */
-function decoded(text: string): string {
+ *  entity XML doesn't declare, is left as it is. Word import drops references
+ *  to characters XML excludes along with the characters themselves. */
+function decoded(text: string, dropNonXmlReferences = false): string {
   if (!text.includes('&')) return text;
   return text.replace(REFERENCE, (reference, decimal?: string, hexadecimal?: string, entity?: string) => {
     if (entity !== undefined) return ENTITIES.get(entity) ?? reference;
     const code = decimal !== undefined ? Number(decimal) : parseInt(hexadecimal!, 16);
-    return isXmlCharacter(code) ? String.fromCodePoint(code) : reference;
+    return isXmlCharacter(code) ? String.fromCodePoint(code) : dropNonXmlReferences ? '' : reference;
   });
 }
 
@@ -133,13 +134,15 @@ function decoded(text: string): string {
  *  (see decoded), so one to a tab or line end stays what it is. The parser
  *  reads each value so, and xmlAttribute (see xml-elements.ts) each value
  *  of a tag it reads, so that both read a template's the same */
-export const xmlAttributeValue = (value: string): string => decoded(value.replace(/\r\n?|[\t\n]/g, ' '));
+export const xmlAttributeValue = (value: string, dropNonXmlReferences = false): string =>
+  decoded(value.replace(/\r\n?|[\t\n]/g, ' '), dropNonXmlReferences);
 
 /** Text between tags, as written, as XML reads it: a carriage return and
  *  line feed, or a carriage return alone, a line feed (XML 1.0 §2.11), and
  *  then each reference read (see decoded). The parser reads each text so,
  *  as it's given text whose line ends are line feeds already */
-export const xmlTextValue = (text: string): string => decoded(text.replace(/\r\n?/g, '\n'));
+export const xmlTextValue = (text: string, dropNonXmlReferences = false): string =>
+  decoded(text.replace(/\r\n?/g, '\n'), dropNonXmlReferences);
 
 // What holds no markup, each by how it starts and ends: a comment, an
 // instruction and a character data section
@@ -184,18 +187,20 @@ function withSectionsEscaped(xml: string): string {
   return out + xml.slice(from);
 }
 
+type ParserOptions = X2jOptions & { dropNonXmlReferences?: boolean };
+
 /** fast-xml-parser's parser, reading text and values as XML does (see the
  *  file's header) */
 class ReferenceParser extends XMLParser {
   private readonly sectionsAsText: boolean;
-  constructor(options: X2jOptions) {
+  constructor({ dropNonXmlReferences, ...options }: ParserOptions) {
     super({
       ...options,
       // No entity replaced where the processors would read it again
       processEntities: { ...XML_ENTITIES, tagFilter: () => false },
       htmlEntities: false,
-      attributeValueProcessor: (_name, value) => xmlAttributeValue(value),
-      tagValueProcessor: (_name, value) => xmlTextValue(value),
+      attributeValueProcessor: (_name, value) => xmlAttributeValue(value, dropNonXmlReferences),
+      tagValueProcessor: (_name, value) => xmlTextValue(value, dropNonXmlReferences),
     });
     // A section kept apart is given no processor
     this.sectionsAsText = !options.cdataPropName;
@@ -221,7 +226,7 @@ export interface XmlTextParser {
 /** A parser with `options` that reads text and values as XML does (see the
  *  file's header), its own processors of text and values in place of any
  *  `options` has */
-export const xmlParser = (options: X2jOptions): XmlTextParser => new ReferenceParser(options);
+export const xmlParser = (options: ParserOptions): XmlTextParser => new ReferenceParser(options);
 
 /** Text written for XML: the characters markup reads as entities, and a
  *  carriage return, which a reader would read as a line feed, as a

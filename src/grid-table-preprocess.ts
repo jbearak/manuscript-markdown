@@ -5,7 +5,8 @@ import { criticSpanAt } from './inline-syntax';
 
 // A colon at either end of a column's dashes sets its alignment, as in +:==+==:+
 export const GRID_TABLE_SEPARATOR_RE = /^\+:?[-=]+:?(\+:?[-=]+:?)*\+$/;
-export const GRID_TABLE_PLACEHOLDER_PREFIX = '<!-- MANUSCRIPT_GRID_TABLE:';
+// A comment already in the paper must never stand for a table of ours.
+export const GRID_TABLE_PLACEHOLDER_PREFIX = '<!-- MANUSCRIPT_GRID_TABLE_' + crypto.randomUUID() + ':';
 
 export type TableAlign = 'left' | 'center' | 'right';
 
@@ -16,9 +17,8 @@ export interface GridTableData {
 }
 
 /** The table a placeholder's base64 JSON holds, or null when it isn't one
- * this file would write. A document may spell a placeholder itself, so its
- * shape is checked here, once, for every reader: a row without cells, or a
- * cell that isn't a string, threw out of the preview's render */
+ * this file would write. Check its shape here for every reader. A row
+ * without cells or a cell that isn't a string threw during preview. */
 export function decodeGridPlaceholder(b64: string): GridTableData | null {
   let data: unknown;
   try {
