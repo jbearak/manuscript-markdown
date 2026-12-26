@@ -2936,8 +2936,8 @@ describe('a brace in an equation', () => {
     await expectTrips(markdown, text);
   });
 
-  test('after a % in Word\'s text, comes back raw, as on main, and again', async () => {
-    const markdown = inline('50%{x}');
+  test('after a % in Word\'s text, which is text, comes back as one, and again', async () => {
+    const markdown = inline('50\\%\\{x\\}');
     expect((await convertDocx(await wordDocx(run('50%{x}'), inline('y')))).markdown).toBe(markdown);
     const once = await equations(markdown);
     const twice = (await convertDocx((await convertMdToDocx(markdown)).docx)).markdown;
@@ -2945,7 +2945,7 @@ describe('a brace in an equation', () => {
     expect(await equations(twice)).toEqual(once);
   });
 
-  // An equation whose Word text holds LaTeX, a \ or a %, keeps its braces
+  // An equation whose Word text holds LaTeX, a \, keeps its braces
   // as they are, as on main, as which are LaTeX's is LaTeX's reading of the
   // text, as where Word splits export's \begin{array}{cc} into the runs
   // \begin and {array}{cc}, where it's edited
@@ -3198,7 +3198,7 @@ describe('an underscore, a # or an & in an equation', () => {
     // Typed in Word: LaTeX, as on main
     ['\\alpha and _', run('\\alpha_b'), inline('\\alpha_b')],
     ['a \\ and #', run('a\\#b'), inline('a\\#b')],
-    ['a % and &', run('50%&amp;'), inline('50%&')],
+    ['a % and &', run('50%&amp;'), inline('50\\%\\&')],
     ['upright', '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>a_b</m:t></m:r>', inline('\\text{a\\_b}')],
     ['in a bold group', '<m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>a_b</m:t></m:r>', inline('\\mathbf{a\\_b}')],
     ['in a comment', run('a') + '<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:vanish/></w:rPr><m:t xml:space="preserve">\u200B % a_b#c&amp;d\n</m:t></m:r>' + run('c'), inline('a % a_b#c&d\nc')],
@@ -3437,7 +3437,7 @@ describe('a lone backslash in an equation', () => {
     ['\\ before $', run('x\\') + run('$y'), inline('x\\$y')],
     // A comment's \ is its text
     ['\\ in a comment', run('a') + hidden(' % c\\\n') + run('b'), inline('a % c\\\nb')],
-    ['\\ in a comment Word\'s % starts', run('a%c\\α'), inline('a%c\\\\alpha')],
+    ['\\ after Word\'s %, which is text', run('a%c\\α'), inline('a\\%c\\backslash\\alpha')],
   ])('%s, from Word, comes back as on main', async (_name, omml, markdown) => {
     expect((await convertDocx(await wordDocx(omml, inline('y')))).markdown).toBe(markdown);
   });

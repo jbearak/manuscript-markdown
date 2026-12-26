@@ -456,7 +456,7 @@ test('an equation over lines in a heading stays in it, with a change\'s credit',
 
 test('an equation\'s line that ends in a backslash or holds another line\'s end keeps its text', async () => {
   // And one that starts as an amount of money does
-  for (const [text, latex] of [['5%\n- 3', '5{} - 3'], ['5% of women\n\n- item', '5{} - item'], ['d\\\n\ne', 'd\\ e'], ['d\\\u2028TEXT\n\ne', 'd\\ TEXT e'], ['d % c\n\ne', 'd e']]) {
+  for (const [text, latex] of [['5%\n- 3', '5\\% - 3'], ['5% of women\n\n- item', '5\\% of women - item'], ['5\n\n- 3', '5{} - 3'], ['d\\\n\ne', 'd\\ e'], ['d\\\u2028TEXT\n\ne', 'd\\ TEXT e'], ['d % c\n\ne', 'd \\% c e']]) {
     expect((await convertDocx(await withTexts('A $x$ b.\n', [text]))).markdown).toBe('A $' + latex + '$ b.\n');
   }
   // In time linear in them
@@ -539,7 +539,7 @@ test('a field where export reads none, as in a cell of an HTML table, leaves no 
   for (const latex of ['p<q', '95%', 'a % b']) for (const [text, plain] of [['5\n- 3', '$5{} - 3$'], ['a\n\n- one\n- two', '$a - one - two$'], ['a\n\n![S](s.png)\n\nb', '$a ![S](s.png) b$'], ['a\n<!-- embed: s.csv -->\nb', '$a <!-- embed: s.csv --> b$']]) {
     const back = await readsAfter(await inCell('I $a {++b++} + c$ j.\n\nThe rate is $x$ here.\n', latex, text));
     expect({ latex, files: back.files }).toEqual({ latex, files: [] });
-    expect(back.markdown).toContain('<p>Group $' + xmlText(latex) + '$</p>');
+    expect(back.markdown).toContain('<p>Group $' + xmlText(latex.replace('%', '\\%')) + '$</p>');
     expect(back.markdown).toEndWith('\n\nI $a {++b++} + c$ j.\n\nThe rate is ' + plain + ' here.\n');
   }
   // Nor does one no form of which reads as itself, as a citation with a prefix
@@ -610,7 +610,7 @@ test('a comment sign that starts a change in an equation starts a comment past a
 test('a comment sign in an equation\'s tracked change takes in none of what comes after the change', async () => {
   const docx = await exported('Rate $a {++x++}{@Ann} + b\n= c$ here\n===\n');
   const percent = await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', '<m:t>5%</m:t>'));
-  expect((await convertDocx(percent, undefined, { trackedChangeAttribution: true })).markdown).toBe('# Rate $a {++5%++}{@Ann} + b = c$ here\n');
+  expect((await convertDocx(percent, undefined, { trackedChangeAttribution: true })).markdown).toBe('# Rate $a {++5\\%++}{@Ann} + b = c$ here\n');
 });
 
 test('a citation that export reads as text has no value from its text', async () => {
@@ -634,7 +634,7 @@ test('an equation\'s tracked change is found as export finds it, past LaTeX quot
   const embed = await edited(quotes, 'word/document.xml', xml => xml.replace('<m:t>y</m:t>', () => '<m:t xml:space="preserve">a\n&lt;!-- embed: s.csv --&gt;\nb</m:t>'));
   expect((await convertDocx(embed, undefined, { trackedChangeAttribution: true })).markdown).toBe('Rate $\\text{``low\'\'} {++x++}{@Ann} + \\text{``high\'\'}$ here.\n\nThen $a <!-- embed: s.csv --> b$ now.\n');
   const line = await edited(await exported('Rate $q + {++x++}{@Ann} + b\n= c$ here.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', '<m:t>5%</m:t>').replace('<m:t>q</m:t>', () => '<m:t xml:space="preserve">q\n\n    </m:t>'));
-  expect((await convertDocx(line, undefined, { trackedChangeAttribution: true })).markdown).toBe('Rate $q + {++5%++}{@Ann} + b = c$ here.\n');
+  expect((await convertDocx(line, undefined, { trackedChangeAttribution: true })).markdown).toBe('Rate $q + {++5\\%++}{@Ann} + b = c$ here.\n');
 });
 
 test('a tag in the text that display math in it splits is text, whose image isn\'t read', async () => {
@@ -721,6 +721,22 @@ test('an equation keeps its tracked changes where a citation\'s dollar sign hid 
     const xml = await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string');
     expect([/<w:(?:ins|del) /.test(xml), xml.match(/<m:oMath>/g)?.length, xml.includes('ZOTERO_ITEM')]).toEqual([true, 1, true]);
   }
+});
+
+test('a percent sign typed in an equation is text, and stays with what\'s after it', async () => {
+  for (const [paper, markdown] of [['# Rate $\\frac{x+s}{12}$\n', '# Rate $\\frac{6\\%+s}{12}$\n'], ['Rate $x+s$ now.\n', 'Rate $6\\%+s$ now.\n']]) {
+    const typed = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', '<m:t>6</m:t></m:r><m:r><m:t>%</m:t>'));
+    expect((await convertDocx(typed)).markdown).toBe(markdown);
+    expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
+  }
+});
+
+test('a citation whose amount of money keeps a dollar sign before it from the next one stays as it is', async () => {
+  const MATH = '$' + '$', paper = 'Using the daily rate ($/day) [@a, p. 3, at $5 per day], we obtain\n' + MATH + '\nC=5d\n' + MATH + ', where costs are in US$.\n';
+  expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
+  // And where another field in the paper goes plain
+  const both = await edited(await exported(paper + '\nThen $x$ now.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">a\n&lt;!-- embed: s.csv --&gt;\nb</m:t>'));
+  expect((await convertDocx(both)).markdown).toBe(paper + '\nThen $a <!-- embed: s.csv --> b$ now.\n');
 });
 
 test('an equation keeps its tracked change where a citation before it holds the start of one', async () => {

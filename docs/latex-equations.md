@@ -219,11 +219,11 @@ Import writes a dollar sign in a Word equation as `\$`, since a bare `$` would e
 
 Import writes a brace in a Word equation as `\{` or `\}` too, since export reads a bare one as a group's brace, which Word doesn't show: Word's `{x}` comes back as `$\{x\}$`, not as `$x$`. A brace in a style's group, as `\mathbf{\{x\}}`, or in `\text{}`, already came back so.
 
-An equation whose text in Word holds a backslash or a `%`, as the `\begin{array}{cc}` or `\foo` that export writes as text for what Word has no form for does, keeps its braces as written, as before: which of them are LaTeX's, as a command's argument, is LaTeX's reading of the text, which Word may split into runs anywhere. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.
+An equation whose text in Word holds a backslash, as the `\begin{array}{cc}` or `\foo` that export writes as text for what Word has no form for does, keeps its braces as written, as before: which of them are LaTeX's, as a command's argument, is LaTeX's reading of the text, which Word may split into runs anywhere. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.
 
 A brace the equation doesn't close, as in `$x { y$`, or one that closes nothing, as in `$x } y$`, exports as the character, which comes back as `\{` or `\}`, or as written in an equation whose text in Word holds LaTeX, as `$\foo { x$`, where it's unmatched again. Export dropped it, so Word showed `x y`. The group of a command or a script that the equation doesn't close, as in `\frac{a}{b` or `x^{2`, still closes at the equation's end, as LaTeX's error recovery closes it.
 
-Import writes an underscore, a `#` or an `&` in a Word equation as `\_`, `\#` or `\&` too, in the equations whose braces it escapes, those whose text in Word holds no backslash and no `%`. Export read a bare `_` as a subscript, so Word's `a_b` came back as `$a_b$`, and the next export made `b` a subscript of `a`. An `&` in a matrix's cell split the cell in two, and a bare `#` or `&` elsewhere isn't valid LaTeX.
+Import writes an underscore, a `#` or an `&` in a Word equation as `\_`, `\#` or `\&` too, in the equations whose braces it escapes, those whose text in Word holds no backslash. Export read a bare `_` as a subscript, so Word's `a_b` came back as `$a_b$`, and the next export made `b` a subscript of `a`. An `&` in a matrix's cell split the cell in two, and a bare `#` or `&` elsewhere isn't valid LaTeX.
 
 In a row of an equation array, as in `aligned`, `gathered` or `cases`, or in display math with a `\tag`, which Word holds as such a row, a `#` or an `&` stays as it is, as before: Word reads a `#` there as the row's equation number (see Equation numbers) and an `&` as its alignment point, as LaTeX reads an `&`. Export writes `\#` and `\&` there as written, backslash included, as before. A `\_`, `\#` or `\&` that an older version exported to Word as text, backslash included, comes back as written, and exports as the character where nothing else in the equation holds LaTeX.
 
@@ -241,7 +241,9 @@ Before a space, it exports as text too, as before, whether the space is one TeX 
 
 A backslash before Word text that LaTeX reads on from it stays as it is, as before. It may be LaTeX typed in Word, or a `\{`, `\$`, `\_`, `\#` or `\&` that an older version exported as text. So Word's `x\` and `b` come back as `$x\b$`, `x\` and `{y` as `$x\{y$`, `x\^2` as `$x\^2$`, and `x\ y` as `$x\ y$`, which LaTeX reads as a space. A backslash in a comment is the comment's text, as before.
 
-A `^`, `~` or `%` in a Word equation still comes back as it is. Word's `a^b` comes back as `$a^b$`, which the next export makes a superscript, and `a%b` as `$a%b$`, whose `%b` exports as a comment. Word's `a~b` comes back as `$a~b$`, which exports as Word's `a~b` again, but LaTeX shows `~` as a space.
+Import writes a `%` typed in a Word equation as `\%`, so Word's `6%+s` comes back as `$6\%+s$`, which exports with its backslash, as any `\%` outside `\text{}` does. A LaTeX comment, which export hides in Word, comes back as the comment.
+
+A `^` or a `~` in a Word equation still comes back as it is. Word's `a^b` comes back as `$a^b$`, which the next export makes a superscript. Word's `a~b` comes back as `$a~b$`, which exports as Word's `a~b` again, but LaTeX shows `~` as a space.
 
 ## Dots
 

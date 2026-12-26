@@ -18117,18 +18117,28 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);
     }
   };
-  const expected = readWith(field => standIn(field));
+  for (const field of fields) plain.set(field, 0);
+  const written = writeWith(form), asWritten = fieldsRead(written, options?.breaks);
+  let expected = readWith(field => standIn(field));
+  if (asWritten.shown === expected.shown && asWritten.files === expected.files) return written;
+  // One that reads as itself as it is, but not with nothing odd in it, as
+  // where its $5 is all that keeps a $ before it from the next, is as it should
+  // be, and so is what's around it
+  const hidden = lostOf(fields, standIn), broken = new Set(hidden.length > 0 ? lostOf(fields, form) : []);
+  const own = new Set(hidden.filter(field => !broken.has(field) && !isTracked.has(field))), rest = fields.filter(field => !own.has(field));
+  const withOwn = (form: (field: OddField) => string[]) => (field: OddField) => own.has(field) ? field.text : form(field);
+  if (own.size > 0) expected = readWith(withOwn(standIn));
   for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
     allPlain = '';
-    const settled = settle(fields, expected);
+    const settled = settle(rest, expected);
     if (settled !== undefined) return settled;
     // Some may be where export reads no equation or citation, whatever is in
     // it, as in a cell of an HTML table, or where it reads none with a prefix, as
     // before a link. Those go as they are, or else plain, where that brings in
     // no file and ends no block, and the others are read with them so
-    const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
+    const lost = new Set([...lostOf(rest, withOwn(standIn)), ...lostOf(rest, form)]), others = rest.filter(field => !lost.has(field)), themselves = new Set(others);
     if (lost.size > 0) for (const level of [0, 1, 3]) {
-      for (const field of fields) if (!themselves.has(field)) plain.set(field, Math.min(level, most(field)));
+      for (const field of rest) if (!themselves.has(field)) plain.set(field, Math.min(level, most(field)));
       const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
       const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
       if (markdown !== undefined) return markdown;

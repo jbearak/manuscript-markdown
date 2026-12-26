@@ -498,6 +498,7 @@ type RunContext = 'math' | 'name';
  *   characters stay as they are, since the export keeps math escapes such as
  *   \% and unknown commands as literal text, but for { } _ # &, which take a
  *   backslash where the equation holds no LaTeX (see escapeReserved), and a
+ *   % no \ escapes, which is \% (see percentsEscaped), and a
  *   lone \ before a symbol written as a command, which is \backslash (see
  *   literalBackslashesIn), as is one before what import writes after the run
  *   (see ommlChildrenToLatex).
@@ -524,7 +525,7 @@ function runTextLatex(text: string, style: string, script: string, context: RunC
     unicodeToLatex(source, scriptDepth > 0, separator).replace(/′/g, "'");
   const alphabet = SCRIPT_ALPHABETS.get(script) ?? STYLE_ALPHABETS.get(style);
   const group = alphabet ?? (style === 'p' ? '\\mathrm' : '');
-  if (!group) return mathLatex(escapeReserved(literalBackslashesIn(text, start)), ' ');
+  if (!group) return mathLatex(escapeReserved(literalBackslashesIn(percentsEscaped(text, start), start)), ' ');
   if (!alphabet && TEXT_MODE_CHARACTERS.test(text)) return textModeLatex(text);
   // Word drops a space at an edge without xml:space="preserve", and keeps one
   // with it, which goes in \text{}, as \text{} keeps it, beside the math
@@ -563,8 +564,7 @@ function inArrayRow<T>(inRow: boolean, read: () => T): T {
  * no LaTeX. As they were, export read them as LaTeX: Word's {x} came back
  * as a group, whose braces export dropped, and x{y as one, a_b as a
  * subscript, and a&b in a matrix's cell as two cells. With no backslash in
- * the equation's text, none is escaped already, or a command's argument,
- * and with no %, none is a comment's. A # or an & in a row of an equation
+ * the equation's text, none is escaped already, or a command's argument. A # or an & in a row of an equation
  * array stays as it is, as before: Word reads it there as the row's number
  * or its alignment point (see rowNumber and translateEqArray).
  */
@@ -575,7 +575,7 @@ function escapeReserved(text: string): string {
 
 /**
  * Whether the text of an equation's bare runs, `nodes` and all in them,
- * holds LaTeX: a \ or a %, as the \begin{array}{cc} or \foo that export
+ * holds LaTeX: a \, as the \begin{array}{cc} or \foo that export
  * writes as text does. Import keeps such an equation's reserved characters
  * as they are, as before, as which of them are LaTeX's, as an argument's
  * braces, and which Word's is LaTeX's reading of the text, across runs
@@ -589,7 +589,7 @@ function holdsLatexText(nodes: XmlNode[]): boolean {
     const children = asXmlNodes(node[key]);
     if (key !== 'm:r') return holdsLatexText(children);
     const text = runPieces(children).map(piece => piece.text).join('');
-    return /[\\%]/.test(text) && runStyleOf(children).bare && !isCommentRun(children, text);
+    return text.includes('\\') && runStyleOf(children).bare && !isCommentRun(children, text);
   }));
 }
 
@@ -619,6 +619,26 @@ function textEnd(latex: string, start: TextEnd): TextEnd {
     }
   }
   return { lone, comment };
+}
+
+/**
+ * A bare run's `text` with each % no lone \ escapes written as \%. Export
+ * writes a comment's in a run of its own, hidden, and any other with its \,
+ * so one without was typed in Word. As it was, LaTeX read it and what's after
+ * it as a comment, and the next export hid them: 6%+s showed as 6.
+ */
+function percentsEscaped(text: string, start: TextEnd): string {
+  if (!text.includes('%')) return text;
+  let { lone, comment } = start, written = '';
+  for (const ch of text) {
+    if (comment) comment = ch !== '\n';
+    else {
+      if (ch === '%' && !lone) written += '\\';
+      lone = ch === '\\' && !lone;
+    }
+    written += ch;
+  }
+  return written;
 }
 
 /**
