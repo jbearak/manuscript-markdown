@@ -1815,8 +1815,8 @@ export type ContentItem =
   // asBlock: a block of comments, which hid any text outside them, that
   // export didn't number, as in a quote
   // isHeld: its own zero-width spaces were held in it (see holdZeroWidthSpaces)
-  // wasInText: a counted one was all that a paragraph's text held, as in **<!-- c -->**
-  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; counted?: boolean; number?: CommentNumber; asBlock?: true; isHeld?: true; wasInText?: true }
+  // isInert: a directive was none there, as in a quote, or in a paragraph's text that a counted one was all of, as in **<!-- c -->**
+  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; counted?: boolean; number?: CommentNumber; asBlock?: true; isHeld?: true; isInert?: true }
   // href and link: as text's, of a w:hyperlink around the picture or its
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
@@ -6621,6 +6621,11 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
   pendingHiddenText.delete(target);
   // Spaces and line breaks before a <!-- to come, or ZWSPs before those, in
   // many runs, unread
+  // Nor does a run of nothing change what's held for the next
+  if (runText === '' && pending?.at === target.length) {
+    pendingHiddenText.set(target, pending);
+    return;
+  }
   if (pending?.isSpace && pending.at === target.length && (/^\s+$/.test(runText) || pending.isSpace === 'marks' && /^\u200B+$/.test(runText))) {
     pending.text += runText;
     if (!runText.startsWith('\u200B')) pending.isSpace = 'spaces';
@@ -6710,7 +6715,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     lastItem.text += lastItem.isHeld ? zeroWidthSpacesHeld(piece) : piece;
     hiddenEnds.set(lastItem, { length: lastItem.text.length, tail: (tail + piece).slice(-6), closed });
     rest = end === -1 ? '' : read.slice(end);
-  } else if (continues && !newPayload && lastItem.type === 'html_comment' && heldLineEnds.has(lastItem) && /^\s+$/.test(rest)) {
+  } else if (continues && !newPayload && lastItem.type === 'html_comment' && heldLineEnds.has(lastItem) && /^\s*$/.test(rest)) {
     heldLineEnds.get(lastItem)!.push(rest);
     rest = '';
   } else if (continues && !newPayload && lastItem.type === 'html_comment' && isHiddenBlock(lastItem)) {
@@ -6746,16 +6751,13 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
   while (rest) {
     // With those before the word, but where they're more than one starts with,
     // so another payload's, whose text went
-    const payload = rest.replace(/^\u200B+/, ''), own = rest.length - payload.length, before: number = taken, spaces = own > 0 && before + own > 5 ? own : before + own;
+    const payload = rest.replace(/^\u200B+/, ''), own = rest.length - payload.length, before: number = taken, spaces = own > 0 && before + own > 6 ? own : before + own;
     taken = 0;
     if (payload.trimStart().startsWith('<!--')) {
       const end = afterComment(payload, payload.indexOf('<!--') + 4, spaces > 1);
       const read = end === -1 ? payload : payload.slice(0, end), comment: Extract<ContentItem, { type: 'html_comment' }> = { type: 'html_comment', text: spaces > 1 ? zeroWidthSpacesHeld(read) : read, commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {},
-        // Two ZWSPs start one export numbered, or five one that was in a
-        // paragraph's text, three another block of comments or one with text
-        // outside them, and four any other, but in a file exported before
-        // those, where one does
-        ...spaces > 1 ? { isHeld: true as const } : {}, ...spaces === 3 ? { asBlock: true as const } : spaces === 2 ? { counted: true } : spaces === 5 ? { counted: true, wasInText: true as const } : {} };
+        // By how many ZWSPs it starts with (see generateRuns in md-to-docx.ts)
+        ...spaces > 1 ? { isHeld: true as const } : {}, ...spaces === 3 || spaces === 6 ? { asBlock: true as const } : spaces === 2 || spaces === 5 ? { counted: true } : {}, ...spaces === 5 || spaces === 6 ? { isInert: true as const } : {} };
       target.push(comment);
       const closed = hiddenCommentClosed(read), piece = withoutLineEnds(comment, comment.text, closed);
       if (piece !== read) hiddenEnds.set(comment, { length: piece.length, tail: read.slice(0, piece.length).slice(-6), closed });
@@ -6791,7 +6793,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
       }
       if (next === -1) {
         // Whose <!-- can be in the next run, or start in this one
-        if (spaces > 0) pendingHiddenText.set(target, { text: '\u200B'.repeat(Math.min(spaces, 6)) + (/<(?:!-?)?$/.exec(rest.slice(-3))?.[0] ?? ''), at: target.length, last: target[target.length - 1], afterWord: true });
+        if (spaces > 0) pendingHiddenText.set(target, { text: '\u200B'.repeat(Math.min(spaces, 7)) + (/<(?:!-?)?$/.exec(rest.slice(-3))?.[0] ?? ''), at: target.length, last: target[target.length - 1], afterWord: true });
         break;
       }
       taken = spaces;
@@ -6875,7 +6877,7 @@ const unreadRests = new WeakMap<ContentItem, { texts: string[]; tail: string }>(
 const isHiddenBlock = (item: Extract<ContentItem, { type: 'html_comment' }>) => !!item.asBlock || !!item.counted;
 
 /** Whether it was one that Markdown read as a block, where a directive is one */
-const wasBlock = (item: Extract<ContentItem, { type: 'html_comment' }>) => isHiddenBlock(item) && !item.wasInText;
+const wasBlock = (item: Extract<ContentItem, { type: 'html_comment' }>) => isHiddenBlock(item) && !item.isInert;
 
 /** Whether readHiddenText may go on from the end of `target` with the next
  *  hidden run: a comment or an image's Markdown whose end it hasn't read,
@@ -17519,7 +17521,9 @@ function isStyledLine(content: readonly ContentItem[], k: number, noteStyle: str
  *  tracked breaks have joined what they do, which starts no line. A comment
  *  Word split at an <!-- in it is one, whose parts stay together. One
  *  that was in the text in the paper too, as in **<!-- c -->a**, takes no
- *  number of those on their own, by which export stores their blank lines. */
+ *  number of those on their own, by which export stores their blank lines. And
+ *  one that would be a directive there, but wasn't in the paper, as in a quote
+ *  or a paragraph's text, goes after an empty comment, which keeps it one. */
 function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: string): ContentItem[] {
   const content = joinSplitComments(items, false);
   let apart: ContentItem[] | undefined;
@@ -17557,18 +17561,25 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     const isOwn = (item: ContentItem | undefined) => item?.type === 'html_comment' && wasBlock(item) && isDirective(item.text);
     // A space its hidden run starts with goes before it, so its line starts
     // no block, but one after it can, or it was one itself
-    if (!held.text.startsWith('<!--') && !(/^[ \t]+<!--/.test(held.text) && (isOwn(held) || isOwn(content[first + 1]) || /\n[ \t]*\n/.test(held.text)
+    if (!held.text.startsWith('<!--') && !(/^[ \t]+<!--/.test(held.text) && (isDirective(held.text) && held.isHeld || isOwn(content[first + 1]) || /\n[ \t]*\n/.test(held.text)
       || held.text.split('\n').some((line, n) => n > 0 && (breaksParagraph(line) || /^\[\^[\w-]+\]:/.test(line)))))) continue;
     // A Word comment that starts at one puts {#1} before it, but not one
     // that goes on over it from before the paragraph
     for (; noted < k; noted++) noteIds([content[noted]]);
+    // Those that an empty comment goes before
+    const guarded = new Set<number>();
     let next = first, onItsLine = true, directive = false, wasAlone = false;
     for (let comment = content[next]; comment?.type === 'html_comment' && [...comment.commentIds].every(id => idsBefore.has(id)); comment = content[++next]) {
       const isAlone = isOwn(comment);
       if (next > first && onItsLine && (isAlone || wasAlone || comment.text.includes('\n'))) starts.push(next);
+      // One that starts a line would be a directive there, which it wasn't
+      // where it was, nor is in a quote. An older file doesn't say
+      if (!isAlone && isDirective(comment.text)) {
+        if (!comment.isHeld) directive = true;
+        else if (!para.blockquoteLevel && (next === first || !onItsLine || starts[starts.length - 1] === next)) guarded.add(next);
+      }
       onItsLine = !/\n[ \t]*$/.test(comment.text);
       wasAlone = isAlone;
-      directive ||= !isAlone && isDirective(comment.text);
     }
     let shown = next;
     for (let item = content[shown]; item?.type === 'text' && /^[ \t]*$/.test(item.text); item = content[++shown]);
@@ -17582,22 +17593,26 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     if (next > first && onItsLine && text && !isStructuralBoundaryItem(text) && !(text.type === 'math' && text.display) && !breakStays(text)
       && (text.type !== 'html_comment' || goesOnFrom(content, shown, true))) starts.push(next);
     // A directive in a paragraph of its own is one
-    if (starts.length === 0 || directive) continue;
+    if (starts.length === 0 && guarded.size === 0 || directive) continue;
     // What's before the paragraph is before the comments, and the rest the
     // text's
     const { paraMarkRevision, indentOverride, emptyParagraphCount, blankParagraphs, ...own } = para;
-    apart ??= [];
+    const out = apart ??= [], copy = (comment: ContentItem) => {
+      if (comment.type === 'html_comment' && guarded.has(copied)) out.push({ type: 'html_comment', text: '<!-- -->', commentIds: new Set(comment.commentIds), counted: !!comment.counted });
+      out.push(comment);
+    };
     for (; copied < k; copied++) apart.push(content[copied]);
-    if (first > k) apart.push({ ...own, ...emptyParagraphCount ? { emptyParagraphCount } : {}, ...blankParagraphs ? { blankParagraphs } : {} });
+    if (first > k) apart.push(starts.length === 0 ? para : { ...own, ...emptyParagraphCount ? { emptyParagraphCount } : {}, ...blankParagraphs ? { blankParagraphs } : {} });
     copied = first;
     const alone = !goesOnFrom(content, shown);
     for (const start of starts) {
       for (const at = copied; copied < start; copied++) {
         const comment = content[copied];
-        apart.push(comment.type === 'html_comment' && copied === at && !comment.counted && !(alone && at === first) ? { ...comment, counted: false } : comment);
+        copy(comment.type === 'html_comment' && copied === at && !comment.counted && !(alone && at === first) ? { ...comment, counted: false } : comment);
       }
       apart.push(start < starts[starts.length - 1] ? own : { ...own, ...paraMarkRevision ? { paraMarkRevision } : {}, ...indentOverride ? { indentOverride } : {} });
     }
+    for (; copied < next; copied++) copy(content[copied]);
   }
   for (; apart && copied < content.length; copied++) apart.push(content[copied]);
   return apart ?? content;

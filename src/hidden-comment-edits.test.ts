@@ -679,6 +679,33 @@ describe('a hidden comment', () => {
     for (const same of [paper, '---\ntitle: T\n---\n' + paper, '# Methods\n<!-- note -->\n\nIntro.\n']) expect(await edited(same, undefined, xml => xml)).toBe(same);
   });
 
+  test('that would be a directive, but wasn\'t where it was, is none where an edit leaves it', async () => {
+    const gone = (text: string) => (xml: string) => xml.replace(new RegExp('<w:r>(?:(?!</w:r>)[^])*' + text + '</w:t></w:r>'), '');
+    for (const directive of ['<!-- include: methods.md -->', '<!-- embed: t.csv -->', '<!-- landscape -->', '<!-- table-digits: 2 -->']) {
+      const name = directive.slice(5, 14), inert = '<!-- -->' + directive;
+      // In a quote or a list item, joined to a paragraph before it, or to code
+      expect(await edited('> Quoted.\n>\n> ' + directive + '\n\nLast.\n', undefined, xml => xml.replace(/<w:pStyle w:val="GitHubBlockquote"\/>(?=(?:(?!<w:pStyle)[^])*<!--|(?:(?!<w:pStyle)[^])*&lt;!--)/, ''))).toBe('> Quoted.\n\n' + inert + '\n\nLast.\n');
+      expect(await edited('<!-- draft -->\n\n- ' + directive + '\n\nLast.\n', name, xml => xml)).toBe('<!-- draft -->' + directive + '\n\nLast.\n');
+      for (const item of ['- ', '> ']) {
+        expect(await edited(item + directive + '\n\nLast.\n', undefined, xml => xml)).toBe(item + directive + '\n\nLast.\n');
+      }
+      expect(await edited('```r\nx <- 1\n```\n\n- ' + directive + '\n\nLast.\n', undefined, xml => xml.replace(/<w:pPr>(?:(?!<\/w:pPr>)[^])*<w:numPr>(?:(?!<\/w:pPr>)[^])*/, '<w:pPr><w:pStyle w:val="CodeBlock"/>'))).toContain(inert);
+      // In a paragraph's text that goes, or of which it was all
+      expect(await edited('Rates fell.\n\nMethods.' + directive + '\n\nLast.\n', undefined, gone('Methods\\.'))).toBe('Rates fell.\n\n' + inert + '\n\nLast.\n');
+      if (name !== 'landscape') for (const next of [undefined, name]) expect(await edited('~~' + directive + '~~\n\nLast.\n', next, xml => xml)).toBe(inert + '\n\nLast.\n');
+      // Or joined in its quote, where it still is none
+      expect(await edited('> ' + directive + '\n>\n> Two.\n\nLast.\n', 'Two.', xml => xml)).toBe('> ' + directive + '\n>\n> Two.\n\nLast.\n');
+    }
+  });
+
+  test('after thousands of empty hidden runs is read in time linear in them', async () => {
+    const empty = '<w:r>' + HIDDEN + '<w:t/></w:r>', space = hidden(' '.repeat(32)), start = performance.now();
+    for (const runs of [hidden('\u200B\u200B') + (space + empty).repeat(16_000) + hidden('<!-- c -->'), hidden('\u200B\u200B<!-- c -->') + '<w:r>' + HIDDEN + '<w:br/></w:r>' + (space + empty).repeat(16_000)]) {
+      expect((await imported(paragraph(runs))).markdown).toMatch(/^First\.\n\n\s*<!-- c -->/);
+    }
+    expect(performance.now() - start).toBeLessThan(4_000);
+  }, 60_000);
+
   test('beside an include in a paragraph\'s text stays beside it where that text goes', async () => {
     const include = '<!-- draft --><!-- include: methods.md -->';
     for (const paper of ['Rates fell.\n\nMethods.' + include + '\n\nThey rose.\n', 'N[^1]\n\n[^1]: Note.\n\n    Methods.' + include + '\n\n    More.\n', '- Item.\n\n  Methods.' + include + '\n\n  More.\n']) {

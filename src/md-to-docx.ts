@@ -1911,12 +1911,15 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       if (state.commentIdMap.get(run.commentId || '') === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
-      // One more ZWSP starts one with a number (see annotateHtmlCommentIndices),
-      // or four where it was in a paragraph's text, as in **<!-- c -->**,
-      // two more another block of comments, as in a quote, which hides any
-      // text outside them too, and three any other, as a file exported before
-      // these starts each with one
-      xml += generateHiddenHtmlCommentRun((run.counted ? run.isBlock ? '\u200B' : '\u200B\u200B\u200B\u200B' : run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text)) ? '\u200B\u200B' : '\u200B\u200B\u200B') + holdZeroWidthSpaces(run.text));
+      // How many ZWSPs it starts with says what it was, for import: two a
+      // paragraph of its own with a number (see annotateHtmlCommentIndices),
+      // and five one with a number that a paragraph's text held, as in
+      // **<!-- c -->**; three another block of comments, which hides any text
+      // outside them too, or six one where a directive is none, as in a quote
+      // (see markInert); and four any other. A file exported before these
+      // starts each with one
+      const isBlock = run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text));
+      xml += generateHiddenHtmlCommentRun('\u200B'.repeat((run.counted ? run.isBlock && !run.isInert ? 2 : 5 : !isBlock ? 4 : run.isInert ? 6 : 3) - 1) + holdZeroWidthSpaces(run.text));
     } else if (run.type === 'image') {
       xml += imageRunXml(run, state, options);
     }

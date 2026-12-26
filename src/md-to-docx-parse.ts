@@ -151,6 +151,7 @@ export interface MdRun {
   newline?: true; // hardbreak a newline made, in breaks mode or a grid table's cell, which a line of comment bodies drops as a softbreak
   counted?: true; // html_comment that starts a paragraph of comments alone (see annotateHtmlCommentIndices)
   isBlock?: true; // html_comment that is a block of its own, not one in a paragraph's text
+  isInert?: true; // such a one in a quote or a list item, where a directive isn't one (see markInert)
   htmlBreak?: true; // hardbreak an HTML <br> made, which ends no line of the source, so no alert's marker starts a line after it
   type: 'text' | 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_highlight' | 'critic_comment' | 'citation' | 'math' | 'softbreak' | 'hardbreak' | 'comment_range_start' | 'comment_range_end' | 'comment_body_with_id' | 'footnote_ref' | 'html_comment' | 'image';
   text: string;
@@ -3756,7 +3757,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             type: 'paragraph',
             blankLinesBefore: blankLines,
             blankLinesAfter: blankLinesAfterVal,
-            runs: [{ type: 'html_comment' as const, text: htmlContent.replace(/\n$/, ''), isBlock: true }]
+            runs: [{ type: 'html_comment' as const, text: htmlContent.replace(/\n$/, ''), isBlock: true, ...blockquoteLevel > 0 ? { isInert: true as const } : {} }]
           });
         } else if (kind === 'raw') {
           result.push({
@@ -4421,6 +4422,16 @@ function blankLineBeforeItem(line: number, sourceLines: string[] | undefined, dr
   }
   return false;
 }
+/** Marks each comment of a list item's `blocks`, whose first line is `line`, as
+ *  one that is no directive there, by which import keeps it from becoming one
+ *  once an edit in Word takes it out of the item. An include or an embed is one
+ *  on a line of its own (see embedReader), but not on the marker's, and no
+ *  other directive is in an item. */
+function markInert(blocks: MdToken[], line: string): void {
+  const takesFile = /^[ \t]*<!--[ \t]*(?:embed|include):/.test(line);
+  for (const { runs } of blocks) for (const run of runs) if (run.type === 'html_comment' && !takesFile) run.isInert = true;
+}
+
 
 function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], ordered: boolean, level: number, warnings?: string[], startNumber?: number, sourceLines?: string[], styleBlock: ItemStyleBlock = {}, droppedBlocks: DroppedBlocks = new Map()): MdToken[] {
   const items: MdToken[] = [];
@@ -4539,6 +4550,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
           let blocks: MdToken[] = [];
           const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], gridCell, 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
           if (fate === 'skipped') continue;
+          markInert(blocks, sourceLines?.[itemTokens[j].map?.[0] ?? -1] ?? '');
           const first = !foundFirstParagraph && childSegments.length === 0 && blocks.length === 1;
           const directive = !first && blocks.length === 1 && blocks[0].runs.length === 1 && blocks[0].runs[0].type === 'html_comment'
             && itemDropsComment(blocks[0].runs[0].text);
