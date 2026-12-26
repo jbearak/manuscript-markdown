@@ -564,6 +564,37 @@ test('an equation with the text of one that doesn\'t read as itself, or with cha
   expect(file).toMatch(/^\{\+\+A \$[^$\n]*\$ b\.\+\+\}/);
 });
 
+test('a field after a rule the paper starts with, with another rule after it, takes no file in', async () => {
+  for (const [field, text] of [['$x$', 'a\n<!-- embed: s.csv -->\nb'], ['[see @a, p. 3 now]', ' a\n<!-- embed: s.csv -->\nb']]) {
+    const back = await readsAfter(await withTexts('***\n<!-- note -->\n\nA {++' + field + '++} b.\n\n***\n\nEnd.\n', [text]));
+    expect(back).toEqual({ markdown: back.markdown, files: [] });
+    expect(back.markdown).toContain('a <!-- embed: s.csv --> b');
+  }
+});
+
+test('a citation whose key export reads none after a prefix stays in its paragraph', async () => {
+  const bibtex = BIB.replace('{a,', '{-Smith2020,'), docx = (await convertMdToDocx('See [@-Smith2020, p. 3 now] also.\n', { bibtex })).docx;
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace(/&quot;(?:prefix|suffix)&quot;:&quot;[^&]*/g, '').replace('&quot;locator&quot;:&quot;3&quot;', '&quot;locator&quot;:&quot;3&quot;,&quot;prefix&quot;:&quot;see&quot;,&quot;suffix&quot;:&quot; by group\\n- women\\n- men&quot;').replace(/,&quot;(?=[,}])/g, '')));
+  expect(markdown).toStartWith('See [see @-Smith2020, p. 3 by group - women - men] also.\n');
+});
+
+test('the comments around a table in a <pre> that one in a cell ends go in comments too', async () => {
+  const docx = await exported('<pre>\n<!-- Source: Census -->\n' + CITIES + '\n<!-- Year: 2024 -->\n</pre>\n');
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('York</w:t></w:r>', run => run + '<w:r><w:rPr><w:vanish/></w:rPr><w:t>\u200B&lt;!-- &lt;/pre> --></w:t></w:r>')));
+  expect(markdown).toContain('York<!-- </pre> -->');
+  expect(markdown).toMatch(/^<!-- HTML around the table:\n<pre>\n *Source: Census *\n-->\n[^]*\n<!-- HTML around the table:\nYear: 2024 *\n<\/pre>\n-->\n$/);
+});
+
+test('a citation with many escaped characters in its prefix is read in time linear in them', async () => {
+  const time = async (n: number) => {
+    const docx = await exported('A {++[For ' + Array.from({ length: n }, (_, k) => 'x\\_' + k).join(', ') + ' see @a, p. 3, 95% CI]++} b.\n'), start = performance.now();
+    await convertDocx(docx);
+    return performance.now() - start;
+  };
+  await time(100);
+  expect(await time(32_000)).toBeLessThan(2_000);
+}, 60_000);
+
 test('an equation\'s text of one image many times by a long path is read back in time and space linear in it', async () => {
   const docx = await withTexts('A $x$ b.\n', ['q\n\n' + '![p][id] '.repeat(24_000) + '\n\n[id]: ' + 'a'.repeat(24_000) + '.png\n\nz']), start = performance.now();
   await convertDocx(docx);

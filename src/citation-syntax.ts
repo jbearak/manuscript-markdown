@@ -257,6 +257,9 @@ function plainPrefixedKeyStart(state: Pick<StateInline, 'md' | 'env'>, item: str
   const masked = item.slice(0, keyStart) + 'k' + item.slice(keyStart + key[2].length);
   const tokens: Token[] = [];
   state.md.inline.parse(masked, state.md, state.env, tokens);
+  // The end of the text so far, as long as what comes before a key's first
+  // character, after one that starts none, as reading all of it after each
+  // escaped character would take time in its square
   let text = '';
   for (const token of tokens) {
     if (token.type === 'text') text += token.content;
@@ -264,6 +267,7 @@ function plainPrefixedKeyStart(state: Pick<StateInline, 'md' | 'env'>, item: str
     else if (token.type === 'softbreak') text += '\n';
     else if (!isLinkifyToken(token)) return -1;
     if (CITATION_KEY_START_RE.test(text)) return keyStart;
+    if (text.length > 4) text = '.' + text.slice(-3);
   }
   return -1;
 }

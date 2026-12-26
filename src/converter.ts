@@ -14193,7 +14193,8 @@ const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textar
 function apartFromTable(before: string, after: string): (string | undefined)[] {
   const apart = [before, after].map(detachedTableHtml);
   if (!apart.includes(null)) return apart.map(html => html ?? undefined);
-  return [before, after].map(html => /<img\b/i.test(html) || /\S/.test(outsideComments(html).replace(/<[/!?A-Za-z][^<>]*>/g, '')) ? tableHtmlComment(html) : undefined);
+  // One with text, in a comment too, as a table's source is
+  return [before, after].map(html => /<img\b/i.test(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(/<[/!?A-Za-z][^<>]*>/g, '')) ? tableHtmlComment(html) : undefined);
 }
 
 /** The HTML around a table in its block as a comment, where it can't go as
@@ -17895,7 +17896,9 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
  *  what import writes in it, with how many there are of it (`fields`) */
 function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: string; files: string; fields: Map<string, number> } {
   markdown = normalizeNewlines(markdown);
-  const files = documentEmbeds(markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
+  // After a line of text, as a rule it starts with, which a blank line goes
+  // after in the end, is no start of YAML up to the next one
+  const files = documentEmbeds('x\n\n' + markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
   const read = (runs: MdRun[]): void => {
     for (const run of runs) {
       for (const inner of [run.innerRuns, run.oldRuns, run.newRuns]) if (inner) read(inner);
@@ -18016,7 +18019,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // before a link. Those go as they are, or else plain, where that brings in
   // no file and ends no block, and the others are read with them so
   const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
-  if (others.length > 0 && others.length < fields.length) for (const level of [0, 3]) {
+  if (lost.size > 0) for (const level of [0, 1, 3]) {
     for (const field of fields) if (!themselves.has(field)) plain.set(field, level);
     const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
     const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
