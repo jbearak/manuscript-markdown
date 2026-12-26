@@ -9,7 +9,7 @@ Before you start, [install VS Code and the extension](../intro.md#installing-vs-
 This do-file uses one of Stata's example data sets. Save it as `analysis.do` in a new folder and run it from there.
 
 ```stata
-webuse lbw, clear
+webuse lbw
 
 putexcel set results.xlsx, replace
 regress bwt smoke age

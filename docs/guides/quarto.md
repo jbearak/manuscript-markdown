@@ -8,7 +8,31 @@ Before you start, [install VS Code and the extension](../intro.md#installing-vs-
 
 ## Your first number
 
-Save this as `analysis.R` in a new folder and run it from there. It uses birth weight data that comes with R. The last lines save what the paper needs.
+Save this as `analysis.R` in a new folder and run it from there. It counts the births in a data set that comes with R.
+
+```r
+yaml::write_yaml(list(births = nrow(MASS::birthwt)), "results.yml")
+```
+
+Save this as `paper.md` in the same folder.
+
+```markdown
+---
+values: results.yml
+---
+
+We studied {{< var births >}} births.
+```
+
+Press `Ctrl+K V` (`Cmd+K V` on Mac). The preview reads:
+
+> We studied 189 births.
+
+There's no render step. The preview updates when you edit the text or rerun the script. For Word, click the document icon in the editor toolbar and choose **Export to Word**. From a terminal, use [`manuscript-markdown paper.md`](../cli.md).
+
+## Add a result from a model
+
+Each number is another entry in the list. This version of the script saves a coefficient too.
 
 ```r
 fit <- lm(bwt ~ smoke + age, data = MASS::birthwt)
@@ -19,7 +43,7 @@ yaml::write_yaml(list(
 ), "results.yml")
 ```
 
-Save this as `paper.md` in the same folder.
+Use both in the paper.
 
 ```markdown
 ---
@@ -31,13 +55,9 @@ during pregnancy was associated with a difference in birth weight of
 {{< var difference digits=0 >}} g.
 ```
 
-Press `Ctrl+K V` (`Cmd+K V` on Mac). The preview reads:
-
 > We studied 189 births. After adjustment for age, smoking during pregnancy was associated with a difference in birth weight of -278 g.
 
-Check it against `coef(fit)` in R. In `paper.md`, hover over a shortcode to see which file and name it read.
-
-There's no render step. The preview updates when you edit the text or rerun the script. For Word, click the document icon in the editor toolbar and choose **Export to Word**. From a terminal, use [`manuscript-markdown paper.md`](../cli.md).
+Check them against `nobs(fit)` and `coef(fit)` in R. In `paper.md`, hover over a shortcode to see which file and name it read.
 
 Quarto's `var` takes no options, but here `digits=0` rounds the saved -278.356, and [others](../values.md#shortcode-options) write percentages and p-values. For confidence intervals, save a `broom::tidy()` table as in the [R guide](values-r.md), or save the finished phrase from R and use it as it is.
 

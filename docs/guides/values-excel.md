@@ -33,7 +33,7 @@ pregnancy ({{< cell C4 >}}) than among those whose mothers didn't
 
 Each `{{< ... >}}` is a *shortcode*, and the cell's number takes its place.
 
-If you might insert or sort rows later, name the cell by its row and column labels instead: `{{< var Low_birth_weight.Smoked >}}`. It finds the same cell wherever it moves. Type `{{< var` and a space to pick from a list.
+If you might insert or sort rows later, name the cell by its row and column labels instead: `{{< var Low_birth_weight.Smoked >}}`. It finds the same cell even after its row or column moves. Type `{{< var` and a space to pick from a list.
 
 ## 3. Look, then export
 
