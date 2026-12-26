@@ -55,8 +55,9 @@ export function computeInertZones(text: string): Zone[] {
  *  and for decideParagraphs, the zones of steps 1 to 3 alone, sorted and
  *  merged, those of step 4, in order, and the lines of each paragraph and
  *  heading (see inlineBlocks in code-regions.ts), and the zones of step 2,
- *  in order, and of steps 1 and 3 (see equationsHiddenByOpener) */
-function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[]; comments: Zone[]; notComments: Zone[] } {
+ *  in order, and of steps 1 and 3, and the HTML blocks (see
+ *  equationsHiddenByOpener) */
+function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Zone[]; steps: Zone[]; fences: FenceZone[]; inlineBlocks: Zone[]; contained: ContainedParagraph[]; comments: Zone[]; notComments: Zone[]; htmlBlocks: Zone[] } {
 	const zones: Zone[] = [];
 
 	// 1. Code regions (fenced blocks + inline code spans), as export reads
@@ -65,7 +66,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 	// export writes as text, as a <pre> or a <div>, but not one it reads
 	// tables from, in which it reads an environment as display math (see
 	// markWrappedLatexBlocks in md-to-docx.ts)
-	const { codeRegions, blockCodeRegions, literalHtmlRegions, inlineBlocks, containedParagraphs } = computeMarkdownRegions(text, { html: 'all', literalHtml: exportsLiterally, inlineBlocks: true, containedParagraphs: true });
+	const { codeRegions, blockCodeRegions, literalHtmlRegions, htmlRegions, inlineBlocks, containedParagraphs } = computeMarkdownRegions(text, { html: 'all', literalHtml: exportsLiterally, inlineBlocks: true, containedParagraphs: true });
 	for (const r of codeRegions) {
 		zones.push({ start: r.start, end: r.end });
 	}
@@ -180,7 +181,7 @@ function inertZonesAndLiteralHtml(text: string): { zones: Zone[]; literalHtml: Z
 		}
 	}
 
-	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments };
+	return { zones: mergeZones(zones), literalHtml: literalHtmlRegions, steps, fences, inlineBlocks, contained: containedParagraphs, comments, notComments, htmlBlocks: htmlRegions };
 }
 
 /** A zone of step 4, from a fence to past the next, which closes it, or,
@@ -300,7 +301,7 @@ interface Replacement {
 function latexReplacements(text: string, options: ContainerOptions): Replacement[] {
 	// Fast path: no \begin{ means nothing to do
 	if (!text.includes('\\begin{')) return [];
-	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments, notComments } = inertZonesAndLiteralHtml(text);
+	const { zones, literalHtml, steps, fences, inlineBlocks, contained: read, comments, notComments, htmlBlocks } = inertZonesAndLiteralHtml(text);
 	const byMain = bareEnvironments(text, (begin, end) => holdsEither(begin, end, zones), literalHtml);
 	const environments = bareEnvironments(text, (begin, end) => holdsEither(begin, end, steps), literalHtml);
 	// A note's body's quotes and items as main reads them (see ContainerOptions)
@@ -325,7 +326,7 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	const replacements = decide(byMain, environments);
 	if (!inComments) return replacements;
 	for (const { start } of read) inContainer.add(firstEndingAfter(units, start));
-	const hidden = equationsHiddenByOpener(text, comments, notComments, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
+	const hidden = equationsHiddenByOpener(text, comments, notComments, htmlBlocks, fences, units, inContainer).filter(e => !overlapsAnyZone(e.start, e.end, byMain) && !overlapsAnyZone(e.start, e.end, environments));
 	if (hidden.length === 0) return replacements;
 	const [allByMain, all] = [byMain, environments].map(found => found.concat(hidden).sort((a, b) => a.start - b.start));
 	const added = decide(allByMain, all);
@@ -344,10 +345,10 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	const others = added.filter(({ start }) => !hidden.has(start));
 	if (others.length !== replacements.length || others.length + hidden.size !== added.length
 		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
-	// A character the text hasn't, to find each new fence by
-	let mark = 0xE002;
-	while (text.includes(String.fromCharCode(mark))) if (++mark > 0xF8FF) return false;
-	const FENCE_MARK = String.fromCharCode(mark), fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
+	// More of a character no Markdown needs than the text has in a row, to find
+	// each new fence by
+	const FENCE_MARK = (text.match(/\uE002+/g) ?? []).reduce((mark, run) => run.length < mark.length ? mark : run + '\uE002', '\uE002');
+	const fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
 	const marked = withReplacements(text, added.map(wrap => {
 		if (!hidden.has(wrap.start)) return wrap;
 		const open = wrap.replacement.indexOf(fence);
@@ -370,30 +371,34 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 
 /**
  * The environments of `text` in a zone of `comments`, from a <!-- to the
- * first --> after it, that no comment holds: those in a paragraph that starts
- * after the <!-- and ends before the -->, as an HTML block that starts with
- * one goes on to its -->, and a comment in a paragraph's text ends with it.
- * So a <!-- in a paragraph before it, as text, or in a table's attribute, or
- * one that's a whole comment, <!-->, hid it, up to a directive's --> or an
- * arrow. Only one that is all of its paragraph, of `units`, so that its wrap
- * changes no other text, in Word or in the preview, whose display math ends
- * the paragraph it's in, with a blank line or a # heading before it and a
- * blank line after it, so it's no heading's text, and no line before it goes
- * on in it. And in no quote or list item, of `inContainer`, nor where two
- * dollar signs, of `fences`, have no others or have a blank line between. Nor
- * one with two in it, or with a change or a comment over a blank line. Not one
- * in code, of `notComments`. The caller adds none where they change how other
- * text is read (see changesNothingElse).
+ * first --> after it, that no comment holds, as the <!-- is a paragraph's, a
+ * heading's or a pipe table's text, or is a whole comment there, <!-->: those
+ * in a paragraph that starts after it and ends before the -->, a directive's
+ * or an arrow, as a comment in a paragraph's text ends with it. But not after
+ * a <!-- in an HTML block, of `htmlBlocks`, which the browser reads as a
+ * comment's start over all to its -->. Only one that is all of its paragraph,
+ * of `units`, so that its wrap changes no other text, in Word or in the
+ * preview, whose display math ends the paragraph it's in, with a blank line
+ * or a # heading before it and a blank line after it, so it's no heading's
+ * text, and no line before it goes on in it. And in no quote or list item, of
+ * `inContainer`, nor where two dollar signs, of `fences`, have no others or
+ * have a blank line between. Nor one with two in it, with a change over a
+ * blank line, or with a note's or a citation's mark or a comment, which
+ * others refer to. Not one in code, of `notComments`. The caller adds none
+ * where they change how other text is read (see changesNothingElse).
  */
-function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
+function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
 	for (const { start, end } of comments) {
-		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {
+		// The first <!-- in an HTML block, which starts a comment there
+		let inHtml = start;
+		while (inHtml !== -1 && inHtml < end && !isInsideCodeRegion(inHtml, htmlBlocks)) inHtml = text.indexOf('<!--', inHtml + 4);
+		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3 && (inHtml === -1 || units[k].start < inHtml); k++) {
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
-			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n/.test(source)) continue;
+			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[[\^@]|\{#|<<\}/.test(source)) continue;
 			// The line before it, and what's after its last line's end
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
 			if (/\S/.test(before) && !/^ {0,3}#{1,6}[ \t]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;

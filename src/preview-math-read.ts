@@ -275,7 +275,9 @@ function afterOpenTag(state: StateInline): boolean {
 	if (last?.type !== 'html_inline') return false;
 	let open = openTags.get(last);
 	if (open === undefined) {
-		open = /^<\w+.+[^/]>$/.test(last.content);
+		// \w, not the extension's \w+, which reads the same but went back over
+		// a long name from each of its letters
+		open = /^<\w.+[^/]>$/.test(last.content);
 		openTags.set(last, open);
 	}
 	return open;

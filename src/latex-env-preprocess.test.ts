@@ -200,7 +200,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	const cases: Array<[string, string]> = [
 		['a <!-- in a paragraph before an HTML block', 'p <!-- q\n\n<p>r</p>\n\n' + env + '\n\n<!-- c -->\n'],
 		['a <!-- in a paragraph before a directive', 'p <!-- q\n\n' + env + '\n\n<!-- table-digits: 2 -->\n\n<table><tr><td>1</td></tr></table>\n'],
-		['a <!-- in an HTML table', '<table title="<!--"><tr><td>1</td></tr></table>\n\n' + env + '\n\n<!-- c -->\n'],
 		['an empty comment', 'p <!--> q\n\n' + env + '\n\n<!-- c -->\n'],
 		['a <!-- in a paragraph before a comment in another\'s text', 'p <!-- q\n\n' + env + '\n\nr <!-- c --> s\n'],
 		['a <!-- in a paragraph before an arrow', 'p <!-- q\n\n' + env + '\n\nX --> Y\n'],
@@ -209,7 +208,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a <!-- in a list item before a comment in the next', '- p <!-- q\n\n' + env + '\n\n- r <!-- c -->\n'],
 		['a <!-- in code in a paragraph', 'Use `<!--` here.\n\n' + env + '\n\nr <!-- c --> s\n'],
 		['a <!-- in a paragraph, with a private-use character in the comment', 'p <!-- q\n\n' + env + '\n\n<!-- \uE002 -->\n'],
-		['a <!-- after a comment on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
 		['an HTML comment\'s opener in a fenced code block', '```\n<!--\n```\n\n' + env + '\n\n<!-- landscape -->\n\nText\n\n<!-- /landscape -->\n'],
 		['an HTML comment\'s opener after a > in a fenced code block', '```\nx > y\n<!--\n```\n\n' + env + '\n\n<!-- c -->\n'],
 		['an HTML comment\'s opener in an indented code block', '    <!--\n\n' + env + '\n\n<!-- c -->\n'],
@@ -229,6 +227,10 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['that an HTML block leaves open', '<table>\n<tr><td>1</td></tr>\n</table>\n<!-- old\n' + env + '\n\nmore -->\n'],
 		['that a table\'s cell leaves open', '<table>\n<tr><td>1 <!-- old\n' + env + '\n\nmore --></td></tr>\n</table>\n'],
 		['over several paragraphs in an HTML block', '<!-- a\n\n' + env + '\n\ne -->\n'],
+		// Which the browser reads, though Markdown ends the block at a blank line
+		['that starts in an HTML block', '<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
+		['that starts in an HTML block after a <!-- in a paragraph', 'p <!-- q\n\n<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
+		['that starts after another on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
 	])('leaves one alone in a comment %s', (_name, md) => {
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
@@ -277,6 +279,10 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['after display math with an escaped dollar sign right before another', display + '\nx \\text{\\' + display + 'y$}\n' + display + '\n\n' + env],
 		// Whose fences would change how text elsewhere is read
 		['after a fence in code and one in text', 'Use `' + display + '` or ' + display + ' here.\n\nFirst.{++\nSecond.++}\n\n' + env],
+		// Which would take the note, the comment or the citation out of the paper
+		['with a note\'s mark in it', env.replace('x', 'x[^a]') + '\n\nSecond.[^b]\n\n[^a]: A note.\n[^b]: B note.'],
+		['with a comment\'s text in it', '{#n}Rate{/n}\n\n' + env.replace('x', 'x % {#n>>Check units.<<}')],
+		['with a citation in it', env.replace('x', 'x \\text{[@a]}')],
 		['on the line after one that ends in a line break', display + '\nx=1\n***\n    ' + display + ' So\\\n' + env],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
@@ -313,6 +319,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		const text = md.replace('EQ', env), wrapped = wrapBareLatexEnvironments(text);
 		expect(wrapped.replace(display + env + display, env)).toBe(wrapBareLatexEnvironments(md).replace('EQ', env));
 	});
+
+	test('is found in time linear in a tag\'s name before inline math', () => {
+		const time = (n: number) => { const text = 'p <' + 'a'.repeat(n) + '/> $x$\n\np <!-- q\n\n' + env + '\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
+		expect(growthOverSixteenfold(time, 4_000)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
 
 	test('is found in time linear in the openers in a table under a row of quote markers', () => {
 		const text = (n: number) => '>'.repeat(n) + ' a | b\n---|---\n' + '{++a '.repeat(n) + ' | x\nend++} | y\n\nWrite `<!--` here.\n\n' + env + '\n\n<!-- c -->\n';
