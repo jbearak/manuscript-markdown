@@ -400,10 +400,11 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 	// The paragraph an opener is in, or a # heading's line, which ends there,
 	// and the blank line after it. The first can be right after the YAML, which
 	// the preview's text has
-	let start = 0, after = frontmatterRange(text)?.bodyStart ?? 0, blankAt = 0, isPlain: boolean | undefined;
+	const body = frontmatterRange(text)?.bodyStart ?? 0;
+	let start = 0, after = body, blankAt = 0, isPlain: boolean | undefined;
 	// The next <!--, the end of the first --> after it, the last mark up to
 	// that which could have it read otherwise, and the end of its line
-	let opener = text.indexOf('<!--'), end = 0, mark = -1, line = -1;
+	let opener = text.indexOf('<!--', body), end = 0, mark = -1, line = -1;
 	const holding = (zones: readonly Zone[], at: number) => {
 		const zone = zones[firstEndingAfter(zones, at)];
 		return zone && zone.start <= at ? zone : undefined;
@@ -415,10 +416,12 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 			mark = at - 1;
 			for (let k = close; k > at && mark < at; k--) if ('$`\\{}'.includes(text[k])) mark = k;
 		}
+		if (at >= line) line = text.indexOf('\n', at) + 1 || Infinity;
+		if (mark < at && end <= line) return true;
 		const code = holding(codeBlocks, at);
 		if (code) {
 			const above = text.slice(Math.max(0, code.start - 100), code.start);
-			return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && (/\n[ \t]*\n$/.test(above) || code.start < 100 && !above.trim());
+			return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && (/\n[ \t]*\n$/.test(above) || code.start - body < 100 && !text.slice(body, code.start).trim());
 		}
 		const block = holding(htmlBlocks, at);
 		if (block) return end <= block.end && block.end <= before;
@@ -435,8 +438,7 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 			after = lineEnd !== -1 && lineEnd < blankAt && /^#{1,6} /.test(text.slice(start, start + 7)) ? lineEnd : blankAt + 1;
 			isPlain = undefined;
 		}
-		if (at >= line) line = text.indexOf('\n', at) + 1 || Infinity;
-		return mark < at && end <= line || (isPlain ??= isPlainParagraph(text.slice(start, after)));
+		return isPlain ??= isPlainParagraph(text.slice(start, after));
 	};
 	return before => {
 		for (; opener !== -1 && opener < before; opener = text.indexOf('<!--', opener + 4)) if (!isText(opener, before)) return false;
