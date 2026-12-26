@@ -15385,7 +15385,9 @@ function isStructuralSentinel(text: string): boolean {
 }
 const HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
 const isAuthorComment = (marked: string) => {
-  const text = marked.replaceAll(INERT_MARK, '');
+  // One with an empty comment before it, by which it's no directive, stays
+  // where it was as one would, on each trip
+  const text = marked.replaceAll(INERT_MARK, '').replace(/^<!-- -->(?=<!--)/, '');
   return HTML_COMMENT_RE.test(text) && !isStructuralSentinel(text) && parseEmbedDirective(text) === null;
 };
 
@@ -17566,7 +17568,7 @@ function withInertDirectivesApart(markdown: string): string {
       const close = plain.indexOf('-->', at), lineEnd = plain.indexOf('\n', Math.max(close, at));
       // The whole line can be one, as a style's around text, or an include
       // with another comment after it
-      if (embeds.has(line) || close !== -1 && directiveRest(plain.slice(start, lineEnd === -1 ? plain.length : lineEnd)) !== undefined) out = out.slice(0, -4) + '<!-- --><!--';
+      if (embeds.has(line) || close !== -1 && directiveRest(plain.slice(start, lineEnd === -1 ? plain.length : lineEnd)) !== undefined) out += ' --><!--';
     }
     isFirst = false;
     add(piece);

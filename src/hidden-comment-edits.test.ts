@@ -719,6 +719,19 @@ describe('a hidden comment', () => {
     expect(await edited('N[^1]\n\n[^1]: Methods.' + include + '\n', undefined, xml => xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*Methods\.<\/w:t><\/w:r>/, ''), 'word/footnotes.xml')).toBe('N[^1]\n\n[^1]: <!-- -->' + include + '\n');
   });
 
+  test('that would be a directive, thousands of them on lines of their own, is found in time linear in them', async () => {
+    const list = (n: number) => Array.from({ length: n }, (_, k) => '~~<!-- include: s' + k + '.md -->~~').join('\n\n') + '\n', start = performance.now();
+    const { markdown } = await convertDocx((await convertMdToDocx(list(8_000))).docx);
+    expect(markdown.split('<!-- --><!-- include: s')).toHaveLength(8_001);
+    expect(performance.now() - start).toBeLessThan(30_000);
+  }, 60_000);
+
+  test('that would be a directive before a table\'s settings stays above them on each trip', async () => {
+    const paper = '~~<!-- include: m.md -->~~\n\n<!-- table-font: Arial -->\n| a |\n| --- |\n| 1 |\n', once = await edited(paper, undefined, xml => xml);
+    expect(once).toBe('<!-- -->' + paper.replaceAll('~~', ''));
+    expect(await edited(once, undefined, xml => xml)).toBe(once);
+  });
+
   test('after thousands of empty hidden runs is read in time linear in them', async () => {
     const empty = '<w:r>' + HIDDEN + '<w:t/></w:r>', space = hidden(' '.repeat(32)), start = performance.now();
     for (const runs of [hidden('\u200B\u200B') + (space + empty).repeat(16_000) + hidden('<!-- c -->'), hidden('\u200B\u200B<!-- c -->') + '<w:r>' + HIDDEN + '<w:br/></w:r>' + (space + empty).repeat(16_000)]) {
