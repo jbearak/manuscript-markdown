@@ -250,6 +250,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a tracked change', '{++New.++}{>>Why?<<} Write `<!--` first.'],
 		['a dollar sign', 'For $5, write `<!--` first.'],
 		['a tag', 'Write<br>`<!--` first.'],
+		['a code block after display math, in a list only the preview reads', 'Use `<!--` first.\n\n' + display + 'x = 1' + display + '\n2. Substitute.\n\n    <!-- old model'],
 		['an unpaired backtick', 'Write ``<!--` first.'],
 		['an indent', '  Write `<!--` first.'],
 	])('stays as it is after an opener whose paragraph has %s, in which the preview might read it otherwise', (_what, before) => {
@@ -295,6 +296,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a no-break space alone on the line after it', env + '\n\u00a0'],
 		['with a note\'s mark in it', env.replace('x', 'x[^a]') + '\n\nSecond.[^b]\n\n[^a]: A note.\n[^b]: B note.'],
 		['with a comment\'s text in it', '{#n}Rate{/n}\n\n' + env.replace('x', 'x % {#n>>Check units.<<}')],
+		['with a highlight and a substitution in it', env.replace('x', '{==m==}x + {~~b~>c~~}')],
 		['with a citation in it', env.replace('x', 'x \\text{[@a]}')],
 		['with a citation after a prefix in it', env.replace('x', 'x \\text{[see @a]}')],
 		['with a value in it', env.replace('x', 'y = {{< var b >}} x')],
@@ -361,6 +363,19 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));
 	});
 
+	test.each([
+		['a closed comment after an equation in its paragraph and an indented one', '    <!--\n\nLet $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.', false],
+		['a closed comment after an equation in its paragraph', 'Let $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.', true],
+		['a heading right under another', '## Syntax\n### Opening one with `<!--`', true],
+		['a comparison', 'For p<.05, use `<!--` to flag the row.', true],
+		['the YAML, right after it', '---\ntitle: Methods\n---\nUse `<!--` first.', true],
+		['strong emphasis', '***Note*** the `<!--` here.', true],
+		['lines of spaces', 'Words.\n  \n \n\nUse `<!--` first.', true],
+	])('after %s is read by the rule', (_what, before, isWrapped) => {
+		const md = (equation: string) => before + '\n\n' + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md(isWrapped ? display + env + display : env));
+	});
+
 	test('is wrapped before an opener that could be a comment\'s start, which leaves none after it', () => {
 		const md = (equation: string, later: string) => 'Write `<!--` first.\n\n' + equation + '\n\n' + display + 'y = 1' + display + '\nSource <!-- updated -->\n\n' + display + 'y = 1' + display + '\nSource <!-- old\n\n' + later + '\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(env, env))).toBe(md(display + env + display, env));
@@ -384,6 +399,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['the comments in a table\'s attributes', (n: number) => '<table>\n' + '<tr><td title="<!--">Start</td></tr>\n'.repeat(n) + '<tr><td title="-->">End</td></tr>\n</table>\n\nUse `<!--` here.\n\n' + env + '\n\n<!-- c -->\n'],
 		['the openers of a paragraph', (n: number) => 'p <!-- q '.repeat(n) + '\n\n' + env + '\n\n<!-- c -->\n'],
 		['the openers before one comment in a paragraph', (n: number) => 'p <!-- q '.repeat(n) + '$ -->\n\nUse `<!--` here.\n\n' + env + '\n\n<!-- c -->\n'],
+		['the headings with a comment, and blank lines', (n: number) => '### Example <!-- omit from toc -->\n'.repeat(n) + '\n'.repeat(n) + 'Use `<!--` here.\n\n' + env + '\n\n<!-- c -->\n'],
 		['the paragraphs with an opener', (n: number) => 'p <!-- q\n\n'.repeat(n) + env + '\n\n<!-- c -->\n'],
 	])('is found in time linear in %s', (_what, text) => {
 		expect(growthOverSixteenfold(n => { const md = text(n); return fastestRun(() => wrapBareLatexEnvironments(md)); }, 1_000)).toBeLessThan(GROWTH_LIMIT);

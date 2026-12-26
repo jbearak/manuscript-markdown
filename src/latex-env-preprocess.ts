@@ -13,6 +13,7 @@
  * where that paragraph's own parse is sure of it (see decideContainers).
  */
 
+import { frontmatterRange } from './frontmatter';
 import MarkdownIt from 'markdown-it';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
@@ -387,44 +388,52 @@ function unusedPair(text: string): string | undefined {
 
 /** Whether every <!-- of `text` before a place, asked for in order, is text in
  *  Word and in the preview, or a comment that ends in its own block. That's
- *  one in an HTML block, of `htmlBlocks`, that has its -->, in a code block,
- *  of `codeBlocks`, or in a paragraph, up to the blank lines around it, that
+ *  one in an HTML block, of `htmlBlocks`, that has its -->, in a fenced code
+ *  block, of `codeBlocks`, after a blank line, or in a paragraph, up to the blank lines around it, that
  *  has its --> or is plain (see isPlainParagraph). In any other, the preview
  *  may start an HTML block where export doesn't, whose comment goes on in the
  *  browser, up to an --> that only its reading of the rest finds. */
 function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[]): (before: number) => boolean {
-	const blank = /\n[ \t]*(?=\n)/g;
-	let start = 0, after = 0, isPlain: boolean | undefined;
-	// The next <!--, the end of the first --> after it, and whether what's
-	// up to that from the first <!-- it ends has no mark in it
-	let opener = text.indexOf('<!--'), end = 0, isClean = false;
+	const blank = /\n[ \t]*(?=\n)/g, blanks = /(?:[ \t]*\n)*/y;
+	// The paragraph an opener is in, or a # heading's line, which ends there,
+	// and the blank line after it. The first can be right after the YAML, which
+	// the preview's text has
+	let start = 0, after = frontmatterRange(text)?.bodyStart ?? 0, blankAt = 0, isPlain: boolean | undefined;
+	// The next <!--, the end of the first --> after it, and the last mark up to
+	// that which could have it read otherwise
+	let opener = text.indexOf('<!--'), end = 0, mark = -1;
 	const holding = (zones: readonly Zone[], at: number) => {
 		const zone = zones[firstEndingAfter(zones, at)];
 		return zone && zone.start <= at ? zone : undefined;
 	};
-	const isText = (at: number) => {
+	const isText = (at: number, before: number) => {
 		if (at + 4 > end - 3) {
 			const close = text.indexOf('-->', at + 4);
 			end = close === -1 ? Infinity : close + 3;
-			isClean = close !== -1 && !/[$`\\{}]/.test(text.slice(at, end));
+			mark = at - 1;
+			for (let k = end - 1; k > at && mark < at; k--) if ('$`\\{}'.includes(text[k])) mark = k;
 		}
-		if (holding(codeBlocks, at)) return true;
+		const code = holding(codeBlocks, at);
+		if (code) return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && /(?:^|\n[ \t]*\n)$/.test(text.slice(Math.max(0, code.start - 100), code.start));
 		const block = holding(htmlBlocks, at);
-		if (block) return end <= block.end;
+		if (block) return end <= block.end && block.end <= before;
 		while (at >= after) {
-			start = blank.lastIndex = after;
-			const found = blank.exec(text);
-			after = found ? found.index + found[0].length : text.length + 1;
-			// A # heading ends at its line
-			for (; text[start] === '\n'; start++);
+			blanks.lastIndex = after;
+			blanks.exec(text);
+			start = blanks.lastIndex;
+			if (start >= blankAt) {
+				blank.lastIndex = start;
+				const found = blank.exec(text);
+				blankAt = found ? found.index : text.length;
+			}
 			const lineEnd = text.indexOf('\n', start);
-			if (at < lineEnd && lineEnd < after && /^#{1,6} /.test(text.slice(start, start + 7))) after = lineEnd;
+			after = lineEnd !== -1 && lineEnd < blankAt && /^#{1,6} /.test(text.slice(start, start + 7)) ? lineEnd : blankAt + 1;
 			isPlain = undefined;
 		}
-		return isClean && end <= after || (isPlain ??= isPlainParagraph(text.slice(start, after)));
+		return mark < at && end <= after || (isPlain ??= isPlainParagraph(text.slice(start, after)));
 	};
 	return before => {
-		for (; opener !== -1 && opener < before; opener = text.indexOf('<!--', opener + 4)) if (!isText(opener)) return false;
+		for (; opener !== -1 && opener < before; opener = text.indexOf('<!--', opener + 4)) if (!isText(opener, before)) return false;
 		return true;
 	};
 }
@@ -437,7 +446,7 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
  *  either side on a line */
 function isPlainParagraph(text: string): boolean {
 	const words = text.replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd();
-	return !/[$`\\{}~\t]|<(?!!--|[ =\d])/.test(words) && words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) )?(?:[\p{L}\d"'(“‘|]|[*_]{1,2}[\p{L}\d])/u.test(line));
+	return !/[$`\\{}~\t]|<(?!!--)[A-Za-z/!?]/.test(words) && words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) )?(?:[\p{L}\d"'(“‘|]|[*_]{1,3}[\p{L}\d])/u.test(line));
 }
 
 /**
@@ -454,8 +463,8 @@ function isPlainParagraph(text: string): boolean {
  * could have it in a list item that only the preview reads, after display
  * math. And in no quote or list item, of `inContainer`, nor where two dollar
  * signs, of `fences`, have no others or have a blank line between. Nor one
- * with two in it, with a change over a blank line, or with a note's or a
- * citation's mark, a value or a comment, which are more than text. Not one in
+ * with two in it, or with CriticMarkup, a note's or a citation's mark or a
+ * value, which are more than text. Not one in
  * code, of `notComments`. The caller adds none where they change how other
  * text is read (see changesNothingElse).
  */
@@ -469,7 +478,7 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			if (unit.start <= start || inContainer.has(k)) continue;
 			if (!areText(unit.start)) return hidden;
 			const source = text.slice(unit.start, unit.end);
-			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{</.test(source)) continue;
+			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{(?:[#/]|(?:\+\+|--|~~|==|>>)(?!\}))|<<\}|\{\{</.test(source)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
