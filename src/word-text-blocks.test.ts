@@ -327,7 +327,7 @@ test('a citation\'s or an equation\'s text that opens a change opens none', asyn
     expect({ paper, count: xml.match(/<m:oMath>|ZOTERO_ITEM/g)?.length, tables: xml.match(/<w:tbl>/g)?.length }).toEqual({ paper, count: 1, tables: paper.includes(grid) ? 1 : undefined });
   }
   // But stays as it is in a paper where none ends it
-  for (const paper of ['A [see @a, p. 3 {-- z now] b {++d++}.\n', '| c | d |\n| --- | --- |\n| A [see @a, p. 3 {++z{-- now] b {++d++} | e |\n']) {
+  for (const paper of ['A [see @a, p. 3 {-- z now] b {++d++}.\n', '> A [see @a, p. 3 q\n> \\begin{align} now] b.\n', '| c | d |\n| --- | --- |\n| A [see @a, p. 3 {++z{-- now] b {++d++} | e |\n']) {
     expect((await convertDocx(await exported(paper))).markdown.replace(/^---\n[^]*?\n---\n\n/, '')).toStartWith(paper);
   }
 });

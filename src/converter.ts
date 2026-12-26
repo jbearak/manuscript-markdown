@@ -350,8 +350,9 @@ function withoutHeldLines<T>(write: () => T): T {
   }
 }
 /** What opens a CriticMarkup span or a comment's range in the text of an
- *  equation or a citation, where it does: whether it's written so that it
- *  can't, or whether one was as it is (see openersKept, buildMarkdown) */
+ *  equation or a citation, or an environment in a citation's, where it does:
+ *  whether it's written so that it can't, or whether one was as it is (see
+ *  openersKept, environmentKept, buildMarkdown) */
 let spanOpeners = { apart: true, kept: false };
 const SPAN_OPENER_RE = /\\[^]|\{(?=\+\+|--|~~|==|>>|#)/g;
 /** `text`, of an equation or a citation, as it is, for buildMarkdown to
@@ -363,6 +364,13 @@ function openersKept(text: string, apart: string, within: Array<[number, number]
   if (written === text || spanOpeners.apart) return written;
   spanOpeners.kept = true;
   return text;
+}
+/** Whether `line` of a citation starts with a LaTeX environment, and stays
+ *  one, for buildMarkdown to check that export wraps none there */
+function environmentKept(line: string): boolean {
+  if (spanOpeners.apart || !/^ {0,3}\\begin\{/.test(line)) return false;
+  spanOpeners.kept = true;
+  return true;
 }
 /** Whether what's written goes in the span of a comment's anchor, {==...==},
  *  whose lines export reads as one, too (see anchored) */
@@ -11076,13 +11084,13 @@ function blocksOf(markdown: string, held: Array<[number, number]>, inNote: boole
   )).join('');
 }
 
-/** The text of each CriticMarkup span over lines export reads in `texts`, a
- *  document's and its notes', without the \ or space openersKept writes.
- *  One on a line opens in no citation or equation, which export reads from
- *  their starts, but it joins the lines of one before it reads those */
-function spanTexts(texts: string[]): string {
-  return texts.map(text => criticPayloadRanges(text).map(([start, end]) => text.slice(start, end)).filter(payload => payload.includes('\n'))
-    .map(payload => payload.replace(/[\s\\]+/g, '')).join('\0')).join('\n');
+/** The text of each CriticMarkup span over lines export reads in `text`, a
+ *  document's or a note's, without the \ or space openersKept writes. One on
+ *  a line opens in no citation or equation, which export reads from their
+ *  starts, but it joins the lines of one before it reads those */
+function spanTexts(text: string): string {
+  return criticPayloadRanges(text).map(([start, end]) => text.slice(start, end)).filter(payload => payload.includes('\n'))
+    .map(payload => payload.replace(/[\s\\]+/g, '')).join('\0');
 }
 
 /** An equation as `write` writes its `latex` between its fences, with each $
@@ -11962,7 +11970,7 @@ function citationText(item: ContentItem & { type: 'citation' }, anchor = inAncho
   const write = (held: boolean) => !held && linesIn === 'heading' ? text.replace(/\n+/g, ' ')
     : text.replace(/\n(\s*)(?=(.*))/g, (end, space: string, line: string, at: number) => (startsBeforeParagraphs(line) || (held
       ? FILE_LINE.test(line) || TABLE_DELIMITER_ROW.test(line) && (line + text.slice(text.lastIndexOf('\n', at - 1) + 1, at)).includes('|')
-      : space.includes('\n') || !line || breaksParagraph(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line))) ? ' ' : end);
+      : space.includes('\n') || !line || breaksParagraph(line) && !environmentKept(line) || TABLE_DELIMITER_ROW.test(line) || INCLUDE_LINE.test(line))) ? ' ' : end);
   return anchor || item.revision ? '[' + linesHeld(write(true).slice(1, -1), () => write(false).slice(1, -1)) + ']' : write(false);
 }
 
@@ -18060,12 +18068,14 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       ({ spansHold, spanOpeners } = outer);
     }
   };
-  // What would open a span in one as it is, where export reads the same
-  // spans over lines so, as it opens none at one that nothing closes
+  // What would open a span or an environment in one as it is, where export
+  // reads the same spans over lines and equations so, as it opens none at
+  // one that nothing closes
   const { markdown, kept } = writeLines(false);
   if (!kept) return markdown;
   const apart = writeLines(true).markdown;
-  return spanTexts(texts(markdown)) === spanTexts(texts(apart)) ? markdown : apart;
+  const read = (markdown: string) => texts(markdown).map((text, k) => spanTexts(text) + '\n' + preprocessBlocks(text, k > 0).output.replace(/[\s\\>]+/g, '')).join('\n');
+  return read(markdown) === read(apart) ? markdown : apart;
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
