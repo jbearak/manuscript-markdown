@@ -739,3 +739,15 @@ test('many changes over lines are read back in time linear in them', async () =>
   await convertDocx(docx);
   expect(performance.now() - start).toBeLessThan(20_000);
 }, 120_000);
+
+test('a citation or an equation no one edited stays as it is beside text with a mark of its own', async () => {
+  for (const markdown of [
+    // Which import writes as two changes, one right after the other
+    '{++It cost US$ 5 [@a, p. 3, in US$] and $x$ in all.++}\n', 'A {++p < 0.05 [@a, pp. 3, x > 2 and y < 3] here.++} b\n', '- {++at $5 or $6 [@a, p. 3, in US$] a day++}\n',
+    // A comment that starts a cell starts no HTML block in it
+    '| h | i |\n| --- | --- |\n| <!-- hid $ --> $a {++b++} c$ | z |\n',
+  ]) {
+    const { markdown: back, warnings } = await convertDocx(await exported(markdown));
+    expect({ markdown, back: back.replace(/\+\+\}\{\+\+/g, ''), warnings }).toEqual({ markdown, back: markdown, warnings: [] });
+  }
+});

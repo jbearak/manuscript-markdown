@@ -18503,21 +18503,26 @@ function fieldWarning(warnings: string[], text: string, math: boolean): void {
  *  says. In particular a $ in the text can pair with one in a citation,
  *  hiding it or taking in an image or an equation between them. */
 function readFieldParagraph(markdown: string, breaks?: boolean, held?: Set<number>): string {
-  const shown: string[] = [];
-  const read = (runs: MdRun[]) => {
+  const shown: string[][] = [];
+  const read = (runs: MdRun[], around = '') => {
     for (const run of runs) {
       if (held && (run.type === 'math' || run.type === 'citation')) {
         // eslint-disable-next-line no-control-regex
         for (const match of run.text.matchAll(/\u0015(\d+) [^\u0015\u0016]*\u0016/g)) held.add(Number(match[1]));
       }
-      for (const inner of [run.innerRuns, run.oldRuns, run.newRuns]) if (inner) read(inner);
-      if (held) continue;
-      shown.push(run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '');
-      if (run.type === 'text' || run.type === 'html_comment' || run.value || run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) shown.push(run.text);
+      const format = [run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '', around].join(' ');
+      const inner = [run.innerRuns, run.oldRuns, run.newRuns];
+      inner.forEach((runs, k) => { if (runs) read(runs, k + format); });
+      if (held || inner.some(runs => runs?.length)) continue;
+      const text = run.type === 'text' || run.type === 'html_comment' || run.value || run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) ? run.text : '';
+      // Import can write a change as two, one right after the other, by what
+      // its text and its fields hold, which reads the same
+      if (run.type === 'text' && shown[shown.length - 1]?.[0] === format) shown[shown.length - 1][1] += text;
+      else shown.push([format, text]);
     }
   };
   for (const token of parseMd(markdown, [], breaks)) {
-    shown.push(token.type);
+    shown.push([token.type]);
     read(token.runs);
   }
   return JSON.stringify(shown);
@@ -18560,9 +18565,10 @@ function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Com
     };
     const read = (parts: ContentItem[]) => {
       let markdown = normalizeNewlines(writeMarkdown(parts, here, local));
-      // A grid cell reads its lines inline. The indent before a quote in
-      // a list counts towards a tab stop on the next line.
-      if (cell) markdown = markdown.replace(/\n/g, ' ');
+      // A grid or pipe cell reads its lines inline, one that a comment starts
+      // too. The indent before a quote in a list counts towards a tab stop
+      // on the next line.
+      if (cell) markdown = 'x ' + markdown.replace(/\n/g, ' ');
       if (first.type === 'para' && first.listContinuation && first.blockquoteLevel) markdown = '- x\n\n' + markdown.replace(/^/gm, '  ');
       if (extractFootnoteDefinitions(markdown).definitions.size) return '';
       // A fence can hide a directive in the next paragraph.
