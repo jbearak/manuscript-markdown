@@ -429,23 +429,40 @@ function equationsReachOthers(text: string): boolean {
 }
 
 /** Whether HTML ends in a comment, or has one that starts in another, whose
- *  end can be in the next block */
+ *  end can be in the block after it, as blocks side by side are one here */
 const endsInComment = (html: string) => html.split('-->').some((part, k, { length }) => part.includes('<!--') && (k === length - 1 || part.indexOf('<!--') !== part.lastIndexOf('<!--')));
 
 // A line that starts with HTML, in a quote or a list item too
-const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/im, HTML_IN_CONTAINER = /^[ \t]*[>*+\-\d][ \t>*+\-\d.)]*<[a-z/!?]/i;
+const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/i;
 
-/** Whether `lines`, up to a blank one, may be HTML that ends in a comment, as
- *  they end in one and start with HTML on any line, whatever ends the block
- *  before it: all but a comment that starts a line at the top level, which is
- *  a block of its own up to its -->. So may a comment that goes on past its
- *  line in a quote or a list item, which the next line can end. */
+/** Whether `lines`, up to a blank one, may be HTML that leaves a comment open,
+ *  whatever block they're in, as math before them ends sooner in the preview:
+ *  one that goes on past its line where the HTML starts after an indent or a
+ *  mark, as in a quote or a list item, which can end at any line, or to the
+ *  blank line. But one that starts a line is a block of its own, up to its
+ *  -->, where no HTML is before it, and ends any quote or list item. */
 function mayStayOpen(lines: string): boolean {
 	if (!lines.includes('<!--')) return false;
-	if (lines.split('\n').some(line => HTML_IN_CONTAINER.test(line) && endsInComment(line))) return true;
-	if (!endsInComment(lines)) return false;
-	const open = lines.indexOf('<!--', lines.lastIndexOf('-->') + 1), isBlock = open !== -1 && /(?:^|\n) {0,3}$/.test(lines.slice(Math.max(0, open - 4), open));
-	return HTML_LINE.test(isBlock ? lines.slice(0, open) : lines);
+	let isHtml = false, isInside = false, open = false, isBlock = false;
+	for (const line of lines.split('\n')) {
+		const wasHtml = isHtml;
+		// One that text before the HTML has is shown, or ends in that text
+		if ((!open || !isHtml && !isBlock) && HTML_LINE.test(line)) {
+			open = false;
+			isHtml = true;
+			isInside ||= line[0] !== '<';
+		}
+		for (let at = 0; ;) {
+			const next = line.indexOf(open ? '-->' : '<!--', at);
+			if (next === -1) break;
+			if (!open) isBlock = next === 0 && !wasHtml;
+			at = next + (open ? 3 : 2);
+			open = !open;
+		}
+		// Or past a line that a comment or a declaration starts and ends on
+		if (open && (isInside || !isBlock && /^<[!?]/.test(line))) return true;
+	}
+	return open && isHtml && !isBlock;
 }
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,

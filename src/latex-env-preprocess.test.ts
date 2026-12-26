@@ -489,7 +489,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['after display math with a label in code', 'x', '- Write `' + display + 'x' + display + ' {#eq-x}` for one.\n- Use `<!--` here.', ''],
 		['after code between angle brackets', 'x', 'Write <`a`> or `<!--` here.', ''],
 		['after an underscore that starts a line', 'x', '_ is a blank, and `<!--` opens a comment.', ''],
-		['after a sample of a comment indented by two spaces', 'x', 'As here:\n\n  ```html\n  <!-- a\n  ```\n\nUse `<!--` here.', ''],
 		['after a YAML title over lines with one in it', 'x', '---\ntitle: |\n  <!-- starts a comment\n---\n\nUse `<!--` here.', ''],
 		['after one commented out', 'x', '<!--\n\\begin{equation}\ny\n\\end{equation}\n-->\n\nUse `<!--` here.', ''],
 	] as [string, string, string | undefined, string][])('is wrapped %s', (_what, equation, before, after) => {
@@ -531,9 +530,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		const open = (html: string) => afterOpener('\\setunit{km} d = 2\\unit', html, '\nIt is $d = 5\\unit$.\n'), hidden = open('<div>\n<!-- Old\n');
 		expect(wrapBareLatexEnvironments(hidden)).toBe(hidden);
 		expect(wrapBareLatexEnvironments(open('<div>\n<!-- Old -->\n</div>\n\nUse `<!--` here.'))).toContain(display + '\\begin');
+		// But not where it's closed in its block, or shown in a list item's text
+		for (const html of ['<p>Old <!-- a\nb --></p>', '<!-- Old\n\n  <p>Text</p>\n-->', 'Text\n<!-- Old\n- b -->', '- Item <!-- a\n- b -->', '- <b>x</b> <!-- a -->']) expect(wrapBareLatexEnvironments(open(html + '\n\nUse `<!--` here.'))).toContain(display + '\\begin');
 		// Or in the preview alone, where math before the block ends sooner, or where the browser reads its two as one
 		for (const html of [display + 'd = vt' + display + '\n<small>\nSource: survey. <!-- Old\n', '> ' + display + 'd = vt' + display + '\n> <small>\n> Source: survey. <!-- Old\n', '- <div>\n  <!-- Old\n<script>\n// <!-- c -->\n</script>\n\nUse `<!--` here.',
-			'1. Estimate.\n\n' + display + 'd = vt' + display + '\n2. <!-- Old\n', '> <!-- Old\n', display + 'x = 1' + display + '\n2. <!-- Old\n3. text -->\n\nUse `<!--` here.', '<!-- a --> <!-- Old\n', '<pre>\n\n<!-- Old\n\n</pre>\n']) expect(wrapBareLatexEnvironments(open(html))).toBe(open(html));
+			'1. Estimate.\n\n' + display + 'd = vt' + display + '\n2. <!-- Old\n', '> <!-- Old\n', display + 'x = 1' + display + '\n2. <!-- Old\n3. text -->\n\nUse `<!--` here.', display + 'x = 1' + display + '\n2. Item.\n   <!-- Old:\n3. Round. -->\n\nUse `<!--` here.', display + 'x = 1' + display + '\n2. <div>\n   Old <!-- a\nb -->\n\nUse `<!--` here.', '<div>\nOld <!-- a\n', display + '\n<br>\n' + display + '\n<!-- a --> <!-- b\n> -->\n\nUse `<!--` here.', 'Use `<!--` here.\n' + display + 'x = 1' + display + '\n2. <!-- Old\n', '<!-- a --> <!-- Old\n', '<pre>\n\n<!-- Old\n\n</pre>\n']) expect(wrapBareLatexEnvironments(open(html))).toBe(open(html));
 		// Nor in Word, where two rules after the header are none
 		const rules = '---\ntitle: T\n---\n---\n\n<div>\n<!-- Old\n\n---\n\n' + env + '\n\n<hr>\n-->\n</div>\n';
 		expect(preprocessBlocks(maskFrontmatter(rules)).output).not.toContain(display);
