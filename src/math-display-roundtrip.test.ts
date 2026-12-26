@@ -317,7 +317,7 @@ describe('display math in a heading', () => {
     ['after a backslash', () => roundTrip('# Model \\\\ ' + display + '\n'), '# Model \\\\\n\n' + after, 'Heading1: Model \\'],
     ['in a setext heading', () => roundTrip('Model ' + display + '\n===\n'), '# Model\n\n' + after, 'Heading1: Model'],
     ['in a heading with closing #s', () => roundTrip('# Model ' + display + ' ##\n'), '# Model\n\n' + after, 'Heading1: Model'],
-    ['after an HTML comment that starts the heading', () => roundTrip('# <!-- c --> ' + display + '\n'), '# <!-- c -->\n\n' + after, 'Heading1: \u200b&lt;!-- c --&gt;'],
+    ['after an HTML comment that starts the heading', () => roundTrip('# <!-- c --> ' + display + '\n'), '# <!-- c -->\n\n' + after, 'Heading1: \u200B\u200B\u200B\u200B&lt;!-- c --&gt;'],
     ['after spaces alone', () => roundTrip('# &#32;&#32;' + display + '\n'), '# \n\n' + after, 'Heading1: '],
     ['before another, after text after the first', () => roundTrip('# Model ' + display + ' and ' + fence + 'y' + fence + '\n'), '# Model\n\n' + fence + '\nx\n' + fence + '&#32;and\n\n' + fence + '\ny\n' + fence + '\n', 'Heading1: Model'],
   ])('writes an equation %s after the heading, without the space before it', async (_name, imported, expected, heading) => {
