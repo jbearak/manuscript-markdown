@@ -339,6 +339,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['display math and an HTML block', display + 'y = 3' + display + '\n<br>\n- Estimate <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
 		['a change over a blank line', '1. {++Fit the model.\n\nCheck the residuals.++}\n2. <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
 		['display math and code after an escaped backtick', 'Count the \\` character.\n' + display + 'n = 3' + display + '\n<small>\nRun `count`. <!-- old model\n\nEQ\n\n<hr>\n-->\n</small>\n\nResults.\n'],
+		['a comment that ends in the next item of a list only the preview reads', 'The model is\n' + display + 'y = 3' + display + '\n2. <!-- Old step.\n3. Older step. -->\n\nWrite `<!--` first.\n\nEQ\n\n<!-- c -->\n'],
+		['a comment of CriticMarkup\'s with a tag\'s start in it', 'Fit it.{>>Use a\n<pre> tag here?<<}\n\n1. <!-- Old step.\n\nEQ\n\n<hr>\n-->\n'],
 		['a quote\'s marker', '> <!-- old\n\nWrite `<!--` first.\n\nEQ\n\n<hr>\n-->\n'],
 		['an HTML block, past an arrow and another opener', '<p align="center">Draft</p>\n<!-- old notes\n\nIn the model A --> B.\n\nWrite `<!--` to start one.\n\nEQ\n\n<hr>\n-->\n'],
 	])('stays as it is in a comment only the browser reads, after %s', (_what, md) => {
@@ -370,6 +372,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a comparison', 'For p<.05, use `<!--` to flag the row.', true],
 		['the YAML, right after it', '---\ntitle: Methods\n---\nUse `<!--` first.', true],
 		['strong emphasis', '***Note*** the `<!--` here.', true],
+		['a first line of spaces', '  \nUse `<!--` first.', true],
+		['an arrow and quote marks', '„x <- 1“ needs no `<!--`.', true],
 		['lines of spaces', 'Words.\n  \n \n\nUse `<!--` first.', true],
 	])('after %s is read by the rule', (_what, before, isWrapped) => {
 		const md = (equation: string) => before + '\n\n' + equation + '\n\n<!-- c -->\n';

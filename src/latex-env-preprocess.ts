@@ -388,20 +388,21 @@ function unusedPair(text: string): string | undefined {
 
 /** Whether every <!-- of `text` before a place, asked for in order, is text in
  *  Word and in the preview, or a comment that ends in its own block. That's
- *  one in an HTML block, of `htmlBlocks`, that has its -->, in a fenced code
- *  block, of `codeBlocks`, after a blank line, or in a paragraph, up to the blank lines around it, that
- *  has its --> or is plain (see isPlainParagraph). In any other, the preview
- *  may start an HTML block where export doesn't, whose comment goes on in the
- *  browser, up to an --> that only its reading of the rest finds. */
+ *  one in an HTML block, of `htmlBlocks`, that has its -->, one in a fenced
+ *  code block, of `codeBlocks`, after a blank line, one with its --> on its
+ *  line, or one in a plain paragraph, up to the blank lines around it (see
+ *  isPlainParagraph). At any other, the preview may start an HTML block where
+ *  export doesn't, whose comment goes on in the browser, up to an --> that
+ *  only its reading of the rest finds. */
 function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[]): (before: number) => boolean {
 	const blank = /\n[ \t]*(?=\n)/g, blanks = /(?:[ \t]*\n)*/y;
 	// The paragraph an opener is in, or a # heading's line, which ends there,
 	// and the blank line after it. The first can be right after the YAML, which
 	// the preview's text has
 	let start = 0, after = frontmatterRange(text)?.bodyStart ?? 0, blankAt = 0, isPlain: boolean | undefined;
-	// The next <!--, the end of the first --> after it, and the last mark up to
-	// that which could have it read otherwise
-	let opener = text.indexOf('<!--'), end = 0, mark = -1;
+	// The next <!--, the end of the first --> after it, the last mark up to
+	// that which could have it read otherwise, and the end of its line
+	let opener = text.indexOf('<!--'), end = 0, mark = -1, line = -1;
 	const holding = (zones: readonly Zone[], at: number) => {
 		const zone = zones[firstEndingAfter(zones, at)];
 		return zone && zone.start <= at ? zone : undefined;
@@ -411,7 +412,7 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 			const close = text.indexOf('-->', at + 4);
 			end = close === -1 ? Infinity : close + 3;
 			mark = at - 1;
-			for (let k = end - 1; k > at && mark < at; k--) if ('$`\\{}'.includes(text[k])) mark = k;
+			for (let k = close; k > at && mark < at; k--) if ('$`\\{}'.includes(text[k])) mark = k;
 		}
 		const code = holding(codeBlocks, at);
 		if (code) return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && /(?:^|\n[ \t]*\n)$/.test(text.slice(Math.max(0, code.start - 100), code.start));
@@ -430,7 +431,8 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 			after = lineEnd !== -1 && lineEnd < blankAt && /^#{1,6} /.test(text.slice(start, start + 7)) ? lineEnd : blankAt + 1;
 			isPlain = undefined;
 		}
-		return mark < at && end <= after || (isPlain ??= isPlainParagraph(text.slice(start, after)));
+		if (at >= line) line = text.indexOf('\n', at) + 1 || Infinity;
+		return mark < at && end <= line || (isPlain ??= isPlainParagraph(text.slice(start, after)));
 	};
 	return before => {
 		for (; opener !== -1 && opener < before; opener = text.indexOf('<!--', opener + 4)) if (!isText(opener, before)) return false;
@@ -446,7 +448,7 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
  *  either side on a line */
 function isPlainParagraph(text: string): boolean {
 	const words = text.replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd();
-	return !/[$`\\{}~\t]|<(?!!--)[A-Za-z/!?]/.test(words) && words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) )?(?:[\p{L}\d"'(“‘|]|[*_]{1,3}[\p{L}\d])/u.test(line));
+	return !/[$`\\{}~\t]|<(?!!--)[A-Za-z/!?]/.test(words) && words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) )?(?!\d{1,9}[.)] )(?:[\p{L}\d"'(“‘„«|]|[*_]{1,3}[\p{L}\d])/u.test(line));
 }
 
 /**
