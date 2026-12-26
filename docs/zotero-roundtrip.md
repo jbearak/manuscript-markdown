@@ -93,6 +93,8 @@ Word shows a suffix as written, a tag such as `<i>` or a straight quote too, but
 
 Export writes the locator, its label and the suffix to the Zotero field, and import writes Zotero's label as its abbreviated term, singular or plural as Word shows it, with the suffix after the locator. Pandoc reads another language's terms in a document in that language. Export reads only the English ones.
 
+If a prefix, locator or suffix edited in Word would split the paragraph or change the formatting around the citation, import may join lines or separate punctuation. A warning identifies the citation to check. Import also escapes dollar signs in the surrounding text when they would hide a citation, as in `costs (\$/day) [@a, p. 3, in US$]`.
+
 **Prefixes**: Text before a key, such as `e.g.,` in `[e.g., @smith2020; @jones2021]`, becomes that item's Zotero prefix. Import does the reverse. Export turns off Zotero's "Keep Sources Sorted" for any citation with a prefix, so the keys stay in the order written and the prefix stays in front.
 
 ## BibTeX and Zotero Identity

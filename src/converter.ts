@@ -14,7 +14,7 @@ import { randomFillSync } from 'crypto';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
-import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
+import { apartFromCurrency, asXmlNodes, endsInLatexComment, latexCommentStart, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
@@ -31,9 +31,10 @@ import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/commo
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
+import { splitCriticMarkupInMath } from './critic-math';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
-import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
+import { getDisplayWidth as displayWidthOf, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
@@ -44,6 +45,7 @@ import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, comments
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { HIDDEN_START, HIDDEN_START_RE, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
+import { normalizeNewlines } from './newlines';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { type CommentNumber, commentNumbers } from './comment-numbers';
@@ -241,6 +243,7 @@ export interface ZoteroCitation {
 
 /** Character-level formatting flags */
 export interface RunFormatting {
+  escapeFields?: boolean;
   bold: boolean;
   italic: boolean;
   underline: boolean;
@@ -1347,7 +1350,7 @@ const OTHER_SHORTCODE_AT = /\{\{<(?![ \t]*(?:var|cell)(?![\w-]))/iy;
  * prefix has its < escaped. Where the text's = go as references
  * (`equalsAsReferences`, see markedFormatting), linkify reads them so.
  */
-function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter, rawTags?: Set<number>, beforeMath = false, equalsAsReferences = false): string {
+function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter, rawTags?: Set<number>, beforeMath = false, equalsAsReferences = false, escapeFields = false): string {
   const escaped = new Set<number>();
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -1569,8 +1572,9 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // shortcode in no tag. Escaped or raw, a tag shows as the same text. But
   // not one escapeSensitiveHtmlLikeTags writes with references, which a
   // backslash before would make text of its own.
-  const holdsValue = holdsKnownValuePlaceholder(text);
-  if (holdsValue) {
+  // Likewise for a tag that would close inside a field.
+  const escapeTags = holdsKnownValuePlaceholder(text) || escapeFields && text.lastIndexOf('<') > text.lastIndexOf('>');
+  if (escapeTags) {
     for (let i = text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
       HTML_LIKE_TAG_AT.lastIndex = i;
       const sensitive = HTML_LIKE_TAG_AT.exec(text);
@@ -1579,7 +1583,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
       if (!sensitive || !MARKDOWN_HTML_SENSITIVE_TAGS.has(sensitive[1].toLowerCase())) escaped.add(i);
     }
   }
-  for (let i = holdsValue ? -1 : text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
+  for (let i = escapeTags ? -1 : text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
     if (escaped.has(i)) continue;
     const tag = text.slice(i, Math.max(i, htmlTagEnd(text, i)));
     const name = tag && /^<\/?([A-Za-z][A-Za-z\d-]*)/.exec(tag)?.[1];
@@ -1684,7 +1688,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   for (let i = text.length - 1; i >= 0; i--) {
     if (text[i] !== '$') continue;
     if (!keys.has(i) && !inTag.has(i) && !escaped.has(i)) {
-      if (text[i - 1] === '$' || text[i + 1] === '$') {
+      if (escapeFields || text[i - 1] === '$' || text[i + 1] === '$') {
         escaped.add(i);
       } else {
         afterText ??= after ? after.dollars() : '';
@@ -4225,7 +4229,7 @@ function markedFormatting(text: string, fmt: RunFormatting, lineStart = false, a
   const keys = new Set<number>();
   // An = that could join a highlight's closing ==, which no backslash
   // keeps from it, goes as a reference (`references`, below)
-  let core = escapeSensitiveHtmlLikeTags(escapeMarkdownChars(edges[2], lineStart && !delimited, after, keys, !delimited && !!after?.mathFirst, references), keys);
+  let core = escapeSensitiveHtmlLikeTags(escapeMarkdownChars(edges[2], lineStart && !delimited, after, keys, !delimited && !!after?.mathFirst, references, fmt.escapeFields), keys);
   // A ~ at the edge of struck text would join the ~~ around it, which
   // reads ~~~a~~ as ~ and struck a, where nothing comes between them, as a
   // highlight does inside them, but not one around them (`highlightOuter`)
@@ -11347,8 +11351,10 @@ function inlineMathMarkdown(source: string): string {
  *  a CriticMarkup span (`inSpan`), whose lines export reads as one (see
  *  preprocessCriticMarkup), where none ends it. */
 function displayMathBlock(latex: string, inSpan = false): string {
-  const lines = canonicalizeDisplayMathLatex(latex);
-  return MATH_FENCE + '\n' + (inSpan ? lines : keepLinesInEquation(lines)) + '\n' + MATH_FENCE;
+  const marked = latex.startsWith('\u0015') && latex.endsWith('\u0016');
+  const lines = canonicalizeDisplayMathLatex(marked ? latex.slice(1, -1) : latex);
+  const body = inSpan ? lines : keepLinesInEquation(lines);
+  return MATH_FENCE + '\n' + (marked ? '\u0015' + body + '\u0016' : body) + '\n' + MATH_FENCE;
 }
 
 /** A display equation that's all of a heading, which a line end would end,
@@ -18461,13 +18467,204 @@ function commentLinePieces(item: Extract<ContentItem, { type: 'html_comment' }>)
   return pieces.some(piece => piece.type === 'text') ? pieces : undefined;
 }
 
+type WordField = ContentItem & { type: 'math' | 'citation' };
+const fieldText = (item: WordField) => item.type === 'math' ? item.latex : item.pandocKeys.join('; ');
+
+// In a change a LaTeX comment ends at the change's end, which needn't
+// have a line end before it. Keep the closer and the credit after it.
+function oneLine(text: string, math: boolean): string {
+  if (math && text.includes('%')) {
+    const cuts: number[] = [];
+    splitCriticMarkupInMath(text, cuts);
+    text = [...cuts, text.length].map((end, i) => text.slice(cuts[i - 1] ?? 0, end)
+      .split(/[\r\n]/).map(line => line.slice(0, latexCommentStart(line))).join('\n')).join('').trimEnd();
+  }
+  const line = text.replace(/[ \t\n\r\u0085\u2028\u2029]+/g, spaces => /[^ ]/.test(spaces) ? ' ' : spaces);
+  return math ? line.replace(/^\d[\d,.]*(?= )/, '$&{}') : line;
+}
+
+// Leave a citation's keys alone. Separate the marks a change, a tag,
+// an image or a shortcode could read, even across a field's boundary.
+function plainField(text: string, math: boolean): string {
+  const line = oneLine(text, math);
+  const apart = (part: string) => part.replace(/`/g, '‘')
+    .replace(/<(?=\S)|!(?=\[)|\](?=\S)|\{(?=[-+=~>#{/@<%])|:(?=\/)|[-+>](?=\})|[=~](?=[=~>}])/g, '$& ');
+  if (math) return apart(line).replace(/\\[^]|\$/g, mark => mark === '$' ? '\\$' : mark).replace(/>/g, ' {}>');
+  const key = /-?@[^\s,]+/.exec(line);
+  const literal = (part: string) => apart(part).replace(/"/g, '”').replace(/'/g, '’').replace(/>/g, '›').replace(/\\[^]|\$(?!\d[\d,.]*(?:\s|$))/g, mark => mark === '$' ? '$ ' : mark);
+  return key ? literal(line.slice(0, key.index).replace(/\\([`"'>])/g, '$1')) + key[0] + literal(line.slice(key.index + key[0].length)) : literal(line);
+}
+
+function fieldWarning(warnings: string[], text: string, math: boolean): void {
+  warnings.push('Simplified the ' + (math ? 'equation' : 'citation') + ' “' + text.replace(/\s+/g, ' ').slice(0, 120) + '” to keep it in its paragraph. Check its text and formatting.');
+}
+
+/** The paragraph as export reads it, without what a citation or equation
+ *  says. In particular a $ in the text can pair with one in a citation,
+ *  hiding it or taking in an image or an equation between them. */
+function readFieldParagraph(markdown: string, breaks?: boolean, held?: Set<number>): string {
+  const shown: string[] = [];
+  const read = (runs: MdRun[]) => {
+    for (const run of runs) {
+      if (held && (run.type === 'math' || run.type === 'citation')) {
+        // eslint-disable-next-line no-control-regex
+        for (const match of run.text.matchAll(/\u0015(\d+) [^\u0015\u0016]*\u0016/g)) held.add(Number(match[1]));
+      }
+      for (const inner of [run.innerRuns, run.oldRuns, run.newRuns]) if (inner) read(inner);
+      if (held) continue;
+      shown.push(run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '');
+      if (run.type === 'text' || run.type === 'html_comment' || run.value || run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX)) shown.push(run.text);
+    }
+  };
+  for (const token of parseMd(markdown, [], breaks)) {
+    shown.push(token.type);
+    read(token.runs);
+  }
+  return JSON.stringify(shown);
+}
+
+// A line end, or a mark that can pair with the text outside the field.
+// A display equation can continue the same Word paragraph on both sides.
+const FIELD_MARK = /[\r\n\u0085\u2028\u2029`$<>]|!\[|\{[-+=~>#{]|[-+=~}]\}|==|~~|\[\^|\]\(|:\//;
+
+// Check just this Word paragraph, with just its comments. Keep the first
+// form that reads like the paragraph with simple fields. If even the
+// plain form doesn't, keep that one and warn about each changed field.
+function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Comment>, options: Parameters<typeof buildMarkdownOnce>[2], warnings: string[], undo: (() => void)[], cell = false): void {
+  for (let start = 0; start < content.length;) {
+    const first = content[start];
+    if (first.type === 'table' && gridHoldsTableShape(first.rows)) {
+      for (const row of first.rows) for (const c of row.cells) for (const p of c.paragraphs) repairFieldParagraphs(p, comments, options, warnings, undo, true);
+    }
+    let end = start + 1;
+    while (end < content.length && (!isMarkdownBlockEdge(content[end]) || isInParagraphMath(content[end]))) end++;
+    const from = start;
+    start = end;
+    const items = content.slice(from, end);
+    const fields = items.filter((item): item is WordField => item.type === 'math' || item.type === 'citation' && !!item.pandocKeys.length);
+    if (!fields.length) continue;
+    const canEscape = items.some(item => item.type === 'text' && /[$<]/.test(item.text));
+    if (!canEscape && !fields.some(item => FIELD_MARK.test(fieldText(item)))) continue;
+    const here = new Map<string, Comment>();
+    for (const item of items) if ('commentIds' in item) for (const id of item.commentIds ?? []) {
+      const comment = comments.get(id);
+      if (comment) here.set(id, comment);
+    }
+    const local = { breaks: options?.breaks, alwaysUseCommentIds: options?.alwaysUseCommentIds };
+    const form = (item: ContentItem, escape: boolean, write?: (text: string, math: boolean) => string): ContentItem => {
+      if (item.type === 'text' && escape) return { ...item, formatting: { ...item.formatting, escapeFields: true } };
+      if (!write) return item;
+      if (item.type === 'math' && FIELD_MARK.test(item.latex)) return { ...item, latex: write(item.latex, true) };
+      if (item.type === 'citation') return { ...item, pandocKeys: item.pandocKeys.map(part => FIELD_MARK.test(part) ? write(part, false) : part) };
+      return item;
+    };
+    const read = (parts: ContentItem[]) => {
+      let markdown = normalizeNewlines(writeMarkdown(parts, here, local));
+      // A grid cell reads its lines inline. The indent before a quote in
+      // a list counts towards a tab stop on the next line.
+      if (cell) markdown = markdown.replace(/\n/g, ' ');
+      if (first.type === 'para' && first.listContinuation && first.blockquoteLevel) markdown = '- x\n\n' + markdown.replace(/^/gm, '  ');
+      if (extractFootnoteDefinitions(markdown).definitions.size) return '';
+      // A fence can hide a directive in the next paragraph.
+      if (HAS_EMBED.test(markdown) || /\n[ \t]*(?:```|~~~|<!--)/.test(markdown)) {
+        const embeds = documentEmbeds('x\n\n' + markdown + '\n\n<!-- embed: check.csv -->');
+        if (embeds.length !== 1 || embeds[0].line !== markdown.split('\n').length + 3) return '';
+      }
+      return readFieldParagraph(markdown, local.breaks);
+    };
+    // Stand in for a field without changing whether it takes a highlight
+    // (highlightColorOf) or fits on a heading's line (headingEquationMarkdown).
+    const expected = read(items.map(item => form(item, true, (text, math) => {
+      if (!math) return /-?@[^\s,]+/.exec(text)?.[0] ?? '@x';
+      if (item.type === 'math' && item.display && /[\r\n$%]/.test(text)) return 'x\ny';
+      if (item.type === 'math' && item.commentIds?.size && text.includes('==}')) return 'x==}';
+      return text.includes('==') ? 'x==y' : /[=}]/.test(text) ? 'x=y' : 'x';
+    })));
+    let chosen = items;
+    forms: for (const write of [undefined, oneLine, plainField]) {
+      for (const escape of canEscape ? [false, true] : [false]) {
+        chosen = items.map(item => form(item, escape, write));
+        if (read(chosen) === expected) break forms;
+      }
+    }
+    chosen.forEach((item, k) => {
+      const original = items[k];
+      if (item.type === 'math' || item.type === 'citation') {
+        const text = fieldText(original as WordField);
+        if (text !== fieldText(item)) fieldWarning(warnings, text, item.type === 'math');
+        if (!cell) item = markForFieldCheck(item);
+      }
+      if (item === original) return;
+      undo.push(() => { content[from + k] = original; });
+      content[from + k] = item;
+    });
+  }
+}
+
+// A change that starts in a citation can end in the next paragraph,
+// taking the paragraph break with it. Keep the ends of each field until
+// we can check the finished Markdown. Neither mark occurs in Word's XML.
+function markForFieldCheck(item: WordField): WordField {
+  if (!/[\r\n]|\{[-+=~>#]|!\[|<\w/.test(fieldText(item))) return item;
+  if (item.type === 'math') return { ...item, latex: '\u0015' + item.latex + '\u0016' };
+  const pandocKeys = item.pandocKeys.slice();
+  pandocKeys[0] = '\u0015' + pandocKeys[0];
+  pandocKeys[pandocKeys.length - 1] += '\u0016';
+  return { ...item, pandocKeys };
+}
+
+function checkedFields(markdown: string, warnings: string[]): string {
+  if (!markdown.includes('\u0015')) return markdown;
+  const [first, ...parts] = markdown.split('\u0015');
+  const fields = parts.map(part => part.split('\u0016'));
+  if (fields.some(pair => pair.length !== 2)) return markdown.replaceAll('\u0015', '').replaceAll('\u0016', '');
+  // Read once with a number inside each field. If both ends are in the
+  // same run, no part of it became a block or an image. Read notes apart.
+  const held = new Set<number>();
+  let next = 0;
+  // After a $ a word character keeps it from closing math before it.
+  const probe = normalizeNewlines(markdown.replaceAll('\u0015', (_, at) => (/\w/.test(markdown[at + 1]) ? 'x' : '') + '\u0015' + next++ + ' '));
+  const { cleaned } = extractFootnoteDefinitions(probe, (_label, body) => { readFieldParagraph(body, false, held); });
+  readFieldParagraph(cleaned, false, held);
+  const written = normalizeNewlines(markdown.replaceAll('\u0015', '').replaceAll('\u0016', ''));
+  const spans = criticPayloadRanges(written);
+  const starts = spans.map(([start]) => start);
+  const files = documentEmbeds('x\n\n' + written).map(embed => embed.line - 2);
+  let at = normalizeNewlines(first).length, line = normalizeNewlines(first).split('\n').length - 1, out = first;
+  for (const [index, [text, rest]] of fields.entries()) {
+    const end = at + normalizeNewlines(text).length, last = line + normalizeNewlines(text).split('\n').length - 1;
+    const crossing = spans[lowerBound(starts, end + 1) - 1];
+    const escaped = !held.has(index) && (last !== line || /!\[|<img\b/i.test(text));
+    if (escaped || files[lowerBound(files, line)] <= last || crossing && crossing[0] >= at && crossing[1] >= end) {
+      const math = !rest.startsWith(']');
+      fieldWarning(warnings, text, math);
+      out += math ? plainField(text, true) : text.split('; ').map(part => plainField(part, false)).join('; ');
+    } else out += text;
+    out += rest;
+    at = end + normalizeNewlines(rest).length;
+    line = last + normalizeNewlines(rest).split('\n').length - 1;
+  }
+  return out;
+}
+
+export function buildMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2], warnings: string[] = []): string {
+  const undo: (() => void)[] = [];
+  try {
+    repairFieldParagraphs(content, comments, options, warnings, undo);
+    for (const note of options?.notes?.map.values() ?? []) repairFieldParagraphs(note.body, comments, options, warnings, undo);
+    return checkedFields(writeMarkdown(content, comments, options), warnings);
+  } finally {
+    for (const restore of undo) restore();
+  }
+}
+
 /** The Markdown of a document's content, its body and notes, as import
  *  writes it. Each paragraph that takes a form main doesn't write (see
  *  plainParagraphs) is read back alone as export reads it, and where it
  *  doesn't read as Word has it, the content is written again with that
  *  paragraph as main writes it, so each paragraph is written twice at most
  *  and read once */
-export function buildMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2]): string {
+function writeMarkdown(content: ContentItem[], comments: Map<string, Comment>, options?: Parameters<typeof buildMarkdownOnce>[2]): string {
   const fallback = new Set<number>();
   const markdown = buildMarkdownOnce(content, comments, options, fallback, true);
   return withInertDirectivesApart(placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, ''));
@@ -23504,14 +23701,16 @@ async function convertDocxWith(
   // recovery, and so is a bibliography that sections before it recorded no text of
   const bibliographyStart = zoteroBiblData || sections && !sections.bibliographyHash ? undefined
     : unmarkedBibliographyStart(docContent, sections?.bibliographyHash, allCitations);
+  const fieldWarnings: string[] = [];
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
+    fieldWarnings.length = 0;
     const sectionTable: SectionTable | undefined = tableDirective && ((item, raw) => {
       const written = tableDirective(item, raw);
       if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
       return written;
     });
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }), crossRefPlaceholders), valuesWritten);
+    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }, fieldWarnings), crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
@@ -23753,7 +23952,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...fieldWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],

@@ -532,6 +532,9 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
     ? (untracked ? '' : command) + '{' + latex + (endsInComment(latex) ? '\n' : '') + '}'
     : undefined;
   let latex = '';
+  // Whether it ends in a comment, which only its last piece can, as a line end
+  // goes after one that does, so none is read again
+  let inComment = false;
   for (const part of parts) {
     let piece: string | undefined;
     if (part.type === 'math') piece = part.content;
@@ -544,7 +547,7 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
       piece = oldLatex !== undefined && newLatex !== undefined ? oldLatex + newLatex : undefined;
     }
     if (piece === undefined) return undefined;
-    if (endsInComment(latex)) latex += '\n';
+    if (inComment) latex += '\n';
     // Match the private command by source position. A change with no
     // visible math generates no run, so counting output runs loses sync.
     if (changes && part.metadata) {
@@ -552,6 +555,7 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
       if (part.type === 'substitution') changes.set(latex.length + piece.indexOf(CRITIC_INSERTION_COMMAND), part);
     }
     latex += piece;
+    inComment = endsInComment(piece);
   }
   return latex;
 }
