@@ -5237,10 +5237,15 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   const html = before + STAND_IN_TABLE + after, table = before.length, rest = table + STAND_IN_TABLE.length;
   const lines = fileDirectiveLines(html);
   if (lines.some(([start, end]) => start < rest && end > table)) return undefined;
+  const comments = [...html.slice(0, html.lastIndexOf('-->') + 3).matchAll(/<!--[^]*?-->/g)].map(({ index, 0: comment }): [start: number, end: number] => [index, index + comment.length]);
+  let next = 0;
   const without = (from: number, to: number) => {
     let kept = '';
     for (const [start, end] of lines) if (start >= from && end <= to) {
-      kept += html.slice(from, start);
+      // But for the end of a comment the line is in
+      while (comments[next]?.[1] <= start) next++;
+      const [open, close] = comments[next] ?? [start, end];
+      kept += html.slice(from, start) + (open < start && close <= end ? html.slice(close - 3, end) : '');
       from = end;
     }
     return kept + html.slice(from, to);
@@ -5266,8 +5271,11 @@ function isInTableBlock(before: string, table: string, after: string): boolean {
   // Not one read as an image, for an <img> it starts with, nor with a table
   // of its own, which Word wouldn't show, or one around the table
   if (blocks.length !== 1 || blocks[0].start !== 0 || blocks[0].end !== normalizeNewlines(html).split('\n').length || htmlBlockKind(html) !== 'tables') return false;
-  const tables = extractHtmlTables(html).filter(table => table.rows.length > 0);
-  return tables.length === 1 && tables[0].start === before.length && tables[0].end === before.length + table.length;
+  // And the next table in the block, where one goes on from what's after it
+  const next = after === after.trimEnd() ? '' : after.slice(after.trimEnd().length) + STAND_IN_TABLE;
+  const tables = extractHtmlTables(html + next).filter(table => table.rows.length > 0);
+  return tables.length === (next ? 2 : 1) && tables[0].start === before.length && tables[0].end === before.length + table.length
+    && (!next || tables[1].end === html.length + next.length);
 }
 
 /** Each HTML table's HTML before and after it in its block, which Word
@@ -17829,7 +17837,10 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
 function plainFieldText(text: string, math: boolean, plain: number): string {
   if (math) text = text.split(/[\n\r]/).map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n');
   // eslint-disable-next-line no-control-regex
-  const line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, ' ');
+  let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, ' ');
+  // Not as an amount of money, which $5 and a space start (see
+  // apartFromCurrency)
+  if (math) line = line.replace(/^\d[\d,.]*(?= )/, '$&{}');
   if (plain === 1) return line;
   const apart = (text: string) => math
     ? text.replace(/\\[^]|[`$%]/g, mark => mark === '`' ? '\u2018' : mark.length === 1 ? '\\' + mark : mark)

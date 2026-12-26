@@ -454,7 +454,8 @@ test('an equation over lines in a heading stays in it, with a change\'s credit',
 });
 
 test('an equation\'s line that ends in a backslash or holds another line\'s end keeps its text', async () => {
-  for (const [text, latex] of [['d\\\n\ne', 'd\\ e'], ['d\\\u2028TEXT\n\ne', 'd\\ TEXT e'], ['d % c\n\ne', 'd e']]) {
+  // And one that starts as an amount of money does
+  for (const [text, latex] of [['5%\n- 3', '5{} - 3'], ['5% of women\n\n- item', '5{} - item'], ['d\\\n\ne', 'd\\ e'], ['d\\\u2028TEXT\n\ne', 'd\\ TEXT e'], ['d % c\n\ne', 'd e']]) {
     expect((await convertDocx(await withTexts('A $x$ b.\n', [text]))).markdown).toBe('A $' + latex + '$ b.\n');
   }
   // In time linear in them
@@ -468,4 +469,17 @@ test('a citation\'s key stays as it is where the text around it goes plain', asy
   const { markdown, bibtex } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot;', start => start + ' {--verbose}')));
   expect(markdown).toBe('Run it [see @Doe:2020, p. 3 { - -verbose} now].\n\nRemove the {--optional--} flag.\n');
   expect(await (await JSZip.loadAsync((await convertMdToDocx(markdown, { bibtex })).docx)).file('word/document.xml')!.async('string')).toContain('ZOTERO_ITEM');
+});
+
+test('HTML stored between two tables leaves no comment open over the second', async () => {
+  // An include that finds no file ends the comment it's in
+  const paper = '<div>\n<table>\n<tr><td>one</td></tr>\n</table>\n<!-- old\n{{< include no.md >}}\n<table>\n<tr><td>two</td></tr>\n</table>\n</div>\n', docx = await exported(paper);
+  const tables = async (markdown: string) => (await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)?.length;
+  const back = (await convertDocx(docx)).markdown;
+  expect(back).toContain('</table>\n<!-- old\n-->\n<table>');
+  expect(await tables(back)).toBe(2);
+  // And one whose blank line ended the block
+  const { markdown, warnings } = await convertDocx(await edited(docx, 'docProps/custom.xml', xml => xml.replace(STORED_HTML, () => '[' + ['<div>\n', '\n<!-- note\n\nmore\n'].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
+  expect(await tables(markdown)).toBe(2);
+  expect(warnings).toEqual(['Left out the HTML around a table, as it no longer reads as part of the table: <div> <!-- note more']);
 });
