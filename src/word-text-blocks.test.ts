@@ -536,3 +536,9 @@ test('an equation\'s text of one image many times by a long path is read back in
   await convertDocx(docx);
   expect(performance.now() - start).toBeLessThan(5_000);
 }, 60_000);
+
+test('a comment sign that starts a change in an equation starts a comment past any number of backslashes', async () => {
+  const changes = async (backslashes: number) => (await (await JSZip.loadAsync(await exported('A $a' + '\\'.repeat(backslashes) + '{++% note++}x$ b.\n'))).file('word/document.xml')!.async('string'))
+    .replace(/<m:r><m:t>\\\\<\/m:t><\/m:r>/g, '').match(/<m:oMath>[^]*<\/m:oMath>/)![0].replace(/ w:(?:id|date)="[^"]*"/g, '');
+  expect(await changes(100)).toBe(await changes(2));
+});

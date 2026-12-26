@@ -564,10 +564,11 @@ export function trackedEquationLatex(parts: CriticMathPart[], untracked = false,
  *  accepted, or rejected. */
 function equationViewLatex(parts: CriticMathPart[], accepted: boolean): string {
   let latex = '';
-  // The end of it, for a command that goes on from one piece to the next, and
-  // whether it ends in a comment, which only its last piece can, as a line end
-  // goes after one that does, so none is read again
-  let tail = '', inComment = false;
+  // The end of it, for a command that goes on from one piece to the next,
+  // whether a backslash there escapes what comes next, and whether it ends in a
+  // comment, which only its last piece can, as a line end goes after one that
+  // does. So none of it is read again
+  let tail = '', escapes = false, inComment = false;
   for (const part of parts) {
     const piece = part.type === 'math' || part.type === 'highlight' ? part.content
       : part.type === 'substitution' ? (accepted ? part.newContent : part.oldContent)
@@ -577,7 +578,11 @@ function equationViewLatex(parts: CriticMathPart[], accepted: boolean): string {
     if (!piece) continue;
     const apart = inComment ? '\n' : /\\[A-Za-z]+$/.test(tail) && /^[A-Za-z]/.test(piece) ? '{}' : '';
     latex += apart + piece;
-    inComment = endsInComment((/(?<!\\)(?:\\\\)*\\$/.test(tail + apart) ? '\\' : '') + piece);
+    if (apart) escapes = false;
+    inComment = endsInComment((escapes ? '\\' : '') + piece);
+    let end = piece.length;
+    while (end > 0 && piece[end - 1] === '\\') end--;
+    escapes = (piece.length - end) % 2 === 1 ? end > 0 || !escapes : end === 0 && escapes;
     tail = (tail + apart + piece).slice(-99);
   }
   return latex;
