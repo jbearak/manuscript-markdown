@@ -909,8 +909,9 @@ interface TextIndex {
   bracketed: number[];
   /** Where each > is, which can end a tag a run before leaves open */
   tagEnds: number[];
-  /** Whether display math the paragraph goes on in is right after the text */
-  beforeDisplay?: true;
+  /** The display math the paragraph goes on in right after the text, as its
+   *  place in its segment */
+  display?: { segment: ContentItem[]; at: number };
   /** Where each ] and [ of an equation's source is, and each @ that starts
    *  a key, which export's citation reads as it's written, though the index
    *  has the source as no syntax (see indexedText and
@@ -1080,9 +1081,20 @@ export class RunsAfter {
     return this.prefix.includes('>') || lowerBound(this.index.tagEnds, this.from) < this.index.tagEnds.length;
   }
 
-  /** Whether display math of the paragraph's comes after these */
-  get beforeDisplay(): boolean {
-    return !!this.index.beforeDisplay;
+  /** Whether `open`, a tag the text before leaves open, ends past the display
+   *  math of the paragraph's that comes after these, as in an attribute's
+   *  value, as far as the 10,000 characters after it show */
+  endsPastDisplay(open: string): boolean {
+    if (!this.index.display) return false;
+    const { segment, at } = this.index.display;
+    let after = '';
+    for (let k = at; k < segment.length && after.length < 10_000; k++) {
+      const item = segment[k];
+      if (item.type === 'math' && item.display) after += '\n$' + '$\n' + item.latex + '\n$' + '$\n';
+      else if (isMarkdownBlockEdge(item)) break;
+      else after += item.type === 'html_comment' ? item.text : indexedText(item);
+    }
+    return HTML_OPEN_CLOSE_TAG_RE.test(open + after);
   }
 
   /** Whether the tag at `start` that `text`, the run before's, leaves open
@@ -1413,10 +1425,11 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // delimiter or an image's ! between the runs comes before. But not one
   // that goes on to its > in runs written with it with no delimiters
   // between, as one Word's runs split, a tag in Word's text as well. And one
-  // before display math, whose lines only an attribute's value can hold.
-  if ((after?.endsTag || after?.beforeDisplay) && text.includes('<')) {
+  // that ends past display math, whose lines only an attribute's value can
+  // hold.
+  if (after && text.includes('<')) {
     const open = OPEN_TAG_AT_END_RE.exec(text);
-    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*)?$/.test(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
+    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*)?$/.test(open[0]) && after.endsPastDisplay(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
       for (let i = open.index; i < text.length; i++) {
         if (text[i] !== '<' || !/[A-Za-z/]/.test(text[i + 1] ?? '')) continue;
         // But one of a tag that escapeSensitiveHtmlLikeTags writes as
@@ -12691,7 +12704,7 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     let laterEquals = -1;
     for (let k = first; k < end; k++) if (marks?.has(k)) laterEquals = offsets[k + 1 - first];
     const index = indexText(text, new Set(offsets), bracketed, laterEquals, comments);
-    if (display?.type === 'math' && isInParagraphMath(display) && !headingItems(segment).has(end)) index.beforeDisplay = true;
+    if (display?.type === 'math' && isInParagraphMath(display) && !headingItems(segment).has(end)) index.display = { segment, at: end };
     if (math[']']) index.math = { closers: math[']'], ats: math['@'] ?? [], openers: math['['] ?? [] };
     byEnd.set(end, cached = { length: segment.length, first, offsets, index, items: segment.slice(first, end) });
   }
@@ -17875,7 +17888,8 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
  *  reads, too, but a citation's key: a space or an empty group in each mark
  *  of more than one character, and a backtick, and in a citation a quote and
  *  a >, as the curly one and a ›; and where it's 3, in an equation's own
- *  tracked changes, which 2 leaves as they are, without their credits */
+ *  tracked changes, which 2 leaves as they are, without their credits, and
+ *  with a citation's dollar signs as fullwidth ones */
 function plainFieldText(text: string, math: boolean, plain: number): string {
   if (math) {
     // A comment in a change, or in the old text of a substitution, ends in
@@ -17893,7 +17907,11 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
   const apart = (text: string) => math
     ? text.replace(/\\[^]|[`$%]/g, mark => mark === '`' ? '\u2018' : mark.length === 1 ? '\\' + mark : mark)
       .replace(/[<!\]:[](?=\S)|\{(?=[-+=~>#{<])|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/["']/g, mark => mark + '{}').replace(/>/g, ' {}>')
-    : text.replace(/\\?`/g, '\u2018').replace(/\\[^]|\$/g, mark => mark === '$' ? '\\$' : mark).replace(/[<!\]{:](?=\S)|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
+    // Only in a mark, as a locator can hold any of these. A \ before its $
+    // would show. A space after one, but an amount's, as $5, has it start no
+    // equation, though it can still end one, unlike a fullwidth one
+    : text.replace(/`/g, '\u2018').replace(plain === 2 ? /\\[^]|\$(?=\S)(?!\d[\d,.]*(?:\s|$))/g : /\\[^]|\$/g, mark => mark !== '$' ? mark : plain === 2 ? '$ ' : '\uFF04')
+      .replace(/<(?=[A-Za-z!?/<{])|!(?=\[)|\](?=\S)|\{(?=[-+=~>#{/@<%])|:(?=\/)|[-+>](?=\})|[=~](?=[=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
   let out = '', from = 0;
   // `line` up to `start` apart, then to `end` as it is, or without that
   const keep = (start: number, end: number, as = line.slice(start, end)) => {

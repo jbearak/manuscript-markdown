@@ -9,12 +9,16 @@ import html_inline from 'markdown-it/lib/rules_inline/html_inline.mjs';
  * that ends in a paragraph of many that don't, as `a <!-- --->` many times,
  * which markdown-it reads as text, took time past the square of their
  * number. And V8's runs out of stack in a comment of some ten million
- * characters, as one with a picture's data. Preview and Word export must
- * install the same rule.
+ * characters, as one with a picture's data. So did a `<?` or `<!A` that
+ * nothing ends, as in 1<?<3. Preview and Word export must install the same
+ * rule.
  */
 export function linearInlineComments(md: MarkdownIt): void {
   md.inline.ruler.at('html_inline', (state, silent) => {
     const pos = state.pos;
+    // Nor a <? or the like that nothing ends
+    const other = /^<(?:\?|!(?:[A-Za-z]|\[CDATA\[))/.exec(state.src.slice(pos, pos + 9))?.[0];
+    if (other && lastEndOf(state, other[1] === '?' ? '?>' : other[2] === '[' ? ']]>' : '>') < pos + other.length) return false;
     // markdown-it's own rule reads anything else
     if (!state.md.options.html || pos + 2 >= state.posMax || !state.src.startsWith('<!--', pos)
       || state.src.startsWith('<!-->', pos) || state.src.startsWith('<!--->', pos)) return html_inline(state, silent);
@@ -26,6 +30,18 @@ export function linearInlineComments(md: MarkdownIt): void {
     state.pos = end + 3;
     return true;
   });
+}
+
+const statesLastEnds = new WeakMap<object, { src: string; ends: Map<string, number> }>();
+
+/** Where the last `end` of an inline state's text is, or -1, searched for once
+ *  for the state */
+function lastEndOf(state: { src: string }, end: string): number {
+  let found = statesLastEnds.get(state);
+  if (!found || found.src !== state.src) statesLastEnds.set(state, found = { src: state.src, ends: new Map() });
+  let at = found.ends.get(end);
+  if (at === undefined) found.ends.set(end, at = state.src.lastIndexOf(end));
+  return at;
 }
 
 /** Where the comment, tag or the like that starts at `at` in `text` ends, as

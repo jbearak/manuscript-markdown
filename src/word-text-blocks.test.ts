@@ -468,7 +468,7 @@ test('an equation\'s line that ends in a backslash or holds another line\'s end 
 test('a citation\'s key stays as it is where the text around it goes plain', async () => {
   const { docx } = await convertMdToDocx('Run it [see @Doe:2020, p. 3 now].\n\nRemove the {--optional--} flag.\n', { bibtex: BIB.replace('{a,', '{Doe:2020,') });
   const { markdown, bibtex } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot;', start => start + ' {--verbose}')));
-  expect(markdown).toBe('Run it [see @Doe:2020, p. 3 { - -verbose} now].\n\nRemove the {--optional--} flag.\n');
+  expect(markdown).toBe('Run it [see @Doe:2020, p. 3 { --verbose} now].\n\nRemove the {--optional--} flag.\n');
   expect(await (await JSZip.loadAsync((await convertMdToDocx(markdown, { bibtex })).docx)).file('word/document.xml')!.async('string')).toContain('ZOTERO_ITEM');
 });
 
@@ -669,4 +669,35 @@ test('a citation\'s prefix keeps its escaped dollar signs where its text goes pl
   const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot;', start => start + ' {--verbose}')));
   expect(markdown).toContain('for the \\$...\\$ syntax');
   expect(await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string')).toContain('ZOTERO_ITEM');
+});
+
+test('a citation\'s locator, backslash and amount stay as they are where a mark in it goes plain', async () => {
+  for (const [locator, suffix, expected] of [
+    ['p. 3', ' type \\` or {--verbose}', 'p. 3 type \\\u2018 or { --verbose}'],
+    ['p. 3', ' the $5 plan with {--verbose}', 'p. 3 the $5 plan with { --verbose}'],
+    ['p. 3', ' US$x with {--verbose}', 'p. 3 US$ x with { --verbose}'],
+    ['fig. 2:A\u2013B', ' for {--verbose}', 'figs. 2:A\u2013B for { --verbose}'],
+  ]) {
+    const docx = await exported('Run it [see @a, ' + locator + ' now].\n\nRemove the {--optional--} flag.\n');
+    const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot; now&quot;', () => '&quot;suffix&quot;:&quot;' + JSON.stringify(suffix).slice(1, -1) + '&quot;')));
+    expect(markdown).toBe('Run it [see @a, ' + expected + '].\n\nRemove the {--optional--} flag.\n');
+  }
+});
+
+test('a < before display math after an = is escaped only where the math ends a tag from it', async () => {
+  const MATH = '$' + '$';
+  for (const before of ['For a<b let x =', 'If n<N then x =', '- so x<y =', 'Where a<b and c="d']) {
+    const indent = before.startsWith('-') ? '  ' : '', paper = before + '\n' + [MATH, 'b - a', MATH].map(line => indent + line + '\n').join('');
+    expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
+  }
+  const paper = 'For a\\<b let x =\n' + MATH + '\nb > a\n' + MATH + '\n';
+  expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
+});
+
+test('inequalities with unknowns, as 1<?<3, are read in time linear in them', async () => {
+  const many = Array.from({ length: 30_000 }, (_, k) => k % 67 + '<?<' + (k % 67 + 2)).join(', ');
+  const docx = await edited(await exported('# Fill in $x$\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">' + xmlText('1<?<3,\n' + many) + '</m:t>'));
+  const start = performance.now(), { markdown } = await convertDocx(docx);
+  await exported(markdown);
+  expect(performance.now() - start).toBeLessThan(3_000);
 });
