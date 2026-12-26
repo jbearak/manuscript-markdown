@@ -483,3 +483,24 @@ test('HTML stored between two tables leaves no comment open over the second', as
   expect(await tables(markdown)).toBe(2);
   expect(warnings).toEqual(['Left out the HTML around a table, as it no longer reads as part of the table: <div> <!-- note more']);
 });
+
+test('an equation\'s text is read back with each carriage return a line end, as export reads it', async () => {
+  const back = await readsAfter(await edited(await exported('$' + '$\nx\n$' + '$\n'), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t>' + xmlText('\\alpha\r[^1]: {++a\r\r![S](s.png)\r\rb++}').replace(/\r/g, '&#13;') + '</m:t>')));
+  expect(back.files).toEqual([]);
+  expect(back.markdown).toContain('\\alpha [^1]: {++a ![S](s.png) b++}');
+});
+
+test('a citation\'s key with a dollar sign stays as it is where an equation reads as none', async () => {
+  const bibtex = BIB.replace('{a,', '{Price$2020,'), { docx } = await convertMdToDocx('See [@Price$2020].\n\nA $x$ b.\n', { bibtex });
+  for (const text of ['3%\n\n![S](s.png)\n\n+ 2', 'q % ++}~~} ![S](s.png)']) {
+    const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + xmlText(text) + '</m:t>')));
+    expect(markdown).toStartWith('See [@Price$2020].\n');
+  }
+});
+
+test('text stored around a table goes in comments where a comment in a cell ends its element', async () => {
+  const docx = await exported('<pre>Results\n<table>\n<tr><td>abc</td></tr>\n</table>\nSource: Census\n</pre>\n');
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace(/abc<\/w:t><\/w:r>/, run => run + '<w:r><w:rPr><w:vanish/></w:rPr><w:t>\u200B&lt;!-- &lt;/pre&gt; --&gt;</w:t></w:r>')));
+  expect(markdown).toStartWith('<!-- HTML around the table:\n<pre>Results\n-->\n\n<table>');
+  expect(markdown).toEndWith('</table>\n\n<!-- HTML around the table:\nSource: Census\n</pre>\n-->\n');
+});

@@ -14186,6 +14186,12 @@ function lastTextIndexOf(html: string, opener: string): number {
  *  (see renderHtmlTable) */
 const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textarea)(?=[\s>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[)/i;
 
+/** The HTML around a table in its block as a comment, where it can't go as
+ *  blocks of its own */
+function tableHtmlComment(html: string): string {
+  return '<!-- HTML around the table:\n' + html.replace(/<!--|--!?>/g, ' ').replace(/\n(?:[ \t]*\n)+/g, '\n').trim() + '\n-->';
+}
+
 function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comment>, indent: string = '  ', renderOpts?: RenderOpts, extraAttrs: string = '', around?: readonly string[]): string {
   // A block that starts as a comment, <pre> or the like ends on the line its
   // end is on, as the --> before the table, so the table goes on that line
@@ -14313,10 +14319,10 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
   let html = oneLine ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n');
   // Nor beside a table whose cells end what it opened, as a </pre> in a
   // comment there: it goes as blocks of its own before and after the table,
-  // or not at all where one can't be read as it was
+  // or as comments where one can't be read as it was
   if ((before || after) && !isInTableBlock(before, html, after)) {
-    const apart = [before, after].map(detachedTableHtml);
-    if (!apart.includes(null)) html = [apart[0], html, apart[1]].filter(Boolean).join('\n\n');
+    const apart = [before, after].map(detachedTableHtml), parts = apart.includes(null) ? [before, after].map(html => html.trim() && tableHtmlComment(html)) : apart;
+    html = [parts[0], html, parts[1]].filter(Boolean).join('\n\n');
   } else html = before + html + after;
   // Comment bodies go after the table, as in a pipe table: a blank line in
   // one would end the table's HTML
@@ -15475,7 +15481,7 @@ function detachedTableHtml(html: string): string | undefined | null {
   // and would show out of the table's block, so all of it goes in a comment,
   // a space for each mark of one, as what's around it could make another
   if (/<(?:img|table)[\s/>]/i.test(outsideComments(detached))) {
-    return '<!-- HTML around the table:\n' + html.replace(/<!--|--!?>/g, ' ').trim() + '\n-->';
+    return tableHtmlComment(html);
   }
   return detached || undefined;
 }
@@ -17854,9 +17860,9 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
   };
   if (!math) {
     // Its key goes up to a comma (see citationPandocKeys), and stays as it
-    // is but where it holds a mark of HTML's or Markdown's and that isn't it
+    // is but where that isn't it and it could start a tag or an image
     const key = /(?:^|\s)-?@[^\s,]+/.exec(line);
-    if (key && (plain === 2 || !/[<>"`![\]$]/.test(key[0]))) keep(key.index, key.index + key[0].length);
+    if (key && (plain === 2 || !/<[A-Za-z!?/]|!\[/.test(key[0]))) keep(key.index, key.index + key[0].length);
   } else if (plain === 2) {
     for (const [start, end] of criticPayloadRanges(line).sort(([a], [b]) => a - b)) {
       if (start < from + 3) continue;
@@ -17880,6 +17886,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
  *  includes and grid tables in it that a field may hold (`files`), and each equation and citation, by its text
  *  without what import writes in it */
 function fieldsRead(markdown: string, breaks = false): { shown: string; files: string; fields: Map<string, number> } {
+  markdown = normalizeNewlines(markdown);
   const files = documentEmbeds(markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
   const read = (runs: MdRun[]): void => {
     for (const run of runs) {
