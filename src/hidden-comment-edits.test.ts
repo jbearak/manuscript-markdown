@@ -468,6 +468,56 @@ describe('a hidden comment', () => {
     expect(performance.now() - start).toBeLessThan(3_000);
   }, 60_000);
 
+  // The document with the hidden paragraph that holds `mark` joined to the one
+  // before it, or as `edit` has it
+  const edited = async (paper: string, mark: string | undefined, edit: (xml: string) => string, part = 'word/document.xml') => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), xml = await zip.file(part)!.async('string');
+    const end = mark === undefined ? -1 : xml.lastIndexOf('</w:p>', xml.indexOf(mark));
+    zip.file(part, edit(end < 0 ? xml : xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '')));
+    return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+  };
+  const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200B)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
+
+  test('between two Word comments that hold the same text stays hidden', async () => {
+    const hc = '<!-- hc\n![a](m.png) -->', paper = 'A {>>Use ' + hc + ' here<<} b ' + hc + ' c {#1}d{/1} {#1>>Not ' + hc + '<<}\n===\n';
+    expect(await edited(paper, undefined, xml => xml)).toContain('here<<} b <!-- hc ![a](m.png) --> c');
+  });
+
+  test.each([
+    ['before its <!--, after a space', '&lt;!-- draft', 'Results.<!-- draft\n ![Map](m.png) check -->\n\nDone.\n'],
+    ['after its first -->', '![Map]', 'Results.<!-- draft\n ![Map](m.png) check -->\n\nDone.\n'],
+  ])('in a block with an image, joined to text and split %s, stays hidden', async (_where, text, markdown) => {
+    expect(await edited('Results.\n\n <!-- draft\n\n-->![Map](m.png)<!-- check -->\n\nDone.\n', 'draft', splitBefore(text))).toBe(markdown);
+  });
+
+  test('whose run has a word before its zero-width spaces, or after them, is kept', async () => {
+    const paper = 'Results.\n\n <!-- hc\n\nPlease check. -->\n\nDone.\n';
+    expect(await edited(paper, undefined, xml => splitBefore('!-- hc')(xml).replace('\u200B', 'note\u200B'))).toBe(paper);
+    expect(await edited(paper, undefined, xml => xml.replace(/(\u200B+) &lt;/, '$1note&lt;'))).toBe(paper.replace(' <!--', '<!--'));
+  });
+
+  test('pasted after another in its paragraph leaves the blank lines of those after it as they were', async () => {
+    const paper = 'A.\n\n<!-- one -->\n\nB.\n\n<!-- two -->\n\nC.\n<!-- three -->\nD.\n', run = /<w:r>(?:(?!<w:r>)[^])*?(?:one|two) --&gt;<\/w:t><\/w:r>/g;
+    for (const [pasted, both] of [[(one: string, two: string) => two + one, '<!-- two --><!-- one -->'], [(one: string, two: string) => one + two, '<!-- one --><!-- two -->']] as const) {
+      expect(await edited(paper, undefined, xml => { const [one, two] = xml.match(run)!; return xml.replace(two, () => pasted(one, two)); })).toBe(paper.replace('<!-- two -->', both));
+    }
+  });
+
+  test('in a block with text between two, which only comments share a paragraph with, stays hidden', async () => {
+    const block = '<!-- was: --> Rates fell. <!-- cut -->', after = '<!-- hc:\n- which year? -->';
+    const joined = '<!-- was: Rates fell. cut --><!-- hc: - which year? -->';
+    expect(await edited('> [!NOTE]\n> Rose.\n>\n> ' + block + '\n>\n> ' + after.replace('\n', '\n> ') + '\n>\n> End.\n', 'hc:', xml => xml)).toBe('> [!NOTE]\n> Rose.\n>\n> ' + joined + '\n>\n> End.\n');
+    expect(await edited('N[^1]\n\n[^1]: ' + block + '\n\n    ' + after.replace('\n', '\n    ') + '\n\n    End.\n', 'hc:', xml => xml, 'word/footnotes.xml')).toBe('N[^1]\n\n[^1]: ' + joined + '\n\n    End.\n');
+    // Or made a heading
+    expect(await edited('> Rose.\n>\n> <!-- old -->![Draft](g.png)<!-- end -->\n', undefined, xml => xml.replace(/<w:pStyle w:val="GitHubBlockquote"\/>(?=(?:(?!<w:pStyle)[^])*old)/, '<w:pStyle w:val="Heading2"/>'))).toContain('## <!-- old ![Draft](g.png) end -->');
+  });
+
+  test('in a block of spaces, or many with a ---> in them, is read in time linear in them', async () => {
+    const start = performance.now();
+    await imported(paragraph(hidden('\u200B<!-- a -->b' + ' '.repeat(128_000) + 'c<!-- d -->') + shown('Text')) + '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + hidden('<!-- a ---> b -->').repeat(16_000) + shown('Text') + '</w:p>');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
   test.each([
     'a <!-- hc {++V\n-- --\nY++} --> t', 'a <!-- hc {++b\n\nc --> d {>>e++}<<}', 'a <!-- hc {++b\n\nc --> d `++}`', '1. One\n2. Two <!-- b | c\n--- | ---\n1 | 2 -->',
   ])('comes back the same from a paper no one edited: %j', async paper => {
