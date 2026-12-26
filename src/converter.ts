@@ -17888,10 +17888,11 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
 }
 
 /** What export reads of Markdown `markdown`, a paper's body and its notes:
- *  its blocks, where its images, equations and citations are, and the rest
- *  of what it shows, without whitespace (`shown`), the images, embeds,
- *  includes and grid tables in it that a field may hold (`files`), and each equation and citation, by its text
- *  without what import writes in it */
+ *  its blocks, alone too (`blocks`), where its images, equations and
+ *  citations are, and the rest of what it shows, without whitespace
+ *  (`shown`), the images, embeds, includes and grid tables in it that a field
+ *  may hold (`files`), and each equation and citation, by its text without
+ *  what import writes in it, with how many there are of it (`fields`) */
 function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: string; files: string; fields: Map<string, number> } {
   markdown = normalizeNewlines(markdown);
   const files = documentEmbeds(markdown).map(embed => embed.source), shown: string[] = [], fields = new Map<string, number>();
@@ -17966,23 +17967,27 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // One with nothing odd in it: a letter for an equation, on two lines where
   // that's how it goes under a heading (see headingEquationMarkdown), and a
   // citation's keys alone
-  const standIn = ({ item, text }: OddField, name = '') => item.type === 'math' ? ['x' + name + (item.display && /[\r\n$%]/.test(text[0]) ? '\ny' : '')]
-    : text.map((part, k) => (/-?@[^\s,;\]]+/.exec(part)?.[0] ?? '') + (name && k === text.length - 1 ? ', x' + name : ''));
+  const standIn = ({ item, text }: OddField) => item.type === 'math' ? [item.display && /[\r\n$%]/.test(text[0]) ? 'x\ny' : 'x'] : text.map(part => /-?@[^\s,;\]]+/.exec(part)?.[0] ?? '');
   const readWith = (form: (field: OddField) => string[]) => fieldsRead(writeWith(form), options?.breaks);
-  let read: ReturnType<typeof fieldsRead>;
-  const lostOf = (fields: OddField[]) => fields.filter(field => {
-    const key = keyOf(field, form(field)), count = read.fields.get(key) ?? 0;
-    read.fields.set(key, count - 1);
-    return count <= 0;
-  });
+  // Its text with a name of its own at its end, as another can have the same
+  const names = new Map(fields.map((field, k) => [field, 'x' + k + 'x']));
+  const withName = (field: OddField, text: string[]) => text.map((part, k) => k < text.length - 1 ? part : part + (field.item.type === 'math' ? '' : ', ') + names.get(field)!);
+  const isTracked = new Set(fields.filter(({ item, text }) => item.type === 'math' && criticPayloadRanges(text[0]).length > 0));
+  /** Those of `fields` that export doesn't read as themselves in the paper
+   *  with each odd one as `form` has it */
+  const lostOf = (fields: OddField[], form: (field: OddField) => string[]): OddField[] => {
+    const read = readWith(field => withName(field, form(field))).fields, ends = new Set<string>();
+    for (const key of read.keys()) ends.add(/x\d+x$/.exec(key)?.[0] ?? '');
+    // One with changes in it reads as several, the last with its end
+    return fields.filter(field => isTracked.has(field) ? !ends.has(names.get(field)!) : !read.has(keyOf(field, withName(field, form(field)))));
+  };
   let asTheyAre: string | undefined, allPlain = '';
   /** The Markdown in which `fields` read as themselves, and the paper as
    *  `expected`, with the others as `plain` has them */
   const settle = (fields: OddField[], expected: ReturnType<typeof fieldsRead>): string | undefined => {
     for (const field of fields) plain.set(field, 0);
     for (let round = 1; ; round++) {
-      const markdown = writeWith(form);
-      read = fieldsRead(markdown, options?.breaks);
+      const markdown = writeWith(form), read = fieldsRead(markdown, options?.breaks);
       if (read.shown === expected.shown && read.files === expected.files) return markdown;
       if (round === 1 && read.files === expected.files) asTheyAre ??= markdown;
       const left = fields.filter(field => plain.get(field)! < 3);
@@ -17990,11 +17995,17 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
         allPlain ||= markdown;
         return undefined;
       }
-      // Those export doesn't read as themselves, or all, where another part of
-      // the paper reads otherwise, and all at once after a few, as each could
-      // hide another
-      const lost = lostOf(left);
-      if (round === 5) for (const field of left) plain.set(field, 3);
+      // Those export doesn't read as themselves, or, where each does with its
+      // name, as after an amount of money, those with a text it reads fewer
+      // times, or else all, as another part of the paper reads otherwise. And
+      // all at once after a few, as each could hide another
+      let lost = lostOf(left, form);
+      if (lost.length === 0) {
+        const times = new Map<string, number>(), key = (field: OddField) => keyOf(field, form(field));
+        for (const field of fields) times.set(key(field), (times.get(key(field)) ?? 0) + 1);
+        lost = left.filter(field => !isTracked.has(field) && (read.fields.get(key(field)) ?? 0) < times.get(key(field))!);
+      }
+      if (round === 8) for (const field of left) plain.set(field, 3);
       else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);
     }
   };
@@ -18004,9 +18015,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // it, as in a cell of an HTML table, or where it reads none with a prefix, as
   // before a link. Those go as they are, or else plain, where that brings in
   // no file and ends no block, and the others are read with them so
-  const names = new Map(fields.map((field, k) => [field, standIn(field, String(k))]));
-  const named = readWith(field => names.get(field)!), inPlace = fields.filter(field => named.fields.has(keyOf(field, names.get(field)!)));
-  const lost = new Set(lostOf(inPlace)), others = inPlace.filter(field => !lost.has(field)), themselves = new Set(others);
+  const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
   if (others.length > 0 && others.length < fields.length) for (const level of [0, 3]) {
     for (const field of fields) if (!themselves.has(field)) plain.set(field, level);
     const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));

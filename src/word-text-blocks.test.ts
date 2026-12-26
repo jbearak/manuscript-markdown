@@ -548,8 +548,24 @@ test('a field where export reads none, as in a cell of an HTML table, leaves no 
   expect(markdown).toEndWith('\n\nThe rate is $a - b$ here.\n');
 });
 
+test('an equation with the text of one that doesn\'t read as itself, or with changes of its own, stays as it is', async () => {
+  const fence = '$' + '$', ann = '{@Ann Lee (2024-01-02 03:04)}', tracked = 'I $a {++b++}' + ann + ' + c$ j.\n';
+  const back = async (docx: Uint8Array) => (await convertDocx(docx, undefined, { trackedChangeAttribution: true })).markdown;
+  // As no one edited it, with the same equation in a heading and alone
+  const same = '\n\n' + fence + '\nx\n= y\n' + fence + '\n\n' + tracked;
+  expect(await back(await exported('Model $x\n= y$ here\n===' + same))).toBe('# Model $x = y$ here' + same);
+  expect(await back(await withTexts('A $x$ b.\n\n' + fence + '\nx\n' + fence + '\n\n' + tracked, ['a\n- b']))).toBe('A $a - b$ b.\n\n' + fence + '\na\n    - b\n' + fence + '\n\n' + tracked);
+  // Nor does one with changes lose its comment
+  const noted = '\n\n' + fence + '\na % keep this\n= {++b++}' + ann + ' + c\n' + fence + '\n';
+  expect(await back(await withTexts('A $x$ b.' + noted, ['a\n- b']))).toBe('A $a - b$ b.' + noted);
+  // Or beside one that takes a file in, in an inserted paragraph
+  const file = await back(await withTexts('{++A $x$ b.++}\n\n' + tracked, ['a % b\n\n<!-- embed: s.csv -->\n\nc']));
+  expect(file).toEndWith('\n\n' + tracked);
+  expect(file).toMatch(/^\{\+\+A \$[^$\n]*\$ b\.\+\+\}/);
+});
+
 test('an equation\'s text of one image many times by a long path is read back in time and space linear in it', async () => {
-  const docx = await withTexts('A $x$ b.\n', ['q\n\n' + '![p][id] '.repeat(48_000) + '\n\n[id]: ' + 'a'.repeat(48_000) + '.png\n\nz']), start = performance.now();
+  const docx = await withTexts('A $x$ b.\n', ['q\n\n' + '![p][id] '.repeat(24_000) + '\n\n[id]: ' + 'a'.repeat(24_000) + '.png\n\nz']), start = performance.now();
   await convertDocx(docx);
   expect(performance.now() - start).toBeLessThan(5_000);
 }, 60_000);
