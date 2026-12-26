@@ -4665,8 +4665,8 @@ describe('HTML comment blank line round-trip', () => {
     const tokens = parseMd(markdown);
     annotateHtmlCommentIndices(tokens);
     expect(tokens.filter(token => token.htmlCommentIndex !== undefined).length).toBe(counts ? 3 : 2);
-    // And the ones after it keep their blank lines where import counts it too
-    expect(markdown.endsWith('\n\n\n<!-- b -->\n\n\n\n<!-- c -->\n\nB.\n')).toBe(counts);
+    // And the ones after it keep their blank lines either way
+    expect(markdown).toEndWith('\n\n\n<!-- b -->\n\n\n\n<!-- c -->\n\nB.\n');
   });
 
   test.each([
@@ -4715,7 +4715,7 @@ describe('HTML comment blank line round-trip', () => {
     annotateHtmlCommentIndices(tokens);
     expect(tokens.filter(token => token.htmlCommentIndex !== undefined).length).toBe(counts ? 3 : 2);
     const after = '\n\n\n<!-- b -->\n\n\n\n<!-- c -->\n\nB x.\n';
-    expect(markdown.endsWith(after)).toBe(counts);
+    expect(markdown).toEndWith(after);
     // A second trip, which reads what export counts, keeps them
     const again = (await convertDocx((await convertMdToDocx(markdown)).docx, 'authorYearTitle', options)).markdown.replace(/^---\n[\s\S]*?\n---\n?/, '');
     const from = (text: string) => text.slice(text.indexOf('<<}\n'));
