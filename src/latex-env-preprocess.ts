@@ -424,45 +424,32 @@ const DEFINES_COMMAND = /\\(?:(?:[egx]?def|let|futurelet|global|long)(?![A-Za-z]
  *  command, or where HTML in it may leave a comment open, which the browser
  *  goes on with over what's after it, as the settings can define one too */
 function equationsReachOthers(text: string): boolean {
-	return DEFINES_COMMAND.test(text) || text.includes('<!--') && (text.split(/\n(?:[ \t\r>]*\n)+/).some(mayStayOpen)
-		|| computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions.some(({ start, end }) => endsInComment(text.slice(start, end))));
+	return DEFINES_COMMAND.test(text) || text.includes('<!--') && mayStayOpen(text);
 }
 
-/** Whether HTML ends in a comment, or has one that starts in another, whose
- *  end can be in the block after it, as blocks side by side are one here */
-const endsInComment = (html: string) => html.split('-->').some((part, k, { length }) => part.includes('<!--') && (k === length - 1 || part.indexOf('<!--') !== part.lastIndexOf('<!--')));
+// A line that starts with HTML, in a quote or a list item too, and one of HTML
+// that goes on past a blank line, but a comment
+const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/i, LONG_HTML_LINE = /^[ \t>*+\-\d.)]*<(?:pre|script|style|textarea|!(?!--)|\?)/i;
 
-// A line that starts with HTML, in a quote or a list item too
-const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/i;
-
-/** Whether `lines`, up to a blank one, may be HTML that leaves a comment open,
- *  whatever block they're in, as math before them ends sooner in the preview:
- *  one that goes on past its line where the HTML starts after an indent or a
- *  mark, as in a quote or a list item, which can end at any line, or to the
- *  blank line. But one that starts a line is a block of its own, up to its
- *  -->, where no HTML is before it, and ends any quote or list item. */
-function mayStayOpen(lines: string): boolean {
-	if (!lines.includes('<!--')) return false;
-	let isHtml = false, isInside = false, open = false, isBlock = false;
-	for (const line of lines.split('\n')) {
-		const wasHtml = isHtml;
-		// One that text before the HTML has is shown, or ends in that text
-		if ((!open || !isHtml && !isBlock) && HTML_LINE.test(line)) {
-			open = false;
-			isHtml = true;
-			isInside ||= line[0] !== '<';
+/** Whether HTML in `text` may leave a comment open: whether one goes on past
+ *  its line, on a line that starts with HTML or on one after it, up to a blank
+ *  line. Its end is no matter, as what ends the HTML before it can depend on
+ *  how the lines before are read, as math or a list, which the preview and
+ *  export read otherwise. But one that starts a line at its first column, with
+ *  no HTML before it, is a block of its own up to its -->. */
+function mayStayOpen(text: string): boolean {
+	let isHtml = false, isLong = false;
+	for (const line of text.split('\n')) {
+		if (/^[ \t\r]*$/.test(line)) {
+			isHtml = isLong;
+			continue;
 		}
-		for (let at = 0; ;) {
-			const next = line.indexOf(open ? '-->' : '<!--', at);
-			if (next === -1) break;
-			if (!open) isBlock = next === 0 && !wasHtml;
-			at = next + (open ? 3 : 2);
-			open = !open;
-		}
-		// Or past a line that a comment or a declaration starts and ends on
-		if (open && (isInside || !isBlock && /^<[!?]/.test(line))) return true;
+		const isBlock = !isHtml && line.startsWith('<!--') && !line.includes('-->');
+		isHtml ||= HTML_LINE.test(line);
+		isLong ||= LONG_HTML_LINE.test(line);
+		if (isHtml && !isBlock && line.lastIndexOf('<!--') > line.lastIndexOf('-->')) return true;
 	}
-	return open && isHtml && !isBlock;
+	return false;
 }
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
