@@ -767,3 +767,10 @@ test('a quotation in a citation that goes plain keeps its opening and closing ma
   const { markdown } = await convertDocx(await withTexts('A [see @a, p. 3 now] b {--c--}.\n', [' "low" {--verbose}']));
   expect(markdown).toContain('“low”');
 });
+
+test('an equation with a tracked change keeps it where import writes no highlight around it', async () => {
+  for (const around of [['{==', '==}'], ['{====', '=={red}==}'], ['{==', '==}{>>n<<}']]) {
+    const { markdown, warnings } = await convertDocx(await exported(around[0] + '$' + '$\nC={~~p~>q~~}d\n$' + '$' + around[1] + '\n'));
+    expect({ around, changed: markdown.includes('C={~~p~>q~~}d'), warnings }).toEqual({ around, changed: true, warnings: [] });
+  }
+});

@@ -18586,7 +18586,10 @@ function readFieldParagraph(markdown: string, breaks?: boolean, held?: Set<numbe
         // eslint-disable-next-line no-control-regex
         for (const match of run.text.matchAll(/\u0015(\d+) [^\u0015\u0016]*\u0016/g)) held.add(Number(match[1]));
       }
-      const format = [run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '', around].join(' ');
+      // What's around a field is import's choice, by what the field holds: it
+      // writes no highlight around an equation with changes in it, for one
+      const format = run.type === 'math' || run.type === 'citation' ? run.type
+        : [run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '', around].join(' ');
       const inner = [run.innerRuns, run.oldRuns, run.newRuns];
       inner.forEach((runs, k) => { if (runs) read(runs, k + format); });
       if (held || inner.some(runs => runs?.length)) continue;
@@ -18656,13 +18659,12 @@ function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Com
       }
       return readFieldParagraph(markdown, local.breaks);
     };
-    // Stand in for a field without changing whether it takes a highlight
-    // (highlightColorOf) or fits on a heading's line (headingEquationMarkdown).
+    // Stand in for a field without changing whether it fits on a heading's
+    // line (headingEquationMarkdown), or how its comment goes around it.
     const expected = read(items.map(item => form(item, true, (text, math) => {
       if (!math) return /-?@[^\s,]+/.exec(text)?.[0] ?? '@x';
       if (item.type === 'math' && item.display && /[\r\n$%]/.test(text)) return 'x\ny';
-      if (item.type === 'math' && item.commentIds?.size && text.includes('==}')) return 'x==}';
-      return text.includes('==') ? 'x==y' : /[=}]/.test(text) ? 'x=y' : 'x';
+      return item.type === 'math' && item.commentIds?.size && text.includes('==}') ? 'x==}' : 'x';
     })));
     let chosen = items;
     forms: for (const write of [undefined, oneLine, plainField]) {
