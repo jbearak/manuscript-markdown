@@ -743,7 +743,7 @@ test('import warns of the caption and source around an HTML table whose first ro
   expect((await convertDocx(map)).warnings).toEqual([]);
   expect((await convertDocx(await edited(map, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <figure> <img alt="Map" src="s.png"> </figure>']);
   // Or of a link around an icon, or a chart a script draws, but not of a tag that says nothing
-  for (const [html, warned] of [['<a href="https://example.org/a.csv" aria-label="Data"><i class="fa"></i></a>', 1], ['<div class="flourish" data-src="story/1"></div>', 1], ['<a href="\n  https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<div role="img" style="height:9em;background-image:url(s.png)"></div>', 1], ['<blockquote cite="https://example.org/registry"></blockquote>', 1], ['<form action="https://example.org/a.csv"></form>', 1], ['<span class="spacer" title=""></span>', 0], ['<div class="col" id="t1" style="width: 5em" role="group"></div>', 0]] as const) {
+  for (const [html, warned] of [['<a href="https://example.org/a.csv" aria-label="Data"><i class="fa"></i></a>', 1], ['<div class="flourish" data-src="story/1"></div>', 1], ['<a href="\n  https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<div role="img" style="height:9em;background-image:url(s.png)"></div>', 1], ['<blockquote cite="https://example.org/registry"></blockquote>', 1], ['<form action="https://example.org/a.csv"></form>', 1], ['<a title=">65 years" href="https://example.org/a.csv"><i class="fa"></i></a>', 1], ['<font face="Arial" size="2" class="a b=c"></font>', 0], ['<span class="spacer" title=""></span>', 0], ['<div class="col" id="t1" style="width: 5em" role="group"></div>', 0]] as const) {
     const docx = await exported('<figure>\n' + html + '\n<table>\n<tr><th>County</th><th>Rate</th></tr>\n<tr><td>Lake</td><td>7</td></tr>\n</table>\n</figure>\n');
     expect((await convertDocx(docx)).warnings).toEqual([]);
     expect((await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toHaveLength(warned);
@@ -819,7 +819,11 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
     const map = paper.replace('[@a', () => before + '[@a').replace('per day]', () => 'per day]' + after);
     expect((await convertDocx(await exported(map))).markdown).toBe(map);
   }
-  // Nor do the $ of the text's, where one hides them, once another field is odd
+});
+
+test('a citation or an equation that a dollar sign of the text\'s hides comes back with it escaped', async () => {
+  const MATH = '$' + '$';
+  // Where another field is odd
   const map = 'Costs (\\$/day) from [@a, p. 3, in US$] and ![Map](s.png) are\n' + MATH + '\nC=5d\n' + MATH;
   for (const odd of ['a\n\nb', 'a\n- b', 'a\n&lt;!-- embed: s.csv --&gt;\nb']) {
     const typed = await edited(await exported(map + ' in US$.\n\nThen we set $Z$ here.\n'), 'word/document.xml', xml => xml.replace('<m:t>Z</m:t>', () => '<m:t xml:space="preserve">' + odd + '</m:t>'));
@@ -827,10 +831,10 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
     expect(markdown).toBe(map + '&#32;in US\\$.\n\nThen we set $' + odd.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ') + '$ here.\n');
     expect(files).toEqual(['Image not found: s.png']);
   }
-  // Nor where one hides them with that field, or with none odd in the paper
+  // With that field, or with none odd in the paper
   const plainly = (suffix: string) => 'Using the daily rate (\\$/day) [@a, p. 3' + suffix + '], we obtain\n' + MATH + '\nC=5d\n' + MATH + ', where costs are in US\\$.\n';
   for (const suffix of ['', ', in USD', ', including 5% tax', ', for p<q', '%', ', see https://example.org']) expect((await convertDocx(await exported(plainly(suffix)))).markdown).toBe(plainly(suffix));
-  // Nor one that pairs with one in the field, which stays as it is, beside another that goes plain
+  // And where it pairs with one in the field, which stays as it is, beside another that goes plain
   for (const paper of ['At a rate (\\$/day) [@a, p. 3, in US$], we stop.\n', '# Costs (\\$) [@a, in US$]\n', 'Costs (\\$)\n' + MATH + '\nC = p q % in US$ per day\n' + MATH + '\n', 'At a rate (\\$/day) we get\n' + MATH + '\nC = p q % in US$\n' + MATH + '.\n']) {
     expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
     const beside = await edited(await exported(paper + '\nThen $Z$ here.\n'), 'word/document.xml', xml => xml.replace('<m:t>Z</m:t>', () => '<m:t xml:space="preserve">a\n\nb</m:t>'));
@@ -839,6 +843,21 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   const typed = await edited(await exported(plainly(', including TAX')), 'word/document.xml', xml => xml.replace('including TAX&quot;', 'including\\ntax&quot;'));
   expect((await convertDocx(typed)).markdown).toBe(plainly(', including\ntax'));
   expect((await convertDocx(await exported('Costs (\\$/day) are in ![Map](s.png) and US\\$/day.\n'))).markdown).toBe('Costs (\\$/day) are in ![Map](s.png) and US$/day.\n');
+  // But not for a field that export reads as none whatever is in it, as in an HTML table's cell
+  const cell = await exported('It costs \\$5 a day.\n\n| Sites | Rate |\n| --- | --- |\n| $n<N$ | 7 |\n| Rural | 8 |\n');
+  const { markdown } = await convertDocx(await edited(cell, 'word/document.xml', xml => xml.replace(/<w:tc>((?:(?!<\/w:tc>)[^])*?Sites(?:(?!<\/w:tc>)[^])*<\/w:tc>)\s*<w:tc>(?:(?!<\/w:tc>)[^])*<\/w:tc>/, (_all, first: string) => '<w:tc>' + (first.includes('<w:tcPr>') ? first.replace('<w:tcPr>', '<w:tcPr><w:gridSpan w:val="2"/>') : '<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>' + first))));
+  expect(markdown).toContain('<th colspan="2">');
+  expect(markdown).toStartWith('It costs $5 a day.\n');
+}, 30_000);
+
+test('an equation with a comment inside a highlight stays one', async () => {
+  const docx = await edited(await exported('We estimate $C=pq % verify\n+t$ per case.\n'), 'word/document.xml', xml => xml.replace(/<m:r>(?:(?!<\/m:r>)[^])*<\/m:r>/g, run => !/>[pq+t]<|verify/.test(run) ? run
+    : run.includes('<w:rPr>') ? run.replace('</w:rPr>', '<w:highlight w:val="yellow"/></w:rPr>') : run.replace('<m:t>', '<w:rPr><w:highlight w:val="yellow"/></w:rPr><m:t>')));
+  expect((await convertDocx(docx)).markdown).toBe('We estimate $C={==pq +t==}$ per case.\n');
+});
+
+test('a citation keeps its place whatever amount of money is in it', async () => {
+  const MATH = '$' + '$', paper = 'Using the daily rate ($/day) [@a, p. 3, at $5 per day], we obtain\n' + MATH + '\nC=5d\n' + MATH + ', where costs are in US$.\n';
   // Whatever the amount, or where its $ and one in the text hide the citation
   for (const [text, amount] of [['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'at $5/day'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'p. US$5–10'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'in A$5k'], ['Costs ($/day) use [@a, AMOUNT] and ![Map](s.png), so', 'at $5–$10']]) {
     const map = text.replace('AMOUNT', () => amount) + '\n' + MATH + '\nC=5d\n' + MATH;

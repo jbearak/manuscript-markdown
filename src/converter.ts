@@ -5303,15 +5303,27 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   return undefined;
 }
 
-/** The start of an image, a chart or a video in HTML, or a tag with an address
- *  or a label in it, as a link around an icon has, so with any attribute but
- *  those that say how it's laid out, or an image as its style */
-const MEDIA_TAG_RE = /<(?:(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?!(?:class|id|name|style|width|height|v?align|border|bgcolor|color|cell(?:padding|spacing)|(?:col|row)?span|scope|frame|rules|role|dir|lang|hidden|open|start|type|rel|target|tabindex|aria-(?:hidden|labelledby|describedby|live))\s*=)[a-z][\w:.-]*\s*=\s*(?:["']\s*)?[^\s"'>]|[a-z][^<>]*\burl\()/i;
+// A tag that shows without any text, and the attributes that say nothing but
+// how a tag is laid out
+const MEDIA_TAG_RE = /^<(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b/i;
+const LAYOUT_ATTRIBUTE_RE = /^(?:class|id|name|style|width|height|v?align|border|bgcolor|color|face|size|clear|noshade|compact|cell(?:padding|spacing)|(?:col|row)?span|cols|rows|nowrap|scope|frame|rules|role|dir|(?:xml:)?lang|xmlns(?::\w+)?|translate|hidden|open|start|type|rel|target|tabindex|aria-(?:hidden|labelledby|describedby|live))$/i;
+
+/** Whether `html` has an image, a chart or a video, or a tag with an address or
+ *  a label in it, as a link around an icon has, or an image as its style */
+function holdsMedia(html: string): boolean {
+  for (const [tag] of html.matchAll(HTML_TAGS_RE)) {
+    if (MEDIA_TAG_RE.test(tag)) return true;
+    for (const [, name, quoted = ''] of tag.matchAll(/\s([a-z_:][\w:.-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/gi)) {
+      if (/[^\s"']/.test(quoted) && (!LAYOUT_ATTRIBUTE_RE.test(name) || /^style$/i.test(name) && /\burl\(/i.test(quoted))) return true;
+    }
+  }
+  return false;
+}
 
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
  *  in the other's */
-const holdsText = (...sides: string[]): boolean => sides.some(html => MEDIA_TAG_RE.test(html) || /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
+const holdsText = (...sides: string[]): boolean => sides.some(html => holdsMedia(html) || /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
 
 /** The HTML that export stored with the tables of `mapping`, with text in it,
  *  that no table took (`used`), each as a warning: of one whose first row
@@ -14295,7 +14307,7 @@ function apartFromTable(before: string, after: string): (string | undefined)[] {
   if (!apart.includes(null)) return apart.map(html => html ?? undefined);
   // One with text, in a comment too, as a table's source is, a web or an email
   // address in < and >, or an image
-  return [before, after].map(html => MEDIA_TAG_RE.test(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(/<(?![a-z][a-z\d+.-]+:|[^\s<>]*@)[/!?A-Za-z][^<>]*>/gi, '')) ? tableHtmlComment(html) : undefined);
+  return [before, after].map(html => holdsMedia(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(HTML_TAGS_RE, '').replace(/<[!?][^<>]*>/g, '')) ? tableHtmlComment(html) : undefined);
 }
 
 /** The HTML around a table in its block as a comment, where it can't go as
@@ -18133,9 +18145,9 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     return fields.filter(field => isTracked.has(field) ? !ends.has(names.get(field)!) : !read.has(keyOf(field, withName(field, form(field)))));
   };
   // An equation with changes in it reads as several, `parts` more than its
-  // one in all, which `shown` has as one, and so would one that a $ in its
-  // comment splits, which goes here
-  const withoutDollars = (latex: string) => latex.replace(/\\?\$/g, '');
+  // one in all, which `shown` has as one, and so would one that a comment
+  // splits, by a $ in it or by its line end in a change, which goes here
+  const withoutDollars = (latex: string) => plainFieldText(latex, true, 1).replace(/\\?\$/g, '');
   const parts = [...isTracked].reduce((sum, { item, text }) => sum + Math.max(0, fieldsRead(item.type === 'math' && item.display ? '$' + '$\n' + withoutDollars(text[0]) + '\n$' + '$' : '$' + withoutDollars(text[0]) + '$').equations - 1), 0);
   // How plain each goes at most: one with changes in it only as far as it
   // keeps them, at first, as another that isn't yet plain can hide it
@@ -18205,10 +18217,10 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     // citation whose $5 keeps a $ before it apart from the next
     if (isSame(asWritten, expected, parts)) return written;
     // Else they're written where they change how that reads, or where the
-    // fields stay plainer without, as with a $ in one that the text's pairs with
+    // fields go plainer without, as with a $ in one that the text's pairs with
     const isNeeded = escaped !== unescaped && !isSame(fieldsRead(unescaped, options?.breaks), expected);
     const withThem = escaped !== unescaped ? settled(expected) : undefined, plainness = () => [...plain.values()].reduce((sum, level) => sum + level, 0), most = plainness();
-    if (withThem !== undefined && (isNeeded || most === 0)) return withThem;
+    if (withThem !== undefined && isNeeded) return withThem;
     escapesDollars = false;
     const without = settled(expected);
     return withThem !== undefined && most < plainness() ? withThem : without;
