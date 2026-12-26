@@ -608,6 +608,15 @@ describe('a hidden comment', () => {
     expect(markdown).toBe(paper);
   });
 
+  test('with zero-width spaces of its author\'s stays whole in a file exported before those were held', async () => {
+    const asBefore = (xml: string) => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'), image = '\u200B![Map](m.png)\u200B';
+    for (const paper of ['See <!-- Phase I ---> Phase II ' + image + ' draft --> below.\n', '<!-- check --> ' + image + ' <!-- draft -->\n', '> Quote.\n>\n> <!-- check --> ' + image + ' <!-- draft -->\n', 'See <!-- one \u200B<!-- two --> below.\n']) {
+      expect(await edited(paper, undefined, asBefore)).toBe(paper);
+      // And where a line break is typed before it
+      expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(paper);
+    }
+  });
+
   test('after thousands of runs of zero-width spaces alone is read in time linear in them', async () => {
     const start = performance.now();
     const { markdown } = await imported(paragraph(shown('Text') + ('<w:r>' + HIDDEN + '<w:t>' + '\u200B'.repeat(64) + '</w:t></w:r>').repeat(40_000) + hidden('<!-- c -->')));

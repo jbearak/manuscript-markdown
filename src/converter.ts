@@ -1814,7 +1814,8 @@ export type ContentItem =
   // (see withCommentsApart)
   // asBlock: a block of comments with text outside them, which it hid, that
   // export didn't number, as in a quote
-  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; counted?: boolean; number?: CommentNumber; asBlock?: true }
+  // isHeld: its own zero-width spaces were held in it (see holdZeroWidthSpaces)
+  | { type: 'html_comment'; text: string; commentIds: Set<string>; otherLineEnds?: true; counted?: boolean; number?: CommentNumber; asBlock?: true; isHeld?: true }
   // href and link: as text's, of a w:hyperlink around the picture or its
   // docPr's a:hlinkClick
   // figure: the caption of the figure it is, as readCaptions read
@@ -6629,7 +6630,9 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
    *  its first -->, or the > or -> of an empty one, <!--> or <!--->. Not a
    *  --!>, which ends a comment in an HTML table's cell, as the browser
    *  reads it, but not one inline Markdown reads to its --> (see
-   *  renderHtmlCellParagraph) */
+   *  renderHtmlCellParagraph). In a file exported before each comment started
+   *  with more than one ZWSP (`isHeld`), only at one right after it, as
+   *  another is the author's (see holdZeroWidthSpaces) */
   const afterComment = (text: string, from: number, isHeld: boolean) => {
     const empty = /^-?>/.exec(text.slice(from, from + 2));
     return empty ? nextPayload(text, from + empty[0].length, isHeld) : afterClose(text, from, isHeld);
@@ -6639,17 +6642,13 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     return close === -1 ? -1 : nextPayload(text, close + 3, isHeld);
   };
   const nextPayload = (text: string, from: number, isHeld: boolean) => {
+    if (text[from] === '\u200B') return from;
+    if (!isHeld) return -1;
     let mark = text.indexOf('\u200B', from);
-    if (mark === from) return mark;
     while (mark !== -1) {
       const open = text.slice(from, mark).indexOf('<!--');
       if (open === -1) {
-        // An image's ends with one, which can be in the next run, so another
-        // before one is the author's, in a file exported before those were
-        // held (see holdZeroWidthSpaces), but not right after a comment, or in
-        // a block that starts with more than one, as those are held in it
-        const start = /^\u200B+(?:\s*(?:<!?|<!-|<!--.*)|(!|!\[.*|<i|<im|<img\b.*))?$/is.exec(text.slice(mark, mark + 100));
-        if (start && (!start[1] || isHeld || text.endsWith('-->', mark) || text.includes('\u200B', mark + 1))) return mark;
+        if (/^\u200B+(?:\s*(?:<!?|<!-|<!--.*)|!|!\[.*|<i|<im|<img\b.*)?$/is.test(text.slice(mark, mark + 100))) return mark;
         from = mark + 1;
         mark = text.indexOf('\u200B', from);
         continue;
@@ -6689,15 +6688,15 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     // From the last <!-- before the first -->, as the next payload's can be in
     // the run too
     const { tail } = hiddenEnd(lastItem), read = tail + rest, close = read.indexOf('-->'), open = read.lastIndexOf('<!--', close === -1 ? read.length : close), last = read.lastIndexOf('<!--');
-    const isHeld = isHiddenBlock(lastItem), end = open !== -1 ? afterComment(read, open + 4, isHeld) : afterClose(read, 0, isHeld), piece = end === -1 ? rest : rest.slice(0, end - tail.length);
-    lastItem.text += zeroWidthSpacesHeld(piece);
+    const isHeld = !!lastItem.isHeld, end = open !== -1 ? afterComment(read, open + 4, isHeld) : afterClose(read, 0, isHeld), piece = end === -1 ? rest : rest.slice(0, end - tail.length);
+    lastItem.text += lastItem.isHeld ? zeroWidthSpacesHeld(piece) : piece;
     hiddenEnds.set(lastItem, { length: lastItem.text.length, tail: (tail + piece).slice(-6),
       closed: end !== -1 || !NEXT_COMMENT_START.test(read.slice(-3)) && (read.includes('-->', last === -1 ? 0 : last + 4) || lastItem.text.length < 99 && hiddenCommentClosed(lastItem.text)) });
     rest = end === -1 ? '' : read.slice(end);
   } else if (continues && !newPayload && lastItem.type === 'html_comment' && isHiddenBlock(lastItem)) {
     // A block's text after a comment in it that Word split from its run
     const { tail } = hiddenEnd(lastItem), end = rest.indexOf('\u200B'), piece = end === -1 ? rest : rest.slice(0, end), read = tail + piece, open = read.lastIndexOf('<!--');
-    lastItem.text += zeroWidthSpacesHeld(piece);
+    lastItem.text += lastItem.isHeld ? zeroWidthSpacesHeld(piece) : piece;
     hiddenEnds.set(lastItem, { length: lastItem.text.length, tail: read.slice(-6), closed: !NEXT_COMMENT_START.test(read.slice(-3)) && (open === -1 || read.includes('-->', open + 4)) });
     rest = end === -1 ? '' : rest.slice(end);
   } else if (continues && lastItem.type === 'image' && lastItem.markdown !== undefined && !lastItem.markdown.endsWith('\u200B')) {
@@ -6716,10 +6715,11 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     taken = 0;
     if (payload.trimStart().startsWith('<!--')) {
       const end = afterComment(payload, payload.indexOf('<!--') + 4, spaces > 1);
-      const read = end === -1 ? payload : payload.slice(0, end), comment: Extract<ContentItem, { type: 'html_comment' }> = { type: 'html_comment', text: zeroWidthSpacesHeld(read), commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {},
-        // Two ZWSPs start one export numbered, and three another block of
-        // comments with text outside them
-        ...spaces === 3 ? { asBlock: true as const } : spaces > 1 ? { counted: true } : {} };
+      const read = end === -1 ? payload : payload.slice(0, end), comment: Extract<ContentItem, { type: 'html_comment' }> = { type: 'html_comment', text: spaces > 1 ? zeroWidthSpacesHeld(read) : read, commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {},
+        // Two ZWSPs start one export numbered, three another block of comments
+        // with text outside them, and four any other, but in a file exported
+        // before those, where one does
+        ...spaces > 1 ? { isHeld: true as const } : {}, ...spaces === 3 ? { asBlock: true as const } : spaces === 2 ? { counted: true } : {} };
       target.push(comment);
       if (comment.text !== read) hiddenEnds.set(comment, { length: read.length, tail: read.slice(-6), closed: hiddenCommentClosed(read) });
       rest = end === -1 ? '' : payload.slice(end);
@@ -6753,7 +6753,7 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
       }
       if (next === -1) {
         // Whose <!-- can be in the next run, or start in this one
-        if (spaces > 0) pendingHiddenText.set(target, { text: '\u200B'.repeat(Math.min(spaces, 4)) + (/<(?:!-?)?$/.exec(rest.slice(-3))?.[0] ?? ''), at: target.length, last: target[target.length - 1], afterWord: true });
+        if (spaces > 0) pendingHiddenText.set(target, { text: '\u200B'.repeat(Math.min(spaces, 5)) + (/<(?:!-?)?$/.exec(rest.slice(-3))?.[0] ?? ''), at: target.length, last: target[target.length - 1], afterWord: true });
         break;
       }
       rest = rest.slice(next);
