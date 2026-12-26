@@ -25,6 +25,7 @@ import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
+import { normalizeNewlines } from './newlines';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
@@ -45,13 +46,14 @@ import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, comments
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { HIDDEN_START, HIDDEN_START_RE, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
-import { normalizeNewlines } from './newlines';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { type CommentNumber, commentNumbers } from './comment-numbers';
 import { commentKey } from './md-to-docx-custom-props';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
-import { cellParagraphMarkAt, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
+import { blocksIn } from './md-to-docx-parse';
+import { htmlBlockKind } from './html-blocks';
+import { cellParagraphMarkAt, extractHtmlTables, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
 import { publicStyleNameForZoteroId, zoteroStyleIdForName } from './csl-loader';
 import { extractZoteroKey } from './zotero-link';
 import { styleFence } from './style-fence';
@@ -5241,21 +5243,27 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
  *  wrote it (see tableFirstRow and tableContentsFingerprint), the count of
  *  tables alike before it, its scope, and the count of tables alike export
  *  wrote in all */
-export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip): Promise<Map<string, [string, string, string, string, string, string, string]> | null> {
+export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip, warnings?: string[]): Promise<Map<string, [string, string, string, string, string, string, string]> | null> {
   const json = await extractChunkedCustomProp(data, 'MANUSCRIPT_TABLE_HTML_AROUND');
-  if (!json) return null;
+  if (json === null) return null;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(json);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const mapping = new Map<string, [string, string, string, string, string, string, string]>();
-    for (const [index, around] of Object.entries(parsed)) {
-      if (Array.isArray(around) && around.length === 7 && around.every(part => typeof part === 'string')
-        && (around[0] || around[1])) mapping.set(index, [around[0], around[1], around[2], around[3], around[4], around[5], around[6]]);
-    }
-    return mapping.size > 0 ? mapping : null;
+    parsed = JSON.parse(json);
   } catch {
+    // A missing chunk can leave the whole property unreadable.
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    warnings?.push('Could not read the HTML stored around tables in the Word document.');
     return null;
   }
+  const mapping = new Map<string, [string, string, string, string, string, string, string]>();
+  for (const [index, around] of Object.entries(parsed)) {
+    if (!Array.isArray(around) || around.length !== 7 || !around.every(part => typeof part === 'string')) {
+      const sides = Array.isArray(around) ? around.slice(0, 2).filter(part => typeof part === 'string') : [];
+      leftOutTableHtml(warnings, 'because its stored entry was incomplete', ...sides.length ? sides : [index]);
+    } else if (around[0] || around[1]) mapping.set(index, [around[0], around[1], around[2], around[3], around[4], around[5], around[6]]);
+  }
+  return mapping.size > 0 ? mapping : null;
 }
 
 /** Each table's identity, by the index export wrote it at, which its
@@ -14614,15 +14622,81 @@ function lastTextIndexOf(html: string, opener: string): number {
  *  (see renderHtmlTable) */
 const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textarea)(?=[\s>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[)/i;
 
-function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comment>, indent: string = '  ', renderOpts?: RenderOpts, extraAttrs: string = '', around?: readonly string[]): string {
-  // A block that starts as a comment, <pre> or the like ends on the line its
-  // end is on, as the --> before the table, so the table goes on that line
-  let oneLine = TABLE_BLOCK_ENDS_AT_MARKER_RE.test(around?.[0] ?? '');
+// Where a picture or a chart is, or a link goes, in HTML
+const HTML_ADDRESS_RE = /\s(?:src|href|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+
+/** Enough of each side to tell which table lost its HTML, even where
+ *  there's no table left in Word to put it around, and the pictures and
+ *  links in the rest. */
+function leftOutTableHtml(warnings: string[] | undefined, why: string, ...sides: string[]) {
+  const shown = sides.map(side => {
+    const text = withoutNonXmlCharacters(side).text.replace(/\s+/g, ' ').trim();
+    if (text.length <= 200) return text;
+    const rest = [...text.matchAll(HTML_ADDRESS_RE)].filter(match => match.index + match[0].length > 200).map(match => match[1] ?? match[2] ?? match[3]);
+    return text.slice(0, 200) + '…' + rest.slice(0, 10).map(address => ' ' + address.slice(0, 200)).join('');
+  }).filter(Boolean);
+  if (shown.length) warnings?.push('Left out HTML around a table ' + why + ' (' + shown.join(' ') + ').');
+}
+
+const EXAMPLE_TABLE = '<table><tr><td>x</td></tr></table>';
+
+/** A block a comment or a <pre> starts can end on the table's first
+ *  line, so write the table on one line. But doing so can make a single
+ *  include of comments on its first and last lines inside a <pre>. */
+function tableOnOneLine(before: string, after: string): boolean {
+  if (!TABLE_BLOCK_ENDS_AT_MARKER_RE.test(before)) return false;
+  return !HAS_EMBED.test(before) || !parseEmbedDirective(before.slice(before.lastIndexOf('\n') + 1) + EXAMPLE_TABLE + after.split('\n', 1)[0]);
+}
+
+/** The HTML export stored with a table, only if export would read that
+ *  very table in one block. Where the table leaves HTML, try one in its
+ *  place before writing the two sides separately. */
+function checkedTableHtml(around: readonly string[], table: string | undefined, warnings?: string[]) {
+  // Without a character that import would take out later as one of its
+  // marks, which could leave a blank line or a directive where there's none
+  let [before, after] = around.map(side => normalizeNewlines(withoutNonXmlCharacters(side).text));
+  const skip = () => leftOutTableHtml(warnings, 'because it no longer fits in the same block', before, after);
+  const body = table ?? (tableOnOneLine(before, after) ? EXAMPLE_TABLE : '<table>\n<tr><td>x</td></tr>\n</table>');
+  // An include that found no file can still be here. Leave its line out,
+  // but keep the end of a comment it's in, and the caption and source.
+  const embeds = documentEmbeds(before + body + after);
+  if (embeds.length) {
+    const lines = new Set(embeds.map(embed => embed.line));
+    const first = before.split('\n').length - 1, last = first + body.split('\n').length - 1;
+    if (embeds.some(({ line }) => line >= first && line <= last)) return skip();
+    const without = (part: string, offset: number) => {
+      const parts = part.split('\n');
+      const { inComment } = detachedHtmlLines(parts);
+      return parts.flatMap((line, i) => !lines.has(offset + i) ? [line] : inComment[i] && line.includes('-->') ? ['-->'] : []).join('\n');
+    };
+    for (const { source } of embeds) leftOutTableHtml(warnings, 'because it would add a file to the paper', source);
+    before = without(before, 0);
+    after = without(after, last);
+  }
+  // The whitespace at the end joins the next table in the same block.
+  // Check that a comment or an open tag wouldn't hide that one either.
+  const tail = after.trimEnd();
+  const join = table && after !== tail && !TABLE_BLOCK_ENDS_AT_MARKER_RE.test(before) ? after.slice(tail.length) : undefined;
+  const next = join ? join + EXAMPLE_TABLE : '';
+  const html = before + body + tail;
+  // A following paragraph must stay outside, even where a cell held the
+  // only </pre> and no longer does. Detached comments get their own ends.
+  const expected = html + next + (table ? '\n' : '');
+  const block = blocksIn(expected + (table ? '\nx' : ''))[0];
+  if (block?.type !== 'html_block' || block.content !== expected || htmlBlockKind(html) !== 'tables'
+    || (embeds.length && documentEmbeds(html).length)) return skip();
+  const tables = extractHtmlTables(html + next).filter(meta => meta.rows.length);
+  if (tables.length !== (join ? 2 : 1) || tables[0].start !== before.length || tables[0].end !== before.length + body.length
+    || (join && tables[1].start !== html.length + join.length)) return skip();
+  return { before, after: tail, join };
+}
+
+function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comment>, indent: string = '  ', renderOpts?: RenderOpts, extraAttrs: string = '', around?: readonly string[], warnings?: string[]) {
+  const oneLine = around && tableOnOneLine(around[0], around[1]);
   const i1 = indent;  // tr level
   const i2 = indent + indent;  // td/th level
   const i3 = indent + indent + indent;  // content level
-  // The HTML around the table in its block, as it was, on the table's lines
-  const lines: string[] = [(around?.[0] ?? '') + '<table' + extraAttrs + '>'];
+  const lines: string[] = ['<table' + extraAttrs + '>'];
   const deferredAll: string[] = [];
   for (let rowIdx = 0; rowIdx < table.rows.length; rowIdx++) {
     const row = table.rows[rowIdx];
@@ -14712,35 +14786,21 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
     }
     lines.push(i1 + '</tr>');
   }
-  // But a line end in a cell, as in its comment, would end the block there,
-  // where its end is before it or in the table, so the HTML before the
-  // table goes as blocks of its own, as it does around a table in another
-  // format, and the table starts one, on lines of its own, as the next
-  // import writes a table with no HTML before it; and neither goes where
-  // that can't be read as it was. A block whose end is after the table, as
-  // a <pre>'s around it, goes on over the line end.
-  let after = around?.[1] ?? '';
-  const ends = oneLine ? htmlBlockEndMarker((around?.[0] ?? '').trimStart()) : undefined;
-  if (ends && !ends.test(lines.join('') + after)) {
-    // And where the block's end was in a cell, as a </pre> or ?> there,
-    // which goes as the cell is written, the block would go on over the
-    // text after the table, so the HTML around it goes, and the table is
-    // written as one with none
-    lines[0] = lines[0].slice((around?.[0] ?? '').length);
-    after = '';
-    oneLine = false;
-  } else if (oneLine && lines.slice(1).some(line => /[\r\n]/.test(line))
-    && (!ends || ends.test(around?.[0] ?? '') || lines.slice(1).some(line => ends.test(line)))) {
-    const before = detachedTableHtml(around?.[0] ?? '');
-    lines[0] = (before ? before + '\n\n' : '') + lines[0].slice((around?.[0] ?? '').length);
-    if (before === null) after = '';
-    oneLine = false;
-  }
-  lines.push('</table>' + after);
+  lines.push('</table>');
+  // A line end Word added to a cell, as in a comment, puts the rest of
+  // the table after the block where its marker already ended it.
+  const apart = oneLine && htmlBlockEndMarker(around[0].trimStart())?.test(around[0]) && lines.some(line => /[\r\n]/.test(line));
+  let body = oneLine && !apart ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n');
+  const html = around && checkedTableHtml(around, apart ? undefined : body, warnings);
+  if (html && apart) {
+    const { before, after } = apartFromTable(html, warnings);
+    body = [before, body, after].filter(Boolean).join('\n\n');
+  } else if (html) body = html.before + body + html.after;
+  else if (oneLine) body = lines.join('\n');
   // Comment bodies go after the table, as in a pipe table: a blank line in
   // one would end the table's HTML
-  return (oneLine ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n'))
-    + (deferredAll.length > 0 ? '\n\n' + deferredAll.join('\n') : '');
+  if (deferredAll.length > 0) body += '\n\n' + deferredAll.join('\n');
+  return { directivePrefix: '', body, join: !apart && !deferredAll.length && html ? html.join : undefined };
 }
 
 /** The keys of the HTML around tables export wrote, by the scope, first
@@ -15803,7 +15863,7 @@ function htmlBlockEnd(lines: string[], k: number, inParagraph: boolean): number 
  *  and a blank line between blocks, but next to a comment. Null where it reads no more as it was, as a block that ends
  *  at a marker without one, which would go on over the table (see
  *  detachedHtmlLines). */
-function detachedTableHtml(html: string): string | undefined | null {
+function detachedTableHtml(html: string, warnings?: string[]): string | undefined | null {
   const lines = withMarkdownCommentEnds(html).split('\n');
   const { inComment, preformatted, unreadable } = detachedHtmlLines(lines);
   if (unreadable) return null;
@@ -15841,6 +15901,7 @@ function detachedTableHtml(html: string): string | undefined | null {
       // An embed's line goes, as export would add its table, but for the end
       // of a comment it's in, which would go on over the table without it
       if (parseEmbedDirective(line)) {
+        leftOutTableHtml(warnings, 'because it would become a directive', line);
         if (inComment[k] && line.includes('-->')) texts.push(line.slice(line.indexOf('-->')));
         continue;
       }
@@ -15871,7 +15932,9 @@ function detachedTableHtml(html: string): string | undefined | null {
     const block = lines.slice(k, end);
     if (split) block[block.length - 1] = block[block.length - 1].slice(0, preformatted[end - 1]);
     if (marker && !marker.test(block[block.length - 1])) return null;
-    const rest = directiveRest(block.join('\n'));
+    const source = block.join('\n');
+    const rest = directiveRest(source);
+    if (rest !== undefined) leftOutTableHtml(warnings, 'because it would become a directive', source);
     if (rest === undefined) {
       // A block ends the text before it, but a directive, which goes, as
       // the paragraph it was in in Word, so the text on either side, which
@@ -15882,7 +15945,14 @@ function detachedTableHtml(html: string): string | undefined | null {
       const kept: string[] = [];
       for (let m = 0; m < block.length; m++) {
         if (!parseEmbedDirective(block[m])) kept.push(block[m]);
-        else if (inComment[k + m] && block[m].includes('-->')) kept.push(block[m].slice(block[m].indexOf('-->')));
+        else {
+          // A comment that reads as an include can have the source it
+          // names after it on its line, before another comment.
+          const line = block[m].trimStart();
+          const end = inComment[k + m] ? line.indexOf('-->') : commentsEnd(line);
+          if (end > 0 && end < line.length) kept.push(line.slice(end));
+          leftOutTableHtml(warnings, 'because it would become a directive', block[m]);
+        }
       }
       push(kept, block[0].trimStart().startsWith('<!--') ? 'comment' : 'html');
       inParagraph = false;
@@ -15900,13 +15970,34 @@ function detachedTableHtml(html: string): string | undefined | null {
   }
   endTexts();
   if (unread) return null;
-  return out.join('\n').trim() || undefined;
+  const detached = out.join('\n').trim();
+  // A tag or comment on a line of its own now, or a line a comment
+  // no longer hides, can be an image, an embed or another table.
+  if (!detached) return undefined;
+  if (documentEmbeds(detached).length || parseMd(detached).some(block => block.type !== 'paragraph'
+    || block.runs.some(run => !['text', 'html_comment', 'hardbreak', 'softbreak'].includes(run.type)))) {
+    leftOutTableHtml(warnings, 'because it would add a block or an image to the paper', html);
+    return undefined;
+  }
+  return detached;
+}
+
+function apartFromTable(html: { before: string; after: string }, warnings?: string[]) {
+  const before = detachedTableHtml(html.before, warnings);
+  const after = detachedTableHtml(html.after, warnings);
+  // Neither where one can't be read as it was, as a <pre> before the
+  // table and its end after it.
+  if (before === null || after === null) {
+    leftOutTableHtml(warnings, 'because it cannot stand alone', html.before, html.after);
+    return {};
+  }
+  return { before, after };
 }
 
 function renderTableOrFallback(
   item: { rows: TableRow[]; textSize?: TableTextSize; textFont?: TableTextFont },
   comments: Map<string, Comment>,
-  options?: { pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; tableIndent?: string },
+  options?: { pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; tableIndent?: string; tableHtmlWarnings?: string[] },
   renderOpts?: RenderOpts,
   storedFormat?: string,
   tableIndex?: number,
@@ -15970,12 +16061,7 @@ function renderTableOrFallback(
   const aroundKey = index && (extra ? own ?? atIndex : fewer ? undefined : index.nth.get(identity + '\n' + alikeBefore)?.find(unused) ?? own);
   const around = aroundKey !== undefined ? mapping?.get(aroundKey) : undefined;
   if (aroundKey !== undefined) renderOpts?.usedTableHtmlAround?.add(aroundKey);
-  // The line end or spaces export kept at the end of the HTML after a table
-  // that another followed in its block, which the next table goes on from,
-  // in the block, where it's the next item (see buildMarkdown), and which
-  // goes otherwise
-  const join = around?.[1].slice(around[1].trimEnd().length) || undefined;
-  const html = around && [around[0], join ? around[1].slice(0, -join.length) : around[1]];
+  const warnings = options?.tableHtmlWarnings;
   // A table that takes it was HTML, and stays HTML with the HTML on its
   // lines, though the format export wrote at its index, where Word added or
   // deleted a table before it, is another table's
@@ -16004,23 +16090,13 @@ function renderTableOrFallback(
   const htmlTable = () => {
     for (const id of crossing) if (openAround?.has(id) && !ranges.get(id)!.goesOn) renderOpts?.lastCommentItem?.delete(id);
     const table = crossing.length === 0 ? item : { ...item, rows: withoutCellComments(item.rows, crossing) };
-    return rHtml(renderHtmlTable(table, comments, options?.tableIndent, renderOpts, htmlFontAttrs, html));
+    return renderHtmlTable(table, comments, options?.tableIndent, renderOpts, htmlFontAttrs, around, warnings);
   };
   const r = (body: string) => {
     if (openAround) commentsOpenAfterTable(item.rows, openAround, renderOpts);
-    // Neither, where one can't be read as it was, as a <pre> before the
-    // table and its end after it
-    let before = html && detachedTableHtml(html[0]);
-    let after = html && detachedTableHtml(html[1]);
-    if (before === null || after === null) before = after = undefined;
-    return { directivePrefix: fontPrefix, body, ...(before ? { before } : {}), ...(after ? { after } : {}) };
+    const html = around && checkedTableHtml(around, undefined, warnings);
+    return { directivePrefix: fontPrefix, body, ...html && apartFromTable(html, warnings) };
   };
-  // Which an HTML table passes on where the HTML after it ends what's
-  // written, with no comment bodies after it, in a block that ends at a
-  // blank line, not on the line of a marker, as a comment's, which the next
-  // table's lines would go on past
-  const rHtml = (body: string) => ({ directivePrefix: '', body,
-    ...(join !== undefined && body.endsWith('</table>' + html![1]) && !TABLE_BLOCK_ENDS_AT_MARKER_RE.test(html![0]) ? { join } : {}) });
   // If the original format was HTML or font value is comment-unsafe, emit HTML
   // directly. A table that holds what HTML cells can't goes on as if it had
   // no stored format, to a format that can, unless it needs HTML.
@@ -18683,10 +18759,12 @@ function writeMarkdown(content: ContentItem[], comments: Map<string, Comment>, o
 function buildMarkdownOnce(
   content: ContentItem[],
   comments: Map<string, Comment>,
-  options: { tableIndent?: string; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; htmlCommentKeys?: readonly string[] | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
+  options: { tableIndent?: string; tableHtmlWarnings?: string[]; alwaysUseCommentIds?: boolean; pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; commentIdMapping?: Map<string, string> | null; notes?: { map: Map<string, NoteEntry>; assignedLabels: Map<string, string>; lostInEmbeds?: Set<string> }; codeBlockLangs?: Map<string, string> | null; noteCodeBlockStarts?: Map<string, string> | null; blockquoteGaps?: Map<number, number> | null; blockquotePreContentBlankLines?: Map<number, number> | null; blockquotePostContentBlankLines?: Map<number, number> | null; blockquoteAlertInlineByGroup?: Map<number, boolean> | null; blockquoteAlertMarkerAloneGroups?: Set<number> | null; calloutLabels?: boolean | null; imageFormatMapping?: Map<string, string> | null; noteImageFormatMapping?: Map<string, string> | null; tableFormatMapping?: Map<string, string> | null; pipeTableAlignedMapping?: Map<string, string> | null; gridSourceColWidthsMapping?: Map<string, string> | null; tableFontSizeMapping?: Map<string, string> | null; tableSizeHp?: number; tableFontName?: string; tableFontMapping?: Map<string, string> | null; tableColWidthsMapping?: Map<string, string> | null; tableDigitsMapping?: Map<string, string> | null; tableDecimalMarkMapping?: Map<string, string> | null; tableDigitGroupingMapping?: Map<string, string> | null; tableHtmlAroundMapping?: Map<string, [string, string, string, string, string, string, string]> | null; tableIdentities?: TableIdentity[] | null; landscapeTableIndices?: Set<number> | null; portraitTableIndices?: Set<number> | null; listIndent?: 'tab' | 'spaces'; htmlCommentGaps?: Map<number, number> | null; htmlCommentAfterGaps?: Map<number, number> | null; htmlCommentKeys?: readonly string[] | null; sentinelGaps?: Record<string, number> | null; embedDirectiveMapping?: Map<string, string> | null; sectionTable?: SectionTable; timezone?: string; breaks?: boolean; citationKeys?: ReadonlySet<string>; crossRefLabels?: ReadonlySet<string>; valuePlaceholders?: ReadonlyMap<string, string> } | undefined,
   fallback: Set<number>,
   check: boolean,
 ): string {
+  // Keep warnings only for the rendering import uses.
+  if (options?.tableHtmlWarnings) options.tableHtmlWarnings.length = 0;
   let breakMarks: TrackedBreakMarks | undefined;
   trackedBreakStart = undefined;
   citationsNoted = true;
@@ -21438,6 +21516,9 @@ function buildMarkdownOnce(
     }
   }
 
+  for (const [key, [before, after]] of renderOpts.tableHtmlAroundMapping ?? []) {
+    if (!renderOpts.usedTableHtmlAround.has(key)) leftOutTableHtml(options?.tableHtmlWarnings, 'that could no longer be identified', before, after);
+  }
   trackedBreakStart = undefined;
   knownCitationKeys = new Set();
   knownCrossRefLabels = new Set();
@@ -23187,6 +23268,7 @@ async function convertDocxWith(
 ): Promise<ConvertResult> {
   const zip = await loadZip(data);
   const pictures = options?.pictures?.();
+  const storedHtmlWarnings: string[] = [];
   // Credits are written in the paper's timezone, which an equation's
   // change needs as the document is read
   const settings = extractFrontmatterSettings(zip);
@@ -23281,7 +23363,7 @@ async function convertDocxWith(
     tableDigitsMapping: extractTableDigitsMapping(zip),
     tableDecimalMarkMapping: extractTableDecimalMarkMapping(zip),
     tableDigitGroupingMapping: extractTableDigitGroupingMapping(zip),
-    tableHtmlAroundMapping: extractTableHtmlAroundMapping(zip),
+    tableHtmlAroundMapping: extractTableHtmlAroundMapping(zip, storedHtmlWarnings),
     tableIdentities: extractTableIdentities(zip),
     storedPipeTableMaxLineWidth: extractPipeTableMaxLineWidth(zip),
     storedGridTableMaxLineWidth: extractGridTableMaxLineWidth(zip),
@@ -23643,7 +23725,9 @@ async function convertDocxWith(
   const codeMath = codeMathAsText(docContent);
   const codeComments = moveCodeComments(docContent);
   const lostInEmbeds = new Set<string>();
+  const tableHtmlWarnings: string[] = [];
   const renderOptions: Parameters<typeof buildMarkdown>[2] = {
+    tableHtmlWarnings,
     crossRefLabels,
     tableSizeHp: documentFonts.tableSizeHp,
     tableFontName: tableTextDefaultFont(documentFonts),
@@ -23958,7 +24042,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...fieldWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
