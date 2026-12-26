@@ -41,8 +41,8 @@ import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun, extractFootnoteDefinitions } from './md-to-docx';
-import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective, documentEmbeds, HAS_EMBED } from './embed-preprocess';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, imagesRead, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { HIDDEN_START, HIDDEN_START_RE, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
@@ -8261,18 +8261,17 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
 const MOST_HIDDEN_TEXT = 10_000;
 
 /** The images that `contents` names in hidden text beside its HTML comments,
- *  as after one in its hidden run, which a crafted document can hold and
- *  import writes as it is, their paths from the paper's folder, given each
- *  comment's section's (`folders`). Read from Markdown of what's hidden
- *  alone, so nothing else in the document takes time to read: each paragraph
- *  that hides any, its comments empty, and an x for whatever Word shows, with
- *  a line end after a line break or display math, as a line that starts with
- *  a comment is an HTML block's, which shows no image. Not one that the
- *  Markdown, `written`, has in its comments alone, as those an edit joined
- *  to text can go in one with what's between them. It's for a warning of
- *  what hidden text plainly names, not of all it could have export read,
- *  which export itself refuses outside the paper's project (see
- *  project-files.ts). */
+ *  as after one in its hidden run, which a document can hold and import writes
+ *  as it is, their paths from the paper's folder, given each comment's
+ *  section's (`folders`). Read from Markdown of what's hidden alone, so
+ *  nothing else in the document takes time to read: each paragraph that hides
+ *  any, its comments empty, and an x for whatever Word shows, with a line end
+ *  after a line break or display math, as a line that starts with a comment
+ *  is an HTML block's, which shows no image. Not one that the Markdown,
+ *  `written`, has in its comments alone, as those an edit joined to text can
+ *  go in one with what's between them. It's for a warning of what hidden text
+ *  plainly names, not of all it could have export read, which export itself
+ *  refuses outside the paper's project (see project-files.ts). */
 function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined, written: readonly string[]): string[] {
   const hidden = new Map<string, string[]>(); // the paragraphs of each folder
   let line = '', folder = '.', before = '', shows = false, inline = false;

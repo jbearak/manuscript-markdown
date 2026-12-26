@@ -386,6 +386,12 @@ describe('an imported picture', () => {
       expect(back.markdown).toBe(shown + 'First.<!-- old ![O](../output/x.png) /old -->\n\nLast.\n');
       expect(back.warnings).toEqual([]);
     }
+    // Or in a comment of R Markdown's kind, whether its file is there or not
+    for (const old of ['../output/x.png', '../output/gone.png']) {
+      const back = await imported(await edited(await exported('First.\n\n<!--- ![O](' + old + ') --->\n\nLast.\n'), (_zip, xml) => join(xml)));
+      expect(back.markdown).toContain('First.<!--- ![O](' + old + ') -');
+      expect(back.warnings).toEqual([]);
+    }
   });
 
   test('in a hidden comment stays in it, also after a blank line, and gets no warning', async () => {
