@@ -18575,37 +18575,36 @@ function fieldWarning(warnings: string[], text: string, math: boolean): void {
   warnings.push('Simplified the ' + (math ? 'equation' : 'citation') + ' “' + text.replace(/\s+/g, ' ').slice(0, 120) + '” to keep it in its paragraph. Check its text and formatting.');
 }
 
-/** The paragraph as export reads it, without what a citation or equation
- *  says. In particular a $ in the text can pair with one in a citation,
- *  hiding it or taking in an image or an equation between them. */
+/** What export reads of the paragraph, without what a citation or equation
+ *  says: its blocks, its citations and equations, and the text around them.
+ *  A field whose text got loose changes one of those, as where a $ in the
+ *  text pairs with one in a citation. Not its spaces, formatting, tracked
+ *  changes or comments, which import can write in more than one way by what
+ *  a field holds: a highlight not around an equation with changes in it, or
+ *  a replacement as a deletion and an insertion. */
 function readFieldParagraph(markdown: string, breaks?: boolean, held?: Set<number>): string {
-  const shown: string[][] = [];
-  const read = (runs: MdRun[], around = '') => {
+  let shown = '';
+  const read = (runs: MdRun[]) => {
     for (const run of runs) {
       if (held && (run.type === 'math' || run.type === 'citation')) {
         // eslint-disable-next-line no-control-regex
         for (const match of run.text.matchAll(/\u0015(\d+) [^\u0015\u0016]*\u0016/g)) held.add(Number(match[1]));
       }
-      // What's around a field is import's choice, by what the field holds: it
-      // writes no highlight around an equation with changes in it, for one
-      const format = run.type === 'math' || run.type === 'citation' ? run.type
-        : [run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '', around].join(' ');
-      const inner = [run.innerRuns, run.oldRuns, run.newRuns];
-      // Import can write a replacement as a deletion and an insertion too
-      inner.forEach((runs, k) => { if (runs) read(runs, format.replace('critic_sub', k === 1 ? 'critic_del' : 'critic_add')); });
-      if (held || inner.some(runs => runs?.length)) continue;
-      const text = run.type === 'text' || run.type === 'html_comment' || run.value || run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) ? run.text : '';
-      // Import can write a change as two, one right after the other, by what
-      // its text and its fields hold, which reads the same
-      if (run.type === 'text' && shown[shown.length - 1]?.[0] === format) shown[shown.length - 1][1] += text;
-      else shown.push([format, text]);
+      const inner = [run.innerRuns, run.oldRuns, run.newRuns].flatMap(runs => runs ?? []);
+      if (inner.length) read(inner);
+      else if (run.type === 'softbreak' || run.type.startsWith('comment_') || run.type === 'critic_comment') continue;
+      else if (run.type === 'text' || run.type === 'html_comment' || run.value) shown += run.text.replace(/\s+/g, '');
+      else shown += ' ' + run.type + ' ' + (run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) ? run.text : '');
     }
   };
   for (const token of parseMd(markdown, [], breaks)) {
-    shown.push([token.type]);
+    const before = shown;
+    shown = '';
     read(token.runs);
+    // Comments can go in a paragraph of their own
+    shown = before + (shown || token.type !== 'paragraph' ? '\n' + token.type + ' ' + shown : '');
   }
-  return JSON.stringify(shown);
+  return shown;
 }
 
 // A line end, or a mark that can pair with the text outside the field.
@@ -18661,13 +18660,12 @@ function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Com
       return readFieldParagraph(markdown, local.breaks);
     };
     // Stand in for a field without changing whether it fits on a heading's
-    // line (headingEquationMarkdown), how its comment goes around it, or
-    // whether it takes a highlight, which keeps it apart from one beside it.
+    // line (headingEquationMarkdown), or whether it takes a highlight, which
+    // keeps it apart from an equation right beside it.
     const expected = read(items.map(item => {
       const standIn = form(item, true, (text, math) => {
         if (!math) return /-?@[^\s,]+/.exec(text)?.[0] ?? '@x';
-        if (item.type === 'math' && item.display && /[\r\n$%]/.test(text)) return 'x\ny';
-        return item.type === 'math' && item.commentIds?.size && text.includes('==}') ? 'x==}' : 'x';
+        return item.type === 'math' && item.display && /[\r\n$%]/.test(text) ? 'x\ny' : 'x';
       });
       return standIn.type === 'math' ? { ...standIn, highlight: highlightColorOf(item) } : standIn;
     }));

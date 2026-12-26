@@ -773,6 +773,9 @@ test('an equation with a tracked change keeps it where import writes no highligh
     const { markdown, warnings } = await convertDocx(await exported(around[0] + '$' + '$\nC={~~p~>q~~}d\n$' + '$' + around[1] + '\n'));
     expect({ around, changed: markdown.includes('C={~~p~>q~~}d'), warnings }).toEqual({ around, changed: true, warnings: [] });
   }
+  // Nor where the space after it differs from a line end by that
+  const { markdown, warnings } = await convertDocx(await exported('We require\n{==$' + '$\n0<p<1.\n$' + '$==}\n${~~q~>p~~}$ denotes the probability.\n'));
+  expect({ markdown: markdown.includes('0<p<1.') && markdown.includes('${~~q~>p~~}$'), warnings }).toEqual({ markdown: true, warnings: [] });
 });
 
 test('a replacement keeps an equation\'s own tracked change in it, in whichever form import writes it', async () => {
