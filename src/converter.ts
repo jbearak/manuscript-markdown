@@ -907,10 +907,10 @@ interface TextIndex {
   /** Where each note reference and citation is, whose [ before its ]
    *  ends a citation before it, as [^1] and [@b] do */
   bracketed: number[];
-  /** Where each > is, which can end a tag a run before leaves open, and
-   *  whether one is past the display equation the text ends at */
+  /** Where each > is, which can end a tag a run before leaves open */
   tagEnds: number[];
-  laterTagEnd?: boolean;
+  /** Whether display math the paragraph goes on in is right after the text */
+  beforeDisplay?: true;
   /** Where each ] and [ of an equation's source is, and each @ that starts
    *  a key, which export's citation reads as it's written, though the index
    *  has the source as no syntax (see indexedText and
@@ -1077,7 +1077,12 @@ export class RunsAfter {
   /** Whether a > in these could end a tag that the run before leaves
    *  open, as a link's URL's or an image's alt text's can */
   get endsTag(): boolean {
-    return this.prefix.includes('>') || !!this.index.laterTagEnd || lowerBound(this.index.tagEnds, this.from) < this.index.tagEnds.length;
+    return this.prefix.includes('>') || lowerBound(this.index.tagEnds, this.from) < this.index.tagEnds.length;
+  }
+
+  /** Whether display math of the paragraph's comes after these */
+  get beforeDisplay(): boolean {
+    return !!this.index.beforeDisplay;
   }
 
   /** Whether the tag at `start` that `text`, the run before's, leaves open
@@ -1407,10 +1412,11 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // name alone, as <u, goes on only into a space, / or >, which a
   // delimiter or an image's ! between the runs comes before. But not one
   // that goes on to its > in runs written with it with no delimiters
-  // between, as one Word's runs split, a tag in Word's text as well.
-  if (after?.endsTag && text.includes('<')) {
+  // between, as one Word's runs split, a tag in Word's text as well. And one
+  // before display math, whose lines only an attribute's value can hold.
+  if ((after?.endsTag || after?.beforeDisplay) && text.includes('<')) {
     const open = OPEN_TAG_AT_END_RE.exec(text);
-    if (open && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
+    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*)?$/.test(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
       for (let i = open.index; i < text.length; i++) {
         if (text[i] !== '<' || !/[A-Za-z/]/.test(text[i + 1] ?? '')) continue;
         // But one of a tag that escapeSensitiveHtmlLikeTags writes as
@@ -12681,12 +12687,11 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     // displayMathBlock), where a citation from a [ in them ends at a ] in it
     const display = segment[end];
     if (display?.type === 'math' && isInParagraphMath(display)) readMath(display.latex, text.length + 4, true);
-    const laterTagEnd = display?.type === 'math' && isInParagraphMath(display) && tagEndsFrom(segment)[end] === 1;
     const marks = laterEqualsAfter.get(segment);
     let laterEquals = -1;
     for (let k = first; k < end; k++) if (marks?.has(k)) laterEquals = offsets[k + 1 - first];
     const index = indexText(text, new Set(offsets), bracketed, laterEquals, comments);
-    if (laterTagEnd) index.laterTagEnd = true;
+    if (display?.type === 'math' && isInParagraphMath(display) && !headingItems(segment).has(end)) index.beforeDisplay = true;
     if (math[']']) index.math = { closers: math[']'], ats: math['@'] ?? [], openers: math['['] ?? [] };
     byEnd.set(end, cached = { length: segment.length, first, offsets, index, items: segment.slice(first, end) });
   }
@@ -12694,28 +12699,22 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     { offsets: cached.offsets, items: cached.items, at: start - cached.first });
 }
 
-/** Whether a > is in each item of a segment or after it in its paragraph.
- *  Not in a heading's, whose display math goes after the heading */
-function tagEndsFrom(segment: ContentItem[]): Uint8Array {
-  let ends = tagEndsBySegment.get(segment);
-  if (ends?.length !== segment.length) {
-    tagEndsBySegment.set(segment, ends = new Uint8Array(segment.length));
-    for (let k = segment.length - 1; k >= 0; k--) {
-      const item = segment[k];
-      if (endsInlineRange(item)) continue;
-      ends[k] = (item.type === 'math' ? item.latex : item.type === 'text' ? item.text : '').includes('>') ? 1 : ends[k + 1] ?? 0;
-    }
-    const of = ends;
+/** The display math in a segment's headings, which goes after them */
+function headingItems(segment: ContentItem[]): Set<number> {
+  let found = displayInHeadings.get(segment);
+  if (found?.length !== segment.length) {
+    const items = new Set<number>();
     let inHeading = false;
     segment.forEach((item, k) => {
       if (item.type === 'para') inHeading = !!item.headingLevel;
-      else if (inHeading) of[k] = 0;
+      else if (inHeading && item.type === 'math' && item.display) items.add(k);
     });
+    displayInHeadings.set(segment, found = { length: segment.length, items });
   }
-  return ends;
+  return found.items;
 }
 
-const tagEndsBySegment = new WeakMap<ContentItem[], Uint8Array>();
+const displayInHeadings = new WeakMap<ContentItem[], { length: number; items: Set<number> }>();
 
 /** An item's text as an index of the runs reads it (see runsTextIndexes) */
 function indexedText(item: ContentItem): string {
@@ -17894,7 +17893,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
   const apart = (text: string) => math
     ? text.replace(/\\[^]|[`$%]/g, mark => mark === '`' ? '\u2018' : mark.length === 1 ? '\\' + mark : mark)
       .replace(/[<!\]:[](?=\S)|\{(?=[-+=~>#{<])|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/["']/g, mark => mark + '{}').replace(/>/g, ' {}>')
-    : text.replace(/`/g, '\u2018').replace(/\$/g, '\\$').replace(/[<!\]{:](?=\S)|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
+    : text.replace(/\\?`/g, '\u2018').replace(/\\[^]|\$/g, mark => mark === '$' ? '\\$' : mark).replace(/[<!\]{:](?=\S)|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
   let out = '', from = 0;
   // `line` up to `start` apart, then to `end` as it is, or without that
   const keep = (start: number, end: number, as = line.slice(start, end)) => {
@@ -17907,9 +17906,10 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
     const key = /(?:^|\s)-?@[^\s,]+/.exec(line);
     if (key && (plain === 2 || !/<[A-Za-z!?/]|!\[/.test(key[0]))) keep(key.index, key.index + key[0].length);
   } else if (plain === 2) {
-    for (const { start, contentStart, contentEnd, end } of criticMathSpans(line)) {
-      keep(start, contentStart);
-      keep(contentEnd, end);
+    for (const span of criticMathSpans(line)) {
+      keep(span.start, span.contentStart);
+      if (span.kind === 'substitution') keep(span.separator, span.separator + 2);
+      keep(span.contentEnd, span.end);
     }
   } else {
     for (let at = line.indexOf('{@'); at !== -1; at = line.indexOf('{@', at + 1)) {

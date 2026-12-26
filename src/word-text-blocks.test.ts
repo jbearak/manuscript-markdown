@@ -643,3 +643,30 @@ test('a tag in the text that display math in it splits is text, whose image isn\
   expect(await markdown(docx)).toBe(paper.replace(MATH + 'x' + MATH, () => '\n' + MATH + '\nx\n' + MATH));
   expect(await markdown(await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">x\n\n+ y</m:t>')))).toBe(paper.replace(MATH + 'x' + MATH, () => '\n' + MATH + '\nx + y\n' + MATH));
 });
+
+test('a < before display math, or before a > in it, stays as it was written', async () => {
+  const MATH = '$' + '$';
+  for (const paper of ['When p<q we have\n' + MATH + '\nx > y\n' + MATH + '\nas needed.\n', 'For t<T let\n' + MATH + '\nf: A\n' + MATH + '\nso p>0.05.\n', '- If a<b then\n  ' + MATH + '\n  a\n  ' + MATH + '\n  and c>d.\n']) {
+    expect((await convertDocx(await exported(paper))).markdown.split(MATH)[0]).toBe(paper.split(MATH)[0]);
+  }
+  // But not one whose attribute the math is in, whatever ends its tag
+  const tag = 'Example: \\<img src="s.png" alt="' + MATH + 'x' + MATH + '<!-- "> -->.\n', docx = await exported(tag);
+  const back = await readsAfter(await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">x\n\n+ y</m:t>')));
+  expect(back.markdown).toStartWith('Example: \\<img src=');
+  expect(back.files).toEqual([]);
+});
+
+test('an equation\'s tracked replacement stays one where the text beside it goes plain', async () => {
+  const docx = await edited(await exported('The fee is ${~~2~>3~~}{@Ann} + x$.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">10% \u00D7 $ 100</m:t>'));
+  const { markdown } = await convertDocx(docx, undefined, { trackedChangeAttribution: true });
+  expect(markdown).toContain('{~~2~>3~~}{@Ann}');
+  const xml = await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string');
+  expect([/<w:ins /.test(xml), /<w:del /.test(xml)]).toEqual([true, true]);
+});
+
+test('a citation\'s prefix keeps its escaped dollar signs where its text goes plain', async () => {
+  const docx = await exported('Run it [for the \\$...\\$ syntax, see @a, p. 3 now].\n\nRemove the {--optional--} flag.\n');
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot;', start => start + ' {--verbose}')));
+  expect(markdown).toContain('for the \\$...\\$ syntax');
+  expect(await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string')).toContain('ZOTERO_ITEM');
+});
