@@ -381,7 +381,7 @@ describe('an imported picture', () => {
       const at = xml.indexOf('</w:p>', xml.indexOf('First.'));
       return xml.slice(0, at) + xml.slice(at + 6).replace(/^\s*<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>).)*<\/w:pPr>)?/s, '');
     };
-    for (const shown of ['', '![A](../output/x.png){width=1 height=1}\n\n', 'Text <!-- old ---> ![O](../output/x.png) <!-- end --> more.\n\n', 'See [the flow](../output/x.png).\n\n', 'It was `../output/x.png`, or ../output/x.png.\n\n', '<!-- why --> ![O](../../output/x.png) <!-- /why -->\n\n']) {
+    for (const shown of ['', '![A](../output/x.png){width=1 height=1}\n\n', 'Text <!-- old ---> ![O](../output/x.png) <!-- end --> more.\n\n', 'See [the flow](../output/x.png).\n\n', 'It was `../output/x.png`, or ../output/x.png.\n\n', '<!-- why --> ![O](../../output/x.png) <!-- /why -->\n\n', '<!-- was --> ![P](../output/x.png) <!-- /was -->\n\n']) {
       const back = await imported(await edited(await exported(shown + 'First.\n\n<!-- old --> ![O](../output/x.png) <!-- /old -->\n\nLast.\n'), (_zip, xml) => join(xml)));
       expect(back.markdown).toBe(shown + 'First.<!-- old ![O](../output/x.png) /old -->\n\nLast.\n');
       expect(back.warnings).toEqual([]);

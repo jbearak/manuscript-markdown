@@ -8289,11 +8289,15 @@ const MOST_HIDDEN_TEXT = 10_000;
 const LINK_RE = /(?<!!)\[[^[\]]*\]\((?:<[^<>\n]*>|[^()\s]*)/g;
 const IMAGE_PATH_RE = /\]\(\s*(?:<([^<>\n]*)>|((?:[^()\s\\]|\\.|\([^()\s]*\))+))|\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|^[ \t>]*\[(?!\^)[^\]\n]+\]:\s*(?:<([^<>\n]*)>|(\S+))/gim;
 
+// A line that starts with a comment, in a quote or a list item too, an HTML
+// block's, which shows no image of Markdown's
+const COMMENT_LINE_RE = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*<!--.*$/gm;
+
 /** The paths of the images in Markdown `text`, or those that look like one,
  *  with their escapes read, as export reads them */
 function imagePathsIn(text: string): Set<string> {
   const decoded = (bytes: string) => { try { return decodeURIComponent(bytes); } catch { return bytes; } };
-  return new Set([...text.replace(LINK_RE, '').matchAll(IMAGE_PATH_RE)]
+  return new Set([...text.replace(COMMENT_LINE_RE, line => line.replaceAll('](', '] (')).replace(LINK_RE, '').matchAll(IMAGE_PATH_RE)]
     .map(match => unescapeAll(match.slice(1).find(path => path !== undefined)!).replace(/(?:%[0-9a-f]{2})+/gi, decoded)));
 }
 
