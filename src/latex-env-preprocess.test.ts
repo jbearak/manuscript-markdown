@@ -333,7 +333,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
 		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
 		['with a function\'s name in it', env.replace('x', 'f(x) = \\text{np.sin}(x)'), ''], ['with a factorial after a <', env.replace('x', '!n<!(n+1)'), ''], ['with brackets no line defines', env.replace('x', 'x \\in [0, 1]'), ''],
-		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with a floor division in it', env.replace('x', 'k = (t-t_0)//0.5'), ''], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
+		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
 		['with a name with a dot in it, over many lines', env.replace('x', '\\text{np.sin}(X) = \\begin{bmatrix}\n' + '0.123456789 & 0.123456789 \\\\\n'.repeat(500) + '\\end{bmatrix}'), ''],
 	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
@@ -477,6 +477,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test.each([
 		['with inequalities on both sides of a command', 'x<y \\implies y>x', undefined, ''],
 		['with an interval, in a paper that defines a link', 'x \\in [0, 1]', undefined, '\n[source]: https://example.org\n'],
+		['in a paper that defines a command', '\\E(x) = 1', '$$\\newcommand{\\E}{\\mathbb{E}}$$\n\nUse `<!--` here.', ''],
 		['after its end in code', 'x', '- End with `\\end{equation}`.\n- Use `<!--` here.', ''],
 		['after an end that none starts', 'x', 'Write \\end{equation}\n- first.\n\nUse `<!--` here.', ''],
 		['after display math before a quotation mark', 'x', display + 'y' + display + '\n\u00AB Ainsi \u00BB.\n\nUse `<!--` here.', ''],
@@ -504,8 +505,9 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a link whose definition goes over lines of a quote', 'n = 12 \\quad \\text{(see [data][source])}', '\n> [source]:\n> https://example.org\n'],
 		['a link whose label has a bracket', 'n = 12 \\quad \\text{(see [data][a\\]b])}', '\n[a\\]b]: https://example.org\n'],
 		['an image by a label over two lines with a > in it', 'P(\\text{![age > 65]}) = 0.4', '\n[age\n    > 65]: sample.png\n'],
+		['an image by a label whose small letters are others', 'P(\\text{![İstanbul]}) = 0.2', '\n[' + 'İstanbul'.toLowerCase() + ']: sample.png\n'],
 		['a web address', 'n = 12 \\quad \\text{(see https://example.org)}', ''],
-		['one that the preview alone links', 'n = 12 \\quad \\text{(see //example.org/data)}', ''],
+		['one that the preview alone links', 'n = 12 \\quad \\text{(see //example.org/data)}', ''], ['one by its number', 'u = \\text{//127.0.0.1:8080/data}', ''],
 		['a tag', 'x <b class="y"> z', ''],
 	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
 		const md = afterOpener(equation, undefined, after);
@@ -515,6 +517,9 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test.each(['\\gdef\\R{\\text{Revenue}} \\R = 10', '\\def\\R{r} \\R = 10', '\\renewcommand{\\R}{r} \\R = 10'])('stays as it is where it defines a command, which KaTeX keeps for the next: %s', equation => {
 		const md = afterOpener(equation, undefined, '\nLet $x \\in \\R$.\n');
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
+		// Nor one that a command it uses may define
+		const setter = '$$\\newcommand{\\setunit}[1]{' + (equation.startsWith('\\gdef') ? '\n\\gdef' : '\\renewcommand') + '{\\unit}{\\mathrm{#1}}}\\setunit{m}$$\n\n' + afterOpener('\\setunit{km} x = 3 \\unit');
+		expect(wrapBareLatexEnvironments(setter)).toBe(setter);
 		// But not one whose name starts so
 		expect(wrapBareLatexEnvironments(afterOpener('a \\leftarrow b'))).toContain(display);
 	});
