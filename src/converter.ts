@@ -15384,7 +15384,10 @@ function isStructuralSentinel(text: string): boolean {
   return start !== undefined && text.length >= start + 3 && text.endsWith('-->') && !/[\n\r\u2028\u2029]/.test(text.slice(start, -3).trimEnd());
 }
 const HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
-const isAuthorComment = (text: string) => HTML_COMMENT_RE.test(text) && !isStructuralSentinel(text) && parseEmbedDirective(text) === null;
+const isAuthorComment = (marked: string) => {
+  const text = marked.replaceAll(INERT_MARK, '');
+  return HTML_COMMENT_RE.test(text) && !isStructuralSentinel(text) && parseEmbedDirective(text) === null;
+};
 
 /**
  * Insert a directive prefix + body into the output array, hoisting the prefix
