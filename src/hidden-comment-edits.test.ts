@@ -618,8 +618,8 @@ describe('a hidden comment', () => {
     // Where Word splits one after a --->, in two or more, its rest is still its
     // own, and a comment after it another
     const paper = 'See <!-- Phase I ---> Phase II. Hide \u200B![Map](m.png) for now. --><!-- end --> below.\n', split = '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">';
-    for (const places of [[' Phase II'], [' Hide'], [' Phase II', ' for now'], ['![Map]', 'now. '], [' for now. --']]) {
-      expect(await edited(paper, undefined, xml => places.reduce((xml, place) => xml.replace(place === ' for now. --' ? '--&gt;\u200B' : place, found => split + found), asBefore(xml)))).toBe(paper);
+    for (const places of [[' Phase II'], [' Hide'], [' Phase II', ' for now'], ['![Map]', 'now. '], [' for now. --'], ['->\u200B'], ['-->\u200B', '->\u200B']]) {
+      expect(await edited(paper, undefined, xml => places.reduce((xml, place) => xml.replace(place === ' for now. --' ? '--&gt;\u200B' : place.replace('>', '&gt;'), found => split + found), asBefore(xml)))).toBe(paper);
     }
   });
 
@@ -638,6 +638,15 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('stays as it is with a hidden line break typed after it', async () => {
+    const papers = ['> [!NOTE]\n> Text.\n>\n> <!-- c -->\n>\n> More.\n', '> Quote.\n>\n> <!-- c -->\n>\n> More.\n', '- a\n\n  > Quote.\n  >\n  > <!-- c -->\n  >\n  > More.\n', '- <!-- c -->\n- b\n', 'One.\n\n<!-- c -->\n\nTwo.\n', 'N[^1]\n\n[^1]: Note.\n\n    <!-- c -->\n\n    More.\n', '> <!-- c --> text <!-- d -->\n>\n> More.\n'];
+    for (const paper of papers) for (const breaks of ['<w:br/>', '<w:br/><w:br/>', '<w:br w:type="page"/>', '<w:br w:type="column"/>']) {
+      const part = paper.startsWith('N') ? 'word/footnotes.xml' : undefined, last = /--&gt;<\/w:t><\/w:r>(?!.*--&gt;<\/w:t><\/w:r>)/s;
+      // In a run of its own, and in the comment's
+      for (const typed of ['--&gt;</w:t></w:r><w:r w:rsidR="00B71234">' + HIDDEN + breaks + '</w:r>', '--&gt;</w:t>' + breaks + '</w:r>']) expect({ paper, typed, markdown: await edited(paper, undefined, xml => xml.replace(last, () => typed), part) }).toEqual({ paper, typed, markdown: paper });
+    }
+  });
+
   test('that opens the paper has a blank line before it where something else comes to', async () => {
     const moved = (text: string) => (xml: string) => { const paragraph = xml.match(/<w:p[ >](?:(?!<\/w:p>)[^])*<\/w:p>/g)!.find(p => p.includes(text))!; return xml.replace(paragraph, '').replace('<w:body>', () => '<w:body>' + paragraph); };
     const paper = '<!-- note -->\n\nIntro.\n\n<!-- methods -->\n\nMethods.\n';
@@ -652,6 +661,8 @@ describe('a hidden comment', () => {
       expect(await edited(paper, undefined, xml => xml.replace(/<w:r>(?:(?!<w:r>)[^])*Methods\.<\/w:t><\/w:r>/, ''), paper.startsWith('N') ? 'word/footnotes.xml' : undefined)).toBe(paper.replace('Methods.', ''));
     }
     expect(await edited('Rates fell.\n\n~~' + include + '~~\n\nThey rose.\n', undefined, xml => xml)).toContain(include);
+    // Nor one alone in a paragraph's text, joined to a comment
+    expect(await edited('<!-- draft -->\n\n~~<!-- include: methods.md -->~~\n\nThey rose.\n', 'include', xml => xml)).toBe(include + '\n\nThey rose.\n');
   });
 
   test('in a block with text between two in a note stays hidden with a space typed before it', async () => {

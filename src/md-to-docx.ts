@@ -1912,10 +1912,11 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
       // One more ZWSP starts one with a number (see annotateHtmlCommentIndices),
+      // or four where it was in a paragraph's text, as in **<!-- c -->**,
       // two more another block of comments, as in a quote, which hides any
       // text outside them too, and three any other, as a file exported before
       // these starts each with one
-      xml += generateHiddenHtmlCommentRun((run.counted ? '\u200B' : run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text)) ? '\u200B\u200B' : '\u200B\u200B\u200B') + holdZeroWidthSpaces(run.text));
+      xml += generateHiddenHtmlCommentRun((run.counted ? run.isBlock ? '\u200B' : '\u200B\u200B\u200B\u200B' : run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text)) ? '\u200B\u200B' : '\u200B\u200B\u200B') + holdZeroWidthSpaces(run.text));
     } else if (run.type === 'image') {
       xml += imageRunXml(run, state, options);
     }
