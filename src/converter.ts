@@ -350,9 +350,10 @@ function withoutHeldLines<T>(write: () => T): T {
   }
 }
 /** What opens a CriticMarkup span or a comment's range in the text of an
- *  equation or a citation, or an environment in a citation's, where it does:
- *  whether it's written so that it can't, or whether one was as it is (see
- *  openersKept, environmentKept, buildMarkdown) */
+ *  equation or a citation, an environment in a citation's or a grid table's
+ *  border in an equation's, where it does: whether it's written so that it
+ *  can't, or whether one was as it is (see openersKept, environmentKept,
+ *  borderKept, buildMarkdown) */
 let spanOpeners = { apart: true, kept: false };
 const SPAN_OPENER_RE = /\\[^]|\{(?=\+\+|--|~~|==|>>|#)/g;
 /** `text`, of an equation or a citation, as it is, for buildMarkdown to
@@ -373,6 +374,13 @@ function openersKept(text: string, apart: string, fence = ''): string {
   if (written === text || spanOpeners.apart) return written;
   spanOpeners.kept = true;
   return text;
+}
+/** Whether `line` of an equation reads as a grid table's border, and stays
+ *  as it is, for buildMarkdown to check that export reads no table there */
+function borderKept(line: string): boolean {
+  if (spanOpeners.apart || !/^ *\+/.test(line)) return false;
+  spanOpeners.kept = true;
+  return true;
 }
 /** Whether `line` of a citation starts with a LaTeX environment, and stays
  *  one, for buildMarkdown to check that export wraps none there */
@@ -979,8 +987,11 @@ interface TextIndex {
   /** Where each > is, which can end a tag a run before leaves open */
   tagEnds: number[];
   /** Where the last citation or equation starts with a > in its source,
-   *  which can end one left open in an attribute's value, or -1 */
+   *  which can end one left open in an attribute's value, or an address in
+   *  <>, or -1 */
   sourceTagEnd?: number;
+  /** The Markdown of a display equation the paragraph goes on in after it */
+  display?: string;
   /** Where each ] and [ of an equation's source is, and each @ that starts
    *  a key, which export's citation reads as it's written, though the index
    *  has the source as no syntax (see indexedText and
@@ -1156,6 +1167,20 @@ export class RunsAfter {
     return this.from <= (this.index.sourceTagEnd ?? -1);
   }
 
+  /** Whether `open`, a tag the run before leaves open, or an address in <>,
+   *  ends at a > in these, as one with its source in it, where they're known
+   *  and near, or else could */
+  endsInSource(open: string): boolean {
+    if (!this.endsValue) return false;
+    let source = '';
+    if (!this.prefix && this.runs) for (let k = this.runs.at; k < this.runs.items.length && source.length < 5_000; k++) {
+      const item = this.runs.items[k];
+      source += item.type === 'text' ? item.text : item.type === 'math' ? '$' + item.latex + '$' : item.type === 'citation' ? '[' + item.pandocKeys.join('; ') + ']' : '\uFFFC';
+    }
+    if (source.length < 5_000 && !this.prefix && this.runs) source += this.index.display ?? '';
+    return !source || source.length >= 5_000 || TAG_OR_ADDRESS_AT_START.test(open + source);
+  }
+
   /** Whether the tag at `start` that `text`, the run before's, leaves open
    *  goes on to its > in these with no delimiters between, where they're
    *  known (see tagWrittenWhole) */
@@ -1260,7 +1285,8 @@ export class RunsAfter {
    *  escapes, whitespace and all, to the first space or / in it, which ends
    *  a host, and a space for anything else, as a tracked change's or a
    *  comment's delimiters, or a highlighted note reference, after its ==,
-   *  at most `limit` characters in all. Where a
+   *  or an inline equation, after its source, at most `limit` characters in
+   *  all. Where a
    *  ~~ that opens a run may be written as a tag, which ends a host (see
    *  resolveEmphasis), as where it runs into the ~~ before it, the Markdown
    *  up to it as well. None where the runs aren't known. A highlight's text
@@ -1301,7 +1327,10 @@ export class RunsAfter {
         // A highlighted note reference's or citation's ==
         const highlighted = !color && (item?.type === 'footnote_ref' || item?.type === 'citation')
           && !!highlightColorOf(item) && revisionsEqual(item.revision, self.revision) && commentSetsEqual(item.commentIds, self.commentIds);
-        end = (highlighted ? '==' : '') + ' ';
+        // And an inline equation's source, whose $ a host can start with
+        const equation = item?.type === 'math' && !item.display && !item.href && !highlightColorOf(item)
+          && revisionsEqual(item.revision, self.revision) && commentSetsEqual(item.commentIds, self.commentIds);
+        end = (highlighted ? '==' : equation ? '$' + item.latex.slice(0, limit) + '$' : '') + ' ';
         break;
       }
       const fmt = formatting(item);
@@ -1485,8 +1514,9 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   // that goes on to its > in runs written with it with no delimiters
   // between, as one Word's runs split, a tag in Word's text as well.
   if ((after?.endsTag || after?.endsValue) && text.includes('<')) {
-    const open = OPEN_TAG_AT_END_RE.exec(text);
-    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*)?$/.test(open[0])) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
+    const open = OPEN_TAG_AT_END_RE.exec(text), address = OPEN_ADDRESS_AT_END_RE.exec(text);
+    if (address && after.endsInSource(address[0])) escaped.add(address.index);
+    if (open && (after.endsTag || /=\s*(?:"[^"]*|'[^']*|[^\s"'=<>`]*)$/.test(open[0]) && (open[0].indexOf('<', 1) !== -1 || after.endsInSource(open[0]))) && (/\s/.test(open[0]) || /^[\s/>]/.test(after.first)) && !after.tagGoesOn(text, open.index)) {
       for (let i = open.index; i < text.length; i++) {
         if (text[i] !== '<' || !/[A-Za-z/]/.test(text[i + 1] ?? '')) continue;
         // But one of a tag that escapeSensitiveHtmlLikeTags writes as
@@ -11250,7 +11280,7 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
   // Export takes a note's definition and a grid table out before it reads
   // the paragraph or a span, the table at any indent a list's text can have
   for (let k = end ? 1 : 0; k < lines.length; k++) {
-    if (linesIn !== 'cell' && startsBeforeParagraphs(lines[k])) lines[k] = (/^ *\+/.test(lines[k]) ? '{}' : '    ') + lines[k];
+    if (linesIn !== 'cell' && startsBeforeParagraphs(lines[k]) && !borderKept(lines[k])) lines[k] = (/^ *\+/.test(lines[k]) ? '{}' : '    ') + lines[k];
   }
   if (inSpan) return lines.join('\n');
   // The lines export's block parse reads: each from a line on through the
@@ -11275,7 +11305,8 @@ function keepLinesInEquation(latex: string, end = '', inSpan = false): string {
     const line = lines[starts[k]];
     // The line before inline math's second can be a table's header with the
     // text before the equation, which isn't known here
-    if (linesIn !== 'cell' && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
+    // Nor can a line of = before a list item's text underline it
+    if (linesIn !== 'cell' && !(end && typeof linesIn === 'object' && linesIn.indent && /^=+[ \t]*$/.test(read(k))) && (endsParagraph(read(k), k + 1 < starts.length ? read(k + 1) : MATH_FENCE)
       || typeof linesIn === 'object' && linesIn.indent && STARTS_LIST_ITEM.test(line)
       || end && k === 1 && TABLE_DELIMITER_ROW.test(read(k)))) lines[starts[k]] = '    ' + line;
   }
@@ -12921,12 +12952,15 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     // but whose source export reads after them, on lines of its own (see
     // displayMathBlock), where a citation from a [ in them ends at a ] in it
     const display = segment[end];
-    if (display?.type === 'math' && isInParagraphMath(display)) readMath(display.latex, text.length + 4, true);
+    // or a tag they leave open at a > in it
+    const inParagraph = display?.type === 'math' && isInParagraphMath(display) ? display.latex : undefined;
+    if (inParagraph !== undefined) readMath(inParagraph, text.length + 4, true);
     const marks = laterEqualsAfter.get(segment);
     let laterEquals = -1;
     for (let k = first; k < end; k++) if (marks?.has(k)) laterEquals = offsets[k + 1 - first];
     const index = indexText(text, new Set(offsets), bracketed, laterEquals, comments);
-    index.sourceTagEnd = sourceTagEnd;
+    index.sourceTagEnd = inParagraph?.includes('>') ? text.length : sourceTagEnd;
+    if (inParagraph?.includes('>')) index.display = '\n' + MATH_FENCE + '\n' + inParagraph + '\n' + MATH_FENCE;
     if (math[']']) index.math = { closers: math[']'], ats: math['@'] ?? [], openers: math['['] ?? [] };
     byEnd.set(end, cached = { length: segment.length, first, offsets, index, items: segment.slice(first, end) });
   }
@@ -12966,8 +13000,8 @@ function indexedText(item: ContentItem): string {
   // A linked note reference's link goes around it, as a link's below
   if (item.type === 'footnote_ref' && item.href) return '[\uFFFC](' + formatHrefForMarkdown(item.href) + ')';
   // A citation's $ and ==, which Markdown has as they are, and which one
-  // before it pairs with
-  if (item.type === 'citation') return '\uFFFC' + item.pandocKeys.join('; ').replace(/[^=$]/g, '\uFFFC');
+  // before it pairs with, but no $ before a letter or digit, as a price's
+  if (item.type === 'citation') return '\uFFFC' + item.pandocKeys.join('; ').replace(/[^=$]|\$(?=\w)/g, '\uFFFC');
   if (item.type !== 'text') return '\uFFFC';
   // A link's text in its brackets, whose ] closes a citation before it
   // and whose URL's $ closes math, even where it's written as its URL
@@ -13491,6 +13525,13 @@ function linkGroup(
     join: combinedSpanJoin(items, afterItem),
   };
 }
+
+/** The start of an address in <> that the text leaves open at its end, a
+ *  URL's or an email's */
+const OPEN_ADDRESS_AT_END_RE = /<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~@-][^\s<>]*$/;
+
+/** A tag or an address in <> as Markdown reads one, with its > */
+const TAG_OR_ADDRESS_AT_START = /^<(?:[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?|[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>/;
 
 /** A tag that the text leaves open at its end, whose quoted values, the
  *  last's unclosed, can hold a < or > */
@@ -18083,7 +18124,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   const { markdown, kept } = writeLines(false);
   if (!kept) return markdown;
   const apart = writeLines(true).markdown;
-  const read = (markdown: string) => texts(markdown).map((text, k) => spanTexts(text) + '\n' + preprocessBlocks(text, k > 0).output.replace(/[\s\\>]+/g, '')).join('\n');
+  const read = (markdown: string) => texts(markdown).map((text, k) => spanTexts(text) + '\n' + preprocessBlocks(text, k > 0).output.replace(/[\s\\>]+|\{\}/g, '')).join('\n');
   return read(markdown) === read(apart) ? markdown : apart;
 }
 

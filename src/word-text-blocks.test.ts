@@ -238,7 +238,7 @@ test('a grid table\'s lines in a change\'s citation or equation stay in it', asy
 });
 
 test('an equation\'s own line that starts as a grid table\'s border does stays as it is', async () => {
-  for (const paper of ['$' + '$\ny = a\n+- b\n$' + '$\n', 'A $a\n+= b$ c.\n']) expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
+  for (const paper of ['$' + '$\ny = a\n+- b\n$' + '$\n', 'A $a\n+= b$ c.\n', '$' + '$\na\n+---+\n$' + '$\n', 'A $a\n+---+$ c.\n', '- A $a\n==\nb$ c\n']) expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
 });
 
 test('a comment with a grid table\'s placeholder of another export is a comment', async () => {
@@ -283,10 +283,17 @@ test('text that leaves a mark open pairs it with none in a citation or an equati
     expect({ paper, open, ...back }).toEqual({ paper, open, markdown: back.markdown, files: [] });
     expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(latex ? /<m:oMath>/ : /ZOTERO_ITEM/);
   }
+  // An attribute's value with no quotes, and an address in <>
+  for (const [open, text] of [['<a x=y', 'z>![S](s.png)'], ['<a x = y', '><img src="s.png">'], ['<http:', '><img src="s.png">'], ['http://', '><img src="s.png">'], ['<b y="<b y="\' s', '"/><img src="s.png">'], ['<mailto:a', '><img src="s.png">'], ['<a', 'b@c.d><img src="s.png">']]) {
+    for (const paper of ['A QQ $x$ c\n', 'A QQ $' + '$x$' + '$ c\n']) {
+      const back = await readsAfter(await edited(await exported(paper), 'word/document.xml', xml => xml.replace('QQ ', () => xmlText(open)).replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + xmlText(text) + '</m:t>')));
+      expect({ open, paper, ...back }).toEqual({ open, paper, markdown: back.markdown, files: [] });
+      expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(/<m:oMath>/);
+    }
+  }
   // But not a < that starts no tag up to one in an equation
-  const paper = 'If x <n and $y > 2$, or p <b [see @a, p. >3].\n';
-  expect((await convertDocx(await exported(paper))).markdown).toContain(paper);
-});
+  for (const paper of ['If x <n and $y > 2$, or p <b [see @a, p. >3].\n', 'A <a title="[see a>b @a] z\n', 'cost $ [@a, p. $3] z\n']) expect((await convertDocx(await exported(paper))).markdown).toContain(paper);
+}, 60_000);
 
 test('an equation in a change with a closer of each span that could hold it stays in it', async () => {
   for (const [paper, latex] of [['A {++$x$++} b\n', 'q % ++}~~} ![S](s.png)'], ['A {--$x$--} b\n', 'q % --}~> ![S](s.png)'], ['A {~~q~>$x$~~} b\n', 'q % ~~}++} ![S](s.png)'], ['{++$$\nx\n$$++}\n\nb\n', 'q % ++}~~} ![S](s.png)'], ['A {=={++$x$++}==}{>>n<<} b\n', '% ++}~~}']]) {
