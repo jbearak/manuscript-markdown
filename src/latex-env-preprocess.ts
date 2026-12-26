@@ -408,10 +408,6 @@ function unusedPair(text: string): string | undefined {
 /** The parse of an environment that isn't math as a paragraph's text, for
  *  what it shows but text, with the web addresses the preview links too */
 const paragraphReader = new MarkdownIt();
-// As the preview and export have it, with no address without its scheme, but
-// for an email's, which has an @, as it searches a text of many in time in
-// their square
-const addresses = new MarkdownIt().linkify.set({ fuzzyLink: false }).add('mailto:', null);
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
@@ -424,8 +420,8 @@ function isPlainText(source: string, isLabel: (label: string) => boolean): boole
 	for (let at = source.indexOf('[^'); at !== -1; at = source.indexOf('[^', at + 2)) if (footnoteRefAt(source, at)) return false;
 	for (const [, label] of source.matchAll(LABEL)) if (label && isLabel(label)) return false;
 	for (const [reference] of source.matchAll(/&(?:#\w+|[a-z]\w*);/gi)) if (unescapeAll(reference) !== reference) return false;
-	// markdown-it links a scheme's after any character but a letter or the like
-	if (source.includes('://') || addresses.test(source) || holdsTag(source)) return false;
+	// A web address, of which the preview and export link none without its scheme
+	if (source.includes('://') || holdsTag(source)) return false;
 	const [{ children }] = paragraphReader.parseInline(source, {});
 	return !!children?.every(({ type }) => /^(?:text|softbreak|hardbreak|(?:em|strong)_(?:open|close))$/.test(type));
 }
@@ -446,7 +442,7 @@ function holdsTag(text: string): boolean {
 const LABEL = /\\[^]|\[((?:[^[\]\\]|\\[^])+)\]/g;
 const DEFINED_LABEL = new RegExp(LABEL.source + ':', 'g');
 // Its label, as each parser compares them, without the > a quote's lines have
-const labelKey = (label: string) => normalizeReference(label.replace(/[\s>]+/g, ' '));
+const labelKey = (label: string) => normalizeReference(label.replace(/\n[\s>]*/g, ' '));
 
 /** Whether `text` may define a link by a label: any that has a : after it,
  *  wherever it is, as each parser finds the definitions of its own blocks. In
@@ -485,7 +481,11 @@ function equationsAfterOpener(text: string, withYaml: Zone[], inNote: boolean): 
 	const opened = withYaml.filter(({ start }) => !text.startsWith('<!--', start)), past = opened.at(-1)?.end ?? 0;
 	const comments = opened.concat(own.filter(({ start }) => start >= past));
 	const inContainer = new Set<number>(), units = exportUnits(text, inlineBlocks, inContainer), found: BareEnvironment[] = [];
-	for (const { start } of contained) inContainer.add(firstEndingAfter(units, start));
+	for (const { start } of contained) {
+		// But in a comment of CriticMarkup's, whose lines aren't export's
+		const k = firstEndingAfter(units, start);
+		if (units[k]?.start <= start) inContainer.add(k);
+	}
 	const isLabel = labelsOf(text, inNote);
 	let next = 0;
 	for (const { start, end } of comments) {

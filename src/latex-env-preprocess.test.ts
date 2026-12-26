@@ -333,7 +333,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
 		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
 		['with a function\'s name in it', env.replace('x', 'f(x) = \\text{np.sin}(x)'), ''], ['with a factorial after a <', env.replace('x', '!n<!(n+1)'), ''], ['with brackets no line defines', env.replace('x', 'x \\in [0, 1]'), ''],
-		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
+		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with a floor division in it', env.replace('x', 'k = (t-t_0)//0.5'), ''], ['with brackets that a label has but for a space', env.replace('x', 'q = P[p>0.05]'), '\n\n[p > 0.05]: results.html'], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
 		['with a name with a dot in it, over many lines', env.replace('x', '\\text{np.sin}(X) = \\begin{bmatrix}\n' + '0.123456789 & 0.123456789 \\\\\n'.repeat(500) + '\\end{bmatrix}'), ''],
 	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
@@ -544,6 +544,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		const time = (n: number) => { const text = 'Use `<!--` here.\n\n\\begin{align*}\n' + '!a_1 &<!b_1 \\\\\n'.repeat(n) + '\\end{align*}\n\n<!-- c -->\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
 		expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
 	}, 60_000);
+
+	test('is wrapped after a table whose comment has a list with samples of one', () => {
+		const md = (equation: string) => '| Syntax | Example {>>Also list\n- `\\begin{equation}`\n- `\\begin{align}`<<} |\n| --- | --- |\n| Comment | `<!--` |\n\n' + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));
+	});
 
 	test('is found in time linear in its equations and link definitions', () => {
 		const time = (n: number) => {
