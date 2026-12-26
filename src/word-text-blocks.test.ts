@@ -197,6 +197,23 @@ test('HTML stored before a table that makes its block an image, or that no mark 
   }
 });
 
+test('HTML stored with a table holds no mark of import\'s own, nor a table around that one', async () => {
+  const docx = await exported('<div>\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n');
+  const stored = async (before: string, after = '\n</div>') => readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/\[&quot;(?:(?!&quot;,).)*&quot;,&quot;(?:(?!&quot;,).)*&quot;,|\["(?:(?!",).)*","(?:(?!",).)*",/, () => '[' + [before, after].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
+  for (const [before, after] of [['<div>\n<{\u0010\u0012}!-- embed: s.csv -->\n'], ['<div>\n{\u0010\u0012}\n![S](s.png)\n'], ['<div>\n{\u0010x\u0012}\n![S](s.png)\n'], ['<div>\n', '\n</div>\n{\u0010\u0012}\n![S](s.png)']]) {
+    const back = await stored(before, after);
+    expect({ before, after, ...back }).toEqual({ before, after, markdown: back.markdown, files: [] });
+  }
+  expect((await stored('<div>\n<table><tr><td>INJECTED</td></tr><tr><td>\n', '\n</td></tr></table>\n</div>')).markdown).not.toContain('INJECTED');
+});
+
+test('many changes over lines are read back in time linear in them', async () => {
+  const paper = Array.from({ length: 4_000 }, () => 'A {++see [see @a, p. 3' + '\nx'.repeat(40) + '] b++} c.\n').join('\n'), docx = await exported(paper);
+  const start = performance.now();
+  await convertDocx(docx);
+  expect(performance.now() - start).toBeLessThan(20_000);
+}, 120_000);
+
 test('HTML around a table comes back without an include in it that found no file, with a warning', async () => {
   const back = await convertDocx(await exported('<div>\n{{< include missing.md >}}\n<table><tr><td>a</td></tr></table>\n<!-- embed: x.csv\n -->\n<p>b</p>\n</div>\n'));
   expect(back.markdown).toMatch(/^<div>\n<table>[^]*<\/table>\n[^]*<p>b<\/p>\n<\/div>\n$/);

@@ -5339,8 +5339,9 @@ function fileDirectiveLines(html: string): [start: number, end: number][] {
  *  by hand could end the block there, and go on with Markdown that the next
  *  export would read. */
 function htmlInTableBlock(before: string, after: string, dropped: string[]): [before: string, after: string] | undefined {
-  before = normalizeNewlines(before);
-  after = normalizeNewlines(after);
+  // No mark of import's own (see REVISION_MARKS_RE), which it takes out later
+  before = normalizeNewlines(withoutNonXmlCharacters(before).text);
+  after = normalizeNewlines(withoutNonXmlCharacters(after).text);
   const html = before + STAND_IN_TABLE + after, table = before.length, rest = table + STAND_IN_TABLE.length;
   const lines = fileDirectiveLines(html);
   if (lines.some(([start, end]) => start < rest && end > table)) return undefined;
@@ -5364,10 +5365,12 @@ function isInTableBlock(before: string, after: string): boolean {
   const html = before + STAND_IN_TABLE + after.trimEnd();
   if (fileDirectiveLines(html).length > 0) return false;
   const blocks = htmlBlocksIn(html);
-  return blocks.length === 1 && blocks[0].start === 0 && blocks[0].end === normalizeNewlines(html).split('\n').length
-    // Not one read as an image, for an <img> it starts with, nor with a
-    // table of its own, which Word wouldn't show
-    && htmlBlockKind(html) === 'tables' && extractHtmlTables(html).filter(table => table.rows.length > 0).length === 1;
+  // Not one read as an image, for an <img> it starts with, nor with a table
+  // of its own, which Word wouldn't show, or one around the table
+  if (blocks.length !== 1 || blocks[0].start !== 0 || blocks[0].end !== normalizeNewlines(html).split('\n').length || htmlBlockKind(html) !== 'tables') return false;
+  const tables = extractHtmlTables(html).filter(table => table.rows.length > 0), alone = extractHtmlTables(STAND_IN_TABLE);
+  return tables.length === 1 && tables[0].rows.length === alone[0].rows.length && tables[0].rows[0].cells.length === alone[0].rows[0].cells.length
+    && tables[0].rows[0].cells[0].runs.map(run => run.text).join('') === alone[0].rows[0].cells[0].runs.map(run => run.text).join('');
 }
 
 /** Each HTML table's HTML before and after it in its block, which Word
@@ -11103,7 +11106,17 @@ function spansHoldMarked(markdown: string, inNote: boolean): boolean {
   return held.every(([start, end]) => {
     while (next < spans.length && spans[next][1] < end) next++;
     return next < spans.length && spans[next][0] <= start;
-  }) && blocksOf(plain, held, inNote) === blocksOf(plain.replace(/\n/g, (end, at: number) => held.some(([from, to]) => from <= at && at < to) ? ' ' : end), [], inNote);
+  }) && blocksOf(plain, held, inNote) === blocksOf(onOneLine(plain, held), [], inNote);
+}
+
+/** `text` with the line ends in `ranges`, in order, as spaces */
+function onOneLine(text: string, ranges: Array<[number, number]>): string {
+  let read = '', at = 0;
+  for (const [from, to] of ranges) {
+    read += text.slice(at, from) + text.slice(from, to).replace(/\n/g, ' ');
+    at = to;
+  }
+  return read + text.slice(at);
 }
 
 /** Markdown as export reads its blocks (see preprocessBlocks), without
