@@ -1247,10 +1247,11 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
  *  line ends are references, which read as they do. */
 function asOneBlock(html: string): string {
   const text = normalizeNewlines(html), cells = cellTextRanges(text);
-  let block = '', first = true, afterBlank = false, at = 0, cell = 0;
+  let block = '', first = true, hasPipe = false, afterBlank = false, at = 0, cell = 0;
   for (const line of text.split('\n')) {
-    const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line) && block.includes('|');
+    const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line) && hasPipe;
     at += line.length + 1;
+    hasPipe ||= first && line.includes('|');
     while (cell < cells.length && cells[cell].end <= end) cell++;
     if (block && cell < cells.length && cells[cell].start <= end && (blank || afterBlank || delimiter)) {
       block += '&#10;' + line;
