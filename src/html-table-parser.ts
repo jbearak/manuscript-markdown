@@ -56,8 +56,6 @@ export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
 export const withoutMarks = (html: string): string => html.replace(/<!--[^]*?(?:-->|$)|[$\\{}\uE000]|~(?=>)/g, mark => (
   mark.startsWith('<!--') ? mark.replace(/[$\\{}\uE000]|~(?=>)/g, inComment => markReference(inComment, '000')) : markReference(mark)));
 const markReference = (mark: string, zeros = '') => '&#' + zeros + mark.charCodeAt(0) + ';';
-/** `html` with those references as the marks they're for */
-export const withMarks = (html: string): string => html.replace(/&#(?:000)?(36|92|123|125|126|57344);/g, (_ref, code: string) => String.fromCharCode(+code));
 const marksInComment = (comment: string) => comment.replace(/&#000(36|92|123|125|126|57344);/g, (_ref, code: string) => String.fromCharCode(+code));
 
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */

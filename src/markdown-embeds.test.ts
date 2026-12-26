@@ -1014,23 +1014,42 @@ test('a section right above a note\'s definition cuts a change over both before 
   }
 });
 
-test.each(['t.csv', 's.md'])('new text and a comment at the end of a block that a change over %s ends with go on the text before it', file => {
-  const { expand } = manuscript({ 's.md': 'Methods.', 't.csv': 'h\n1\n' });
-  const embed = '<!-- embed: ' + file + ' -->', inPlace = expand(embed + '\n').trimEnd(), prose = file === 's.md';
-  const row = '| a |\n| - |\n| 1 |';
-  for (const block of [row, '```\nx\n```', '<table><tr><td>1</td></tr></table>']) {
-    // As the change, highlight or comment is written on the section's text
-    const on = (open: string, close: string, last: string) => (prose ? open + 'Old.' + close + '\n\n' + open + inPlace + last : open + 'Old.' + last + '\n\n' + inPlace) + '\n\n' + block;
-    expect(expand('{~~Old.\n\n' + embed + '\n\n' + block + '~>See B.~~}\n')).toBe(on('{~~', '~>~~}', '~>See B.~~}') + '\n');
-    expect(expand('{++Old.\n\n' + embed + '\n\n' + block + '++}{>>Check.<<}\n')).toBe(on('{++', '++}', '++}{>>Check.<<}') + '\n');
-    expect(expand('{==Old.\n\n' + embed + '\n\n' + block + '\n==}{>>Check.<<}\n')).toBe((prose ? '{#1}Old.\n\n' + inPlace : '{#1}Old.') + '{/1}{#1>>Check.<<}\n\n' + (prose ? '' : inPlace + '\n\n') + block + '\n\n');
+test('a change over a table stays as it is where a block other than a paragraph would take in what goes on after one of its marks', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' });
+  const embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  const ends = ['| a |\n| - |\n| 1 |', 'a | b\n- | -\n1 | 2', '```\nx\n```', '<table><tr><td>1</td></tr></table>'];
+  for (const block of ends) for (const start of ['Old.\n\n', '\n\n']) {
+    for (const paper of [
+      '{~~' + start + embed + '\n\n' + block + '~>See B.~~}\n', '{~~' + start + block + '~>See B.\n\n' + embed + '\n\nC.~~}\n',
+      '{++' + start + embed + '\n\n' + block + '++}{>>Check.<<}\n', '{==' + start + embed + '\n\n' + block + '==}{>>Check.<<}\n', '{++' + start + embed + '\n\n' + block + '++} Then more.\n',
+      'A {++' + ends[1] + '\n\n' + embed + '\n++}\n',
+    ]) expect(expand(paper)).toBe(paper.replace(embed, table));
   }
+  // Nor where they're on the next line, but for a comment after a fence
+  for (const last of ['~>\nSee B.~~}', '\n~>See B.~~}']) for (const block of ends.filter(block => !block.endsWith('`'))) {
+    const paper = '{~~Old.\n\n' + embed + '\n\n' + block + last + '\n';
+    expect(expand(paper)).toBe(paper.replace(embed, table));
+  }
+  expect(expand('{==Old.\n\n' + embed + '\n\n' + ends[0] + '\n==}{>>Check.<<}\n')).toBe('{==Old.\n\n' + table + '\n\n' + ends[0] + '\n==}{>>Check.<<}\n');
+  // Another change in the paper still goes on its text
+  expect(expand('{++A.\n\n' + embed + '\n\nB.++}\n\n{++C.\n\n' + embed + '\n\n' + ends[0] + '++} D.\n')).toBe('{++A.++}\n\n' + table + '\n\n{++B.++}\n\n{++C.\n\n' + table.replace('"0"', '"1"') + '\n\n' + ends[0] + '++} D.\n');
 });
 
-test('a table in a comment has its marks as its file has them', () => {
-  const { expand } = manuscript({ 't.csv': 'Cost\n$5 {x}\n' });
-  expect(expand('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n')).toContain('<td>$5 {x}</td>');
-  expect(expand('R.\n\n<!-- embed: t.csv -->\n')).toContain('<td>&#36;5 &#123;x&#125;</td>');
+test('a change over a table goes on the text around it where a block starts right after a mark of its or ends right before one', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' });
+  const embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd(), row = '| a |\n| - |\n| 1 |';
+  expect(expand('{++' + row + '\n\n' + embed + '\n\nB.++}\n')).toBe(row + '\n\n' + table + '\n\n{++B.++}\n');
+  expect(expand('{++A.\n\n' + embed + '\n\n' + row + '++}\n')).toBe('{++A.++}\n\n' + table + '\n\n' + row + '\n');
+  expect(expand('{~~A.\n\n' + embed + '\n~>' + row + '~~}\n')).toBe('{~~A.~>~~}\n\n' + table + '\n\n' + row + '\n');
+  expect(expand('{==A.\n\n' + embed + '\n==}{>>Check.<<}\n')).toBe('{#1}A.{/1}\n\n' + table + '\n\n{#1>>Check.<<}\n');
+});
+
+test('an embedded table in a comment stays its directive, which the comment shows', async () => {
+  const { expand, export: exported } = manuscript({ 't.csv': 'Cost\n$5 {x}\n', 's.md': 'Sec.{>>Or\n\n<!-- embed: t.csv -->\n\nthis?<<}\n' });
+  for (const paper of ['R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n', '{~~Old $x$.{>>For\n\n<!-- embed: t.csv -->\n<<}~>New.~~}\n', '{#1}R.{/1}\n\n{#1>>For\n\n<!-- embed: t.csv -->\n<<}\n']) expect(expand(paper)).toBe(paper);
+  expect(expand('<!-- embed: s.md -->\n')).toContain('Sec.{>>Or\n\n<!-- embed: t.csv -->\n\nthis?<<}');
+  const { docx } = await exported('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n');
+  expect((await convertDocx(docx)).markdown.replace('\u200b', '')).toBe('R.{>>For\n\n<!-- embed: t.csv -->\n\nKeep?<<}\n');
 });
 
 test('a substitution over a note with a ~> in its code replaces the text it did', async () => {
