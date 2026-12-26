@@ -807,16 +807,25 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
   // And where another field in the paper goes plain
   const both = await edited(await exported(paper + '\nThen $x$ now.\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">a\n&lt;!-- embed: s.csv --&gt;\nb</m:t>'));
-  expect((await convertDocx(both)).markdown).toBe(paper + '\nThen $a <!-- embed: s.csv --> b$ now.\n');
+  const escaped = paper.replace('($', () => '(\\$').replace('US$', () => 'US\\$');
+  expect((await convertDocx(both)).markdown).toBe(escaped + '\nThen $a <!-- embed: s.csv --> b$ now.\n');
   // Or where the citation's own text ends its paragraph, which goes on a line
   for (const [suffix, plain] of [['\\n\\n# Head', ' # Head'], ['\\n\\n&lt;!-- embed: s.csv --&gt;\\n\\nmore', ' <!-- embed: s.csv --> more']]) {
     const broken = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('at $5 per day&quot;', () => 'at $5 per day' + suffix + '&quot;'));
-    expect((await convertDocx(broken)).markdown).toBe(paper.replace('per day]', () => 'per day' + plain + ']'));
+    expect((await convertDocx(broken)).markdown).toBe(escaped.replace('per day]', () => 'per day' + plain + ']'));
   }
   // Nor does it hide an image between its $ and the one before it
   for (const [before, after] of [['![Map](s.png) ', ''], ['', ' and ![Map](s.png)']]) {
     const map = paper.replace('[@a', () => before + '[@a').replace('per day]', () => 'per day]' + after);
     expect((await convertDocx(await exported(map))).markdown).toBe(map);
+  }
+  // Nor do the $ of the text's, where one hides them, once another field is odd
+  const map = 'Costs (\\$/day) from [@a, p. 3, in US$] and ![Map](s.png) are\n' + MATH + '\nC=5d\n' + MATH;
+  for (const odd of ['a\n\nb', 'a\n- b', 'a\n&lt;!-- embed: s.csv --&gt;\nb']) {
+    const typed = await edited(await exported(map + ' in US$.\n\nThen we set $Z$ here.\n'), 'word/document.xml', xml => xml.replace('<m:t>Z</m:t>', () => '<m:t xml:space="preserve">' + odd + '</m:t>'));
+    const { markdown, files } = await readsAfter(typed);
+    expect(markdown).toBe(map + '&#32;in US\\$.\n\nThen we set $' + odd.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ') + '$ here.\n');
+    expect(files).toEqual(['Image not found: s.png']);
   }
   // Whatever the amount, or where its $ and one in the text hide the citation
   for (const [text, amount] of [['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'at $5/day'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'p. US$5–10'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'in A$5k'], ['Costs ($/day) use [@a, AMOUNT] and ![Map](s.png), so', 'at $5–$10']]) {
@@ -833,7 +842,7 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
     expect(files).toEqual([]);
   }
   // Nor where a $ in the text pairs with a later one whatever the citation has
-  const costs = 'With costs in $\n' + MATH + '\nC = 0.05 p\n' + MATH + '&#32;[@a, p. 3 (A$)][\\$5 in @a]shows in US$\n';
+  const costs = 'With costs in \\$\n' + MATH + '\nC = 0.05 p\n' + MATH + '&#32;[@a, p. 3 (A$)][\\$5 in @a]shows in US\\$\n';
   expect((await convertDocx(await exported('With costs in \\$\n' + MATH + '\nC = 0.05 p\n' + MATH + '\n[@a, p. 3 (A$)][$5 in @a]shows in US$\n'))).markdown).toBe(costs);
 });
 

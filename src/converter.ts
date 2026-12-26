@@ -1725,7 +1725,7 @@ function escapeMarkdownChars(text: string, lineStart = false, after?: RunsAfter,
   for (let i = text.length - 1; i >= 0; i--) {
     if (text[i] !== '$') continue;
     if (!keys.has(i) && !inTag.has(i) && !escaped.has(i)) {
-      if (text[i - 1] === '$' || text[i + 1] === '$') {
+      if (escapesDollars || text[i - 1] === '$' || text[i + 1] === '$') {
         escaped.add(i);
       } else {
         afterText ??= after ? after.dollars() : '';
@@ -5304,7 +5304,7 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
 
 /** The start of an image, a chart or a video in HTML, or a tag with an address
  *  or a label in it, as a link around an icon has */
-const MEDIA_TAG_RE = /<(?:(?:img|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?:href|src|data(?:-[\w-]+)?|aria-label|alt|title|value)\s*=\s*["']?[^\s"'>])/i;
+const MEDIA_TAG_RE = /<(?:(?:ima?ge?|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?:href|src|data(?:-[\w-]+)?|aria-label|alt|title|value)\s*=\s*["']?[^\s"'>])/i;
 
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
@@ -17951,8 +17951,8 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
  *  character, and a backtick, and in a citation a quote and a >, as the curly
  *  one and a ›; and where it's 3, in an equation's own tracked changes, which
  *  2 leaves as they are, without their credits, and with a citation's dollar
- *  signs as fullwidth ones. Or they stay as they are (`keepsDollars`) */
-function plainFieldText(text: string, math: boolean, plain: number, keepsDollars = false): string {
+ *  signs as fullwidth ones */
+function plainFieldText(text: string, math: boolean, plain: number): string {
   if (math) {
     // A comment in a change, or in the old text of a substitution, ends in
     // it, as export reads each apart (see splitCriticMarkupInMath)
@@ -17972,7 +17972,7 @@ function plainFieldText(text: string, math: boolean, plain: number, keepsDollars
     // Only in a mark, as a locator can hold any of these. A \ before its $
     // would show. A space after one, but an amount's, as $5, has it start no
     // equation, though it can still end one, unlike a fullwidth one
-    : text.replace(/`/g, '\u2018').replace(plain === 2 ? /\\[^]|\$(?=\S)(?!\d[\d,.]*(?:\s|$))/g : /\\[^]|\$/g, mark => mark !== '$' || keepsDollars ? mark : plain === 2 ? '$ ' : '\uFF04')
+    : text.replace(/`/g, '\u2018').replace(plain === 2 ? /\\[^]|\$(?=\S)(?!\d[\d,.]*(?:\s|$))/g : /\\[^]|\$/g, mark => mark !== '$' ? mark : plain === 2 ? '$ ' : '\uFF04')
       .replace(/<(?=[A-Za-z!?/<{])|!(?=\[)|\](?=\S)|\{(?=[-+=~>#{/@<%])|:(?=\/)|[-+>](?=\})|[=~](?=[=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
   let out = '', from = 0;
   // `line` up to `start` apart, then to `end` as it is, or without that
@@ -18057,6 +18057,11 @@ function fieldsRead(markdown: string, breaks = false): { shown: string; blocks: 
 }
 
 const fieldKey = (text: string) => text.replace(/[\s{}\\[\]]+/g, '');
+
+/** Whether each $ of the text's is escaped, not just one that would open math
+ *  in its own text, as one can pair with a $ in a citation or an equation
+ *  after it (see buildMarkdown) */
+let escapesDollars = false;
 
 /** The Markdown of a document's content, its body and notes, as import
  *  writes it. Each paragraph that takes a form main doesn't write (see
@@ -18146,56 +18151,51 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);
     }
   };
+  /** The Markdown in which as many of the fields as can read as themselves, and
+   *  the paper as `expected`, which has nothing odd in them */
+  const settled = (expected: ReturnType<typeof fieldsRead>): string => {
+    for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
+      allPlain = '';
+      const all = settle(fields, expected);
+      if (all !== undefined) return all;
+      // Some may be where export reads no equation or citation, whatever is in
+      // it, as in a cell of an HTML table, or where it reads none with a prefix, as
+      // before a link. Those go as they are, or else plain, where that brings in
+      // no file and ends no block, and the others are read with them so
+      const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
+      if (lost.size > 0) for (const level of [0, 1, 3]) {
+        for (const field of lost) plain.set(field, Math.min(level, most(field)));
+        const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
+        const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
+        if (markdown !== undefined) return markdown;
+      }
+    }
+    // Else the paper reads otherwise for something else, so all go as they are,
+    // if they bring no file in
+    return asTheyAre ?? allPlain;
+  };
   for (const field of fields) plain.set(field, 0);
   const written = writeWith(form), asWritten = fieldsRead(written, options?.breaks);
-  let expected = readWith(field => standIn(field));
+  let expected = readWith(standIn);
   if (isSame(asWritten, expected)) return written;
-  // One that reads as none with nothing odd in it can as it is, or plainer, as
-  // where its $5 is all that keeps a $ before it from the next. So it goes in
-  // the first of those forms that reads as it, and the paper it's compared
-  // with has it so too
-  const hidden = new Set(lostOf(fields, standIn)), own = new Map<OddField, number>();
-  // What the paper reads as with those plain but for their dollar signs, so
-  // none names a file or ends a block, as where they read as none, an image
-  // between two $ is part of an equation
-  const apart = hidden.size === 0 ? expected : readWith(field => hidden.has(field) ? field.text.map(part => plainFieldText(part, field.item.type === 'math', 2, true)) : standIn(field));
-  for (let level = 0; level < 3; level++) {
-    const left = [...hidden].filter(field => !own.has(field) && !isTracked.has(field));
-    if (left.length === 0) break;
-    const form = (field: OddField) => hidden.has(field) ? plainText(field, own.get(field) ?? level) : standIn(field);
-    // Nor one that takes a file in, as an <!-- embed: --> on a line of its own
-    if (readWith(form).files !== apart.files) continue;
-    const lost = new Set(lostOf(left, form));
-    for (const field of left) if (!lost.has(field)) own.set(field, level);
-  }
-  for (const [field, level] of own) plain.set(field, level);
-  const rest = fields.filter(field => !own.has(field));
-  const withOwn = (form: (field: OddField) => string[]) => (field: OddField) => own.has(field) ? plainText(field, own.get(field)!) : form(field);
-  if (own.size > 0) expected = readWith(withOwn(standIn));
-  // Where one reads as none even with nothing odd in it, as after a $ in the
-  // text that pairs with one past it, the paper it's compared with can be the
-  // one that reads wrong, so another than main writes has to read more of them
-  const isUnsure = hidden.size > own.size && asWritten.files === apart.files && asWritten.blocks === apart.blocks;
-  const orWritten = (markdown: string) => isUnsure && lostOf(fields, field => field.text).length <= lostOf(fields, form).length ? written : markdown;
-  for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
-    allPlain = '';
-    const settled = settle(rest, expected);
-    if (settled !== undefined) return orWritten(settled);
-    // Some may be where export reads no equation or citation, whatever is in
-    // it, as in a cell of an HTML table, or where it reads none with a prefix, as
-    // before a link. Those go as they are, or else plain, where that brings in
-    // no file and ends no block, and the others are read with them so
-    const lost = new Set([...lostOf(rest, withOwn(standIn)), ...lostOf(rest, form)]), others = rest.filter(field => !lost.has(field)), themselves = new Set(others);
-    if (lost.size > 0) for (const level of [0, 1, 3]) {
-      for (const field of rest) if (!themselves.has(field)) plain.set(field, Math.min(level, most(field)));
-      const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
-      const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
-      if (markdown !== undefined) return orWritten(markdown);
+  // Where one reads as none even with nothing odd in it, a $ of the text's can
+  // pair with one past it, so the paper it's compared with reads wrong itself.
+  // Then each $ of the text's is escaped, where that has more of them read, but
+  // where the paper as main writes it reads so, as one whose $5 keeps a $
+  // before it apart from the next
+  const hidden = lostOf(fields, standIn).length;
+  try {
+    if (hidden > 0) {
+      escapesDollars = true;
+      if (lostOf(fields, standIn).length < hidden) {
+        expected = readWith(standIn);
+        if (isSame(asWritten, expected)) return written;
+      } else escapesDollars = false;
     }
+    return settled(expected);
+  } finally {
+    escapesDollars = false;
   }
-  // Else the paper reads otherwise for something else, so all go as they are,
-  // if they bring no file in
-  return asTheyAre ?? (isUnsure ? written : allPlain);
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
