@@ -9,6 +9,7 @@ import fc from 'fast-check';
 import JSZip from 'jszip';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
+import { withoutHiddenStarts } from './test-helpers';
 
 /** A run Word shows, a line break, a hidden run of comments, which Word
  *  may have split into runs side by side at `cuts`, or an equation, whose
@@ -87,7 +88,7 @@ async function whatWordShows(docx: Uint8Array): Promise<string> {
  *  comment in a paragraph's text can't keep */
 async function whatWordHides(docx: Uint8Array): Promise<string> {
   let out = '';
-  for (const [run] of (await bodyOf(docx)).matchAll(/<w:r[ >][\s\S]*?<\/w:r>/g)) {
+  for (const [run] of withoutHiddenStarts(await bodyOf(docx)).matchAll(/<w:r[ >][\s\S]*?<\/w:r>/g)) {
     if (hiddenRPr.test(run)) for (const [, t] of run.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>|<w:br\/>/g)) out += t ?? '\n';
   }
   return out.replace(/[ \t​]/g, '').replace(/\n+(?=&lt;!--)|(?<=--&gt;)\n+/g, '').replace(/\n{2,}/g, '\n');

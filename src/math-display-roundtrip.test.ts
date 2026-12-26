@@ -7,6 +7,7 @@ import { convertDocx } from './converter';
 import { latexToOmml } from './latex-to-omml';
 import { ommlToLatex } from './omml';
 import { roundTrip, parserOptions } from './test-omml-helpers';
+import { withoutHiddenStarts } from './test-helpers';
 import { xmlParser } from './xml-parser';
 
 const repoRoot = join(__dirname, '..');
@@ -203,7 +204,7 @@ describe('display math in a heading', () => {
   // Each of Word's paragraphs, by its style and its text, with each display
   // equation as [equation] and each inline one as [math]
   const paragraphs = async (md: string) => {
-    const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
+    const xml = withoutHiddenStarts(await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string'));
     return (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []).map(p => {
       const marked = p.replace(/<m:oMathPara>[\s\S]*?<\/m:oMathPara>/g, '<w:t>[equation]</w:t>').replace(/<m:oMath>[\s\S]*?<\/m:oMath>/g, '<w:t>[math]</w:t>');
       return (/<w:pStyle w:val="([^"]*)"/.exec(p)?.[1] ?? '') + ': ' + [...marked.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(m => m[1]).join('');
@@ -376,7 +377,7 @@ describe('display math in a paragraph after a line break, a space or a comment',
   // [break], each display equation as [equation] and each hidden run, as a
   // comment's, as [hidden]
   const word = async (md: string) => {
-    const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
+    const xml = withoutHiddenStarts(await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string'));
     return (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []).map(p => [...p.matchAll(/<w:r[ >][\s\S]*?<\/w:r>|<m:oMathPara>[\s\S]*?<\/m:oMathPara>/g)]
       .map(([run]) => run.startsWith('<m:oMathPara>') ? '[equation]' : run.includes('<w:vanish/>') ? '[hidden]'
         : run.replace(/<w:br\/>/g, '<w:t>[break]</w:t>').match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g)?.map(t => t.replace(/<[^>]*>/g, '')).join('') ?? '').join(''))
@@ -459,7 +460,7 @@ describe('a tracked display equation in its paragraph', () => {
   // [math], an insertion as {+...+}, a deletion as {-...-} and a comment's
   // range as {c...c}
   const paragraphs = async (md: string) => {
-    const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
+    const xml = withoutHiddenStarts(await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string'));
     const body = xml.slice(xml.indexOf('<w:body>'), xml.indexOf('<w:sectPr'));
     return (body.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []).map(p => (/<w:pStyle w:val="([^"]*)"/.exec(p)?.[1] ?? '') + ': ' + p
       .replace(/<w:pPr>[\s\S]*?<\/w:pPr>/g, '')
@@ -663,7 +664,7 @@ describe('environments with no OMML form', () => {
   const fence = '$'.repeat(2);
   const roundTrip = async (md: string) => stripFrontmatter((await convertDocx((await convertMdToDocx(md)).docx)).markdown).trim();
   const equations = async (md: string) => {
-    const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
+    const xml = withoutHiddenStarts(await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string'));
     return xml.match(/<m:oMath>[\s\S]*?<\/m:oMath>/g) ?? [];
   };
   const wordText = (omml: string[]) => omml.map(math => [...math.matchAll(/<m:t[^>]*>([^<]*)<\/m:t>/g)].map(m => m[1]).join('')).join('');
@@ -763,7 +764,7 @@ describe("the line ends at a display equation's fences", () => {
   const fence = '$'.repeat(2);
   const roundTrip = async (md: string) => stripFrontmatter((await convertDocx((await convertMdToDocx(md)).docx)).markdown);
   const equations = async (md: string) => {
-    const xml = await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string');
+    const xml = withoutHiddenStarts(await (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/document.xml')!.async('string'));
     return xml.match(/<m:oMathPara>[\s\S]*?<\/m:oMathPara>/g) ?? [];
   };
   const lineFeeds = (omml: string[]) => omml.join('').match(/<m:t(?: [^>]*)?>\n<\/m:t>/g)?.length ?? 0;

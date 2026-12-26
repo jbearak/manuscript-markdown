@@ -4,7 +4,7 @@ import { XMLValidator } from 'fast-xml-parser';
 import { convertMdToDocx, parseMd } from './md-to-docx';
 import { convertDocx } from './converter';
 import { preprocessCriticMarkup } from './critic-markup';
-import { createMarkdownItWithPlugin, renderWithPlugin } from './test-helpers';
+import { createMarkdownItWithPlugin, renderWithPlugin, withoutHiddenStarts } from './test-helpers';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { xmlAttributeValue } from './xml-parser';
 
@@ -653,7 +653,7 @@ describe('CriticMarkup\'s openers in an equation, and the breaks no rule reads',
   const span = ' {++one\n\ntwo $\\alpha$ three++}';
   async function exported(md: string): Promise<{ paragraphs: string[]; equations: number; revisions: number; placeholder: boolean; markdown: string }> {
     const { docx } = await convertMdToDocx(md);
-    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
+    const xml = withoutHiddenStarts(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'));
     const body = xml.slice(xml.indexOf('<w:body>'), xml.indexOf('<w:sectPr'));
     const paragraphs = (body.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? [])
       .map(p => (p.match(/<(?:w|m):t(?: [^>]*)?>[^<]*<\/(?:w|m):t>/g) ?? []).map(t => t.replace(/<[^>]+>/g, '')).join(''));
