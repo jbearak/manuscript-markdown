@@ -4,23 +4,14 @@ Manuscript Markdown is for papers whose coauthors work in Word. You write in Mar
 
 The big difference is that it doesn't run code. Your analysis is an R script that saves its results to a file. Your paper is a plain `.md` file that reads them.
 
-Before you start, [install VS Code and the extension](../intro.md#installing-vs-code).
+Before you start, [install VS Code and the extension](../intro.md#installing-vs-code) and run `install.packages("yaml")` in R.
 
 ## Your first number
 
-Save this as `analysis.R` in a new folder and run it from there. It uses birth weight data that comes with R. The last lines save what the paper needs.
+Save this as `analysis.R` in a new folder and run it from there. It counts the births in a data set that comes with R.
 
 ```r
-fit <- lm(bwt ~ smoke + age, data = MASS::birthwt)
-ci <- confint(fit)["smoke", ]
-difference <- sprintf("%.0f g (95%% CI %.0f to %.0f)",
-                      coef(fit)["smoke"], ci[1], ci[2])
-
-yaml::write_yaml(list(
-  births = nobs(fit),
-  smoked = mean(MASS::birthwt$smoke),
-  difference = difference
-), "results.yml")
+yaml::write_yaml(list(births = nrow(MASS::birthwt)), "results.yml")
 ```
 
 Save this as `paper.md` in the same folder.
@@ -30,21 +21,45 @@ Save this as `paper.md` in the same folder.
 values: results.yml
 ---
 
-We studied {{< var births >}} births. Of the mothers,
-{{< var smoked style=percent digits=1 >}} smoked during pregnancy. After
-adjustment for age, this was associated with a difference in birth weight
-of {{< var difference >}}.
+We studied {{< var births >}} births.
 ```
 
 Press `Ctrl+K V` (`Cmd+K V` on Mac). The preview reads:
 
-> We studied 189 births. Of the mothers, 39.2% smoked during pregnancy. After adjustment for age, this was associated with a difference in birth weight of -278 g (95% CI -489 to -67).
-
-Check it against `coef(fit)` and `confint(fit)` in R. In `paper.md`, hover over a shortcode to see which file and name it read.
+> We studied 189 births.
 
 There's no render step. The preview updates when you edit the text or rerun the script. For Word, click the document icon in the editor toolbar and choose **Export to Word**. From a terminal, use [`manuscript-markdown paper.md`](../cli.md).
 
-You can format a result in R, like `difference`, or in the paper, like `smoked`. Quarto's `var` takes no options, but here `style=percent digits=1` turns the saved 0.3915 into 39.2%. The [R guide](values-r.md) formats estimates, intervals and p-values straight from a `broom::tidy()` table.
+## Add a result from a model
+
+Each number is another entry in the list. This version of the script saves a coefficient too.
+
+```r
+fit <- lm(bwt ~ smoke + age, data = MASS::birthwt)
+
+yaml::write_yaml(list(
+  births = nobs(fit),
+  difference = coef(fit)[["smoke"]]
+), "results.yml")
+```
+
+Use both in the paper.
+
+```markdown
+---
+values: results.yml
+---
+
+We studied {{< var births >}} births. After adjustment for age, smoking
+during pregnancy was associated with a difference in birth weight of
+{{< var difference digits=0 >}} g.
+```
+
+> We studied 189 births. After adjustment for age, smoking during pregnancy was associated with a difference in birth weight of -278 g.
+
+Check them against `nobs(fit)` and `coef(fit)` in R. In `paper.md`, hover over a shortcode to see which file and name it read.
+
+Quarto's `var` takes no options, but here `digits=0` rounds the saved -278.356, and [others](../values.md#shortcode-options) write percentages and p-values. For confidence intervals, save a `broom::tidy()` table as in the [R guide](values-r.md), or save the finished phrase from R and use it as it is.
 
 ## What you already know
 
@@ -104,10 +119,12 @@ This is what's new. A returned Word file becomes Markdown again, so you can see 
 Tracked changes and comments arrive as markup in the text: `{++added++}`, `{--deleted--}`, `{~~old~>new~~}` and `{>>a comment<<}`. Numbers your coauthor left alone come back as shortcodes. If they typed over one, you see both:
 
 ```markdown
-{~~{{< var difference >}}~>-300 g (95% CI -489 to -67)~~}
+{~~{{< var difference digits=0 >}}~>-300~~}
 ```
 
 Check it against R. If the old number is right, there's nothing to change. If theirs is, fix the script and rerun it.
+
+Suppose they changed "associated with" to "linked to", and you've rerun the script since sending the draft. Make the same change to the words in `paper.md` and leave the shortcode alone. The paper then has their wording and your new number.
 
 [Review a draft with a Word coauthor](review.md) covers replies, shared bibliographies and papers split into several files.
 

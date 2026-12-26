@@ -1,4 +1,4 @@
-webuse lbw, clear
+webuse lbw
 
 putexcel set results.xlsx, replace
 regress bwt smoke age

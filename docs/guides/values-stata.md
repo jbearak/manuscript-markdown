@@ -9,7 +9,7 @@ Before you start, [install VS Code and the extension](../intro.md#installing-vs-
 This do-file uses one of Stata's example data sets. Save it as `analysis.do` in a new folder and run it from there.
 
 ```stata
-webuse lbw, clear
+webuse lbw
 
 putexcel set results.xlsx, replace
 regress bwt smoke age
@@ -63,7 +63,7 @@ That's all of it. For your own paper, put the first `putexcel` line before your 
 
 Type `{{< var` and a space to pick from everything in your file. A factor variable such as `i.smoke` has a column for each level, such as `1.smoke`.
 
-**Your own wording.** Describe it once at the top of the paper, then use it for any row.
+**Your own wording.** Describe it once at the top of the paper, then use it for any variable.
 
 ```yaml
 values: results.xlsx
