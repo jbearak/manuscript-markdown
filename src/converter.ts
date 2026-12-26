@@ -19101,10 +19101,15 @@ function buildMarkdownOnce(
   const htmlCommentAfterGaps = options?.htmlCommentAfterGaps;
   let htmlCommentIndex = 0;
   // The number of each comment export numbered, as an edit in Word can move
-  // or copy one, or join it to text
+  // or copy one, or join it to text, and those that have one, as any other
+  // that's a paragraph of its own takes the next, where none has that
+  const numbered = new Set<number>();
   if (options?.htmlCommentKeys) {
     const counted = mergedContent.flatMap(item => item.type === 'html_comment' && item.counted ? [item] : []);
-    commentNumbers(counted.map(({ text }) => commentKey(text)), options.htmlCommentKeys).forEach((number, k) => { counted[k].number = number; });
+    commentNumbers(counted.map(({ text }) => commentKey(text)), options.htmlCommentKeys).forEach((number, k) => {
+      counted[k].number = number;
+      if (number) numbered.add(number.number);
+    });
   }
   let lastRenderedHtmlCommentIndex: number | undefined;
   // Whether that comment went in ID syntax, a paragraph (see where it is set)
@@ -20438,7 +20443,8 @@ function buildMarkdownOnce(
       // one's after, but not of one moved or copied there, unless all are.
       // In a file exported before their texts were stored, by their count
       const numbers = items.flatMap(entry => entry.type === 'html_comment' && entry.number ? [entry.number] : []), own = numbers.filter(({ isMoved }) => !isMoved);
-      const [firstNumber, lastNumber] = options?.htmlCommentKeys ? [(own[0] ?? numbers[0])?.number, (own.length > 0 ? own : numbers.slice(0, 1)).at(-1)?.number] : [htmlCommentIndex, htmlCommentIndex];
+      const next = options?.htmlCommentKeys && numbered.has(htmlCommentIndex) ? undefined : htmlCommentIndex;
+      const firstNumber = (own[0] ?? numbers[0])?.number ?? next, lastNumber = (own.length > 0 ? own : numbers.slice(0, 1)).at(-1)?.number ?? next;
       const storedGap = counted && firstNumber !== undefined ? htmlCommentGaps?.get(firstNumber) : undefined;
       // A blank line, where export stored none
       if (output.length === 0) documentStartCommentGap = storedGap ?? 1;
@@ -20487,7 +20493,7 @@ function buildMarkdownOnce(
       }
       if (counted) {
         lastRenderedHtmlCommentIndex = lastNumber ?? -1;
-        htmlCommentIndex++;
+        if (own.length > 0 || firstNumber === next) htmlCommentIndex = (lastNumber ?? htmlCommentIndex) + 1;
       }
     }
     if (paragraphHeading) {
