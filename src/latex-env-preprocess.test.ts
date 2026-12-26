@@ -289,6 +289,10 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md(''))).toBe(md(display));
 		const critic = 'It costs $5.\n\nOne <!-- {++ --> here.\n\nThen {++new++} word.\n\nWrite `<!--` first.\n\n' + env + '\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(critic)).toBe(critic);
+		// Whose fence, out of a change over a blank line, the preview reads in
+		// the text CriticMarkup's step leaves
+		const span = (fence: string) => 'Old {--text.\n\n' + display + '\na = b--}\n' + display + '\n\nWrite `<!--` first.\n\n' + env + '\n\n<!-- c -->\n\n' + fence + '\\begin{equation}b\\end{equation}' + fence + ', b.\n\n# Methods\n';
+		expect(wrapBareLatexEnvironments(span(''))).toBe(span(display));
 		expect(wrapBareLatexEnvironments(critic.replace('$5', '5'))).toBe(critic.replace('$5', '5').replace(env, () => display + env + display));
 	});
 

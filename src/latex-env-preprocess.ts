@@ -347,27 +347,25 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	const others = added.filter(({ start }) => !hidden.has(start));
 	if (text.includes(FENCE_MARK) || others.length !== replacements.length || others.length + hidden.size !== added.length
 		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
-	const before = withReplacements(text, replacements), after = withReplacements(text, added);
 	const fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
 	const marked = withReplacements(text, added.map(wrap => {
 		if (!hidden.has(wrap.start)) return wrap;
 		const open = wrap.replacement.indexOf(fence);
 		return { ...wrap, replacement: wrap.replacement.slice(0, open) + opening + wrap.replacement.slice(open + 2, -2) + closing };
 	}));
-	if (preprocessCriticMarkupWithLines(marked).output.split(opening).join('').split(closing).join('') !== preprocessCriticMarkupWithLines(before).output) return false;
-	// None collapses a line, so the lines are the same
+	const read = (output: string) => preprocessCriticMarkupWithLines(output).output;
+	const before = read(withReplacements(text, replacements)), after = read(marked);
+	if (after.split(opening).join('').split(closing).join('') !== before) return false;
+	// The preview reads its math in the text of that step, whose lines are the
+	// same in both, as no wrap adds one
 	const lineAt = lineFinder(after);
-	let shift = 0;
 	const lines = new Map<number, number>();
-	for (const wrap of added) {
-		const start = wrap.start + shift, end = start + wrap.replacement.length;
-		if (hidden.has(wrap.start)) lines.set(lineAt(start), lineAt(end - 1));
-		shift += wrap.replacement.length - (wrap.end - wrap.start);
+	for (let at = after.indexOf(opening); at !== -1; at = after.indexOf(opening, at + 1)) lines.set(lineAt(at), lineAt(after.indexOf(closing, at)));
+	const own: PreviewEquation[] = [], rest: PreviewEquation[] = [];
+	for (const equation of previewEquations(after.split(FENCE_MARK).join(''), () => true)) {
+		(equation.display && lines.get(equation.startLine) === equation.endLine ? own : rest).push(equation);
 	}
-	const read = (output: string) => previewEquations(output, () => true);
-	const own = read(after).filter(({ startLine, endLine, display }) => display && lines.get(startLine) === endLine);
-	const rest = read(after).filter(({ startLine, endLine, display }) => !(display && lines.get(startLine) === endLine));
-	return own.length === lines.size && JSON.stringify(rest) === JSON.stringify(read(before));
+	return own.length === hidden.size && JSON.stringify(rest) === JSON.stringify(previewEquations(before, () => true));
 }
 
 /** A heading's underline, right after its text, and a line of a quote */
