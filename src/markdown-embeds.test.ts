@@ -942,7 +942,7 @@ test.each([
   ['with text around it', '{++New.\n\nEMBED\n\nMore.++}\n', '{++New.++}\n\nEMBED\n\n{++More.++}\n'],
   ['on the lines next to it', 'Old. {--New.\nEMBED\nMore.--} Rest.\n', 'Old. {--New.--}\n\nEMBED\n\n{--More.--} Rest.\n'],
   ['between its marks\' lines', '{++\n\nNew.\n\nEMBED\n\n++}\n', '{++New.++}\n\nEMBED\n'],
-  ['and another', 'A{++ b.\n\nEMBED\n\nC\nd.\n\nEMBED\n\nE++}.\n', 'A{++ b.++}\n\nEMBED\n\n{++C d.++}\n\nEMBED\n\n{++E++}.\n'],
+  ['and another', 'A{++ b.\n\nEMBED\n\nC\nd.\n\nD.\n\nEMBED\n\nE++}.\n', 'A{++ b.++}\n\nEMBED\n\n{++C d.\n\nD.++}\n\nEMBED\n\n{++E++}.\n'],
   ['with its settings', '{++New.\n\n<!-- table-digits: 1 -->\nEMBED\n\nMore.++}\n', '{++New.++}\n\n<!-- table-digits: 1 -->\nEMBED\n\n{++More.++}\n'],
 ])('a tracked change over an embedded table %s goes on the text around it', async (_where, source, expected) => {
   // Word showed the table's HTML, as text in the change
@@ -990,7 +990,7 @@ test('a tracked change over an embedded table keeps the YAML right before it and
   const paper = '---\ntitle: The report\nauthor: Jane\n---\n{++Costs rose.\n\n' + embed + '\n\nMore.++}\n';
   expect(expand(paper)).toBe('---\ntitle: The report\nauthor: Jane\n---\n{++Costs rose.++}\n\n' + table + '\n\n{++More.++}\n');
   expect((await convertDocx((await exported(paper)).docx)).markdown).toStartWith('---\ntitle: The report\nauthor: Jane\n---\n');
-  expect(expand('{++A.\n\n\u00a0\n\n' + embed + '\n\nB.++}\n')).toBe('{++A.++}\n\n{++\u00a0++}\n\n' + table + '\n\n{++B.++}\n');
+  expect(expand('{++A.\n\n\u00a0\n\n' + embed + '\n\nB.++}\n')).toBe('{++A.\n\n\u00a0++}\n\n' + table + '\n\n{++B.++}\n');
 });
 
 test('an embedded file with many HTML tables with a blank line, or a fence after one, shows them all and the table after them', () => {
@@ -1002,8 +1002,9 @@ test('an embedded file with many HTML tables with a blank line, or a fence after
 
 test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
-  const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + 'a.\n\n'.repeat(n) + 'b.++}{@' + 'x'.repeat(n) + '}\n';
-  expect(expand(paper(20_000))).toBe(paper(20_000).replace(embed, table));
+  const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + ('a.\n\n' + embed + '\n\n').repeat(n / 100) + 'b.++}{@' + 'x'.repeat(n) + '}\n';
+  let k = 0;
+  expect(expand(paper(30_000))).toBe(paper(30_000).replaceAll(embed, () => table.replace('"0"', '"' + k++ + '"')));
   expect(expand(paper(200))).toContain('{++a.++}{@xxx');
 });
 

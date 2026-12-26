@@ -766,7 +766,7 @@ const PLAIN_RE = new RegExp([
 /** A web address, which would take in a mark after it */
 const ADDRESS_RE = /:\/\/|www\.|(?<!\S)(?=\S*\p{L}\.\p{L})\S*\//iu;
 /** The most characters the credits of changes take where each goes on many
- *  paragraphs */
+ *  stretches of paragraphs */
 const MAX_COPIED_CREDITS = 4_000_000;
 function isPlain(text: string): boolean {
   PLAIN_RE.lastIndex = 0;
@@ -776,8 +776,8 @@ function isPlain(text: string): boolean {
 /** A paragraph's line that could start another block, or a caption */
 const BLOCK_LINE_RE = /^(?:[ \t]|\d{1,9}[.)](?:\s|$)|[-+*:<>=](?:\s|$)|[-+=:<>]|table:)/i;
 
-/** Puts a tracked insertion or deletion over embedded tables on the
- *  paragraphs around them, as it would turn a table's HTML into text. Only
+/** Puts a tracked insertion or deletion over embedded tables on each stretch
+ *  of paragraphs around them, as it would turn a table's HTML into text. Only
  *  where all of those are plain (see isPlain) in the body, outside any list
  *  or quote, where each reads alone as in the change. Any other change, or
  *  one over a section, goes as it is. Returns whether one over no section
@@ -802,33 +802,45 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
     while (!isBlank(last + 1)) last++;
     const boundary = boundaries[firstFrom(boundaries, ({ line }) => line > first)];
     if (boundary && boundary.line <= last) continue;
-    const marked: { line: number; text: string }[] = [];
-    let allPlain = span.kind === 'addition' || span.kind === 'deletion', hasText = false;
+    // The paragraphs, and those of each stretch between tables that have text
+    // in the change
+    const parts: { line: number; before: string; text: string; after: string }[] = [], stretches: (typeof parts)[] = [[]];
+    let allPlain = span.kind === 'addition' || span.kind === 'deletion';
     for (let line = first; allPlain && line <= last; line++) {
       if (tables[table]?.line === line) {
         allPlain = !tables[table].isInBlock;
         line += tables[table++].lines - 1;
+        stretches.push([]);
         continue;
       }
       if (isBlank(line)) continue;
       const from = line;
       while (!isBlank(line + 1)) line++;
       // A table's settings
-      if (rows.slice(from, line + 1).every(row => TABLE_DIRECTIVE_RE.test(row) && row.indexOf('-->') === row.trimEnd().length - 3)) continue;
+      if (rows.slice(from, line + 1).every(row => TABLE_DIRECTIVE_RE.test(row) && row.indexOf('-->') === row.trimEnd().length - 3)) {
+        stretches.push([]);
+        continue;
+      }
       const at = starts[from], end = starts[line] + rows[line].replace(/(?<![ \t])[ \t]+$/, '').length;
       const opens = start >= at, closes = span.contentEnd < end;
       const before = opens ? src.slice(at, start) : '', after = closes ? src.slice(span.end, end) : '';
       const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
       allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
         && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
-      const isMarked = /[^ \t\n]/.test(text);
-      hasText ||= isMarked;
-      marked.push({ line: from, text: before + (isMarked ? src.slice(start, span.contentStart) + text + src.slice(span.contentEnd, span.end) : text) + after });
+      parts.push({ line: from, before, text, after });
+      if (/[^ \t\n]/.test(text)) stretches[stretches.length - 1].push(parts[parts.length - 1]);
     }
+    const marked = stretches.filter(({ length }) => length > 0), closer = src.slice(span.contentEnd, span.end);
     // One over tables alone has nowhere to go, and a long credit no room on
     // each of many
-    copied += marked.length * (span.end - span.contentEnd);
-    if (allPlain && hasText && copied <= MAX_COPIED_CREDITS) for (const { line, text } of marked) text.split('\n').forEach((row, k) => { lines[line + k] = row; });
+    copied += marked.length * closer.length;
+    if (allPlain && marked.length > 0 && copied <= MAX_COPIED_CREDITS) {
+      for (const stretch of marked) {
+        stretch[0].text = src.slice(start, span.contentStart) + stretch[0].text;
+        stretch[stretch.length - 1].text += closer;
+      }
+      for (const { line, before, text, after } of parts) (before + text + after).split('\n').forEach((row, k) => { lines[line + k] = row; });
+    }
     else isLeft = true;
   }
   return isLeft;
