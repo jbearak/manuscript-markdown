@@ -6184,9 +6184,9 @@ function readHidden(markdown: string, after: string, inNote: boolean): { hidden:
     for (const run of rows ? rows.flatMap(row => row.cells.flatMap(cell => cell.runs)) : runs) {
       if (run.type === 'html_comment') hidden += run.text;
       else if (run.type === 'text') text += run.text;
-      else if (run.type !== 'softbreak') text += '\0' + run.type + run.text;
+      else if (run.type !== 'softbreak') text += '\x01' + run.type + run.text;
     }
-    if (/\S/.test(text)) shown += (type === 'paragraph' ? '' : '\0' + type) + text;
+    if (/\S/.test(text)) shown += (type === 'paragraph' ? '' : '\0' + type + '\0') + text;
   }
   return { hidden: hidden.replace(/\s+/g, ''), shown: shown.replace(/\s+/g, '') };
 }
@@ -6222,16 +6222,25 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
     : k > 0 && !payloads[k - 1].includes('-->', payloads[k - 1].lastIndexOf('<!--') + 4) ? [] : payload.match(COMMENT) ?? [payload]);
   // And where it is in the text, which has them in order, some with their
   // lines indented (see keepCommentInParagraph)
-  const bareText = bare(text), bareAt = new Uint32Array(text.length + 1), places: Array<{ start: number; end: number; bare: string }> = [];
+  const bareText = bare(text), bareAt = new Uint32Array(text.length + 1), comments = wanted.map(bare);
   for (let at = 0; at < text.length; at++) bareAt[at + 1] = bareAt[at] + (/\s/.test(text[at]) ? 0 : 1);
-  for (let at = text.indexOf('<!--'), end = 0; at !== -1 && places.length < wanted.length; at = text.indexOf('<!--', Math.max(at + 4, end))) {
-    const comment = bare(wanted[places.length]);
-    if (!bareText.startsWith(comment, bareAt[at])) continue;
-    for (end = Math.max(end, at); bareAt[end] - bareAt[at] < comment.length;) end++;
-    places.push({ start: at, end, bare: comment });
-  }
+  const placesPast = (isText: (at: number) => boolean) => {
+    const places: Array<{ start: number; end: number; bare: string }> = [];
+    for (let at = text.indexOf('<!--'), end = 0; at !== -1 && places.length < comments.length; at = text.indexOf('<!--', Math.max(at + 4, end))) {
+      const comment = comments[places.length];
+      if (!bareText.startsWith(comment, bareAt[at]) || isText(at)) continue;
+      for (end = Math.max(end, at); bareAt[end] - bareAt[at] < comment.length;) end++;
+      places.push({ start: at, end, bare: comment });
+    }
+    return places;
+  };
+  // Past the same characters in code or escaped, which are text, unless what's
+  // in the comments makes one look so
+  const code = text.includes('`') ? computeCodeRegions(text) : [];
+  let places = placesPast(at => isInsideCodeRegion(at, code) || /(?<!\\)\\(?:\\\\)*$/.test(text.slice(Math.max(0, at - 100), at)));
+  if (places.length < comments.length) places = placesPast(() => false);
   // One Word split between two of its comments isn't there whole
-  if (places.length < wanted.length || places.length === 0) return text;
+  if (places.length < comments.length || places.length === 0) return text;
 
   const read = (form: string, after = 'z') => readHidden(write(placeRevisionHeaders(form)), after, inNote);
   // The text with each comment as `inside` has what it holds, those that
@@ -6270,8 +6279,9 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
   ];
   // What the paragraph shows, with nothing in its comments to show, and with
   // a character of its own before one it starts with, after which neither
-  // the comment nor the text starts a block
-  const plain = read((/^[ \t]*<!--/.test(text) ? '\uE0F0 ' : '') + withInside(() => ' x ')!.form)?.shown.replace('\uE0F0', '');
+  // the comment nor the text starts a block. A heading with nothing else in
+  // it shows nothing
+  const plain = read((/^[ \t]*<!--/.test(text) ? '\uE0F0 ' : '') + withInside(() => ' x ')!.form)?.shown.replace(/\0\w+\0\uE0F0(?=\0|$)|\uE0F0/, '');
   const hides = (form: string, hidden: string, after?: string) => {
     const found = read(form, after);
     return !!found && found.hidden === hidden && (plain === undefined || found.shown === plain);

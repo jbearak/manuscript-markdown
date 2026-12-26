@@ -50,6 +50,7 @@ describe('a hidden comment', () => {
     ['joined to a tab alone', paragraph('<w:r><w:tab/></w:r>' + hidden('<!-- one\n\ntwo -->')), '&#9;<!-- one\ntwo -->', []],
     ['after a space', paragraph(shown(' ') + hidden('<!-- one\n\ntwo -->') + shown('Text')), '&#32;<!-- one\ntwo -->Text', [' Text']],
     ['after a space, with a table in it', paragraph(shown(' ') + hidden('<!-- one\n\nb | c\n--|--\n-->') + shown('Text')), '&#32;<!-- one\n    b | c\n    --|--\n    -->Text', [' Text']],
+    ['joined to an empty heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + hidden('<!-- one\n![S](s.png)\n-->') + '</w:p>', '# <!-- one ![S](s.png) -->', []],
     ['joined to a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n\n- two\nthree -->') + shown(' more') + '</w:p>', '# Text<!-- one - two three --> more', ['Text more']],
     ['after a paragraph break a tracked change deletes at a heading\'s end', '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + shown('Text') + '</w:p>' + paragraph(hidden('<!-- one\ntwo -->') + shown('Next')), '# Text{--\n\n--}<!-- one two -->Next', ['Text', 'Next']],
     ['with a line of dashes and spaces', paragraph(shown('Text') + hidden('<!-- a  b\n\n--  --\n1  2 -->')), 'Text<!-- a  b\n    --  --\n    1  2 -->', ['Text']],
@@ -130,6 +131,17 @@ describe('a hidden comment', () => {
     const end = before ? xml.lastIndexOf('</w:p>', xml.indexOf('&lt;!-- c --')) : 0;
     zip.file('word/document.xml', before ? xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '') : joinedToNext(xml));
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown + rest);
+  });
+
+  test.each(['`<!-- ![S](s.png) -->`', '\\<!-- ![S](s.png) -->'])('over lines in a heading goes on one line after the same characters as text: %j', async text => {
+    const { docx } = await convertMdToDocx('T ' + text + ' <!--\n![S](s.png)\n-->\n===\n');
+    expect((await convertDocx(docx)).markdown).toBe('# T ' + text + ' <!-- ![S](s.png) -->\n');
+  });
+
+  test('is found in time linear in the comments in code before it', async () => {
+    const { docx } = await convertMdToDocx('T `' + '<!-- a --> '.repeat(16_000) + '` <!-- b\n' + 'word '.repeat(16_000) + '-->\n'), start = performance.now();
+    await convertDocx(docx);
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 
   test('of lines that start as a note or a table does comes back the same from a paper no one edited', async () => {
