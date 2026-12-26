@@ -12,6 +12,7 @@ import { vscodeMath } from './preview-math-read';
 import { wrapBareLatexEnvironmentsWithMap } from './preview/preprocess-with-map';
 import { preprocessFootnotesWithMap } from './preview/preview-footnotes';
 import { preprocessBlocks } from './block-preprocess';
+import { maskFrontmatter } from './frontmatter';
 
 describe('wrapBareLatexEnvironments', () => {
 	test('wraps a bare equation environment', () => {
@@ -249,7 +250,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a tracked change', '{++New.++}{>>Why?<<} Write `<!--` first.'],
 		['a dollar sign', 'For $5, write `<!--` first.'],
 		['a tag', 'Write<br>`<!--` first.'],
-		['a code block after display math, in a list only the preview reads', 'Use `<!--` first.\n\n' + display + 'x = 1' + display + '\n2. Substitute.\n\n    <!-- old model'],
 		['an unpaired backtick', 'Write ``<!--` first.'],
 		['an indent', '  Write `<!--` first.'],
 	])('is wrapped after an opener whose paragraph has %s', (_what, before) => {
@@ -332,7 +332,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 
 	test.each([
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
-		['with a dollar sign in its text', env.replace('x', '1 & \\text{in US\\$}'), ''], ['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
+		['with a dollar sign in its text', env.replace('x', '1 & \\text{in US\\$}'), ''], ['with a backslash before a line\'s end in it', env.replace('x', 'x \\\\\ny'), ''],
 		['with a function\'s name in it', env.replace('x', 'f(x) = \\text{np.sin}(x)'), ''], ['with a factorial after a <', env.replace('x', '!n<!(n+1)'), ''], ['with brackets no line defines', env.replace('x', 'x \\in [0, 1]'), ''],
 		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
 		['with a name with a dot in it, over many lines', env.replace('x', '\\text{np.sin}(X) = \\begin{bmatrix}\n' + '0.123456789 & 0.123456789 \\\\\n'.repeat(500) + '\\end{bmatrix}'), ''],
@@ -412,7 +412,6 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	});
 
 	test.each([
-		['a closed comment after an equation in its paragraph and an indented one', '    <!--\n\nLet $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.'],
 		['a closed comment after an equation in its paragraph', 'Let $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.'],
 		['a heading right under another', '## Syntax\n### Opening one with `<!--`'],
 		['a comparison with letters', 'If x<y, use `<!--` to hide the row.'],
@@ -512,7 +511,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a web address', 'n = 12 \\quad \\text{(see https://example.org)}', ''],
 		['one that the preview alone links', 'n = 12 \\quad \\text{(see //example.org/data)}', ''], ['one by its number', 'u = \\text{//127.0.0.1:8080/data}', ''],
 		['a tag', 'x <b class="y"> z', ''],
-		['math of its own', 'D = 1 \\quad \\text{if $\\frac{x}{y} > 1$}', ''], ['a subscript in its text', 'D = 1 \\quad \\text{if $x_i > 1$}', ''], ['a derivative in its text', 'D = 1 \\quad \\text{if $f\'\'(x) > 0$}', ''],
+		['math of its own', 'D = 1 \\quad \\text{if $\\frac{x}{y} > 1$}', ''], ['a subscript in its text', 'D = 1 \\quad \\text{if $x_i > 1$}', ''], ['a derivative in its text', 'D = 1 \\quad \\text{if $f\'\'(x) > 0$}', ''], ['math of signs alone', 'D = 1 \\quad \\text{if $x > 0$}', ''],
 	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
 		const md = afterOpener(equation, undefined, after);
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
@@ -533,25 +532,21 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(hidden)).toBe(hidden);
 		expect(wrapBareLatexEnvironments(open('<div>\n<!-- Old -->\n</div>\n\nUse `<!--` here.'))).toContain(display + '\\begin');
 		// Or in the preview alone, where math before the block ends sooner, or where the browser reads its two as one
-		for (const html of [display + 'd = vt' + display + '\n<small>\nSource: survey. <!-- Old\n', '> ' + display + 'd = vt' + display + '\n> <small>\n> Source: survey. <!-- Old\n', '- <div>\n  <!-- Old\n<script>\n// <!-- c -->\n</script>\n\nUse `<!--` here.']) expect(wrapBareLatexEnvironments(open(html))).toBe(open(html));
+		for (const html of [display + 'd = vt' + display + '\n<small>\nSource: survey. <!-- Old\n', '> ' + display + 'd = vt' + display + '\n> <small>\n> Source: survey. <!-- Old\n', '- <div>\n  <!-- Old\n<script>\n// <!-- c -->\n</script>\n\nUse `<!--` here.',
+			'1. Estimate.\n\n' + display + 'd = vt' + display + '\n2. <!-- Old\n', '> <!-- Old\n', display + 'x = 1' + display + '\n2. <!-- Old\n3. text -->\n\nUse `<!--` here.', '<!-- a --> <!-- Old\n', '<pre>\n\n<!-- Old\n\n</pre>\n']) expect(wrapBareLatexEnvironments(open(html))).toBe(open(html));
+		// Nor in Word, where two rules after the header are none
+		const rules = '---\ntitle: T\n---\n---\n\n<div>\n<!-- Old\n\n---\n\n' + env + '\n\n<hr>\n-->\n</div>\n';
+		expect(preprocessBlocks(maskFrontmatter(rules)).output).not.toContain(display);
 		const link = afterOpener('p = 1 \\quad \\text{(see [CDC])}', '---\ntitle: T\n---\u00A0\n\n[CDC]: https://www.cdc.gov/\n\n---\n\nUse `<!--` here.\n');
 		expect(wrapBareLatexEnvironments(link)).toBe(link);
 		const header = '\n---\ntitle: T\nabstract: |\n  We used [CDC].\n\n  [CDC]: https://www.cdc.gov/\n---\n\n' + afterOpener('p = 1 \\quad \\text{(see [CDC])}');
 		expect(wrapBareLatexEnvironments(header)).toBe(header);
 	});
 
-	test('in a note stays as it is in the preview where the paper defines a command', () => {
-		const paper = (define: string) => define + 'Text.[^1]\n\n[^1]: Use `<!--` first.\n\n    \\begin{equation}\n    \\setunit{km}\n    \\end{equation}\n\n    <!-- c -->\n', define = '$$\\newcommand{\\setunit}[1]{\\gdef\\unit{#1}}$$\n\n';
-		const wrapped = (markdown: string) => wrapBareLatexEnvironmentsWithMap(preprocessFootnotesWithMap(markdown).output).output;
-		expect(wrapped(paper(define))).not.toContain(display + '\\begin');
-		expect(wrapped(paper(''))).toContain(display + '\\begin');
-	});
-
-	test('in a note stays as it is with what the paper may define as a link', async () => {
-		const note = (text: string) => 'Text.[^1]\n\n[^1]: Use `<!--` first.\n\n    \\begin{equation}\n    P(\\text{' + text + '}) = 1/2\n    \\end{equation}\n\n    <!-- c -->\n\n[coin]: https://example.org\n';
-		const xml = async (md: string) => (await JSZip.loadAsync((await convertMdToDocx(md)).docx)).file('word/footnotes.xml')!.async('string');
-		expect(await xml(note('[heads][coin]'))).toContain('<w:hyperlink');
-		expect(await xml(note('heads'))).toContain('<m:oMath>');
+	test('in a note stays as it is', async () => {
+		const paper = 'Text.[^1]\n\n<p>Appendix</p>\n<!-- Old\n\nRemoved.\n-->\n\n[^1]: Use `<!--` first.\n\n    \\begin{equation}\n    d = vt\n    \\end{equation}\n\n    <!-- c -->\n';
+		expect(wrapBareLatexEnvironmentsWithMap(preprocessFootnotesWithMap(paper).output).output).not.toContain(display);
+		expect(await (await JSZip.loadAsync((await convertMdToDocx(paper)).docx)).file('word/footnotes.xml')!.async('string')).not.toContain('<m:oMath>');
 	});
 
 	test('is found in time linear in the math on a line before one of spaces', () => {

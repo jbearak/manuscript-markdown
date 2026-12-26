@@ -258,8 +258,6 @@ export interface ContainerOptions {
 	/** Whether the text is without the paper's YAML, as export has it, whose
 	 *  first two rules are none */
 	withoutYaml?: boolean;
-	/** What equationsReachOthers says of the document the text is of */
-	reachesOthers?: boolean;
 }
 
 /** `text` with each of `replacements`, in order, and `mark` before each,
@@ -328,13 +326,14 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 		return toReplacements(text, confirmInPreview(text, inOrder));
 	};
 	const replacements = decide(byMain, environments);
-	if (!inComments) return replacements;
+	// A note's stay as they are, as what's around it is the paper's to say
+	if (!inComments || options.inNote) return replacements;
 	// The preview's text has the paper's YAML, which its parse takes out first,
 	// though its CriticMarkup's step reads it
-	const withoutYaml = options.withoutYaml || options.inNote ? (text: string) => text : blankYaml;
+	const withoutYaml = options.withoutYaml ? (text: string) => text : blankYaml, body = withoutYaml(text);
 	const taken = mergeZones([...byMain, ...environments].map(({ start, end }) => ({ start, end })));
 	// None where one, once it's math, could change what's shown elsewhere
-	const hidden = options.reachesOthers ?? equationsReachOthers(text) ? [] : equationsAfterOpener(withoutYaml(text), comments, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
+	const hidden = equationsReachOthers(body) ? [] : equationsAfterOpener(body, comments).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
 	return withWraps(text, replacements, toReplacements(text, hidden), withoutYaml);
 }
 
@@ -420,22 +419,34 @@ const paragraphReader = new MarkdownIt();
 // after it, and which can define one more each time it's used
 const DEFINES_COMMAND = /\\(?:(?:[egx]?def|let|futurelet|global|long)(?![A-Za-z])|(?:re)?newcommand|providecommand)/;
 
-/** Whether an equation of `markdown` could change what the preview shows
- *  elsewhere once it's math: where the text, not the YAML, defines a command,
- *  or where an HTML block ends in a comment, which the browser goes on with
- *  over what's after it, as the settings can define one too */
-export function equationsReachOthers(markdown: string): boolean {
-	const text = blankYaml(markdown);
-	// Or one comment starts in another, whose end can be in the next block
-	const endsInComment = (block: string) => block.split('-->').some((part, k, { length }) => part.includes('<!--') && (k === length - 1 || part.indexOf('<!--') !== part.lastIndexOf('<!--')));
-	// As the blocks are read here, and any lines up to a blank one with a tag
-	// at the start of one, as math before them ends sooner in the preview
-	return DEFINES_COMMAND.test(text) || text.includes('<!--') && (text.split(/\n(?:[ \t\r>]*\n)+/).some(lines => endsInComment(lines) && STARTS_WITH_TAG.test(lines))
+/** Whether an equation of `text`, a paper without its YAML, could change what
+ *  the preview shows elsewhere once it's math: where the text defines a
+ *  command, or where HTML in it may leave a comment open, which the browser
+ *  goes on with over what's after it, as the settings can define one too */
+function equationsReachOthers(text: string): boolean {
+	return DEFINES_COMMAND.test(text) || text.includes('<!--') && (text.split(/\n(?:[ \t\r>]*\n)+/).some(mayStayOpen)
 		|| computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions.some(({ start, end }) => endsInComment(text.slice(start, end))));
 }
 
-// In a quote or a list item too
-const STARTS_WITH_TAG = /^[ \t>*+\-\d.)]*<\/?[a-z]/im;
+/** Whether HTML ends in a comment, or has one that starts in another, whose
+ *  end can be in the next block */
+const endsInComment = (html: string) => html.split('-->').some((part, k, { length }) => part.includes('<!--') && (k === length - 1 || part.indexOf('<!--') !== part.lastIndexOf('<!--')));
+
+// A line that starts with HTML, in a quote or a list item too
+const HTML_LINE = /^[ \t>*+\-\d.)]*<[a-z/!?]/im, HTML_IN_CONTAINER = /^[ \t]*[>*+\-\d][ \t>*+\-\d.)]*<[a-z/!?]/i;
+
+/** Whether `lines`, up to a blank one, may be HTML that ends in a comment, as
+ *  they end in one and start with HTML on any line, whatever ends the block
+ *  before it: all but a comment that starts a line at the top level, which is
+ *  a block of its own up to its -->. So may a comment that goes on past its
+ *  line in a quote or a list item, which the next line can end. */
+function mayStayOpen(lines: string): boolean {
+	if (!lines.includes('<!--')) return false;
+	if (lines.split('\n').some(line => HTML_IN_CONTAINER.test(line) && endsInComment(line))) return true;
+	if (!endsInComment(lines)) return false;
+	const open = lines.indexOf('<!--', lines.lastIndexOf('-->') + 1), isBlock = open !== -1 && /(?:^|\n) {0,3}$/.test(lines.slice(Math.max(0, open - 4), open));
+	return HTML_LINE.test(isBlock ? lines.slice(0, open) : lines);
+}
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
@@ -445,10 +456,9 @@ const STARTS_WITH_TAG = /^[ \t>*+\-\d.)]*<\/?[a-z]/im;
 function isPlainText(source: string, isLabel: (label: string) => boolean): boolean {
 	if (/@|\{#[\w-]+(?:\}|>>)|\{\/[\w-]+\}|<!--|\]\(/.test(source) || source.includes('{{<') && source.includes('>}}')
 		|| source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
-	// Nor math of its own with more in it than signs, as \text{if $x > 0$} has,
-	// as Word writes what a \text{} holds flat, a prime as an apostrophe
-	const maths = source.replace(/\\\$/g, '').split('$');
-	if (maths.length % 2 === 0 || maths.some((math, k) => k % 2 === 1 && /[\\^_{}']/.test(math))) return false;
+	// Nor math of its own, as \text{if $x > 0$} has, as Word shows the dollar
+	// signs a \text{} holds
+	if (/(?<!\\)(?:\\\\)*\$/.test(source)) return false;
 	for (let at = source.indexOf('[^'); at !== -1; at = source.indexOf('[^', at + 2)) if (footnoteRefAt(source, at)) return false;
 	for (const [, label] of source.matchAll(LABEL)) if (label && isLabel(label)) return false;
 	for (const [reference] of source.matchAll(/&(?:#\w+|[a-z]\w*);/gi)) if (unescapeAll(reference) !== reference) return false;
@@ -478,10 +488,8 @@ const DEFINED_LABEL = new RegExp(LABEL.source + ':', 'g');
 const labelKey = (label: string) => normalizeReference(label).replace(/[\s>]+/g, '');
 
 /** Whether `text` may define a link by a label: any that has a : after it,
- *  wherever it is, as each parser finds the definitions of its own blocks. In
- *  a note, whose links the paper can define, any may. */
-function labelsOf(text: string, inNote: boolean): (label: string) => boolean {
-	if (inNote) return () => true;
+ *  wherever it is, as each parser finds the definitions of its own blocks */
+function labelsOf(text: string): (label: string) => boolean {
 	let labels: Set<string> | undefined;
 	return label => {
 		labels ??= new Set(Array.from(text.matchAll(DEFINED_LABEL)).flatMap(([, label]) => label ? [labelKey(label)] : []));
@@ -507,7 +515,7 @@ function labelsOf(text: string, inNote: boolean): (label: string) => boolean {
  * `text` is without the paper's YAML, and `withYaml` are the zones of step 2
  * with it.
  */
-function equationsAfterOpener(text: string, withYaml: Zone[], inNote: boolean): BareEnvironment[] {
+function equationsAfterOpener(text: string, withYaml: Zone[]): BareEnvironment[] {
 	const { inlineBlocks, contained, fences, comments: own, notComments } = inertZonesAndLiteralHtml(text);
 	// One the YAML opens is no comment's either, up to its -->, after which
 	// both are the same
@@ -519,7 +527,7 @@ function equationsAfterOpener(text: string, withYaml: Zone[], inNote: boolean): 
 		const k = firstEndingAfter(units, start);
 		if (units[k]?.start <= start) inContainer.add(k);
 	}
-	const isLabel = labelsOf(text, inNote);
+	const isLabel = labelsOf(text);
 	let next = 0;
 	for (const { start, end } of comments) {
 		while (next < units.length && units[next].end <= start) next++;
@@ -533,7 +541,7 @@ function equationsAfterOpener(text: string, withYaml: Zone[], inNote: boolean): 
 			const source = text.slice(unit.start, unit.end), moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);
 			if (!first || /[^ \t\n]/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)
-				|| /\n[ \t]*\n|\$\$/.test(source) || overlapsAnyZone(unit.start, unit.end, fences) || !isPlainText(source, isLabel)) continue;
+				|| /\n[ \t]*\n/.test(source) || overlapsAnyZone(unit.start, unit.end, fences) || !isPlainText(source, isLabel)) continue;
 			found.push({ ...moved(first), indent: first.indent, contentStart: unit.start + first.contentStart, contentEnd: unit.start + first.contentEnd });
 		}
 	}
