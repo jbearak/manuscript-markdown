@@ -408,8 +408,10 @@ function unusedPair(text: string): string | undefined {
 /** The parse of an environment that isn't math as a paragraph's text, for
  *  what it shows but text, with the web addresses the preview links too */
 const paragraphReader = new MarkdownIt();
-// As the preview and export have it, with no address without its scheme
-const addresses = new MarkdownIt().linkify.set({ fuzzyLink: false });
+// As the preview and export have it, with no address without its scheme, but
+// for an email's, which has an @, as it searches a text of many in time in
+// their square
+const addresses = new MarkdownIt().linkify.set({ fuzzyLink: false }).add('mailto:', null);
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
