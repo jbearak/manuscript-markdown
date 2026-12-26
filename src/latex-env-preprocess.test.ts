@@ -332,7 +332,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 
 	test.each([
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
-		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
+		['with a dollar sign in its text', env.replace('x', '1 & \\text{in US\\$}'), ''], ['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
 		['with a function\'s name in it', env.replace('x', 'f(x) = \\text{np.sin}(x)'), ''], ['with a factorial after a <', env.replace('x', '!n<!(n+1)'), ''], ['with brackets no line defines', env.replace('x', 'x \\in [0, 1]'), ''],
 		['with a shift in it', env.replace('x', 'a = n \\mathtt{<<} 2'), ''], ['with an element\'s two indices in it', env.replace('x', 'A[i][j] + [^{14}\\mathrm{C}]'), ''], ['with a name with a dot in it', env.replace('x', '\\text{torch.no\\_grad} &= x &b; c'), ''],
 		['with a name with a dot in it, over many lines', env.replace('x', '\\text{np.sin}(X) = \\begin{bmatrix}\n' + '0.123456789 & 0.123456789 \\\\\n'.repeat(500) + '\\end{bmatrix}'), ''],
@@ -512,6 +512,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a web address', 'n = 12 \\quad \\text{(see https://example.org)}', ''],
 		['one that the preview alone links', 'n = 12 \\quad \\text{(see //example.org/data)}', ''], ['one by its number', 'u = \\text{//127.0.0.1:8080/data}', ''],
 		['a tag', 'x <b class="y"> z', ''],
+		['math of its own', 'D = 1 \\quad \\text{if $\\frac{x}{y} > 1$}', ''], ['a subscript in its text', 'D = 1 \\quad \\text{if $x_i > 1$}', ''],
 	])('stays as it is with %s, which its wrap would show as text', (_what, equation, after) => {
 		const md = afterOpener(equation, undefined, after);
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
@@ -525,6 +526,14 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(setter)).toBe(setter);
 		// But not one whose name starts so
 		expect(wrapBareLatexEnvironments(afterOpener('a \\leftarrow b'))).toContain(display);
+	});
+
+	test('stays as it is where an HTML block leaves a comment open over it, and where a header after a blank line defines a link', () => {
+		const open = (html: string) => afterOpener('\\setunit{km} d = 2\\unit', html, '\nIt is $d = 5\\unit$.\n'), hidden = open('<div>\n<!-- Old\n');
+		expect(wrapBareLatexEnvironments(hidden)).toBe(hidden);
+		expect(wrapBareLatexEnvironments(open('<div>\n<!-- Old -->\n</div>\n\nUse `<!--` here.'))).toContain(display + '\\begin');
+		const header = '\n---\ntitle: T\nabstract: |\n  We used [CDC].\n\n  [CDC]: https://www.cdc.gov/\n---\n\n' + afterOpener('p = 1 \\quad \\text{(see [CDC])}');
+		expect(wrapBareLatexEnvironments(header)).toBe(header);
 	});
 
 	test('in a note stays as it is in the preview where the paper defines a command', () => {

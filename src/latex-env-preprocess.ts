@@ -259,8 +259,8 @@ export interface ContainerOptions {
 	/** Whether the text is without the paper's YAML, as export has it, whose
 	 *  first two rules are none */
 	withoutYaml?: boolean;
-	/** Whether the document defines a LaTeX command, in the text or outside it */
-	definesCommand?: boolean;
+	/** What equationsReachOthers says of the document the text is of */
+	reachesOthers?: boolean;
 }
 
 /** `text` with each of `replacements`, in order, and `mark` before each,
@@ -334,15 +334,15 @@ function latexReplacements(text: string, options: ContainerOptions): Replacement
 	// though its CriticMarkup's step reads it
 	const withoutYaml = options.withoutYaml || options.inNote ? (text: string) => text : blankYaml;
 	const taken = mergeZones([...byMain, ...environments].map(({ start, end }) => ({ start, end })));
-	// None where the paper defines a command, which one that a comment hides,
-	// once it's math, could define again
-	const hidden = options.definesCommand || DEFINES_COMMAND.test(withoutYaml(text)) ? [] : equationsAfterOpener(withoutYaml(text), comments, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
+	// None where one, once it's math, could change what's shown elsewhere
+	const hidden = options.reachesOthers ?? equationsReachOthers(text) ? [] : equationsAfterOpener(withoutYaml(text), comments, !!options.inNote).filter(({ start, end }) => !overlapsAnyZone(start, end, taken));
 	return withWraps(text, replacements, toReplacements(text, hidden), withoutYaml);
 }
 
-/** `text` with spaces for its YAML, each offset and line as it was */
+/** `text` with spaces for its YAML, each offset and line as it was. After a
+ *  blank line it's none to VS Code, whose preview shows it */
 function blankYaml(text: string): string {
-	const start = frontmatterRange(text)?.bodyStart ?? 0;
+	const start = text.startsWith('---') ? frontmatterRange(text)?.bodyStart ?? 0 : 0;
 	return text.slice(0, start).replace(/[^\n]/g, ' ') + text.slice(start);
 }
 
@@ -416,8 +416,16 @@ const paragraphReader = new MarkdownIt();
 // A LaTeX command that defines another, which KaTeX keeps for the equations
 // after it, and which can define one more each time it's used
 const DEFINES_COMMAND = /\\(?:(?:[egx]?def|let|futurelet|global|long)(?![A-Za-z])|(?:re)?newcommand|providecommand)/;
-/** Whether the text of `markdown`, not its YAML, has one */
-export const definesLatexCommand = (markdown: string): boolean => DEFINES_COMMAND.test(blankYaml(markdown));
+
+/** Whether an equation of `markdown` could change what the preview shows
+ *  elsewhere once it's math: where the text, not the YAML, defines a command,
+ *  or where an HTML block ends in a comment, which the browser goes on with
+ *  over what's after it, as the settings can define one too */
+export function equationsReachOthers(markdown: string): boolean {
+	const text = blankYaml(markdown);
+	return DEFINES_COMMAND.test(text) || text.includes('<!--') && computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions
+		.map(({ start, end }) => text.slice(start, end)).some(block => block.lastIndexOf('<!--') > block.lastIndexOf('-->'));
+}
 
 /** Whether `source`, an environment that isn't math, shows nothing but text,
  *  which its wrap would lose: no link or image, by its label too, where
@@ -427,6 +435,10 @@ export const definesLatexCommand = (markdown: string): boolean => DEFINES_COMMAN
 function isPlainText(source: string, isLabel: (label: string) => boolean): boolean {
 	if (/@|\{#[\w-]+(?:\}|>>)|\{\/[\w-]+\}|<!--|\]\(/.test(source) || source.includes('{{<') && source.includes('>}}')
 		|| source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
+	// Nor math of its own with more in it than signs, as \text{if $x > 0$} has,
+	// as Word writes what a \text{} holds flat
+	const maths = source.replace(/\\\$/g, '').split('$');
+	if (maths.length % 2 === 0 || maths.some((math, k) => k % 2 === 1 && /[\\^_{}]/.test(math))) return false;
 	for (let at = source.indexOf('[^'); at !== -1; at = source.indexOf('[^', at + 2)) if (footnoteRefAt(source, at)) return false;
 	for (const [, label] of source.matchAll(LABEL)) if (label && isLabel(label)) return false;
 	for (const [reference] of source.matchAll(/&(?:#\w+|[a-z]\w*);/gi)) if (unescapeAll(reference) !== reference) return false;
