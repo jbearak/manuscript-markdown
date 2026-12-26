@@ -6236,11 +6236,17 @@ function withoutCommentMarks(block: string): string {
 /** Word hides the whole run, even text between comments, as a figure in a
  *  block someone moved into a table cell. Only a block export wrote that's
  *  still alone in its paragraph can keep that text outside the comments. */
-function oneCommentEach(items: ContentItem[], cell = false): void {
+function oneCommentEach(items: ContentItem[], place?: 'cell' | 'note'): void {
   const edge = (item: ContentItem | undefined) => !item || isStructuralBoundaryItem(item);
   items.forEach((item, k) => {
-    if (item.type === 'table') for (const row of item.rows) for (const c of row.cells) for (const p of c.paragraphs) oneCommentEach(p, true);
-    if (item.type !== 'html_comment' || !cell && isHiddenBlock(item) && edge(items[k - 1]) && edge(items[k + 1])) return;
+    if (item.type === 'table') for (const row of item.rows) for (const c of row.cells) for (const p of c.paragraphs) oneCommentEach(p, 'cell');
+    if (item.type !== 'html_comment') return;
+    const before = items[k - 1], para = before?.type === 'para' ? before : undefined;
+    // v2.1.0 hid blocks without marking them. The first --> ends the block on
+    // its line. A leading space written as &#32; keeps the block from starting.
+    const oldBlock = !item.isHeld && item.text.trimEnd().endsWith('-->') && item.text.indexOf('-->') > item.text.lastIndexOf('\n')
+      && (item.text.startsWith('<!--') || place !== 'note' && !para?.listMeta);
+    if (place !== 'cell' && !para?.headingLevel && edge(before) && edge(items[k + 1]) && (isHiddenBlock(item) || oldBlock)) return;
     if (!hasTextOutsideComments(item.text)) return;
     item.text = '<!-- ' + withoutCommentMarks(item.text).trim() + ' -->';
     if (holdsDirective(item.text)) item.text = item.text.replace('<!--', '<!--' + INERT_MARK);
@@ -23870,7 +23876,7 @@ async function convertDocxWith(
     : unmarkedBibliographyStart(docContent, sections?.bibliographyHash, allCitations);
   const fieldWarnings: string[] = [];
   oneCommentEach(docContent);
-  for (const note of notesMap.values()) oneCommentEach(note.body);
+  for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     fieldWarnings.length = 0;

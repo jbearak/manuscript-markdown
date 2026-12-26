@@ -33,6 +33,15 @@ async function imported(paragraphs: string): Promise<{ markdown: string; shown: 
 }
 
 describe('a hidden comment', () => {
+  test('from v2.1.0 keeps the figure between comments only in a block of its own', async () => {
+    const block = '<!-- old --> ![O](gone.png) <!-- /old -->', p = paragraph(hidden(block));
+    expect((await imported(p)).markdown).toBe('First.\n\n' + block + '\n\nLast.\n');
+    const cell = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' + p + '</w:tc></w:tr></w:tbl>';
+    expect((await imported(cell)).markdown).toContain('<!-- old ![O](gone.png) /old -->');
+    const split = paragraph(hidden(block.replace(' ![O]', '\n![O]')));
+    expect((await imported(split)).markdown).toContain('<!-- old \n![O](gone.png) /old -->');
+  });
+
   test.each([
     ['<!-- a -->![S](old.png)', '<!-- a ![S](old.png) -->'],
     ['<!-- a --><!-- ![S](old.png)', '<!-- a  ![S](old.png) -->'],
@@ -503,6 +512,13 @@ describe('a hidden comment', () => {
   };
   const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200B)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
 
+  test('from v2.1.0 keeps its indent unless a space would expose the figure in a list item or note', async () => {
+    const block = '<!-- old --> ![O](gone.png) <!-- /old -->', indent = (xml: string) => xml.replace(/\u200B+(?=&lt;!-- old)/, '\u200B ');
+    expect(await edited(block + '\n', undefined, indent)).toBe(' ' + block + '\n');
+    expect(await edited('- ' + block + '\n', undefined, indent)).toBe('- <!-- old ![O](gone.png) /old -->\n');
+    expect(await edited('N[^1]\n\n[^1]: ' + block + '\n', undefined, indent, 'word/footnotes.xml')).toBe('N[^1]\n\n[^1]: <!-- old ![O](gone.png) /old -->\n');
+  });
+
   test('in a block that Word moves into a cell keeps the figure between its comments hidden', async () => {
     const paper = 'Text.\n\n<!-- old --> ![Old](sample.png) <!-- /old -->\n\nEnd.\n';
     expect(await edited(paper, undefined, xml => xml)).toBe(paper);
@@ -607,9 +623,8 @@ describe('a hidden comment', () => {
     for (const paper of ['<!-- draft --> \u200B![Map](m.png)<!-- end -->\n', '<!-- draft --><!-- Hide \u200B![Map](m.png) for now -->\n', 'Text <!-- draft --><!-- \u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35\u200B\u0E42\u0E25\u0E01 --> on.\n']) {
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
       if (/Hide|\u0E2A/.test(paper)) expect(await edited(paper, undefined, split)).toBe(paper);
-      // Older files have no mark that says the run was a block of its own.
-      expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B')))
-        .toBe(paper.replace('draft --> \u200B![Map](m.png)<!-- end', 'draft \u200B![Map](m.png) end'));
+      // And in a file exported before they were held apart
+      expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'))).toBe(paper);
     }
   });
 
@@ -648,10 +663,9 @@ describe('a hidden comment', () => {
   test('with zero-width spaces of its author\'s stays whole in a file exported before those were held', async () => {
     const asBefore = (xml: string) => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'), image = '\u200B![Map](m.png)\u200B';
     for (const paper of ['See <!-- Phase I ---> Phase II ' + image + ' draft --> below.\n', '<!-- check --> ' + image + ' <!-- draft -->\n', '> Quote.\n>\n> <!-- check --> ' + image + ' <!-- draft -->\n', 'See <!-- one \u200B<!-- two --> below.\n']) {
-      const expected = paper.replace('check --> ' + image + ' <!-- draft', 'check ' + image + ' draft');
-      expect(await edited(paper, undefined, asBefore)).toBe(expected);
+      expect(await edited(paper, undefined, asBefore)).toBe(paper);
       // And where a line break is typed before it
-      expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(expected);
+      expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(paper);
     }
     // Where Word splits one after a --->, in two or more, its rest is still its
     // own, and a comment after it another
