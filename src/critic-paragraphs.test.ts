@@ -769,7 +769,7 @@ describe('CriticMarkup\'s openers in an equation, and the breaks no rule reads',
     // the lines, and Word showed PARA or LINE, and the preview the
     // placeholder
     const once = await exported(md);
-    expect(once.paragraphs).toEqual(['A ​&lt;!-- $ {++ --&gt; ' + word + ' ++} d.']);
+    expect(once.paragraphs).toEqual(['A \u200B\u200B\u200B\u200B&lt;!-- $ {++ --&gt; ' + word + ' ++} d.']);
     expect(once.placeholder).toBe(false);
     const expected = 'A <!-- $ {++ --> ' + markdown + ' +\\+} d.';
     expect(once.markdown).toBe(expected);
