@@ -6603,13 +6603,30 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
   return joined ? out : items;
 }
 
+/** Reads a hidden run's text, `runText`, into `target` (see readHiddenPart), in
+ *  parts, each from a ZWNJ on, with which export starts each comment and
+ *  image. What's held before one is left of a comment deleted there, as its
+ *  ZWSPs, which would count as the next one's. One at a run's end is the
+ *  author's in a comment that hasn't its end, a --!> too, as a cell's has. */
+function readHiddenText(runText: string, target: ContentItem[], ...rest: PartsAfter): void {
+  if (!runText.includes('\u200C')) return readHiddenPart(runText, target, ...rest);
+  runText.split(/\u200C(?=\u200B|$)/).forEach((part, k) => {
+    const last = target[target.length - 1];
+    if (k > 0 && !part && last?.type === 'html_comment' && !hiddenEnd(last).closed && !hiddenEnd(last).tail.endsWith('--!>')) part = '\u200C';
+    else if (k > 0) pendingHiddenText.delete(target);
+    if (part) readHiddenPart(part, target, ...rest);
+  });
+}
+
+type PartsAfter = Parameters<typeof readHiddenPart> extends [string, ContentItem[], ...infer Rest] ? Rest : never;
+
 /**
  * The HTML comments and images export hid in a run's text, each after a
  * ZWSP: a comment up to its end, and an image export couldn't embed, as its
  * Markdown, up to a closing ZWSP, which the image keeps once it has it. Word
  * can split one between runs, or join several in one.
  */
-function readHiddenText(runText: string, target: ContentItem[], activeComments: Set<string>, revision?: RevisionInfo, link?: { href: string; link: number }, otherLineEnds = false): void {
+function readHiddenPart(runText: string, target: ContentItem[], activeComments: Set<string>, revision?: RevisionInfo, link?: { href: string; link: number }, otherLineEnds = false): void {
   // The start of one Word split off before it showed which it is. But not
   // where `target` ends with another item than it did then, where import
   // took out an item before it at a paragraph's end, as the space after a

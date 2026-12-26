@@ -966,7 +966,9 @@ function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = '
     }
     const line = lines[i];
     if (i === 0) {
-      xml += textXml('\u200B' + line);
+      // A ZWNJ, by which import tells its ZWSPs from those left of a comment
+      // deleted before it (see readHiddenText), as nothing shows them
+      xml += textXml('\u200C\u200B' + line);
     } else if (line.length > 0) {
       xml += textXml(line);
     }

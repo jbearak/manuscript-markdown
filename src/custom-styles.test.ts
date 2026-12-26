@@ -482,7 +482,7 @@ describe('Custom Styles — Round-Trip', () => {
     // Without how many zero-width spaces the comment starts with, which says
     // whether it was in a paragraph's text, as on the block's one line
     const documentXml = async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))
-      .replace(/ w(?:14)?:(?:paraId|textId|rsidR|rsidRDefault)="[^"]*"/g, '').replace(/\u200B+/g, '\u200B');
+      .replace(/ w(?:14)?:(?:paraId|textId|rsidR|rsidRDefault)="[^"]*"/g, '').replace(/\u200C?\u200B+/g, '\u200B');
     const { docx } = await convertMdToDocx(head + 'x\n\n<!-- no-indent -->\n<!-- style: box --><!-- c --><!-- /style -->\n\np1\n');
     const xml = await documentXml(docx);
     expect(xml).toContain('<w:p><w:pPr><w:ind w:firstLine="720"/></w:pPr><w:r><w:t>x</w:t>');

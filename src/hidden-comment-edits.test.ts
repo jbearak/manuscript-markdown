@@ -476,7 +476,7 @@ describe('a hidden comment', () => {
     zip.file(part, edit(end < 0 ? xml : xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '')));
     return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
   };
-  const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200B)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
+  const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200C)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
 
   test.each([
     ['one', 'Results.\n\n<!-- hc\n\nLine two. -->\n\nLast.\n'], ['one after another', 'Results. <!-- one -->\n\n<!-- hc\n\nTwo. -->\n\nLast.\n'],
@@ -487,7 +487,7 @@ describe('a hidden comment', () => {
     const run = (units: string[]) => '<w:r>' + HIDDEN + units.map(unit => unit === '<w:br/>' ? unit : '<w:t xml:space="preserve">' + unit + '</w:t>').join('') + '</w:r>';
     const typed = ['n', 'o'];
     // As it is, and with a word typed before it or after its zero-width spaces
-    for (const type of [(units: string[]) => units, (units: string[]) => [...typed, ...units], (units: string[]) => { const at = units.findIndex(unit => unit !== '\u200B'); return [...units.slice(0, at), ...typed, ...units.slice(at)]; }]) {
+    for (const type of [(units: string[]) => units, (units: string[]) => [...typed, ...units], (units: string[]) => { const at = units.findIndex(unit => !/[\u200B\u200C]/.test(unit)); return [...units.slice(0, at), ...typed, ...units.slice(at)]; }]) {
       const withCut = (cut?: (length: number) => number) => edited(paper, 'hc', xml => xml.replace(RUN, runs => {
         const units: string[] = type([...runs.matchAll(/<w:br\/>|(?<=<w:t(?: [^>]*)?>(?:&[a-z]+;|[^<])*)(?:&[a-z]+;|[^<&])/g)].map(([unit]) => unit)), at = cut?.(units.length);
         length = units.length;
@@ -559,11 +559,11 @@ describe('a hidden comment', () => {
   });
 
   test('whose run Word joins to that of a block of them, or to that of one with a word typed after it, stays hidden', async () => {
-    const joinRuns = (xml: string) => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200B+&lt;!-- draft)/, '');
+    const joinRuns = (xml: string) => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200C\u200B+&lt;!-- draft)/, '');
     const quote = '> <!-- check --> <!-- todo -->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
     expect(await edited(quote, 'draft', joinRuns)).toBe(quote);
     const heading = 'Results <!-- check --><!-- draft\n![Map](m.png) -->\n===\n\nEnd.\n';
-    expect(await edited(heading, undefined, xml => joinRuns(xml).replace(/check --&gt;(?=\u200B)/, '$&ask'))).toBe('# Results <!-- check -->ask<!-- draft ![Map](m.png) -->\n\nEnd.\n');
+    expect(await edited(heading, undefined, xml => joinRuns(xml).replace(/check --&gt;(?=\u200C)/, '$&ask'))).toBe('# Results <!-- check -->ask<!-- draft ![Map](m.png) -->\n\nEnd.\n');
   });
 
   test('with zero-width spaces of its own keeps them, whole or split, and hides an image after one', async () => {
@@ -572,7 +572,7 @@ describe('a hidden comment', () => {
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
       if (/Hide|\u0E2A/.test(paper)) expect(await edited(paper, undefined, split)).toBe(paper);
       // And in a file exported before they were held apart
-      expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'))).toBe(paper);
+      expect(await edited(paper, undefined, xml => xml.replace(/\u200C/g, '').replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'))).toBe(paper);
     }
   });
 
@@ -595,7 +595,7 @@ describe('a hidden comment', () => {
       for (let at = 1; at < block.length; at++) {
         // In two there, and in one each past it
         for (const pieces of [[block.slice(0, at), block.slice(at)], [block.slice(0, at), ...block.slice(at)]]) {
-          const markdown = await edited(paper, undefined, xml => xml.replace(/<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(\u200B+)&lt;!-- draft[^<]*<\/w:t><\/w:r>/, (_run, marks: string) => pieces.map((piece, k) => run((k === 0 ? marks : '') + lines(piece))).join('')), part);
+          const markdown = await edited(paper, undefined, xml => xml.replace(/<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(\u200C\u200B+)&lt;!-- draft[^<]*<\/w:t><\/w:r>/, (_run, marks: string) => pieces.map((piece, k) => run((k === 0 ? marks : '') + lines(piece))).join('')), part);
           expect({ paper, pieces: pieces.length, at, markdown }).toEqual({ paper, pieces: pieces.length, at, markdown: paper });
         }
       }
@@ -604,12 +604,12 @@ describe('a hidden comment', () => {
 
   test('with a ---> in it keeps an image after it apart where Word splits off the end of its run', async () => {
     const paper = 'See <!-- Phase I ---> Phase II -->![Flow](missing.png) below.\n';
-    const markdown = await edited(paper, undefined, xml => xml.replace(/<\/w:t><\/w:r><w:r>(?:(?!<w:t)[^])*<w:t(?: [^>]*)?>(?=\u200B!)/, '').replace(/(missing\.png\))(\u200B)/, (_mark, image: string, end: string) => image + '</w:t></w:r><w:r>' + HIDDEN + '<w:t>' + end));
+    const markdown = await edited(paper, undefined, xml => xml.replace(/<\/w:t><\/w:r><w:r>(?:(?!<w:t)[^])*<w:t(?: [^>]*)?>(?=\u200C\u200B!)/, '').replace(/(missing\.png\))(\u200B)/, (_mark, image: string, end: string) => image + '</w:t></w:r><w:r>' + HIDDEN + '<w:t>' + end));
     expect(markdown).toBe(paper);
   });
 
   test('with zero-width spaces of its author\'s stays whole in a file exported before those were held', async () => {
-    const asBefore = (xml: string) => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'), image = '\u200B![Map](m.png)\u200B';
+    const asBefore = (xml: string) => xml.replace(/\u200C/g, '').replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'), image = '\u200B![Map](m.png)\u200B';
     for (const paper of ['See <!-- Phase I ---> Phase II ' + image + ' draft --> below.\n', '<!-- check --> ' + image + ' <!-- draft -->\n', '> Quote.\n>\n> <!-- check --> ' + image + ' <!-- draft -->\n', 'See <!-- one \u200B<!-- two --> below.\n']) {
       expect(await edited(paper, undefined, asBefore)).toBe(paper);
       // And where a line break is typed before it
@@ -642,9 +642,9 @@ describe('a hidden comment', () => {
     const include = '<!-- include: methods.md -->', papers = ['One.\n\n<!-- c\u200Bd -->\n\nTwo.\n', '> Quote.\n>\n> <!-- c\u200Bd -->\n>\n> More.\n', 'One <!-- c\u200Bd --> two.\n', 'One.\n\n~~<!-- draft -->' + include + '~~\n\nTwo.\n', 'One.\n\n~~' + include + '~~\n\nTwo.\n', 'One.\n\n' + include + '\n\nTwo.\n'];
     for (const paper of papers) {
       const unedited = await edited(paper, undefined, xml => xml);
-      for (let at = 1; at < 5; at++) for (const typed of [' ', 'x', '</w:t></w:r><w:r w:rsidR="00B71234">' + HIDDEN + '<w:t xml:space="preserve">x</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">']) {
+      for (let at = 1; at < 6; at++) for (const typed of [' ', 'x', '</w:t></w:r><w:r w:rsidR="00B71234">' + HIDDEN + '<w:t xml:space="preserve">x</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">']) {
         // In the last of its runs of comments, as it's typed in the include's
-        const type = (xml: string) => xml.replace(/(<w:t)(?: [^>]*)?>(\u200B+)(?=&lt;!--(?!.*\u200B&lt;!--))/s, (_run, tag: string, marks: string) => tag + ' xml:space="preserve">' + (at < marks.length ? marks.slice(0, at) + typed + marks.slice(at) : marks));
+        const type = (xml: string) => xml.replace(/(<w:t)(?: [^>]*)?>(\u200C\u200B+)(?=&lt;!--(?!.*\u200B&lt;!--))/s, (_run, tag: string, marks: string) => tag + ' xml:space="preserve">' + (at < marks.length ? marks.slice(0, at) + typed + marks.slice(at) : marks));
         expect({ paper, at, typed, markdown: await edited(paper, undefined, type) }).toEqual({ paper, at, typed, markdown: unedited });
       }
     }
@@ -760,8 +760,26 @@ describe('a hidden comment', () => {
 
   test('with whitespace typed before it in a run of its own stays as it was', async () => {
     for (const typed of ['<w:br/>', '<w:tab/>', '<w:t xml:space="preserve">  </w:t>', '<w:br/><w:tab/>']) for (const paper of ['Rates <!-- check --> fell.\n', '- <!-- check -->Rates fell.\n', '<!-- check -->\n\nRates fell.\n']) {
-      const split = (xml: string) => xml.replace(/<w:r>(<w:rPr>(?:(?!<\/w:rPr>)[^])*<w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr>)<w:t(?: [^>]*)?>(\u200B+)(?=&lt;!-- check)/, (_all, props: string, marks: string) => '<w:r>' + props + '<w:t>' + marks + '</w:t></w:r><w:r>' + props + typed + '</w:r><w:r>' + props + '<w:t xml:space="preserve">');
+      const split = (xml: string) => xml.replace(/<w:r>(<w:rPr>(?:(?!<\/w:rPr>)[^])*<w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr>)<w:t(?: [^>]*)?>(\u200C\u200B+)(?=&lt;!-- check)/, (_all, props: string, marks: string) => '<w:r>' + props + '<w:t>' + marks + '</w:t></w:r><w:r>' + props + typed + '</w:r><w:r>' + props + '<w:t xml:space="preserve">');
       expect(await edited(paper, undefined, split)).toBe(await edited(paper, undefined, xml => xml));
+    }
+  });
+
+  test('or an image keeps to its own zero-width spaces after those left of one deleted before it', async () => {
+    const run = (text: string) => '<w:r w:rsidR="00B71234">' + HIDDEN + '<w:t xml:space="preserve">' + text + '</w:t></w:r>';
+    const include = '<!-- include: methods.md -->', first = /<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(\u200C\u200B+)&lt;!-- check[^<]*<\/w:t><\/w:r>/, second = /<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(\u200C\u200B[^<]*)<\/w:t><\/w:r>/;
+    for (const next of [include, '<!-- draft -->', '<!-- draft\n\nnumbers -->', '![Map](missing.png)']) for (const [start, indent] of [['Intro.\n\n', ''], ['- Item.\n\n', '  '], ['> Quote.\n>\n', '> ']]) {
+      const written = (blocks: string[]) => start + blocks.map(block => block.replace(/^/gm, indent).replace(/ +$/gm, '')).join('\n' + indent.trimEnd() + '\n') + '\n\nLast.\n';
+      const paper = written(['<!-- check -->', next]), alone = await edited(written([next]), undefined, xml => xml);
+      // All its marks, or as many as are there once Backspace has taken some, in a run of theirs or the next's
+      for (const kept of [Infinity, 2, 1]) for (const oneRun of [false, true]) {
+        const join = (xml: string) => {
+          const marks = first.exec(xml)![1].slice(0, kept), at = xml.search(first), start = xml.lastIndexOf('<w:p ', at), end = xml.indexOf('</w:p>', at), rest = xml.slice(end + 6);
+          const joined = xml.slice(start, end).replace(first, () => run(marks)) + rest.replace(/^\s*<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
+          return xml.slice(0, start) + (oneRun ? joined.replace(run(marks), '').replace(second, (_all, text: string) => run(marks + text)) : joined);
+        };
+        expect({ next, start, kept, oneRun, markdown: await edited(paper, undefined, join) }).toEqual({ next, start, kept, oneRun, markdown: alone });
+      }
     }
   });
 
@@ -791,7 +809,7 @@ describe('a hidden comment', () => {
   });
 
   test('in a block with text between two in a note stays hidden with a space typed before it', async () => {
-    const paper = 'N[^1]\n\n[^1]: Note.\n\n    <!-- draft --> and <!-- check -->\n\n    More.\n', run = /<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>\u200B+&lt;!-- draft/;
+    const paper = 'N[^1]\n\n[^1]: Note.\n\n    <!-- draft --> and <!-- check -->\n\n    More.\n', run = /<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>\u200C\u200B+&lt;!-- draft/;
     const markdown = await edited(paper, undefined, xml => xml.replace(run, start => shown(' ') + start), 'word/footnotes.xml');
     const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file('word/footnotes.xml')!.async('string');
     expect(markdown).toContain('<!-- draft and check -->');
@@ -807,7 +825,7 @@ describe('a hidden comment', () => {
 
   test('whose run Word joins to that of a block with an empty one stays hidden', async () => {
     const quote = '> <!-- check --> <!-->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
-    expect(await edited(quote, 'draft', xml => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200B+&lt;!-- draft)/, ''))).toBe(quote);
+    expect(await edited(quote, 'draft', xml => xml.replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>(?=\u200C\u200B+&lt;!-- draft)/, ''))).toBe(quote);
   });
 
   test('after spaces in many runs is read in time linear in them', async () => {
