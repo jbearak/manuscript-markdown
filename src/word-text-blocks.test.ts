@@ -305,3 +305,41 @@ test('HTML in a comment by its table ends it nowhere, whatever comments are in i
     expect(back.markdown.match(/-->/g)).toHaveLength(1);
   }
 });
+
+/** The .docx with `texts` in turn in its equations of x and its citations' suffixes */
+async function withTexts(paper: string, texts: string[]): Promise<Uint8Array> {
+  let k = 0;
+  return edited(await exported(paper), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>|&quot;suffix&quot;:&quot;/g, start => {
+    const text = texts[k++ % texts.length];
+    return start.startsWith('<') ? '<m:t xml:space="preserve">' + xmlText(text) + '</m:t>' : start + xmlText(JSON.stringify(text).slice(1, -1));
+  }));
+}
+
+test('a citation\'s or an equation\'s text that opens a change opens none', async () => {
+  const grid = '\n\n+------+-----+\n| cell | two |\n+======+=====+\n| - c  | dd  |\n+------+-----+\n\n';
+  for (const [paper, text] of [
+    ['A [see @a, p. 3 now] b.\n', ' <img src="s.png"> {--\nz--} y'], ['A [see @a, p. 3 now] b {~~c~>d~~}.\n', ' <img src="s.png"> {~~\nz'], ['# A [see @a, p. 3 now] b {--c--}.\n', ' <img src="s.png"> {--\n'],
+    ['A [see @a, p. 3 now] b.' + grid + 'c {--d--} e.\n', ' {-- z'], ['A [see @a, p. 3 now] b.' + grid + 'c {++d++} e.\n', ' \\{++ {++ z'], ['> A $x$ b.' + grid + 'c {--d--} e.\n', 'a {--\\end{align} z'],
+  ]) {
+    const back = await readsAfter(await withTexts(paper, [text]));
+    expect({ paper, text, ...back }).toEqual({ paper, text, markdown: back.markdown, files: [] });
+    const xml = await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string');
+    expect({ paper, count: xml.match(/<m:oMath>|ZOTERO_ITEM/g)?.length, tables: xml.match(/<w:tbl>/g)?.length }).toEqual({ paper, count: 1, tables: paper.includes(grid) ? 1 : undefined });
+  }
+  // But stays as it is in a paper where none ends it
+  for (const paper of ['A [see @a, p. 3 {-- z now] b {++d++}.\n', '| c | d |\n| --- | --- |\n| A [see @a, p. 3 {++z{-- now] b {++d++} | e |\n']) {
+    expect((await convertDocx(await exported(paper))).markdown.replace(/^---\n[^]*?\n---\n\n/, '')).toStartWith(paper);
+  }
+});
+
+test('a line of an equation or a citation in a change that starts as a quote does ends none after it', async () => {
+  for (const [paper, texts] of [
+    ['A {++$x$++} b $x$ c.\n', ['a\n> b', '![S](s.png)\nz']], ['- A {==$x$==}{>>n<<} b [see @a, p. 3 now] c.\n', ['a\n- > b', ' <img src="s.png">\nz']], ['A {~~$x$~>q~~} b $x$ c.\n', ['a\n\n> b', '![S](s.png)\nz']],
+    ['A {++$x$++} b\\\n$x$ d.\n', ['a\n> b', 'y']],
+  ] as [string, string[]][]) {
+    const docx = await withTexts(paper, texts), back = await readsAfter(docx);
+    expect({ paper, ...back }).toEqual({ paper, markdown: back.markdown, files: [] });
+    const count = async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).match(/<m:oMath>|ZOTERO_ITEM|<w:p[ >]|<w:br\/>/g);
+    expect({ paper, count: await count(await exported(back.markdown)) }).toEqual({ paper, count: await count(docx) });
+  }
+});

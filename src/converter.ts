@@ -31,6 +31,7 @@ import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/commo
 import { computeCodeRegions, computeLineStarts, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
+import { preprocessBlocks } from './block-preprocess';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
@@ -347,6 +348,21 @@ function withoutHeldLines<T>(write: () => T): T {
   } finally {
     spansHold = outer;
   }
+}
+/** What opens a CriticMarkup span or a comment's range in the text of an
+ *  equation or a citation, where it does: whether it's written so that it
+ *  can't, or whether one was as it is (see openersKept, buildMarkdown) */
+let spanOpeners = { apart: true, kept: false };
+const SPAN_OPENER_RE = /\\[^]|\{(?=\+\+|--|~~|==|>>|#)/g;
+/** `text`, of an equation or a citation, as it is, for buildMarkdown to
+ *  check that no span starts in it, or else with `apart` in place of the {
+ *  of each that could, which one after a \ can't, nor one in `within`, the
+ *  spans that end in the text */
+function openersKept(text: string, apart: string, within: Array<[number, number]> = []): string {
+  const written = text.replace(SPAN_OPENER_RE, (part, at: number) => part === '{' && !within.some(([from, to]) => from - 3 <= at && at < to) ? apart : part);
+  if (written === text || spanOpeners.apart) return written;
+  spanOpeners.kept = true;
+  return text;
 }
 /** Whether what's written goes in the span of a comment's anchor, {==...==},
  *  whose lines export reads as one, too (see anchored) */
@@ -10999,11 +11015,14 @@ function inlineMathMarkdown(source: string, revision?: RevisionInfo, anchor = in
   return '$' + linesHeld(write(keepLinesInEquation(grouped, '$', true)).slice(1, -1), () => apart().slice(1, -1)) + '$';
 }
 
-/** An equation's `latex` in a span of `revision`, with a space in each
+/** An equation's `source` in a span of `revision`, with a space in each
  *  closer of the span in it, where neither the revision's own span nor a
  *  substitution can hold it (see wrapWithRevision), as with a ++} and a ~~}
- *  in it. LaTeX reads no space there, nor in a comment (% note). */
-function closersApart(latex: string, revision?: RevisionInfo): string {
+ *  in it, and after the { of what would open one (see openersKept), but not
+ *  of one it ends itself, whose lines export reads as one there. LaTeX
+ *  reads no space there, nor in a comment (% note). */
+function closersApart(source: string, revision?: RevisionInfo): string {
+  const latex = openersKept(source, '{ ', criticPayloadRanges(source));
   if (!revision || revisionSpanHolds('$' + latex + '$', revision)) return latex;
   return latex.replace(revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + ' }');
 }
@@ -11018,10 +11037,12 @@ function linesHeld(held: string, apart: () => string): string {
 }
 
 /** Whether export reads each of the lines marked with HELD_MARK in
- *  `markdown`, a document's or a note's, in a span whose lines it joins, by
- *  its own reader of them, as it opens none in code, HTML or an equation,
- *  whatever starts those */
-function spansHoldMarked(markdown: string): boolean {
+ *  `markdown`, a document's or a note's (`inNote`), in a span whose lines it
+ *  joins, by its own reader of them, as it opens none in code, HTML or an
+ *  equation, whatever starts those, and finds the same blocks before it
+ *  does as with each on one line, as a line that starts with a > would end
+ *  a quote after it */
+function spansHoldMarked(markdown: string, inNote: boolean): boolean {
   const [text, ...rest] = markdown.split(HELD_MARK);
   let plain = text;
   const held: Array<[number, number]> = [];
@@ -11035,7 +11056,33 @@ function spansHoldMarked(markdown: string): boolean {
   return held.every(([start, end]) => {
     while (next < spans.length && spans[next][1] < end) next++;
     return next < spans.length && spans[next][0] <= start;
-  });
+  }) && blocksOf(plain, held, inNote) === blocksOf(plain.replace(/\n/g, (end, at: number) => held.some(([from, to]) => from <= at && at < to) ? ' ' : end), [], inNote);
+}
+
+/** Markdown as export reads its blocks (see preprocessBlocks), without
+ *  whitespace, but with a line end where that starts another line, and one
+ *  more where it adds a blank line, where the lines of `held` are one */
+function blocksOf(markdown: string, held: Array<[number, number]>, inNote: boolean): string {
+  // The line each line is on where those of `held` are one
+  const joined: number[] = [0];
+  let k = 0;
+  for (let end = markdown.indexOf('\n'); end !== -1; end = markdown.indexOf('\n', end + 1)) {
+    while (k < held.length && held[k][1] <= end) k++;
+    joined.push(joined[joined.length - 1] + (k < held.length && held[k][0] <= end ? 0 : 1));
+  }
+  const { output, lines } = preprocessBlocks(markdown, inNote);
+  return output.split('\n').map((line, i) => (
+    (i > 0 && joined[lines[i]] !== joined[lines[i - 1]] ? '\n' : '') + (line === '' && lines[i] === lines[i + 1] ? '\n' : line.replace(/\s+/g, ''))
+  )).join('');
+}
+
+/** The text of each CriticMarkup span over lines export reads in `texts`, a
+ *  document's and its notes', without the \ or space openersKept writes.
+ *  One on a line opens in no citation or equation, which export reads from
+ *  their starts, but it joins the lines of one before it reads those */
+function spanTexts(texts: string[]): string {
+  return texts.map(text => criticPayloadRanges(text).map(([start, end]) => text.slice(start, end)).filter(payload => payload.includes('\n'))
+    .map(payload => payload.replace(/[\s\\]+/g, '')).join('\0')).join('\n');
 }
 
 /** An equation as `write` writes its `latex` between its fences, with each $
@@ -11908,7 +11955,7 @@ function footnoteRefText(item: ContentItem & { type: 'footnote_ref' }, noteLabel
  *  closer of such a span in its text, as a ==} in an anchor, which would end
  *  the span, is escaped. */
 function citationText(item: ContentItem & { type: 'citation' }, anchor = inAnchor): string {
-  let text = syntaxText('[' + normalizeNewlines(item.pandocKeys.join('; ')) + ']');
+  let text = openersKept(syntaxText('[' + normalizeNewlines(item.pandocKeys.join('; ')) + ']'), '\\{');
   if (anchor) text = text.replace(/==\}/g, '==\\}');
   if (item.revision) text = text.replace(item.revision.type === 'addition' ? /\+\+\}/g : /--\}/g, closer => closer.slice(0, 2) + '\\}');
   if (!text.includes('\n')) return text;
@@ -17991,21 +18038,34 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     const markdown = buildMarkdownOnce(content, comments, options, fallback, true);
     return placeRevisionHeaders(fallback.size === 0 ? markdown : buildMarkdownOnce(content, comments, options, fallback, false)).replace(REVISION_MARKS_RE, '');
   };
+  // The body and each note, as export reads them
+  const texts = (markdown: string) => {
+    const notes: string[] = [];
+    const { cleaned } = extractFootnoteDefinitions(markdown, (_label, body) => { notes.push(body); });
+    return [cleaned, ...notes];
+  };
   // An equation's or a citation's lines in a span as it holds them, where
   // export reads each such span, in the body and in each note, and as
   // outside a span where it reads any otherwise
-  const outer = spansHold;
-  spansHold = true;
-  let markdown: string;
-  try {
-    markdown = write();
-  } finally {
-    spansHold = outer;
-  }
-  if (!markdown.includes(HELD_MARK)) return markdown;
-  const texts: string[] = [];
-  texts.push(extractFootnoteDefinitions(markdown, (_label, body) => { texts.push(body); }).cleaned);
-  return texts.every(spansHoldMarked) ? markdown.replaceAll(HELD_MARK, '') : withoutHeldLines(write);
+  const writeLines = (apart: boolean) => {
+    const outer = { spansHold, spanOpeners }, own = { apart, kept: false };
+    spansHold = true;
+    spanOpeners = own;
+    try {
+      const markdown = write();
+      if (!markdown.includes(HELD_MARK)) return { markdown, kept: own.kept };
+      const held = texts(markdown).every((text, k) => spansHoldMarked(text, k > 0));
+      return { markdown: held ? markdown.replaceAll(HELD_MARK, '') : withoutHeldLines(write), kept: own.kept };
+    } finally {
+      ({ spansHold, spanOpeners } = outer);
+    }
+  };
+  // What would open a span in one as it is, where export reads the same
+  // spans over lines so, as it opens none at one that nothing closes
+  const { markdown, kept } = writeLines(false);
+  if (!kept) return markdown;
+  const apart = writeLines(true).markdown;
+  return spanTexts(texts(markdown)) === spanTexts(texts(apart)) ? markdown : apart;
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
