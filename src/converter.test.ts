@@ -11793,8 +11793,12 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     ['text in parentheses, on a substitution\'s side', 'S {~~a~>[see @roe2019]\\(x)~~} e.', '', 'S a«(see Roe, 2019)»(x) e.'],
     ['text in parentheses, in a highlight', 'S ==[see @roe2019]\\(x)== e.', '', 'S «(see Roe, 2019)»(x) e.'],
     ['text in parentheses, in a comment\'s range', 'S {==[see @roe2019]\\(x)==}{>>c<<} e.', '', 'S «(see Roe, 2019)»(x) e.'],
-    // As on main
     ['a link, its key first', 'S [@roe2019]**[x](https://e.org)** e.', 'S [@roe2019][**x**](https://e.org) e.', 'S «(Roe, 2019)»⟨x⟩ e.'],
+    ['a bare URL', 'S [see @roe2019]https://e.org e.', '', 'S «(see Roe, 2019)»⟨https://e.org⟩ e.'],
+    ['an email address', 'S [see @roe2019]a@e.org e.', '', 'S «(see Roe, 2019)»⟨a@e.org⟩ e.'],
+    ['a link in an insertion', 'S [see @roe2019]{++[x](https://e.org)++} e.', '', 'S «(see Roe, 2019)»⟨x⟩ e.'],
+    ['a link after an insertion', 'S {++[see @roe2019]++}[x](https://e.org) e.', '', 'S «(see Roe, 2019)»⟨x⟩ e.'],
+    ['a link after a highlight', 'S ==[see @roe2019]==[x](https://e.org) e.', '', 'S «(see Roe, 2019)»⟨x⟩ e.'],
     ['text in parentheses, its key first', 'S [@roe2019]\\(x) e.', 'S [@roe2019](x) e.', 'S «(Roe, 2019)»(x) e.'],
     ['text in parentheses, in a change of its own', 'S [see @roe2019]{++(x)++} e.', '', 'S «(see Roe, 2019)»(x) e.'],
     ['a citation after a link', 'S [x](https://e.org) [see @roe2019] e.', '', 'S ⟨x⟩ «(see Roe, 2019)» e.'],
@@ -11819,6 +11823,44 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     expect(views[0]).toBe(view);
     expect(views[1]).toBe(views[0]);
     expect(views[2]).toBe(views[0]);
+  });
+
+  test.each([
+    ['[see @roe2019] [x](https://e.org)', '«(see Roe, 2019)» ⟨x⟩'],
+    ['[see @roe2019] [**x** $y$](https://e.org)', '«(see Roe, 2019)» ⟨x $y$⟩'],
+    ['[see @roe2019] [==x==](https://e.org)', '«(see Roe, 2019)» ⟨x⟩'],
+    ['[see @roe2019] [https\\://e.org](https://e.org)z', '«(see Roe, 2019)» ⟨https://e.org⟩z'],
+    ['[see @roe2019] [{++x++}y](https://e.org)', '«(see Roe, 2019)» ⟨xy⟩'],
+    ['{~~old~>[see @roe2019] [x](https://e.org)~~}', 'old«(see Roe, 2019)» ⟨x⟩'],
+    ['{==[see @roe2019] [x](https://e.org)==}{>>c<<}', '«(see Roe, 2019)» ⟨x⟩'],
+  ])('restores the space removed in Word in %s so the field and link both come back', async (md, view) => {
+    const original = await convertMdToDocx(md, { bibtex });
+    const unedited = await convertDocx(original.docx);
+    expect(strip(unedited.markdown)).toBe(md + '\n');
+    expect(unedited.warnings).toEqual([]);
+    const zip = await JSZip.loadAsync(original.docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const edited = xml.replace('<w:r><w:t xml:space="preserve"> </w:t></w:r>', '');
+    expect(edited).not.toBe(xml);
+    zip.file('word/document.xml', edited);
+    let result = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    for (let trip = 0; trip < 2; trip++) {
+      expect(strip(result.markdown)).toBe(md + '\n');
+      expect(result.warnings).toEqual([]);
+      const { docx } = await convertMdToDocx(result.markdown, { bibtex: result.bibtex });
+      expect(await shown(docx)).toBe(view);
+      result = await convertDocx(docx);
+    }
+    expect(strip(result.markdown)).toBe(md + '\n');
+  });
+
+  test('leaves a citation and link in code alone, where a space would just be text', () => {
+    const markdown = buildMarkdown([
+      { type: 'para', isCodeBlock: true },
+      { type: 'citation', text: '(see Roe, 2019)', pandocKeys: ['see @roe2019'], commentIds: new Set() },
+      { type: 'text', text: 'x', href: 'https://e.org', formatting: DEFAULT_FORMATTING, commentIds: new Set() },
+    ], new Map());
+    expect(markdown).toContain('[see @roe2019][x](https://e.org)');
   });
 
   test('keeps a citation\'s field right after a link', async () => {
