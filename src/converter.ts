@@ -996,6 +996,20 @@ function formattingDelimiters(fmt: RunFormatting): [string, string] {
   return [parts.map(part => part[0]).join(''), parts.map(part => part[1]).reverse().join('')];
 }
 
+/** An item's Markdown as a tag open in the text before it reads on in it: its
+ *  text, with the delimiters of its formatting, link and change before it, and
+ *  those of the item `before` it, where theirs differ, which join else */
+function writtenAfter(item: ContentItem, before: ContentItem | undefined): string {
+  const marks = (item: ContentItem | undefined): [string, string] => {
+    if (item?.type !== 'text' || item.text === '') return ['', ''];
+    const [open, close] = formattingDelimiters(item.formatting);
+    return [(item.revision ? '{++' : '') + (item.href ? '[' : '') + open, close + (item.href ? '](' + item.href + ')' : '') + (item.revision ? '++}' : '')];
+  };
+  const [open, close] = marks(item), [openBefore, closeBefore] = marks(before);
+  return (open === openBefore && close === closeBefore ? '' : closeBefore + open)
+    + (item.type === 'text' ? item.text : item.type === 'math' ? '$' + item.latex + '$' : indexedText(item));
+}
+
 /** Whether a run's text is all its Markdown is, with no delimiters around it */
 function isBareRun(item: ContentItem | undefined): item is ContentItem & { type: 'text' } {
   return item?.type === 'text' && !item.href && !hasFormatting(item.formatting);
@@ -1086,18 +1100,25 @@ export class RunsAfter {
    *  math of the paragraph's that comes after these, as in an attribute's
    *  value, as far as 10,000 characters of each show */
   endsPastDisplay(open: string): boolean {
-    const { display, text } = this.index;
+    const { display } = this.index;
     if (!display) return false;
-    const before = this.prefix + text.slice(this.from, this.from + 10_000);
-    // Not one whose text goes on to another <, with no quote for it to be in
-    if (this.from + 10_000 < text.length || !/["']/.test(open) && /^[^"'<]*</.test(before)) return false;
+    let before = this.prefix, isQuoted = /["']/.test(open + before);
+    if (!this.runs) before += this.index.text.slice(this.from, this.from + 10_000);
+    else for (let k = this.runs.at, { items } = this.runs; k < items.length; k++) {
+      const written = writtenAfter(items[k], items[k - 1]), quote = written.search(/["']/), tag = written.indexOf('<');
+      // Not one whose text goes on to another <, with no quote for it to be in
+      if (!isQuoted && tag !== -1 && (quote === -1 || tag < quote)) return false;
+      isQuoted ||= quote !== -1;
+      before += written;
+      if (before.length > 10_000) return false;
+    }
     if (display.after === undefined) {
       display.after = '';
       for (let k = display.at; k < display.segment.length && display.after.length < 10_000; k++) {
         const item = display.segment[k];
         if (item.type === 'math' && item.display) display.after += '\n$' + '$\n' + item.latex + '\n$' + '$\n';
         else if (isMarkdownBlockEdge(item)) break;
-        else display.after += item.type === 'html_comment' ? item.text : indexedText(item);
+        else display.after += writtenAfter(item, display.segment[k - 1]);
       }
       display.after = display.after.slice(0, 10_000);
     }
@@ -17905,7 +17926,7 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
 }
 
 /** An odd field's text on one line, without an equation's comments that ran
- *  to a line's end. Where `plain` is 2 or 3, with nothing in it that Markdown
+ *  to a line's end, and with the spaces in its lines, as \text{} shows them. Where `plain` is 2 or 3, with nothing in it that Markdown
  *  reads, too, but a citation's key: a space or an empty group in each mark
  *  of more than one character, and a backtick, and in a citation a quote and
  *  a >, as the curly one and a ›; and where it's 3, in an equation's own
@@ -17920,7 +17941,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
       .map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n')).join('');
   }
   // eslint-disable-next-line no-control-regex
-  let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, ' ');
+  let line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, space => /[^ ]/.test(space) ? ' ' : space);
   // Not as an amount of money, which $5 and a space start (see
   // apartFromCurrency)
   if (math) line = line.replace(/^\d[\d,.]*(?= )/, '$&{}');

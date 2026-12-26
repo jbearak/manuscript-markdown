@@ -686,7 +686,7 @@ test('a citation\'s locator, backslash and amount stay as they are where a mark 
 
 test('a < before display math after an = is escaped only where the math ends a tag from it', async () => {
   const MATH = '$' + '$';
-  for (const [before, math] of [['For a<b let x =', 'b - a'], ['If n<N then x =', 'b - a'], ['- so x<y =', 'b - a'], ['Where a<b and c="d', 'b - a'], ['For a<b let x = $z$ and', 'x > 1'], ['For a<b let *x* = $z$ and', 'x > 1']]) {
+  for (const [before, math] of [['For a<b let x =', 'b - a'], ['If n<N then x =', 'b - a'], ['- so x<y =', 'b - a'], ['Where a<b and c="d', 'b - a'], ['For a<b let x = $z$ and', 'x > 1'], ['For a<b let *x* = $z$ and', 'x > 1'], ['For a<b let *x* =', 'x > 1'], ['If p<q and **y** =', 'x > 1'], ['If p<q and ==y== =', 'x > 1']]) {
     const indent = before.startsWith('-') ? '  ' : '', paper = before + '\n' + [MATH, math, MATH].map(line => indent + line + '\n').join('');
     expect((await convertDocx(await exported(paper))).markdown).toBe(paper);
   }
@@ -699,6 +699,12 @@ test('a tag before display math in it, in runs of other formatting, is text, who
   const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">x\n\n+ y</m:t>')));
   const next = await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string');
   expect([next.includes('<w:drawing>'), next.includes('&lt;img src=')]).toEqual([false, true]);
+});
+
+test('an equation in a heading keeps the spaces in its text where it goes on one line', async () => {
+  const docx = await edited(await exported('# Rate $x$\n'), 'word/document.xml', xml => xml.replace('<m:r><m:t>x</m:t></m:r>', () => '<m:r><m:t xml:space="preserve">a\n+ b</m:t></m:r><m:r><m:rPr><m:nor/></m:rPr><m:t xml:space="preserve">if  so</m:t></m:r>'));
+  const { markdown } = await convertDocx(docx);
+  expect(markdown.split('\n')[0]).toMatch(/^# Rate .*\\text\{if {2}so\}/);
 });
 
 test('a citation\'s prefix shows no backslash where its text goes plain', async () => {
