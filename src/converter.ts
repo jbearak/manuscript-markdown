@@ -6704,10 +6704,10 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     const end = rest.indexOf('\u200B');
     lastItem.markdown += end === -1 ? rest : rest.slice(0, end + 1);
     rest = end === -1 ? '' : rest.slice(end + 1);
-  } else if (continues && !newPayload && lastItem.type === 'html_comment' && !lastItem.isHeld && hiddenEnd(lastItem).tail.endsWith('--->')) {
+  } else if (continues && !newPayload && lastItem.type === 'html_comment' && !lastItem.isHeld && hiddenEnd(lastItem).tail.endsWith('--->') && !/^\s*<!--/.test(rest)) {
     // The rest of one that inline Markdown reads on past a --->, in a file
     // exported before its zero-width spaces were held in it, any of which it
-    // may have, so it goes, as it did
+    // may have, so it goes, as it did, but for another comment
     rest = '';
   }
   // Where the next <!-- is, from the end of `rest`, and 0 where there's none,
