@@ -737,7 +737,8 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   it.each([
     ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a&#10;&#10;- one</td></tr></tbody></table>'],
     ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b&#10;&#10;1. c</td>\n</tr>\n</tbody>\n</table>'],
-    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b&#10;--- | ---&#10;&#10;---\n- c</td></tr></table>'],
+    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b\n--- | ---&#10;&#10;---\n- c</td></tr></table>'],
+    ['one whose tag its first line ends in then', '<table><tr><td>a | b\n--- | ---\n- c</td></tr></table>\n', '<table data-embed-idx="0"\n><tr><td>a | b\n--- | ---\n- c</td></tr></table>'],
   ])('keeps %s in one block', (_what, file, table) => {
     expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
   });

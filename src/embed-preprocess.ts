@@ -835,7 +835,11 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
         stretches.push([]);
         continue;
       }
-      if (isBlank(line)) continue;
+      if (isBlank(line)) {
+        // Whose spaces and tabs, in the change, show where they are
+        allPlain = rows[line] === '';
+        continue;
+      }
       const from = line;
       line = lastOf[line];
       if (tables[table]?.line <= line) {
@@ -1250,36 +1254,35 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
 }
 
 /** A table's HTML as one block (CommonMark §4.6), without its blank lines, as
- *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
- *  its first that could be a pipe table's delimiter row, where that one has a
- *  pipe, on that line. Otherwise
- *  its tags show as text, and a list in it takes in what's after it in the
- *  document. In a cell's text, which a <pre> or a style shows as it is, those
- *  line ends are references, which read as they do. */
+ *  written in the file, or as a cell's &#10;&#10; gives. Otherwise its tags show
+ *  as text, and a list in it takes in what's after it in the document. In a
+ *  cell's text, which a <pre> or a style shows as it is, those line ends are
+ *  references, which read as they do. Where its first two lines could be a pipe
+ *  table's, which is one before a block of HTML is, its first ends in its
+ *  <table tag, which has no pipe before it. */
 function asOneBlock(html: string): string {
   const text = normalizeNewlines(html), cells = cellTextRanges(text);
-  let block = '', first = true, hasPipe = false, afterBlank = false, at = 0, cell = 0;
+  let block = '', afterBlank = false, at = 0, cell = 0;
   for (const line of text.split('\n')) {
-    const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line) && hasPipe;
+    const end = at - 1, blank = !/[^ \t]/.test(line);
     at += line.length + 1;
-    hasPipe ||= first && line.includes('|');
     while (cell < cells.length && cells[cell].end <= end) cell++;
-    if (block && cell < cells.length && cells[cell].start <= end && (blank || afterBlank || delimiter)) {
+    if (block && cell < cells.length && cells[cell].start <= end && (blank || afterBlank)) {
       block += '&#10;' + line;
       afterBlank = blank;
     } else if (!blank) {
-      if (block && !delimiter) first = false;
-      block += (block ? delimiter ? ' ' : '\n' : '') + line;
+      block += (block ? '\n' : '') + line;
       afterBlank = false;
     }
   }
-  return block;
+  const second = block.indexOf('\n') + 1;
+  return second > 0 && block.lastIndexOf('|', second - 1) !== -1 && /^[-:| \t]+$/.test(block.slice(second).split('\n', 1)[0]) ? block.replace(/^\s*<table(?=[ \t>])/i, '$&\n') : block;
 }
 
 /** Where the text of the cells of `html` starts and ends, out of its tags */
 function cellTextRanges(html: string): { start: number; end: number }[] {
   const ranges: { start: number; end: number }[] = [];
-  if (!/\n[-:| \t]*(?:\n|$)/.test(html)) return ranges;
+  if (!/\n[ \t]*(?:\n|$)/.test(html)) return ranges;
   let inCell = false;
   for (let at = 0; at < html.length;) {
     const piece = htmlPieceAt(html, at);

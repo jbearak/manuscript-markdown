@@ -1065,6 +1065,11 @@ test('export warns of a tracked change over an embedded table right before a sec
   expect((await exported(paper.replace('++}\n\n', '++}\n'))).warnings.join()).toContain('End it before the table');
 });
 
+test('a tracked change over an embedded table stays as it is with a line of a tab or spaces in it, which shows', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  for (const paper of ['Results.{++\n\n\t\nCosts rose.\n\nEMBED\n\nSales fell.++}\n', '{++A.\n  \nM.\n\nEMBED\n\nB.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+});
+
 test('a tracked change that starts in an item\'s later paragraph, over an embedded table, stays as it is', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), paper = '1. First.\n\n   {++Costs rose.\n\nEMBED\n\nMore.++}\n\n1. Second.\n';
   expect(expand(paper.replace('EMBED', '<!-- embed: t.csv -->'))).toBe(paper.replace('EMBED', expand('<!-- embed: t.csv -->\n').trimEnd()));
@@ -1120,6 +1125,17 @@ test('a change goes on after an embedded table whatever its cells\' lines start'
   for (const cell of ['\n[^1]: n\n```', '\n[^9]: n\n~~~\n', '\n[^1]: n\n<!-- q', '<!-- '.repeat(6_000) + '-->']) {
     const { docx } = await manuscript({ 't.md': '<table><tr><td>' + cell + '</td></tr></table>\n' }).export('S[^1].\n\n{++In\n\n<!-- embed: t.md tables-only=true -->\n\nout++} end.\n\n[^1]: N.\n');
     expect((await convertDocx(docx)).markdown).toContain('S[^1].\n\n{++In++}\n\n<!-- embed: t.md tables-only=true -->\n\n{++out++} end.\n\n[^1]: N.\n');
+  }
+});
+
+test('an embedded table whose first two lines could be a pipe table\'s is one table, with its text as it was', async () => {
+  const lines = 'Visit | Score\n----- | -----\nBaseline | 4', forms = ['<pre>' + lines + '</pre>', '<pre><textarea readonly>' + lines + '</textarea></pre>', '<pre><textarea readonly>' + lines.replace('----- | -----', '-------------') + '</textarea></pre>'];
+  for (const cell of forms) {
+    const doc = manuscript({ 't.md': '<table><tr><td>' + cell + '</td></tr></table>\n' }), paper = 'A.\n\n<!-- embed: t.md tables-only=true -->\n\nB.\n';
+    const text = cell.replace(/<[^>]*>/g, '');
+    expect(doc.preview(paper)).toContain(text);
+    const xml = await (await JSZip.loadAsync((await doc.export(paper)).docx)).file('word/document.xml')!.async('string');
+    expect(xml.match(/<w:tc>[^]*?<\/w:tc>/g)!.map(cell => cell.replace(/<w:br\/>/g, '\n').replace(/<[^>]*>/g, ''))).toEqual([text]);
   }
 });
 
