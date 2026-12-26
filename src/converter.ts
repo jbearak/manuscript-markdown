@@ -1766,7 +1766,7 @@ export type ContentItem =
       crossRefResult?: ContentItem[]; // the items of the REF field's result it stands for as Markdown, as `@fig-map` (see resolveCrossRefs)
       value?: ValueFieldPayload; // the value's field whose result it is, the same for each item of it (see resolveValueFields), or PAGE_BREAK_ALONE
     }
-  | { type: 'citation'; text: string; commentIds: Set<string>; pandocKeys: string[]; revision?: RevisionInfo; formatting?: RunFormatting }
+  | { type: 'citation'; text: string; commentIds: Set<string>; pandocKeys: string[]; revision?: RevisionInfo; formatting?: RunFormatting; inCodeBlock?: boolean }
   | TableItem
   | {
       type: 'para';
@@ -11589,6 +11589,10 @@ type RevisionSpan = {
   kinds: Set<string>; literal: Set<string>; join: SpanJoin; highlightEnd?: string;
 };
 
+/** Keep a citation at the end of the Markdown too, for appendPlain.
+ *  Reading the end of the growing paragraph at every link would copy it. */
+type LastSpan = RevisionSpan | { revision?: undefined; citation: string; end: number } | undefined;
+
 /** Marks where appendRevised joined a span to the one before it, after that
  *  span's closer; joinRevisedSpans drops both once the range is rendered, so
  *  a join copies nothing. A Word document can't hold U+FFFF, which XML
@@ -11718,7 +11722,10 @@ function resolveBareLinks(markdown: string, cell = false, beforeMath = false): s
       chosen[k] = address;
       parts[4 * k] = bang;
     } else {
-      chosen[k] = readsBack(before) ? address : link;
+      // A space on the bracketed choice means a citation right before it
+      // (appendPlain). Linkify sees the text after the citation on its
+      // own, so even an email address can go bare there, without the space.
+      chosen[k] = readsBack(link.startsWith(' ') ? '' : before) ? address : link;
     }
   }
   const out: string[] = [parts[0]];
@@ -11841,8 +11848,13 @@ function escapeBracketAfterCitation(markdown: string, segment: ContentItem[], in
   const citation = segment[k];
   if (citation?.type !== 'citation' || citation.pandocKeys.length === 0) return markdown;
   const own = citationText(citation);
-  if (!before.endsWith(own) || citationEndInText(own, 0) !== own.length - 1 || citationEndInText(own + markdown, 0) !== -1) return markdown;
+  if (!before.endsWith(own) || !hidesCitation(own, markdown)) return markdown;
   return '\\' + markdown;
+}
+
+/** Whether export reads the citation alone but loses it before `after`. */
+function hidesCitation(citation: string, after: string): boolean {
+  return citationEndInText(citation, 0) === citation.length - 1 && citationEndInText(citation + after, 0) === -1;
 }
 
 /** `markdown`, the Markdown of an item, with a }, = or {color} it starts
@@ -11864,7 +11876,7 @@ function escapeAfterHighlight(markdown: string, before: string, inSpan = false):
 /** Whether `item` is of the revision of the span `out` ends with, which
  *  appendRevised joins it to where it can, after which the Markdown before
  *  the item's is `out` without the span's closer */
-function inSpanBefore(out: string, item: InlineRevisionItem, last: RevisionSpan | undefined): boolean {
+function inSpanBefore(out: string, item: InlineRevisionItem, last: LastSpan): boolean {
   return !!item.revision && !!last && last.end === out.length && revisionsEqual(last.revision, item.revision);
 }
 
@@ -11938,6 +11950,25 @@ function endsWithBackslash(segment: ContentItem[], index: number): boolean {
   return false;
 }
 
+/** Append an item without a change's delimiters. A link's [ can't be
+ *  escaped as text's can (escapeBracketAfterCitation), so where it would
+ *  cost the citation its field, put a space before it. For a link that can
+ *  go as its address alone, only before the bracketed choice (see
+ *  resolveBareLinks). A highlight's == already keeps them apart. */
+function appendPlain(out: string, text: string, item: InlineRevisionItem, last: LastSpan): [string, LastSpan] {
+  if (last && !last.revision && last.end === out.length) {
+    if (!text) return [out, last];
+    if ('href' in item && item.href) {
+      const choice = text.startsWith(BARE_LINK);
+      const link = choice ? text.slice(1, text.indexOf(BARE_LINK, 1)) : text;
+      if (hidesCitation(last.citation, link)) text = choice ? BARE_LINK + ' ' + text.slice(1) : ' ' + text;
+    }
+  }
+  // No space saves a field in code or a deletion, where export writes text.
+  const citation = readsMarkdown && item.type === 'citation' && !item.inCodeBlock && item.revision?.type !== 'deletion' && text.startsWith('[');
+  return [out + text, citation ? { citation: text, end: out.length + text.length } : undefined];
+}
+
 /**
  * `out` with `text`, the Markdown for `item`, appended as a span of the item's
  * revision, and the span it now ends with. The text joins `last` instead of
@@ -11947,10 +11978,10 @@ function endsWithBackslash(segment: ContentItem[], index: number): boolean {
  * formatting change stays one span: {++in month $t$, conditional++}.
  */
 function appendRevised(
-  out: string, text: string, item: InlineRevisionItem, last: RevisionSpan | undefined, itemJoin = spanJoin(item),
-): [string, RevisionSpan | undefined] {
+  out: string, text: string, item: InlineRevisionItem, last: LastSpan, itemJoin = spanJoin(item),
+): [string, LastSpan] {
   const revision = item.revision;
-  if (!revision) return [out + text, undefined];
+  if (!revision) return appendPlain(out, text, item, last);
   const { join, literal } = itemJoin;
   const kinds = delimiterKinds(text);
   const disjoint = (a: Set<string>, b: Set<string>) => ![...a].some(kind => b.has(kind));
@@ -11971,7 +12002,7 @@ function appendRevised(
   const span = wrapWithRevision(text, revision);
   // A substitution holds the text with its closer in it, and nothing joins it
   const own = span.startsWith('{~~');
-  if (!own && last && last.end === out.length && revisionsEqual(last.revision, revision) && seamSafe(last)) {
+  if (!own && last?.revision && last.end === out.length && revisionsEqual(last.revision, revision) && seamSafe(last)) {
     const joined = out + SPAN_JOIN + text + span.slice(-3);
     return [joined, {
       revision, start: last.start, end: joined.length, lastChar: text.slice(-1),
@@ -12313,9 +12344,9 @@ function renderHighlightGroup(
  *  of its revision, as appendRevised appends an item, and the span it ends
  *  with. */
 function appendHighlightGroup(
-  out: string, segment: ContentItem[], start: number, end: number, rangeEnd: number, last: RevisionSpan | undefined,
+  out: string, segment: ContentItem[], start: number, end: number, rangeEnd: number, last: LastSpan,
   noteLabels?: Map<string, string>,
-): [string, RevisionSpan | undefined] {
+): [string, LastSpan] {
   const items = segment.slice(start, end) as InlineRevisionItem[];
   const text = renderHighlightGroup(segment, start, end, rangeEnd, noteLabels);
   return appendRevised(out, text, items[0], last, combinedSpanJoin(items));
@@ -12488,26 +12519,29 @@ function renderSubstitutionRun(
   const sideText = (from: number, to: number, starts: number[] = []) => {
     let text = '';
     let mathEnd = -1;
+    // A substitution has no change delimiters between items of one side.
+    let last: LastSpan;
     for (let j = from; j < to;) {
       const item = segment[j] as SubstitutionItem;
       starts[j - from] = text.length;
       // A link of several runs stays one link, as outside a substitution
       const link = item.type === 'text' || item.type === 'footnote_ref' || item.type === 'math' ? linkGroup(segment, j, to, item.commentIds, undefined, noteLabels) : undefined;
       if (link) {
-        text += link.text;
+        [text, last] = appendPlain(text, link.text, item, last);
         j = link.end;
         continue;
       }
       const highlightEnd = highlightGroupEnd(segment, j, to, item.commentIds);
       if (highlightEnd > j) {
-        text += renderHighlightGroup(segment, j, highlightEnd, to, noteLabels);
+        [text, last] = appendPlain(text, renderHighlightGroup(segment, j, highlightEnd, to, noteLabels), item, last);
         j = highlightEnd;
       } else {
         // After a line break in the side, as the span of one would have it
         const prev = segment[j - 1];
         const lineStart = j > from && prev.type === 'text' && endsLine(prev.text);
-        text += escapeBracketAfterCitation(textNextToMath(escapeBangBeforeLink(substitutionItemText(item, precedingText + text, noteLabels, runsAfter(segment, j + 1, to),
+        const markdown = escapeBracketAfterCitation(textNextToMath(escapeBangBeforeLink(substitutionItemText(item, precedingText + text, noteLabels, runsAfter(segment, j + 1, to),
           joinsHighlight(segment, j, from, to), lineStart), segment, j, to, true), segment, j, to, text.length === mathEnd, true, text), segment, j, text, true);
+        [text, last] = appendPlain(text, markdown, item, last);
         if (item.type === 'math' && !item.display) mathEnd = text.length;
         j++;
       }
@@ -12625,12 +12659,16 @@ function mergeConsecutiveRuns(items: ContentItem[], markdown = readsMarkdown): C
   const content = items.map(keylessCitationRun);
   const merged: ContentItem[] = [];
   let i = 0;
+  let inCodeBlock = false;
 
   while (i < content.length) {
     const item = content[i];
     
     if (item.type !== 'text') {
-      merged.push(item);
+      // A field in code ends the fence (codeBlockFence), so appendPlain
+      // still sees it, though export won't read its brackets as a citation.
+      if (isMarkdownBlockEdge(item)) inCodeBlock = item.type === 'para' && !!item.isCodeBlock;
+      merged.push(inCodeBlock && item.type === 'citation' ? { ...item, inCodeBlock } : item);
       i++;
       continue;
     }
@@ -13538,7 +13576,7 @@ function linkGroup(
   // A substitution's sides are text (see side)
   const sideItem = (j: number) => items[j] as ContentItem & { type: 'text' };
   let text = '';
-  let span: RevisionSpan | undefined;
+  let span: LastSpan;
   // Where the deletions end that a substitution was tried from, which the
   // rest of them aren't tried from again, which would take time in the
   // square of them, but for the later starts that could hold where one
@@ -13704,7 +13742,7 @@ function renderInlineRange(
   if (useIds) {
     return renderInlineRangeWithIds(segment, startIndex, comments, opts, renderOpts?.commentIdRemap, renderOpts?.emittedIdCommentBodies, renderOpts?.noteLabels, renderOpts?.imageFormatMapping, renderOpts?.timezone, renderOpts?.openIdComments, renderOpts?.lastCommentItem);
   }
-  let lastSpan: RevisionSpan | undefined;
+  let lastSpan: LastSpan;
 
   while (i < segment.length) {
     const item = segment[i];
@@ -13879,7 +13917,7 @@ function renderInlineRange(
       const commentSet = item.commentIds;
       let anchorText = '';
       let anchorMathEnd = -1;
-      let anchorSpan: RevisionSpan | undefined;
+      let anchorSpan: LastSpan;
       let j = i;
 
       while (j < segment.length) {
@@ -14069,7 +14107,7 @@ function renderInlineRangeWithIds(
   // for each comment
   let rangeStartsOnly = true;
   let i = startIndex;
-  let lastSpan: RevisionSpan | undefined;
+  let lastSpan: LastSpan;
   // A comment that spans paragraphs stays open from the one before
   let prevCommentIds = new Set<string>(openIdComments);
   const collectedBodies = new Set<string>();
