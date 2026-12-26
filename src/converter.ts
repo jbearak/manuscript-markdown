@@ -8284,8 +8284,18 @@ function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
  *  there's more. */
 const MOST_HIDDEN_TEXT = 10_000;
 
-// Where a link goes, in Markdown or HTML, not an image
-const LINK_TARGET_RE = /(?<!!)\[[^[\]]*\]\((?:<[^<>\n]*>|[^()\s]*)|\shref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/gi;
+// A link's text and where it goes, and then where an image is: in Markdown,
+// in HTML, or where a definition, not a note's, says
+const LINK_RE = /(?<!!)\[[^[\]]*\]\((?:<[^<>\n]*>|[^()\s]*)/g;
+const IMAGE_PATH_RE = /\]\(\s*(?:<([^<>\n]*)>|((?:[^()\s\\]|\\.|\([^()\s]*\))+))|\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|^[ \t>]*\[(?!\^)[^\]\n]+\]:\s*(?:<([^<>\n]*)>|(\S+))/gim;
+
+/** The paths of the images in Markdown `text`, or those that look like one,
+ *  with their escapes read, as export reads them */
+function imagePathsIn(text: string): Set<string> {
+  const decoded = (bytes: string) => { try { return decodeURIComponent(bytes); } catch { return bytes; } };
+  return new Set([...text.replace(LINK_RE, '').matchAll(IMAGE_PATH_RE)]
+    .map(match => unescapeAll(match.slice(1).find(path => path !== undefined)!).replace(/(?:%[0-9a-f]{2})+/gi, decoded)));
+}
 
 /** The images that `contents` names in hidden text beside its HTML comments,
  *  as after one in its hidden run, which a document can hold and import writes
@@ -8333,12 +8343,13 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   };
   for (const items of contents) { collect(items); end(); }
   const images: string[] = [];
-  let left = MOST_HIDDEN_TEXT, shown: string[][] | undefined;
-  // With its escapes read, as export reads a path, and in no comment as
-  // Markdown reads one, nor as HTML does, in which a ---> ends one. Nor
-  // where a link goes, as one to the figure that a comment has
-  const asPath = (text: string) => unescapeAll(text).replace(/(?:%[0-9a-f]{2})+/gi, bytes => { try { return decodeURIComponent(bytes); } catch { return bytes; } });
-  const isShown = (path: string) => (shown ??= written.map(text => [emptyComments(text).text, outsideHiddenComments(text)].map(text => asPath(text.replace(LINK_TARGET_RE, ''))))).some(readings => readings.every(text => text.includes(path)));
+  let left = MOST_HIDDEN_TEXT, shown: Set<string> | undefined;
+  // In no comment as Markdown reads one, nor as HTML does, in which a --->
+  // ends one
+  const isShown = (path: string) => (shown ??= new Set(written.flatMap(text => {
+    const [markdown, html] = [emptyComments(text).text, outsideHiddenComments(text)].map(imagePathsIn);
+    return [...markdown].filter(path => html.has(path));
+  }))).has(path);
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
     left -= text.length;
