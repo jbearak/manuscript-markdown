@@ -638,6 +638,30 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('stays as it is with a space or a word typed among its zero-width spaces', async () => {
+    const include = '<!-- include: methods.md -->', papers = ['One.\n\n<!-- c\u200Bd -->\n\nTwo.\n', '> Quote.\n>\n> <!-- c\u200Bd -->\n>\n> More.\n', 'One <!-- c\u200Bd --> two.\n', 'One.\n\n~~<!-- draft -->' + include + '~~\n\nTwo.\n', 'One.\n\n~~' + include + '~~\n\nTwo.\n', 'One.\n\n' + include + '\n\nTwo.\n'];
+    for (const paper of papers) {
+      const unedited = await edited(paper, undefined, xml => xml);
+      for (let at = 1; at < 5; at++) for (const typed of [' ', 'x', '</w:t></w:r><w:r w:rsidR="00B71234">' + HIDDEN + '<w:t xml:space="preserve">x</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">']) {
+        // In the last of its runs of comments, as it's typed in the include's
+        const type = (xml: string) => xml.replace(/(<w:t)(?: [^>]*)?>(\u200B+)(?=&lt;!--(?!.*\u200B&lt;!--))/s, (_run, tag: string, marks: string) => tag + ' xml:space="preserve">' + (at < marks.length ? marks.slice(0, at) + typed + marks.slice(at) : marks));
+        expect({ paper, at, typed, markdown: await edited(paper, undefined, type) }).toEqual({ paper, at, typed, markdown: unedited });
+      }
+    }
+  });
+
+  test('that is all of a paragraph\'s text and a directive is none where it goes out of code', async () => {
+    const include = '<!-- include: methods.md -->', join = (xml: string) => xml.replace(/<w:p (?:(?!<w:p )[^])*?(<w:r>(?:(?!<w:p )[^])*?&lt;!-- include: methods.md --&gt;<\/w:t><\/w:r>)<\/w:p>\s*(<w:p [^>]*><w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)/, (_run, run: string, start: string) => start + run);
+    const markdown = await edited('~~' + include + '~~\n\n```r\nx <- 1\n```\n', undefined, join);
+    expect(markdown).toBe('<!-- -->' + include + '\n\n```r\nx <- 1\n```\n');
+  });
+
+  test('with many runs of hidden spaces after it is read in time linear in them', async () => {
+    const space = '<w:r>' + HIDDEN + '<w:t xml:space="preserve">' + ' '.repeat(32) + '</w:t></w:r>', start = performance.now();
+    expect(await edited('Intro.\n\n<!-- draft -->\n\nLast.\n', undefined, xml => xml.replace('draft --&gt;</w:t></w:r>', end => end + '<w:r>' + HIDDEN + '<w:br/></w:r>' + space.repeat(16_000)))).toBe('Intro.\n\n<!-- draft -->\n\nLast.\n');
+    expect(performance.now() - start).toBeLessThan(2_000);
+  }, 60_000);
+
   test('stays as it is with a hidden line break typed after it', async () => {
     const papers = ['> [!NOTE]\n> Text.\n>\n> <!-- c -->\n>\n> More.\n', '> Quote.\n>\n> <!-- c -->\n>\n> More.\n', '- a\n\n  > Quote.\n  >\n  > <!-- c -->\n  >\n  > More.\n', '- <!-- c -->\n- b\n', 'One.\n\n<!-- c -->\n\nTwo.\n', 'N[^1]\n\n[^1]: Note.\n\n    <!-- c -->\n\n    More.\n', '> <!-- c --> text <!-- d -->\n>\n> More.\n'];
     for (const paper of papers) for (const breaks of ['<w:br/>', '<w:br/><w:br/>', '<w:br w:type="page"/>', '<w:br w:type="column"/>']) {
