@@ -305,6 +305,10 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['on the line after one that ends in a line break', display + '\nx=1\n***\n    ' + display + ' So\\\n' + env],
 		['in a list item only the preview reads, after display math', display + 'x=1' + display + '\n2. Substitute.\n\n   \\begin{equation}\nx=2\\end{equation}'],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
+		['with an image whose path has spaces in it', env.replace('x', 'P(\\text{![heads](Coin (1).png)}) = 1/2')],
+		['with a link by its label in it, defined after a change over lines', env.replace('x', 'n = 10\\ \\text{(see [data][sample])}') + '\n\n{>>Use a\n<pre> tag here?<<}\n[sample]: https://example.org'],
+		['with a link by its label alone in it, defined right after display math', env.replace('x', 'n = 10\\ \\text{(see [sample])}') + '\n\n' + display + 'n=10' + display + '\n[sample]: https://example.org'],
+		['with a web address in it', env.replace('x', 'y = \\text{see www.example.org}')],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
@@ -326,9 +330,30 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test.each([
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
 		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
+		['with a function\'s name in it', env.replace('x', 'f(x) = \\text{np.sin}(x)'), ''], ['with a factorial after a <', env.replace('x', '!n<!(n+1)'), ''], ['with brackets no line defines', env.replace('x', 'x \\in [0, 1]'), ''],
 	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(equation))).toBe(md(display + equation + display));
+	});
+
+	test.each([1, 2, 3, 4])('is wrapped after up to three spaces, and not after four: %i', spaces => {
+		const indent = ' '.repeat(spaces), md = (open: string, close: string) => 'Write `<!--` first.\n\n' + indent + open + env.replace(/\n/g, '\n' + indent) + close + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md('', ''))).toBe(spaces < 4 ? md(display, display) : md('', ''));
+	});
+
+	test('is wrapped under a YAML block with an equation in it, whose own reading is as it was', () => {
+		const yaml = '---\nabstract: |\n  \\begin{align}\n  A&=B\n  \\end{align}\n---\n\n';
+		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + '\n\n<!-- c -->\n';
+		const output = wrapBareLatexEnvironments(yaml + md(env));
+		expect(output.endsWith(md(display + env + display))).toBe(true);
+		expect(output.slice(0, -md(display + env + display).length)).toBe(wrapBareLatexEnvironments(yaml + md('x')).slice(0, -md('x').length));
+	});
+
+	// A dollar sign of the YAML's, which CriticMarkup's step pairs with the
+	// new fence, so it would read a change in the comment before it
+	test('stays as it is where a dollar sign in the YAML would take a comment\'s text out of it', () => {
+		const md = '---\ntitle: "The $5 experiment"\n---\n\nRevisions. <!-- Start an insertion with {++ -->\n\n<!-- Old model\n\n' + env + '\n\n{++Private draft.++}\n\n-->\n\nWrite `<!--` first.\n\n' + env + '\n\n<!-- end -->\n';
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
 	});
 
 	test.each([
@@ -486,6 +511,14 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	test('is found in time linear in the math on a line before one of spaces', () => {
 		const time = (n: number) => { const text = (display + 'x' + display + ' ').repeat(n) + '\n' + ' '.repeat(4 * n) + '\n\n' + afterOpener('x'); return fastestRun(() => wrapBareLatexEnvironments(text)); };
 		expect(growthOverSixteenfold(time, 1_000)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
+
+	test('is found in time linear in its equations and link definitions', () => {
+		const time = (n: number) => {
+			const text = 'Use `<!--` here.\n\n' + '\\begin{equation}\nx \\in [0, 1]\n\\end{equation}\n\n'.repeat(n) + '<!-- c -->\n\n' + Array.from({ length: n }, (_, k) => '[a' + k + ']: https://example.org/' + k + '\n').join('');
+			return fastestRun(() => wrapBareLatexEnvironments(text));
+		};
+		expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
 	}, 60_000);
 
 	test('is found in time linear in the math on a line', () => {

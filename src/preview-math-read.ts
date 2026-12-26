@@ -42,6 +42,8 @@ export interface PreviewEquation {
 	display: boolean;
 	/** Whether the block rule read it, from a fence at its line's start */
 	block: boolean;
+	/** Whether a fence closes it, and not the end of the item it's in */
+	closed: boolean;
 }
 
 /** What a parse records, in its env: the equations, and, for the inline
@@ -154,7 +156,7 @@ function blockMath(state: StateBlock, start: number, end: number, silent: boolea
 	token.content = (firstLine.trim() ? firstLine + '\n' : '') + state.getLines(start + 1, next, state.tShift[start], true) + (lastLine.trim() ? lastLine : '');
 	token.map = [start, state.line];
 	token.markup = '$' + '$';
-	(state.env as Partial<PreviewRead>).equations?.push({ startLine: start, endLine: Math.min(next, end - 1), display: true, block: true });
+	(state.env as Partial<PreviewRead>).equations?.push({ startLine: start, endLine: Math.min(next, end - 1), display: true, block: true, closed: found });
 	return true;
 }
 
@@ -211,7 +213,7 @@ function record(state: StateInline, start: number, end: number, display: boolean
 	const read = state.env as Partial<PreviewRead>;
 	if (read.src !== state.src || !read.equations || read.line === undefined) return;
 	const starts = read.lineStarts ??= lineStartsOf(state.src);
-	read.equations.push({ startLine: read.line + lineOf(starts, start), endLine: read.line + lineOf(starts, end - 1), display, block: false });
+	read.equations.push({ startLine: read.line + lineOf(starts, start), endLine: read.line + lineOf(starts, end - 1), display, block: false, closed: true });
 }
 
 function lineStartsOf(src: string): number[] {

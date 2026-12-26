@@ -555,7 +555,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 		itemClosedStarts,
 		// In the order of the tokens, which is the text's
 		tableRegions,
-		linkDefinitions: env.references,
+		linkDefinitions: options?.includeTables ? env.references : undefined,
 		inlineHtmlRegions,
 		// In the order of the tokens, which is the text's
 		inlineBlocks,
