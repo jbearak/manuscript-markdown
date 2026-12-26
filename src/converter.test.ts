@@ -12849,15 +12849,15 @@ describe('HTML around a table in its block', () => {
   });
 
   test.each([
-    ['a <pre> on a line of its own', '<pre>Caption\n<table><tr><td><pre><code>x</code></pre></td></tr></table>\n'],
-    ['a <pre> on the table\'s line', '<pre>Caption<table><tr><td><pre><code>x</code></pre></td></tr></table>\n'],
-    ['a processing instruction', '<?x a><table><tr><td>b?>c</td></tr></table>\n'],
-    ['a CDATA section', '<![CDATA[ a ]]x><table><tr><td>b]]>c</td></tr></table>\n'],
-  ])('drops %s before a table whose block a cell ended, which import writes otherwise', async (_name, md) => {
+    ['a <pre> on a line of its own', '<pre>Caption\n<table><tr><td><pre><code>x</code></pre></td></tr></table>\n', '<!-- HTML around the table:\n<pre>Caption\n-->\n\n'],
+    ['a <pre> on the table\'s line', '<pre>Caption<table><tr><td><pre><code>x</code></pre></td></tr></table>\n', '<!-- HTML around the table:\n<pre>Caption\n-->\n\n'],
+    ['a processing instruction', '<?x a><table><tr><td>b?>c</td></tr></table>\n', ''],
+    ['a CDATA section', '<![CDATA[ a ]]x><table><tr><td>b]]>c</td></tr></table>\n', ''],
+  ])('takes %s before a table whose block a cell ended out of it, which import writes otherwise, but for its text', async (_name, md, before) => {
     // The end went as the cell was written, and the block went on over the
     // text after it, which Word then didn't show
     const markdown = await roundTrip(md + '\nAfter.\n');
-    expect(markdown.startsWith('<table>')).toBe(true);
+    expect(markdown).toStartWith(before + '<table>');
     const xml = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file('word/document.xml')!.async('string');
     expect(xml).toContain('>After.</w:t>');
     expect(await roundTrip(markdown)).toBe(markdown);
