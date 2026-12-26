@@ -16910,7 +16910,7 @@ function alertGlyphForType(alertType: GfmAlertType): string | undefined {
  * commentIdsSplitAtTables).
  */
 function startCommentsAfterAlertLabels(content: ContentItem[], inlineByGroup: Map<number, boolean> | null | undefined,
-  takesNoRanges: (table: TableItem, index: number) => boolean): ContentItem[] {
+  takesNoRanges: (table: TableItem, index: number) => boolean, forceIdCommentIds: Set<string>): ContentItem[] {
   // The items that go in place of each item changed, by its index
   const changed = new Map<number, ContentItem[]>();
   let splitAtTables: Set<string> | undefined;
@@ -16969,7 +16969,8 @@ function startCommentsAfterAlertLabels(content: ContentItem[], inlineByGroup: Ma
     let next = i + 2 + takes.length - (takes[takes.length - 1] < last.text.length ? 1 : 0);
     // Where the label has a paragraph of its own, the text a comment
     // goes on over starts in the alert's next paragraph.
-    if (sameAlert(para, alertParagraph(content[next]))) next++;
+    const nextParagraph = sameAlert(para, alertParagraph(content[next]));
+    if (nextParagraph) next++;
     while (content[next]?.type === 'text' && (content[next] as TextItem).text === '') next++;
     const after = content[next];
     // The label's comments go on in the text after the separator, and so
@@ -16981,6 +16982,9 @@ function startCommentsAfterAlertLabels(content: ContentItem[], inlineByGroup: Ma
     if (!after || !('commentIds' in after)
         || ![label, ...separator].every(text => [...text.commentIds].every(id => after.commentIds?.has(id)))
         || separator.some(text => [...text.commentIds].some(id => !label.commentIds.has(id)))) continue;
+    // On a hidden comment they take ID syntax, also where readsBack doesn't
+    // read it whole, as with a list in it, as they'd be on nothing before it
+    if (nextParagraph && after.type === 'html_comment') for (const id of label.commentIds) forceIdCommentIds.add(id);
     const stayOpen = (ids: Set<string>) => new Set([...ids].filter(id => open.has(id)));
     changed.set(i + 1, [{ ...label, commentIds: stayOpen(label.commentIds) }]);
     takes.forEach((take, k) => {
@@ -19004,8 +19008,11 @@ function buildMarkdownOnce(
     embedDirectiveMapping,
   };
   const takesNoRanges = (table: TableItem, index: number) => cellsTakeNoRanges(table, rangeSettings, index);
+  // A comment that needs ID syntax anywhere, as where it overlaps another,
+  // takes it everywhere, or its body could be written twice.
+  const forceIdCommentIds = new Set<string>();
   const mergedContent = mergeConsecutiveRuns(withoutHiddenCommentSpace(options?.calloutLabels === false ? joinedContent
-    : startCommentsAfterAlertLabels(joinedContent, options?.blockquoteAlertInlineByGroup, takesNoRanges)));
+    : startCommentsAfterAlertLabels(joinedContent, options?.blockquoteAlertInlineByGroup, takesNoRanges, forceIdCommentIds)));
   // The block edges before each item, which key its paragraph, and the
   // paragraphs that may take the forms buildMarkdown reads back
   const formsKeys = edgesBefore(mergedContent);
@@ -19016,10 +19023,6 @@ function buildMarkdownOnce(
   // appear (see where it's built, after collectCommentMetadata)
   const commentIdRemap = new Map<string, string>();
   const usedRemapIds = new Set<string>();
-  // Comments that overlap anywhere in the document should use ID syntax
-  // consistently across all their occurrences (including non-overlapping
-  // paragraphs), to avoid mixed-format duplicate comment body emission.
-  const forceIdCommentIds = new Set<string>();
   const emittedIdCommentBodies = new Set<string>();
   let nextRemapId = 1;
   function nextAvailableNumericId(): string {
@@ -19301,7 +19304,8 @@ function buildMarkdownOnce(
   // else, which a paragraph reads as text, as its text is escaped to be,
   // with its line ends, after which a comment would start a line. A block
   // that holds text outside its comments, as <!-- b -->c<!-- d -->, is one
-  // comment in a paragraph, without its blank lines (see withCommentsHidden).
+  // comment in a paragraph, its lines indented so that none starts a block,
+  // and with no blank ones (see withCommentsHidden).
   const readsBack = (paragraph: ContentItem[]): boolean => {
     let text = '';
     const payloads: string[] = [];
@@ -19328,7 +19332,7 @@ function buildMarkdownOnce(
         let payload = markdownComment(item.text, paragraph[k + 1]?.type === 'html_comment');
         if (/\S/.test(outsideComments(payload))) {
           if (!hasTextOutsideComments(payload)) return false;
-          payload = '<!-- ' + withoutCommentMarks(payload).trim().replace(/\n[ \t]*(?=\n)/g, '') + ' -->';
+          payload = '<!-- ' + withoutCommentMarks(payload).trim().replace(/\n\s*/g, '\n    ') + ' -->';
         }
         payloads.push(payload);
         // But for the indent export put in its run, which goes after ID

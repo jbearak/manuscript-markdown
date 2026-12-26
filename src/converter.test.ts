@@ -3558,6 +3558,9 @@ describe('Comments on an alert\'s label', () => {
     // export shows the whole line, including the Word comment, as text.
     const block = await withLabelInRange(md, xml => xml.replace(/\u200B+&lt;!-- one --&gt;/, '\u200B\u200B\u200B&lt;!-- one --&gt; kept &lt;!-- two --&gt;'));
     expect(block).toBe(md.replace('one', 'one kept two'));
+    // Also where a line of it would start a list, which its own indent keeps in it
+    const list = '> [!NOTE]\n>\n> {#1}<!-- TODO\n>     - Check sources\n>     -->{/1}\n> {#1>>@A (2024-01-15 10:30) | c<<}\n';
+    expect(await withLabelInRange(list, xml => xml)).toBe(list);
   });
 
   test.each([

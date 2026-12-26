@@ -553,6 +553,9 @@ describe('a hidden comment', () => {
       expect(await zip.file('word/comments.xml')!.async('string')).toContain('Review');
       expect((await convertDocx(docx)).markdown).toBe(markdown);
     }
+    // Nor does a line of it that would start a list show it
+    const list = (await convertDocx((await convertMdToDocx(inNote(over('<!-- hide\n- x --> PRIVATE <!-- end -->')))).docx)).markdown;
+    expect(list).toBe('N[^1]\n\n[^1]: Start.\n\n    {#1}<!-- hide\n        - x PRIVATE end -->{/1}\n    {#1>>@Alice (2024-01-15 10:30) | Review<<}\n');
     // In the body, the paragraphs before and after it stay apart from it
     const paper = 'A.\n\n' + over('<!-- hide\nx --> PRIVATE <!-- end -->') + '\n\nZ.\n';
     expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe('A.\n\n' + written + '\n\nZ.\n');
