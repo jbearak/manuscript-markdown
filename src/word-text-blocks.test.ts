@@ -727,6 +727,9 @@ test('an equation in an HTML table\'s cell keeps none in the text from going on 
   const paper = '<table>\n<tr><th colspan="2">Stratum LABEL</th></tr>\n<tr><td>Exposed</td><td>Controls</td></tr>\n</table>\n\nWe calculate\\\n$q=1-p$\\\n$x$.\n';
   const docx = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('Stratum LABEL', () => 'Stratum </w:t></w:r><m:oMath><m:r><m:t>p&lt;q</m:t></m:r></m:oMath><w:r><w:t>').replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">V=p(1\n- p)</m:t>'));
   expect((await convertDocx(docx)).markdown).toEndWith('We calculate\\\n$q=1-p$\\\n$V=p(1 - p)$.\n');
+  // Nor a citation whose text, on lines of its own, has an equation in it
+  const cited = await edited(await exported(paper.slice(0, paper.indexOf('We calculate')) + 'As shown [@a, p. 2].\n'), 'word/document.xml', xml => xml.replace('Stratum LABEL', () => 'Stratum </w:t></w:r><m:oMath><m:r><m:t>p&lt;q</m:t></m:r></m:oMath><w:r><w:t>').replace('&quot;locator&quot;:&quot;2', start => start + '\\n\\n- where $y$ is'));
+  expect((await convertDocx(cited)).markdown).toEndWith('As shown [@a, {pp. 2 - where $y$ is}].\n');
 });
 
 test('import warns of the caption and source around an HTML table whose first row changed', async () => {
@@ -735,6 +738,25 @@ test('import warns of the caption and source around an HTML table whose first ro
   const { markdown, warnings } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('>Rate<', '>Rate per 100,000<')));
   expect(markdown).toContain('Rate per 100,000');
   expect(warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <div> <p>Mortality by county</p> <p>Source: 2025 registry</p> </div>']);
+  // And of an image there
+  const map = await exported('<figure>\n<img alt="Map" src="s.png">\n<table>\n<tr><th>County</th><th>Rate</th></tr>\n<tr><td>Lake</td><td>7</td></tr>\n</table>\n</figure>\n');
+  expect((await convertDocx(map)).warnings).toEqual([]);
+  expect((await convertDocx(await edited(map, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <figure> <img alt="Map" src="s.png"> </figure>']);
+});
+
+test('what\'s typed after an equation\'s comment is no part of it', async () => {
+  const typed = async (paper: string, edit: (xml: string) => string) => (await convertDocx(await edited(await exported(paper), 'word/document.xml', edit))).markdown;
+  const END = /(% check<\/m:t><\/m:r>)/, plus = (start: string) => start + '<m:r><m:t>+</m:t></m:r><m:r><m:t>6%</m:t></m:r>';
+  const markdown = await typed('Net $r % check$ now.\n', xml => xml.replace(END, plus));
+  expect(markdown).toBe('Net $r % check\n+6\\%$ now.\n');
+  expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
+  // In a heading, on one line, it stays without the comment
+  expect(await typed('# Net $r % check$\n', xml => xml.replace(END, plus))).toBe('# Net $r +6\\%$\n');
+  expect(await typed('# Net $r % check$\n', xml => xml.replace(/<m:oMath>([^]*)<\/m:oMath>/, (_all, r) => '<m:oMath><m:f><m:num>' + r + '<m:r><m:t>b</m:t></m:r></m:num><m:den><m:r><m:t>n</m:t></m:r></m:den></m:f></m:oMath>'))).toBe('# Net $\\frac{r b}{n}$\n');
+  // As a tracked insertion, too
+  expect(await typed('Net $r % check$ now.\n', xml => xml.replace(END, start => start + '<w:ins w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"><m:r><m:t>b</m:t></m:r></w:ins>'))).toContain('% check\n{++');
+  // But nothing Word shows, as the end of a bookmark, adds no line
+  expect(await typed('Net $r % check$ now.\n', xml => xml.replace(END, start => start + '<w:bookmarkEnd w:id="7"/><m:r><m:t></m:t></m:r>'))).toBe('Net $r % check$ now.\n');
 });
 
 test('a percent sign typed in an equation is text, and stays with what\'s after it', async () => {
@@ -755,6 +777,13 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
   for (const [suffix, plain] of [['\\n\\n# Head', ' # Head'], ['\\n\\n&lt;!-- embed: s.csv --&gt;\\n\\nmore', ' <!-- embed: s.csv --> more']]) {
     const broken = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('at $5 per day&quot;', () => 'at $5 per day' + suffix + '&quot;'));
     expect((await convertDocx(broken)).markdown).toBe(paper.replace('per day]', () => 'per day' + plain + ']'));
+  }
+  // Nor does it take a file in, on a line that starts no block
+  for (const line of ['\\t&lt;!-- embed: s.csv --&gt;', '\u00A0&lt;!-- embed: s.csv --&gt;', '\\t&lt;!-- include: s.md --&gt;']) {
+    const taken = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('at $5 per day&quot;', () => 'at $5 per day\\n' + line + '\\nmore&quot;'));
+    const { markdown, files } = await readsAfter(taken);
+    expect(markdown).toMatch(/per day\s+<!-- (?:embed: s\.csv|include: s\.md) --> more\], we/);
+    expect(files).toEqual([]);
   }
   // Nor where a $ in the text pairs with a later one whatever the citation has
   const costs = 'With costs in $\n' + MATH + '\nC = 0.05 p\n' + MATH + '&#32;[@a, p. 3 (A$)][\\$5 in @a]shows in US$\n';

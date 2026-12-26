@@ -5302,9 +5302,10 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   return undefined;
 }
 
-/** Whether the HTML `before` or `after` a table has text out of its tags,
- *  each side apart, as a tag one leaves open would take in the other's */
-const holdsText = (...sides: string[]): boolean => sides.some(html => /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
+/** Whether the HTML `before` or `after` a table has text out of its tags, or
+ *  an image or a video, each side apart, as a tag one leaves open would take
+ *  in the other's */
+const holdsText = (...sides: string[]): boolean => sides.some(html => /<(?:img|svg|picture|video|audio|iframe|object|embed)\b/i.test(html) || /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
 
 /** The HTML that export stored with the tables of `mapping`, with text in it,
  *  that no table took (`used`), each as a warning: of one whose first row
@@ -18141,7 +18142,10 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   for (let level = 0; level < 3; level++) {
     const left = [...hidden].filter(field => !own.has(field) && !isTracked.has(field));
     if (left.length === 0) break;
-    const lost = new Set(lostOf(left, field => hidden.has(field) ? plainText(field, own.get(field) ?? level) : standIn(field)));
+    const form = (field: OddField) => hidden.has(field) ? plainText(field, own.get(field) ?? level) : standIn(field);
+    // Nor one that takes a file in, as an <!-- embed: --> on a line of its own
+    if (readWith(form).files !== expected.files) continue;
+    const lost = new Set(lostOf(left, form));
     for (const field of left) if (!lost.has(field)) own.set(field, level);
   }
   for (const [field, level] of own) plain.set(field, level);
@@ -18152,7 +18156,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // text that pairs with one past it, the paper it's compared with can be the
   // one that reads wrong, so another than main writes has to read more of them
   const fieldsIn = (read: ReturnType<typeof fieldsRead>) => [...read.fields.values()].reduce((sum, count) => sum + count, 0);
-  const isUnsure = hidden.size > own.size && asWritten.files === expected.files;
+  const isUnsure = hidden.size > own.size && asWritten.files === expected.files && asWritten.blocks === expected.blocks;
   const orWritten = (markdown: string) => isUnsure && fieldsIn(asWritten) >= fieldsIn(fieldsRead(markdown, options?.breaks)) ? written : markdown;
   for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
     allPlain = '';

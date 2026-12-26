@@ -1500,6 +1500,14 @@ function isCommentRun(run: XmlNode[], text: string): boolean {
     && (isHiddenRun(run) || ommlOn(findChildNode(findChild(run, 'm:rPr'), 'm:nor')) && text.includes('%'));
 }
 
+/** Whether `node` is a run that's hidden, or a comment's, hidden or not */
+const isHiddenNode = (node: XmlNode): boolean => node['m:r'] !== undefined && (isHiddenRun(asXmlNodes(node['m:r'])) || isCommentNode(node));
+const isCommentNode = (node: XmlNode): boolean => {
+  if (node['m:r'] === undefined) return false;
+  const run = asXmlNodes(node['m:r']);
+  return isCommentRun(run, runPieces(run).map(piece => piece.text).join(''));
+};
+
 /** Whether the children of an m:r, `run`, are hidden, with a w:vanish that's on */
 function isHiddenRun(run: XmlNode[]): boolean {
   const vanish = findChildNode(findChild(run, 'w:rPr'), 'w:vanish');
@@ -2137,7 +2145,17 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
   // and an insertion came back as x\{++...++}
   let text = TEXT_START;
   const heldBackslash = () => text.lone ? '\\backslash' : '';
+  // Whether what's written so far ends with a comment's run with no line end,
+  // as at the equation's end, after which what Word shows, typed there, goes
+  // on a line of its own, as it would be the comment's text
+  let afterComment = false;
+  const endComment = () => {
+    if (afterComment) result.add('\n');
+    afterComment = false;
+  };
   for (let i = 0; i < children.length; i++) {
+    const inComment = text;
+    if (afterComment && !isHiddenNode(children[i])) text = TEXT_START;
     // Word's highlight on part of an equation, on each of its runs, as
     // {==...==} around them, as export writes it (see CRITIC_HIGHLIGHT_COMMAND
     // in latex-to-omml.ts), only where the preview shows it: at an inline
@@ -2159,7 +2177,9 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
         highlightDepth--;
       }
       i = end - 1;
+      if (!latex && afterComment) text = inComment;
       if (latex) {
+        endComment();
         const highlighted = /\\tag\b/.test(latex) ? latex : '{==' + latex + '==}';
         if (text.lone) {
           result.add(heldBackslash());
@@ -2183,7 +2203,11 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
       const bracketed = node['m:d'] !== undefined;
       let latex = shown !== undefined ? translateRun(asXmlNodes(node['m:r']), text)
         : text.lone && bracketed ? translateDelimiter(asXmlNodes(node['m:d']), true) : translateNode(node);
-      if (!latex) continue;
+      if (!latex) {
+        text = inComment;
+        continue;
+      }
+      if (!isHiddenNode(node)) endComment();
       // LaTeX reads on from a held \ into Word's text that import writes as
       // it is, not as a command, as α as \alpha, and into brackets that stay
       // bare, as «y» or (a,b), as before
@@ -2199,6 +2223,7 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
         // Word's % before it starts one, or where it ends in one
         text = { lone: false, comment: (text.comment && !latex.includes('\n')) || endsInLatexComment(latex) };
         result.append(latex);
+        afterComment = text.comment && (afterComment || isCommentNode(node));
         continue;
       }
       text = textEnd(latex, { lone: goesOn && text.lone, comment: text.comment });
@@ -2220,7 +2245,11 @@ function ommlChildrenToLatex(nodes: XmlNode[]): string {
     const markup = oldLatex && newLatex ? '{~~' + oldLatex.replace(/~>/g, '~\\relax>') + '~>' + newLatex + '~~}'
       : oldLatex ? '{--' + oldLatex + '--}'
         : newLatex ? '{++' + newLatex + '++}' : '';
-    if (!markup) continue;
+    if (!markup) {
+      text = inComment;
+      continue;
+    }
+    endComment();
     result.add(heldBackslash());
     text = TEXT_START;
     // Accepting or rejecting the change joins what's on either side of the
