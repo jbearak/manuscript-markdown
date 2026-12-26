@@ -75,10 +75,15 @@ describe('a hidden comment', () => {
     expect(await edited('Intro.\n\n<!-- a -->\n\n' + block + '\n', undefined, typed)).toBe('Intro.\n\n<!-- a -->\n\n' + back + '\n');
   });
 
-  test('keeps the hidden lines typed in it past an arrow, or between two of a block', async () => {
+  test('that ended takes in no hidden text left of a comment whose start a coauthor deleted', async () => {
+    const paper = (second: string) => '1. <!-- Verify counts. -->\n2. ' + second + '\n3. Costs.\n';
+    const start = (xml: string) => xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*\u2064<\/w:t><\/w:r>(?=(?:(?!<\/w:p>)[^])*Ann)/, '').replace(/\u200B+&lt;!-- Ann: /, 'Lee: ');
+    expect(await edited(paper('<!-- Ann: check the data. -->'), undefined, start)).toBe(paper(''));
+  });
+
+  test('keeps the hidden lines typed in it past an arrow', async () => {
     const typed = '</w:t></w:r></w:p><w:p>' + hiddenRun('(ask Ann)') + '</w:p><w:p><w:r>' + HIDDEN + '<w:t xml:space="preserve">', at = (xml: string) => xml.replace('source', 'source' + typed);
     expect(await edited('Rates <!-- Phase I ---> Check source here --> fell.\n', undefined, at)).toBe('Rates <!-- Phase I ---> Check source\n(ask Ann)\n here --> fell.\n');
-    expect(await edited('<!-- a --> Check source here. <!-- b -->\n', undefined, at)).toBe('<!-- a Check source\n(ask Ann)\n here. b -->\n');
   });
 
   test('stops at a section break or its own end, even one split across runs', async () => {
@@ -587,8 +592,8 @@ describe('a hidden comment', () => {
     ['a note', 'Text.[^1]\n\n[^1]: Rates <!-- Check source --> fell.\n'],
     ['a cell', '| A |\n| --- |\n| Rates <!-- Check source --> fell. |\n'],
     ['a Word comment', 'Rates {#1}<!-- Check source -->{/1} fell.\n\n{#1>>Why?<<}\n'],
-    ['a block with text between two', '<!-- a --> Check source. <!-- b -->\n'],
     ['a comment with an arrow', 'Rates <!-- Phase I ---> Check source --> fell.\n'],
+    ['a block with an arrow', '<!-- Phase I ---> Check source -->\n'],
   ])('keeps Enter like Shift+Enter inside it in %s', async (_where, paper) => {
     const part = paper.includes('[^1]') ? 'word/footnotes.xml' : 'word/document.xml';
     // ⏎ is Enter, after which Word gives the new paragraph the same style and list
@@ -597,7 +602,7 @@ describe('a hidden comment', () => {
       return xml.replace('Check', () => 'Check</w:t>' + at.replace(/⏎/g, () => '</w:r></w:p><w:p><w:pPr>' + style + HIDDEN + '</w:pPr><w:r>' + HIDDEN) + '<w:t xml:space="preserve">');
     }, part);
     const line = await split('<w:br/>');
-    expect(line).toMatch(/Check\n(?: {2,4})? source/);
+    expect(line).toMatch(paper.startsWith('<!--') ? /Check source/ : /Check\n(?: {2,4})? source/);
     expect(await split('⏎')).toBe(line);
     expect(await split('⏎⏎')).toBe(await split('<w:br/><w:br/>'));
   });

@@ -3214,13 +3214,13 @@ function joinHiddenComments(nodes: XmlNode[]): void {
         // Word may have split over several runs. A <!-- with none starts one
         // that a coauthor typed, or hid.
         const shown = parts.indexOf(''), all = (shown < 0 ? parts : parts.slice(0, shown)).join('');
-        const rest = /^\s*(?:<!--|\u2064)/.test(all) ? '' : all.split(HIDDEN_START_RE)[0].split(/\u200B+(?:\s*<!--|!\[|<img\b)/i)[0];
+        const rest = /^\s*(?:<!--|\u2064)/.test(all) ? '' : all.split(HIDDEN_START_RE)[0].split(/(?<!\u200B)\u200B+(?:\s*<!--|!\[|<img\b)/i)[0];
         // Enter leaves both halves the same style and list, and the comment's
         // end in the second. Hidden text without one doesn't show that it goes
         // on, so the next paragraph has to, and it's no split without that.
         if (ownStyle !== style) break;
         if (!rest.includes('-->')) {
-          if (shown >= 0 || rest !== all || endsSection) break;
+          if (shown >= 0 || rest !== all || rest.includes('<!--') || endsSection) break;
           between += '\n' + rest;
           continue;
         }
@@ -3239,9 +3239,10 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       for (let k = from; k < parts.length; k++) readHiddenText(parts[k], read, comments);
       const last = read[read.length - 1];
       if (last?.type !== 'html_comment') break;
-      // A block's text between its comments is hidden too, and a comment can
-      // go on past an arrow, as <!-- Phase I ---> Phase II --> does
-      if (hiddenEnd(last).closed && !isHiddenBlock(last) && !readsOnPast(last)) break;
+      // One can go on past an arrow, as <!-- Phase I ---> Phase II --> does,
+      // but a block may end with it
+      const { closed, tail } = hiddenEnd(last);
+      if (closed && (!readsOnPast(last) || isHiddenBlock(last) && tail.endsWith('-->'))) break;
     }
     // Keep the first paragraph's style but the last one's mark. A tracked
     // Enter inside the comment leaves no change on the break after it.
