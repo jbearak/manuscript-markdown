@@ -153,12 +153,14 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 	return doc?.languageId === 'markdown';
 }
 
+const project = projectFiles(() => localFolders(vscode.workspace.workspaceFolders), ADD_TO_WORKSPACE);
+
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by preview, word count and md-to-docx conversion.
 const embedFiles = createEmbedFileCache({
 	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
 	rdsJson: (file, part) => rdsReader.json(file, part),
-	project: projectFiles(() => localFolders(vscode.workspace.workspaceFolders), ADD_TO_WORKSPACE),
+	project,
 });
 const embedResolver: EmbedResolver = embedFiles.resolver;
 
@@ -865,7 +867,7 @@ export function activate(context: vscode.ExtensionContext) {
 				let sections = markdownFileOutput(mdUri.fsPath);
 				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
 					markdownFileAvailable: sections.available,
-					pictures: () => sections.pictures(),
+					pictures: () => sections.pictures(project),
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
 					trackedChangeAttribution,

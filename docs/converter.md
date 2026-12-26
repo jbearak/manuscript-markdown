@@ -281,12 +281,12 @@ When importing a Word document, the converter:
 
 1. Parses image relationships from `word/_rels/document.xml.rels`
 2. Reads image binaries from `word/media/`, and each image's path from `<wp:docPr name="...">`, where export wrote it
-3. Keeps that path if the file there holds the same bytes, also outside the paper's folder, as `../output/map.png`. Otherwise it saves the picture as described below
+3. Keeps that path if it is in [the paper's project](specification.md#files-a-paper-can-use) and the file there holds the same bytes. This includes paths outside the paper's folder, such as `../output/map.png`. Otherwise it saves the picture as described below
 4. Converts dimensions from EMUs to pixels (1 pixel = 9,525 EMUs)
 5. Reads alt text from `<wp:docPr descr="...">`
 6. Emits Markdown image references using the syntax recorded in `MANUSCRIPT_IMAGE_FORMATS` metadata (defaulting to attribute syntax for DOCX files authored in Word)
 
-A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in an Image Folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each, so if yours is the one you want, change the path back. It never replaces a file, writes outside the paper's folder, or points a picture at a file outside it that isn't the one in the Word document.
+A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in a folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture whose path is outside the project, one a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each. If you prefer your version of a picture that changed, change the path back. Import never replaces a picture or writes one outside the paper's folder.
 
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 

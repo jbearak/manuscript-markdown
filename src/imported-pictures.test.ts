@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { markdownFileOutput } from './markdown-embed-import';
+import { projectFiles } from './project-files';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 /** Another picture of the same size in bytes */
@@ -29,7 +30,8 @@ const exported = async (markdown: string) => (await convertMdToDocx(markdown, {
 /** As the CLI imports it, to paper/m.md */
 async function imported(docx: Uint8Array) {
   const output = markdownFileOutput(join(root, 'paper/m.md'));
-  const result = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: output.pictures });
+  const project = projectFiles(() => [], '');
+  const result = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: () => output.pictures(project) });
   const written = await output.write(result.markdownFiles, result.images, () => {});
   return { ...result, written: written.map(path => path.slice(root.length + 1).replace(/\\/g, '/')) };
 }
@@ -41,18 +43,56 @@ async function edited(docx: Uint8Array, edit: (zip: JSZip, xml: string) => Promi
 const named = (docx: Uint8Array, name: string) => edited(docx, (_zip, xml) => xml.replace(/(<wp:docPr id="\d+" name=")[^"]*/, (_m, start) => start + name));
 
 describe('an imported picture', () => {
-  test('keeps a path outside the paper\'s folder that holds it', async () => {
+  test.each(['.git/HEAD', '_quarto.yml', 'analysis.Rproj'])('keeps a path in the project that %s starts, in the paper and a section', async marker => {
+    put(marker, '');
     put('out/x.png', PNG);
     put('paper/figs/1.md', '![B](../../out/x.png){#fig-2}\n');
-    const back = await imported(await exported('See @fig-1.\n\n![A](../out/x.png){#fig-1}\n\n<!-- include: figs/1.md -->\n'));
+    const docx = await exported('See @fig-1.\n\n![A](../out/x.png){#fig-1}\n\n<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    const back = await imported(docx);
     expect(back.markdown).toContain('![A](../out/x.png){#fig-1');
     expect(back.markdown).toContain('See @fig-1.');
     expect([...back.markdownFiles!.values()].join()).toContain('![B](../../out/x.png){#fig-2');
     expect(back.images).toBeUndefined();
-    expect(back.warnings.join()).not.toMatch(/picture/i);
+    expect(back.warnings).toEqual([]);
+  });
+
+  test('in an edited section keeps a path in the paper\'s own folder without a project', async () => {
+    put('paper/x.png', PNG);
+    put('paper/figs/1.md', 'Draft.\n\n![A](../x.png)\n');
+    const docx = await exported('<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    const back = await imported(await edited(docx, (_zip, xml) => xml.replace('Draft.', 'Revised.')));
+    expect(back.markdownFiles!.get('figs/1.md')).toContain('Revised.\n\n![A](../x.png)');
+    expect(back.images).toBeUndefined();
+    expect(back.warnings).toEqual([]);
+  });
+
+  test.each(['same', 'different', 'missing'])('in a section goes beside the paper for a path outside the project (%s file)', async file => {
+    put('out/x.png', PNG);
+    put('paper/figs/1.md', '![A](../../out/x.png)\n');
+    const docx = await exported('<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    if (file === 'missing') rmSync(join(root, 'out/x.png'));
+    if (file === 'different') put('out/x.png', OTHER);
+    const back = await imported(docx);
+    expect(back.markdownFiles!.get('figs/1.md')).toContain('![A](../m/x.png)');
+    expect(readFileSync(join(root, 'paper/m/x.png')).equals(PNG)).toBe(true);
+    expect(back.warnings).toEqual(['The picture\'s path ../out/x.png is outside the project, so the Markdown names the copy in m/x.png.']);
+  });
+
+  test('that export couldn\'t embed gives the same warning for a path outside the project whether a file is there or not', async () => {
+    const docx = await exported('![A](../out/x.png)\n');
+    const missing = await imported(docx);
+    put('out/x.png', PNG);
+    const present = await imported(docx);
+    expect(present.warnings).toEqual(missing.warnings);
+    expect(present.warnings).toEqual(['The Word document has no picture for ../out/x.png. Import skips paths outside the project.']);
+    expect(present.markdown).toContain('![A](../out/x.png)');
   });
 
   test('that a coauthor replaced goes in the folder named after the paper, and leaves the old one', async () => {
+    put('.git/HEAD', '');
     put('out/x.png', PNG);
     put('paper/y.png', PNG);
     for (const path of ['../out/x.png', 'y.png']) {
@@ -71,6 +111,7 @@ describe('an imported picture', () => {
   });
 
   test('whose file is gone is written again, at its path only in the paper\'s folder', async () => {
+    put('.git/HEAD', '');
     put('out/x.png', PNG);
     put('paper/figs/y.png', OTHER);
     const docx = await exported('![A](../out/x.png) ![B](figs/y.png)\n');
@@ -179,6 +220,7 @@ describe('an imported picture', () => {
   });
 
   test('that export couldn\'t embed is said to be missing, or outside the folder', async () => {
+    put('.git/HEAD', '');
     const docx = await exported('![A](../gone.png) ![B](https://e.com/x.png) ![C\n[1] wraps](my figs/x.png)\n');
     const gone = await imported(docx);
     expect(gone.markdown).toContain('![A](../gone.png)');

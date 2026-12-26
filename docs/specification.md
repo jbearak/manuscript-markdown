@@ -1586,7 +1586,7 @@ PNG, JPG/JPEG, GIF, and SVG.
 
 ### Image Folder
 
-When converting from DOCX, an image keeps the path it had, such as `../output/map.png`, where the file there is the picture in the Word document. Import saves any other picture and says where: at its own path if that is in the paper's folder and no file is there, or else in a folder named after the Markdown file's basename. For example, `paper.docx` produces `paper.md` with images in `paper/`. It never replaces a file or writes outside the paper's folder. See [Images](converter.md#docx-to-markdown).
+When converting from DOCX, an image keeps the path it had, such as `../output/map.png`, if the path is in [the paper's project](#files-a-paper-can-use) and the file there is the picture in the Word document. Import saves any other picture at its original path if that is in the paper's folder and no file is there. Otherwise it uses a folder named after the Markdown file's basename. For example, `paper.docx` produces `paper.md` with images in `paper/`. Import says where it saved each picture. It never replaces a file or writes outside the paper's folder. See [Images](converter.md#docx-to-markdown).
 
 ## Mermaid Diagrams
 
