@@ -742,6 +742,12 @@ test('import warns of the caption and source around an HTML table whose first ro
   const map = await exported('<figure>\n<img alt="Map" src="s.png">\n<table>\n<tr><th>County</th><th>Rate</th></tr>\n<tr><td>Lake</td><td>7</td></tr>\n</table>\n</figure>\n');
   expect((await convertDocx(map)).warnings).toEqual([]);
   expect((await convertDocx(await edited(map, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toEqual(['Left out the HTML around a table whose first row changed, or that\'s gone: <figure> <img alt="Map" src="s.png"> </figure>']);
+  // Or of a link around an icon, or a chart a script draws, but not of a tag that says nothing
+  for (const [html, warned] of [['<a href="https://example.org/a.csv" aria-label="Data"><i class="fa"></i></a>', 1], ['<div class="flourish" data-src="story/1"></div>', 1], ['<span class="spacer"></span>', 0]] as const) {
+    const docx = await exported('<figure>\n' + html + '\n<table>\n<tr><th>County</th><th>Rate</th></tr>\n<tr><td>Lake</td><td>7</td></tr>\n</table>\n</figure>\n');
+    expect((await convertDocx(docx)).warnings).toEqual([]);
+    expect((await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('>Rate<', '>Annual rate<')))).warnings).toHaveLength(warned);
+  }
 });
 
 test('a chart or a link around a table that comes back in another format stays, in a comment', async () => {
@@ -757,13 +763,20 @@ test('a chart or a link around a table that comes back in another format stays, 
   }
 });
 
-test('an equation whose comment has two dollar signs stays one equation inline', async () => {
-  const MATH = '$' + '$', docx = await exported(MATH + '\nc=C/N % columns: year US$ $/person\n' + MATH + '\n\nWe report HERE for each site.\n');
-  const inline = await edited(docx, 'word/document.xml', xml => {
-    const math = xml.match(/<m:oMath>[^]*?<\/m:oMath>/)![0];
-    return xml.replace(/<m:oMathPara>[^]*?<\/m:oMathPara>/, '').replace('HERE', () => '</w:t></w:r>' + math + '<w:r><w:t xml:space="preserve">');
-  });
-  expect((await convertDocx(inline)).markdown).toContain('We report $c=C/N$ for each site.');
+test('an equation whose comment has dollar signs stays one equation inline', async () => {
+  const MATH = '$' + '$';
+  // Beside a tracked change in another equation, or one in an HTML table's cell
+  for (const [comment, more] of [['columns: year US$ $/person', ''], ['columns: year US$ $/person', '\nThe cost is $c {~~+t~>+s~~}$ per person.\n'], ['US$ per patient', '\n<table>\n<tr><th colspan="2">Sites LABEL</th></tr>\n<tr><td>Rural</td><td>Urban</td></tr>\n</table>\n']]) {
+    const docx = await exported(MATH + '\nc=C/N % ' + comment + '\n' + MATH + '\n\nWe report HERE for each site.\n' + more);
+    const inline = await edited(docx, 'word/document.xml', xml => {
+      const math = xml.match(/<m:oMath>[^]*?<\/m:oMath>/)![0];
+      return xml.replace(/<m:oMathPara>[^]*?<\/m:oMathPara>/, '').replace('HERE', () => '</w:t></w:r>' + math + '<w:r><w:t xml:space="preserve">')
+        .replace('Sites LABEL', () => 'Sites </w:t></w:r><m:oMath><m:r><m:t>n&lt;N</m:t></m:r></m:oMath><w:r><w:t>');
+    });
+    const { markdown } = await convertDocx(inline);
+    expect(markdown).toContain('We report $c=C/N$ for each site.');
+    if (more.includes('~>')) expect(markdown).toContain('$c {~~+t~>+s~~}$');
+  }
 });
 
 test('what\'s typed after an equation\'s comment is no part of it', async () => {

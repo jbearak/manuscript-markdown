@@ -5302,8 +5302,9 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   return undefined;
 }
 
-/** The start of an image, a chart or a video in HTML */
-const MEDIA_TAG_RE = /<(?:img|svg|picture|video|audio|iframe|object|embed|canvas|math)\b/i;
+/** The start of an image, a chart or a video in HTML, or a tag with an address
+ *  or a label in it, as a link around an icon has */
+const MEDIA_TAG_RE = /<(?:(?:img|svg|picture|video|audio|iframe|object|embed|canvas|math)\b|[a-z][^<>]*\s(?:href|src|data(?:-[\w-]+)?|aria-label|alt|title|value)\s*=\s*["']?[^\s"'>])/i;
 
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
@@ -18107,10 +18108,12 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     // One with changes in it reads as several, the last with its end
     return fields.filter(field => isTracked.has(field) ? !ends.has(names.get(field)!) : !read.has(keyOf(field, withName(field, form(field)))));
   };
-  // An equation with changes in it reads as several, which `shown` has as one,
-  // and so would one that a $ in its comment splits
+  // An equation with changes in it reads as several, `parts` more than its
+  // one in all, which `shown` has as one, and so would one that a $ in its
+  // comment splits
+  const parts = [...isTracked].reduce((sum, { item, text }) => sum + Math.max(0, fieldsRead(item.type === 'math' && item.display ? '$' + '$\n' + text[0] + '\n$' + '$' : '$' + text[0] + '$').equations - 1), 0);
   const isSame = (read: ReturnType<typeof fieldsRead>, expected: ReturnType<typeof fieldsRead>) => read.shown === expected.shown && read.files === expected.files
-    && (isTracked.size > 0 || read.equations === expected.equations);
+    && read.equations <= expected.equations + parts && (parts > 0 || read.equations === expected.equations);
   // How plain each goes at most: one with changes in it only as far as it
   // keeps them, at first, as another that isn't yet plain can hide it
   let mostTracked = 2;
@@ -18172,9 +18175,8 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // Where one reads as none even with nothing odd in it, as after a $ in the
   // text that pairs with one past it, the paper it's compared with can be the
   // one that reads wrong, so another than main writes has to read more of them
-  const fieldsIn = (read: ReturnType<typeof fieldsRead>) => [...read.fields.values()].reduce((sum, count) => sum + count, 0);
   const isUnsure = hidden.size > own.size && asWritten.files === apart.files && asWritten.blocks === apart.blocks;
-  const orWritten = (markdown: string) => isUnsure && fieldsIn(asWritten) >= fieldsIn(fieldsRead(markdown, options?.breaks)) ? written : markdown;
+  const orWritten = (markdown: string) => isUnsure && lostOf(fields, field => field.text).length <= lostOf(fields, form).length ? written : markdown;
   for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
     allPlain = '';
     const settled = settle(rest, expected);
