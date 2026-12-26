@@ -1,4 +1,5 @@
 // Image utility functions for image-roundtrip feature
+import { XMLValidator } from 'fast-xml-parser';
 
 export const EMU_PER_PIXEL = 9525;
 
@@ -53,11 +54,68 @@ export function getImageContentType(ext: string): string | undefined {
  *  any of these formats, whatever its name says, as a picture Word named
  *  .jpg can hold a PNG */
 export function hasImageSignature(data: Uint8Array): boolean {
+  return imageSignature(data) !== undefined;
+}
+
+function imageSignature(data: Uint8Array): 'png' | 'jpg' | 'gif' | 'svg' | undefined {
   const starts = (...bytes: number[]) => data.length >= bytes.length && bytes.every((b, i) => data[i] === b);
-  return starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
-    || starts(0xff, 0xd8, 0xff)
-    || starts(0x47, 0x49, 0x46, 0x38)
-    || SVG_ROOT_RE.test(new TextDecoder().decode(data.subarray(0, 65536)));
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'png';
+  if (starts(0xff, 0xd8, 0xff)) return 'jpg';
+  if (starts(0x47, 0x49, 0x46, 0x38)) return 'gif';
+  if (SVG_ROOT_RE.test(new TextDecoder().decode(data.subarray(0, 65536)))) return 'svg';
+}
+
+/** A paste can end short. Before taking its data out of the paper, follow
+ *  the file's structure to its end, without decoding any pixels. There can be
+ *  more after it, as the second picture of a phone's HDR photo. */
+export function pastedImageFormat(data: Buffer): string | undefined {
+  const format = imageSignature(data);
+  if (format === 'png') {
+    let pixels = false;
+    for (let i = 8; i + 12 <= data.length;) {
+      const size = data.readUInt32BE(i), type = data.toString('latin1', i + 4, i + 8);
+      if (i === 8 && (type !== 'IHDR' || size !== 13)) return undefined;
+      i += 12 + size; // length, type, contents and checksum
+      if (type === 'IDAT' && size) pixels = true;
+      if (type === 'IEND') return pixels && !size && i <= data.length ? format : undefined;
+    }
+  } else if (format === 'jpg') {
+    // Skip each segment, as a thumbnail in one can have its own end marker.
+    let frame = false, scan = false;
+    for (let i = 2; i < data.length;) {
+      if (scan) i = data.indexOf(0xff, i);
+      if (data[i] !== 0xff) return undefined;
+      while (data[i] === 0xff) i++;
+      const marker = data[i++];
+      if (marker === 0xd9) return frame && scan ? format : undefined;
+      if (marker === 0 || marker === 1 || marker >= 0xd0 && marker <= 0xd7) continue;
+      const size = i + 2 <= data.length ? data.readUInt16BE(i) : 0;
+      const isFrame = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
+      // A frame or a scan of one component, at least
+      if (size < (isFrame ? 11 : marker === 0xda ? 8 : 2)) return undefined;
+      if (isFrame) frame = true;
+      if (marker === 0xda) scan = true;
+      i += size;
+    }
+  } else if (format === 'gif') {
+    if (!/^GIF8[79]a$/.test(data.toString('latin1', 0, 6))) return undefined;
+    const palette = (flags: number) => flags & 128 ? 6 << (flags & 7) : 0;
+    let frame = false;
+    for (let i = 13 + palette(data[10]); i < data.length;) {
+      const block = data[i++];
+      if (block === 0x3b) return frame ? format : undefined;
+      if (block === 0x21) i++; // extension label
+      else if (block === 0x2c) {
+        i += 9 + palette(data[i + 8]) + 1; // descriptor, local palette, code size
+        if (data[i]) frame = true;
+      } else return undefined;
+      while (data[i]) i += 1 + data[i]; // sub-blocks, each with its length
+      i++;
+    }
+  } else if (format === 'svg') {
+    const xml = data.toString('utf8').trimEnd();
+    if (xml.endsWith('>') && XMLValidator.validate(xml) === true) return format;
+  }
 }
 
 // An <svg root element, or one with a prefix, as <svg:svg, after what can

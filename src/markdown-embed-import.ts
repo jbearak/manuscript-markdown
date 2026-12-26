@@ -282,7 +282,9 @@ export function restoreMarkdownSections(
     if (folder === '.') continue;
     if ('href' in item && item.href) change(item, 'href', inSection(folder, item.href, true));
     if (item.type === 'image' && item.src) change(item, 'src', inSection(folder, item.src, false));
-    if (metadata.parentPaths && item.type === 'image' && item.markdown) {
+    // A pasted picture import saved (it has a src) has a path from the
+    // parent's folder even in documents that predate parentPaths.
+    if (item.type === 'image' && item.markdown && (metadata.parentPaths || item.src)) {
       change(item, 'markdown', imageWithFolder(item.markdown, folder, true));
     }
     if (metadata.parentPaths && item.type === 'html_comment') {

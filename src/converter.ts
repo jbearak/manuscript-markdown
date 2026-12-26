@@ -20,7 +20,7 @@ import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
 import { gfmAlertTitle, parseGfmAlertMarker, toGfmAlertMarker, type GfmAlertType } from './gfm';
 import type { ImportedPictures, PlacedPicture, PlacePicture, UnembeddedImages } from './imported-pictures';
-import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './image-utils';
+import { emuToPixels, isSupportedImageFormat, pastedImageFormat, resolveImageFilename } from './image-utils';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
@@ -51,7 +51,7 @@ import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from
 import { type CommentNumber, commentNumbers } from './comment-numbers';
 import { commentKey } from './md-to-docx-custom-props';
 import { matchTables, paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity as tableIdentityOf, type TableIdentity } from './table-metadata';
-import { blocksIn } from './md-to-docx-parse';
+import { blocksIn, imagePathAt } from './md-to-docx-parse';
 import { htmlBlockKind } from './html-blocks';
 import { cellParagraphMarkAt, extractHtmlTables, htmlPieceAt, parseHtmlCellRuns } from './html-table-parser';
 import { publicStyleNameForZoteroId, zoteroStyleIdForName } from './csl-loader';
@@ -8233,26 +8233,66 @@ async function readPictures(zip: JSZip): Promise<Map<string, Uint8Array>> {
 }
 
 /** The images export couldn't embed, whose Markdown it hid in the text (see
- *  readHiddenText), their paths from the paper's folder */
-function unembeddedImages(contents: ContentItem[][]): UnembeddedImages {
+ *  readHiddenText). Save a picture pasted as its data like one of Word's,
+ *  leaving the paths of the others for the usual warnings. */
+function unembeddedImages(content: ContentItem[], files: ImageFiles, footnotes: Map<string, FootnoteBody>,
+  endnotes: Map<string, FootnoteBody>, shown: { footnote: Set<string>; endnote: Set<string> }): UnembeddedImages {
   const sources = new Set<string>();
-  const collect = (items: ContentItem[]): void => {
+  const pasted = new Map<string, string>(); // file by base64, whatever the stated format
+  let next = 0;
+  const save = (source: string): { markdown: string; src: string } | undefined => {
+    if (!files.place || !/data:image\//i.test(source)) return undefined;
+    const at = imagePathAt(source);
+    const data = at && /^data:image\/[\w.+-]+(?:;[\w.-]+=[^,;\s]+)*;base64,([a-z\d+/]+={0,2})$/i.exec(at.path)?.[1];
+    if (!data) return undefined;
+    // Check the image alone, without parsing megabytes of data as Markdown.
+    const before = source.slice(0, at.start), after = source.slice(at.end);
+    if (imageAlone(before + 'image.png' + after) !== 'image.png') return undefined;
+    const key = data.replace(/={1,2}$/, '');
+    if (key.length % 4 === 1 || key !== data && data.length % 4 !== 0) return undefined;
+    let path = pasted.get(key);
+    if (!path) {
+      const bytes = Buffer.from(data, 'base64');
+      const format = pastedImageFormat(bytes);
+      if (!format) return undefined;
+      // A path of its own in the package, past any part the document has.
+      let media: string;
+      do { media = 'pasted/' + next++ + '/image.' + format; } while (files.place.data.has(media) || files.place.missing.has(media));
+      files.place.data.set(media, bytes);
+      const placed = placeImage(files, '', '/' + media)!;
+      path = placed.path;
+      pasted.set(key, path);
+      files.entries.push({ rId: '', mediaPath: '/' + media, outputFilename: path, placed });
+    }
+    const url = source.startsWith('<') ? path.split('/').map(encodeURIComponent).join('/').replace(/'/g, '%27') : formatHrefForMarkdown(path);
+    return { markdown: before + url + after, src: path };
+  };
+  const collect = (items: ContentItem[], visible: boolean): void => {
     for (const item of items) {
-      if (item.type === 'image' && item.markdown !== undefined) sources.add(unembeddedImageMarkdown(item.markdown));
-      else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p);
+      if (item.type === 'image' && item.markdown !== undefined) {
+        const source = unembeddedImageMarkdown(item.markdown), saved = visible && save(source);
+        if (saved) Object.assign(item, saved);
+        else sources.add(source);
+      } else if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const p of cell.paragraphs) collect(p, visible);
     }
   };
-  for (const items of contents) collect(items);
+  collect(content, true);
+  for (const note of footnotes.values()) collect(note.content, shown.footnote.has(note.id));
+  for (const note of endnotes.values()) collect(note.content, shown.endnote.has(note.id));
   const paths = new Set<string>();
   const others: string[] = [];
-  for (const source of sources) {
+  function imageAlone(source: string): string | undefined {
     const tokens = parseMd(source);
     const runs = tokens.length === 1 ? tokens[0].runs : [];
     // Nor with a line after it that could start a block, as a link's or a
     // note's definition, which the parse leaves out and the paper takes. Its
     // alt text can wrap onto any line.
-    if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) { if (runs[0].imageSrc) paths.add(runs[0].imageSrc); }
-    else others.push(source);
+    if (runs.length === 1 && runs[0].type === 'image' && !/[\r\n][ \t]*(?:[\r\n>+*[:-]|\d+[.)])/.test(source.slice(Math.max(0, imageLabelEnd(source))))) return runs[0].imageSrc ?? '';
+  }
+  for (const source of sources) {
+    const path = imageAlone(source);
+    if (path === undefined) others.push(source);
+    else if (path) paths.add(path);
   }
   return { paths, others };
 }
@@ -23536,7 +23576,7 @@ async function convertDocxWith(
   }
   footnoteParts.withImages(shown.footnote);
   endnoteParts.withImages(shown.endnote);
-  const pictureWarnings = pictures?.unembedded(unembeddedImages([docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)])) ?? [];
+  const pictureWarnings = pictures?.unembedded(unembeddedImages(docContent, imageFiles, footnotes, endnotes, shown)) ?? [];
   // And each in the notes as they're written, with their images, which
   // withImages reads again (see resolveValueFields below)
   if (captionsRead.targets) {

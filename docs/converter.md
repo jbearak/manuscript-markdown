@@ -291,6 +291,8 @@ When importing a Word document, the converter:
 
 A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in a folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture whose path is outside the project, one a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each. If you prefer your version of a picture that changed, change the path back. Import never replaces a picture or writes one outside the paper's folder.
 
+If you pasted a picture into the Markdown as data, as in `![Map](data:image/png;base64,...)` or an `<img>` tag, import saves it in the same folder as other new pictures. It replaces the data with the file's path, keeping the alt text, title and attributes, so the next export embeds the picture. This works for complete PNG, JPEG, GIF and SVG pictures in base64, an SVG only in an `<img>` tag, as Markdown doesn't read one in `![..](..)` as an image. Other data and pictures inside HTML comments stay as written.
+
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 
 ### Markdown to DOCX
@@ -303,7 +305,7 @@ When exporting to Word, the converter:
 4. Falls back to intrinsic image dimensions when explicit dimensions are not specified
 5. Records each image's original syntax format in the `MANUSCRIPT_IMAGE_FORMATS` custom property for roundtrip fidelity
 
-An image it can't embed (a URL or data URI, an unsupported format, or a file it can't read or that is outside the project) gets a warning, and its Markdown or `<img>` tag goes in the document as hidden text. Word doesn't show it, and import writes it back as it was. An image in a deletion exports as a deleted image, or as deleted hidden text.
+An image it can't embed (a URL or data URI, an unsupported format, or a file it can't read or that is outside the project) gets a warning, and its Markdown or `<img>` tag goes in the document as hidden text. Word doesn't show it. Import writes it back as it was unless it can save a pasted picture as a file, as described above. An image in a deletion exports as a deleted image, or as deleted hidden text.
 
 ### Figure and Table Captions
 
