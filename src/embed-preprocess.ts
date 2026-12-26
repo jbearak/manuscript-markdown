@@ -626,9 +626,10 @@ export function sectionMarker(id: string, end = false): string {
 }
 
 /** Where a line of the assembled paper starts or ends a section, or starts
- *  a table of `table` lines, or where a change goes into a note or out of
+ *  a table of `table` lines, after `before` characters of the first and
+ *  `indent` of the others, or where a change goes into a note or out of
  *  one, over `note` lines, which none of its marks go on */
-interface FileBoundary { line: number; table?: number; note?: number }
+interface FileBoundary { line: number; table?: number; before?: number; indent?: number; note?: number }
 
 /** The body of the paper or of a note, as export reads each on its own: its
  *  text, a note's without the indent of its lines, with where each line
@@ -651,10 +652,18 @@ interface PaperText {
  *  where a section cuts it. */
 function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
   const offsets = computeLineStarts(src);
-  const masked = maskFrontmatter(src), body = masked.split('\n');
-  // Its lines, and by their number in the paper the lines of the marks it
-  // has from others, with where those start that others take out
-  interface OwnText { first: number; after: number; lines: string[]; cuts: FileBoundary[]; marks: Map<number, string>; others: Set<number> }
+  const body = maskFrontmatter(src).split('\n');
+  // A table is a word here, as one in a change isn't yet a block of its own,
+  // so a line in it, as of a note or a fence, would be the paper's
+  for (const { line, table = 0, before = 0, indent = 0 } of boundaries) for (let k = line; k < line + table; k++) {
+    const at = k > line ? indent : before;
+    body[k] = (body[k].slice(0, at) + (k > line ? '' : 'x')).padEnd(body[k].length);
+  }
+  const masked = body.join('\n');
+  // Its lines, and by their number in the paper the marks it has from
+  // others' lines, with where those start that others take out
+  interface Mark { at: number; text: string }
+  interface OwnText { first: number; after: number; lines: string[]; cuts: FileBoundary[]; marks: Map<number, Mark[]>; others: Set<number> }
   const own = (first: number, lines: string[]): OwnText => ({ first, after: first + lines.length, lines, cuts: [], marks: new Map(), others: new Set() });
   const notes: OwnText[] = [];
   if (src.includes('[^')) extractFootnoteDefinitions(masked, (_label, text, first) => { notes.push(own(first, text.split('\n'))); });
@@ -698,16 +707,17 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
         if (note !== ends) note.cuts.push({ line: note.after, note: 0 });
       }
       if (starts) for (const text of [paper, starts]) text.cuts.push({ line: starts.after, note: 0 });
-      /** Puts the marks on others' lines in `text`, after spaces that make no
-       *  code. Each text takes out its own, where the change is cut in it, and
-       *  the paper's those of a note it isn't cut in */
+      /** Puts the marks on others' lines in `text`. Each text takes out its
+       *  own, where the change is cut in it, and the paper's those of a note
+       *  it isn't cut in */
       const keep = (text: OwnText, marked = marks) => {
         for (const [begin, end] of marked) for (let line = lineOf(begin); line < offsets.length && offsets[line] < end; line++) {
           const note = noteOf(line);
           if (text === paper ? !note : note === text) continue;
           if (text !== paper || cutNotes.has(note)) text.others.add(begin);
-          const kept = text.marks.get(line) ?? '\u00a0'.repeat(lines[line].length), at = Math.max(0, begin - offsets[line]), to = Math.min(kept.length, end - offsets[line]);
-          text.marks.set(line, kept.slice(0, at) + lines[line].slice(at, to) + kept.slice(to));
+          const at = Math.max(0, begin - offsets[line]), kept = text.marks.get(line);
+          const mark = { at, text: lines[line].slice(at, end - offsets[line]) };
+          if (kept) kept.push(mark); else text.marks.set(line, [mark]);
         }
       };
       // The comment on a highlight stays the body's
@@ -718,23 +728,27 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
   return [paper, ...notes].filter(({ cuts }) => cuts.length).map(({ first, lines: ownLines, cuts, marks, others }) => {
     // The marks' lines before and after its own, a blank line between those
     // that aren't next to each other
-    const order: { line: number; text: string }[] = [];
-    const add = (line: number, text: string) => {
+    const order: { line: number; at: number; text: string }[] = [];
+    const add = (line: number, at: number, text: string) => {
       const last = order.length ? order[order.length - 1].line : line - 1;
-      if (last < line - 1) order.push({ line: line - 1, text: '' });
-      order.push({ line, text });
+      if (last < line - 1) order.push({ line: line - 1, at: 0, text: '' });
+      order.push({ line, at, text });
     };
-    const kept = [...marks].sort(([a], [b]) => a - b);
-    let k = 0;
-    for (; k < kept.length && kept[k][0] < first; k++) add(...kept[k]);
-    ownLines.forEach((text, at) => add(first + at, text));
-    for (; k < kept.length; k++) if (kept[k][0] >= first + ownLines.length) add(...kept[k]);
+    // After a space that makes no code, so a cut where the line starts is
+    // before the mark
+    const addMarks = ({ line, marks }: { line: number; marks: Mark[] }) => { for (const { at, text } of marks) add(line, at - 1, '\u00a0' + text); };
+    const kept = [...marks].sort(([a], [b]) => a - b).map(([line, marks]) => ({ line, marks: marks.sort((a, b) => a.at - b.at) }));
     const isPaper = ownLines === body;
-    if (isPaper) for (const [line, text] of kept) order[line] = { line, text };
+    let k = 0;
+    for (; k < kept.length && kept[k].line < first; k++) addMarks(kept[k]);
+    ownLines.forEach((text, at) => add(first + at, lines[first + at].length - text.length, text));
+    for (; k < kept.length && !isPaper; k++) addMarks(kept[k]);
+    // The paper's go on the notes' lines, after such spaces
+    if (isPaper) for (const { line, marks } of kept) order[line] = { line, at: 0, text: marks.reduce((text, mark) => text.padEnd(mark.at, '\u00a0') + mark.text, '') };
     const text = order.map(({ text }) => text).join('\n'), starts = computeLineStarts(text);
     return {
       text, starts, others,
-      offsets: order.map(({ line, text }) => offsets[line] + (text ? lines[line].length - text.length : 0)),
+      offsets: order.map(({ line, at }) => offsets[line] + at),
       cuts: cuts.sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
         const at = firstFrom(order, ({ line: number }) => number >= line), last = at + (table || note || 1) - 1;
         return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isTable: !!table, isDefinition: !!note };
@@ -1139,7 +1153,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
         const lines = expanded.split('\n');
         // A change goes on after a table, which it would turn into text
-        if ('html' in loaded && !options?.forOtherTools) boundaries.push({ line: result.length, table: lines.length });
+        if ('html' in loaded && !options?.forOtherTools) boundaries.push({ line: result.length, table: lines.length, before: prefix.length, indent: continuation.length });
         lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
       if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);

@@ -53,8 +53,9 @@ export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
  *  number step's own text too, as a currency from an Excel format. In a
  *  comment, which holds no references, as ones with zeros that few would
  *  write, which parseHtmlCellRuns reads back (see marksInComment). */
-export const withoutMarks = (html: string, zeros = ''): string => html.replace(/<!--[^]*?(?:-->|$)|[$\\{}\uE000]|~(?=>)/g, mark => (
-  mark.startsWith('<!--') ? '<!--' + withoutMarks(mark.slice(4), '000') : '&#' + zeros + mark.charCodeAt(0) + ';'));
+export const withoutMarks = (html: string): string => html.replace(/<!--[^]*?(?:-->|$)|[$\\{}\uE000]|~(?=>)/g, mark => (
+  mark.startsWith('<!--') ? mark.replace(/[$\\{}\uE000]|~(?=>)/g, inComment => markReference(inComment, '000')) : markReference(mark)));
+const markReference = (mark: string, zeros = '') => '&#' + zeros + mark.charCodeAt(0) + ';';
 const marksInComment = (comment: string) => comment.replace(/&#000(\d+);/g, (_ref, code: string) => String.fromCharCode(+code));
 
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */

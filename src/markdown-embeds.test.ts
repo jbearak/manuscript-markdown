@@ -993,6 +993,21 @@ test.each([
   }
 });
 
+test('a change goes on after an embedded table whatever its cells\' lines start', async () => {
+  for (const cell of ['\n[^1]: n\n```', '\n[^9]: n\n~~~\n', '\n[^1]: n\n<!-- q', '<!-- '.repeat(6_000) + '-->']) {
+    const { docx } = await manuscript({ 't.md': '<table><tr><td>' + cell + '</td></tr></table>\n' }).export('S[^1].\n\n{++In\n\n<!-- embed: t.md tables-only=true -->\n\nout++} end.\n\n[^1]: N.\n');
+    expect((await convertDocx(docx)).markdown).toContain('S[^1].\n\n{++In++}\n\n<!-- embed: t.md tables-only=true -->\n\n{++out++} end.\n\n[^1]: N.\n');
+  }
+});
+
+test('a change over many notes with sections takes time in its length, on a long line too', () => {
+  const notes = Array.from({ length: 4_000 }, (_, i) => i), resolver: EmbedResolver = { readFile: () => new TextEncoder().encode('Sec.\n'), resolveRelative: (_from, path) => path };
+  const paper = notes.map(i => '[^' + i + ']').join('') + 'word '.repeat(40_000) + '{++A.\n\n' + notes.map(i => '[^' + i + ']: N.\n\n    <!-- embed: s.md -->\n\n    L.\n\n').join('') + 'B.++}\n';
+  const start = performance.now();
+  expect(preprocessEmbeds(paper, resolver, 'paper.md')).toContain('{++B.++}');
+  expect(performance.now() - start).toBeLessThan(2_500);
+}, 60_000);
+
 test('a change in a note keeps its mark on the note\'s first paragraph where a wider one goes over a section', async () => {
   for (const [open, close, from, to] of [['{==', '==}', '{--', '--}'], ['{--', '--}', '{==', '==}']]) for (const [inner, paper] of [
     ['one', 'S[^1].\n\n' + open + 'A.\n\n<!-- embed: s.md -->\n\n[^1]: Old {++new.\n\n    More.++}\n\nB.' + close + ' end.\n'],
