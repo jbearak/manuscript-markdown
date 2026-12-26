@@ -5241,7 +5241,11 @@ export async function extractTableDigitGroupingMapping(data: Uint8Array | JSZip)
   return keptValues(await extractIdMappingFromCustomXml(data, 'MANUSCRIPT_TABLE_DIGIT_GROUPINGS'), commentSafe);
 }
 
-const STAND_IN_TABLE = '<table><tr><td>x</td></tr></table>';
+// On a line, as import writes one after a comment on its line, or over lines,
+// as others: on one, a comment before it and one after it could read as one
+// directive, as <!-- include: a --><table>...</table><!-- /include -->
+const STAND_IN_TABLES = ['<table><tr><td>x</td></tr></table>', '<table>\n<tr><td>x</td></tr>\n</table>'];
+const HTML_TAGS_RE = new RegExp(HTML_OPEN_CLOSE_TAG_RE.source.replace(/^\^/, ''), 'g');
 
 /** The lines of `html` that export reads a directive that takes a file in
  *  on, by their start and end */
@@ -5263,9 +5267,28 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   // No mark of import's own (see REVISION_MARKS_RE), which it takes out later
   before = normalizeNewlines(withoutNonXmlCharacters(before).text);
   after = normalizeNewlines(withoutNonXmlCharacters(after).text);
-  const html = before + STAND_IN_TABLE + after, table = before.length, rest = table + STAND_IN_TABLE.length;
+  const shown = (html: string) => html.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const oneBlock = (html: string) => html.replace(/\n(?:[ \t]*\n)+/g, '\n');
+  for (const table of STAND_IN_TABLES) {
+    const without = withoutFileDirectives(before, table, after);
+    if (!without) continue;
+    const kept = [without.kept, without.kept.map(oneBlock)].find(([before, after]) => isInTableBlock(before, table, after));
+    if (!kept) continue;
+    for (const line of without.left) warnings.push('Left out ' + shown(line) + ' from the HTML around a table, as it would add a file to the paper.');
+    return [kept[0], kept[1]];
+  }
+  // Each side apart, as a tag one leaves open would take in the other's text
+  if ([before, after].some(html => /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')))) warnings.push('Left out the HTML around a table, as it no longer reads as part of the table: ' + shown(before + ' ' + after));
+  return undefined;
+}
+
+/** The HTML before and after `table` in its block without the lines in it
+ *  that would take a file in, and those lines, or undefined where the table
+ *  is in one */
+function withoutFileDirectives(before: string, table: string, after: string): { kept: [before: string, after: string]; left: string[] } | undefined {
+  const html = before + table + after, start = before.length, rest = start + table.length;
   const lines = fileDirectiveLines(html);
-  if (lines.some(([start, end]) => start < rest && end > table)) return undefined;
+  if (lines.some(([from, end]) => from < rest && end > start)) return undefined;
   const comments = [...html.slice(0, html.lastIndexOf('-->') + 3).matchAll(/<!--[^]*?-->/g)].map(({ index, 0: comment }): [start: number, end: number] => [index, index + comment.length]);
   let next = 0;
   const without = (from: number, to: number) => {
@@ -5279,16 +5302,7 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
     }
     return kept + html.slice(from, to);
   };
-  const keptBefore = without(0, table), keptAfter = without(rest, html.length);
-  const shown = (html: string) => html.replace(/\s+/g, ' ').trim().slice(0, 200);
-  const oneBlock = (html: string) => html.replace(/\n(?:[ \t]*\n)+/g, '\n');
-  const kept = [[keptBefore, keptAfter], [oneBlock(keptBefore), oneBlock(keptAfter)]].find(([before, after]) => isInTableBlock(before, STAND_IN_TABLE, after));
-  for (const [start, end] of lines) warnings.push('Left out ' + shown(html.slice(start, end)) + ' from the HTML around a table, as it would add a file to the paper.');
-  if (!kept) {
-    if (/[^\s<>/]/.test((keptBefore + keptAfter).replace(/<\/?[a-z][^<>]*>/gi, ''))) warnings.push('Left out the HTML around a table, as it no longer reads as part of the table: ' + shown(keptBefore + ' ' + keptAfter));
-    return undefined;
-  }
-  return [kept[0], kept[1]];
+  return { kept: [without(0, start), without(rest, html.length)], left: lines.map(([start, end]) => html.slice(start, end)) };
 }
 
 /** Whether HTML goes around `table` in its block, and holds no directive
@@ -5301,7 +5315,7 @@ function isInTableBlock(before: string, table: string, after: string): boolean {
   // of its own, which Word wouldn't show, or one around the table
   if (blocks.length !== 1 || blocks[0].start !== 0 || blocks[0].end !== normalizeNewlines(html).split('\n').length || htmlBlockKind(html) !== 'tables') return false;
   // And the next table in the block, where one goes on from what's after it
-  const next = after === after.trimEnd() ? '' : after.slice(after.trimEnd().length) + STAND_IN_TABLE;
+  const next = after === after.trimEnd() ? '' : after.slice(after.trimEnd().length) + STAND_IN_TABLES[0];
   const tables = extractHtmlTables(html + next).filter(table => table.rows.length > 0);
   return tables.length === (next ? 2 : 1) && tables[0].start === before.length && tables[0].end === before.length + table.length
     && (!next || tables[1].end === html.length + next.length);

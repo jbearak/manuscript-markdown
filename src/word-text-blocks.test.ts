@@ -716,6 +716,15 @@ test('runs that each leave a tag open before display math are read in time linea
   expect(performance.now() - start).toBeLessThan(5_000);
 }, 60_000);
 
+test('HTML around a table with a comment that looks like an include before it and one after it comes back', async () => {
+  for (const [start, end] of [['<!-- include: table1.html -->', '<!-- /include -->'], ['<!-- embed: table1.csv -->', '<!-- end -->']]) {
+    const paper = '<div>\n<p>Results of the study</p>\n' + start + '<table>\n<tr><td>x</td></tr>\n</table>' + end + '\n<p>Source: authors</p>\n</div>\n';
+    const { markdown, warnings } = await convertDocx(await exported(paper));
+    for (const text of ['<p>Results of the study</p>', start, end, '<p>Source: authors</p>', '</div>']) expect(markdown).toContain(text);
+    expect((warnings ?? []).join()).not.toContain('Left out');
+  }
+});
+
 test('inequalities with unknowns, as 1<?<3, are read in time linear in them', async () => {
   const many = Array.from({ length: 30_000 }, (_, k) => k % 67 + '<?<' + (k % 67 + 2)).join(', ');
   const docx = await edited(await exported('# Fill in $x$\n'), 'word/document.xml', xml => xml.replace('<m:t>x</m:t>', () => '<m:t xml:space="preserve">' + xmlText('1<?<3,\n' + many) + '</m:t>'));
