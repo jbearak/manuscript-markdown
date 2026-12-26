@@ -994,6 +994,27 @@ test.each([
   }
 });
 
+test('a change over a section leaves a note it only goes over as it is, but from a section in it', async () => {
+  const doc = manuscript({ 's.md': 'Methods.\n', 't.csv': 'h\n1.23\n' }), back = async (paper: string) => (await convertDocx((await doc.export(paper)).docx)).markdown;
+  for (const embed of ['<!-- embed: s.md -->', '<!-- embed: t.csv -->']) {
+    expect(await back('T[^1]\n\n{--Old.\n\n' + embed + '\n\n[^1]: First.\n\n    Second {++new++}.\n\nEnd.--}\n')).toBe('T[^1]\n\n{--Old.--}\n\n' + embed + '\n\n{--End.--}\n\n[^1]: First.\n\n    Second {++new++}.\n');
+    // One whose label is on a line of its own
+    expect(await back('See [^1].\n\n{--Old text.\n\n' + embed + '\n\n[^1]:\n    Dates are approximate.\n\nOld conclusion.--}\n')).toBe('See [^1].\n\n{--Old text.--}\n\n' + embed + '\n\n{--Old conclusion.--}\n\n[^1]: Dates are approximate.\n');
+  }
+  expect(await back('T[^1]\n\n{--Old.\n\n[^1]: First.\n\n    Second {++new++}.\n\n    <!-- embed: s.md -->\n\n    Third.\n\nEnd.--}\n')).toContain('[^1]: First.\n\n    Second {++new++}.\n\n    <!-- embed: s.md -->\n\n    {--Third.--}\n');
+});
+
+test('a substitution over a note with a ~> in its code replaces the text it did', async () => {
+  const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export('Results.[^1]\n\n{~~Old method.\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n\nOld conclusion.~>New conclusion.~~}\n');
+  expect((await convertDocx(docx)).markdown).toBe('Results.[^1]\n\n{~~Old method.\n\nOld conclusion.~>New conclusion.~~}\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n');
+});
+
+test('a comment over a section with a table in it goes on each side of the section', async () => {
+  const { docx } = await manuscript({ 's.md': '<!-- embed: t.csv -->\n', 't.csv': 'h\n1.23\n' }).export('{>>Omit for now.\n\n<!-- embed: s.md -->\n\nEnd.<<}\n');
+  expect((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)).toHaveLength(1);
+  expect((await convertDocx(docx)).markdown).toContain('<!-- embed: s.md -->\n\n{>>End.<<}\n');
+});
+
 test('a change of the body\'s over a note with a table and a change of its own leaves both as they are', async () => {
   for (const [open, close] of [['{++', '++}'], ['{~~', '~>new~~}'], ['{==', '==}{>>c<<}']]) {
     const paper = 'S[^1].\n\n' + open + 'A' + close + '.\n\n{++B.\n\n[^1]: N.\n\n    <!-- embed: t.csv -->\n\n    {++own++} ' + open + 'O' + close + '\n\nC.++}\n';

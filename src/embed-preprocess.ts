@@ -649,7 +649,7 @@ interface PaperText {
  *  paper and its notes, has all its marks in the paper's and in the note's,
  *  and a cut where it starts or ends in the note. A note's definition in it
  *  stays out of it, but not its later paragraphs, in one it only goes over
- *  where a section cuts it. */
+ *  from its first section. */
 function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], tracked: boolean): PaperText[] {
   const offsets = computeLineStarts(src);
   const body = maskFrontmatter(src).split('\n');
@@ -714,9 +714,9 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
     for (const { start, span: read } of spansWithin(masked, 0, (start, end) => across({ start, end }))) {
       let span = read;
       const starts = noteOf(lineOf(start));
-      // A change of the body's over a note, or of a note's, whose closer
-      // comes after one of the other's
-      if (starts !== noteOf(lineOf(span.contentEnd))) {
+      // A change of the body's over a note, or of a note's, whose closer or
+      // ~> comes after one of the other's
+      if (starts !== noteOf(lineOf(span.contentEnd)) || span.kind === 'substitution' && starts !== noteOf(lineOf(span.separator))) {
         if (!isRead) readTexts();
         isRead = true;
         const own = whole.get(start);
@@ -727,12 +727,16 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
       if (starts && starts === ends) continue;
       const after = span.kind === 'highlight' ? criticSpanAt(state, span.end) : undefined;
       const marks: [number, number][] = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2] satisfies [number, number]] : [], [span.contentEnd, span.end]];
-      const cutNotes = new Set<OwnText | undefined>([starts]), cutsSection = holdsSection(lineOf(start), lineOf(span.contentEnd));
+      const cutNotes = new Set<OwnText | undefined>([starts]);
       for (let k = noteFrom(lineOf(start)) + (starts ? 1 : 0); k < notes.length && offsets[notes[k].first] < span.contentEnd; k++) {
-        const note = notes[k], paragraph = note.lines.indexOf('');
+        const note = notes[k], section = sections[firstFrom(sections, ({ line }) => line >= note.first)];
+        // From its first section, where the change goes on over it, or else
+        // its second paragraph
+        const cutBySection = note !== ends && section && section.line < note.after;
+        const paragraph = cutBySection ? section.line - note.first : note.lines.indexOf('', note.lines.findIndex(line => line !== ''));
         // Its definition too, where a substitution's ~> is in it
         const all = span.kind === 'substitution' && noteOf(lineOf(span.separator)) === note;
-        const isCut = after?.kind !== 'comment' && paragraph >= 0 && offsets[note.first + paragraph] < span.contentEnd && (note === ends || cutsSection);
+        const isCut = after?.kind !== 'comment' && paragraph >= 0 && offsets[note.first + paragraph] < span.contentEnd && (note === ends || cutBySection);
         // One the change only goes over leaves the paper's as it is, as one
         // with a paragraph in a table's place does, but where a section in it
         // cuts both or the ~> is out of the paper's
@@ -914,7 +918,8 @@ function changesAcrossCuts({ text, cuts }: Pick<PaperText, 'text' | 'cuts'>, new
       inner.forEach(collect);
     };
     collect(nested);
-    const hidden = new Set(comments.flatMap(span => cutsIn(span).filter(({ isTable }) => isTable)));
+    // But not in one a section cuts, which goes on each side of its table
+    const hidden = new Set(comments.flatMap(span => cutsIn(span).every(({ isTable }) => isTable) ? cutsIn(span) : []));
     const within = cutsIn(nested.span).filter(cut => !hidden.has(cut));
     return within.length ? [{ nested, within, whole: comments.filter(span => span !== nested.span && cutsIn(span).every(({ isTable }) => isTable)) }] : [];
   });
