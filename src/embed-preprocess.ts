@@ -843,15 +843,12 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
       const opens = start >= at, closes = span.contentEnd < end;
       const before = opens ? src.slice(at, start) : '', after = closes ? src.slice(span.end, end) : '';
       const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
-      // A line end right inside the change's marks shows nothing over several
-      // paragraphs, but a space in one, unless the marks go past it, which
-      // text on their line would keep them from. Not one with a space beside
-      // it, which can make it a line break. And a nonbreaking space, or a line
-      // end, at the paragraph's edge is lost where no mark of it stays before it
-      const inside = (edge: RegExp, beside: string) => edge.test(text) && /[^ \t\n]/.test(beside);
+      // A mark on a line of its own beside the text, or beside nothing but a
+      // line end or a nonbreaking space, keeps those from the paragraph's
+      // edge, where they'd show, or not, without it
       allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
-        && !(/[^ \t\n]/.test(text) ? inside(/^\n/, before) || inside(/\n$/, after) || /^(?:[ \t]+\n|\n[ \t\n])|[ \t\n]\n$|\n[ \t]+$/.test(text)
-          : /^[^\S \t\n]|[^\S \t\n]$/.test(whole) || opens && /\n[ \t]*$/.test(before) || closes && /^[ \t]*\n/.test(after))
+        && !(opens && /^[ \t]*\n/.test(text)) && !(closes && /\n[ \t]*$/.test(text))
+        && (/[^ \t\n]/.test(text) || !/^[^\S \t]|[^\S \t]$/.test(whole.replace(/^[ \t]+|[ \t]+$/g, '')))
         && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
       parts.push({ line: from, before, text, after });
       if (/[^ \t\n]/.test(text)) stretches[stretches.length - 1].push(parts[parts.length - 1]);
@@ -862,9 +859,8 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
     copied += marked.length * closer.length;
     if (allPlain && marked.length > 0 && copied <= MAX_COPIED_CREDITS) {
       for (const stretch of marked) {
-        stretch[0].text = stretch[0].text.replace(/^(?:[ \t]*\n)*/, lines => lines + src.slice(start, span.contentStart));
-        const last = stretch[stretch.length - 1], end = last.text.length - /(?:\n[ \t]*)*$/.exec(last.text)![0].length;
-        last.text = last.text.slice(0, end) + closer + last.text.slice(end);
+        stretch[0].text = src.slice(start, span.contentStart) + stretch[0].text;
+        stretch[stretch.length - 1].text += closer;
       }
       for (const { line, before, text, after } of parts) (before + text + after).split('\n').forEach((row, k) => { lines[line + k] = row; });
     }
