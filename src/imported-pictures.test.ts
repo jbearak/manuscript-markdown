@@ -237,4 +237,67 @@ describe('an imported picture', () => {
     const defined = await edited(docx, (_zip, xml) => xml.replace('![A](../gone.png)', '![A](https://e.com/a.png)\n\n[r]: ../gone.png\n\n'));
     expect((await imported(defined)).warnings.join()).toContain('hides Markdown that isn\'t an image alone');
   });
+
+  describe('pasted in the Markdown', () => {
+    const uri = (data: string | Uint8Array, type = 'png') => 'data:image/' + type + ';base64,' + Buffer.from(data).toString('base64');
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    const jpg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z', 'base64');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><path/></svg>';
+
+    test('keeps the label, title and attributes, and gives repeated pictures one file by their contents', async () => {
+      put('paper/m/image.png', OTHER);
+      const paper = '![A *map*](' + uri(PNG, 'jpeg') + ' "T"){width=30}\n\nAgain ![A][r] and <img alt="B" src="' + uri(svg, 'svg+xml') + '" title="T" width="2">.\n\n[r]: ' + uri(PNG) + ' "R"\n';
+      const docx = await exported(paper);
+      const back = await imported(docx);
+      expect(back.markdown).toBe('![A *map*](m/image-2.png "T"){width=30}\n\nAgain ![A](m/image-2.png "R") and <img alt="B" src="m/image.svg" title="T" width="2">.\n');
+      expect(back.warnings).toEqual(['Saved 2 pictures from the Word document: m/image-2.png, m/image.svg.']);
+      expect(readFileSync(join(root, 'paper/m/image.png')).equals(OTHER)).toBe(true);
+      expect(readFileSync(join(root, 'paper/m/image-2.png')).equals(PNG)).toBe(true);
+      expect(readFileSync(join(root, 'paper/m/image.svg'), 'utf8')).toBe(svg);
+      expect((await convertDocx(docx)).markdown).toContain(uri(PNG));
+    });
+
+    test.each([['gif', gif], ['jpg', jpg]] as const)('the next export embeds the %s, and import keeps it', async (format, bytes) => {
+      const back = await imported(await exported('![A](<' + uri(bytes) + '>){width=1 height=1}\n'));
+      expect(back.markdown).toBe('![A](m/image.' + format + '){width=1 height=1}\n');
+      const docx = await exported(back.markdown);
+      const zip = await JSZip.loadAsync(docx);
+      expect(await zip.file('word/media/image0.' + format)!.async('nodebuffer')).toEqual(bytes);
+      const again = await imported(docx);
+      expect(again.markdown).toBe(back.markdown);
+      expect(again.written).toEqual([]);
+      expect(again.warnings).toEqual([]);
+    });
+
+    test('uses the section\'s own path, even in a note, and keeps changes and comments', async () => {
+      const image = '![A](' + uri(PNG) + ')';
+      put('paper/parts/s.md', 'In a section ' + image + '.[^n]\n\n[^n]: See ' + image + '.\n');
+      const paper = '<!-- include: parts/s.md -->\n\n- {++' + image + '++}\n\n| Map |\n| --- |\n| ' + image + ' |\n\n{==' + image + '==}{>>@Ann (2026-01-01 10:00) | note<<}\n';
+      const docx = await exported(paper);
+      rmSync(join(root, 'paper/parts/s.md'));
+      const back = await imported(docx);
+      expect(back.markdownFiles!.get('parts/s.md')).toBe('In a section ![A](../m/image.png).[^n]\n\n[^n]: See ![A](../m/image.png).\n');
+      expect(back.markdown).toBe(paper.replaceAll(uri(PNG), 'm/image.png'));
+      expect(back.written).toEqual(['paper/parts/s.md', 'paper/m/image.png']);
+    });
+
+    test('leaves incomplete or unsupported data and commented-out pictures alone', async () => {
+      const broken = Buffer.from(PNG);
+      broken.writeUInt32BE(50, 33); // no whole IDAT before IEND
+      const data = [PNG.subarray(0, 8), PNG.subarray(0, -1), broken, gif.subarray(0, -1), jpg.subarray(0, -2),
+        '<svg><g/>', '<svg/', 'not a picture', 'RIFFxxxxWEBP'];
+      const paper = [...data.map(bytes => '![A](' + uri(bytes) + ')'), 'A <!-- ![A](' + uri(PNG) + ') --> b.'].join('\n\n') + '\n';
+      const back = await imported(await exported(paper));
+      expect(back.markdown).toBe(paper);
+      expect(back.written).toEqual([]);
+      expect(back.warnings).toEqual([]);
+    });
+
+    test('writes no file for a note nothing references', async () => {
+      const docx = await exported('A.[^n]\n\n[^n]: ![A](' + uri(PNG) + ')\n');
+      const back = await imported(await edited(docx, (_zip, xml) => xml.replace(/<w:footnoteReference [^>]*\/>/g, '')));
+      expect(back.markdown).toBe('A.\n');
+      expect(back.written).toEqual([]);
+    });
+  });
 });

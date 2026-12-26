@@ -228,32 +228,34 @@ export function imageSourceText(run: MdRun): string | undefined {
   return text && run.imageFolder ? imageWithFolder(text, run.imageFolder) : text;
 }
 
+/** The destination as read, and where it is as written, including any
+ *  enclosing angle brackets in Markdown, excluding the quotes in HTML. */
+export function imagePathAt(source: string): { start: number; end: number; path: string } | undefined {
+  if (source.startsWith('<')) {
+    const src = htmlAttribute(source, 'src');
+    const leading = src && /^[^=]*=\s*(["']?)/.exec(source.slice(src.start, src.end));
+    return leading ? { start: src.start + leading[0].length, end: src.end - leading[1].length, path: imageFilePath(src.value) } : undefined;
+  }
+  const label = imageLabelEnd(source);
+  if (label < 0 || source[label + 1] !== '(') return undefined;
+  const start = label + 2 + /^\s*/.exec(source.slice(label + 2))![0].length;
+  const { pos, str } = parseLinkDestination(source, start, source.length);
+  return { start, end: pos || start, path: imageFilePath(str) };
+}
+
 /** A missing picture stays relative to the parent if import has to
  * keep the section inline. Remove only the folder prefix on a successful
  * split, preserving the original URL spelling, title and attributes. */
 export function imageWithFolder(source: string, folder: string, remove = false): string {
-  let at: number;
-  let destination: string;
-  if (source.startsWith('<')) {
-    const src = htmlAttribute(source, 'src');
-    if (!src) return source;
-    const leading = /^[^=]*=\s*["']?/.exec(source.slice(src.start, src.end));
-    if (!leading) return source;
-    at = src.start + leading[0].length;
-    destination = src.value;
-  } else {
-    const end = imageLabelEnd(source);
-    if (end < 0 || source[end + 1] !== '(') return source;
-    const start = end + 2 + /^\s*/.exec(source.slice(end + 2))![0].length;
-    at = source[start] === '<' ? start + 1 : start;
-    destination = parseLinkDestination(source, start, source.length).str;
-  }
+  const found = imagePathAt(source);
+  if (!found) return source;
+  const at = !source.startsWith('<') && source[found.start] === '<' ? found.start + 1 : found.start;
   const prefix = folder.split('/').map(encodeURIComponent).join('/').replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16)) + '/';
   const path = source.slice(at);
   if (remove && path.startsWith(prefix)) return source.slice(0, at) + path.slice(prefix.length);
   // An entity or URL escape can stand for a slash or scheme delimiter.
   // Classify the path as export reads it, but edit only the raw prefix.
-  if (/^[)>]/.test(path) || /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(imageFilePath(destination || path))) return source;
+  if (/^[)>]/.test(path) || /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(found.path || imageFilePath(path))) return source;
   // Word moved this picture to a different section. Reach the parent
   // from its new folder without rewriting the URL, title or attributes.
   return source.slice(0, at) + (remove ? '../'.repeat(folder.split('/').length) : prefix) + path;
