@@ -359,6 +359,58 @@ describe('a hidden comment', () => {
     expect((await convertDocx(next)).markdown).toBe(markdown);
   });
 
+  /** The Word file of `paper` with its paragraph of `text` joined to the
+   *  next, whose style it takes */
+  async function joinedInNext(paper: string, text: string): Promise<Uint8Array> {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), xml = await zip.file('word/document.xml')!.async('string');
+    const start = xml.lastIndexOf('<w:p ', xml.indexOf(text)), end = xml.indexOf('</w:p>', start) + '</w:p>'.length;
+    const runs = xml.slice(start, end - '</w:p>'.length).replace(/^<w:p [^>]*>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
+    zip.file('word/document.xml', xml.slice(0, start) + xml.slice(end).replace(/^(<w:p [^>]*>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?)/, own => own + runs));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+  const code = '```r\nprint(x)\n```\n';
+  test.each([
+    ['a list item that starts with a >', '<!-- hc -->\n\n- \\> 50% responded.\n', '- \\> 50% responded.<!-- hc -->\n'],
+    ['a list item that starts with a number', '<!-- hc -->\n\n- 2020\\. was a year.\n', '- 2020\\. was a year.<!-- hc -->\n'],
+    ['a list item that starts with a tag in text', '<!-- hc -->\n\n- &lt;section&gt; defines a section.\n', '- \\<section> defines a section.<!-- hc -->\n'],
+    ['code, with text and an equation before it', 'For $x$, <!-- hc -->\n\n' + code, '```r\nFor $x$, print(x)\n```\n\n<!-- hc -->\n'],
+    ['code, with text before it, where it alone would be a directive', 'Run <!-- embed: hc.csv -->\n\n' + code, '```r\nRun print(x)\n```\n\n<!-- --><!-- embed: hc.csv -->\n'],
+  ])('joined to %s stays hidden, and brings nothing in', async (_what, paper, markdown) => {
+    const read: string[] = [], back = (await convertDocx(await joinedInNext(paper, 'hc'))).markdown;
+    expect(back).toBe(markdown);
+    const { docx } = await convertMdToDocx(back, { documentPath: '/doc/p.md', embedResolver: { resolveRelative: (_from: string, path: string) => '/doc/' + path, readFile: (path: string) => { read.push(path); return Buffer.from('h\n1\n'); } } });
+    expect(read).toEqual([]);
+    expect((await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toContain('hc');
+  });
+
+  test('before a note\'s mark in code goes before the block, whose fence the mark ends', async () => {
+    const back = (await convertDocx(await joinedInNext('See[^1] <!-- hc -->\n\n' + code + '\n[^1]: Note.\n', 'hc'))).markdown;
+    expect(back).toStartWith('<!-- hc -->\n\n```r\n');
+  });
+
+  test('and another in one block, with a tag between them, stays hidden joined to text', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Findings.\n\n<!-- hc\n\nCheck --><br><!-- end -->\n\nDone.\n')).docx), xml = await zip.file('word/document.xml')!.async('string');
+    const end = xml.lastIndexOf('</w:p>', xml.indexOf('hc'));
+    zip.file('word/document.xml', xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p [^>]*>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, ''));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('Findings.<!-- hc\nCheck  <br>  end -->\n\nDone.\n');
+  });
+
+  test('pasted into text again leaves the blank lines of those after it as they were', async () => {
+    const paper = 'Alpha.\n\n<!-- hc -->\n\nBeta.\n\nGamma.\n<!-- d -->\nDelta.\n';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), xml = await zip.file('word/document.xml')!.async('string');
+    const copy = /<w:r>(?:(?!<w:r>)[^])*?hc --&gt;<\/w:t><\/w:r>/.exec(xml)![0];
+    zip.file('word/document.xml', xml.replace(/(>Alpha\.<\/w:t><\/w:r>)/, run => run + copy));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(paper.replace('Alpha.', 'Alpha.<!-- hc -->'));
+  });
+
+  test('that Word split into many runs is read in time linear in them', async () => {
+    const paper = 'One.\n\n<!-- hc\n' + 'The cat sat on the mat.\n'.repeat(16_000) + '-->\n\nLast.\n', zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replaceAll('<w:br/>', '</w:r><w:r>' + HIDDEN + '<w:br/>'));
+    const docx = await zip.generateAsync({ type: 'uint8array' }), start = performance.now();
+    expect((await convertDocx(docx)).markdown).toBe(paper);
+    expect(performance.now() - start).toBeLessThan(3_000);
+  }, 60_000);
+
   test.each([
     'a <!-- hc {++V\n-- --\nY++} --> t', 'a <!-- hc {++b\n\nc --> d {>>e++}<<}', 'a <!-- hc {++b\n\nc --> d `++}`', '1. One\n2. Two <!-- b | c\n--- | ---\n1 | 2 -->',
   ])('comes back the same from a paper no one edited: %j', async paper => {

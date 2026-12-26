@@ -6203,20 +6203,22 @@ function readHidden(markdown: string, after: string, inNote: boolean): { hidden:
  *  Markdown would read on past, gets a space before it, a line break before
  *  a comment is a <br>, as one at a line's start starts a block, and those
  *  that start the paragraph go past the text they start, where it shows them
- *  else. Or an empty comment goes before one that's all of the paragraph,
- *  which alone would be a directive. Each form is read as export reads it,
- *  with `write`, which gives the paragraph's lines what's before them, so
- *  none is a guess, and shows what the paragraph does. The first form export
- *  hides them all in is it, or else `text` */
+ *  else. Each form is read as export reads it, with `write`, which gives the
+ *  paragraph's lines what's before them, so none is a guess, and shows what
+ *  the paragraph does. The first form export hides them all in is it, or
+ *  else `text` */
 function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false): string {
   const payloads = commentPayloads(items), written = payloads.join('');
   // One line apiece without a mark in them, which inline Markdown reads
   // wherever they go but at a line's start
   if (!written || !/(?:^|\n)[ \t]*<!--/.test(text) && !/[\n{}$`~=+|]|--->/.test(written)) return text;
   const COMMENT = /<!--(?:-?>|[^]*?-->)/g, bare = (text: string) => text.replace(/\s+/g, '');
-  // Each comment, or a run of them with text outside them, which a block of
-  // comments hides, as one, as the runs hold them
-  const wanted = payloads.flatMap((payload, k) => /\S/.test(payload.replace(COMMENT, '')) && payload.includes('-->') ? [payload.trim()]
+  // Each comment, or a run of them that was a block of its own with text
+  // outside them, which the block hid, as one, as the runs hold them. Text
+  // outside others is as it was
+  const blocks = items.filter(item => item.type === 'html_comment').map(item => !!item.counted), holdsText = (payload: string) => payload.includes('-->') && /\S/.test(payload.replace(COMMENT, ''));
+  if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
+  const wanted = payloads.flatMap((payload, k) => holdsText(payload) ? [payload.trim()]
     : k > 0 && !payloads[k - 1].includes('-->', payloads[k - 1].lastIndexOf('<!--') + 4) ? [] : payload.match(COMMENT) ?? [payload]);
   // And where it is in the text, which has them in order, some with their
   // lines indented (see keepCommentInParagraph)
@@ -6290,10 +6292,6 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
         if (escaped !== written.form && hides(escaped, written.hidden, after)) return escaped;
       }
     }
-  }
-  if (items.every(item => item.type === 'html_comment' || item.type === 'text' && !/\S/.test(item.text))) {
-    const { form, hidden } = withInside(insides[2])!;
-    if (hides('<!-- -->' + form, '<!---->' + hidden)) return '<!-- -->' + form;
   }
   return text;
 }
@@ -16043,14 +16041,18 @@ function moveHiddenCommentsOutOfCode(content: ContentItem[]): void {
     }
     rebuilt ??= content.slice(0, i + 1);
     const code: ContentItem[] = [], before: ContentItem[] = [], after: ContentItem[] = [];
+    let starts = true;
     for (let k = i + 1; k < end; k++) {
       const item = content[k];
       if (item.type !== 'html_comment') {
+        starts = false;
         code.push(item);
         continue;
       }
-      const moved = broken || k === i + 1 + before.length ? before : after;
+      const moved = broken || starts ? before : after;
       if (item.commentIds.size > 0) code.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: item.commentIds, href: undefined });
+      // One that alone would be a directive goes after an empty comment
+      if (moved.length === 0 && holdsDirective(item.text)) moved.push({ type: 'html_comment', text: '<!-- -->', commentIds: new Set(), counted: false });
       moved.push({ ...item, commentIds: new Set(), ...moved.length === 0 && !item.counted ? { counted: false } : {} });
     }
     if (before.length > 0) {
