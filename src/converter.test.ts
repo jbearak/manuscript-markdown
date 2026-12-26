@@ -4943,14 +4943,14 @@ describe('A Word comment on an HTML comment', () => {
   // A hidden run of lines, as export writes a comment's, each after a line break
   const lines = (...texts: string[]) => texts.map(hidden).join('').replace(/<\/w:t><\/w:r><w:r><w:rPr><w:vanish\/><w:color w:val="FFFFFF"\/><\/w:rPr><w:t xml:space="preserve">\u200B/g, '</w:t><w:br/><w:t xml:space="preserve">');
   test.each([
-    ['a line of ***', lines('<!-- a', '***', 'b -->'), '<!-- a\n    ***\n    b -->'],
-    ['a line of ---, which would make the line before a heading', lines('<!-- a', '---', 'b -->'), '<!-- a\n    ---\n    b -->'],
+    ['a line of ***', lines('<!-- a', '***', 'b -->'), '<!-- a\n    ***\nb -->'],
+    ['a line of ---, which would make the line before a heading', lines('<!-- a', '---', 'b -->'), '<!-- a\n    ---\nb -->'],
     ['a blank line', lines('<!-- a', '', 'b -->'), '<!-- a\nb -->'],
     ['a line that starts with <!--', lines('<!-- x', '<!-- a -->'), '<!-- x\n    <!-- a -->'],
     ['a line that starts with <!--, from which Word split its run', hidden('<!-- x') + 'START' + rest('<!-- a -->').replace('<w:t', '<w:br/><w:t'), '<!-- x\n    <!-- a -->'],
     // Before one a paragraph reads, in a run of its own in the range, which
     // put ID syntax around both. The note goes after each, as on main.
-    ['a line of ***, before another in a run of its own', lines('<!-- x', '***', 'z -->') + hidden('<!-- a -->'), '<!-- x\n    ***\n    z --><!-- a -->{>>@A (2024-01-15 10:30) | note<<}', '[<!-- x\n    ***\n    z --><!-- a -->]«»†'],
+    ['a line of ***, before another in a run of its own', lines('<!-- x', '***', 'z -->') + hidden('<!-- a -->'), '<!-- x\n    ***\nz --><!-- a -->{>>@A (2024-01-15 10:30) | note<<}', '[<!-- x\n    ***\nz --><!-- a -->]«»†'],
     // Out of the range, which starts the paragraph's HTML block, as ID
     // syntax doesn't go before it, which showed the syntax as text
     ['another before it on its line, out of its range', hidden('<!-- x -->') + 'START' + hidden('<!-- a -->'), '<!-- x --><!-- a -->'],

@@ -5490,9 +5490,9 @@ describe('callout-labels DOCX export', () => {
   });
 
   it('writes a comment Word put at the start of an alert\'s text after a marker that\'s a paragraph of its own after the line of >', async () => {
-    // Where it starts a paragraph, as in a quote's paragraph after its
-    // first, and the four spaces that keep one on the line after a marker
-    // in the marker's paragraph would make code
+    // Where it starts a paragraph, whose HTML block would show it, so it
+    // goes after the text, and the four spaces that keep one on the line
+    // after a marker in the marker's paragraph would make code
     const { convertDocx } = await import('./converter');
     const JSZip = (await import('jszip')).default;
     const zip = await JSZip.loadAsync((await convertMdToDocx(hidden + '> [!NOTE]\n>\n> body\n')).docx);
@@ -5501,7 +5501,7 @@ describe('callout-labels DOCX export', () => {
     const edited = xml.replace(/<w:r>(?:(?!<w:r>)[^])*?>body<\/w:t><\/w:r>/, run => comment + run);
     expect(edited).not.toBe(xml);
     zip.file('word/document.xml', edited);
-    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(hidden + '> [!NOTE]\n>\n> <!-- c -->body\n');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(hidden + '> [!NOTE]\n>\n> body<!-- c -->\n');
   });
 
   it.each([

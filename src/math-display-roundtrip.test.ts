@@ -405,13 +405,13 @@ describe('display math in a paragraph after a line break, a space or a comment',
     ['a space alone in a quote', '> &#32;' + display + '\n', '> ' + fence + '\n> x\n> ' + fence + '\n', ['[equation]']],
     ['a comment in a list item', '- # <!-- c --> ' + display + '\n', '- <!-- c -->\n\n  ' + fence + '\n  x\n  ' + fence + '\n', ['[hidden]', '[equation]']],
     ['a comment in a quote', '> # <!-- c -->' + display + '\n', '> <!-- c -->\n>\n> ' + fence + '\n> x\n> ' + fence + '\n', ['[hidden]', '[equation]']],
-    ['a comment and text in a list item', '- # <!-- c --> a ' + display + ' b\n', '- <!-- c --> a\n\n  ' + fence + '\n  x\n  ' + fence + '&#32;b\n', undefined],
+    ['a comment and text in a list item', '- # <!-- c --> a ' + display + ' b\n', '- a<!-- c -->\n  ' + fence + '\n  x\n  ' + fence + '&#32;b\n', ['a[hidden][equation] b']],
   ])('writes the equation after %s as the next trip does', async (_name, md, expected, paragraphs) => {
     const back = await roundTrip(md);
     expect(back).toBe(expected);
     expect(await roundTrip(back)).toBe(back);
     const shown = await word(back);
-    if (paragraphs) expect(shown).toEqual(paragraphs);
+    expect(shown).toEqual(paragraphs);
     expect(await word(await roundTrip(back))).toEqual(shown);
   });
 
