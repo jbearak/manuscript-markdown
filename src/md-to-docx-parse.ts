@@ -4423,6 +4423,7 @@ function blankLineBeforeItem(line: number, sourceLines: string[] | undefined, dr
   }
   return false;
 }
+
 /** Marks each comment of a list item's `blocks`, which start on `line` of
  *  `lines`, as one that is no directive there, by which import keeps it from
  *  becoming one once an edit in Word takes it out of the item. Not one that

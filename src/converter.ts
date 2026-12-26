@@ -6619,13 +6619,13 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
   // still does, as before, and so does a start, which spoils both
   const pending = pendingHiddenText.get(target);
   pendingHiddenText.delete(target);
-  // Spaces and line breaks before a <!-- to come, or ZWSPs before those, in
-  // many runs, unread
-  // Nor does a run of nothing change what's held for the next
+  // A run of nothing doesn't change what's held for the next
   if (runText === '' && pending?.at === target.length) {
     pendingHiddenText.set(target, pending);
     return;
   }
+  // Spaces and line breaks before a <!-- to come, or ZWSPs before those, in
+  // many runs, unread
   if (pending?.isSpace && pending.at === target.length && (/^\s+$/.test(runText) || pending.isSpace === 'marks' && /^\u200B+$/.test(runText))) {
     pending.text += runText;
     if (!runText.startsWith('\u200B')) pending.isSpace = 'spaces';

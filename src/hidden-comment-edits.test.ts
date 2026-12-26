@@ -703,6 +703,8 @@ describe('a hidden comment', () => {
     for (const paper of ['- Protocol\n\n  <!-- draft --> ' + include + '\n- Analysis\n', 'Methods.\n\n' + include + '<br>\n\nResults.\n', '- Protocol\n\n  <!--\u00A0include: methods.md -->\n', '- ' + include + '\n\n  ' + include + '\n\n  <img src="flow.png">\n- Results\n', '> ' + include + '\n>\n> ' + include + '\n']) {
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
     }
+    // Nor does another trip add to one that has an empty comment before it
+    for (const paper of ['- Item.\n\n  <!-- -->' + include + '\n\n  More.\n', '- Item.\n\n  <!-- was:\n  landscape --> <!-- landscape -->\n\n  More.\n', '<!-- -->' + include + '\n\nMore.\n']) expect(await edited(paper, undefined, xml => xml)).toBe(paper);
     // Nor is one that an image after it in its item kept from being one, joined
     // to the comment before it, in the next paragraph's style
     const taking = (xml: string) => xml.replace(/<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?((?:(?!<\/w:p>)[^])*draft(?:(?!<\/w:p>)[^])*)<\/w:p>(<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?)/, '$2$1');
