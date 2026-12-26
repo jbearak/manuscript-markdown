@@ -726,10 +726,17 @@ describe('a hidden comment', () => {
     expect(performance.now() - start).toBeLessThan(30_000);
   }, 60_000);
 
-  test('that would be a directive before a table\'s settings stays above them on each trip', async () => {
-    const paper = '~~<!-- include: m.md -->~~\n\n<!-- table-font: Arial -->\n| a |\n| --- |\n| 1 |\n', once = await edited(paper, undefined, xml => xml);
-    expect(once).toBe('<!-- -->' + paper.replaceAll('~~', ''));
-    expect(await edited(once, undefined, xml => xml)).toBe(once);
+  test('that would be a directive goes below a table\'s settings, and stays there on each trip', async () => {
+    const settings = '<!-- table-font: Arial -->\n', table = '| a |\n| --- |\n| 1 |\n';
+    for (const directive of ['include: m.md', 'embed: t.csv', 'landscape', 'style: Lead']) {
+      const paper = '> Quote.\n\n' + settings + '<!-- --><!-- ' + directive + ' -->\n' + table;
+      expect(await edited(paper, undefined, xml => xml)).toBe(paper);
+    }
+    for (const directive of ['include: m.md', 'embed: t.csv']) {
+      const once = await edited('> Quote.\n\n~~<!-- ' + directive + ' -->~~\n\n' + settings + table, undefined, xml => xml);
+      expect(once).toBe('> Quote.\n\n' + settings + '\n<!-- --><!-- ' + directive + ' -->\n\n' + table);
+      expect(await edited(once, undefined, xml => xml)).toBe(once);
+    }
   });
 
   test('after thousands of empty hidden runs is read in time linear in them', async () => {

@@ -15385,9 +15385,10 @@ function isStructuralSentinel(text: string): boolean {
 }
 const HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
 const isAuthorComment = (marked: string) => {
-  // One with an empty comment before it, by which it's no directive, stays
-  // where it was as one would, on each trip
-  const text = marked.replaceAll(INERT_MARK, '').replace(/^<!-- -->(?=<!--)/, '');
+  const text = marked.replaceAll(INERT_MARK, '');
+  // A directive that gets an empty comment before it, by which it's none (see
+  // withInertDirectivesApart), goes as it will on the next trip, with that
+  if (marked.startsWith('<!--' + INERT_MARK) && (directiveRest(text) !== undefined || parseEmbedDirective(text) !== null)) return true;
   return HTML_COMMENT_RE.test(text) && !isStructuralSentinel(text) && parseEmbedDirective(text) === null;
 };
 
