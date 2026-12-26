@@ -968,17 +968,17 @@ test.each([
   ['a note before its closer', 'S[^1].\n\n{++A.\n\nEMBED\n\nB.\n\n[^1]: Note.++}\n', 'S[^1].\n\n{++A.++}\n\nEMBED\n\n{++B.++}\n\n[^1]: Note.\n'],
   ['a note after its opener that a paragraph follows', 'S[^1].\n\n[^1]: Note {++one.\n\nEMBED\n\nB.++} C.\n', 'S[^1].\n\nEMBED\n\n{++B.++} C.\n\n[^1]: Note {++one.++}\n'],
   ['one in the note it ends in', 'S[^1].\n\n{++A.\n\n[^1]: Note.\n\n    EMBED\n\n    B.++}\n', 'S[^1].\n\n{++A.++}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B.++}\n'],
-  ['a note with one in it before a heading', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n# B--} x\n', 'S[^1].\n\n{--A.--}\n\n# {--B--} x\n\n[^1]: Note.\n\n    EMBED\n'],
+  ['a note with one in it before a heading', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n# B--} x\n', 'S[^1].\n\n{--A.--}\n\n# {--B--} x\n\n[^1]: Note.\n\n    EMBED\n', 'S[^1].\n\n{--A.\n\n\\# B--} x\n\n[^1]: Note.\n\n    EMBED\n'],
   ['a substitution that goes out of a note', 'S[^1].\n\n[^1]: {~~Note.\n\n    EMBED\n\nB~>new~~} end.\n', 'S[^1].\n\n{~~B~>new~~} end.\n\n[^1]: {--Note.--}\n\n    EMBED\n'],
   ['a substitution that goes into a note', 'S[^1].\n\n{~~A~>new.\n\n[^1]: Note.\n\n    EMBED\n\n    B~~} end.\n', 'S[^1].\n\n{~~A~>new.~~}\n\n[^1]: Note.\n\n    EMBED\n\n    {++B++} end.\n'],
   ['a note over which it goes with its ~> in it', 'S[^1].\n\n{~~A.\n\n[^1]: Note~>one.\n\nEMBED\n\nB~~} end.\n', 'S[^1].\n\n{--A.--}\n\nEMBED\n\n{++B++} end.\n\n[^1]: {~~Note~>one.~~}\n'],
-  ['a note over which it goes with one in it', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n\nC--} end.\n', 'S[^1].\n\n{--A.--}\n\n{--C--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    {--Later.--}\n'],
+  ['a note over which it goes with one in it', 'S[^1].\n\n{--A.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n\nC--} end.\n', 'S[^1].\n\n{--A.--}\n\n{--C--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    {--Later.--}\n', 'S[^1].\n\n{--A.\n\nC--} end.\n\n[^1]: Note.\n\n    EMBED\n\n    Later.\n'],
   ['a ~> at a heading\'s start', '{~~A.\n\nEMBED\n\n# ~>b~~} x\n', '{--A.--}\n\nEMBED\n\n# {++b++} x\n'],
   ['a ~> at a line\'s end in it', '{~~A.\n\nEMBED\n\nb~>\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{~~b~> c~~} x\n'],
   ['a ~> between two of its paragraphs', '{~~A.\n\nEMBED\n\nb~>\n\nc~~} x\n', '{--A.--}\n\nEMBED\n\n{--b--}\n\n{++c++} x\n'],
   ['a highlight\'s comment in a note', 'S[^1].\n\n{==A.\n\nEMBED\n\nB.\n\n[^1]: Note.==}{>>c<<}\n', undefined],
-])('a change over an embed keeps its marks on the text beside it, with %s', async (_what, source, expected) => {
-  for (const file of ['s.md', 't.csv']) {
+])('a change over an embed keeps its marks on the text beside it, with %s', async (_what, source, withSection, withTable = withSection) => {
+  for (const [file, expected] of [['s.md', withSection], ['t.csv', withTable]] as const) {
     const doc = manuscript({ 's.md': 'Sec.\n', 't.csv': 'h\n1.23\n' }), embed = '<!-- embed: ' + file + ' -->';
     const { docx } = await doc.export(source.replace('EMBED', embed));
     if (expected !== undefined) expect((await convertDocx(docx)).markdown.replace(/^---\n[^]*?\n---\n\n/, '')).toBe(expected.replace('EMBED', embed));
