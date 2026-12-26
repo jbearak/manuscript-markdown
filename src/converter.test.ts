@@ -11854,6 +11854,21 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     expect(code).toContain('[see @roe2019][x](https://e.org) e.');
   });
 
+  test.each([
+    ['its citation goes', (field: string) => '', 'S.\n\n[x](https://e.org) e.\n'],
+    ['its citation\'s paragraph ends', (field: string) => field + '</w:p><w:p>', 'S.\n\n[see @roe2019]\n\n[x](https://e.org) e.\n'],
+    ['its paragraph becomes code', (field: string) => '</w:p><w:p><w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr><w:r><w:t>c</w:t></w:r>' + field, '[see @roe2019][x](https://e.org) e.'],
+  ])('leaves out the comment before a link where %s in Word, which would show both as text', async (_name, edit, markdown) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('S.\n\n[see @roe2019]<!-- -->[x](https://e.org) e.\n', { bibtex })).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const edited = xml.replace(/<w:r><w:fldChar w:fldCharType="begin"\/><\/w:r>[^]*?<w:fldChar w:fldCharType="end"\/><\/w:r>/, edit);
+    expect(edited).not.toBe(xml);
+    zip.file('word/document.xml', edited);
+    const back = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    expect(back).toContain(markdown);
+    expect(back).not.toContain('<!-- -->');
+  });
+
   test('keeps a table made in Word in pipes where the comment before a link in it makes its row longer than they may be', async () => {
     const row = '| S [see @roe2019] QQ [x](https://e.org) | ' + 'word '.repeat(15).trim() + ' |';
     const zip = await JSZip.loadAsync((await convertMdToDocx(row + '\n| - | - |\n| a | b |\n', { bibtex })).docx);

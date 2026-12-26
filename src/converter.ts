@@ -12152,6 +12152,13 @@ function keylessCitationRun(item: ContentItem): ContentItem {
   };
 }
 
+/** Whether anything but empty text goes on in the paragraph after items[k] */
+function goesOnAfter(items: ContentItem[], k: number): boolean {
+  let next = items[++k];
+  while (next?.type === 'text' && next.text === '') next = items[++k];
+  return !isMarkdownBlockEdge(next);
+}
+
 /** `items` with an empty HTML comment, <!-- -->, between a citation whose key
  *  comes after a prefix and a link right after it, before whose [ export
  *  reads the citation as text, as Pandoc does, so its field was lost. Text
@@ -12164,7 +12171,9 @@ function keylessCitationRun(item: ContentItem): ContentItem {
  *  Markdown reads one that ends in ---> on to the next -->, nor after an
  *  <!--, another <! or a <? in the paragraph, as in a citation's text,
  *  which the comment would end. Nor before a link
- *  of its URL alone, which mostly goes without its [ (see bareLinkChoice). */
+ *  of its URL alone, which mostly goes without its [ (see bareLinkChoice).
+ *  And without such a comment an edit in Word left at the start of a
+ *  paragraph's text, or in code, which would show it, and the link as text. */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
   // The citation right before the item, where it's such a one
@@ -12173,7 +12182,13 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   // paragraph's first, but for empty text
   let asText = false, isFirst = true;
   const isPlain = (item: ContentItem) => 'commentIds' in item && item.commentIds.size === 0 && !('revision' in item && item.revision);
+  // Whether the item is in code
+  let inCode = false;
   items.forEach((item, k) => {
+    if (item.type === 'html_comment' && item.text === '<!-- -->' && isPlain(item) && (inCode || isFirst && goesOnAfter(items, k))) {
+      apart ??= items.slice(0, k);
+      return;
+    }
     if (citation !== undefined && isPlain(item) && 'href' in item && item.href !== undefined) {
       let end = k + 1;
       for (let next = items[end]; next && 'href' in next && next.href === item.href && next.link === item.link; next = items[++end]);
@@ -12185,7 +12200,7 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
     const isEmpty = item.type === 'text' && item.text === '';
     if (isMarkdownBlockEdge(item)) {
       // Display math can go on in the paragraph
-      if (item.type !== 'math') asText = item.type === 'para' && !!item.isCodeBlock;
+      if (item.type !== 'math') asText = inCode = item.type === 'para' && !!item.isCodeBlock;
       isFirst = item.type !== 'para' || !item.headingLevel;
     } else if (!isEmpty) {
       asText ||= item.type === 'html_comment' ? isFirst || !/^<!--(?!-?>)(?:[^-\n\r]|-(?!-))*-->$/.test(item.text)
