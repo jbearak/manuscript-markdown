@@ -8308,7 +8308,7 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   for (const items of contents) { collect(items); end(); }
   const images: string[] = [];
   let left = MOST_HIDDEN_TEXT, shown: string[] | undefined;
-  const isShown = (path: string) => (shown ??= written.map(outsideHiddenComments)).some(text => text.includes(path)) || !written.some(text => text.includes(path));
+  const isShown = (path: string) => (shown ??= written.map(text => emptyComments(text).text)).some(text => text.includes(path)) || !written.some(text => text.includes(path));
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
     left -= text.length;
