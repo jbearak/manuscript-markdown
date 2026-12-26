@@ -6246,8 +6246,13 @@ function oneCommentEach(items: ContentItem[], place?: 'cell' | 'note'): void {
     // its line. A leading space written as &#32; keeps the block from starting.
     const oldBlock = !item.isHeld && item.text.trimEnd().endsWith('-->') && item.text.indexOf('-->') > item.text.lastIndexOf('\n')
       && (item.text.startsWith('<!--') || place !== 'note' && !para?.listMeta);
-    if (place !== 'cell' && !para?.headingLevel && edge(before) && edge(items[k + 1]) && (isHiddenBlock(item) || oldBlock)) return;
-    if (!hasTextOutsideComments(item.text)) return;
+    const isAlone = place !== 'cell' && !para?.headingLevel && edge(before) && edge(items[k + 1]);
+    if (isAlone && isHiddenBlock(item) || !hasTextOutsideComments(item.text)) return;
+    if (isAlone && oldBlock) {
+      // As one marked now, for what a tracked change or a Word comment puts on its line
+      item.asBlock = true;
+      return;
+    }
     item.text = '<!-- ' + withoutCommentMarks(item.text).trim() + ' -->';
     if (holdsDirective(item.text)) item.text = item.text.replace('<!--', '<!--' + INERT_MARK);
   });

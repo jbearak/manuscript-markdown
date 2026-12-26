@@ -42,6 +42,20 @@ describe('a hidden comment', () => {
     expect((await imported(split)).markdown).toContain('<!-- old \n![O](gone.png) /old -->');
   });
 
+  test('from v2.1.0 stays hidden where a tracked change or a Word comment joins its line', async () => {
+    const text = '<!-- cut -->Old text.<!-- /cut -->';
+    const joined = await imported(paragraph(shown('Rates fell.'), 'del') + paragraph(hidden(text)));
+    expect(joined.shown).not.toContain('Old text');
+    expect(joined.markdown).toContain('Old text');
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Rates {==fell==}{>>@A (2024-01-15 10:30) | note<<}\n\nLast.\n')).docx);
+    const xml = await zip.file('word/document.xml')!.async('string'), end = /<w:commentRangeEnd w:id="0"\/><w:r>(?:(?!<w:r>)[^])*?<w:commentReference w:id="0"\/><\/w:r>/;
+    zip.file('word/document.xml', xml.replace(end, '').replace('</w:p>', () => '</w:p>' + paragraph(hidden(text) + end.exec(xml)![0])));
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('note');
+    const next = await convertDocx((await convertMdToDocx(markdown)).docx);
+    expect(next.markdown.replace(/<!--[^]*?-->/g, '')).not.toContain('Old text');
+  });
+
   test.each([
     ['<!-- a -->![S](old.png)', '<!-- a ![S](old.png) -->'],
     ['<!-- a --><!-- ![S](old.png)', '<!-- a  ![S](old.png) -->'],
