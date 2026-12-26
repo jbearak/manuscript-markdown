@@ -6637,11 +6637,11 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     // many runs would take time in its square
     // From the last <!-- before the first -->, as the next payload's can be in
     // the run too
-    const { tail } = hiddenEnd(lastItem), read = tail + rest, close = read.indexOf('-->'), open = read.lastIndexOf('<!--', close === -1 ? read.length : close);
+    const { tail } = hiddenEnd(lastItem), read = tail + rest, close = read.indexOf('-->'), open = read.lastIndexOf('<!--', close === -1 ? read.length : close), last = read.lastIndexOf('<!--');
     const end = open !== -1 ? afterComment(read, open + 4) : afterClose(read, 0), piece = end === -1 ? rest : rest.slice(0, end - tail.length);
     lastItem.text += piece;
     hiddenEnds.set(lastItem, { length: lastItem.text.length, tail: (tail + piece).slice(-6),
-      closed: end !== -1 || read.includes('-->', open === -1 ? 0 : open + 4) || lastItem.text.length < 99 && hiddenCommentClosed(lastItem.text) });
+      closed: end !== -1 || read.includes('-->', last === -1 ? 0 : last + 4) || lastItem.text.length < 99 && hiddenCommentClosed(lastItem.text) });
     rest = end === -1 ? '' : read.slice(end);
   } else if (continues && !newPayload && lastItem.type === 'html_comment' && isHiddenBlock(lastItem)) {
     // A block's text after a comment in it that Word split from its run
