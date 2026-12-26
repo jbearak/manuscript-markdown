@@ -629,7 +629,7 @@ describe('a hidden comment', () => {
     const asBefore = (xml: string) => withoutHiddenStarts(xml).replace(/\u200B+(?=&lt;!--)/g, '\u200B'), split = '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">';
     for (const file of [(xml: string) => xml, asBefore]) {
       expect(await edited(paper, undefined, file)).toBe(paper);
-      for (const [found, parts] of [[/\u2064(?=&lt;|\])/g, split + '$&'], [/\u2064(?=&lt;| --)/g, '$&' + split], [/\u2064(?=&lt;| --)/g, split + '$&' + split]] as const) expect(await edited(paper, undefined, xml => file(xml).replace(found, parts))).toBe(paper);
+      for (const [found, parts] of [[/\u2064(?=&lt;|\]| --)/g, split + '$&'], [/\u2064(?=&lt;|\]| --)/g, '$&' + split], [/\u2064(?=&lt;|\]| --)/g, split + '$&' + split]] as const) expect(await edited(paper, undefined, xml => file(xml).replace(found, parts))).toBe(paper);
     }
   });
 
