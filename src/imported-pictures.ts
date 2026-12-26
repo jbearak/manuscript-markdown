@@ -7,7 +7,10 @@ import { existsSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';
 import { hasEdgeSpace, hasImageSignature, isSupportedImageFormat } from './image-utils';
 import { isForeignNetworkPath } from './network-path';
+import type { ProjectFiles } from './project-files';
 import { readRegularFileSync } from './regular-file';
+
+type NotKept = 'missing' | 'differs' | 'outside';
 
 export interface PlacedPicture {
   /** The path the Markdown gives, from the paper's folder */
@@ -15,7 +18,7 @@ export interface PlacedPicture {
   /** Whether import has to write the picture there */
   save?: true;
   /** Why the path isn't the one the document gives, where it gave one */
-  instead?: { name: string; there: 'missing' | 'differs' };
+  instead?: { name: string; there: NotKept };
 }
 
 /** The file for the picture `data`, which is `media` in the package and
@@ -56,11 +59,18 @@ export interface ImportedPictures {
 }
 
 /** The pictures of one import, whose Markdown is `parent`. */
-export function importedPictures(parent: string, free: PathFree): ImportedPictures {
-  return { place: placePictures(parent, free), warnings: pictureWarnings, unembedded: images => unembeddedWarnings(dirname(parent), images) };
+export function importedPictures(parent: string, free: PathFree, project: ProjectFiles): ImportedPictures {
+  // Word gives paths from the paper's folder, even for a section. Before
+  // checking whether a file is there, ask whether the paper may show it.
+  const inProject = (file: string) => !isForeignNetworkPath(file, parent) && project.has(file, parent);
+  return {
+    place: placePictures(parent, free, inProject),
+    warnings: pictureWarnings,
+    unembedded: images => unembeddedWarnings(dirname(parent), images, inProject),
+  };
 }
 
-function placePictures(parent: string, free: PathFree): PlacePicture {
+function placePictures(parent: string, free: PathFree, inProject: (file: string) => boolean): PlacePicture {
   const root = dirname(parent);
   const folder = basename(parent).replace(/\.md$/i, '');
   const planned = new Map<string, string>(); // the media at each path import writes
@@ -69,7 +79,7 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
 
   // What is at each path, once for each picture, as a document can write
   // one path in thousands of ways
-  const found = new Map<string, 'same' | 'differs' | 'missing'>();
+  const found = new Map<string, 'same' | NotKept>();
   const there = (path: string, media: string, data: Uint8Array) => {
     const file = resolve(root, path);
     const known = media + '\0' + file;
@@ -79,7 +89,7 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
   };
   // Its size first, so no file but one that may be the picture is read
   const compare = (file: string, data: Uint8Array) => {
-    if (isForeignNetworkPath(file, root)) return 'missing';
+    if (!inProject(file)) return 'outside';
     try {
       const stat = statSync(file);
       if (!stat.isFile() || stat.size !== data.length) return 'differs';
@@ -114,7 +124,7 @@ function placePictures(parent: string, free: PathFree): PlacePicture {
           && !/\.(?:md|markdown|bib|png|jpe?g|gif|svg)\//i.test(path) && free(path) === true) {
         return { path: save(path, media), save: true };
       }
-      instead = { name: written, there: state === 'missing' ? 'missing' : 'differs' };
+      instead = { name: written, there: state === 'same' ? 'differs' : state };
     }
     const already = saved.get(media);
     if (already !== undefined) return { path: already, instead };
@@ -149,26 +159,31 @@ const MOST_LISTED = 10;
 const shortened = (path: string) => path.length > 100 ? path.slice(0, 50) + '\u2026' + path.slice(-49) : path;
 const listed = (all: string[]) => all.slice(0, MOST_LISTED).map(shortened).join(', ') + (all.length > MOST_LISTED ? ' and ' + (all.length - MOST_LISTED) + ' more' : '');
 
-function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages): string[] {
-  const missing: string[] = [], outside: string[] = [];
+function unembeddedWarnings(root: string, { paths, others }: UnembeddedImages, inProject: (file: string) => boolean): string[] {
+  const missing: string[] = [], outside: string[] = [], refused: string[] = [];
   for (const path of paths) {
     if (/^(?:[a-z][a-z0-9+.-]+:|[\\/]{2})/i.test(path)) continue; // a URL
     const file = resolve(root, path);
-    if (isForeignNetworkPath(file, root)) continue;
-    if (!existsSync(file)) missing.push(path);
+    if (!inProject(file)) refused.push(path);
+    else if (!existsSync(file)) missing.push(path);
     else if (/^\.\.(?:[\\/]|$)/.test(relative(root, file)) || isAbsolute(relative(root, file))) outside.push(path);
   }
   return [
     ...missing.length ? ['The Word document has no picture for these images, and no file is there: ' + listed(missing) + '.'] : [],
+    ...refused.length ? ['The Word document has no picture for ' + listed(refused) + '. Import skips paths outside the project.'] : [],
     ...outside.length ? ['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ' + listed(outside) + '.'] : [],
     ...others.length ? ['The Word document hides Markdown that isn\'t an image alone, which the next export would read. Check it: ' + listed(others) + '.'] : [],
   ];
 }
 
 function pictureWarnings(pictures: PlacedPicture[]): string[] {
-  const moved = pictures.flatMap(({ path, instead }) => !instead ? []
-    : instead.there === 'missing' ? ['There is no picture at ' + shortened(instead.name) + ', so the one in the Word document is in ' + path + ', which the Markdown names instead.']
-      : ['The picture at ' + shortened(instead.name) + ' isn\'t the one in the Word document, which is in ' + path + '. The Markdown names ' + path + '; change it back to keep yours.']);
+  const moved = pictures.flatMap(({ path, instead }) => {
+    if (!instead) return [];
+    const name = shortened(instead.name);
+    if (instead.there === 'outside') return ['The picture\'s path ' + name + ' is outside the project, so the Markdown names the copy in ' + path + '.'];
+    if (instead.there === 'missing') return ['There is no picture at ' + name + ', so the one in the Word document is in ' + path + ', which the Markdown names instead.'];
+    return ['The picture at ' + name + ' isn\'t the one in the Word document, which is in ' + path + '. The Markdown names ' + path + '; change it back to keep yours.'];
+  });
   const others = pictures.filter(({ save, instead }) => save && !instead).map(({ path }) => path);
   const warnings = moved.length <= MOST_LISTED ? moved
     : [...moved.slice(0, MOST_LISTED), (moved.length - MOST_LISTED) + ' more pictures are in other files than the Word document names.'];

@@ -845,6 +845,8 @@ Word import restores the parent directives and writes the edited sections separa
 
 When a tracked change spans an include, each file receives the change to its own prose. Tables, code blocks and note definitions keep their structure outside the inline change. A comment can cover the entire selection.
 
+A tracked insertion or deletion over an [embedded table](embedded-tables.md) goes on the paragraphs around the table, not on the table itself, where they're all plain text, with emphasis, citations and marks of notes at most, and its `{++` and `++}` are on the text's own lines. Where it also holds anything else, as a list, a heading, a link, an equation or a comment, or has a mark on a line of its own right above or below its text, Word shows the embedded table's HTML as text, as it does under a replacement or a highlight, and export warns. End the change before the table and start another after it instead.
+
 If you move an embedded table to another section in Word, import adjusts its path to keep the same data source. It does the same when recovering sections inline. If the Word file lacks the original path information needed for inline recovery, import warns and keeps the table’s Word contents.
 
 **Migrating existing table embeds.** Older releases extracted only the tables from `.md` files. To keep that behavior in an existing Markdown manuscript, add `tables-only=true` to those directives. Import adds the option automatically for old Word table embeds.
@@ -1090,6 +1092,10 @@ A cell's `align="left"`, `"center"` or `"right"`, or a `text-align` style, sets 
 
 A table, row or cell commented out, as `<!-- <table>...</table> -->`, is none, as in the preview, and a comment in a cell is hidden in Word, as one in a paragraph is. One with no end, which runs to the end of the cell, imports with one, and one the browser ends at a `--!>` imports with a `-->` where the table can't stay HTML, as inline Markdown reads a comment on past a `--!>`. One with a blank line, which a grid table's cell holds, imports without it where the table can only be HTML, as the blank line would end the table's HTML block.
 
+A blank line ends an HTML table in the paper's own Markdown ([CommonMark §4.6](https://spec.commonmark.org/0.31.2/#html-blocks)), so Word shows its tags as text, though the preview shows a table. Export warns.
+
+An HTML table's `<caption>` isn't shown in Word, and import drops it. Export warns. Write a [table caption](#table-captions) after the table instead.
+
 Word's table can't hold a comment between its rows or cells, so DOCX export drops one, with a warning, and writes a table whose rows are all commented out as HTML around another table in its block, or else the block as text, as other HTML, with a warning. Expand Table and Compact Table leave a table with such a comment as it is, as they do one with a comment in a cell that holds a line end or a `|`, or that inline Markdown doesn't read as a comment, as one with no end.
 
 The rest of a table's HTML block, such as a `<div>` around the table, a caption in a `<p>` on the line before it, or text on the lines after it, isn't shown in Word, with a warning, but goes with the table, so import writes it back around the table, on the table's lines as it was, and a table after another in its block on in it, where Word put nothing between them. A block that starts and ends with a comment but holds a table outside it is a table, not a comment.
@@ -1215,7 +1221,7 @@ A citation with a prefix can be right before a footnote, as in `[see @smith2020]
 
 Keys, locators and suffixes are read as written, not as Markdown. In Word, a suffix shows as written, a tag such as `<b>` or a straight quote too. Zotero's citation processor formats a prefix's tags and quotes, as `<i>see</i>` in italics, and a tag around a locator's word, as `<sup>2</sup>`, which is part of the locator.
 
-On DOCX import, Word's text in parentheses or brackets right after a citation with a prefix has its `(` or `[` escaped, as in `[see @smith2020]\(2019)`, since export reads such a citation right before a `(` or most `[` as a link's text. Most links right after one go after an empty comment, as in `[see @smith2020]<!-- -->[data](https://example.com)`, which keeps the two apart and is hidden in Word; not where a tracked change or a comment is on either, or after a hidden comment that starts the paragraph, goes over lines or has two hyphens in it.
+On DOCX import, Word's text in parentheses or brackets right after a citation with a prefix has its `(` or `[` escaped, as in `[see @smith2020]\(2019)`, since export reads such a citation right before a `(` or most `[` as a link's text. If a link follows the citation in Word and its `[` would make the citation read as text, import adds one space between them, as in `[see @smith2020] [data](https://example.com)`.
 
 On DOCX import, Word's text that reads as a citation stays one only where it is all one run of formatting. Where formatting, a tracked change or a comment changes inside it, export would take the delimiters for the key's, locator's or prefix's text, so its `[` is escaped: plain `[@smith2020, p. ` before a bold `2` and a plain `]` comes back as `\[@smith2020, p. **2**]`.
 
@@ -1580,7 +1586,7 @@ PNG, JPG/JPEG, GIF, and SVG.
 
 ### Image Folder
 
-When converting from DOCX, an image keeps the path it had, such as `../output/map.png`, where the file there is the picture in the Word document. Import saves any other picture and says where: at its own path if that is in the paper's folder and no file is there, or else in a folder named after the Markdown file's basename. For example, `paper.docx` produces `paper.md` with images in `paper/`. It never replaces a file or writes outside the paper's folder. See [Images](converter.md#docx-to-markdown).
+When converting from DOCX, an image keeps the path it had, such as `../output/map.png`, if the path is in [the paper's project](#files-a-paper-can-use) and the file there is the picture in the Word document. Import saves any other picture at its original path if that is in the paper's folder and no file is there. Otherwise it uses a folder named after the Markdown file's basename. For example, `paper.docx` produces `paper.md` with images in `paper/`. Import says where it saved each picture. It never replaces a file or writes outside the paper's folder. See [Images](converter.md#docx-to-markdown).
 
 ## Mermaid Diagrams
 

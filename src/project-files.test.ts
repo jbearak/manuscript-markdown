@@ -147,6 +147,19 @@ test('a paper shows none of the values of another that are outside its own proje
   expect(warnings.join('\n')).toContain('Values file ../n.json is outside the project, so it wasn\'t read. Do this.');
 });
 
+test('import takes --root for a picture outside the project of the Markdown it writes', async () => {
+  const root = folderWith({ 'papers/a/paper.md': '![A](../../output/x.png)\n', 'output/x.png': PNG });
+  const paper = join(root, 'papers/a');
+  const allow = ['--root', '../../output'];
+  expect(await cli(paper, ['paper.md', '--output', '../../sent.docx', ...allow])).toBe('');
+  expect(await cli(paper, ['../../sent.docx', '--output', 'back.md', ...allow])).toBe('');
+  expect(readRegularFileSync(join(paper, 'back.md')).toString()).toContain('![A](../../output/x.png)');
+  expect(await cli(paper, ['../../sent.docx', '--output', 'copy.md'])).toContain('../../output/x.png is outside the project');
+  expect(readRegularFileSync(join(paper, 'copy.md')).toString()).toContain('![A](copy/x.png)');
+  expect(await cli(paper, ['copy.md'])).toBe('');
+  expect(await shown(readRegularFileSync(join(paper, 'copy.docx')))).toEqual(['word/media/image0.png']);
+}, 60_000);
+
 test('the command line tool takes the project, the folder it runs in and --root', async () => {
   const root = folderWith({ ...FILES, 'repo/.git/HEAD': '', 'repo/paper/paper.md': '![A](../a.png)\n', 'repo/a.png': PNG });
   const paper = join(root, 'paper');

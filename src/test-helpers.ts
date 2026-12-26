@@ -148,3 +148,8 @@ export function extractCriticMarkupPatterns(md: string): CriticMarkupMatch[] {
   }
   return patterns;
 }
+
+/** A document's XML without the runs export puts before each hidden comment and
+ *  image, as a file of an earlier version has it, or one in which Word joined
+ *  the hidden runs beside them (see HIDDEN_START) */
+export const withoutHiddenStarts = (xml: string): string => xml.replace(/<w:r><w:rPr><w:noProof\/><w:vanish\/>(?:(?!<\/w:r>)[^])*<\/w:r>/g, '');

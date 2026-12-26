@@ -232,18 +232,21 @@ HTML comments (`<!-- ... -->`) are preserved through the DOCX round trip. Both i
 During export, HTML comments are encoded as invisible runs in the Word document XML:
 
 ```xml
-<w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">​<!-- comment --></w:t></w:r>
+<w:r><w:rPr><w:noProof/><w:vanish/><w:color w:val="FFFFFF"/></w:rPr><w:t>&#x2064;</w:t></w:r>
+<w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr><w:t>&#x200B;&#x200B;&lt;!-- comment --&gt;</w:t></w:r>
 ```
 
-The `<w:vanish/>` run property makes the text invisible in Word's UI, and a zero-width space (`U+200B`) prefix marks the run as a comment carrier. The comment text (including `<!-- -->` delimiters) is preserved exactly, with special characters XML-escaped. That includes CriticMarkup in a comment over a line break, as `z <!-- {++x` then `y++} -->`, whose line breaks the comment keeps; the preview writes them too.
+The `<w:vanish/>` run property makes the text invisible in Word's UI, and zero-width spaces (`U+200B`) before it mark the run as a comment carrier. The character in the run before it (`U+2064`) tells its spaces from those left of a comment someone deleted right before it, as Word shows neither. Earlier versions skip that run. There are two spaces for a comment that is a paragraph of its own, so that import can tell which of the stored blank lines are its own after an edit in Word joins it to other text, three for any other block of comments, as in a note, four for one in a paragraph's text, five for one that is all of a paragraph's text, as in `**<!-- note -->**`, which has stored blank lines too, and six for a block in a quote or a list item, where a directive does nothing, so that none starts to once an edit in Word takes it out. A file exported by an earlier version has one before each, and no such run. A zero-width space of the author's in a comment goes as U+F20B, so that import takes none of them for a mark, and comes back as it was. A `U+2064` of the author's, which no zero-width space comes after, stays as it is. The comment text (including `<!-- -->` delimiters) is preserved exactly, with special characters XML-escaped. That includes CriticMarkup in a comment over a line break, as `z <!-- {++x` then `y++} -->`, whose line breaks the comment keeps; the preview writes them too.
 
-A comment on lines of its own is a hidden paragraph, and export records the blank lines before and after it in the source, as it does a style block's fences, which import writes back. Display math right after such a comment or a fence, with no blank line between them, comes back on the next line, as the source had it.
+A comment on lines of its own is a hidden paragraph, and export records the blank lines before and after it in the source, as it does a style block's fences, which import writes back. Where it records any, it records a hash of each such comment's text too, by which import finds a comment's blank lines after an edit in Word moves, copies or deletes one, or joins it to text. Display math right after such a comment or a fence, with no blank line between them, comes back on the next line, as the source had it.
 
 It takes the comment's lines in the source from where each step that preprocesses the Markdown says it wrote them from, as it does a quote's (see Blockquotes above), so the same line in a block before it, as a code block or an HTML block, doesn't stand for the comment's. A comment that export splits from the block of its line, as one after a revised equation, `{--$$x$$--}<!-- c -->`, or after a paragraph break in a revision, shares the block's lines and has no blank lines of its own, so export records none for it, and import writes it as it would with none recorded.
 
 ### DOCX to Markdown
 
-During import, the converter detects vanish-styled runs whose text starts with `U+200B` followed by `<!--`. These are emitted as `html_comment` content items and rendered back as raw `<!-- ... -->` syntax. If a Word user annotated the region containing the hidden comment, the associated Word comment is preserved using CriticMarkup or ID-based syntax.
+During import, the converter detects vanish-styled runs whose text has a `U+200B` followed by `<!--`, after any other `U+200B` or hidden text. These are emitted as `html_comment` content items and rendered back as raw `<!-- ... -->` syntax. If a Word user annotated the region containing the hidden comment, the associated Word comment is preserved using CriticMarkup or ID-based syntax.
+
+Word hides these comments, so an edit can join one's paragraph to another without showing it, as Backspace at a paragraph's start does. Import keeps the comment hidden from then on: it reads each such paragraph back as export would, and where export would show a comment as the paragraph has it, writes it in a form that stays hidden. After other text a comment stays on that line, without its blank lines, which would end the paragraph. Where a line of it would start a block, each of its lines is indented by four spaces, and in a heading it goes on one line. A line break before it is `<br>`. One that ends in `--->` gets a space before its `-->`, as Markdown reads on past `--->` in a paragraph. Before other text it goes back in a paragraph of its own, as Markdown reads a line that starts with a comment as an HTML block, which shows both, or, at the start of a list item, an alert or a note, where a paragraph can't go before the text, after the text. Joined to a line of a code block, which holds no comment, it goes in a paragraph before the block where the block starts with it, and after the block otherwise.
 
 Outside a table, a Word comment on the hidden comment takes ID-based syntax, `{#1}<!-- note -->{/1}` with its body on the next line, which keeps the HTML comment hidden and the Word comment's range, and a range Word started or ended inside the hidden run covers all of it. It does so only where the paragraph, as written, reads back as a paragraph with each of its HTML comments inline; otherwise the HTML block stays as it was, with the Word comment after it, on its last line, or, where the Word comment has a line break, whose line end would end the block there, in a paragraph of its own after it.
 
@@ -263,7 +266,7 @@ A line of a comment in a paragraph that would start a block, such as one startin
 
 A comment Word split from the one before it goes on that one's last line, and is indented only where that line, with any ID syntax written before the comment, would start a block with it. The comment in Word takes the four spaces on the next export, and comes back the same after that.
 
-A comment that starts its paragraph, but not a heading's, starts an HTML block instead, which runs to the end of the line with its first `-->` whatever its lines start with, so they keep their text. The lines after that are a paragraph again, whose comments are indented as above. A blank line in a comment in a paragraph still ends the paragraph.
+A comment that starts its paragraph, but not a heading's, starts an HTML block instead, which runs to the end of the line with its first `-->` whatever its lines start with, so they keep their text. The lines after that are a paragraph again, whose comments are indented as above. A blank line in a comment in a paragraph would end the paragraph and show the rest of the comment in Word, so import leaves it out.
 
 After a line break at the end of a plain paragraph, such a comment goes in an HTML block of its own after the paragraph, which the break, as `<br>`, ends, where export reads the paragraph back that way and no comment starts as a directive does (see [Line Breaks](specification.md#line-breaks)).
 
@@ -281,12 +284,12 @@ When importing a Word document, the converter:
 
 1. Parses image relationships from `word/_rels/document.xml.rels`
 2. Reads image binaries from `word/media/`, and each image's path from `<wp:docPr name="...">`, where export wrote it
-3. Keeps that path if the file there holds the same bytes, also outside the paper's folder, as `../output/map.png`. Otherwise it saves the picture as described below
+3. Keeps that path if it is in [the paper's project](specification.md#files-a-paper-can-use) and the file there holds the same bytes. This includes paths outside the paper's folder, such as `../output/map.png`. Otherwise it saves the picture as described below
 4. Converts dimensions from EMUs to pixels (1 pixel = 9,525 EMUs)
 5. Reads alt text from `<wp:docPr descr="...">`
 6. Emits Markdown image references using the syntax recorded in `MANUSCRIPT_IMAGE_FORMATS` metadata (defaulting to attribute syntax for DOCX files authored in Word)
 
-A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in an Image Folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each, so if yours is the one you want, change the path back. It never replaces a file, writes outside the paper's folder, or points a picture at a file outside it that isn't the one in the Word document.
+A picture whose file is missing goes back to its path if that is in the paper's folder. Any other goes in a folder named after the Markdown file, as `paper/map.png` for `paper.md`, and the Markdown names it there. That includes a picture whose path is outside the project, one a coauthor added or replaced, one Word compressed again, and one whose file you have changed since you exported. Import warns of each. If you prefer your version of a picture that changed, change the path back. Import never replaces a picture or writes one outside the paper's folder.
 
 Anchored/floating images (`<wp:anchor>`) are treated as inline — wrapping and positioning metadata is discarded.
 
