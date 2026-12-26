@@ -293,6 +293,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a value in it', env.replace('x', 'y = {{< var b >}} x')],
 		['with the end of a comment\'s range in it', '{#n}Rate.\n\n' + env.replace('x', 'x {/n}') + '\n\n{#n>>Check units.<<}'],
 		['on the line after one that ends in a line break', display + '\nx=1\n***\n    ' + display + ' So\\\n' + env],
+		['in a list item only the preview reads, after display math', display + 'x=1' + display + '\n2. Substitute.\n\n   \\begin{equation}\nx=2\\end{equation}'],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],
 	])('stays as it is %s', (_name, equation) => {
 		const md = 'Write `<!--` first.\n\n' + equation + '\n\n# Methods\n\n<!-- c -->\n';
@@ -315,9 +316,20 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 
 	test.each([
 		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''],
+		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
 	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(equation))).toBe(md(display + equation + display));
+	});
+
+	test('stays as it is in a comment the preview reads after an environment over a blank line', () => {
+		const md = (begin: string, end: string) => begin + '\na &= b \\\\\n' + (end === '\\end{align}' ? '\n' : '') + 'y &= x\n' + end + '\n<small>\nSource <!-- old\n\n' + env + '\n\n<hr>\n-->\n</small>\n';
+		expect(wrapBareLatexEnvironments(md('\\begin{align}', '\\end{align}'))).toBe(md(display + '\\begin{align}', '\\end{align}' + display));
+	});
+
+	test('is wrapped where the opener\'s paragraph has an environment\'s start in code', () => {
+		const md = (equation: string) => 'Use `\\begin{itemize}` for lists and `<!--` for comments.\n\n' + equation + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));
 	});
 
 	test.each([

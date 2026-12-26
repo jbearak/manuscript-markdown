@@ -357,13 +357,18 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	// The preview reads its math in the text of that step, whose lines are the
 	// same in both, as no wrap adds one
 	const lineAt = lineFinder(after);
-	const lines = new Map<number, number>();
-	for (let at = after.indexOf(opening); at !== -1; at = after.indexOf(opening, at + 1)) lines.set(lineAt(at), lineAt(after.indexOf(closing, at)));
+	const lines = new Map<number, number>(), wrapped = new Set<number>();
+	for (let at = after.indexOf(opening); at !== -1; at = after.indexOf(opening, at + 1)) {
+		const first = lineAt(at), last = lineAt(after.indexOf(closing, at));
+		lines.set(first, last);
+		for (let line = first; line <= last; line++) wrapped.add(line);
+	}
 	const own: PreviewEquation[] = [], rest: PreviewEquation[] = [];
 	for (const equation of previewEquations(after.split(FENCE_MARK).join(''), () => true)) {
 		(equation.display && lines.get(equation.startLine) === equation.endLine ? own : rest).push(equation);
 	}
-	return own.length === hidden.size && JSON.stringify(rest) === JSON.stringify(previewEquations(before, () => true));
+	// But for the inline math in one's \text{}, which was math on its own
+	return own.length === hidden.size && JSON.stringify(rest) === JSON.stringify(previewEquations(before, () => true).filter(({ startLine }) => !wrapped.has(startLine)));
 }
 
 /** Two private-use characters, which no Markdown needs, that `text` hasn't
@@ -391,26 +396,30 @@ function unusedPair(text: string): string {
  * of `units`, so that its wrap changes no other text, in Word or in the
  * preview, whose display math ends the paragraph it's in, with a blank line
  * or a # heading before it and a blank line after it, so it's no heading's
- * text, and no line before it goes on in it. And in no quote or list item, of
- * `inContainer`, nor where two dollar signs, of `fences`, have no others or
- * have a blank line between. Nor one with two in it, with a change over a
- * blank line, or with a note's or a citation's mark, a value or a comment,
- * which are more than text. Not one in code, of `notComments`. The caller adds none
- * where they change how other text is read (see changesNothingElse).
+ * text, and no line before it goes on in it. With no spaces before it, which
+ * could have it in a list item that only the preview reads, after display
+ * math. And in no quote or list item, of `inContainer`, nor where two dollar
+ * signs, of `fences`, have no others or have a blank line between. Nor one
+ * with two in it, with a change over a blank line, or with a note's or a
+ * citation's mark, a value or a comment, which are more than text. Not one in
+ * code, of `notComments`. The caller adds none where they change how other
+ * text is read (see changesNothingElse).
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
-	// Where each paragraph's first two dollar signs or environment are
+	// Where each paragraph's first two dollar signs are, or start or end of an
+	// environment, as one over a blank line ends in a paragraph it isn't in,
+	// but not in code
 	const nextOf = (mark: string) => {
 		let next = text.indexOf(mark);
 		return (from: number) => {
-			if (next !== -1 && next < from) next = text.indexOf(mark, from);
+			while (next !== -1 && (next < from || isInsideCodeRegion(next, notComments))) next = text.indexOf(mark, Math.max(from, next + 1));
 			return next === -1 ? Infinity : next;
 		};
 	};
-	const [nextFence, nextBegin] = [nextOf('$' + '$'), nextOf('\\begin{')];
-	const mathAt = units.map(({ start }) => Math.min(nextFence(start), nextBegin(start)));
+	const [nextFence, nextBegin, nextEnd] = ['$' + '$', '\\begin{', '\\end{'].map(nextOf);
+	const mathAt = units.map(({ start }) => Math.min(nextFence(start), nextBegin(start), nextEnd(start)));
 	const isAfterMath = (at: number) => { const k = firstEndingAfter(units, at); return k < units.length && units[k].start <= at && mathAt[k] < at; };
 	for (const { start, end } of comments) {
 		// The first <!-- in an HTML block, which starts a comment there, or
@@ -422,7 +431,7 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
-			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{</.test(source)) continue;
+			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{</.test(source)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
