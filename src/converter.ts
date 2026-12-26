@@ -3197,7 +3197,7 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       continue;
     }
     let read: ContentItem[] = [];
-    let mark: XmlNode[] | undefined, closed = false, between = '';
+    let mark: XmlNode[] | undefined, closed = false, between = '', style = '';
     for (let j = i; j < nodes.length; j++) {
       if (nodes[j]['#text'] !== undefined || Object.keys(nodes[j]).some(key => TABLE_SHOWS_NOTHING.has(key))) continue;
       const p = nodes[j]['w:p'];
@@ -3206,15 +3206,20 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       hiddenParts(p, parts);
       const props = asXmlNodes(p.find(c => c['w:pPr'])?.['w:pPr']);
       const endsSection = props.some(c => c['w:sectPr']);
-      if (j > i) {
+      const ownStyle = JSON.stringify(props.filter(c => c['w:pStyle'] || c['w:numPr']));
+      if (j === i) style = ownStyle;
+      else {
         // Its hidden text up to what shows or a comment or picture of its own.
         // A zero-width space can be the author's or start one, whose opening
-        // Word may have split over several runs.
+        // Word may have split over several runs. After a comment's end, a
+        // <!-- starts one too, which a coauthor typed, or hid.
         const shown = parts.indexOf(''), all = (shown < 0 ? parts : parts.slice(0, shown)).join('');
-        const rest = /^\s*\u200B+(?:\s*<!--|!\[|<img\b)/i.test(all) ? '' : all.split(HIDDEN_START)[0];
-        // A hidden space doesn't show that it goes on, nor, after a comment's
-        // end, does text with no other, so the next paragraph has to.
-        if (!rest.trim() || closed && !rest.includes('-->')) {
+        const rest = /^\s*\u200B+(?:\s*<!--|!\[|<img\b)/i.test(all) || closed && /^\s*<!--/.test(all) ? '' : all.split(HIDDEN_START)[0];
+        // Enter leaves both halves the same style and list, and the comment's
+        // end in the second. Hidden text without one doesn't show that it goes
+        // on, so the next paragraph has to, and it's no split without that.
+        if (ownStyle !== style) break;
+        if (!rest.includes('-->')) {
           if (shown >= 0 || rest !== all || endsSection) break;
           between += '\n' + rest;
           continue;

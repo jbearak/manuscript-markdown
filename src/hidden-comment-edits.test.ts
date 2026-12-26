@@ -70,6 +70,11 @@ describe('a hidden comment', () => {
     expect(await edited('Text.\n\n<!-- a -->\n\n' + heading + '\n', undefined, space)).toMatch(new RegExp('^Text\\.\n\n<!-- a -->\n\n# ?' + heading.slice(1) + '\n$'));
   });
 
+  test.each([['a heading', '## Methods', '## <!-- Ann: rename? -->Methods'], ['a list item', '1. one\n2. two', '1. one<!-- Ann: rename? -->\n2. two'], ['a paragraph', 'Text.', '<!-- Ann: rename? -->\n\nText.']])('takes in no comment that a coauthor typed at the start of %s after it', async (_what, block, back) => {
+    const typed = (xml: string) => xml.replace(/(<\/w:pPr>|<w:p(?: [^>]*)?>)(?=<w:r><w:t>(?:Methods|one|Text\.))/, '$1' + hiddenRun('<!-- Ann: rename? -->'));
+    expect(await edited('Intro.\n\n<!-- a -->\n\n' + block + '\n', undefined, typed)).toBe('Intro.\n\n<!-- a -->\n\n' + back + '\n');
+  });
+
   test('keeps the hidden lines typed in it past an arrow, or between two of a block', async () => {
     const typed = '</w:t></w:r></w:p><w:p>' + hiddenRun('(ask Ann)') + '</w:p><w:p><w:r>' + HIDDEN + '<w:t xml:space="preserve">', at = (xml: string) => xml.replace('source', 'source' + typed);
     expect(await edited('Rates <!-- Phase I ---> Check source here --> fell.\n', undefined, at)).toBe('Rates <!-- Phase I ---> Check source\n(ask Ann)\n here --> fell.\n');
@@ -586,12 +591,15 @@ describe('a hidden comment', () => {
     ['a comment with an arrow', 'Rates <!-- Phase I ---> Check source --> fell.\n'],
   ])('keeps Enter like Shift+Enter inside it in %s', async (_where, paper) => {
     const part = paper.includes('[^1]') ? 'word/footnotes.xml' : 'word/document.xml';
-    const split = (at: string) => edited(paper, undefined, xml => xml.replace('Check', 'Check</w:t>' + at + '<w:t xml:space="preserve">'), part);
+    // ⏎ is Enter, after which Word gives the new paragraph the same style and list
+    const split = (at: string) => edited(paper, undefined, xml => {
+      const style = /^<w:p(?: [^>]*)?>(?:<w:pPr>((?:<w:pStyle [^>]*>|<w:numPr>.*?<\/w:numPr>)*))?/.exec(xml.slice(xml.lastIndexOf('<w:p ', xml.indexOf('Check'))))?.[1] ?? '';
+      return xml.replace('Check', () => 'Check</w:t>' + at.replace(/⏎/g, () => '</w:r></w:p><w:p><w:pPr>' + style + HIDDEN + '</w:pPr><w:r>' + HIDDEN) + '<w:t xml:space="preserve">');
+    }, part);
     const line = await split('<w:br/>');
     expect(line).toMatch(/Check\n(?: {2,4})? source/);
-    const enter = '</w:r></w:p><w:p><w:pPr>' + HIDDEN + '</w:pPr>', run = '<w:r>' + HIDDEN;
-    expect(await split(enter + run)).toBe(line);
-    expect(await split(enter + enter.slice(6) + run)).toBe(await split('<w:br/><w:br/>'));
+    expect(await split('⏎')).toBe(line);
+    expect(await split('⏎⏎')).toBe(await split('<w:br/><w:br/>'));
   });
 
   test('from v2.1.0 keeps the figure between comments with an indent in a paragraph or note', async () => {
