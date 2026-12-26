@@ -12162,7 +12162,8 @@ function keylessCitationRun(item: ContentItem): ContentItem {
  *  its paragraph that can make its line HTML, one that starts it, but for a
  *  heading, or any but one on one line without two hyphens in it, as inline
  *  Markdown reads one that ends in ---> on to the next -->, nor after an
- *  <!-- in a citation or the like, which that would end. Nor before a link
+ *  <!--, another <! or a <? in the paragraph, as in a citation's text,
+ *  which the comment would end. Nor before a link
  *  of its URL alone, which mostly goes without its [ (see bareLinkChoice). */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
@@ -12188,7 +12189,7 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
       isFirst = item.type !== 'para' || !item.headingLevel;
     } else if (!isEmpty) {
       asText ||= item.type === 'html_comment' ? isFirst || !/^<!--(?!-?>)(?:[^-\n\r]|-(?!-))*-->$/.test(item.text)
-        : item.type === 'text' ? !!item.href?.includes('<!--') : JSON.stringify(item).includes('<!--');
+        : /<[!?]/.test(item.type === 'text' ? item.text + (item.href ?? '') : JSON.stringify(item));
       isFirst = false;
     }
     if (item.type === 'citation') {
@@ -14531,7 +14532,9 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
     // | + (space + content + space + |) per cell
     let width = 1;
     for (const c of rowCells) {
-      width += 1 + getDisplayWidth(c.text) + 1 + 1; // space + content + space + |
+      // space + content + space + |, but for the comments import adds (see
+      // citationsApartFromLinks), which make no other table of it
+      width += 1 + getDisplayWidth(c.text.replaceAll('<!-- -->', '')) + 1 + 1;
     }
     if (width > maxLineWidth) return null;
   }

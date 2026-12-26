@@ -11842,9 +11842,26 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     const kept = (edit: (text: string) => string) => imported(xml.replace(run, text => text.includes('QQ') ? text.includes('<w:t>QQ') ? text.replace('QQ', 'S') : '' : edit(text)));
     expect(await kept(text => text)).toContain('[see @roe2019]<!-- -->[x]');
     expect(await kept(text => text.replace('c --&gt;', 'c ---&gt;'))).toContain('[see @roe2019][x]');
+    // Nor one in a citation before, or a declaration, which it would end
+    const two = await JSZip.loadAsync((await convertMdToDocx('S [see @roe2019 ZZ] a [see @roe2019] QQ [x](https://e.org) e.\n', { bibtex })).docx);
+    const both = (await two.file('word/document.xml')!.async('string')).replace(/<w:r>(?:(?!<w:r>)[^])*?<w:t(?: [^>]*)?> QQ <\/w:t><\/w:r>/, '');
+    for (const [open, markdown] of [['z', '[see @roe2019]<!-- -->[x]'], ['&lt;!-- z', '[see @roe2019][x]'], ['&lt;!A z', '[see @roe2019][x]'], ['&lt;?z', '[see @roe2019][x]']]) {
+      two.file('word/document.xml', both.replace(/ZZ/g, open));
+      expect((await convertDocx(await two.generateAsync({ type: 'uint8array' }))).markdown).toContain(markdown);
+    }
     const code = await imported(xml.replace(run, '').replace(/<w:p [^>]*>/, start => start + '<w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr>'));
     expect(code).toContain('```');
     expect(code).toContain('[see @roe2019][x](https://e.org) e.');
+  });
+
+  test('keeps a table made in Word in pipes where the comment before a link in it makes its row longer than they may be', async () => {
+    const row = '| S [see @roe2019] QQ [x](https://e.org) | ' + 'word '.repeat(15).trim() + ' |';
+    const zip = await JSZip.loadAsync((await convertMdToDocx(row + '\n| - | - |\n| a | b |\n', { bibtex })).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:r>(?:(?!<w:r>)[^])*?<w:t(?: [^>]*)?> QQ <\/w:t><\/w:r>/, ''));
+    zip.remove('docProps/custom.xml');
+    const width = row.replace(' QQ ', '').length;
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), undefined, { pipeTableMaxLineWidth: width });
+    expect(markdown).toContain(row.replace(' QQ ', '<!-- -->'));
   });
 
   test('puts no comment before a link after one that starts a section', async () => {
