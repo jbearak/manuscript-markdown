@@ -290,6 +290,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a comment\'s text in it', '{#n}Rate{/n}\n\n' + env.replace('x', 'x % {#n>>Check units.<<}')],
 		['with a citation in it', env.replace('x', 'x \\text{[@a]}')],
 		['with a citation after a prefix in it', env.replace('x', 'x \\text{[see @a]}')],
+		['with a value in it', env.replace('x', 'y = {{< var b >}} x')],
 		['with the end of a comment\'s range in it', '{#n}Rate.\n\n' + env.replace('x', 'x {/n}') + '\n\n{#n>>Check units.<<}'],
 		['on the line after one that ends in a line break', display + '\nx=1\n***\n    ' + display + ' So\\\n' + env],
 		['in a list item a change over a blank line keeps open', '- {++one\n\ntwo++}\n\n  ' + env],

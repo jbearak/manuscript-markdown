@@ -394,8 +394,8 @@ function unusedPair(text: string): string {
  * text, and no line before it goes on in it. And in no quote or list item, of
  * `inContainer`, nor where two dollar signs, of `fences`, have no others or
  * have a blank line between. Nor one with two in it, with a change over a
- * blank line, or with a note's or a citation's mark or a comment, which
- * others refer to. Not one in code, of `notComments`. The caller adds none
+ * blank line, or with a note's or a citation's mark, a value or a comment,
+ * which are more than text. Not one in code, of `notComments`. The caller adds none
  * where they change how other text is read (see changesNothingElse).
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
@@ -422,7 +422,7 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
-			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}/.test(source)) continue;
+			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{</.test(source)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
