@@ -32,7 +32,7 @@ import { isMdAsciiPunct, isPunctChar, isWhiteSpace, unescapeAll } from 'markdown
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
-import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
+import { criticCloserSearch, criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
@@ -6221,15 +6221,15 @@ const MOST_COMMENT_TEXT = 10_000;
  *  says can change how a hidden comment after it is read, by a > that starts
  *  a line of it or a ++}, nor in a hidden comment, whose text it is. */
 function withoutLongWordComments(markdown: string): string {
-  const open = /<!--|\{(?:#[^\s{}>]+)?>>/g, kept: string[] = [];
+  const open = /<!--|\{(?:#[^\s{}>]+)?>>/g, kept: string[] = [], closers = criticCloserSearch(markdown);
   let from = 0, left = 0, hasEnd = true;
   for (let m = open.exec(markdown); m; m = open.exec(markdown)) {
     const isHidden = m[0] === '<!--';
     if (isHidden && !hasEnd) continue;
-    const end = isHidden ? htmlTagEnd(markdown, m.index) - 3 : markdown.indexOf('<<}', open.lastIndex);
+    // Past a Word comment's replies, which are in it
+    const end = isHidden ? htmlTagEnd(markdown, m.index) - 3 : closers.matching(open.lastIndex);
     if (end < 0) {
-      if (!isHidden) break;
-      hasEnd = false;
+      if (isHidden) hasEnd = false;
       continue;
     }
     if (!isHidden) {

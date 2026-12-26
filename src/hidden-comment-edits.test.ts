@@ -644,6 +644,12 @@ describe('a hidden comment', () => {
       expect(quoted).toContain('From reviewer 2:\n> Say how.');
       expect(quoted).toEndWith('<<}.<!-- draft ![Model](x.png) -->\n');
     }
+    // Or in a heading whose Word comment has a reply, which an edit joins it to
+    for (const words of [240, 1_400]) {
+      const replied = await edited('## {==Discussion==}{>>@Ann (2024-01-01 10:00) | ' + 'Say how. '.repeat(words) + '\n{>>@Bo (2024-01-02 11:00) | Agreed.<<}<<}\n\n<!-- Old opening.\n\nWe should not say so. -->\n\nOur results are clear.\n', 'Old opening', xml => xml);
+      expect(replied).toMatch(/\n\{>>@Bo \([^)]*\) \| Agreed\.<<\}<<\}/);
+      expect(replied).toContain('<!-- Old opening. We should not say so. -->');
+    }
   });
 
   test('joined to an include that found no file goes back apart from it', async () => {
