@@ -18567,7 +18567,7 @@ function plainField(text: string, math: boolean): string {
     .replace(/<(?=\S)|!(?=\[)|\](?=\S)|\{(?=[-+=~>#{/@<%])|:(?=\/)|[-+>](?=\})|[=~](?=[=~>}])/g, '$& ');
   if (math) return apart(line).replace(/\\[^]|\$/g, mark => mark === '$' ? '\\$' : mark).replace(/>/g, ' {}>');
   const key = /-?@[^\s,]+/.exec(line);
-  const literal = (part: string) => apart(part).replace(/"/g, '”').replace(/'/g, '’').replace(/>/g, '›').replace(/\\[^]|\$(?!\d[\d,.]*(?:\s|$))/g, mark => mark === '$' ? '$ ' : mark);
+  const literal = (part: string) => apart(part).replace(/(^|[\s([])"/g, '$1“').replace(/"/g, '”').replace(/'/g, '’').replace(/>/g, '›').replace(/\\[^]|\$(?!\d[\d,.]*(?:\s|$))/g, mark => mark === '$' ? '$ ' : mark);
   return key ? literal(line.slice(0, key.index).replace(/\\([`"'>])/g, '$1')) + key[0] + literal(line.slice(key.index + key[0].length)) : literal(line);
 }
 
@@ -18611,11 +18611,11 @@ const FIELD_MARK = /[\r\n\u0085\u2028\u2029`$<>]|!\[|\{[-+=~>#{]|[-+=~}]\}|==|~~
 // Check just this Word paragraph, with just its comments. Keep the first
 // form that reads like the paragraph with simple fields. If even the
 // plain form doesn't, keep that one and warn about each changed field.
-function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Comment>, options: Parameters<typeof buildMarkdownOnce>[2], warnings: string[], undo: (() => void)[], cell = false): void {
+function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Comment>, options: Parameters<typeof buildMarkdownOnce>[2], warnings: string[], undo: (() => void)[], cell?: 'cell' | 'header'): void {
   for (let start = 0; start < content.length;) {
     const first = content[start];
     if (first.type === 'table' && gridHoldsTableShape(first.rows)) {
-      for (const row of first.rows) for (const c of row.cells) for (const p of c.paragraphs) repairFieldParagraphs(p, comments, options, warnings, undo, true);
+      for (const row of first.rows) for (const c of row.cells) for (const p of c.paragraphs) repairFieldParagraphs(p, comments, options, warnings, undo, row.isHeader ? 'header' : 'cell');
     }
     let end = start + 1;
     while (end < content.length && (!isMarkdownBlockEdge(content[end]) || isInParagraphMath(content[end]))) end++;
@@ -18640,6 +18640,8 @@ function repairFieldParagraphs(content: ContentItem[], comments: Map<string, Com
       return item;
     };
     const read = (parts: ContentItem[]) => {
+      // Export makes a header's text bold, and import writes it without
+      if (cell === 'header') parts = parts.map(item => item.type === 'text' && item.formatting.bold ? { ...item, formatting: { ...item.formatting, bold: false } } : item);
       let markdown = normalizeNewlines(writeMarkdown(parts, here, local));
       // A grid or pipe cell reads its lines inline, one that a comment starts
       // too. The indent before a quote in a list counts towards a tab stop

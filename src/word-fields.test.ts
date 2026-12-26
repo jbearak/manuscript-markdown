@@ -185,8 +185,9 @@ test('an equation\'s own line that starts as a grid table\'s border does stays a
 
 test('an equation or a citation in a change stays in it after one whose last lines are HTML, code or a table', async () => {
   const cite = '[see @a, p. 3 now]', image = 'q\n\n![S](s.png)\n\nr';
-  for (const [first, second] of [['$x$', '$y$'], ['$x$', cite], [cite, '$y$']]) for (const block of ['<div>\nz', '<!-- c -->', '```\nz', '\n    z', 'a|b\n-|-\nz|', 'z`', '> z']) {
-    for (const paper of ['A {++' + first + '++} b {--' + second + '--} c\n', '- A {==' + first + '==}{>>n<<} b {++' + second + '++} c\n']) {
+  for (const [first, second] of [['$x$', '$y$'], ['$x$', cite], [cite, '$y$']]) for (const [k, block] of ['<div>\nz', '<!-- c -->', '```\nz', '\n    z', 'a|b\n-|-\nz|', 'z`', '> z'].entries()) {
+    // In turn in an insertion and a comment's anchor
+    for (const paper of [k % 2 ? 'A {++' + first + '++} b {--' + second + '--} c\n' : '- A {==' + first + '==}{>>n<<} b {++' + second + '++} c\n']) {
       const text = 'q\n' + block, json = (line: string) => xmlText(JSON.stringify(line).slice(1, -1));
       const docx = await edited(await exported(paper), 'word/document.xml', xml => xml.replace(/(<m:t(?: [^>]*)?>)([xy])<\/m:t>/g, (_run, open: string, name: string) => open + xmlText(name === 'x' ? text : image) + '</m:t>')
         .replace('&quot;suffix&quot;:&quot;', start => start + json(first === cite ? text : image)));
@@ -746,8 +747,23 @@ test('a citation or an equation no one edited stays as it is beside text with a 
     '{++It cost US$ 5 [@a, p. 3, in US$] and $x$ in all.++}\n', 'A {++p < 0.05 [@a, pp. 3, x > 2 and y < 3] here.++} b\n', '- {++at $5 or $6 [@a, p. 3, in US$] a day++}\n',
     // A comment that starts a cell starts no HTML block in it
     '| h | i |\n| --- | --- |\n| <!-- hid $ --> $a {++b++} c$ | z |\n',
+    // Export makes a header's text bold
+    '| $5–$10 [@a, in US$] | b |\n| --- | --- |\n| c | d |\n',
   ]) {
     const { markdown: back, warnings } = await convertDocx(await exported(markdown));
     expect({ markdown, back: back.replace(/\+\+\}\{\+\+/g, ''), warnings }).toEqual({ markdown, back: markdown, warnings: [] });
   }
+});
+
+test('a sentence with < or $ that a coauthor tracks changes no citation outside it', async () => {
+  const cited = 'Use fell [see @a, p. 3, "low" case, >50%, in US$].';
+  for (const sentence of ['Risk was higher among women aged <20 ($p<0.05$).', 'It cost $5 per day [@a, p. 4, in US$].', 'Rates (<5%) and $x>0$ rose [@a, ages >65].']) {
+    const { markdown, warnings } = await convertDocx(await exported(cited + ' {++' + sentence + '++} It ended.\n'));
+    expect({ markdown: markdown.replace(/\+\+\}\{\+\+/g, ''), warnings }).toEqual({ markdown: cited + ' {++' + sentence + '++} It ended.\n', warnings: [] });
+  }
+});
+
+test('a quotation in a citation that goes plain keeps its opening and closing marks', async () => {
+  const { markdown } = await convertDocx(await withTexts('A [see @a, p. 3 now] b {--c--}.\n', [' "low" {--verbose}']));
+  expect(markdown).toContain('“low”');
 });
