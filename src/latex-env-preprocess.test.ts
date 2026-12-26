@@ -327,6 +327,27 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		expect(wrapBareLatexEnvironments(md('\\begin{align}', '\\end{align}'))).toBe(md(display + '\\begin{align}', '\\end{align}' + display));
 	});
 
+	test.each([
+		['display math and an HTML block', display + 'y = 3' + display + '\n<br>\n- Estimate <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
+		['a change over a blank line', '1. {++Fit the model.\n\nCheck the residuals.++}\n2. <!-- old model\n\nEQ\n\n<hr>\n-->\n\nResults.\n'],
+		['an HTML block, past an arrow and another opener', '<p align="center">Draft</p>\n<!-- old notes\n\nIn the model A --> B.\n\nWrite `<!--` to start one.\n\nEQ\n\n<hr>\n-->\n'],
+	])('stays as it is in a comment only the browser reads, after %s', (_what, md) => {
+		expect(wrapBareLatexEnvironments(md.replace('EQ', env))).toBe(md.replace('EQ', env));
+	});
+
+	test('is wrapped after a backtick with no other in an earlier paragraph, and after a comment in an HTML block', () => {
+		for (const before of ['A backtick (`) starts code.\n\nUse `\\begin{equation}` for equations and `<!--` for comments.', '<div>\n<!-- note -->\n</div>\n\nWrite `<!--` first.']) {
+			expect(wrapBareLatexEnvironments(before + '\n\n' + env + '\n\n<!-- c -->\n')).toBe(before + '\n\n' + display + env + display + '\n\n<!-- c -->\n');
+		}
+	});
+
+	test('stays as it is in a paper with too many pairs of private-use characters to find one it hasn\'t', () => {
+		let pairs = '';
+		for (let k = 0; k < 400; k++) for (let n = 0; n < 300; n++) pairs += String.fromCharCode(0xE100 + k, 0xE100 + n);
+		const md = 'Write `<!--` first.\n\n' + env + '\n\n<!-- ' + pairs + ' -->\n';
+		expect(wrapBareLatexEnvironments(md)).toBe(md);
+	});
+
 	test('is wrapped where the opener\'s paragraph has an environment\'s start in code', () => {
 		const md = (equation: string) => 'Use `\\begin{itemize}` for lists and `<!--` for comments.\n\n' + equation + '\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(env))).toBe(md(display + env + display));

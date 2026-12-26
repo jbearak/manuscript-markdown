@@ -346,6 +346,7 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 	if (others.length !== replacements.length || others.length + hidden.size !== added.length
 		|| !others.every((other, k) => other.start === replacements[k].start && other.replacement === replacements[k].replacement)) return false;
 	const FENCE_MARK = unusedPair(text), fence = '$' + '$', opening = fence + FENCE_MARK, closing = FENCE_MARK + fence;
+	if (!FENCE_MARK) return false;
 	const marked = withReplacements(text, added.map(wrap => {
 		if (!hidden.has(wrap.start)) return wrap;
 		const open = wrap.replacement.indexOf(fence);
@@ -372,16 +373,63 @@ function changesNothingElse(text: string, replacements: Replacement[], added: Re
 }
 
 /** Two private-use characters, which no Markdown needs, that `text` hasn't
- *  side by side, to find each new fence by. It has fewer such pairs than
- *  there are */
-function unusedPair(text: string): string {
+ *  side by side, to find each new fence by, or undefined for a text with so
+ *  many such pairs that finding one takes long */
+function unusedPair(text: string): string | undefined {
 	const FIRST = 0xE100, COUNT = 0xF8FF - FIRST + 1, isOurs = (at: number) => text.charCodeAt(at) >= FIRST && text.charCodeAt(at) < FIRST + COUNT;
 	const pairs = new Set<string>();
-	for (let at = 0; at + 1 < text.length; at++) if (isOurs(at) && isOurs(at + 1)) pairs.add(text.slice(at, at + 2));
+	for (let at = 0; at + 1 < text.length; at++) if (isOurs(at) && isOurs(at + 1) && pairs.add(text.slice(at, at + 2)).size > 100_000) return undefined;
 	for (let k = 0; ; k++) {
 		const pair = String.fromCharCode(FIRST + k % COUNT, FIRST + Math.floor(k / COUNT) % COUNT);
 		if (!pairs.has(pair)) return pair;
 	}
+}
+
+/** Whether the <!-- of `text` at a place, asked for in order, is text in the
+ *  preview too, or a comment that ends in its own block: in no HTML block, of
+ *  `htmlBlocks`, that goes on without its -->, nor after display math, an
+ *  environment or a CriticMarkup mark in its lines, up to the blank line
+ *  before them, each of which can start a block there that export reads
+ *  otherwise, but in code */
+function openersInText(text: string, htmlBlocks: readonly Zone[]): (at: number) => boolean {
+	const MARK = /\$\$|\\(?:begin|end)\{|\{(?:\+\+|--|~~|==|>>)|(?:\+\+|--|~~|==|<<)\}/g;
+	const blank = /\n[ \t]*(?=\n)/g;
+	let end = 0, firstMark = Infinity;
+	return at => {
+		const block = htmlBlocks[firstEndingAfter(htmlBlocks, at)];
+		if (block && block.start <= at) return text.slice(at, block.end).includes('-->');
+		if (at >= end) {
+			let start = 0;
+			while (at >= end) {
+				start = blank.lastIndex = end;
+				const found = blank.exec(text);
+				end = found ? found.index + found[0].length : text.length + 1;
+			}
+			const lines = text.slice(start, end), code = lines.includes('`') ? codeSpansIn(lines) : [];
+			firstMark = start + ([...lines.matchAll(MARK)].find(({ index }) => !isInsideCodeRegion(index, code))?.index ?? Infinity);
+		}
+		return firstMark > at;
+	};
+}
+
+/** The code spans of a paragraph's text, each from a run of backticks to the
+ *  next as long */
+function codeSpansIn(text: string): Zone[] {
+	const runs = [...text.matchAll(/`+/g)].map(({ index, 0: { length } }) => ({ start: index, end: index + length }));
+	const byLength = new Map<number, number[]>(), spans: Zone[] = [];
+	for (let k = runs.length - 1; k >= 0; k--) {
+		const length = runs[k].end - runs[k].start, later = byLength.get(length);
+		if (later) later.push(k); else byLength.set(length, [k]);
+	}
+	for (let k = 0; k < runs.length; k++) {
+		const later = byLength.get(runs[k].end - runs[k].start)!;
+		while (later.length > 0 && later[later.length - 1] <= k) later.pop();
+		const close = later[later.length - 1];
+		if (close === undefined) continue;
+		spans.push({ start: runs[k].start, end: runs[close].end });
+		k = close;
+	}
+	return spans;
 }
 
 /**
@@ -389,11 +437,9 @@ function unusedPair(text: string): string {
  * first --> after it, that no comment holds, as the <!-- is a paragraph's, a
  * heading's or a pipe table's text, or is a whole comment there, <!-->: those
  * in a paragraph that starts after it and ends before the -->, a directive's
- * or an arrow, as a comment in a paragraph's text ends with it. But not after
- * a <!-- in an HTML block, of `htmlBlocks`, which the browser reads as a
- * comment's start over all to its -->, or after display math in a paragraph,
- * where the preview can read one. Only one that is all of its paragraph,
- * of `units`, so that its wrap changes no other text, in Word or in the
+ * or an arrow, as a comment in a paragraph's text ends with it. But none past
+ * a <!-- the browser may read as a comment's start (see openersInText). Only
+ * one that is all of its paragraph, of `units`, so that its wrap changes no other text, in Word or in the
  * preview, whose display math ends the paragraph it's in, with a blank line
  * or a # heading before it and a blank line after it, so it's no heading's
  * text, and no line before it goes on in it. With no spaces before it, which
@@ -408,26 +454,12 @@ function unusedPair(text: string): string {
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
-	// Where each paragraph's first two dollar signs are, or start or end of an
-	// environment, as one over a blank line ends in a paragraph it isn't in,
-	// but not in code
-	const nextOf = (mark: string) => {
-		let next = text.indexOf(mark);
-		return (from: number) => {
-			while (next !== -1 && (next < from || isInsideCodeRegion(next, notComments))) next = text.indexOf(mark, Math.max(from, next + 1));
-			return next === -1 ? Infinity : next;
-		};
-	};
-	const [nextFence, nextBegin, nextEnd] = ['$' + '$', '\\begin{', '\\end{'].map(nextOf);
-	const mathAt = units.map(({ start }) => Math.min(nextFence(start), nextBegin(start), nextEnd(start)));
-	const isAfterMath = (at: number) => { const k = firstEndingAfter(units, at); return k < units.length && units[k].start <= at && mathAt[k] < at; };
+	const isInText = openersInText(text, htmlBlocks);
 	for (const { start, end } of comments) {
-		// The first <!-- in an HTML block, which starts a comment there, or
-		// after display math in its paragraph, which the preview ends there, so
-		// a tag can start an HTML block
-		let inHtml = start;
-		while (inHtml !== -1 && inHtml < end && !isInsideCodeRegion(inHtml, htmlBlocks) && !isAfterMath(inHtml)) inHtml = text.indexOf('<!--', inHtml + 4);
-		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3 && (inHtml === -1 || units[k].start < inHtml); k++) {
+		// One the browser may read as a comment's start, up to an --> only the
+		// browser's reading of the rest finds
+		for (let at = start; at !== -1 && at < end; at = text.indexOf('<!--', at + 4)) if (!isInText(at)) return hidden;
+		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
@@ -1237,7 +1269,7 @@ function readsContainers(containers: Array<'item' | 'quote'>): boolean {
 }
 
 /** The first of `zones`, sorted and apart, that ends after `offset` */
-function firstEndingAfter(zones: Zone[], offset: number): number {
+function firstEndingAfter(zones: readonly Zone[], offset: number): number {
 	let lo = 0;
 	let hi = zones.length;
 	while (lo < hi) {
