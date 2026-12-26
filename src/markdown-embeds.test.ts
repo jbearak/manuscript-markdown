@@ -1023,6 +1023,25 @@ test('an embedded table\'s cell keeps a tracked paragraph mark, and an author\'s
   }
 });
 
+test('a tracked change over an embedded table stays as it is with a tab at a paragraph\'s end, which shows, but not with spaces there', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  for (const space of ['\t', ' \t', '\t ']) for (const paper of ['{++A.' + space + '\n\nEMBED\n\nB.++}\n', '{++A.\n\nM.' + space + '\n\nEMBED\n\nB.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+  expect(expand('{++A.  \n\n' + embed + '\n\nB.++}\n')).toBe('{++A.++}\n\n' + table + '\n\n{++B.++}\n');
+});
+
+test('an embedded HTML table with a line of dashes in a comment or a text box keeps its lines', () => {
+  for (const cell of ['Boston<!-- Sources\n-------\nCensus -->', '<pre><textarea>Answer 1\n---\nAnswer 2</textarea></pre>']) {
+    const file = '<table><tr><td>' + cell + '</td></tr></table>\n';
+    expect(manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n')).toBe(file.replace('<table', '<table data-embed-idx="0"'));
+  }
+});
+
+test('a tracked change after a long run of spaces over an embedded table is read in time linear in it', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), start = performance.now();
+  expand('Summary' + ' '.repeat(200_000) + '(USD) {++\n\n<!-- embed: t.csv -->\n\nTotal.++}\n');
+  expect(performance.now() - start).toBeLessThan(1_000);
+}, 60_000);
+
 test('an embedded table whose currency has a line end in its Excel format stays one block', async () => {
   const sheet = XLSX.utils.aoa_to_sheet([['Cost'], [0]]), book = XLSX.utils.book_new();
   sheet.A2.z = '[$USD\n\n]0.0;(0.0);-';
@@ -1095,7 +1114,7 @@ test('a change goes on after an embedded table whatever its cells\' lines start'
 test('an embedded table\'s <pre> keeps its lines, blank ones and rows of dashes too', async () => {
   // And one that ends with its cell, or a cell a style does so in
   const unclosed = manuscript({ 't.md': '<table><tr><td><pre>a\n---\nb</td></tr></table>\n', 'u.md': '<table><tr><td style="white-space: pre-wrap">a\n---\nb</td></tr></table>\n' });
-  for (const file of ['t.md', 'u.md']) expect(unclosed.preview('<!-- embed: ' + file + ' tables-only=true -->\n')).toContain('>a&#10;---\nb<');
+  for (const file of ['t.md', 'u.md']) expect(unclosed.preview('<!-- embed: ' + file + ' tables-only=true -->\n')).toContain('>a\n---\nb<');
   const doc = manuscript({ 't.md': '<table><tr><td><pre>Estimate\n--------\n1.23\n\n \nN</pre></td><td>a\n\nb</td></tr></table>\n' });
   const zip = await JSZip.loadAsync((await doc.export('<!-- embed: t.md tables-only=true -->\n')).docx);
   const xml = await zip.file('word/document.xml')!.async('string');

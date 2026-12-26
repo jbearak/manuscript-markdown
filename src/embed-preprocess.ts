@@ -839,7 +839,8 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
         stretches.push([]);
         continue;
       }
-      const at = starts[from], end = starts[line] + rows[line].replace(/(?<![ \t])[ \t]+$/, '').length;
+      // To its text's end, past a tab, which shows there in a change
+      const at = starts[from], end = starts[line] + rows[line].replace(/(?<! ) +$/, '').length;
       const opens = start >= at, closes = span.contentEnd < end;
       const before = opens ? src.slice(at, start) : '', after = closes ? src.slice(span.end, end) : '';
       const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
@@ -848,7 +849,7 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
       // edge, where they'd show, or not, without it
       allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
         && !(opens && /^[ \t]*\n/.test(text)) && !(closes && /\n[ \t]*$/.test(text))
-        && (/[^ \t\n]/.test(text) || !/^[^\S \t]|[^\S \t]$/.test(whole.replace(/^[ \t]+|[ \t]+$/g, '')))
+        && (/[^ \t\n]/.test(text) || !/^[ \t]*[^\S \t]|[^\S \t][ \t]*$/.test(whole))
         && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
       parts.push({ line: from, before, text, after });
       if (/[^ \t\n]/.test(text)) stretches[stretches.length - 1].push(parts[parts.length - 1]);
@@ -1239,7 +1240,8 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
 
 /** A table's HTML as one block (CommonMark §4.6), without its blank lines, as
  *  written in the file, or as a cell's &#10;&#10; gives, and with the lines after
- *  its first that could be a pipe table's delimiter row on that line. Otherwise
+ *  its first that could be a pipe table's delimiter row, where that one has a
+ *  pipe, on that line. Otherwise
  *  its tags show as text, and a list in it takes in what's after it in the
  *  document. In a cell's text, which a <pre> or a style shows as it is, those
  *  line ends are references, which read as they do. */
@@ -1247,7 +1249,7 @@ function asOneBlock(html: string): string {
   const text = normalizeNewlines(html), cells = cellTextRanges(text);
   let block = '', first = true, afterBlank = false, at = 0, cell = 0;
   for (const line of text.split('\n')) {
-    const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line);
+    const end = at - 1, blank = !/[^ \t]/.test(line), delimiter = first && /^[-:| \t]+$/.test(line) && block.includes('|');
     at += line.length + 1;
     while (cell < cells.length && cells[cell].end <= end) cell++;
     if (block && cell < cells.length && cells[cell].start <= end && (blank || afterBlank || delimiter)) {
