@@ -24,7 +24,7 @@ import { emuToPixels, isSupportedImageFormat, resolveImageFilename } from './ima
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
-import { hasNonXmlCharacter, withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
+import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import { normalizeNewlines } from './newlines';
 import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
 import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
@@ -14617,12 +14617,18 @@ function lastTextIndexOf(html: string, opener: string): number {
  *  (see renderHtmlTable) */
 const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textarea)(?=[\s>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[)/i;
 
+// Where a picture or a chart is, or a link goes, in HTML
+const HTML_ADDRESS_RE = /\s(?:src|href|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+
 /** Enough of each side to tell which table lost its HTML, even where
- *  there's no table left in Word to put it around. */
+ *  there's no table left in Word to put it around, and the pictures and
+ *  links in the rest. */
 function leftOutTableHtml(warnings: string[] | undefined, why: string, ...sides: string[]) {
   const shown = sides.map(side => {
     const text = withoutNonXmlCharacters(side).text.replace(/\s+/g, ' ').trim();
-    return text.length > 200 ? text.slice(0, 200) + '…' : text;
+    if (text.length <= 200) return text;
+    const rest = [...text.matchAll(HTML_ADDRESS_RE)].filter(match => match.index + match[0].length > 200).map(match => match[1] ?? match[2] ?? match[3]);
+    return text.slice(0, 200) + '…' + rest.slice(0, 10).map(address => ' ' + address.slice(0, 200)).join('');
   }).filter(Boolean);
   if (shown.length) warnings?.push('Left out HTML around a table ' + why + ' (' + shown.join(' ') + ').');
 }
@@ -14641,11 +14647,10 @@ function tableOnOneLine(before: string, after: string): boolean {
  *  very table in one block. Where the table leaves HTML, try one in its
  *  place before writing the two sides separately. */
 function checkedTableHtml(around: readonly string[], table: string | undefined, warnings?: string[]) {
-  let before = normalizeNewlines(around[0]), after = normalizeNewlines(around[1]);
+  // Without a character that import would take out later as one of its
+  // marks, which could leave a blank line or a directive where there's none
+  let [before, after] = around.map(side => normalizeNewlines(withoutNonXmlCharacters(side).text));
   const skip = () => leftOutTableHtml(warnings, 'because it no longer fits in the same block', before, after);
-  // A character in the stored JSON can be a mark import later takes out,
-  // leaving a blank line or a directive where there's none now.
-  if (hasNonXmlCharacter(before) || hasNonXmlCharacter(after)) return skip();
   const body = table ?? (tableOnOneLine(before, after) ? EXAMPLE_TABLE : '<table>\n<tr><td>x</td></tr>\n</table>');
   // An include that found no file can still be here. Leave its line out,
   // but keep the end of a comment it's in, and the caption and source.
@@ -15965,8 +15970,7 @@ function detachedTableHtml(html: string, warnings?: string[]): string | undefine
   // no longer hides, can be an image, an embed or another table.
   if (!detached) return undefined;
   if (documentEmbeds(detached).length || parseMd(detached).some(block => block.type !== 'paragraph'
-    || block.runs.some(run => !['text', 'html_comment', 'hardbreak', 'softbreak'].includes(run.type)
-      || run.rawHtml && /<(?:img|table)[\s/>]/i.test(run.text)))) {
+    || block.runs.some(run => !['text', 'html_comment', 'hardbreak', 'softbreak'].includes(run.type)))) {
     leftOutTableHtml(warnings, 'because it would add a block or an image to the paper', html);
     return undefined;
   }

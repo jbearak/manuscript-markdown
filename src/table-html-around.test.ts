@@ -60,7 +60,6 @@ test.each([
   ['a table around this one', '<div>\n<table><tr><td>Other</td></tr><tr><td>\n', '\n</td></tr></table>\n</div>'],
   ['another table in place of this one', '<div>\n<table><tr><td>Other</td></tr></table>\n<!--\n', '\n-->\n</div>'],
   ['an unclosed element', '<pre>Results\n', '\nSource: Census'],
-  ['marks import would remove', '<div>\n{\u0010\u0012}\n![S](s.png)\n', '\n</div>'],
 ])('warns where the HTML stored with a table would make %s', async (_name, before, after) => {
   const { markdown, warnings } = await convertDocx(await stored(await exported(PAPER), before, after));
   expect(parseMd(markdown).map(token => token.type)).toEqual(['table']);
@@ -114,7 +113,6 @@ test('an open comment between tables cannot hide the next one', async () => {
 test.each([
   '<img src="s.png">', '<!-- Source --> <!-- Old\n<img src="s.png">\n-->',
   '<!-- Source --> <!-- Old\n<table><tr><td>Other</td></tr></table>\n-->',
-  '<p title="--<!-->">x</p>\n![S](s.png)\n<img src="s.png">',
   '<!-- x ---->>\n<!<!---- embed: s.csv --<!-->\n<img src="s.png">',
 ])('a tracked change makes no image or table of %s', async html => {
   const docx = await exported('<div>\n' + CITIES + '\n' + html + '\n</div>\n');
@@ -122,6 +120,35 @@ test.each([
   expect(markdown).toContain('| {++New ++}York |');
   expect(warnings.join()).toContain(html.includes('Other') ? 'Other' : 's.png');
   await reexport(markdown);
+});
+
+test.each([
+  '<p>Notes: ' + 'Rates are per 1,000 women. '.repeat(10) + 'See the <a href="https://e.org/map">map</a>.</p>\n<p><img src="s.png" alt="Map"></p>',
+  '<figure>\n<img src="s.png">\n</figure>',
+  '<p title="--<!-->">x</p>\n![S](s.png)\n<img src="s.png">',
+])('a tracked change keeps a picture export reads as text: %s', async html => {
+  const docx = await exported('<div>\n' + CITIES + '\n' + html + '\n</div>\n');
+  const { markdown, warnings } = await convertDocx(await edited(docx, inserted));
+  expect(markdown).toContain('| {++New ++}York |');
+  expect(markdown).toContain(html);
+  expect(warnings).toEqual([]);
+  await reexport(markdown);
+});
+
+test('a warning names the pictures and links past what it quotes', async () => {
+  const { warnings } = await convertDocx(await stored(await exported(PAPER), '<div>\n', '\n<p>Notes: ' + 'Rates are per 1,000 women. '.repeat(10) + 'See the <a href="https://e.org/map">map</a>.</p>\n\n<img src="s.png">\n</div>'));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('Notes: Rates are');
+  expect(warnings[0]).toContain('… https://e.org/map s.png');
+});
+
+test('a control character in the HTML goes, and the HTML stays', async () => {
+  const docx = await exported(PAPER);
+  for (const character of ['\f', '\u0010']) {
+    const { markdown, warnings } = await convertDocx(await stored(docx, '<div>\n<p>Rates' + character + ' by city</p>\n', '\n</div>'));
+    expect(markdown).toStartWith('<div>\n<p>Rates by city</p>\n<table>');
+    expect(warnings).toEqual([]);
+  }
 });
 
 test('a tracked change leaves a warning for the text in a pre around the table', async () => {
