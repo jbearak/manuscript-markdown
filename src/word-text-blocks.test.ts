@@ -796,6 +796,13 @@ test('a citation whose amount of money keeps a dollar sign before it from the ne
     const map = paper.replace('[@a', () => before + '[@a').replace('per day]', () => 'per day]' + after);
     expect((await convertDocx(await exported(map))).markdown).toBe(map);
   }
+  // Whatever the amount, or where its $ and one in the text hide the citation
+  for (const [text, amount] of [['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'at $5/day'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'US$5–10'], ['Costs ($/day), ![Map](s.png), use [@a, AMOUNT], so', 'A$5k'], ['Costs ($/day) use [@a, AMOUNT] and ![Map](s.png), so', '$5–$10']]) {
+    const map = text.replace('AMOUNT', () => amount) + '\n' + MATH + '\nC=5d\n' + MATH;
+    expect((await convertDocx(await exported(map + ' in US$.\n'))).markdown).toStartWith(map);
+  }
+  const lost = 'With costs in \\$\n' + MATH + '\nC=5d\n' + MATH + '\nwe follow [@a, in $ per day], as ![Map](s.png) shows, in US$.\n';
+  expect((await convertDocx(await exported(lost))).markdown).toContain('[@a, in $ per day], as ![Map](s.png)');
   // Nor does it take a file in, on a line that starts no block
   for (const line of ['\\t&lt;!-- embed: s.csv --&gt;', '\u00A0&lt;!-- embed: s.csv --&gt;', '\\t&lt;!-- include: s.md --&gt;']) {
     const taken = await edited(await exported(paper), 'word/document.xml', xml => xml.replace('at $5 per day&quot;', () => 'at $5 per day\\n' + line + '\\nmore&quot;'));

@@ -17948,8 +17948,8 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
  *  character, and a backtick, and in a citation a quote and a >, as the curly
  *  one and a ›; and where it's 3, in an equation's own tracked changes, which
  *  2 leaves as they are, without their credits, and with a citation's dollar
- *  signs as fullwidth ones */
-function plainFieldText(text: string, math: boolean, plain: number): string {
+ *  signs as fullwidth ones. Or they stay as they are (`keepsDollars`) */
+function plainFieldText(text: string, math: boolean, plain: number, keepsDollars = false): string {
   if (math) {
     // A comment in a change, or in the old text of a substitution, ends in
     // it, as export reads each apart (see splitCriticMarkupInMath)
@@ -17969,7 +17969,7 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
     // Only in a mark, as a locator can hold any of these. A \ before its $
     // would show. A space after one, but an amount's, as $5, has it start no
     // equation, though it can still end one, unlike a fullwidth one
-    : text.replace(/`/g, '\u2018').replace(plain === 2 ? /\\[^]|\$(?=\S)(?!\d[\d,.]*(?:\s|$))/g : /\\[^]|\$/g, mark => mark !== '$' ? mark : plain === 2 ? '$ ' : '\uFF04')
+    : text.replace(/`/g, '\u2018').replace(plain === 2 ? /\\[^]|\$(?=\S)(?!\d[\d,.]*(?:\s|$))/g : /\\[^]|\$/g, mark => mark !== '$' || keepsDollars ? mark : plain === 2 ? '$ ' : '\uFF04')
       .replace(/<(?=[A-Za-z!?/<{])|!(?=\[)|\](?=\S)|\{(?=[-+=~>#{/@<%])|:(?=\/)|[-+>](?=\})|[=~](?=[=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
   let out = '', from = 0;
   // `line` up to `start` apart, then to `end` as it is, or without that
@@ -18143,15 +18143,16 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // the first of those forms that reads as it, and the paper it's compared
   // with has it so too
   const hidden = new Set(lostOf(fields, standIn)), own = new Map<OddField, number>();
-  // What the paper takes in with those plain, in which none names a file, as
-  // where they read as none, an image between two $ is part of an equation
-  const filesApart = hidden.size > 0 ? readWith(field => hidden.has(field) ? plainText(field, 2) : standIn(field)).files : '';
+  // What the paper reads as with those plain but for their dollar signs, so
+  // none names a file or ends a block, as where they read as none, an image
+  // between two $ is part of an equation
+  const apart = hidden.size === 0 ? expected : readWith(field => hidden.has(field) ? field.text.map(part => plainFieldText(part, field.item.type === 'math', 2, true)) : standIn(field));
   for (let level = 0; level < 3; level++) {
     const left = [...hidden].filter(field => !own.has(field) && !isTracked.has(field));
     if (left.length === 0) break;
     const form = (field: OddField) => hidden.has(field) ? plainText(field, own.get(field) ?? level) : standIn(field);
     // Nor one that takes a file in, as an <!-- embed: --> on a line of its own
-    if (readWith(form).files !== filesApart) continue;
+    if (readWith(form).files !== apart.files) continue;
     const lost = new Set(lostOf(left, form));
     for (const field of left) if (!lost.has(field)) own.set(field, level);
   }
@@ -18163,7 +18164,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   // text that pairs with one past it, the paper it's compared with can be the
   // one that reads wrong, so another than main writes has to read more of them
   const fieldsIn = (read: ReturnType<typeof fieldsRead>) => [...read.fields.values()].reduce((sum, count) => sum + count, 0);
-  const isUnsure = hidden.size > own.size && asWritten.files === expected.files && asWritten.blocks === expected.blocks;
+  const isUnsure = hidden.size > own.size && asWritten.files === apart.files && asWritten.blocks === apart.blocks;
   const orWritten = (markdown: string) => isUnsure && fieldsIn(asWritten) >= fieldsIn(fieldsRead(markdown, options?.breaks)) ? written : markdown;
   for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
     allPlain = '';
@@ -18183,7 +18184,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
   }
   // Else the paper reads otherwise for something else, so all go as they are,
   // if they bring no file in
-  return asTheyAre ?? allPlain;
+  return asTheyAre ?? (isUnsure ? written : allPlain);
 }
 
 /** buildMarkdown's Markdown, with the paragraphs keyed in `fallback` (see
