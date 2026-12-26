@@ -14283,37 +14283,36 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
   // import writes a table with no HTML before it; and neither goes where
   // that can't be read as it was. A block whose end is after the table, as
   // a <pre>'s around it, goes on over the line end.
-  let after = around?.[1] ?? '';
-  const ends = oneLine ? htmlBlockEndMarker((around?.[0] ?? '').trimStart()) : undefined;
+  let before = around?.[0] ?? '', after = around?.[1] ?? '', lead = '';
+  const ends = oneLine ? htmlBlockEndMarker(before.trimStart()) : undefined;
   if (ends && !ends.test(lines.join('') + after)) {
     // And where the block's end was in a cell, as a </pre> or ?> there,
     // which goes as the cell is written, the block would go on over the
     // text after the table, so the HTML around it goes, and the table is
     // written as one with none
-    lines[0] = lines[0].slice((around?.[0] ?? '').length);
-    after = '';
+    before = after = '';
     oneLine = false;
   } else if (oneLine && lines.slice(1).some(line => /[\r\n]/.test(line))
-    && (!ends || ends.test(around?.[0] ?? '') || lines.slice(1).some(line => ends.test(line)))) {
-    const before = detachedTableHtml(around?.[0] ?? '');
-    lines[0] = (before ? before + '\n\n' : '') + lines[0].slice((around?.[0] ?? '').length);
-    if (before === null) after = '';
+    && (!ends || ends.test(before) || lines.slice(1).some(line => ends.test(line)))) {
+    const detached = detachedTableHtml(before);
+    if (detached) lead = detached + '\n\n';
+    if (detached === null) after = '';
+    before = '';
     oneLine = false;
   }
-  lines.push('</table>' + after);
+  lines[0] = lines[0].slice((around?.[0] ?? '').length);
+  lines.push('</table>');
   let html = oneLine ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n');
-  // Nor around a table whose cells end what it opened, as a </pre> in a
-  // comment there: it goes as blocks of its own before and after the table
-  const before = around?.[0] ?? '';
-  if (around && (before || after) && html.startsWith(before) && !isInTableBlock(before, html.slice(before.length, html.length - after.length), after)) {
-    const [lead, tail] = around.map(detachedTableHtml), table = html.slice(before.length, html.length - after.length);
-    // Nor where one can't be read as it was
-    html = lead === null || tail === null ? table : [lead, table, tail].filter(Boolean).join('\n\n');
-  }
+  // Nor beside a table whose cells end what it opened, as a </pre> in a
+  // comment there: it goes as blocks of its own before and after the table,
+  // or not at all where one can't be read as it was
+  if ((before || after) && !isInTableBlock(before, html, after)) {
+    const apart = [before, after].map(detachedTableHtml);
+    if (!apart.includes(null)) html = [apart[0], html, apart[1]].filter(Boolean).join('\n\n');
+  } else html = before + html + after;
   // Comment bodies go after the table, as in a pipe table: a blank line in
   // one would end the table's HTML
-  return html
-    + (deferredAll.length > 0 ? '\n\n' + deferredAll.join('\n') : '');
+  return lead + html + (deferredAll.length > 0 ? '\n\n' + deferredAll.join('\n') : '');
 }
 
 /** The keys of the HTML around tables export wrote, by the scope, first
