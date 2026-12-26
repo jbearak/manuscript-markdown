@@ -26,6 +26,7 @@ import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
+import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -143,7 +144,7 @@ import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPr
 import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHUB_BLOCKQUOTE_BORDER_COLOR, GITHUB_BLOCKQUOTE_BORDER_SIZE, GITHUB_BLOCKQUOTE_BORDER_SPACE, GITHUB_BLOCKQUOTE_INDENT, MANUSCRIPT_STYLES, RAW_HTML_STYLE_ID, SINGLE_LINE_SPACING, applyAlertColorsToTemplate, applyLineSpacingToTemplate, codeFontName, customOwnStyle, customStyleId, ensureManuscriptStyles, extractNormalStyleSizeHp, holdsRawHtmlLineEnd, rawHtmlTextElements, resolveAtIndex, resolveFontOverrides, resolveLineSpacingTwips, stylesXml, tableFontOnRuns, tableRFonts, templateStyleIds, templateWithFontOverrides, withCaptionStyle, withStyleReferences, withStylesOnce, withTemplateStyleIds, withoutInheritedSizes } from './md-to-docx-styles';
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
-import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
+import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
@@ -645,6 +646,7 @@ export interface DocxGenState {
   consecutiveReplyParaIds: Set<string>; // parent paraIds whose replies were in consecutive format
   htmlCommentGaps: Map<number, number>; // blank-line-before count per HTML comment index (non-default only)
   htmlCommentAfterGaps: Map<number, number>; // blank-line-after count per HTML comment index (non-default only)
+  htmlCommentKeys: string[]; // what import finds each HTML comment's index by (see commentKey)
   tableRunRPrExtra: string; // extra rPr elements injected into every run inside a table cell (per-table size overrides)
   tableRunFont?: string; // the table's font, its directive's or the frontmatter's, which tableRunRPr writes on the runs tableFontOnRuns says
   landscapeTables: Set<number>; // table indices that have data-orientation="landscape"
@@ -957,7 +959,11 @@ function generateHiddenHtmlCommentRun(text: string, tag: 'w:t' | 'w:delText' = '
   // vanish hides the run in Word Desktop; white color makes it invisible in Word Online
   // (which shows hidden text in editing mode regardless of showDraftContent).
   // Schema order: vanish precedes color in CT_RPr.
-  let xml = '<w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>';
+  // After a mark by which import tells its ZWSPs from those left of a comment
+  // deleted before it (see readHiddenText), as nothing shows them. In a run of
+  // its own, as earlier versions read a comment only from its ZWSPs on, which
+  // Word doesn't join to the next, as it isn't formatted alike
+  let xml = '<w:r><w:rPr><w:noProof/><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>' + textXml(HIDDEN_START) + '</w:r><w:r><w:rPr><w:vanish/><w:color w:val="FFFFFF"/></w:rPr>';
   for (let i = 0; i < lines.length; i++) {
     if (i > 0) {
       xml += '<w:br/>';
@@ -1909,7 +1915,15 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       if (state.commentIdMap.get(run.commentId || '') === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
-      xml += generateHiddenHtmlCommentRun(run.text);
+      // How many ZWSPs it starts with says what it was, for import: two a
+      // paragraph of its own with a number (see annotateHtmlCommentIndices),
+      // and five one with a number that a paragraph's text held, as in
+      // **<!-- c -->**; three another block of comments, which hides any text
+      // outside them too, or six one where a directive is none, as in a quote
+      // (see markInert); and four any other. A file exported before these
+      // starts each with one
+      const isBlock = run.isBlock || run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text));
+      xml += generateHiddenHtmlCommentRun('\u200B'.repeat((run.counted ? run.isBlock && !run.isInert ? 2 : 5 : !isBlock ? 4 : run.isInert ? 6 : 3) - 1) + holdZeroWidthSpaces(run.text));
     } else if (run.type === 'image') {
       xml += imageRunXml(run, state, options);
     }
@@ -5412,7 +5426,7 @@ export async function convertMdToDocx(
   const blockquotePreContentBlankLines = blockquoteSpacing.before;
   const blockquotePostContentBlankLines = blockquoteSpacing.after;
   const blockquoteAlertMarkerInlineByGroup = blockquoteSpacing.alertInline;
-  const { beforeGaps: htmlCommentGaps, afterGaps: htmlCommentAfterGaps } = annotateHtmlCommentIndices(tokens);
+  const { beforeGaps: htmlCommentGaps, afterGaps: htmlCommentAfterGaps, keys: htmlCommentKeys } = annotateHtmlCommentIndices(tokens);
 
   // Parse BibTeX if provided
   let bibEntries: Map<string, BibtexEntry> | undefined;
@@ -5658,6 +5672,7 @@ export async function convertMdToDocx(
     consecutiveReplyParaIds: new Set(),
     htmlCommentGaps,
     htmlCommentAfterGaps,
+    htmlCommentKeys,
     tableRunRPrExtra: '',
     landscapeTables: new Set(),
     portraitTables: new Set(),
@@ -6265,6 +6280,7 @@ export async function convertMdToDocx(
     pushAll(customProps, consecutiveReplyProps(state));
     pushAll(customProps, htmlCommentGapProps(state.htmlCommentGaps));
     pushAll(customProps, htmlCommentAfterGapProps(state.htmlCommentAfterGaps));
+    pushAll(customProps, htmlCommentKeyProps(state.htmlCommentKeys, state.htmlCommentGaps, state.htmlCommentAfterGaps));
     if (Object.keys(state.sentinelGaps).length > 0) {
       pushAll(customProps, chunkCustomProps('MANUSCRIPT_SENTINEL_GAPS_', JSON.stringify(state.sentinelGaps)));
     }

@@ -3,6 +3,7 @@
 // MdToken and MdRun, that md-to-docx.ts writes WordprocessingML from. What
 // the parsers read is decided with the preview, in inline-syntax.ts, so the
 // preview shows what export writes. Split out of md-to-docx.ts.
+import { documentEmbeds } from './embed-preprocess';
 import type { Scene } from './mermaid/scene';
 import type { DiagramSize } from './mermaid/cell-options';
 import { type ContainerOptions, DISPLAY_MATH_ENVIRONMENTS, wrapBareLatexEnvironments } from './latex-env-preprocess';
@@ -12,7 +13,7 @@ import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-
 import { type CaptionLabel, type FigureAttributes, attributeValue, citedFigureAlt, tableCaptionSource } from './captions';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder, type TableAlign, getDisplayWidth, gridColumnAlign } from './grid-table-preprocess';
 import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAlertMarker, parseTaskListMarker } from './gfm';
-import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
+import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, endsInTable, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, resolvedMarkerAt, RESOLVED_MARKER, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
 import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
@@ -149,6 +150,9 @@ export interface MdRun {
   cellParagraphBreak?: true; // hardbreak between two of an HTML table cell's paragraphs, which generateTable splits on
   cellParagraphMark?: 'addition' | 'deletion'; // for a cellParagraphBreak: the revision that tracks the mark of the paragraph it ends (see htmlCellRuns)
   newline?: true; // hardbreak a newline made, in breaks mode or a grid table's cell, which a line of comment bodies drops as a softbreak
+  counted?: true; // html_comment that starts a paragraph of comments alone (see annotateHtmlCommentIndices)
+  isBlock?: true; // html_comment that is a block of its own, not one in a paragraph's text
+  isInert?: true; // such a one in a quote or a list item, where a directive isn't one (see markInert)
   htmlBreak?: true; // hardbreak an HTML <br> made, which ends no line of the source, so no alert's marker starts a line after it
   type: 'text' | 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_highlight' | 'critic_comment' | 'citation' | 'math' | 'softbreak' | 'hardbreak' | 'comment_range_start' | 'comment_range_end' | 'comment_body_with_id' | 'footnote_ref' | 'html_comment' | 'image';
   text: string;
@@ -3481,6 +3485,9 @@ function codeBlockLines(run: MdRun): MdRun[] {
 }
 
 export const HTML_AROUND_TABLE_WARNING = 'HTML around a table in its HTML block not shown in Word (kept in the Markdown on round-trip).';
+const OPEN_TABLE_WARNING = 'An HTML table has a blank line in it, or no </table>, so its tags show in Word as text. Take the blank line out, or end the table.';
+/** The warnings that have it, so as not to search them for each block */
+const openTableWarned = new WeakSet<string[]>();
 const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.';
 const SHARED_HTML_AROUND_TABLES_WARNING = 'HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.';
 
@@ -3694,6 +3701,12 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         const htmlContent = token.content || '';
         // What the block is, as the orientation scan reads it too
         const kind = htmlBlockKind(htmlContent);
+        // The browser reads on past a blank line, which ends the block (CommonMark §4.6).
+        // An embedded table has none, but may have one in a cell, whose end is taken for its own
+        if (warnings && !openTableWarned.has(warnings) && !/^ {0,3}<table data-embed-idx=/i.test(htmlContent) && endsInTable(htmlContent)) {
+          warnings.push(OPEN_TABLE_WARNING);
+          openTableWarned.add(warnings);
+        }
         if (kind === 'grid') {
           const b64 = htmlContent.trim().slice(GRID_TABLE_PLACEHOLDER_PREFIX.length, -4); // strip prefix and ' -->'
           try {
@@ -3718,7 +3731,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             // Invalid JSON — emit as regular HTML comment
             result.push({
               type: 'paragraph',
-              runs: [{ type: 'html_comment' as const, text: htmlContent.replace(/\n$/, '') }]
+              runs: [{ type: 'html_comment' as const, text: htmlContent.replace(/\n$/, ''), isBlock: true }]
             });
           }
           i++;
@@ -3754,7 +3767,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             type: 'paragraph',
             blankLinesBefore: blankLines,
             blankLinesAfter: blankLinesAfterVal,
-            runs: [{ type: 'html_comment' as const, text: htmlContent.replace(/\n$/, '') }]
+            runs: [{ type: 'html_comment' as const, text: htmlContent.replace(/\n$/, ''), isBlock: true, ...blockquoteLevel > 0 ? { isInert: true as const } : {} }]
           });
         } else if (kind === 'raw') {
           result.push({
@@ -3823,6 +3836,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             for (const [k, meta] of htmlTables.entries()) {
               // A comment between rows or cells hides them, as the preview
               // does, but Word's table can't hold it
+              if (meta.hasCaption) warnings?.push(meta.embedIdx !== undefined ? 'An embedded HTML table\'s <caption> isn\'t shown in Word.' : 'An HTML table\'s <caption> isn\'t shown in Word, and import drops it. Write it after the table and a blank line, as `: Caption {#tbl-name}`.');
               if (meta.comments) warnings?.push('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table for round-trip fidelity.');
               if (meta.rows.length > 0) {
                 // Keep this mapping explicit so HtmlTableRun/MdRun shape changes
@@ -4420,6 +4434,27 @@ function blankLineBeforeItem(line: number, sourceLines: string[] | undefined, dr
   return false;
 }
 
+/** Marks each comment of a list item's `blocks`, which start on `line` of
+ *  `lines`, as one that is no directive there, by which import keeps it from
+ *  becoming one once an edit in Word takes it out of the item. Not one that
+ *  export reads an include or an embed on, as one whose file it didn't find,
+ *  but no other directive is in an item. */
+function markInert(blocks: MdToken[], lines: string[], line: number): void {
+  const comments = blocks.flatMap(({ runs }) => runs.filter(({ type }) => type === 'html_comment'));
+  if (comments.length === 0 || comments.some(({ text }) => holdsDirective(text)) && embedLinesOf(lines).has(line)) return;
+  for (const run of comments) run.isInert = true;
+}
+
+const embedLines = new WeakMap<string[], Set<number>>();
+/** The lines of a document's `lines` that export reads an include or an
+ *  embed on */
+function embedLinesOf(lines: string[]): Set<number> {
+  let found = embedLines.get(lines);
+  if (!found) embedLines.set(lines, found = new Set(documentEmbeds(lines.join('\n')).map(({ line }) => line)));
+  return found;
+}
+
+
 function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], ordered: boolean, level: number, warnings?: string[], startNumber?: number, sourceLines?: string[], styleBlock: ItemStyleBlock = {}, droppedBlocks: DroppedBlocks = new Map()): MdToken[] {
   const items: MdToken[] = [];
   let i = 0;
@@ -4537,6 +4572,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
           let blocks: MdToken[] = [];
           const fate = listItemHtmlBlock(itemTokens, j, () => (blocks = convertTokens([itemTokens[j]], gridCell, 0, 0, warnings, sourceLines)).some(block => block.type !== 'paragraph'));
           if (fate === 'skipped') continue;
+          markInert(blocks, sourceLines ?? [], itemTokens[j].map?.[0] ?? -1);
           const first = !foundFirstParagraph && childSegments.length === 0 && blocks.length === 1;
           const directive = !first && blocks.length === 1 && blocks[0].runs.length === 1 && blocks[0].runs[0].type === 'html_comment'
             && itemDropsComment(blocks[0].runs[0].text);

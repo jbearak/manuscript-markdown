@@ -177,7 +177,7 @@ const parsedSpacing = (markdown: string) => parseMd(markdown)
  *  but what tells quotes apart, which holds a hash of their text */
 async function commentSpacing(docx: Uint8Array, quotes = false): Promise<string[]> {
   const xml = await (await JSZip.loadAsync(docx)).file('docProps/custom.xml')?.async('string') ?? '';
-  return [...xml.matchAll(/<property\b[^>]*name="(MANUSCRIPT_(?:HTML_COMMENT|SENTINEL|BLOCKQUOTE)_[^"]*)"[^>]*>(?:(?!<\/property>).)*?<vt:lpwstr>([^<]*)<\/vt:lpwstr>/gs)]
+  return [...xml.matchAll(/<property\b[^>]*name="(MANUSCRIPT_(?:HTML_COMMENT_(?!KEYS)|SENTINEL_|BLOCKQUOTE_)[^"]*)"[^>]*>(?:(?!<\/property>).)*?<vt:lpwstr>([^<]*)<\/vt:lpwstr>/gs)]
     .filter(([, name]) => (quotes || !name.startsWith('MANUSCRIPT_BLOCKQUOTE_')) && !name.startsWith('MANUSCRIPT_BLOCKQUOTE_IDENTITIES'))
     .map(([, name, value]) => name + '=' + value);
 }

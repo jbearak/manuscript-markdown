@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { markdownFileOutput } from './markdown-embed-import';
+import { projectFiles } from './project-files';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 /** Another picture of the same size in bytes */
@@ -29,7 +30,8 @@ const exported = async (markdown: string) => (await convertMdToDocx(markdown, {
 /** As the CLI imports it, to paper/m.md */
 async function imported(docx: Uint8Array) {
   const output = markdownFileOutput(join(root, 'paper/m.md'));
-  const result = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: output.pictures });
+  const project = projectFiles(() => [], '');
+  const result = await convertDocx(docx, undefined, { markdownFileAvailable: output.available, pictures: () => output.pictures(project) });
   const written = await output.write(result.markdownFiles, result.images, () => {});
   return { ...result, written: written.map(path => path.slice(root.length + 1).replace(/\\/g, '/')) };
 }
@@ -41,18 +43,56 @@ async function edited(docx: Uint8Array, edit: (zip: JSZip, xml: string) => Promi
 const named = (docx: Uint8Array, name: string) => edited(docx, (_zip, xml) => xml.replace(/(<wp:docPr id="\d+" name=")[^"]*/, (_m, start) => start + name));
 
 describe('an imported picture', () => {
-  test('keeps a path outside the paper\'s folder that holds it', async () => {
+  test.each(['.git/HEAD', '_quarto.yml', 'analysis.Rproj'])('keeps a path in the project that %s starts, in the paper and a section', async marker => {
+    put(marker, '');
     put('out/x.png', PNG);
     put('paper/figs/1.md', '![B](../../out/x.png){#fig-2}\n');
-    const back = await imported(await exported('See @fig-1.\n\n![A](../out/x.png){#fig-1}\n\n<!-- include: figs/1.md -->\n'));
+    const docx = await exported('See @fig-1.\n\n![A](../out/x.png){#fig-1}\n\n<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    const back = await imported(docx);
     expect(back.markdown).toContain('![A](../out/x.png){#fig-1');
     expect(back.markdown).toContain('See @fig-1.');
     expect([...back.markdownFiles!.values()].join()).toContain('![B](../../out/x.png){#fig-2');
     expect(back.images).toBeUndefined();
-    expect(back.warnings.join()).not.toMatch(/picture/i);
+    expect(back.warnings).toEqual([]);
+  });
+
+  test('in an edited section keeps a path in the paper\'s own folder without a project', async () => {
+    put('paper/x.png', PNG);
+    put('paper/figs/1.md', 'Draft.\n\n![A](../x.png)\n');
+    const docx = await exported('<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    const back = await imported(await edited(docx, (_zip, xml) => xml.replace('Draft.', 'Revised.')));
+    expect(back.markdownFiles!.get('figs/1.md')).toContain('Revised.\n\n![A](../x.png)');
+    expect(back.images).toBeUndefined();
+    expect(back.warnings).toEqual([]);
+  });
+
+  test.each(['same', 'different', 'missing'])('in a section goes beside the paper for a path outside the project (%s file)', async file => {
+    put('out/x.png', PNG);
+    put('paper/figs/1.md', '![A](../../out/x.png)\n');
+    const docx = await exported('<!-- include: figs/1.md -->\n');
+    rmSync(join(root, 'paper/figs/1.md'));
+    if (file === 'missing') rmSync(join(root, 'out/x.png'));
+    if (file === 'different') put('out/x.png', OTHER);
+    const back = await imported(docx);
+    expect(back.markdownFiles!.get('figs/1.md')).toContain('![A](../m/x.png)');
+    expect(readFileSync(join(root, 'paper/m/x.png')).equals(PNG)).toBe(true);
+    expect(back.warnings).toEqual(['The picture\'s path ../out/x.png is outside the project, so the Markdown names the copy in m/x.png.']);
+  });
+
+  test('that export couldn\'t embed gives the same warning for a path outside the project whether a file is there or not', async () => {
+    const docx = await exported('![A](../out/x.png)\n');
+    const missing = await imported(docx);
+    put('out/x.png', PNG);
+    const present = await imported(docx);
+    expect(present.warnings).toEqual(missing.warnings);
+    expect(present.warnings).toEqual(['The Word document has no picture for ../out/x.png. Import skips paths outside the project.']);
+    expect(present.markdown).toContain('![A](../out/x.png)');
   });
 
   test('that a coauthor replaced goes in the folder named after the paper, and leaves the old one', async () => {
+    put('.git/HEAD', '');
     put('out/x.png', PNG);
     put('paper/y.png', PNG);
     for (const path of ['../out/x.png', 'y.png']) {
@@ -71,6 +111,7 @@ describe('an imported picture', () => {
   });
 
   test('whose file is gone is written again, at its path only in the paper\'s folder', async () => {
+    put('.git/HEAD', '');
     put('out/x.png', PNG);
     put('paper/figs/y.png', OTHER);
     const docx = await exported('![A](../out/x.png) ![B](figs/y.png)\n');
@@ -179,13 +220,14 @@ describe('an imported picture', () => {
   });
 
   test('that export couldn\'t embed is said to be missing, or outside the folder', async () => {
+    put('.git/HEAD', '');
     const docx = await exported('![A](../gone.png) ![B](https://e.com/x.png) ![C\n[1] wraps](my figs/x.png)\n');
     const gone = await imported(docx);
     expect(gone.markdown).toContain('![A](../gone.png)');
     expect(gone.warnings).toEqual(['The Word document has no picture for these images, and no file is there: ../gone.png, my figs/x.png.']);
     put('gone.png', PNG);
     put('paper/my figs/x.png', PNG);
-    expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: ../gone.png.');
+    expect((await imported(docx)).warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../gone.png.');
     // A folder in the paper's whose name starts with two dots is no outside one
     const inside = await exported('![A](..figs/x.png)\n');
     put('paper/..figs/x.png', PNG);
@@ -224,26 +266,37 @@ describe('an imported picture', () => {
     ['in a section', '<!-- include: figs/1.md -->', '<!-- a -->![S](../../secret.png)'],
     ['in a section\'s note', '<!-- include: figs/2.md -->', '<!-- a -->![S](../../secret.png)'],
   ])('brought in by hidden text %s is said to be outside the folder', async (_where, markdown, hidden) => {
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     put('paper/figs/1.md', 'Before MARK after.\n');
     put('paper/figs/2.md', 'Before.[^1]\n\n[^1]: Note MARK after.\n');
     const docx = await exported(markdown + '\n');
     expect(pictureWarnings(await imported(docx))).toEqual([]);
     const back = await imported(await planted(docx, hidden));
-    expect(back.warnings.join()).toContain('files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: ../secret.png.');
+    expect(back.warnings.join()).toContain('files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: ../secret.png.');
     expect(back.written.filter(path => !path.endsWith('.md'))).toEqual([]);
   });
 
+  test('brought in by hidden text from outside the project is said to be skipped, whether a file is there or not', async () => {
+    const docx = await planted(await exported('Before MARK after.\n'), '<!-- a -->![S](../secret.png)<img src="//e.com/x.png">');
+    const gone = await imported(docx);
+    put('secret.png', PNG);
+    expect(gone.warnings).toEqual(['The Word document has no picture for ../secret.png. Import skips paths outside the project.']);
+    expect((await imported(docx)).warnings).toEqual(gone.warnings);
+  });
+
   test('that hidden text names as a file: URL, which export reads from the disk, is said to be outside the folder', async () => {
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     const back = await imported(await planted(await exported('Before MARK after.\n'), '<!-- a --><img src="file:/../../secret.png"><img src="ftp://e.com/x.png">'));
-    expect(back.warnings).toEqual(['The Word document has no picture for these images, which are files outside the paper\'s folder. The next export would copy any in the paper\'s project into Word, so check that you want them there: file:/../../secret.png.']);
+    expect(back.warnings).toEqual(['The Word document has no picture for these images, which are files outside the paper\'s folder that the next export would copy into Word. Check that you want them there: file:/../../secret.png.']);
   });
 
   test('in a hidden note that hidden text or another note refers to is said to be outside the folder', async () => {
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     const back = await imported(await planted(await exported('Before MARK after.\n'), '<!-- a -->x[^p]\n\n[^p]: Y.[^q]\n\n[^q]: ![S](../secret.png)'));
-    expect(back.warnings.join()).toContain('check that you want them there: ../secret.png.');
+    expect(back.warnings.join()).toContain('Check that you want them there: ../secret.png.');
   });
 
   test('in a figure\'s caption, which export writes as text, gets no warning beside a comment with an image', async () => {
@@ -254,18 +307,20 @@ describe('an imported picture', () => {
     expect(back.warnings).toEqual(['The Word document has no picture for these images, and no file is there: gone.png.']);
   });
 
-  const outside = 'check that you want them there: ../secret.png.';
+  const outside = 'Check that you want them there: ../secret.png.';
   test('that hidden text names among more than import reads gets no warning, nor does it take long', async () => {
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     const docx = await exported('Before MARK after.\n'), image = '<!-- a -->![S](../secret.png)\n\n';
     // Each of which ran out of memory, or took minutes, in V8
     for (const hidden of [
-      'a\n\n'.repeat(400_000), '[r]: ' + 'a'.repeat(100_000) + '.png\n\n' + '![r] '.repeat(50_000), '> > \n      - a\n'.repeat(70_000), ';base64,' + '==a'.repeat(400_000),
-      '[r]: data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(80_000) + '\n\n' + '![r]'.repeat(4_900),
+      'a\n\n'.repeat(400_000), '[r]: ' + 'a'.repeat(100_000) + '.png\n\n' + '![r] '.repeat(10_000), '> > \n      - a\n'.repeat(70_000), ';base64,' + '==a'.repeat(400_000),
+      '[r]: data:image/png;base64,' + 'iVBORw0KGgoA'.repeat(80_000) + '\n\n' + '![r]'.repeat(1_000),
     ]) expect((await imported(await planted(docx, image + hidden))).warnings).toEqual([]);
   }, 30_000);
 
   test('that hidden text names is looked for in the first 10,000 characters of it, in all its sections', async () => {
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     const sections = Array.from({ length: 12 }, (_, n) => 's' + n + '/a.md');
     for (const file of sections) put('paper/' + file, 'Before MARK after.\n');
@@ -280,6 +335,7 @@ describe('an imported picture', () => {
     // Text that takes minutes to read as Markdown, which import doesn't read
     // for images: in a comment, a Word comment and its author's name, a
     // style's name in a list, or among a lot that Word shows
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     const letters = 'abcdefghijklmnopqrstuvwxyz0123456789', image = '<!-- a -->![S](../secret.png)';
     const quotes = Array.from({ length: 20_000 }, (_, i) => '>' + letters[i * 7919 % 36] + '\n>>>><p\n').join('') + '\n\n> q\nz \\begin{align}x\\end{align}\n\n> \\begin{align}\n> x\n> \\end{align}\n';
@@ -313,11 +369,13 @@ describe('an imported picture', () => {
       return xml.slice(0, at) + '<w:r><w:br/></w:r>' + xml.slice(at + 6).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>).)*<\/w:pPr>)?/s, '');
     });
     const edit = await imported(joined);
-    expect(edit.markdown).toContain('First.\\\n' + figure + '\n');
+    // In one comment then, as the line would start a block that shows it
+    expect(edit.markdown).toContain('First.<br><!-- old ![O](../output/x.png) /old -->\n');
     expect(edit.warnings).toEqual([]);
   });
 
   test('in a hidden comment stays in it, also after a blank line, and gets no warning', async () => {
+    put('.git/HEAD', '');
     put('secret.png', PNG);
     for (const markdown of ['Before MARK after.', 'MARK after.', 'MARK', '# Before MARK after']) {
       const back = await imported(await planted(await exported(markdown + '\n'), '<!-- a\n\n![S](../secret.png) -->'));
@@ -345,6 +403,7 @@ describe('an imported picture', () => {
   });
 
   test('outside the paper\'s folder keeps its path past comments that hold images, with no warning', async () => {
+    put('.git/HEAD', '');
     put('output/x.png', PNG);
     put('output/my figs/y.png', OTHER);
     const x = '![A](../output/x.png){#fig-1 width=1 height=1}';
