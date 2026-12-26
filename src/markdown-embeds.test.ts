@@ -1000,6 +1000,28 @@ test('an embedded file with many HTML tables with a blank line, or a fence after
   for (const text of ['Rate B', 'Results', '42', 'Last']) expect(shown).toContain(text);
 });
 
+test('an embedded HTML table shows whatever line of HTML is right above it, with a blank line in it or not', () => {
+  const css = '<style scoped>\n    td { color: red }\n\n    th { color: blue }\n</style>\n';
+  for (const above of ['<img src="logo.png" width="40">\n', '<div>\n' + css, 'Text.\n\n</style>\n', '<iframe src="x"></iframe>\n', '<!-- Table 1 -->\n', '<div>\n']) for (const gap of ['', '\n']) {
+    const file = above + '<table>\n<tr><th>City</th></tr>\n' + gap + '<tr><td>Lima</td></tr>\n</table>\n';
+    expect({ file, shown: manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n') }).toEqual({ file, shown: '<table data-embed-idx="0">\n<tr><th>City</th></tr>\n<tr><td>Lima</td></tr>\n</table>\n' });
+  }
+});
+
+test.each([
+  ['a <table> commented out', '<!--\n<table>\n-->\n\n<p>Results</p>\n\n| Measure |\n| --- |\n| Survival |\n', 1],
+  ['a fence in a list, and one in a <pre>', '- ```text\n  example\n  ```\n\n<table><tr><td><pre>Example\n\n```sh\necho ok\n```</pre></td></tr></table>\n\n| Measure |\n| --- |\n| Survival |\n', 2],
+])('an embedded file with %s shows the table after it', (_what, file, tables) => {
+  const shown = manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n');
+  expect(shown.match(/<table/g)).toHaveLength(tables);
+  expect(shown).toContain('Survival');
+});
+
+test('a tracked change stays as it is over an embedded table with a line of a no-break space right before or after it', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  for (const paper of ['{++A.\n\u00a0\nEMBED\n\nB.++}\n', '{++A.\n\nEMBED\n\u00a0\n\nB.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+});
+
 test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
   const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + ('a.\n\n' + embed + '\n\n').repeat(n / 100) + 'b.++}{@' + 'x'.repeat(n) + '}\n';
