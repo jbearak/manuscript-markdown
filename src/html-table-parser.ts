@@ -50,13 +50,13 @@ export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
  *  \uE000, of critic-markup.ts's placeholders, which its cells and attributes
  *  read alike. The steps before the parse look for those across the paper, so a
  *  price in a table could pair with a $ outside it, or a mark there end a change. The
- *  number step's own text too, as a currency from an Excel format. In a
- *  comment, which holds no references, as ones with zeros that few would
- *  write, which extractHtmlTables reads back (see marksInComment). */
-export const withoutMarks = (html: string): string => html.replace(/<!--[^]*?(?:-->|$)|[$\\{}\uE000]|~(?=>)/g, mark => (
-  mark.startsWith('<!--') ? mark.replace(/[$\\{}\uE000]|~(?=>)/g, inComment => markReference(inComment, '000')) : markReference(mark)));
-const markReference = (mark: string, zeros = '') => '&#' + zeros + mark.charCodeAt(0) + ';';
-const marksInComment = (comment: string) => comment.replace(/&#000(36|92|123|125|126|57344);/g, (_ref, code: string) => String.fromCharCode(+code));
+ *  number step's own text too, as a currency from an Excel format. With zeros
+ *  that few would write, by which they're told from the file's own references:
+ *  a comment, which holds none, has its characters back (see
+ *  extractHtmlTables), and a tracked paragraph mark reads as one (see
+ *  cellParagraphMarkAt). */
+export const withoutMarks = (html: string): string => html.replace(/[$\\{}\uE000]|~(?=>)/g, mark => '&#000' + mark.charCodeAt(0) + ';');
+const withMarks = (html: string) => html.replace(/&#000(36|92|123|125|126|57344);/g, (_ref, code: string) => String.fromCharCode(+code));
 
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
 export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
@@ -311,7 +311,7 @@ export function extractHtmlTables(html: string, readNote?: CellNoteReader): Html
     const embed = extractAttr(attrs, 'data-embed-idx')?.trim();
     const embedIdx = embed && /^\d+$/.test(embed) && Number.isSafeInteger(Number(embed)) ? Number(embed) : undefined;
     const rows = extractHtmlTableRows(table.content, comments, table.from, embedIdx === undefined ? readNote : undefined);
-    if (embedIdx !== undefined) for (const row of rows) for (const cell of row.cells) for (const run of cell.runs) if (run.type === 'html_comment') run.text = marksInComment(run.text);
+    if (embedIdx !== undefined) for (const row of rows) for (const cell of row.cells) for (const run of cell.runs) if (run.type === 'html_comment') run.text = withMarks(run.text);
     // Invariant: only tables with rows are returned to callers, or with
     // comments that hide all of them, which a caller can't drop unseen.
     if (rows.length > 0 || comments.length > 0) {
@@ -460,9 +460,9 @@ const CELL_MARK_SPANS = [['{++', '++}', 'addition'], ['{--', '--}', 'deletion']]
  * The tracked paragraph mark the break between two of a cell's paragraphs at
  * `runs[i]` reads as, if any: where the text before it ends with a span's
  * opener and the text after starts with its closer, as the HTML writes them,
- * not with a character reference in them, past the whitespace the cell's
- * paragraphs lose at their edges (see parseHtmlCellRuns), and not in code
- * or a <pre>, whose text is as it is. Export reads the mark so, and import
+ * not with a character reference in them, but one withoutMarks writes, past
+ * the whitespace the cell's paragraphs lose at their edges (see
+ * parseHtmlCellRuns), and not in code or a <pre>, whose text is as it is. Export reads the mark so, and import
  * checks the text it writes with it.
  */
 export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: string; closer: string; type: 'addition' | 'deletion'; metadata?: RevisionMetadata } | undefined {
@@ -472,11 +472,11 @@ export function cellParagraphMarkAt(runs: HtmlTableRun[], i: number): { opener: 
   for (const [opener, close, type] of CELL_MARK_SPANS) {
     // The mark's credit, after its closer, read as text, but for a { the
     // HTML writes as a reference, which is text
-    const raw = after.html ?? after.text;
+    const raw = withMarks(after.html ?? after.text);
     const header = after.text.startsWith(close) && raw.startsWith(close + '{@') ? revisionHeaderAt(after.text, close.length) : undefined;
     const closer = header ? after.text.slice(0, header.end) : close;
     if (before.text.endsWith(opener) && after.text.startsWith(closer)
-        && (before.html ?? before.text).endsWith(opener) && raw.startsWith(close)) {
+        && withMarks((before.html ?? before.text).slice(-30)).endsWith(opener) && raw.startsWith(close)) {
       return { opener, closer, type, metadata: header?.metadata };
     }
   }

@@ -147,7 +147,7 @@ function writtenTables(html: string, before: string[], format: TableNumberFormat
     // leave, as two headers of `Cost ($)`. Word shows no equation in a
     // Markdown file's table either. Code takes no escape. The number step
     // writes some of them as references (see withoutMarks).
-    const literal = table.replace(data ? /[@^~$\\]|&lt;|&#(?:36|92|126);/g : /<code\b[^>]*>[\s\S]*?<\/code>|<!--[\s\S]*?-->|[$\\]|&#(?:36|92);/g,
+    const literal = table.replace(data ? /[@^~$\\]|&lt;|&#000(?:36|92|126);/g : /<code\b[^>]*>[\s\S]*?<\/code>|<!--[\s\S]*?-->|[$\\]|&#000(?:36|92);/g,
       mark => mark === '&lt;' ? held('<') : mark.startsWith('&#') ? held(String.fromCharCode(+mark.slice(2, -1))) : mark.length > 1 ? mark : held(mark));
     // A grid table's cells are blocks to pandoc, where a pipe table's aren't
     const plain = plainTable(literal);

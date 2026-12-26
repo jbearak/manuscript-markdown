@@ -535,7 +535,7 @@ describe('table number formatting', () => {
 	test('formats typed accounting zero placeholders', () => {
 		const html = '<table><tr><td data-mm-kind="currency" data-mm-raw="0" data-mm-format="$#,##0.00;($#,##0.00);-">-</td></tr></table>';
 		// As a reference, so that it pairs with no dollar sign outside the table
-		expect(formatTableNumbers(html, { digits: 2 }).output).toContain('>&#36;0.00<');
+		expect(formatTableNumbers(html, { digits: 2 }).output).toContain('>&#00036;0.00<');
 		const percent = '<table><tr><td data-mm-kind="percent" data-mm-raw="0" data-mm-format="0.0%;(0.0%);-">-</td></tr></table>';
 		expect(formatTableNumbers(percent, { digits: 2 }).output).toContain('0.00%');
 		const suffixCurrency = '<table><tr><td data-mm-kind="currency" data-mm-raw="0" data-mm-format="#,##0.00 €;(#,##0.00 €);- €">- €</td></tr></table>';

@@ -745,8 +745,8 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
   it('writes the marks of CriticMarkup and math in a table as references', () => {
     const resolver = makeTestResolver({ '/doc/t.csv': 'a\n$5 {++b++} \\end{align}\uE000\n', '/doc/t.md': '<table title="{>>"><tr><td title="~>">$x$</td></tr></table>\n' });
     expect(preprocessEmbeds('<!-- embed: t.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: x$.csv -->\n', resolver, '/doc/file.md')).toBe(
-      '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#36;5 &#123;++b++&#125; &#92;end&#123;align&#125;&#57344;</td></tr></tbody></table>\n\n'
-      + '<table data-embed-idx="1" title="&#123;>>"><tr><td title="&#126;>">&#36;x&#36;</td></tr></table>\n\n<p><strong>Error: could not embed x$.csv \u2014 file not found</strong></p>\n');
+      '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#00036;5 &#000123;++b++&#000125; &#00092;end&#000123;align&#000125;&#00057344;</td></tr></tbody></table>\n\n'
+      + '<table data-embed-idx="1" title="&#000123;>>"><tr><td title="&#000126;>">&#00036;x&#00036;</td></tr></table>\n\n<p><strong>Error: could not embed x$.csv \u2014 file not found</strong></p>\n');
   });
 
   it('keeps the marks of a comment in a table\'s cell in the comment', () => {

@@ -3481,7 +3481,7 @@ function codeBlockLines(run: MdRun): MdRun[] {
 }
 
 export const HTML_AROUND_TABLE_WARNING = 'HTML around a table in its HTML block not shown in Word (kept in the Markdown on round-trip).';
-const OPEN_TABLE_WARNING = 'An HTML table has a blank line in it, or no </table>, so its tags show in Word as text. Take the blank line out.';
+const OPEN_TABLE_WARNING = 'An HTML table has a blank line in it, or no </table>, so its tags show in Word as text. Take the blank line out, or end the table.';
 /** The warnings that have it, so as not to search them for each block */
 const openTableWarned = new WeakSet<string[]>();
 const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.';

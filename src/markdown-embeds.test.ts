@@ -1009,6 +1009,15 @@ test('text after a line of a no-break space under an embedded table stays, and a
   expect(expand('{++A.\n\u00a0\n' + csv + '\n\u00a0\nB.++}\n')).toBe('{++A.\n\u00a0++}\n\n' + table + '\n\n{++\u00a0\nB.++}\n');
 });
 
+test('an embedded table\'s cell keeps a tracked paragraph mark, and an author\'s own references as text', async () => {
+  const table = (before: string, after: string) => '<table>\n  <tr>\n    <td>\n      <p>One.' + before + '</p>\n      <p>' + after + 'Two.</p>\n    </td>\n  </tr>\n</table>\n';
+  for (const [file, tracked, text] of [[table('{++', '++}'), 'ins', 'One.Two.'], [table('{--', '--}{@Ann (2024-01-01)}'), 'del', 'One.Two.'], ['| a |\n| - |\n| <p>One.{++</p><p>++}Two.</p> |\n', 'ins', 'One.Two.'], [table('&#123;++', '++&#125;'), '', 'One.{++++}Two.']]) {
+    const { docx } = await manuscript({ 't.md': file }).export('<!-- embed: t.md tables-only=true -->\n');
+    const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'), cell = xml.match(/<w:tc>(?:(?!<\/w:tc>)[^])*<\/w:tc>/g)!.at(-1)!;
+    expect([cell.match(/<w:(ins|del) /)?.[1] ?? '', cell.replace(/<[^>]*>/g, '').trim()]).toEqual([tracked, text]);
+  }
+});
+
 test('a dollar sign the number step writes from an Excel format is escaped in the paper for other tools', () => {
   const sheet = XLSX.utils.aoa_to_sheet([['Cost'], [0]]), book = XLSX.utils.book_new();
   sheet.A2.z = '$#,##0.00;($#,##0.00);-';
