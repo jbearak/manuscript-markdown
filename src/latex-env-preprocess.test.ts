@@ -308,7 +308,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with an image whose path has spaces in it', env.replace('x', 'P(\\text{![heads](Coin (1).png)}) = 1/2')],
 		['with a link by its label in it, defined after a change over lines', env.replace('x', 'n = 10\\ \\text{(see [data][sample])}') + '\n\n{>>Use a\n<pre> tag here?<<}\n[sample]: https://example.org'],
 		['with a link by its label alone in it, defined right after display math', env.replace('x', 'n = 10\\ \\text{(see [sample])}') + '\n\n' + display + 'n=10' + display + '\n[sample]: https://example.org'],
-		['with a web address in it', env.replace('x', 'y = \\text{see https://example.org}')],
+		['with a web address in it', env.replace('x', 'y = \\text{see https://example.org}')], ['with a web address after an = in it', env.replace('x', 'u = \\text{source=https://example.org}')], ['with a note\'s mark in it, whose definition is out of the text', env.replace('x', 'x[^a]')],
 		['with an image by its label in it, which a quote defines over two lines', env.replace('x', 'P(\\text{![coin toss]}) = 1/2') + '\n\n> [coin\n> toss]: sample.png'],
 		['with a character\'s reference in it', env.replace('x', 'a \\text{ &lt; } b')],
 	])('stays as it is %s', (_name, equation) => {
@@ -528,6 +528,16 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 			const md = (fence: string) => 'Use `<!--` here.' + eq(0, fence) + '\n\n' + display + 'E = mc^2' + display + more + Array.from({ length: between }, (_, k) => eq(k + 1)).join('') + '\n\n' + display + 'z = 3' + display + '\n\nFinally:' + eq(9, fence) + '\n\n<!-- c -->\n';
 			expect(wrapBareLatexEnvironments(md(''))).toBe(md(display));
 		}
+	});
+
+	test('is found in time linear in the escaped brackets of a paper', () => {
+		const time = (n: number) => { const text = 'Use `<!--` here.\n\n\\begin{equation}\nx \\in [0, 1]\n\\end{equation}\n\n<!-- c -->\n\n```latex\n' + '\\[x_{1} = 2\\]\n'.repeat(n) + '```\n'; return fastestRun(() => wrapBareLatexEnvironments(text)); };
+		expect(growthOverSixteenfold(time, 500)).toBeLessThan(GROWTH_LIMIT);
+	}, 60_000);
+
+	test('with a note\'s mark in it keeps the note, whose definition export takes out first', async () => {
+		const { docx, warnings } = await convertMdToDocx('Write `<!--` first.\n\n' + env.replace('x', 'x[^a]') + '\n\n<!-- c -->\n\n[^a]: A note.\n');
+		expect([(await (await JSZip.loadAsync(docx)).file('word/footnotes.xml')!.async('string')).includes('A note.'), warnings ?? []]).toEqual([true, []]);
 	});
 
 	test('is found in time linear in its inequalities with a factorial', () => {

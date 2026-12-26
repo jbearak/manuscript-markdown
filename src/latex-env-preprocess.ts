@@ -20,6 +20,7 @@ import { normalizeReference, unescapeAll } from 'markdown-it/lib/common/utils.mj
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, type ContainedParagraph } from './code-regions';
 import { exportsLiterally } from './html-blocks';
+import { footnoteRefAt } from './inline-syntax';
 import { splitCriticMarkupInMath } from './critic-math';
 import { criticCloserSearch, preprocessCriticMarkupWithLines } from './critic-markup';
 import { htmlTagEnd, linearInlineComments } from './inline-html-comments';
@@ -418,9 +419,11 @@ const addresses = new MarkdownIt().linkify.set({ fuzzyLink: false });
 function isPlainText(source: string, isLabel: (label: string) => boolean): boolean {
 	if (/@|\{#[\w-]+(?:\}|>>)|\{\/[\w-]+\}|<!--|\]\(/.test(source) || source.includes('{{<') && source.includes('>}}')
 		|| source.indexOf('==') !== source.lastIndexOf('==') || splitCriticMarkupInMath(source)) return false;
-	for (const [, label] of source.matchAll(LABEL)) if (isLabel(label)) return false;
+	for (let at = source.indexOf('[^'); at !== -1; at = source.indexOf('[^', at + 2)) if (footnoteRefAt(source, at)) return false;
+	for (const [, label] of source.matchAll(LABEL)) if (label && isLabel(label)) return false;
 	for (const [reference] of source.matchAll(/&(?:#\w+|[a-z]\w*);/gi)) if (unescapeAll(reference) !== reference) return false;
-	if (addresses.test(source) || holdsTag(source)) return false;
+	// markdown-it links a scheme's after any character but a letter or the like
+	if (source.includes('://') || addresses.test(source) || holdsTag(source)) return false;
 	const [{ children }] = paragraphReader.parseInline(source, {});
 	return !!children?.every(({ type }) => /^(?:text|softbreak|hardbreak|(?:em|strong)_(?:open|close))$/.test(type));
 }
@@ -437,7 +440,9 @@ function holdsTag(text: string): boolean {
 	return false;
 }
 
-const LABEL = /\[((?:[^[\]\\]|\\[^])+)\]/g;
+// Past each escaped character, so that a \[ starts none
+const LABEL = /\\[^]|\[((?:[^[\]\\]|\\[^])+)\]/g;
+const DEFINED_LABEL = new RegExp(LABEL.source + ':', 'g');
 // Its label, as each parser compares them, without the > a quote's lines have
 const labelKey = (label: string) => normalizeReference(label.replace(/[\s>]+/g, ' '));
 
@@ -448,7 +453,7 @@ function labelsOf(text: string, inNote: boolean): (label: string) => boolean {
 	if (inNote) return () => true;
 	let labels: Set<string> | undefined;
 	return label => {
-		labels ??= new Set(Array.from(text.matchAll(new RegExp(LABEL.source + ':', 'g')), ([, label]) => labelKey(label)));
+		labels ??= new Set(Array.from(text.matchAll(DEFINED_LABEL), ([, label]) => label ? labelKey(label) : ''));
 		return labels.size > 0 && labels.has(labelKey(label));
 	};
 }
