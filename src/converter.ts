@@ -18085,6 +18085,10 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
     // One with changes in it reads as several, the last with its end
     return fields.filter(field => isTracked.has(field) ? !ends.has(names.get(field)!) : !read.has(keyOf(field, withName(field, form(field)))));
   };
+  // How plain each goes at most: one with changes in it only as far as it
+  // keeps them, at first, as another that isn't yet plain can hide it
+  let mostTracked = 2;
+  const most = (field: OddField) => isTracked.has(field) ? mostTracked : 3;
   let asTheyAre: string | undefined, allPlain = '';
   /** The Markdown in which `fields` read as themselves, and the paper as
    *  `expected`, with the others as `plain` has them */
@@ -18094,7 +18098,7 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
       const markdown = writeWith(form), read = fieldsRead(markdown, options?.breaks);
       if (read.shown === expected.shown && read.files === expected.files) return markdown;
       if (round === 1 && read.files === expected.files) asTheyAre ??= markdown;
-      const left = fields.filter(field => plain.get(field)! < 3);
+      const left = fields.filter(field => plain.get(field)! < most(field));
       if (left.length === 0) {
         allPlain ||= markdown;
         return undefined;
@@ -18109,22 +18113,26 @@ export function buildMarkdown(content: ContentItem[], comments: Map<string, Comm
         for (const field of fields) times.set(key(field), (times.get(key(field)) ?? 0) + 1);
         lost = left.filter(field => !isTracked.has(field) && (read.fields.get(key(field)) ?? 0) < times.get(key(field))!);
       }
-      if (round === 8) for (const field of left) plain.set(field, 3);
+      if (round === 8) for (const field of left) plain.set(field, most(field));
       else for (const field of lost.length > 0 ? lost : left) plain.set(field, plain.get(field)! + 1);
     }
   };
-  const expected = readWith(field => standIn(field)), settled = settle(fields, expected);
-  if (settled !== undefined) return settled;
-  // Some may be where export reads no equation or citation, whatever is in
-  // it, as in a cell of an HTML table, or where it reads none with a prefix, as
-  // before a link. Those go as they are, or else plain, where that brings in
-  // no file and ends no block, and the others are read with them so
-  const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
-  if (lost.size > 0) for (const level of [0, 1, 3]) {
-    for (const field of fields) if (!themselves.has(field)) plain.set(field, level);
-    const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
-    const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
-    if (markdown !== undefined) return markdown;
+  const expected = readWith(field => standIn(field));
+  for (mostTracked = isTracked.size > 0 ? 2 : 3; mostTracked <= 3; mostTracked++) {
+    allPlain = '';
+    const settled = settle(fields, expected);
+    if (settled !== undefined) return settled;
+    // Some may be where export reads no equation or citation, whatever is in
+    // it, as in a cell of an HTML table, or where it reads none with a prefix, as
+    // before a link. Those go as they are, or else plain, where that brings in
+    // no file and ends no block, and the others are read with them so
+    const lost = new Set([...lostOf(fields, standIn), ...lostOf(fields, form)]), others = fields.filter(field => !lost.has(field)), themselves = new Set(others);
+    if (lost.size > 0) for (const level of [0, 1, 3]) {
+      for (const field of fields) if (!themselves.has(field)) plain.set(field, Math.min(level, most(field)));
+      const around = readWith(field => themselves.has(field) ? standIn(field) : form(field));
+      const markdown = around.files === expected.files && around.blocks === expected.blocks ? settle(others, around) : undefined;
+      if (markdown !== undefined) return markdown;
+    }
   }
   // Else the paper reads otherwise for something else, so all go as they are,
   // if they bring no file in

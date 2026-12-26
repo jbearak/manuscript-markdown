@@ -713,6 +713,23 @@ test('a citation\'s prefix shows no backslash where its text goes plain', async 
   expect(markdown).toBe('Run it [for \u2018grep\u2018, see @a, p. 3 for { --verbose}].\n\nRemove the {--optional--} flag.\n');
 });
 
+test('an equation keeps its tracked changes where a citation\'s dollar sign hid it', async () => {
+  const MATH = '$' + '$';
+  for (const change of ['{+++ q++}', '{--+ q--}', '{~~p~>q~~}']) {
+    const { markdown } = await convertDocx(await exported('The programme cost \\$US 5 million, so\n' + MATH + '\nC = p ' + change + '{@Ann|2024-01-01}\n' + MATH + '\nas [@a, p. 3, in A$] shows.\n'));
+    expect(markdown).toContain('\nC = p ' + change + '\n');
+    const xml = await (await JSZip.loadAsync(await exported(markdown))).file('word/document.xml')!.async('string');
+    expect([/<w:(?:ins|del) /.test(xml), xml.match(/<m:oMath>/g)?.length, xml.includes('ZOTERO_ITEM')]).toEqual([true, 1, true]);
+  }
+});
+
+test('an equation keeps its tracked change where a citation before it holds the start of one', async () => {
+  const docx = await exported('First [@a, p. 3 now].\n\nThen $a {~~u~>v~~}{@Cy|2024-01-01}$.\n');
+  const { markdown } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot; now&quot;', () => '&quot;suffix&quot;:&quot; now {~~x&quot;')));
+  expect(markdown).toContain('$a {~~u~>v~~}$');
+  expect(await exported(markdown).then(JSZip.loadAsync).then(zip => zip.file('word/document.xml')!.async('string'))).toMatch(/<w:del [^]*<w:ins /);
+});
+
 test('runs that each leave a tag open before display math are read in time linear in them', async () => {
   const MATH = '$' + '$', n = 20_000, run = (text: string, italic = '') => '<w:r>' + italic + '<w:t xml:space="preserve">' + text + '</w:t></w:r>';
   const ranks = Array.from({ length: n }, (_, k) => run('&lt;x' + k + ' = ') + run(String(k), '<w:rPr><w:i/></w:rPr>')).join('');
