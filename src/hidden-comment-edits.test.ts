@@ -617,6 +617,22 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('joined to an include that found no file goes back apart from it', async () => {
+    const include = '<!-- include: methods.md -->';
+    for (const comment of ['<!-- draft -->', '<!-- draft\n\nthe numbers -->']) for (const [first, second, mark] of [[include, comment, 'draft'], [comment, include, 'methods']]) {
+      const paper = 'Rates fell.\n\n' + first + '\n\n' + second + '\n\nThey rose.\n';
+      expect(await edited(paper, mark, xml => xml)).toBe(paper);
+    }
+  });
+
+  test('in a block with text between two in a note stays hidden with a space typed before it', async () => {
+    const paper = 'N[^1]\n\n[^1]: Note.\n\n    <!-- draft --> and <!-- check -->\n\n    More.\n', run = /<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:rPr>)[^])*<\/w:rPr><w:t(?: [^>]*)?>\u200B+&lt;!-- draft/;
+    const markdown = await edited(paper, undefined, xml => xml.replace(run, start => shown(' ') + start), 'word/footnotes.xml');
+    const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown)).docx)).file('word/footnotes.xml')!.async('string');
+    expect(markdown).toContain('<!-- draft and check -->');
+    expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toMatch(/draft|and|check/);
+  });
+
   test('after thousands of runs of zero-width spaces alone is read in time linear in them', async () => {
     const start = performance.now();
     const { markdown } = await imported(paragraph(shown('Text') + ('<w:r>' + HIDDEN + '<w:t>' + '\u200B'.repeat(64) + '</w:t></w:r>').repeat(40_000) + hidden('<!-- c -->')));

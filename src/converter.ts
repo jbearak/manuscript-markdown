@@ -6247,9 +6247,10 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
   // Each comment, or a run of them that was a block of its own with text
   // outside them, which the block hid, as one, as the runs hold them. Text
   // outside others is as it was, and so is a block's no edit joined to more
-  // or made a heading, or typed a hidden word after. A word typed after
+  // or made a heading, or typed a hidden word after, or a space before, or
+  // put a Word comment on. A word typed after
   // another comment in its run is the paragraph's
-  const isJoined = inHeading || items.filter(item => !isBlankText(item)).length > 1;
+  const isJoined = inHeading || items.filter(item => !isBlankText(item)).length > 1 || !/^ {0,3}<!--/.test(text);
   const blocks = items.filter(item => item.type === 'html_comment').map(item => isHiddenBlock(item) && (!!item.counted || isJoined || !item.text.trimEnd().endsWith('-->')));
   payloads = payloads.map((payload, k) => blocks[k] || !holdsText(payload) ? payload : payload.slice(0, payload.lastIndexOf('-->') + 3));
   if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
@@ -17484,12 +17485,17 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     // A Word comment that starts at one puts {#1} before it, but not one
     // that goes on over it from before the paragraph
     for (; noted < k; noted++) noteIds([content[noted]]);
-    let next = first, onItsLine = true, directive = false;
+    // One that export wrote as a paragraph of its own, as an include that found
+    // no file, goes back in one, apart from the comments beside it
+    let next = first, onItsLine = true, directive = false, wasAlone = false;
     for (let comment = content[next]; comment?.type === 'html_comment' && [...comment.commentIds].every(id => idsBefore.has(id)); comment = content[++next]) {
-      if (next > first && onItsLine && comment.text.includes('\n')) starts.push(next);
-      onItsLine = !/\n[ \t]*$/.test(comment.text);
       // An embed over lines is a comment to export
-      directive ||= comment.text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
+      const isDirective = comment.text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
+      const isAlone = isDirective && !!comment.counted;
+      if (next > first && onItsLine && (isAlone || wasAlone || comment.text.includes('\n'))) starts.push(next);
+      onItsLine = !/\n[ \t]*$/.test(comment.text);
+      wasAlone = isAlone;
+      directive ||= isDirective && !isAlone;
     }
     let shown = next;
     for (let item = content[shown]; item?.type === 'text' && /^[ \t]*$/.test(item.text); item = content[++shown]);
