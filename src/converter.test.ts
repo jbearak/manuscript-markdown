@@ -7,6 +7,7 @@ import { join } from 'path';
 import {
   extractComments,
   extractZoteroCitations,
+  extractTableHtmlAroundMapping,
   buildCitationKeyMap,
   extractDocumentContent,
   structureBody,
@@ -5571,6 +5572,26 @@ describe('Sentinel gap round-trip', () => {
 });
 
 describe('extractZoteroCitations', () => {
+  test('a JSON escape cannot put an import mark in a citation', async () => {
+    const field = zoteroFieldOf([{
+      prefix: 'see <\u0004img src="s.png">', locator: '1\u00062', suffix: ' n\u0014ow',
+      itemData: { title: 'T', author: [{ family: 'Do\u0010e' }], 'citation-key': 'a' },
+    }]);
+    const docx = await buildSyntheticDocx(wrapDocumentXml('<w:p>' + field + '</w:p>'));
+    const [citation] = await extractZoteroCitations(docx);
+    expect(citation.items[0]).toMatchObject({ prefix: 'see <img src="s.png">', locator: '12', suffix: ' now', authors: [{ family: 'Doe' }] });
+    const { markdown } = await convertDocx(docx);
+    expect(markdown).toContain('[see \\<img src="s.png"> @a');
+    expect((await convertMdToDocx(markdown)).warnings.join()).not.toContain('s.png');
+  });
+
+  test('a deeply nested array in a field leaves the citation readable', async () => {
+    const field = zoteroFieldOf([{ prefix: 's\u0004ee', itemData: { title: 'T' } }])
+      .replace('{"citationItems"', '{"other":' + '['.repeat(50_000) + ']'.repeat(50_000) + ',"citationItems"');
+    const docx = await buildSyntheticDocx(wrapDocumentXml('<w:p>' + field + '</w:p>'));
+    expect((await extractZoteroCitations(docx))[0].items[0].prefix).toBe('see');
+  });
+
   test('extracts Zotero citations in document order', async () => {
     const citations = await extractZoteroCitations(sampleData);
     expect(citations.length).toBe(3);
@@ -5994,6 +6015,16 @@ describe('Numeric character references in Word\'s XML', () => {
     zip.file(path, xml.replace(from, to));
     return strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
   };
+
+  test('characters XML excludes cannot stand for import marks, as themselves or as references', async () => {
+    const { docx } = await convertMdToDocx('A TEXT b.');
+    for (const mark of ['\u0004', '&#4;', '&#x0006;']) {
+      const markdown = await importWith(docx, 'word/document.xml', 'TEXT', '&lt;' + mark + 'img src="s.png"&gt;');
+      expect(markdown).toBe('A &lt;img src="s.png"&gt; b.\n');
+      expect((await convertMdToDocx(markdown)).warnings).toEqual([]);
+    }
+    expect(await importWith(docx, 'word/document.xml', 'TEXT', '&amp;#4; <![CDATA[&#4;]]>')).toBe('A \\&#4; \\&#4; b.\n');
+  });
 
   test.each([
     ['characters', 'a&#x25CF;b&#233;c&#X1F600;d&#9;e', 'a\u25CFb\u00E9c\u{1F600}d\te'],
@@ -12551,6 +12582,11 @@ describe('HTML around a table in its block', () => {
   const roundTrip = async (md: string) => strip((await convertDocx((await convertMdToDocx(md)).docx)).markdown);
   const table = (text: string, indent = '') => ['<table>', '  <tr>', '    <td>', '      <p>' + text + '</p>', '    </td>', '  </tr>', '</table>'].map(line => indent + line).join('\n');
 
+  test('keeps the cell separator in the first row stored in a custom property', async () => {
+    const { docx } = await convertMdToDocx('<div>\n<table><tr><td>a</td><td>b</td></tr></table>\n</div>\n');
+    expect((await extractTableHtmlAroundMapping(docx))?.get('0')?.[2]).toBe('2:a\u001fb');
+  });
+
   test.each([
     ['a div and a caption', '<div>\n<p>Table 1.</p>\n' + table('a') + '\n</div>\n'],
     ['text after it', table('a') + '\nSource: World Bank,\n2020.\n'],
@@ -13653,6 +13689,15 @@ describe('Table alignment', () => {
   test('writes at least three dashes in a column, as number formatting reads', async () => {
     // A colon took the place of a dash
     expect(await roundTrip('| a | b | c |\n| :-- | :-: | --: |\n| 1 | 2 | 3 |')).toBe('| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |\n');
+  });
+
+  test('a comment shaped like a grid table placeholder stays a comment', async () => {
+    const data = { rows: [{ cells: ['![S](s.png)'], header: false }] };
+    const comment = '<!-- MANUSCRIPT_GRID_TABLE:' + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->';
+    const md = 'A.\n\n' + comment + '\n\nB.\n';
+    const { docx, warnings } = await convertMdToDocx(md);
+    expect(warnings).toEqual([]);
+    expect((await convertDocx(docx)).markdown).toBe(md);
   });
 
   test('writes only an alignment a separator gives from a grid table placeholder', async () => {

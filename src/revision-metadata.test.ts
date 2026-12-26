@@ -3,7 +3,7 @@ import { createMarkdownItWithPlugin } from './test-helpers';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
-import { revisionHeaderAt } from './revision-metadata';
+import { markedRevisionHeader, placeRevisionHeaders, revisionHeaderAt } from './revision-metadata';
 
 // bun test runs in UTC, the timezone a paper with none writes credits in
 const date = '2025-04-01T09:08:07.125+02:00';
@@ -24,6 +24,12 @@ const attributed = { trackedChangeAttribution: true };
 async function body(docx: Uint8Array, options: { trackedChangeAttribution?: boolean } = attributed) {
   return (await convertDocx(docx, undefined, options)).markdown.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
 }
+
+test('an unfinished mark leaves the rest of the text alone', () => {
+  const change = '{++' + markedRevisionHeader({ author: 'Jo' }) + 'one++}';
+  const rest = ' and {\u0010two';
+  expect(placeRevisionHeaders(change + rest)).toBe('{++one++}{@Jo}' + rest);
+});
 
 test('reads a credit after a change as a comment reads its author and date', () => {
   expect(revisionHeaderAt('{@Jo Kim (2025-04-01 09:08)}', 0)).toEqual({ end: 28, metadata: { author: 'Jo Kim', date: '2025-04-01 09:08' } });
