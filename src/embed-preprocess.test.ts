@@ -4,7 +4,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
 import { checkZipWithinBudgetSync } from './zip-budget';
-import { hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
+import { extractHtmlTables } from './html-table-parser';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -723,6 +724,45 @@ describe('preprocessEmbeds — tables-only .md embed formats', () => {
     expect(result).toContain('line2');
     // Multiline cell content should have <br>
     expect(result).toContain('<br>');
+  });
+
+  it('keeps an HTML table with blank lines in one block, which ends a list in it', () => {
+    const resolver = makeTestResolver({
+      '/doc/table.md': '<table>\n<tr><td>\n\n1. one\n \t\n</td><td>b</td></tr>\n\n</table>\n\n<TABLE><tr><td>c</td></tr>\n\n</TABLE>\n',
+    });
+    expect(preprocessEmbeds('a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', resolver, '/doc/file.md')).toBe(
+      'a\n\n<table data-embed-idx="0">\n<tr><td>&#10;&#10;1. one&#10; \t&#10;</td><td>b</td></tr>\n</table>\n\n<TABLE data-embed-idx="0"><tr><td>c</td></tr>\n</TABLE>\n\n   b\n');
+  });
+
+  it.each([
+    ['a grid table\'s cell with line ends as references', '+-------------------+\n| a&#10;&#10;- one  |\n+-------------------+\n', '<table data-embed-idx="0"><tbody><tr><td>a&#10;&#10;- one</td></tr></tbody></table>'],
+    ['a pipe table\'s', '| a |\n| - |\n| b&#13;&NewLine;&NewLine;1. c |\n', '<table data-embed-idx="0">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b&#10;&#10;1. c</td>\n</tr>\n</tbody>\n</table>'],
+    ['an HTML table whose second line reads as a pipe table\'s delimiter row', '<table><tr><td>a | b\n--- | ---\n\n---\n- c</td></tr></table>\n', '<table data-embed-idx="0"><tr><td>a | b\n--- | ---&#10;&#10;---\n- c</td></tr></table>'],
+    ['one whose tag its first line ends in then', '<table><tr><td>a | b\n--- | ---\n- c</td></tr></table>\n', '<table data-embed-idx="0"\n><tr><td>a | b\n--- | ---\n- c</td></tr></table>'],
+  ])('keeps %s in one block', (_what, file, table) => {
+    expect(preprocessEmbeds('- a\n\n<!-- embed: table.md tables-only=true -->\n\n   b\n', makeTestResolver({ '/doc/table.md': file }), '/doc/file.md')).toBe('- a\n\n' + table + '\n\n   b\n');
+  });
+
+  it('writes the marks of CriticMarkup and math in a table as references', () => {
+    const resolver = makeTestResolver({ '/doc/t.csv': 'a\n$5 {++b++} \\end{align}\uE000\n', '/doc/t.md': '<table title="{>>"><tr><td title="~>">$x$</td></tr></table>\n' });
+    expect(preprocessEmbeds('<!-- embed: t.csv -->\n\n<!-- embed: t.md tables-only=true -->\n\n<!-- embed: x$.csv -->\n', resolver, '/doc/file.md')).toBe(
+      '<table data-embed-idx="0"><thead><tr><th>a</th></tr></thead><tbody><tr><td>&#00036;5 &#000123;++b++&#000125; &#00092;end&#000123;align&#000125;&#00057344;</td></tr></tbody></table>\n\n'
+      + '<table data-embed-idx="1" title="&#000123;>>"><tr><td title="&#000126;>">&#00036;x&#00036;</td></tr></table>\n\n<p><strong>Error: could not embed x$.csv \u2014 file not found</strong></p>\n');
+  });
+
+  it('keeps the marks of a comment in a table\'s cell in the comment', () => {
+    const comment = '<!-- cost $5 {x} a\\b ~> &#36; -->', resolver = makeTestResolver({ '/doc/t.md': '<table><tr><td>a ' + comment + '</td></tr></table>\n' });
+    const table = preprocessEmbeds('<!-- embed: t.md tables-only=true -->\n', resolver, '/doc/file.md');
+    expect(table).not.toMatch(/[$\\{}]|~>/);
+    expect(extractHtmlTables(table)[0].rows[0].cells[0].runs.find(run => run.type === 'html_comment')?.text).toBe(comment);
+    // A table of the paper's own holds none of the references that writes
+    const own = '<!-- &#00036; &#0000; -->';
+    expect(extractHtmlTables('<table><tr><td>a ' + own + '</td></tr></table>')[0].rows[0].cells[0].runs.find(run => run.type === 'html_comment')?.text).toBe(own);
+  });
+
+  it('writes a number format\'s line ends as references', () => {
+    const cell = { text: '1', runs: [{ type: 'text' as const, text: '1' }], source: { kind: 'number' as const, sourceFormat: '0.0\n\r\n"- x"' } };
+    expect(renderHtmlTable({ rows: [{ header: false, cells: [cell] }] } as unknown as Parameters<typeof renderHtmlTable>[0])).toContain('data-mm-format="0.0&#10;&#13;&#10;&quot;- x&quot;"');
   });
 
   it('returns empty for .md with no tables', () => {

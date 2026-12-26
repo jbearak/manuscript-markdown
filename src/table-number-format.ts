@@ -1,6 +1,6 @@
 import { GRID_TABLE_PLACEHOLDER_PREFIX, decodeGridPlaceholder } from './grid-table-preprocess';
 import { formatSections, sectionIndex } from './excel-number-format';
-import { extractAttr, type HtmlTableCellSource } from './html-table-parser';
+import { extractAttr, withoutMarks, type HtmlTableCellSource } from './html-table-parser';
 import { computeMarkdownRegions, isInsideCodeRegion, lineInRegions, regionAt } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { maxOf, pushAll } from './arrays';
@@ -1274,7 +1274,9 @@ function diffCharacterEdits(before: string, after: string): Array<{ start: numbe
 }
 
 function encodeHtmlText(value: string): string {
-	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+	// A line end too, as an Excel format's currency can have, which could end
+	// the table's block
+	return withoutMarks(value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')).replace(/\r\n?|\n/g, '&#10;');
 }
 
 // Numeric Markdown links (CommonMark §6.3) can consist entirely of

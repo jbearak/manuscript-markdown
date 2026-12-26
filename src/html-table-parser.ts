@@ -46,6 +46,28 @@ export const TOO_MUCH_EMBED_INPUT = 'the document\u2019s embeds would read more 
  *  largest embed file (MAX_EMBED_FILE_BYTES) holds, near enough */
 export const MAX_DOCUMENT_EMBED_TEXT = 64_000_000;
 
+/** An embed's HTML with what marks CriticMarkup and math as references, and
+ *  \uE000, of critic-markup.ts's placeholders, which its cells and attributes
+ *  read alike. The steps before the parse look for those across the paper, so a
+ *  price in a table could pair with a $ outside it, or a mark there end a change. The
+ *  number step's own text too, as a currency from an Excel format. With three
+ *  zeros, and one more in the file's own that have as many, so that
+ *  extractHtmlTables can tell them apart: a comment, which holds no
+ *  references, has its characters back, and so has the text a tracked
+ *  paragraph mark is read from (see cellParagraphMarkAt). */
+export const withoutMarks = (html: string): string => html.replace(/[$\\{}\uE000]|~(?=>)|&#000(?=0*(?:36|92|123|125|126|57344);)/g, mark => mark.length > 1 ? mark + '0' : '&#000' + mark.charCodeAt(0) + ';');
+/** How many characters of `html` withoutMarks writes as references, up to one
+ *  more than `most` */
+export function marksIn(html: string, most: number): number {
+  let count = 0;
+  for (let at = 0; at < html.length && count <= most; at++) {
+    const code = html.charCodeAt(at);
+    if (code === 0x24 || code === 0x5C || code === 0x7B || code === 0x7D || code === 0xE000 || code === 0x7E && html.charCodeAt(at + 1) === 0x3E) count++;
+  }
+  return count;
+}
+const withMarks = (html: string) => html.replace(/&#000(?:(36|92|123|125|126|57344);|0(?=0*(?:36|92|123|125|126|57344);))/g, (_ref, code: string | undefined) => code ? String.fromCharCode(+code) : '&#000');
+
 /** Why an embed past MAX_DOCUMENT_EMBED_TEXT isn't written */
 export const TOO_MUCH_EMBED_TEXT = 'the document\u2019s embeds would write more than ' + (MAX_DOCUMENT_EMBED_TEXT / 1_000_000) + ' million characters';
 
@@ -103,6 +125,7 @@ export interface HtmlTableMeta {
   digits?: TableDigits;
   decimalMark?: TableDecimalMark;
   digitGrouping?: TableDigitGrouping;
+  hasCaption?: true; // it has a <caption> with text, which Word's table can't hold
   comments?: string[]; // the comments between its rows or cells, which hide what's in them
   start?: number;      // the table's offset in the HTML searched, from its <table
   end?: number;        // and past its </table>
@@ -212,6 +235,33 @@ export function htmlTableEnd(html: string, start: number): number | undefined {
   return undefined;
 }
 
+/** Whether `html`, a Markdown HTML block's, ends in a table, as at a blank
+ *  line, past which the browser reads on. Not one in a <pre> that starts out
+ *  of a table, whose tags are there to show, nor one a comment with no end
+ *  runs out of, which ends there. */
+export function endsInTable(html: string): boolean {
+  let open = 0, inPre = false;
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    const tag = piece.kind === 'tag' ? /^<(\/?)(table|pre)(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
+    if (piece.rest) return false;
+    if (tag?.[2].toLowerCase() === 'pre') inPre = !tag[1] && open === 0;
+    else if (tag && !inPre) open = Math.max(0, open + (tag[1] ? -1 : 1));
+    at = piece.end;
+  }
+  return open > 0;
+}
+
+/** Whether `html` shows text or an image */
+function showsContent(html: string): boolean {
+  for (let at = 0; at < html.length;) {
+    const { kind, end } = htmlPieceAt(html, at);
+    if (kind === 'text' && /\S/.test(html.slice(at, end)) || kind === 'tag' && /^<img[\s/>]/i.test(html.slice(at, end))) return true;
+    at = end;
+  }
+  return false;
+}
+
 interface HtmlElement { name: string; attrs: string; content: string; start: number; from: number; end: number }
 
 /** Read one level of a flat table in order. Only tags that htmlPieceAt
@@ -271,11 +321,16 @@ export function extractHtmlTables(html: string, readNote?: CellNoteReader): Html
     const embed = extractAttr(attrs, 'data-embed-idx')?.trim();
     const embedIdx = embed && /^\d+$/.test(embed) && Number.isSafeInteger(Number(embed)) ? Number(embed) : undefined;
     const rows = extractHtmlTableRows(table.content, comments, table.from, embedIdx === undefined ? readNote : undefined);
+    if (embedIdx !== undefined) for (const row of rows) for (const cell of row.cells) for (const run of cell.runs) {
+      if (run.type === 'html_comment') run.text = withMarks(run.text);
+      else if (run.type === 'text' && run.html !== undefined) run.html = withMarks(run.html);
+    }
     // Invariant: only tables with rows are returned to callers, or with
     // comments that hide all of them, which a caller can't drop unseen.
     if (rows.length > 0 || comments.length > 0) {
       const meta: HtmlTableMeta = { rows, start: table.start, end: table.end };
       if (comments.length > 0) meta.comments = comments;
+      if (htmlElements(table.content, /^<(caption)(?=[\s/>])/i, undefined, NEXT_ROW).some(({ content }) => showsContent(content))) meta.hasCaption = true;
       const attr = (name: string) => extractAttr(attrs, name);
       const size = Number(/^\d+(?:\.\d+)?/.exec(attr('data-font-size')?.trim() ?? '')?.[0]);
       if (Number.isFinite(size) && size > 0) meta.fontSize = size;
