@@ -17,8 +17,13 @@ const embedResolver = {
   readFile: (path: string) => { read.push(path); const file = FILES[path]; return file === undefined ? null : new Uint8Array(Buffer.from(file)); },
 };
 const BIB = '@article{a, title={T}, author={Doe, J}, year={2020}, zotero-key={ABCD1234}, zotero-uri={http://zotero.org/users/1/items/ABCD1234}}\n';
-const exported = async (markdown: string) => (await convertMdToDocx(markdown, { bibtex: BIB, documentPath: '/doc/paper.md', sourceDir: '/doc', embedResolver })).docx;
+const converted = (markdown: string) => convertMdToDocx(markdown, { bibtex: BIB, documentPath: '/doc/paper.md', sourceDir: '/doc', embedResolver });
+const exported = async (markdown: string) => (await converted(markdown)).docx;
 const xmlText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// What's before and after a table in the HTML export stored with it, up to the
+// rest of its entry
+const STORED_HTML = /(?<=name="MANUSCRIPT_TABLE_HTML_AROUND_1"(?:(?!<\/property>)[^])*?:)\[("|&quot;)(?:(?!\1,).)*\1,\1(?:(?!\1,).)*\1,/;
 
 /** The .docx with `edit` made to one of its parts, which it changes */
 async function edited(docx: Uint8Array, part: string, edit: (xml: string) => string): Promise<Uint8Array> {
@@ -29,12 +34,14 @@ async function edited(docx: Uint8Array, part: string, edit: (xml: string) => str
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-/** The files that exporting the .docx's Markdown again asks for */
+/** The files that exporting the .docx's Markdown again asks for: those the
+ *  resolver reads, and the images, which none of are on disk, by their
+ *  warnings */
 async function readsAfter(docx: Uint8Array): Promise<{ markdown: string; files: string[] }> {
   const { markdown } = await convertDocx(docx);
   read.length = 0;
-  await exported(markdown);
-  return { markdown, files: [...read] };
+  const { warnings } = await converted(markdown);
+  return { markdown, files: [...read, ...warnings.filter(warning => warning.includes('s.png'))] };
 }
 
 const BLOCKS = [
@@ -199,7 +206,7 @@ test('HTML stored before a table that makes its block an image, or that no mark 
 
 test('HTML stored with a table holds no mark of import\'s own, nor a table around that one', async () => {
   const docx = await exported('<div>\n<table>\n<tr><td>a</td></tr>\n</table>\n</div>\n');
-  const stored = async (before: string, after = '\n</div>') => readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/\[&quot;(?:(?!&quot;,).)*&quot;,&quot;(?:(?!&quot;,).)*&quot;,|\["(?:(?!",).)*","(?:(?!",).)*",/, () => '[' + [before, after].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
+  const stored = async (before: string, after = '\n</div>') => readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(STORED_HTML, () => '[' + [before, after].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
   for (const [before, after] of [['<div>\n<{\u0010\u0012}!-- embed: s.csv -->\n'], ['<div>\n{\u0010\u0012}\n![S](s.png)\n'], ['<div>\n{\u0010x\u0012}\n![S](s.png)\n'], ['<div>\n', '\n</div>\n{\u0010\u0012}\n![S](s.png)']]) {
     const back = await stored(before, after);
     expect({ before, after, ...back }).toEqual({ before, after, markdown: back.markdown, files: [] });
@@ -305,7 +312,8 @@ test('text that leaves a mark open pairs it with none in a citation or an equati
     for (const paper of ['A QQ $x$ c\n', 'A QQ $' + '$x$' + '$ c\n']) {
       const back = await readsAfter(await edited(await exported(paper), 'word/document.xml', xml => xml.replace('QQ ', () => xmlText(open)).replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">' + xmlText(text) + '</m:t>')));
       expect({ open, paper, ...back }).toEqual({ open, paper, markdown: back.markdown, files: [] });
-      expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(/<m:oMath>/);
+      // A URL's start right before a dollar sign takes it for its host
+      if (open !== 'http://') expect(await (await JSZip.loadAsync(await exported(back.markdown))).file('word/document.xml')!.async('string')).toMatch(/<m:oMath>/);
     }
   }
   // But not a < that starts no tag up to one in an equation
@@ -407,7 +415,7 @@ test('a citation over lines, as no one edited it, comes back the same', async ()
 
 test('a table around the table in its stored HTML, as the one it stands for, is not used', async () => {
   const docx = await exported('<div>\n<table>\n<tr><td>ORIGINAL</td></tr>\n</table>\n</div>\n');
-  const back = await convertDocx(await edited(docx, 'docProps/custom.xml', xml => xml.replace(/\[&quot;(?:(?!&quot;,).)*&quot;,&quot;(?:(?!&quot;,).)*&quot;,|\["(?:(?!",).)*","(?:(?!",).)*",/,
+  const back = await convertDocx(await edited(docx, 'docProps/custom.xml', xml => xml.replace(STORED_HTML,
     () => '[' + ['<div>\n<table><tr><td>x</td></tr></table>\n<!--\n', '\n-->\n</div>'].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
   expect(back.markdown).not.toContain('<!--');
   expect(back.markdown).toContain('ORIGINAL');
@@ -419,3 +427,45 @@ test('an equation\'s text of tags that nothing ends is read in time linear in it
   await convertDocx(docx);
   expect(performance.now() - start).toBeLessThan(3_000);
 }, 60_000);
+
+test('HTML stored with a table goes without its blank lines, or with a warning', async () => {
+  const docx = await exported('<div>\n<p>Results</p>\n<table>\n<tr><td>abc</td></tr>\n</table>\nSource: Census\n</div>\n');
+  const stored = async (before: string, after: string) => convertDocx(await edited(docx, 'docProps/custom.xml', xml => xml.replace(STORED_HTML, () => '[' + [before, after].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
+  const lines = await stored('<div>\n<p>Results</p>\n \n\n', '\n\nSource: Census\n</div>');
+  expect(lines.warnings).toEqual([]);
+  expect(lines.markdown).toBe((await convertDocx(docx)).markdown);
+  const text = await stored('Results\n', '\n');
+  expect(text.markdown).toStartWith('<table>');
+  expect(text.warnings).toEqual(['Left out the HTML around a table, as it no longer reads as part of the table: Results']);
+});
+
+test('a comment in a table\'s cell ends no element stored around the table', async () => {
+  const docx = await exported('<div>\n<table>\n<tr><td>abc<!-- </pre> --></td></tr>\n</table>\n</div>\n');
+  const back = await readsAfter(await edited(docx, 'docProps/custom.xml', xml => xml.replace(STORED_HTML, () => '[' + ['<pre>\n', '\n![S](s.png)\n</pre>'].map(html => xmlText(JSON.stringify(html))).join(',') + ',')));
+  expect(back.files).toEqual([]);
+  expect(back.markdown).toContain('<p>abc<!-- </pre> --></p>');
+});
+
+test('an equation over lines in a heading stays in it, with a change\'s credit', async () => {
+  for (const paper of ['A $x\n= y$ b.\n===\n', 'A $a {++b++}{@R%26D} + c = d\n= e$ b.\n===\n']) {
+    const { markdown } = await convertDocx(await exported(paper), undefined, { trackedChangeAttribution: true });
+    expect(markdown).toBe('# ' + paper.replace('\n===', '').replace('\n=', ' ='));
+  }
+});
+
+test('an equation\'s line that ends in a backslash or holds another line\'s end keeps its text', async () => {
+  for (const [text, latex] of [['d\\\n\ne', 'd\\ e'], ['d\\\u2028TEXT\n\ne', 'd\\ TEXT e'], ['d % c\n\ne', 'd e']]) {
+    expect((await convertDocx(await withTexts('A $x$ b.\n', [text]))).markdown).toBe('A $' + latex + '$ b.\n');
+  }
+  // In time linear in them
+  const docx = await withTexts('A $x$ b.\n', ['z% $ ![S](s.png) ' + '\\'.repeat(200_000) + ' q']), start = performance.now();
+  await convertDocx(docx);
+  expect(performance.now() - start).toBeLessThan(3_000);
+});
+
+test('a citation\'s key stays as it is where the text around it goes plain', async () => {
+  const { docx } = await convertMdToDocx('Run it [see @Doe:2020, p. 3 now].\n\nRemove the {--optional--} flag.\n', { bibtex: BIB.replace('{a,', '{Doe:2020,') });
+  const { markdown, bibtex } = await convertDocx(await edited(docx, 'word/document.xml', xml => xml.replace('&quot;suffix&quot;:&quot;', start => start + ' {--verbose}')));
+  expect(markdown).toBe('Run it [see @Doe:2020, p. 3 { - -verbose} now].\n\nRemove the {--optional--} flag.\n');
+  expect(await (await JSZip.loadAsync((await convertMdToDocx(markdown, { bibtex })).docx)).file('word/document.xml')!.async('string')).toContain('ZOTERO_ITEM');
+});

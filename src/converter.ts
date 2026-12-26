@@ -14,7 +14,7 @@ import { randomFillSync } from 'crypto';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
-import { apartFromCurrency, asXmlNodes, endsInLatexComment, ommlToLatex, type XmlNode } from './omml';
+import { apartFromCurrency, asXmlNodes, endsInLatexComment, latexCommentStart, ommlToLatex, type XmlNode } from './omml';
 import { normalizeTrackedMath } from './tracked-math';
 import { resolveMarkdownColor } from './highlight-colors';
 import { FRONTMATTER_OPENING_RE, MAX_NAME_LENGTH, Frontmatter, type FrontmatterLayout, NotesMode, parseFrontmatter, parseLineSpacing, serializeFrontmatter, noteTypeFromNumber, noteTypeToNumber, parseColWidths, type BlockquoteStyle, type CrossrefOptions, type CustomStyleDef } from './frontmatter';
@@ -1181,8 +1181,7 @@ export class RunsAfter {
    *  escapes, whitespace and all, to the first space or / in it, which ends
    *  a host, and a space for anything else, as a tracked change's or a
    *  comment's delimiters, or a highlighted note reference, after its ==,
-   *  or an inline equation, after its source, at most `limit` characters in
-   *  all. Where a
+   *  at most `limit` characters in all. Where a
    *  ~~ that opens a run may be written as a tag, which ends a host (see
    *  resolveEmphasis), as where it runs into the ~~ before it, the Markdown
    *  up to it as well. None where the runs aren't known. A highlight's text
@@ -1223,10 +1222,7 @@ export class RunsAfter {
         // A highlighted note reference's or citation's ==
         const highlighted = !color && (item?.type === 'footnote_ref' || item?.type === 'citation')
           && !!highlightColorOf(item) && revisionsEqual(item.revision, self.revision) && commentSetsEqual(item.commentIds, self.commentIds);
-        // And an inline equation's source, whose $ a host can start with
-        const equation = item?.type === 'math' && !item.display && !item.href && !highlightColorOf(item)
-          && revisionsEqual(item.revision, self.revision) && commentSetsEqual(item.commentIds, self.commentIds);
-        end = (highlighted ? '==' : equation ? '$' + item.latex.slice(0, limit) + '$' : '') + ' ';
+        end = (highlighted ? '==' : '') + ' ';
         break;
       }
       const fmt = formatting(item);
@@ -5228,12 +5224,13 @@ function fileDirectiveLines(html: string): [start: number, end: number][] {
 }
 
 /** The HTML `before` and `after` a table in its block, without the
- *  directives in it that would take a file in, which go in `dropped`, as
- *  export leaves one there where it finds no file. Undefined where the HTML
- *  isn't in the table's block, as all that export stores is: a document made
- *  by hand could end the block there, and go on with Markdown that the next
- *  export would read. */
-function htmlInTableBlock(before: string, after: string, dropped: string[]): [before: string, after: string] | undefined {
+ *  directives in it that would take a file in, as export leaves one there
+ *  where it finds no file, nor the blank lines that would end the block.
+ *  Undefined where the HTML still isn't in the table's block, as all that
+ *  export stores is: a document made by hand could end the block there, and
+ *  go on with Markdown that the next export would read. What's left out goes
+ *  in `warnings`. */
+function htmlInTableBlock(before: string, after: string, warnings: string[]): [before: string, after: string] | undefined {
   // No mark of import's own (see REVISION_MARKS_RE), which it takes out later
   before = normalizeNewlines(withoutNonXmlCharacters(before).text);
   after = normalizeNewlines(withoutNonXmlCharacters(after).text);
@@ -5249,30 +5246,36 @@ function htmlInTableBlock(before: string, after: string, dropped: string[]): [be
     return kept + html.slice(from, to);
   };
   const keptBefore = without(0, table), keptAfter = without(rest, html.length);
-  if (!isInTableBlock(keptBefore, keptAfter)) return undefined;
-  for (const [start, end] of lines) dropped.push(html.slice(start, end).trim());
-  return [keptBefore, keptAfter];
+  const shown = (html: string) => html.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const oneBlock = (html: string) => html.replace(/\n(?:[ \t]*\n)+/g, '\n');
+  const kept = [[keptBefore, keptAfter], [oneBlock(keptBefore), oneBlock(keptAfter)]].find(([before, after]) => isInTableBlock(before, STAND_IN_TABLE, after));
+  if (!kept) {
+    if (/[^\s<>/]/.test((keptBefore + keptAfter).replace(/<\/?[a-z][^<>]*>/gi, ''))) warnings.push('Left out the HTML around a table, as it no longer reads as part of the table: ' + shown(keptBefore + ' ' + keptAfter));
+    return undefined;
+  }
+  for (const [start, end] of lines) warnings.push('Left out ' + shown(html.slice(start, end)) + ' from the HTML around a table, as it would add a file to the paper.');
+  return [kept[0], kept[1]];
 }
 
-/** Whether HTML goes around a table in its block, and holds no directive
+/** Whether HTML goes around `table` in its block, and holds no directive
  *  that takes a file in */
-function isInTableBlock(before: string, after: string): boolean {
-  const html = before + STAND_IN_TABLE + after.trimEnd();
+function isInTableBlock(before: string, table: string, after: string): boolean {
+  const html = before + table + after.trimEnd();
   if (fileDirectiveLines(html).length > 0) return false;
   const blocks = htmlBlocksIn(html);
   // Not one read as an image, for an <img> it starts with, nor with a table
   // of its own, which Word wouldn't show, or one around the table
   if (blocks.length !== 1 || blocks[0].start !== 0 || blocks[0].end !== normalizeNewlines(html).split('\n').length || htmlBlockKind(html) !== 'tables') return false;
   const tables = extractHtmlTables(html).filter(table => table.rows.length > 0);
-  return tables.length === 1 && tables[0].start === before.length && tables[0].end === before.length + STAND_IN_TABLE.length;
+  return tables.length === 1 && tables[0].start === before.length && tables[0].end === before.length + table.length;
 }
 
 /** Each HTML table's HTML before and after it in its block, which Word
  *  doesn't show, and its first row's text and its contents when export
  *  wrote it (see tableFirstRow and tableContentsFingerprint), the count of
  *  tables alike before it, its scope, and the count of tables alike export
- *  wrote in all. The directives left out of the HTML go in `dropped`. */
-export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip, dropped: string[] = []): Promise<Map<string, [string, string, string, string, string, string, string]> | null> {
+ *  wrote in all. What's left out of the HTML goes in `warnings`. */
+export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip, warnings: string[] = []): Promise<Map<string, [string, string, string, string, string, string, string]> | null> {
   const json = await extractChunkedCustomProp(data, 'MANUSCRIPT_TABLE_HTML_AROUND');
   if (!json) return null;
   try {
@@ -5281,7 +5284,7 @@ export async function extractTableHtmlAroundMapping(data: Uint8Array | JSZip, dr
     const mapping = new Map<string, [string, string, string, string, string, string, string]>();
     for (const [index, around] of Object.entries(parsed)) {
       if (!Array.isArray(around) || around.length !== 7 || !around.every(part => typeof part === 'string')) continue;
-      const html = htmlInTableBlock(around[0], around[1], dropped);
+      const html = htmlInTableBlock(around[0], around[1], warnings);
       if (html && (html[0] || html[1])) mapping.set(index, [html[0], html[1], around[2], around[3], around[4], around[5], around[6]]);
     }
     return mapping.size > 0 ? mapping : null;
@@ -14298,9 +14301,18 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
     oneLine = false;
   }
   lines.push('</table>' + after);
+  let html = oneLine ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n');
+  // Nor around a table whose cells end what it opened, as a </pre> in a
+  // comment there: it goes as blocks of its own before and after the table
+  const before = around?.[0] ?? '';
+  if (around && (before || after) && html.startsWith(before) && !isInTableBlock(before, html.slice(before.length, html.length - after.length), after)) {
+    const [lead, tail] = around.map(detachedTableHtml), table = html.slice(before.length, html.length - after.length);
+    // Nor where one can't be read as it was
+    html = lead === null || tail === null ? table : [lead, table, tail].filter(Boolean).join('\n\n');
+  }
   // Comment bodies go after the table, as in a pipe table: a blank line in
   // one would end the table's HTML
-  return (oneLine ? lines.map((line, k) => k > 0 ? line.trimStart() : line).join('') : lines.join('\n'))
+  return html
     + (deferredAll.length > 0 ? '\n\n' + deferredAll.join('\n') : '');
 }
 
@@ -15578,7 +15590,7 @@ function renderTableOrFallback(
   // blank line, not on the line of a marker, as a comment's, which the next
   // table's lines would go on past
   const rHtml = (body: string) => ({ directivePrefix: '', body,
-    ...(join !== undefined && body.endsWith('</table>' + html![1]) && !TABLE_BLOCK_ENDS_AT_MARKER_RE.test(html![0]) ? { join } : {}) });
+    ...(join !== undefined && body.startsWith(html![0] + '<table') && body.endsWith('</table>' + html![1]) && !TABLE_BLOCK_ENDS_AT_MARKER_RE.test(html![0]) ? { join } : {}) });
   // If the original format was HTML or font value is comment-unsafe, emit HTML
   // directly. A table that holds what HTML cells can't goes on as if it had
   // no stored format, to a format that can, unless it needs HTML.
@@ -17782,7 +17794,8 @@ interface OddField { item: ContentItem & { type: 'citation' | 'math' }; text: st
 
 // What a field's text would need to hold for that: a mark of Markdown's,
 // CriticMarkup's, HTML's or math's, a line that starts a block or a blank
-// one, or a character that ends a line or that XML has none of
+// one, or any line where it isn't display math (see oddFields), or a character
+// that ends a line or that XML has none of
 // eslint-disable-next-line no-control-regex
 const ODD_FIELD_RE = /[`\u0000-\u0009\u000B-\u001F\u0085\u2028\u2029]|<[A-Za-z!?/{<]|!\[|\{[-+=~>#{]|[-+=~}]\}|==|~~|\[\^|\]\(|:\/|(?<!\\)[$%]|\n[ \t]*(?![A-Za-z\\&{}()[\]\d= \t])|\n[ \t]*(?:\d+[.)]|=+[ \t]*(?:\n|$))/;
 
@@ -17797,7 +17810,7 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
       else if (item.type === 'text') open ||= item.text.includes('<');
       else if (item.type === 'math' || item.type === 'citation') {
         const text = item.type === 'math' ? [item.latex] : item.pandocKeys;
-        if (text.some(part => ODD_FIELD_RE.test(part) || item.type === 'citation' && part.includes('\n'))) fields.push({ item, text });
+        if (text.some(part => ODD_FIELD_RE.test(part) || !(item.type === 'math' && item.display) && part.includes('\n'))) fields.push({ item, text });
         else if (text.some(part => /[<>"']/.test(part))) ending.push({ item, text });
       }
     }
@@ -17810,12 +17823,12 @@ function oddFields(content: ContentItem[], notes: Iterable<NoteEntry>): OddField
 
 /** An odd field's text on one line, without an equation's comments that ran
  *  to a line's end. Where `plain` is 2 or 3, with nothing in it that Markdown
- *  reads, too: a space or an empty group in each mark of more than one
- *  character, and a backtick, and in a citation a quote and a >, as the
- *  curly one and a ›; and where it's 3, in an equation's own tracked changes,
- *  which 2 leaves as they are */
+ *  reads, too, but a citation's key: a space or an empty group in each mark
+ *  of more than one character, and a backtick, and in a citation a quote and
+ *  a >, as the curly one and a ›; and where it's 3, in an equation's own
+ *  tracked changes, which 2 leaves as they are, without their credits */
 function plainFieldText(text: string, math: boolean, plain: number): string {
-  if (math) text = text.split(/[\n\r]/).map((line, k, lines) => k === lines.length - 1 ? line : /^(?:\\.|[^\\%])*/.exec(line)![0]).join('\n');
+  if (math) text = text.split(/[\n\r]/).map((line, k, lines) => k === lines.length - 1 ? line : line.slice(0, latexCommentStart(line))).join('\n');
   // eslint-disable-next-line no-control-regex
   const line = text.replace(/[\u0000-\u0020\u0085\u2028\u2029]+/g, ' ');
   if (plain === 1) return line;
@@ -17824,14 +17837,31 @@ function plainFieldText(text: string, math: boolean, plain: number): string {
       .replace(/[<!\]:[](?=\S)|\{(?=[-+=~>#{<])|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/["']/g, mark => mark + '{}').replace(/>/g, ' {}>')
     : text.replace(/`/g, '\u2018').replace(/\$/g, '\\$').replace(/[<!\]{:](?=\S)|[-+=~>](?=[-+=~>}])/g, mark => mark + ' ').replace(/"/g, '\u201D').replace(/'/g, '\u2019').replace(/>/g, '\u203A');
   let out = '', from = 0;
-  if (math && plain === 2) {
+  // `line` up to `start` apart, then to `end` as it is, or without that
+  const keep = (start: number, end: number, as = line.slice(start, end)) => {
+    out += apart(line.slice(from, start)) + as;
+    from = end;
+  };
+  if (!math) {
+    // Its key goes up to a comma (see citationPandocKeys), and stays as it
+    // is but where it holds a mark of HTML's or Markdown's and that isn't it
+    const key = /(?:^|\s)-?@[^\s,]+/.exec(line);
+    if (key && (plain === 2 || !/[<>"`![\]$]/.test(key[0]))) keep(key.index, key.index + key[0].length);
+  } else if (plain === 2) {
     for (const [start, end] of criticPayloadRanges(line).sort(([a], [b]) => a - b)) {
       if (start < from + 3) continue;
-      out += apart(line.slice(from, start - 3)) + line.slice(start - 3, start) + apart(line.slice(start, end)) + line.slice(end, end + 3);
-      from = end + 3;
+      keep(start - 3, start);
+      keep(end, Math.max(end + 3, creditAfterChangeAt(line, end + 3)));
+    }
+  } else {
+    for (let at = line.indexOf('{@'); at !== -1; at = line.indexOf('{@', at + 1)) {
+      const end = creditAfterChangeAt(line, at);
+      if (end !== -1) keep(at, end, '');
     }
   }
-  return (out + apart(line.slice(from))).replace(/\\*$/, slashes => slashes.length % 2 === 1 ? slashes + ' ' : slashes);
+  out += apart(line.slice(from));
+  // A \ at its end escapes what's after it
+  return (out.length - withoutEnding(out, '\\').length) % 2 === 1 ? out + ' ' : out;
 }
 
 /** What export reads of Markdown `markdown`, a paper's body and its notes:
@@ -22408,7 +22438,7 @@ async function convertDocxWith(
   // change needs as the document is read
   const settings = extractFrontmatterSettings(zip);
   setRevisionTimezone((await settings)?.timezone);
-  const droppedDirectives: string[] = [];
+  const tableHtmlWarnings: string[] = [];
   const {
     inputs,
     zoteroPrefs,
@@ -22498,7 +22528,7 @@ async function convertDocxWith(
     tableDigitsMapping: extractTableDigitsMapping(zip),
     tableDecimalMarkMapping: extractTableDecimalMarkMapping(zip),
     tableDigitGroupingMapping: extractTableDigitGroupingMapping(zip),
-    tableHtmlAroundMapping: extractTableHtmlAroundMapping(zip, droppedDirectives),
+    tableHtmlAroundMapping: extractTableHtmlAroundMapping(zip, tableHtmlWarnings),
     tableIdentities: extractTableIdentities(zip),
     storedPipeTableMaxLineWidth: extractPipeTableMaxLineWidth(zip),
     storedGridTableMaxLineWidth: extractGridTableMaxLineWidth(zip),
@@ -23171,7 +23201,7 @@ async function convertDocxWith(
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
   return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]),
-    ...droppedDirectives.map(directive => 'Left out ' + directive.replace(/\s+/g, ' ').slice(0, 200) + ' from the HTML around a table, as it would add a file to the paper.'),
+    ...tableHtmlWarnings,
     ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
