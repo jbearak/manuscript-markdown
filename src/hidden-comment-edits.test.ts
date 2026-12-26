@@ -750,7 +750,7 @@ describe('a hidden comment', () => {
   test('with a line break typed before it, after what it starts with, stays hidden', async () => {
     const paper = '**<!-- check -->Results.** Mortality fell.\n', BREAK = '</w:t><w:br/><w:t xml:space="preserve">';
     const unedited = await edited(paper, undefined, xml => xml);
-    for (const breaks of [BREAK, BREAK + ' ' + BREAK]) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks))).toBe(unedited);
+    for (const breaks of [BREAK, BREAK.repeat(2), BREAK + ' ' + BREAK]) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks))).toBe(unedited);
   });
 
   test('stays in its quote or list item above a table with settings', async () => {

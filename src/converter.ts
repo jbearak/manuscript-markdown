@@ -6751,12 +6751,9 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
   while (rest) {
     // With those before the word, but where they're more than one starts with,
     // so another payload's, whose text went
-    let payload = rest.replace(/^\u200B+/, '');
-    const own = rest.length - payload.length, before: number = taken, spaces = own > 0 && before + own > 6 ? own : before + own;
+    const payload = rest.replace(/^\u200B+/, ''), own = rest.length - payload.length, before: number = taken, spaces = own > 0 && before + own > 6 ? own : before + own;
     taken = 0;
     if (payload.trimStart().startsWith('<!--')) {
-      // A line break someone typed before it is none of the comment's
-      payload = payload.replace(/^\s*\n(?=[ \t]*<!--)/, '');
       const end = afterComment(payload, payload.indexOf('<!--') + 4, spaces > 1);
       const read = end === -1 ? payload : payload.slice(0, end), comment: Extract<ContentItem, { type: 'html_comment' }> = { type: 'html_comment', text: spaces > 1 ? zeroWidthSpacesHeld(read) : read, commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {},
         // By how many ZWSPs it starts with (see generateRuns in md-to-docx.ts)
@@ -17604,7 +17601,7 @@ function withInertDirectivesApart(markdown: string): string {
  *  that was in the text in the paper too, as in **<!-- c -->a**, takes no
  *  number of those on their own, by which export stores their blank lines. */
 function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: string): ContentItem[] {
-  const content = withInertDirectives(joinSplitComments(items, false));
+  let content = withInertDirectives(joinSplitComments(items, false));
   let apart: ContentItem[] | undefined;
   let copied = 0;
   // The Word comments on what's before the paragraph
@@ -17631,8 +17628,14 @@ function withCommentsApart(items: ContentItem[], inNote = false, noteStyle?: str
     if (!para || para.isTitle || para.isCodeBlock || para.headingLevel || para.listMeta || para.alertType) continue;
     const starts: number[] = [];
     // A line break its hidden run ends with goes before the text
-    const held = content[first];
+    let held = content[first];
     if (held?.type !== 'html_comment' || inNote && isStyledLine(content, first, noteStyle)) continue;
+    // Nor do those typed before it break a line there
+    if (/^\s*\n[ \t]*<!--/.test(held.text) && goesOnFrom(content, first + 1)) {
+      held = { ...held, text: held.text.replace(/^\s*\n(?=[ \t]*<!--)/, '') };
+      if (content === items) content = items.slice();
+      content[first] = held;
+    }
     // One that export wrote as a paragraph of its own, as an include that found
     // no file, goes back in one, apart from the comments beside it. An embed
     // over lines is a comment to export
