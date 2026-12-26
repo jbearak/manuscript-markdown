@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
+import { withoutHiddenStarts } from './test-helpers';
 
 // Export hides a paper's HTML comments in Word, where an edit can type before
 // one in its hidden run, or join its paragraph to the one before. Import keeps
@@ -620,6 +621,15 @@ describe('a hidden comment', () => {
     const paper = 'See <!-- Phase I ---> Phase II. Hide \u200B![Map](m.png) for now. --><!-- end --> below.\n', split = '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">';
     for (const places of [[' Phase II'], [' Hide'], [' Phase II', ' for now'], ['![Map]', 'now. '], [' for now. --'], ['->\u200B'], ['-->\u200B', '->\u200B']]) {
       expect(await edited(paper, undefined, xml => places.reduce((xml, place) => xml.replace(place === ' for now. --' ? '--&gt;\u200B' : place.replace('>', '&gt;'), found => split + found), asBefore(xml)))).toBe(paper);
+    }
+  });
+
+  test('with an invisible plus sign of its author\'s keeps it, also where Word splits its run there and in a file exported before', async () => {
+    const paper = 'It took 2½ years.\n\n<!-- Was <mn>2</mn><mo>\u2064</mo><mfrac> here -->\n\nSee <!-- 2\u2064 -->![Map \u2064](m.png) below.\n';
+    const asBefore = (xml: string) => withoutHiddenStarts(xml).replace(/\u200B+(?=&lt;!--)/g, '\u200B'), split = '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">';
+    for (const file of [(xml: string) => xml, asBefore]) {
+      expect(await edited(paper, undefined, file)).toBe(paper);
+      for (const [found, parts] of [[/\u2064(?=&lt;|\])/g, split + '$&'], [/\u2064(?=&lt;| --)/g, '$&' + split], [/\u2064(?=&lt;| --)/g, split + '$&' + split]] as const) expect(await edited(paper, undefined, xml => file(xml).replace(found, parts))).toBe(paper);
     }
   });
 

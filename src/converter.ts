@@ -43,7 +43,7 @@ import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
-import { HIDDEN_START, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
+import { HIDDEN_START, HIDDEN_START_RE, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { type CommentNumber, commentNumbers } from './comment-numbers';
@@ -6617,11 +6617,15 @@ function joinSplitComments(items: ContentItem[], browser: boolean): ContentItem[
  *  parts, each after a HIDDEN_START, which export puts before each comment and
  *  image, in a run that Word may have joined to others. What's held before one
  *  is left of a comment deleted there, as its ZWSPs, which would count as the
- *  next one's. */
+ *  next one's. One with no ZWSP after it is the author's, and so is one that
+ *  ends a run in a comment that hasn't its end, a --!> too, as a cell's has. */
 function readHiddenText(runText: string, target: ContentItem[], ...rest: PartsAfter): void {
-  runText.split(HIDDEN_START).forEach((part, k, { length }) => {
-    if (k > 0) pendingHiddenText.delete(target);
-    if (part || length === 1) readHiddenPart(part, target, ...rest);
+  if (!runText.includes(HIDDEN_START)) return readHiddenPart(runText, target, ...rest);
+  runText.split(HIDDEN_START_RE).forEach((part, k) => {
+    const last = target[target.length - 1];
+    if (k > 0 && !part && last?.type === 'html_comment' && !hiddenEnd(last).closed && !hiddenEnd(last).tail.endsWith('--!>')) part = HIDDEN_START;
+    else if (k > 0) pendingHiddenText.delete(target);
+    if (part) readHiddenPart(part, target, ...rest);
   });
 }
 

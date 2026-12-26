@@ -911,7 +911,7 @@ export function generateRun(text: string, rPr: string): string {
 function generateUnembeddedImageRun(run: MdRun, state: DocxGenState, deleted = false): string {
   // A ZWSP of the image's own as a character reference, apart from the one
   // that closes it
-  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;').replaceAll(HIDDEN_START, '&#' + HIDDEN_START.charCodeAt(0) + ';'));
+  const source = unembeddedImageSource(run, state, text => text.replace(/\u200B/g, '&#8203;'));
   return source ? generateHiddenHtmlCommentRun(source + '\u200B', deleted ? 'w:delText' : 'w:t') : '';
 }
 
