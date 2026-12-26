@@ -213,7 +213,9 @@ The aliases `\le`, `\ge`, `\ne`, `\rightarrow`, `\gets`, `\lnot`, `\wedge`, and 
 
 A `'` in math exports as the prime ′. On re-import, a ′ in a subscript, superscript, or limit comes back as `\prime`, and one at the base level of the equation as `'`. An apostrophe inside `\text{}` stays an apostrophe.
 
-A command the converter doesn't know exports as literal text, such as `\foo` in the equation. The export warns once for each such command. Escaped characters such as `\%` outside `\text{}` also export as written, backslash included, but without a warning. Inside `\text{}`, `\mathrm{}`, and the math alphabets below, they export as the plain character. `\$`, `\{`, `\}`, `\_`, `\#` and `\&` are the exceptions: they export as the character anywhere in an equation, but for all of them but `\$` in an equation whose text in Word holds LaTeX, and for `\#` and `\&` in a row of an equation array, as below.
+A command the converter doesn't know exports as literal text, such as `\foo` in the equation. The export warns once for each such command. If KaTeX doesn't know the command either, the preview shows an error for the equation.
+
+Word shows `\$` and `\%` as a dollar sign and a percent sign, even alongside a command such as `\foo`. It also shows `\{`, `\}`, `\_`, `\#` and `\&` as their characters unless the equation's text in Word holds LaTeX. In a row of an equation array, `\#` and `\&` keep their backslashes too, as described below. Inside `\text{}`, `\mathrm{}` and the math alphabets below, all seven escapes give their characters.
 
 Import writes a dollar sign in a Word equation as `\$`, since a bare `$` would end the equation, so Word's `$x` comes back as `$\$x$`. A `\$` that an older version exported to Word as text, backslash included, comes back as `\$` and exports as a dollar sign.
 
@@ -239,9 +241,9 @@ Elsewhere it exports as text, backslash included, as before. That's before Word 
 
 Before a space, it exports as text too, as before, whether the space is one TeX skips, as in `$x\backslash \alpha$`, or a control space, as in `$x\backslash\ \alpha$`. Export writes both as a space, and import reads that back as a space TeX skips, so `$x\backslash\ \alpha$` comes back as `$x\backslash \alpha$`, as before. A space at the end of a part, as import writes before a matrix's `&`, doesn't count.
 
-A backslash before Word text that LaTeX reads on from it stays as it is, as before. It may be LaTeX typed in Word, or a `\{`, `\$`, `\_`, `\#` or `\&` that an older version exported as text. So Word's `x\` and `b` come back as `$x\b$`, `x\` and `{y` as `$x\{y$`, `x\^2` as `$x\^2$`, and `x\ y` as `$x\ y$`, which LaTeX reads as a space. A backslash in a comment is the comment's text, as before.
+A backslash before Word text that LaTeX reads on from it stays as it is, as before. It may be LaTeX typed in Word, or a `\{`, `\$`, `\%`, `\_`, `\#` or `\&` that an older version exported as text. So Word's `x\` and `b` come back as `$x\b$`, `x\` and `{y` as `$x\{y$`, `x\^2` as `$x\^2$`, and `x\ y` as `$x\ y$`, which LaTeX reads as a space. A backslash in a comment is the comment's text, as before.
 
-Import writes a `%` typed in a Word equation as `\%` so the rest of the line stays visible. Word's `6%+s` comes back as `$6\%+s$`. On the next export Word shows the backslash too, as it does for other uses of `\%` in bare math.
+Import writes a `%` typed in a Word equation as `\%` so the rest of the line stays visible. Word's `6%+s` comes back as `$6\%+s$` and exports as `6%+s` again. A `\%` that an older version exported with the backslash comes back as `\%` too.
 
 A `^` or a `~` in a Word equation still comes back as it is. Word's `a^b` comes back as `$a^b$`, which the next export makes a superscript. Word's `a~b` comes back as `$a~b$`, which exports as Word's `a~b` again, but LaTeX shows `~` as a space.
 
@@ -542,10 +544,10 @@ x + y%       % line continuation (suppresses newline whitespace)
 + z
 ```
 
-Escaped `\%` is not treated as a comment. LaTeX shows it as a percent sign. Word shows it as written, backslash included, as with the other escaped characters outside `\text{}`:
+Write `\%` for a percent sign. The preview and Word both show `%` and hide the comment that starts at the next unescaped `%`.
 
 ```latex
-50\% discount   % LaTeX shows 50% discount, Word 50\% discount
+\alpha = 5\%   % significance level
 ```
 
 ### Line continuation

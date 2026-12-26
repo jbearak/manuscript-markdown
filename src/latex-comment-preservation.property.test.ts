@@ -1,7 +1,6 @@
 // src/latex-comment-preservation.property.test.ts
 // Property 2: Preservation — Non-Comment LaTeX Conversion Unchanged
-// These tests verify that inputs WITHOUT unescaped % produce identical OMML
-// before and after the fix. They should PASS on unfixed code (baseline).
+// Equations without comments, including one with a visible percent sign.
 
 import { describe, test, expect } from 'bun:test';
 import * as fc from 'fast-check';
@@ -29,8 +28,7 @@ function isBugCondition(input: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Observed baseline outputs from UNFIXED latexToOmml() — recorded for
-// concrete preservation assertions.
+// Expected OMML for equations without comments.
 // ---------------------------------------------------------------------------
 
 const OBSERVED_BASELINES: Array<{ input: string; output: string }> = [
@@ -43,12 +41,11 @@ const OBSERVED_BASELINES: Array<{ input: string; output: string }> = [
     output: '<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>',
   },
   {
-    // 50\% discount — escaped percent renders as literal \%
     input: '50\\% discount',
     output:
       '<m:r><m:t>5</m:t></m:r>' +
       '<m:r><m:t>0</m:t></m:r>' +
-      '<m:r><m:t>\\%</m:t></m:r>' +
+      '<m:r><m:t>%</m:t></m:r>' +
       '<m:r><m:t> </m:t></m:r>' +
       '<m:r><m:t>d</m:t></m:r>' +
       '<m:r><m:t>i</m:t></m:r>' +
@@ -88,15 +85,14 @@ describe('Property 2: Preservation — Non-Comment LaTeX Conversion Unchanged', 
   /**
    * **Validates: Requirements 3.1**
    *
-   * Escaped \% continues to render as literal % in OMML.
+   * Escaped \% renders as a literal % in OMML.
    */
   test('escaped \\% renders as literal percent in OMML', () => {
     const input = '50\\% discount';
     expect(isBugCondition(input)).toBe(false);
 
     const omml = latexToOmml(input);
-    // The escaped \% must appear as \\% in the OMML text run
-    expect(omml).toContain('<m:t>\\%</m:t>');
+    expect(omml).toContain('<m:t>%</m:t>');
     // Match observed baseline exactly
     const baseline = OBSERVED_BASELINES.find(b => b.input === input)!;
     expect(omml).toBe(baseline.output);
@@ -105,9 +101,9 @@ describe('Property 2: Preservation — Non-Comment LaTeX Conversion Unchanged', 
   /**
    * **Validates: Requirements 3.2**
    *
-   * Equations without % produce identical OMML.
+   * Equations without comments produce the expected OMML.
    */
-  test('equations without % produce identical OMML to baseline', () => {
+  test('equations without comments produce the expected OMML', () => {
     for (const { input, output } of OBSERVED_BASELINES) {
       expect(isBugCondition(input)).toBe(false);
       expect(latexToOmml(input)).toBe(output);

@@ -99,33 +99,26 @@ const KNOWN_FUNCTIONS = new Set([
 /** Functions whose limits go under the name (m:limLow), as in Word's lim. */
 const LIMIT_FUNCTIONS = new Set(['lim', 'liminf', 'limsup', 'max', 'min', 'sup', 'inf', 'det', 'gcd', 'Pr']);
 
-/** How omml.ts escapes reserved characters in text and styled groups, read back outside math mode. */
+/** How omml.ts escapes reserved characters in text and styled groups.
+ *  Math shares the single-character escapes (see escapeAsCharacter). */
 const TEXT_ESCAPES: Map<string, string> = new Map([
   ['\\#', '#'], ['\\$', '$'], ['\\%', '%'], ['\\&', '&'], ['\\_', '_'], ['\\{', '{'], ['\\}', '}'],
   ['\\textbackslash', '\\'], ['\\textasciitilde', '~'], ['\\textasciicircum', '^'],
 ]);
 
-/** The escapes of TEXT_ESCAPES that export writes as their character in math
- *  too, where the others export as written, backslash included: \$, and
- *  the others but where the equation's Word text holds LaTeX (see
- *  escapesAsText), and those of ROW_ESCAPES in a row of an equation array
- *  too (see inEquationArray) */
-const MATH_ESCAPES: ReadonlySet<string> = new Set(['\\$', '\\{', '\\}', '\\_', '\\#', '\\&']);
-
-/** The escapes of MATH_ESCAPES whose character Word reads in a row of an
- *  equation array as syntax, # as the row's number and & as its alignment
- *  point, which import writes as they are there (see escapeReserved in
- *  omml.ts) */
+/** In an equation array Word reads a bare # as the row's number and
+ *  & as its alignment point. Import leaves both bare there (see
+ *  escapeReserved in omml.ts), so these escapes keep their backslash. */
 const ROW_ESCAPES: ReadonlySet<string> = new Set(['\\#', '\\&']);
 
-/** Whether each equation written now writes the escapes of MATH_ESCAPES
- *  but \$ as written, as withEquationEscapes decided for them all, or
+/** Whether each equation written now keeps the backslash of \{, \}, \_,
+ *  \# and \&, as withEquationEscapes decided for them all, or
  *  undefined, for each to find for itself (see escapesAsText) */
 let equationEscapesAsText: boolean | undefined;
 
 /**
- * `write()`, whose equations write the escapes of MATH_ESCAPES but \$ as
- * written if Word's text for any of `views`, with its \tag as Word's number
+ * `write()`, whose equations keep the backslash of \{, \}, \_, \# and
+ * \& if Word's text for any of `views`, with its \tag as Word's number
  * where `numbered`, holds LaTeX (see escapesAsText), as one equation: a
  * tracked change's accepted and rejected equations, which Word holds in
  * one, in place or replaced, and import reads as one.
@@ -149,9 +142,9 @@ export function withEquationEscapes<T>(views: readonly string[], write: () => T,
 }
 
 /**
- * Whether Word's text for an equation, `omml`, holds LaTeX: a \ or a % in a
+ * Whether Word's text for an equation, `omml`, holds LaTeX: a \ in a
  * run of no style or alphabet, as the \begin{array}{cc} or \foo that
- * export writes as text, and \%. Import reads such an equation's braces,
+ * export writes as text. Import reads such an equation's braces,
  * _, # and & as LaTeX, as before, where it writes another's as \{, \}, \_,
  * \# and \& (see holdsLatexText in omml.ts). That one reads Word's m:nor
  * as runStyleOf does, with its m:val; this one takes any m:nor as a style,
@@ -161,7 +154,7 @@ function holdsLatexText(omml: string): boolean {
   for (const [, run] of omml.matchAll(/<m:r>([\s\S]*?)<\/m:r>/g)) {
     const rPr = /<m:rPr>[\s\S]*?<\/m:rPr>/.exec(run)?.[0] ?? '';
     const text = [...run.matchAll(/<m:t(?: [^>]*)?>([^<]*)<\/m:t>/g)].map(m => m[1]).join('');
-    if (/[\\%]/.test(text) && !/<m:(?:sty|scr|nor)\b/.test(rPr)) return true;
+    if (text.includes('\\') && !/<m:(?:sty|scr|nor)\b/.test(rPr)) return true;
   }
   return false;
 }
@@ -630,8 +623,8 @@ function withoutRelax(tokens: Token[]): Token[] {
 // ---------------------------------------------------------------------------
 
 /**
- * What the parser is reading. In 'math', ' is a prime and an escape such as
- * \% stays literal, as it always has. In 'styled', the argument of \mathbf
+ * What the parser is reading. In 'math', ' is a prime and some escapes keep
+ * their backslash (see escapeAsCharacter). In 'styled', the argument of \mathbf
  * or \mathrm, ' is still a prime but escapes give their character. In
  * 'text', \text{} and \operatorname names, ' is an apostrophe too. Each mode
  * mirrors how omml.ts writes that context (see runTextLatex there).
@@ -716,14 +709,13 @@ class Parser {
   /** The closing braces read past while a group was open (see parseToken) */
   private closersReadPast = 0;
   /**
-   * Whether the escapes of MATH_ESCAPES but \$ export as written, backslash
-   * included, as before, in the equation: where Word's text for it holds
-   * LaTeX anyway (see holdsLatexText), whose braces, _, # and & import
-   * keeps as they are, as LaTeX's, so that Word's { and } there would come
-   * back as a group's, and its _ as a subscript's. Found once, where an
-   * escape needs it, by writing the equation with them as their
-   * characters, from its tokens as they were, which parsing may splice; a
-   * parser of a part of the equation asks the equation's.
+   * Whether \{, \}, \_, \# and \& keep their backslash in the equation.
+   * Where Word's text holds LaTeX (see holdsLatexText), import keeps its
+   * braces, _, # and & as they are, so Word's { and } would come back as
+   * a group's, and its _ as a subscript's. Found once, when an escape
+   * needs it, by writing the equation with the escapes as their characters
+   * from its original tokens, which parsing may splice. A parser of part
+   * of the equation asks the equation's.
    */
   escapesAsText: () => boolean;
   /**
@@ -751,7 +743,7 @@ class Parser {
       if (asText === undefined) {
         const trial = new Parser(source, undefined, 'math', track && ((element, omml) => '<' + element + '>' + omml + '</' + element + '>'));
         trial.escapesAsText = () => false;
-        // With the number Word holds for its \tag, whose \% is a bare %
+        // With the number Word holds for its \tag
         trial.numbered = this.numbered;
         asText = holdsLatexText(trial.numberedEquation(trial.parseExpression(false)));
       }
@@ -774,11 +766,11 @@ class Parser {
     return this.numbered && this.tagged;
   }
 
-  /** Whether `cmd`, an escape, exports in math as its character (see
-   *  MATH_ESCAPES), or as written, backslash included */
+  /** Whether a single-character escape exports in math as its character.
+   *  Import always escapes Word's $ and visible % (see escapeDollars and
+   *  literalBackslashesIn in omml.ts), even where the text holds LaTeX. */
   private escapeAsCharacter(cmd: string): boolean {
-    if (!MATH_ESCAPES.has(cmd)) return false;
-    if (cmd === '\\$') return true;
+    if (cmd === '\\$' || cmd === '\\%') return true;
     return !(ROW_ESCAPES.has(cmd) && this.inEquationArray()) && !this.escapesAsText();
   }
 
@@ -989,14 +981,12 @@ class Parser {
       return onlyWhitespace ? change.replace(/^<w:(?:ins|del)\b/, open => open + WHITESPACE_CHANGE_MARK) : change;
     }
 
-    // In math, \$, \{, \}, \_, \# and \& alone, which is how import writes
-    // Word's characters there (see escapeDollars and escapeReserved in
-    // omml.ts), as LaTeX shows them, but where Word's text holds LaTeX (see
-    // escapesAsText) and, for \# and \&, in a row of an equation array (see
-    // inEquationArray); the others export as written, as before
-    const escaped = this.mode !== 'math' || this.escapeAsCharacter(cmd) ? TEXT_ESCAPES.get(cmd) : undefined;
+    // In math only the single-character escapes apply. Even where one
+    // keeps its backslash, it's valid LaTeX and gets no warning.
+    const escaped = TEXT_ESCAPES.get(cmd);
     if (escaped !== undefined) {
-      return makeRun(escaped);
+      if (this.mode !== 'math') return makeRun(escaped);
+      if (cmd.length === 2) return makeRun(this.escapeAsCharacter(cmd) ? escaped : cmd);
     }
 
     // Word's \, which import writes as \backslash in math (see
@@ -1263,11 +1253,7 @@ class Parser {
         return makeStyledRun('mod');
 
       default:
-        // Unsupported command - fallback. An escaped reserved character in
-        // math (\%, or \_ where the equation's Word text holds LaTeX) stays
-        // literal so it reads back unchanged; it is valid LaTeX, so it is not
-        // reported.
-        if (!(cmd.length === 2 && TEXT_ESCAPES.has(cmd))) this.onUnknownCommand?.(cmd);
+        this.onUnknownCommand?.(cmd);
         return makeRun(cmd);
     }
   }

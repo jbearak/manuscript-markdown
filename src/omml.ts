@@ -494,12 +494,10 @@ type RunContext = 'math' | 'name';
  *
  * - A function name is text with its symbols inline, as \operatorname{} allows.
  * - A bare run is math: symbols become commands, and ′ is ' at the base level
- *   and \prime in a script or limit (a raw ′ breaks pdflatex). Reserved
- *   characters stay as they are, since the export keeps math escapes such as
- *   \% and unknown commands as literal text, but for { } _ # &, which take a
- *   backslash where the equation holds no LaTeX (see escapeReserved), a
- *   visible % (see literalBackslashesIn), and a lone \ before a symbol
- *   written as a command, which is \backslash, as is one before what
+ *   and \prime in a script or limit (a raw ′ breaks pdflatex). A visible %
+ *   takes a backslash (see literalBackslashesIn), as do { } _ # & where
+ *   the equation holds no LaTeX (see escapeReserved). A lone \ before a
+ *   symbol written as a command is \backslash, as is one before what
  *   import writes after the run (see ommlChildrenToLatex).
  * - An upright run with spaces, apostrophes, or reserved characters is text
  *   (see textModeLatex): \mathrm{} drops spaces and reads ' as a prime.
@@ -633,8 +631,8 @@ function textEnd(latex: string, start: TextEnd): TextEnd {
  * it, as x\ and \α are \\ and \alpha, as before, and a \ before the run's
  * first character is ommlChildrenToLatex's to write. A \ in a comment is the
  * comment's text and stays. Export hides comments in runs of their own,
- * so a visible % with no \ before it was typed in Word. Write it as \%
- * or the next export would hide it and the rest of its line.
+ * so a visible % is always text. Write it as \% or the next export would
+ * hide it and the rest of its line. Older exports already wrote the \.
  */
 function literalBackslashesIn(text: string, start: TextEnd): string {
   if (!/[\\%]/.test(text)) return text;
