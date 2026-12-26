@@ -3509,6 +3509,7 @@ describe('Comments on an alert\'s label', () => {
     ['an alert whose text is on its marker\'s line', '> [!TIP] {==text==}' + C + ' more\n'],
     ['an alert in a list item', '- a\n\n  > [!WARNING]\n  > {==text==}' + C + ' more\n'],
     ['an alert whose text starts with formatting', '> [!NOTE]\n> {==**text**==}' + C + ' more\n'],
+    ['an alert whose label has a paragraph of its own', '> [!NOTE]\n>\n> {==After.==}' + C + '\n'],
     ['an alert with a comment that ends after its paragraph', '> [!NOTE]\n> {#1}text\n>\n> more{/1}\n> {#1>>@A (2024-01-15 10:30) | c<<}\n'],
   ])('starts a comment Word put on the label and the text of %s after the label', async (_name, md) => {
     // The range took in the label, which import kept as text before the
@@ -3549,6 +3550,18 @@ describe('Comments on an alert\'s label', () => {
     zip.file('word/document.xml', moved);
     return strip((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown);
   };
+
+  test('starts a comment on the label and a hidden block in the next paragraph at the block', async () => {
+    const md = '> [!NOTE]\n>\n> {#1}<!-- one -->{/1}\n> {#1>>@A (2024-01-15 10:30) | c<<}\n>\n> More.\n';
+    expect(await withLabelInRange(md, xml => xml)).toBe(md);
+    // A block with text between comments needs the range too, or the next
+    // export shows the whole line, including the Word comment, as text.
+    const block = await withLabelInRange(md, xml => xml.replace(/\u200B+&lt;!-- one --&gt;/, '\u200B\u200B\u200B&lt;!-- one --&gt; kept &lt;!-- two --&gt;'));
+    expect(block).toBe(md.replace('one', 'one kept two'));
+    // Also where a line of it would start a list, which import indents
+    const list = '> [!NOTE]\n>\n> {#1}<!-- TODO\n>     - Check sources\n> -->{/1}\n> {#1>>@A (2024-01-15 10:30) | c<<}\n';
+    expect(await withLabelInRange(list, xml => xml.replace(/ {4}(?=- Check)/, ''))).toBe(list);
+  });
 
   test.each([
     ['code line break', '<w:r><w:br/></w:r>', '<w:r><w:rPr><w:rStyle w:val="CodeChar"/></w:rPr><w:br/></w:r>', '{==**※ Note**\\\n> &#32;text==}'],
