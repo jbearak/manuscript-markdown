@@ -1267,7 +1267,7 @@ function resolveMdTables(content: string, text: { left: number }): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const { blocks, references } = extractTableBlocks(content);
+  const { blocks, literal: { references } } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
@@ -1342,13 +1342,17 @@ function literalLines(lines: string[], includeTables = false): LiteralLines {
     while (starts[line] < end) line++;
     return line;
   };
-  return { at, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
+  const holds = (line: number) => !!regionAt(starts[line], literalHtmlRegions)?.endsAtItsEnd;
+  return { at, holds, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
 interface LiteralLines {
   references?: Record<string, unknown>;
   at: (line: number) => Literal;
+  /** Whether a line is in an HTML block that only its end ends, as a <pre>'s,
+   *  of those export writes as text */
+  holds: (line: number) => boolean;
   inPlace: (line: number) => boolean;
   pipeTableEnd: (line: number) => number;
   pastHtmlTable: (line: number) => number;
@@ -1363,13 +1367,14 @@ interface TableBlock {
  *  blank line on each side of it. Else its own first blank line ends it to
  *  Markdown, which can read a fence in it after that as one that hides the
  *  tables after it, and one right under a line of HTML, as a </style>, is
- *  that line's block's. Up to one with no end. */
-function htmlTablesAsBlocks(content: string): string {
+ *  that line's block's. Up to one with no end, and none on a line that `holds`
+ *  says is a <pre>'s or a comment's text. */
+function htmlTablesAsBlocks(content: string, holds: (line: number) => boolean): string {
   if (!/<table/i.test(content)) return content;
   const lines = content.split('\n'), starts = computeLineStarts(content), out: string[] = [];
   const isText = (line: string | undefined) => /[^ \t]/.test(line ?? '');
   for (let i = 0; i < lines.length; i++) {
-    if (!/^ {0,3}<table(?=[\s>]|$)/i.test(lines[i])) {
+    if (!/^ {0,3}<table(?=[\s>]|$)/i.test(lines[i]) || holds(i)) {
       out.push(lines[i]);
       continue;
     }
@@ -1391,7 +1396,7 @@ function htmlTablesAsBlocks(content: string): string {
  * Scan markdown content and extract table blocks with their preceding directives.
  */
 function extractTableBlocks(content: string): TableBlocks {
-  const read = tableBlocksIn(content), joined = htmlTablesAsBlocks(content);
+  const read = tableBlocksIn(content), joined = htmlTablesAsBlocks(content, read.literal.holds);
   if (joined === content) return read;
   // Only where it finds more, as it can take one from after text that isn't a
   // table, as a commented-out <table>
@@ -1402,7 +1407,7 @@ function extractTableBlocks(content: string): TableBlocks {
 interface TableBlocks {
   blocks: TableBlock[];
   hasNonTableContent: boolean;
-  references?: Record<string, unknown>;
+  literal: LiteralLines;
 }
 
 function tableBlocksIn(content: string): TableBlocks {
@@ -1478,7 +1483,7 @@ function tableBlocksIn(content: string): TableBlocks {
     i++;
   }
 
-  return { blocks, references: literal.references, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
+  return { blocks, literal, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
 }
 
 /** Use the same table boundaries for the editor's diagnostic and the embed. */
