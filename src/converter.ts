@@ -12952,15 +12952,17 @@ function runsAfter(segment: ContentItem[], start: number, end: number): RunsAfte
     // but whose source export reads after them, on lines of its own (see
     // displayMathBlock), where a citation from a [ in them ends at a ] in it
     const display = segment[end];
-    // or a tag they leave open at a > in it
+    // or a tag they leave open at a > in it, but for a heading's, which goes
+    // after the heading
     const inParagraph = display?.type === 'math' && isInParagraphMath(display) ? display.latex : undefined;
     if (inParagraph !== undefined) readMath(inParagraph, text.length + 4, true);
     const marks = laterEqualsAfter.get(segment);
     let laterEquals = -1;
     for (let k = first; k < end; k++) if (marks?.has(k)) laterEquals = offsets[k + 1 - first];
     const index = indexText(text, new Set(offsets), bracketed, laterEquals, comments);
-    index.sourceTagEnd = inParagraph?.includes('>') ? text.length : sourceTagEnd;
-    if (inParagraph?.includes('>')) index.display = '\n' + MATH_FENCE + '\n' + inParagraph + '\n' + MATH_FENCE;
+    const endsTag = linesIn !== 'heading' && inParagraph?.includes('>');
+    index.sourceTagEnd = endsTag ? text.length : sourceTagEnd;
+    if (endsTag) index.display = '\n' + MATH_FENCE + '\n' + inParagraph + '\n' + MATH_FENCE;
     if (math[']']) index.math = { closers: math[']'], ats: math['@'] ?? [], openers: math['['] ?? [] };
     byEnd.set(end, cached = { length: segment.length, first, offsets, index, items: segment.slice(first, end) });
   }
