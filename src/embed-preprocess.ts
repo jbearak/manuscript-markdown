@@ -1,5 +1,5 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
-import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
+import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, marksIn, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
 import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
@@ -143,12 +143,20 @@ export interface EmbedOptions {
 
 /** What a document's embeds may still do: write `left` cells and line
  *  breaks, read `input` bytes (MAX_DOCUMENT_EMBED_INPUT where not given),
- *  and write `text` characters of Markdown and cell text (MAX_DOCUMENT_EMBED_TEXT) */
+ *  and write `text` characters of Markdown and cell text (MAX_DOCUMENT_EMBED_TEXT),
+ *  and `marks` characters as references (MAX_DOCUMENT_EMBED_MARKS) */
 export interface EmbedBudget {
   left: number;
   input?: number;
   text?: number;
+  marks?: number;
 }
+
+/** The most characters of a document's embeds that go as references (see
+ *  withoutMarks), each eight or more. A table with more than are left keeps
+ *  them as they are, as those of a file near MAX_DOCUMENT_EMBED_TEXT would
+ *  take more memory than there is */
+const MAX_DOCUMENT_EMBED_MARKS = 2_000_000;
 
 /** The most table cells and line breaks all of a document's embeds
  *  write. Each table embed may hold
@@ -396,7 +404,7 @@ function cellAttrs(cell: { colspan?: number; rowspan?: number }): string {
   if (source) {
     attrs += ' data-mm-kind="' + escapeHtml(source.kind) + '"';
     if (source.rawValue !== undefined) attrs += ' data-mm-raw="' + source.rawValue + '"';
-    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat) + '"';
+    if (source.sourceFormat) attrs += ' data-mm-format="' + escapeHtml(source.sourceFormat).replace(/[\r\n]/g, end => '&#' + end.charCodeAt(0) + ';') + '"';
   }
   return attrs;
 }
@@ -737,6 +745,143 @@ function changesAcrossSections(src: string, lines: string[], boundaries: FileBou
   return copied ? output.join('') + src.slice(copied) : src;
 }
 
+/** The first of `ranges`, in order, that `past` is true of, by its index */
+function firstFrom<T>(ranges: readonly T[], past: (range: T) => boolean): number {
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (past(ranges[mid])) high = mid; else low = mid + 1;
+  }
+  return low;
+}
+
+/** The lines of the assembled paper an embed's tables are on, and whether
+ *  they're in a note, a list or a quote */
+interface EmbeddedTables { line: number; lines: number; isInBlock: boolean }
+
+// Text that reads the same with a change around it as without, a part at a
+// time: words and punctuation, *emphasis*, [@citations], @labels and the
+// marks of notes
+const WORDS = String.raw`(?:[\p{L}\p{M}\p{N} .,;:!?'"()%/\u00A0\u00A7\u00B0\u00B1\u00D7\u2013\u2014\u2018\u2019\u201C\u201D\u2026\u2212\n]|(?<![-+])[-+](?![-+])|(?<= )[<>=](?=[ =\d.]))`;
+const CITED = String.raw`-?@[\p{L}\p{N}_](?:[\p{L}\p{N}_:.-]*[\p{L}\p{N}_])?`;
+const PLAIN_RE = new RegExp([
+  WORDS + '+',
+  String.raw`(?<![\p{L}\p{N}*_])(\*\*?|__?)(?=[\p{L}\p{N}])` + WORDS + String.raw`+(?<=[\p{L}\p{N}.%])\1(?![\p{L}\p{N}*_])`,
+  String.raw`\[(?:\^[\p{L}\p{N}_-]+|(?:[\p{L}., ]+ )?` + CITED + String.raw`(?:,[\p{L}\p{N}., –-]*)?(?:; ?` + CITED + String.raw`(?:,[\p{L}\p{N}., –-]*)?)*)\](?![([:{])`,
+  String.raw`(?<![\p{L}\p{N}.@])` + CITED,
+].join('|'), 'uy');
+/** A web address, which would take in a mark after it */
+const ADDRESS_RE = /:\/\/|www\.|(?<!\S)(?=\S*\p{L}\.\p{L})\S*\//iu;
+/** The most characters the credits of changes take where each goes on many
+ *  stretches of paragraphs */
+const MAX_COPIED_CREDITS = 4_000_000;
+function isPlain(text: string): boolean {
+  PLAIN_RE.lastIndex = 0;
+  while (PLAIN_RE.lastIndex < text.length) if (!PLAIN_RE.test(text)) return false;
+  return !ADDRESS_RE.test(text);
+}
+/** Whether Markdown reads `line` as a blank one, as it doesn't one with a
+ *  nonbreaking space alone, which goes on with a table's HTML */
+const isBlankLine = (line: string): boolean => !/[^ \t]/.test(line);
+/** A paragraph's line that could start another block, or a caption */
+const BLOCK_LINE_RE = /^(?:[ \t]|\d{1,9}[.)](?:\s|$)|[-+*:<>=](?:\s|$)|[-+=:<>]|table:)/i;
+
+/** Puts a tracked insertion or deletion over embedded tables on each stretch
+ *  of paragraphs around them, as it would turn a table's HTML into text. Only
+ *  where all of those are plain (see isPlain) in the body, outside any list
+ *  or quote, where each reads alone as in the change. Any other change, or
+ *  one over a section, goes as it is. Returns whether one over no section
+ *  does, but a comment. */
+function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundaries: FileBoundary[]): boolean {
+  if (!tables.length) return false;
+  // Each embed as a word, which the change can go on over
+  const words = lines.slice();
+  for (const { line, lines: count } of tables) words.fill('', line + 1, line + count)[line] = 'x';
+  const src = maskFrontmatter(words.join('\n')), state = { src, posMax: src.length }, starts = computeLineStarts(src);
+  const rows = src.split('\n');
+  const lineOf = (at: number) => firstFrom(starts, start => start > at) - 1;
+  const blank = rows.map(isBlankLine), isBlank = (line: number) => blank[line] ?? true;
+  // The first and last line of the stretch without a blank one each is in
+  const firstOf = new Int32Array(rows.length), lastOf = new Int32Array(rows.length);
+  for (let line = 0; line < rows.length; line++) firstOf[line] = line > 0 && !isBlank(line) && !isBlank(line - 1) ? firstOf[line - 1] : line;
+  for (let line = rows.length - 1; line >= 0; line--) lastOf[line] = line + 1 < rows.length && !isBlank(line) && !isBlank(line + 1) ? lastOf[line + 1] : line;
+  let isLeft = false, copied = 0;
+  for (const start of criticSpanStarts(src)) {
+    const span = criticSpanAt(state, start);
+    if (!span || !('contentStart' in span) || span.kind === 'comment') continue;
+    let first = lineOf(start), last = lineOf(span.contentEnd);
+    let table = firstFrom(tables, ({ line }) => line > first);
+    if (!(tables[table]?.line < last)) continue;
+    // Its paragraphs, whole, where a blank line it starts or ends on is one's
+    // edge
+    if (!isBlank(first - 1)) first = firstOf[first - 1];
+    if (!isBlank(last + 1)) last = lastOf[last + 1];
+    table = firstFrom(tables, ({ line }) => line >= first);
+    const boundary = boundaries[firstFrom(boundaries, ({ line }) => line > first)];
+    if (boundary && boundary.line <= last) {
+      // One the change isn't over, on the line after it
+      if (boundary.line > lineOf(span.contentEnd)) isLeft = true;
+      continue;
+    }
+    // The paragraphs, and those of each stretch between tables that have text
+    // in the change
+    const parts: { line: number; before: string; text: string; after: string }[] = [], stretches: (typeof parts)[] = [[]];
+    let allPlain = span.kind === 'addition' || span.kind === 'deletion';
+    for (let line = first; allPlain && line <= last; line++) {
+      if (tables[table]?.line === line) {
+        const next = line + tables[table].lines;
+        allPlain = !tables[table++].isInBlock && isBlank(line - 1) && isBlank(next);
+        line = next - 1;
+        stretches.push([]);
+        continue;
+      }
+      if (isBlank(line)) {
+        // Whose spaces and tabs, in the change, show where they are
+        allPlain = rows[line] === '';
+        continue;
+      }
+      const from = line;
+      line = lastOf[line];
+      if (tables[table]?.line <= line) {
+        allPlain = false;
+        break;
+      }
+      // A table's settings
+      if (rows.slice(from, line + 1).every(row => TABLE_DIRECTIVE_RE.test(row) && row.search(/--!?>/) === row.trimEnd().length - 3)) {
+        stretches.push([]);
+        continue;
+      }
+      // To its text's end, past a tab, which shows there in a change
+      const at = starts[from], end = starts[line] + rows[line].replace(/(?<! ) +$/, '').length;
+      const opens = start >= at, closes = span.contentEnd < end;
+      const before = opens ? src.slice(at, start) : '', after = closes ? src.slice(span.end, end) : '';
+      const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
+      // A mark on a line of its own beside the text, or beside nothing but a
+      // line end or a nonbreaking space, keeps those from the paragraph's
+      // edge, where they'd show, or not, without it
+      allPlain = [before, text, after].every(isPlain) && !/^[ \t]/.test(before) && !/^[-+=]|[-+=]$/.test(text)
+        && !(opens && /^[ \t]*\n/.test(text)) && !(closes && /\n[ \t]*$/.test(text))
+        && (/[^ \t\n]/.test(text) || !/^[ \t]*[^\S \t]|[^\S \t][ \t]*$/.test(whole))
+        && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
+      parts.push({ line: from, before, text, after });
+      if (/[^ \t\n]/.test(text)) stretches[stretches.length - 1].push(parts[parts.length - 1]);
+    }
+    const marked = stretches.filter(({ length }) => length > 0), closer = src.slice(span.contentEnd, span.end);
+    // One over tables alone has nowhere to go, and a long credit no room on
+    // each of many
+    copied += marked.length * closer.length;
+    if (allPlain && marked.length > 0 && copied <= MAX_COPIED_CREDITS) {
+      for (const stretch of marked) {
+        stretch[0].text = src.slice(start, span.contentStart) + stretch[0].text;
+        stretch[stretch.length - 1].text += closer;
+      }
+      for (const { line, before, text, after } of parts) (before + text + after).split('\n').forEach((row, k) => { lines[line + k] = row; });
+    }
+    else isLeft = true;
+  }
+  return isLeft;
+}
+
 function fileIdentity(path: string): string | undefined {
   let target: string | undefined;
   try {
@@ -761,7 +906,7 @@ function fileIdentity(path: string): string | undefined {
 export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolver, documentPath: string, startIdx = 0, options?: EmbedOptions): PreprocessEmbedsResult {
   const result: string[] = [];
   const sourceLines: number[] = [];
-  const boundaries: FileBoundary[] = [];
+  const boundaries: FileBoundary[] = [], tables: EmbeddedTables[] = [];
   const folderOf = (file: string) => relative(dirname(documentPath), dirname(file)).split(sep).join('/');
   const push = (line: string, from: number, folder?: string) => {
     if (folder) (folders ??= new Map()).set(result.length, folder);
@@ -820,7 +965,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       // A hidden marker is a block on its own, even without a blank
       // line. Preserve the parent’s original gaps between directives.
       const separate = !(full && options?.trackMarkdown);
-      if (separate && result.length && result[result.length - 1].trim() !== '') push('', from);
+      if (separate && result.length && !isBlankLine(result[result.length - 1])) push('', from);
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
@@ -863,7 +1008,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
           if (options?.trackMarkdown) tablePaths[index] = !isAbsolute(directive.path)
             ? posix.join(folder, directive.path.split(sep).join('/')) : '';
-          const { output, cells } = tagEmbeddedTables(normalizeNewlines(loaded.html), index, directive.path);
+          const { output, cells } = tagEmbeddedTables(MARKDOWN_FILE_RE.test(directive.path) ? loaded.html : asOneBlock(loaded.html), index, directive.path);
           if (cells > budget.left) {
             // None of this file's rendered text enters the document.
             budget.text = textBefore;
@@ -871,13 +1016,19 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             expanded = options?.forOtherTools ? options.forOtherTools.unread(comment.trim(), path, error) : errorHtml(error);
           } else {
             budget.left -= cells;
-            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path)) : output;
+            const left = budget.marks ?? MAX_DOCUMENT_EMBED_MARKS, marks = options?.forOtherTools ? 0 : marksIn(output, left);
+            if (marks <= left) budget.marks = left - marks;
+            // Not in the directives before a table, which is one block
+            expanded = options?.forOtherTools ? options.forOtherTools.table(output, result.slice(-20), resolver.resolveRelative(path, directive.path))
+              : marks > left ? output : output.split('\n\n').map(part => /^ {0,3}<!--/.test(part) ? part : withoutMarks(part)).join('\n\n');
           }
         }
         const tableFolder = 'html' in loaded && loaded.absolutePath ? folderOf(loaded.absolutePath) : undefined;
-        expanded.split('\n').forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
+        const lines = expanded.split('\n');
+        if ('html' in loaded && !options?.forOtherTools && expanded) tables.push({ line: result.length, lines: lines.length, isInBlock: prefix !== '' });
+        lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
-      if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
+      if (separate && i + 1 < lines.length && !isBlankLine(lines[i + 1]) && !isBlankLine(result[result.length - 1] ?? '')) push('', parentLine ?? i + 1);
     }
   };
   const source = normalizeNewlines(markdown);
@@ -885,6 +1036,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   for (const [label, owner] of noteOwners) owner.push(label);
   for (const label of duplicates) warnings.push('The paper defines [^' + label + '] more than once. Only the last definition is used.');
   sourceLines.push(lineCount(source));
+  if (changesAroundTables(result, tables, boundaries)) warnings.push('A tracked change or highlight over an embedded table shows the table\'s HTML in Word as text. End it before the table and start another after it.');
   let output = result.join('\n');
   if (options?.wordCount !== 'written') output = changesAcrossSections(output, result, boundaries, !!options?.trackMarkdown);
   // An initial thematic break from a section can look like YAML once
@@ -964,7 +1116,8 @@ export function markdownSectionsOf(markdown: string, documentPath: string, resol
 }
 
 function errorHtml(message: string): string {
-  return '<p><strong>' + escapeHtml(message) + '</strong></p>';
+  // On one line, as a table's name in the file can have more
+  return '<p><strong>' + escapeHtml(message.replace(/[\r\n]+/g, ' ')) + '</strong></p>';
 }
 
 export const EMBED_FORMATS: ReadonlySet<string> = new Set(['.csv', '.tsv', '.xlsx', '.md', '.qmd', '.dta', '.rds']);
@@ -1100,6 +1253,47 @@ function resolveDelimited(data: Uint8Array, delimiter: string, directive: EmbedD
   return renderHtmlTable(meta, text);
 }
 
+/** A table's HTML as one block (CommonMark §4.6), without its blank lines, as
+ *  written in the file, or as a cell's &#10;&#10; gives. Otherwise its tags show
+ *  as text, and a list in it takes in what's after it in the document. In a
+ *  cell's text, which a <pre> or a style shows as it is, those line ends are
+ *  references, which read as they do. Where its first two lines could be a pipe
+ *  table's, which is one before a block of HTML is, its first ends in its
+ *  <table tag, which has no pipe before it. */
+function asOneBlock(html: string): string {
+  const text = normalizeNewlines(html), cells = cellTextRanges(text);
+  let block = '', afterBlank = false, at = 0, cell = 0;
+  for (const line of text.split('\n')) {
+    const end = at - 1, blank = !/[^ \t]/.test(line);
+    at += line.length + 1;
+    while (cell < cells.length && cells[cell].end <= end) cell++;
+    if (block && cell < cells.length && cells[cell].start <= end && (blank || afterBlank)) {
+      block += '&#10;' + line;
+      afterBlank = blank;
+    } else if (!blank) {
+      block += (block ? '\n' : '') + line;
+      afterBlank = false;
+    }
+  }
+  const second = block.indexOf('\n') + 1;
+  return second > 0 && block.lastIndexOf('|', second - 1) !== -1 && /^[-:| \t]+$/.test(block.slice(second).split('\n', 1)[0]) ? block.replace(/^\s*<table(?=[ \t>])/i, '$&\n') : block;
+}
+
+/** Where the text of the cells of `html` starts and ends, out of its tags */
+function cellTextRanges(html: string): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  if (!/\n[ \t]*(?:\n|$)/.test(html)) return ranges;
+  let inCell = false;
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    const tag = piece.kind === 'tag' ? /^<(\/?)(?:(t[dh])|tr|table|thead|tbody|tfoot)(?=[\s/>])/i.exec(html.slice(at, piece.end)) : null;
+    if (tag) inCell = !tag[1] && !!tag[2];
+    else if (inCell && piece.kind === 'text') ranges.push({ start: at, end: piece.end });
+    at = piece.end;
+  }
+  return ranges;
+}
+
 /**
  * Resolve an embedded .md file by extracting table blocks (pipe, grid, HTML)
  * with their preceding table directives, converting all tables to HTML format
@@ -1129,7 +1323,7 @@ function resolveMdTables(content: string, text: { left: number }): string {
       if (block.directives.length > 0) {
         outputParts.push(block.directives.join('\n'));
       }
-      outputParts.push(html);
+      outputParts.push(asOneBlock(html));
     }
   }
 
