@@ -230,6 +230,8 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		// Which the browser reads, though Markdown ends the block at a blank line
 		['that starts in an HTML block', '<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
 		['that starts in an HTML block after a <!-- in a paragraph', 'p <!-- q\n\n<p>b</p>\n<!-- old\n\n' + env + '\n\n<hr>\n-->\n'],
+		['that starts in a <div>', '<div>\n<!-- old\n\n' + env + '\n\n-->\n</div>\n'],
+		['that starts in a list item', '- a\n\n  <!-- old\n\n' + env + '\n\n-->\n'],
 		['that starts after another on its line', '<!-- a --> <!--\n\n' + env + '\n\n<!-- c -->\n'],
 	])('leaves one alone in a comment %s', (_name, md) => {
 		expect(wrapBareLatexEnvironments(md)).toBe(md);
@@ -280,6 +282,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		// Whose fences would change how text elsewhere is read
 		['after a fence in code and one in text', 'Use `' + display + '` or ' + display + ' here.\n\nFirst.{++\nSecond.++}\n\n' + env],
 		// Which would take the note, the comment or the citation out of the paper
+		['with a no-break space alone on the line after it', env + '\n\u00a0'],
 		['with a note\'s mark in it', env.replace('x', 'x[^a]') + '\n\nSecond.[^b]\n\n[^a]: A note.\n[^b]: B note.'],
 		['with a comment\'s text in it', '{#n}Rate{/n}\n\n' + env.replace('x', 'x % {#n>>Check units.<<}')],
 		['with a citation in it', env.replace('x', 'x \\text{[@a]}')],

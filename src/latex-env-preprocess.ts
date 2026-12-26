@@ -399,12 +399,13 @@ function equationsHiddenByOpener(text: string, comments: readonly Zone[], notCom
 			if (unit.start <= start || inContainer.has(k)) continue;
 			const source = text.slice(unit.start, unit.end);
 			if (!/^[ \t]*\\begin\{/.test(source) || source.includes('$' + '$') || /\n[ \t]*\n|\[[\^@]|\{#|<<\}/.test(source)) continue;
-			// The line before it, and what's after its last line's end
+			// The line before it, and what's after its last line's end, blank to
+			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
-			if (/\S/.test(before) && !/^ {0,3}#{1,6}[ \t]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;
+			if (/[^ \t\n]/.test(before) && !/^ {0,3}#{1,6}[ \t]/.test(before) || !/^\n[ \t]*(?:\n|$)/.test(after)) continue;
 			const moved = (zone: Zone) => ({ start: unit.start + zone.start, end: unit.start + zone.end });
 			const [first] = bareEnvironments(source, (begin, end) => holdsEither(moved(begin), moved(end), notComments), []);
-			if (!first || /\S/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)) continue;
+			if (!first || /[^ \t\n]/.test(source.slice(0, first.start + first.indent) + source.slice(first.end)) || !previewEndsMathAt(source, first.start + first.indent, first.end)) continue;
 			hidden.push({ ...moved(first), indent: first.indent, contentStart: unit.start + first.contentStart, contentEnd: unit.start + first.contentEnd });
 		}
 	}
