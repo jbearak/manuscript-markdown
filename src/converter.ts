@@ -3214,7 +3214,7 @@ function joinHiddenComments(nodes: XmlNode[]): void {
         // Word may have split over several runs. A <!-- with none starts one
         // that a coauthor typed, or hid.
         const shown = parts.indexOf(''), all = (shown < 0 ? parts : parts.slice(0, shown)).join('');
-        const rest = /^\s*(?:\u200B*\s*<!--|\u200B+(?:!\[|<img\b))/i.test(all) ? '' : all.split(HIDDEN_START)[0];
+        const rest = /^\s*(?:<!--|\u2064)/.test(all) ? '' : all.split(HIDDEN_START_RE)[0].split(/\u200B+(?:\s*<!--|!\[|<img\b)/i)[0];
         // Enter leaves both halves the same style and list, and the comment's
         // end in the second. Hidden text without one doesn't show that it goes
         // on, so the next paragraph has to, and it's no split without that.
