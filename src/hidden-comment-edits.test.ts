@@ -133,9 +133,22 @@ describe('a hidden comment', () => {
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown + rest);
   });
 
-  test.each(['`<!-- ![S](s.png) -->`', '\\<!-- ![S](s.png) -->'])('over lines in a heading goes on one line after the same characters as text: %j', async text => {
+  test.each(['`<!-- ![S](s.png) -->`', '\\<!-- ![S](s.png) -->', '{>>Drop <!-- ![S](s.png) -->.<<}', '$<!-- ![S](s.png) -->$', '<!-->'])('over lines in a heading goes on one line after the same characters as text: %j', async text => {
     const { docx } = await convertMdToDocx('T ' + text + ' <!--\n![S](s.png)\n-->\n===\n');
     expect((await convertDocx(docx)).markdown).toBe('# T ' + text + ' <!-- ![S](s.png) -->\n');
+  });
+
+  test.each([
+    ['T.\n\n<!-- a -->![S](s.png)<!-- b -->\n', 'T.<!-- a  ![S](s.png)  b -->\n'], ['T.\n\n<!-- a\n\nb -->![S](s.png)<!-- c -->\n', 'T.<!-- a\nb  ![S](s.png)  c -->\n'],
+    ['T <!-->\n\n<!-- a\n\n![S](s.png)\n-->\n', 'T <!--><!-- a\n![S](s.png)\n-->\n'],
+  ])('in one block with an image or after an empty one stays hidden joined to text: %j', async (paper, markdown) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), xml = await zip.file('word/document.xml')!.async('string');
+    const joined = xml.replace(/<\/w:p><w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
+    // As a file exported before too, which has one zero-width space
+    for (const edited of [joined, joined.replace(/\u200B\u200B/g, '\u200B')]) {
+      zip.file('word/document.xml', edited);
+      expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown);
+    }
   });
 
   test('is found in time linear in the comments in code before it', async () => {

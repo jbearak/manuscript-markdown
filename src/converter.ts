@@ -6209,101 +6209,124 @@ function readHidden(markdown: string, after: string, inNote: boolean): { hidden:
  *  else `text` */
 function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false): string {
   const payloads = commentPayloads(items), written = payloads.join('');
-  // One line apiece without a mark in them, which inline Markdown reads
-  // wherever they go but at a line's start
-  if (!written || !/(?:^|\n)[ \t]*<!--/.test(text) && !/[\n{}$`~=+|]|--->/.test(written)) return text;
   const COMMENT = /<!--(?:-?>|[^]*?-->)/g, bare = (text: string) => text.replace(/\s+/g, '');
+  // One line apiece without a mark in them, which inline Markdown reads
+  // wherever they go but at a line's start, nor text between them
+  const holdsText = (payload: string) => payload.includes('-->') && /\S/.test(payload.replace(COMMENT, ''));
+  if (!written || !/(?:^|\n)[ \t]*<!--/.test(text) && !/[\n{}$`~=+|]|--->/.test(written) && !payloads.some(holdsText)) return text;
   // Each comment, or a run of them that was a block of its own with text
   // outside them, which the block hid, as one, as the runs hold them. Text
-  // outside others is as it was
-  const blocks = items.filter(item => item.type === 'html_comment').map(item => !!item.counted), holdsText = (payload: string) => payload.includes('-->') && /\S/.test(payload.replace(COMMENT, ''));
-  if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
+  // outside others is as it was, where they're all of their paragraph
+  const blocks = items.filter(item => item.type === 'html_comment').map(item => !!item.counted), isAlone = items.every(item => item.type === 'html_comment' || item.type === 'text' && item.text === '');
+  if (isAlone && payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
+  const closes = (payload: string) => payload.includes('-->', payload.lastIndexOf('<!--') + 4) || /<!---?>\s*$/.test(payload);
   const wanted = payloads.flatMap((payload, k) => holdsText(payload) ? [payload.trim()]
-    : k > 0 && !payloads[k - 1].includes('-->', payloads[k - 1].lastIndexOf('<!--') + 4) ? [] : payload.match(COMMENT) ?? [payload]);
+    : k > 0 && !closes(payloads[k - 1]) ? [] : payload.match(COMMENT) ?? [payload]);
   // And where it is in the text, which has them in order, some with their
-  // lines indented (see keepCommentInParagraph)
-  const bareText = bare(text), bareAt = new Uint32Array(text.length + 1), comments = wanted.map(bare);
-  for (let at = 0; at < text.length; at++) bareAt[at + 1] = bareAt[at] + (/\s/.test(text[at]) ? 0 : 1);
-  const placesPast = (isText: (at: number) => boolean) => {
-    const places: Array<{ start: number; end: number; bare: string }> = [];
-    for (let at = text.indexOf('<!--'), end = 0; at !== -1 && places.length < comments.length; at = text.indexOf('<!--', Math.max(at + 4, end))) {
-      const comment = comments[places.length];
-      if (!bareText.startsWith(comment, bareAt[at]) || isText(at)) continue;
-      for (end = Math.max(end, at); bareAt[end] - bareAt[at] < comment.length;) end++;
-      places.push({ start: at, end, bare: comment });
+  // lines indented (see keepCommentInParagraph): past the same characters in
+  // code or escaped, which are text, as those of a Word comment or an equation
+  // are, before it or after it, most on one line, where it isn't
+  type Place = { start: number; end: number; bare: string };
+  const code = text.includes('`') ? computeCodeRegions(text) : [], opens: number[] = [];
+  for (let at = text.indexOf('<!--'); at !== -1; at = text.indexOf('<!--', at + 4)) {
+    if (!isInsideCodeRegion(at, code) && !/(?<!\\)\\(?:\\\\)*$/.test(text.slice(Math.max(0, at - 100), at))) opens.push(at);
+  }
+  const placesBy = (lines: boolean, fromEnd: boolean): Place[] => {
+    const key = (text: string) => text.replace(/\s+/g, space => lines && space.includes('\n') ? '\n' : '');
+    const keyed = key(text), keyedAt = new Uint32Array(text.length + 1), comments = wanted.map(key);
+    for (let at = 0; at < text.length;) {
+      let end = at + 1;
+      if (/\s/.test(text[at])) while (end < text.length && /\s/.test(text[end])) end++;
+      keyedAt.fill(keyedAt[at] + key(text.slice(at, end)).length, at + 1, end + 1);
+      at = end;
     }
-    return places;
-  };
-  // Past the same characters in code or escaped, which are text, unless what's
-  // in the comments makes one look so
-  const code = text.includes('`') ? computeCodeRegions(text) : [];
-  let places = placesPast(at => isInsideCodeRegion(at, code) || /(?<!\\)\\(?:\\\\)*$/.test(text.slice(Math.max(0, at - 100), at)));
-  if (places.length < comments.length) places = placesPast(() => false);
-  // One Word split between two of its comments isn't there whole
-  if (places.length < comments.length || places.length === 0) return text;
-
-  const read = (form: string, after = 'z') => readHidden(write(placeRevisionHeaders(form)), after, inNote);
-  // The text with each comment as `inside` has what it holds, those that
-  // start it past the first thing it shows (`later`), before the comment
-  // after that or at its end, and what the comments then hold
-  const withInside = (inside: (text: string) => string, later = false): { form: string; hidden: string } | undefined => {
-    const parts: string[] = [];
-    let moved = '', hidden = '', shows = !later, from = 0;
-    places.forEach(({ start, end }, k) => {
-      const before = text.slice(from, start).replace(/^[ \t]*\n[ \t]*/, k > 0 ? '' : '$&')
-        .replace(/(?<!\\)((?:\\\\)*)\\\n([ \t]*)$/, (_match, backslashes: string, space: string) => backslashes + (space ? '\\\n' + space.replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;') : '<br>'))
-        .replace(/(?<![\\\n])\n[ \t\n]*$/, '');
-      const comment = text.slice(start, end), inner = comment.slice(4, -3);
-      const piece = /^<!---?>$/.test(comment) ? comment : '<!--' + inside(inner.includes('-->') ? inner.replace(/<!--|-->/g, ' ') : inner).replace(/-$/, '- ') + '-->';
-      hidden += piece;
-      shows ||= /[^ \t]/.test(before);
-      parts.push(before);
-      if (shows) parts.push(moved, piece);
-      else moved += piece;
-      if (shows) moved = '';
-      from = end;
-    });
-    const rest = text.slice(from).replace(/^[ \t]*\n[ \t]*/, '');
-    const end = withoutEnding(rest, '\\\n \t').length;
-    if (moved && end === 0 || later && !/^[ \t]*<!--/.test(text)) return undefined;
-    const form = parts.join('') + rest.slice(0, end) + moved + rest.slice(end);
-    // Not whitespace Word hides, in the first one's run, nor what keeps one
-    // in an alert's paragraph
-    return { form: keepParagraphWhitespace(items[0].type === 'html_comment' || form.startsWith('    ') ? form.replace(/^[ \t]+/, '') : form, true, false), hidden: bare(hidden) };
-  };
-  const insides = [
-    (text: string) => keepCommentInParagraph(text.replace(/\n(?:[ \t]*\n)+/g, '\n'), undefined, linePrefix),
-    (text: string) => text.replace(/\n[ \t\n]*/g, '\n' + linePrefix + '    '),
-    (text: string) => text.replace(/\n[ \t\n]*/g, ' '),
-    (text: string) => text.replace(/\n[ \t\n]*/g, ' ').replace(/\{(?=\S)|[$`]|[+\-=~<](?=\})/g, mark => mark + ' '),
-  ];
-  // What the paragraph shows, with nothing in its comments to show, and with
-  // a character of its own before one it starts with, after which neither
-  // the comment nor the text starts a block. A heading with nothing else in
-  // it shows nothing
-  const plain = read((/^[ \t]*<!--/.test(text) ? '\uE0F0 ' : '') + withInside(() => ' x ')!.form)?.shown.replace(/\0\w+\0\uE0F0(?=\0|$)|\uE0F0/, '');
-  const hides = (form: string, hidden: string, after?: string) => {
-    const found = read(form, after);
-    return !!found && found.hidden === hidden && (plain === undefined || found.shown === plain);
-  };
-  // Before a paragraph that ends any change one of them leaves open, as a
-  // later one can, but as the text is where no edit joined it to one
-  const closers = 'z ++} --} ~~} ==} <<}';
-  const joined = items.some(item => item.type === 'html_comment' && item.counted) && items.some(item => item.type !== 'html_comment');
-  if (hides(text, places.map(({ bare }) => bare).join(''), joined ? closers : 'z')) return text;
-  for (const after of [closers, 'z']) {
-    for (const inside of insides) {
-      for (const later of [false, true]) {
-        const written = withInside(inside, later);
-        if (!written) continue;
-        if (hides(written.form, written.hidden, after)) return written.form;
-        // With what its text starts with escaped, which starts a block there
-        const escaped = later ? written.form.replace(/^(\d{1,9}(?=[.)])|)(?=[!-%'-/:-@[\]-`{-~])/, '$1\\') : written.form;
-        if (escaped !== written.form && hides(escaped, written.hidden, after)) return escaped;
-      }
+    const places: Place[] = [];
+    for (const start of fromEnd ? [...opens].reverse() : opens) {
+      if (places.length === comments.length) break;
+      const k = fromEnd ? comments.length - places.length - 1 : places.length, beside = places[places.length - 1];
+      if (!fromEnd && beside && start < beside.end || !keyed.startsWith(comments[k], keyedAt[start])) continue;
+      let end = start;
+      while (keyedAt[end] - keyedAt[start] < comments[k].length) end++;
+      if (!fromEnd || !beside || end <= beside.start) places.push({ start, end, bare: bare(wanted[k]) });
     }
+    return fromEnd ? places.reverse() : places;
+  };
+  const tried = new Set<string>();
+  for (const [lines, fromEnd] of [[true, false], [true, true], [false, false], [false, true]]) {
+    const places = placesBy(lines, fromEnd), key = places.map(({ start, end }) => start + ':' + end).join();
+    // One Word split between two of its comments isn't there whole
+    if (places.length === 0 || places.length < wanted.length || tried.has(key)) continue;
+    tried.add(key);
+    const form = hiddenAt(places);
+    if (form !== undefined) return form;
   }
   return text;
+
+  /** The paragraph with its comments, at `places`, all hidden, or undefined */
+  function hiddenAt(places: readonly { start: number; end: number; bare: string }[]): string | undefined {
+    const read = (form: string, after = 'z') => readHidden(write(placeRevisionHeaders(form)), after, inNote);
+    // The text with each comment as `inside` has what it holds, those that
+    // start it past the first thing it shows (`later`), before the comment
+    // after that or at its end, and what the comments then hold
+    const withInside = (inside: (text: string) => string, later = false): { form: string; hidden: string } | undefined => {
+      const parts: string[] = [];
+      let moved = '', hidden = '', shows = !later, from = 0;
+      places.forEach(({ start, end }, k) => {
+        const before = text.slice(from, start).replace(/^[ \t]*\n[ \t]*/, k > 0 ? '' : '$&')
+          .replace(/(?<!\\)((?:\\\\)*)\\\n([ \t]*)$/, (_match, backslashes: string, space: string) => backslashes + (space ? '\\\n' + space.replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;') : '<br>'))
+          .replace(/(?<![\\\n])\n[ \t\n]*$/, '');
+        const comment = text.slice(start, end), inner = comment.slice(4, -3);
+        const piece = /^<!---?>$/.test(comment) ? comment : '<!--' + inside(inner.includes('-->') ? inner.replace(/<!--|-->/g, ' ') : inner).replace(/-$/, '- ') + '-->';
+        hidden += piece;
+        shows ||= /[^ \t]/.test(before);
+        parts.push(before);
+        if (shows) parts.push(moved, piece);
+        else moved += piece;
+        if (shows) moved = '';
+        from = end;
+      });
+      const rest = text.slice(from).replace(/^[ \t]*\n[ \t]*/, '');
+      const end = withoutEnding(rest, '\\\n \t').length;
+      if (moved && end === 0 || later && !/^[ \t]*<!--/.test(text)) return undefined;
+      const form = parts.join('') + rest.slice(0, end) + moved + rest.slice(end);
+      // Not whitespace Word hides, in the first one's run, nor what keeps one
+      // in an alert's paragraph
+      return { form: keepParagraphWhitespace(items[0].type === 'html_comment' || form.startsWith('    ') ? form.replace(/^[ \t]+/, '') : form, true, false), hidden: bare(hidden) };
+    };
+    const insides = [
+      (text: string) => keepCommentInParagraph(text.replace(/\n(?:[ \t]*\n)+/g, '\n'), undefined, linePrefix),
+      (text: string) => text.replace(/\n[ \t\n]*/g, '\n' + linePrefix + '    '),
+      (text: string) => text.replace(/\n[ \t\n]*/g, ' '),
+      (text: string) => text.replace(/\n[ \t\n]*/g, ' ').replace(/\{(?=\S)|[$`]|[+\-=~<](?=\})/g, mark => mark + ' '),
+    ];
+    // What the paragraph shows, with nothing in its comments to show, and with
+    // a character of its own before one it starts with, after which neither
+    // the comment nor the text starts a block. A heading with nothing else in
+    // it shows nothing
+    const plain = read((/^[ \t]*<!--/.test(text) ? '\uE0F0 ' : '') + withInside(() => ' x ')!.form)?.shown.replace(/\0\w+\0\uE0F0(?=\0|$)|\uE0F0/, '');
+    const hides = (form: string, hidden: string, after?: string) => {
+      const found = read(form, after);
+      return !!found && found.hidden === hidden && (plain === undefined || found.shown === plain);
+    };
+    // Before a paragraph that ends any change one of them leaves open, as a
+    // later one can, but as the text is where no edit joined it to one
+    const closers = 'z ++} --} ~~} ==} <<}';
+    const joined = items.some(item => item.type === 'html_comment' && item.counted) && items.some(item => item.type !== 'html_comment');
+    if (hides(text, places.map(({ bare }) => bare).join(''), joined ? closers : 'z')) return text;
+    for (const after of [closers, 'z']) {
+      for (const inside of insides) {
+        for (const later of [false, true]) {
+          const written = withInside(inside, later);
+          if (!written) continue;
+          if (hides(written.form, written.hidden, after)) return written.form;
+          // With what its text starts with escaped, which starts a block there
+          const escaped = later ? written.form.replace(/^(\d{1,9}(?=[.)])|)(?=[!-%'-/:-@[\]-`{-~])/, '$1\\') : written.form;
+          if (escaped !== written.form && hides(escaped, written.hidden, after)) return escaped;
+        }
+      }
+    }
+    return undefined;
+  }
 }
 
 /** The rest of the line after a line break that the hidden comment at
