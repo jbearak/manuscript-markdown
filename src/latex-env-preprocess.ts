@@ -388,14 +388,20 @@ function unusedPair(text: string): string | undefined {
 /** Whether the <!-- of `text` at a place, asked for in order, is text in the
  *  preview too, or a comment that ends in its own block: in no HTML block, of
  *  `htmlBlocks`, that goes on without its -->, nor after display math, an
- *  environment or a CriticMarkup mark in its lines, up to the blank line
- *  before them, each of which can start a block there that export reads
- *  otherwise, but in code */
+ *  environment or an end of a change over a blank line in its lines, up to
+ *  the blank line before them, but in code, each of which can start a block
+ *  there that export reads otherwise, nor the first of a line in a quote or
+ *  an item, which starts one there */
 function openersInText(text: string, htmlBlocks: readonly Zone[]): (at: number) => boolean {
 	const MARK = /\$\$|\\(?:begin|end)\{|\{(?:\+\+|--|~~|==|>>)|(?:\+\+|--|~~|==|<<)\}/g;
 	const blank = /\n[ \t]*(?=\n)/g;
-	let end = 0, firstMark = Infinity;
+	let end = 0, firstMark = Infinity, last = 0;
 	return at => {
+		// Where it's the first of its line, but for a quote's or an item's
+		// markers, from the one asked for before it
+		const before = text.slice(last, at), line = before.lastIndexOf('\n');
+		const startsLine = (line !== -1 || last === 0) && /^(?:[ \t>]|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))*$/.test(before.slice(line + 1));
+		last = at + 1;
 		const block = htmlBlocks[firstEndingAfter(htmlBlocks, at)];
 		if (block && block.start <= at) return text.slice(at, block.end).includes('-->');
 		if (at >= end) {
@@ -406,9 +412,18 @@ function openersInText(text: string, htmlBlocks: readonly Zone[]): (at: number) 
 				end = found ? found.index + found[0].length : text.length + 1;
 			}
 			const lines = text.slice(start, end), code = lines.includes('`') ? codeSpansIn(lines) : [];
-			firstMark = start + ([...lines.matchAll(MARK)].find(({ index }) => !isInsideCodeRegion(index, code))?.index ?? Infinity);
+			// The openers of changes, by the characters that end each
+			const opened = new Map<string, number[]>();
+			firstMark = Infinity;
+			for (const { index, 0: mark } of lines.matchAll(MARK)) {
+				if (isInsideCodeRegion(index, code)) continue;
+				const closer = mark.startsWith('{') ? mark === '{>>' ? '<<}' : mark.slice(1) + '}' : undefined;
+				if (closer) (opened.get(closer) ?? opened.set(closer, []).get(closer)!).push(start + index);
+				else if (!(mark.endsWith('}') && opened.get(mark)?.pop() !== undefined)) firstMark = Math.min(firstMark, start + index);
+			}
+			for (const [first] of opened.values()) if (first !== undefined) firstMark = Math.min(firstMark, first);
 		}
-		return firstMark > at;
+		return firstMark > at && (!startsLine || text.slice(at, end).includes('-->'));
 	};
 }
 
