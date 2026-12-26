@@ -739,6 +739,13 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('stays in its quote or list item above a table with settings', async () => {
+    const table = '\n\n<!-- table-font: Arial -->\n| a |\n| --- |\n| 1 |\n';
+    for (const before of ['> <!-- c -->', '> Q.\n>\n> <!-- c -->', '> <!-- landscape -->', '> <!-- embed: t.csv -->', '- <!-- c -->', '- a\n\n  <!-- c -->']) {
+      expect(await edited(before + table, undefined, xml => xml)).toBe(before + table);
+    }
+  });
+
   test('after thousands of empty hidden runs is read in time linear in them', async () => {
     const empty = '<w:r>' + HIDDEN + '<w:t/></w:r>', space = hidden(' '.repeat(32)), start = performance.now();
     for (const runs of [hidden('\u200B\u200B') + (space + empty).repeat(16_000) + hidden('<!-- c -->'), hidden('\u200B\u200B<!-- c -->') + '<w:r>' + HIDDEN + '<w:br/></w:r>' + (space + empty).repeat(16_000)]) {

@@ -15412,6 +15412,9 @@ function pushWithHoistedPrefix(output: string[], directivePrefix: string, body: 
     if (!isAuthorComment(prev.trim()) && !(/^\s*$/.test(prev) && scanIdx >= 2 && isAuthorComment(output[scanIdx - 2].trim()))) break;
     scanIdx--;
   }
+  // Not past one on a line that starts with other text, as a quote's > or a
+  // list item's indent, which the comment would leave
+  if (scanIdx > 0 && /[^\n]$/.test(output[scanIdx - 1]) && !/^\s*\n/.test(output[scanIdx] ?? '')) while (scanIdx < output.length && !output[scanIdx++].endsWith('\n'));
   const commentBlock = output.splice(scanIdx);
   const directives = directivePrefix.replace(/\n+$/, '');
   if (commentBlock.length === 0) {
