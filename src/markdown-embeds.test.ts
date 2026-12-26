@@ -968,7 +968,7 @@ test.each([
   ['with text that would define a link', '{++[95% CI]: 1.23\n\nEMBED\n\nC.++}'], ['with a note', '{++A.\n\nEMBED\n\n[^1]: N.++}'], ['with an address', '{++See https://example.org/a\n\nEMBED\n\nC.++}'], ['with one without its scheme', '{++See example.org/a\n\nEMBED\n\nC.++}'],
   ['with a plus sign before its closer', '{++A+\n\nEMBED\n\nC.++}'], ['with a caption', '{++A.\n\nEMBED\n\n: Cap {#tbl-a}++}'], ['with a hidden comment', '{++A.\n\n<!-- b -->\n\nEMBED\n\nC.++}'], ['with an equation', '{++A $x$.\n\nEMBED\n\nC.++}'],
   ['with a line of code', '{++A.\n\nEMBED\n\n    c++}'], ['in a quote', '> {++A.\n\nEMBED\n\nC.++}'], ['with a word before its citation\'s end', '{++[@a](b).\n\nEMBED\n\nC.++}'],
-  ['that is a substitution', '{~~A.\n\nEMBED\n\nC.~>d~~}'], ['that is a highlight', '{==A.\n\nEMBED\n\nC.==}{>>d<<}'],
+  ['in a note that it goes over', '{--A.\n\n[^r]: EMBED\n\nC--}'], ['that is a substitution', '{~~A.\n\nEMBED\n\nC.~>d~~}'], ['that is a highlight', '{==A.\n\nEMBED\n\nC.==}{>>d<<}'],
 ])('a tracked change over an embedded table %s stays as it is', (_what, source) => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
   const paper = source + ' End.\n';
@@ -976,6 +976,24 @@ test.each([
   expect(preprocessEmbedsTracked(paper.replace('EMBED', embed), { readFile: () => new TextEncoder().encode('h\n1\n'), resolveRelative: (_from, path) => path }, 'paper.md').warnings.join()).toContain('End it before the table');
   // But not another in the paper
   expect(expand(paper.replace('EMBED', embed) + '\n{++A.\n\n' + embed + '\n\nB.++}\n')).toEndWith('\n\n{++A.++}\n\n' + table.replace('"0"', '"1"') + '\n\n{++B.++}\n');
+});
+
+test('an embedded HTML table with a fence after a blank line in a <pre> doesn\'t hide the table after it', async () => {
+  const cell = '<table><tr><td><pre>```md\nFirst.\n\nSecond.\n```\n</pre></td></tr></table>', file = cell + '\n\n' + cell + '\n\n| Results |\n| --- |\n| 42 |\n';
+  const { export: exported, preview } = manuscript({ 't.md': file }), embed = '<!-- embed: t.md tables-only=true -->\n';
+  expect((await (await JSZip.loadAsync((await exported(embed)).docx)).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)).toHaveLength(3);
+  expect(preview(embed)).toContain('Results');
+});
+
+test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  const paper = (n: number) => '{++A.\n\n' + embed + '\n\n' + 'a.\n\n'.repeat(n) + 'b.++}{@' + 'x'.repeat(n) + '}\n';
+  expect(expand(paper(20_000))).toBe(paper(20_000).replace(embed, table));
+  expect(expand(paper(200))).toContain('{++a.++}{@xxx');
+});
+
+test('an embed with no table in it takes no change over it apart', () => {
+  expect(manuscript({ 't.md': 'No table.\n' }).expand('{++A.\n\n<!-- embed: t.md tables-only=true -->\n\nB.++}\n')).toBe('{++A.\n\n\n\nB.++}\n');
 });
 
 test('a tracked change over embedded tables is read in time linear in it', () => {
