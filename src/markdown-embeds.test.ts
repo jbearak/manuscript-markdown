@@ -966,7 +966,7 @@ test.each([
   ['alone', '{++\n\nEMBED\n\n++}'], ['with a list', '{++A.\n\nEMBED\n\n- b\n- c++}'], ['with a numbered line', '{++A\n2. b.\n\nEMBED\n\nC.++}'], ['with a table', '{++A.\n\nEMBED\n\n| a |\n| - |\n| 1 |++}'],
   ['in a list', '- A {++b.\n\n    C.\n\nEMBED\n\nd++}'], ['with a comment', '{++A.{>>b<<}\n\nEMBED\n\nC.++}'], ['with a comment on it', '{++A.\n\nEMBED\n\nC.++}{>>b<<}'], ['with a change in it', '{++A {--b--}.\n\nEMBED\n\nC.++}'],
   ['with text that would define a link', '{++[95% CI]: 1.23\n\nEMBED\n\nC.++}'], ['with a note', '{++A.\n\nEMBED\n\n[^1]: N.++}'], ['with an address', '{++See https://example.org/a\n\nEMBED\n\nC.++}'], ['with one without its scheme', '{++See example.org/a\n\nEMBED\n\nC.++}'],
-  ['with a plus sign before its closer', '{++A+\n\nEMBED\n\nC.++}'], ['with a caption', '{++A.\n\nEMBED\n\n: Cap {#tbl-a}++}'], ['with a hidden comment', '{++A.\n\n<!-- b -->\n\nEMBED\n\nC.++}'], ['with an equation', '{++A $x$.\n\nEMBED\n\nC.++}'],
+  ['with a plus sign before its closer', '{++A+\n\nEMBED\n\nC.++}'], ['with a caption', '{++A.\n\nEMBED\n\n: Cap {#tbl-a}++}'], ['with a hidden comment', '{++A.\n\n<!-- b -->\n\nEMBED\n\nC.++}'], ['with text and a comment after a setting', '{++A.\n\n<!-- table-font: Arial --> B. <!-- c -->\n\nEMBED\n\nC.++}'], ['with an equation', '{++A $x$.\n\nEMBED\n\nC.++}'],
   ['with a line of code', '{++A.\n\nEMBED\n\n    c++}'], ['in a quote', '> {++A.\n\nEMBED\n\nC.++}'], ['with a word before its citation\'s end', '{++[@a](b).\n\nEMBED\n\nC.++}'],
   ['in a note that it goes over', '{--A.\n\n[^r]: EMBED\n\nC--}'], ['that is a substitution', '{~~A.\n\nEMBED\n\nC.~>d~~}'], ['that is a highlight', '{==A.\n\nEMBED\n\nC.==}{>>d<<}'],
 ])('a tracked change over an embedded table %s stays as it is', (_what, source) => {
@@ -983,6 +983,21 @@ test('an embedded HTML table with a fence after a blank line in a <pre> doesn\'t
   const { export: exported, preview } = manuscript({ 't.md': file }), embed = '<!-- embed: t.md tables-only=true -->\n';
   expect((await (await JSZip.loadAsync((await exported(embed)).docx)).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)).toHaveLength(3);
   expect(preview(embed)).toContain('Results');
+});
+
+test('a tracked change over an embedded table keeps the YAML right before it and a line of a no-break space alone', async () => {
+  const { export: exported, expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
+  const paper = '---\ntitle: The report\nauthor: Jane\n---\n{++Costs rose.\n\n' + embed + '\n\nMore.++}\n';
+  expect(expand(paper)).toBe('---\ntitle: The report\nauthor: Jane\n---\n{++Costs rose.++}\n\n' + table + '\n\n{++More.++}\n');
+  expect((await convertDocx((await exported(paper)).docx)).markdown).toStartWith('---\ntitle: The report\nauthor: Jane\n---\n');
+  expect(expand('{++A.\n\n\u00a0\n\n' + embed + '\n\nB.++}\n')).toBe('{++A.++}\n\n{++\u00a0++}\n\n' + table + '\n\n{++B.++}\n');
+});
+
+test('an embedded file with many HTML tables with a blank line, or a fence after one, shows them all and the table after them', () => {
+  const file = '<table><tr><td><pre>Example\n\n```js\nalert(1)\n```</pre></td></tr></table>\n\n'.repeat(12) + '<table><tr><td>Rate A\n\nRate B</td></tr></table>\n| Results |\n| --- |\n| 42 |\n\n```html\n<table>\n\n```\n\n| Last |\n| --- |\n| 7 |\n';
+  const shown = manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n');
+  expect(shown.match(/<table/g)).toHaveLength(15);
+  for (const text of ['Rate B', 'Results', '42', 'Last']) expect(shown).toContain(text);
 });
 
 test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
