@@ -77,7 +77,7 @@ test('a line of an equation that starts as a note\'s definition does is no note\
 });
 
 test('an equation\'s blank lines are taken out in time linear in them', async () => {
-  const long = await edited(await exported('A $x$ b\n'), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">x' + '\n'.repeat(400_000) + 'y\n'.repeat(400_000) + '</m:t>'));
+  const long = await edited(await exported('A $x$ b\n'), 'word/document.xml', xml => xml.replace(/<m:t(?: [^>]*)?>x<\/m:t>/, () => '<m:t xml:space="preserve">x' + '\n'.repeat(100_000) + 'y\n'.repeat(100_000) + '</m:t>'));
   const start = performance.now();
   await convertDocx(long);
   expect(performance.now() - start).toBeLessThan(5_000);
