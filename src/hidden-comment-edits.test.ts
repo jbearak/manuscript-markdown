@@ -703,6 +703,12 @@ describe('a hidden comment', () => {
     for (const paper of ['- Protocol\n\n  <!-- draft --> ' + include + '\n- Analysis\n', 'Methods.\n\n' + include + '<br>\n\nResults.\n', '- Protocol\n\n  <!--\u00A0include: methods.md -->\n', '- ' + include + '\n\n  ' + include + '\n\n  <img src="flow.png">\n- Results\n', '> ' + include + '\n>\n> ' + include + '\n']) {
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
     }
+    // But one with another comment after it on its line is, or a style's around
+    // text, or one between two rules that start the paper
+    const check = '<!-- include: "methods.md" --> <!-- check -->', chart = '<!-- style: Abstract -->![Flow](flow.png)<!-- /style -->';
+    const apart = (xml: string) => xml.replace(/<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?((?:(?!<\/w:p>)[^])*&lt;!--(?:(?!<\/w:p>)[^])*)<\/w:p>(?:<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?<\/w:p>)?(<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?)/, '$2$1');
+    for (const block of [check, chart]) expect(await edited('A.\n\n- ' + block + '\n\nResults.\n', undefined, apart)).toBe('A.\n\n<!-- -->' + block + '\n\nResults.\n');
+    expect(await edited('****\n<!-- Cover -->\n\n**' + include + 'Methods.**\n\n---\n\nResults.\n', undefined, xml => xml)).toBe('---\n\n<!-- Cover -->\n\n<!-- -->' + include + '\n\n**Methods.**\n\n---\n\nResults.\n');
     // Nor does another trip add to one that has an empty comment before it
     for (const paper of ['- Item.\n\n  <!-- -->' + include + '\n\n  More.\n', '- Item.\n\n  <!-- was:\n  landscape --> <!-- landscape -->\n\n  More.\n', '<!-- -->' + include + '\n\nMore.\n']) expect(await edited(paper, undefined, xml => xml)).toBe(paper);
     // Nor is one that an image after it in its item kept from being one, joined

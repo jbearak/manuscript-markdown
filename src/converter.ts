@@ -17538,16 +17538,33 @@ function withInertDirectives(content: ContentItem[]): ContentItem[] {
  *  own out of the quote it was in, or left alone in its text */
 function withInertDirectivesApart(markdown: string): string {
   if (!markdown.includes(INERT_MARK)) return markdown;
-  const pieces = markdown.split(INERT_MARK), plain = pieces.join(''), embeds = new Set(documentEmbeds(plain).map(({ line }) => line));
-  let out = pieces[0], at = out.length, line = out.split('\n').length - 1;
-  for (const piece of pieces.slice(1)) {
-    // After its <!--
-    const start = at - 4, close = plain.indexOf('-->', at), lineStart = plain.lastIndexOf('\n', start - 1) + 1, lineEnd = close === -1 ? -1 : plain.indexOf('\n', close);
-    const isAlone = close !== -1 && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start)) && !/[^ \t]/.test(plain.slice(close + 3, lineEnd === -1 ? plain.length : lineEnd));
-    if (isAlone && (embeds.has(line) || directiveRest(plain.slice(start, close + 3)) !== undefined)) out = out.slice(0, -4) + '<!-- --><!--';
+  const pieces = markdown.split(INERT_MARK), plain = pieces.join('');
+  // After other text, as a rule that starts it is none of YAML's
+  const embeds = new Set(documentEmbeds('x\n\n' + plain).map(({ line }) => line - 2));
+  // Where the line of the text so far starts, and whether it has had one
+  let out = '', at = 0, line = 0, lineStart = 0, isFirst = true;
+  const add = (piece: string) => {
+    const lastEnd = piece.lastIndexOf('\n');
+    if (lastEnd !== -1) {
+      line += piece.split('\n').length - 1;
+      lineStart = at + lastEnd + 1;
+      isFirst = true;
+    }
     out += piece;
     at += piece.length;
-    line += piece.split('\n').length - 1;
+  };
+  add(pieces[0]);
+  for (const piece of pieces.slice(1)) {
+    // After its <!--
+    const start = at - 4;
+    if (isFirst && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start))) {
+      const close = plain.indexOf('-->', at), lineEnd = plain.indexOf('\n', Math.max(close, at));
+      // The whole line can be one, as a style's around text, or an include
+      // with another comment after it
+      if (embeds.has(line) || close !== -1 && directiveRest(plain.slice(start, lineEnd === -1 ? plain.length : lineEnd)) !== undefined) out = out.slice(0, -4) + '<!-- --><!--';
+    }
+    isFirst = false;
+    add(piece);
   }
   return out;
 }
