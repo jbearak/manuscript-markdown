@@ -6233,6 +6233,9 @@ function withoutCommentMarks(block: string): string {
   return parts.map((part, k) => (k < parts.length - 1 ? withoutEnding(part, ' ') : part).replace(k > 0 ? /^ +/ : /^/, '')).join(' ');
 }
 
+// A note's paragraph can start an HTML block after up to three spaces.
+const NOTE_COMMENT_INDENT = /^ {1,3}(?=<!--)/;
+
 /** Word hides the whole run, even text between comments, as a figure in a
  *  block someone moved into a table cell. Only a block export wrote that's
  *  still alone in its paragraph can keep that text outside the comments. */
@@ -6242,11 +6245,13 @@ function oneCommentEach(items: ContentItem[], place?: 'cell' | 'note'): void {
     if (item.type === 'table') for (const row of item.rows) for (const c of row.cells) for (const p of c.paragraphs) oneCommentEach(p, 'cell');
     if (item.type !== 'html_comment') return;
     const before = items[k - 1], para = before?.type === 'para' ? before : undefined;
+    const isAlone = place !== 'cell' && !para?.headingLevel && edge(before) && edge(items[k + 1]);
+    // Drop the block's hidden indent before a note writes it as &#32;.
+    if (isAlone && place === 'note') item.text = item.text.replace(NOTE_COMMENT_INDENT, '');
     // v2.1.0 hid blocks without marking them. The first --> ends the block on
     // its line. A leading space written as &#32; keeps the block from starting.
     const oldBlock = !item.isHeld && item.text.trimEnd().endsWith('-->') && item.text.indexOf('-->') > item.text.lastIndexOf('\n')
       && (item.text.startsWith('<!--') || place !== 'note' && !para?.listMeta);
-    const isAlone = place !== 'cell' && !para?.headingLevel && edge(before) && edge(items[k + 1]);
     if (isAlone && isHiddenBlock(item) || !hasTextOutsideComments(item.text)) return;
     if (isAlone && oldBlock) {
       // As one marked now, for what a tracked change or a Word comment puts on its line
@@ -21384,7 +21389,9 @@ function buildMarkdownOnce(
         const write = (text: string) => {
           const broken = (beforeMath ? text : text.replace(HARD_BREAK_AT_END, (_m, backslashes: string) => backslashes + '<br>'))
             .replace(HARD_BREAK_BEFORE_HIGHLIGHT_CLOSE_AT_END, (_m, backslashes: string, close: string) => backslashes + '<br>' + close);
-          const atStart = partStart === 0 || isMarkdownBlockEdge(bodyMerged[partStart - 1]);
+          // Keep a visible HTML block's indent with it, as in "  <!-- a --> x".
+          const indent = nextIndex === partStart + 1 && bodyMerged[partStart].type === 'text' && NOTE_COMMENT_INDENT.test(broken);
+          const atStart = !indent && (partStart === 0 || isMarkdownBlockEdge(bodyMerged[partStart - 1]));
           return beforeMath && /^[ \t]* $/.test(broken) ? keepParagraphWhitespace(broken.slice(0, -1), atStart, true) + ' '
             : beforeMath ? beforeParagraphMath(keepParagraphWhitespace(broken, atStart, true))
               : withoutEndSpaces(keepParagraphWhitespace(broken, atStart, true));

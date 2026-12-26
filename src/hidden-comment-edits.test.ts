@@ -526,11 +526,16 @@ describe('a hidden comment', () => {
   };
   const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200B)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
 
-  test('from v2.1.0 keeps its indent unless a space would expose the figure in a list item or note', async () => {
-    const block = '<!-- old --> ![O](gone.png) <!-- /old -->', indent = (xml: string) => xml.replace(/\u200B+(?=&lt;!-- old)/, '\u200B ');
+  test('from v2.1.0 keeps the figure between comments with an indent in a paragraph or note', async () => {
+    const block = '<!-- old --> ![O](gone.png) <!-- /old -->', indent = (xml: string) => withoutHiddenStarts(xml).replace(/\u200B+(?=&lt;!-- old)/, '\u200B ');
     expect(await edited(block + '\n', undefined, indent)).toBe(' ' + block + '\n');
     expect(await edited('- ' + block + '\n', undefined, indent)).toBe('- <!-- old ![O](gone.png) /old -->\n');
-    expect(await edited('N[^1]\n\n[^1]: ' + block + '\n', undefined, indent, 'word/footnotes.xml')).toBe('N[^1]\n\n[^1]: <!-- old ![O](gone.png) /old -->\n');
+    expect(await edited('N[^1]\n\n[^1]: ' + block + '\n', undefined, indent, 'word/footnotes.xml')).toBe('N[^1]\n\n[^1]: ' + block + '\n');
+  });
+
+  test('drops the hidden indent of a block in a note\'s first and later paragraphs', async () => {
+    const paper = 'N[^1]\n\n[^1]:   <!-- a --> x <!-- b -->\n\n     <!-- c -->\n\n      <!-- d --> text\n';
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe('N[^1]\n\n[^1]: <!-- a --> x <!-- b -->\n\n    <!-- c -->\n\n      <!-- d --> text\n');
   });
 
   test('in a block that Word moves into a cell keeps the figure between its comments hidden', async () => {
