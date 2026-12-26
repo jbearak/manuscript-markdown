@@ -5302,10 +5302,13 @@ function htmlInTableBlock(before: string, after: string, warnings: string[]): [b
   return undefined;
 }
 
+/** The start of an image, a chart or a video in HTML */
+const MEDIA_TAG_RE = /<(?:img|svg|picture|video|audio|iframe|object|embed)\b/i;
+
 /** Whether the HTML `before` or `after` a table has text out of its tags, or
  *  an image or a video, each side apart, as a tag one leaves open would take
  *  in the other's */
-const holdsText = (...sides: string[]): boolean => sides.some(html => /<(?:img|svg|picture|video|audio|iframe|object|embed)\b/i.test(html) || /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
+const holdsText = (...sides: string[]): boolean => sides.some(html => MEDIA_TAG_RE.test(html) || /[^\s<>/]/.test(html.replace(HTML_TAGS_RE, '')));
 
 /** The HTML that export stored with the tables of `mapping`, with text in it,
  *  that no table took (`used`), each as a warning: of one whose first row
@@ -14287,8 +14290,9 @@ const TABLE_BLOCK_ENDS_AT_MARKER_RE = /^[ \t]{0,3}(?:<(?:script|pre|style|textar
 function apartFromTable(before: string, after: string): (string | undefined)[] {
   const apart = [before, after].map(detachedTableHtml);
   if (!apart.includes(null)) return apart.map(html => html ?? undefined);
-  // One with text, in a comment too, as a table's source is, or an image
-  return [before, after].map(html => holdsText(html.replace(/<!--|--!?>/g, ' ')) ? tableHtmlComment(html) : undefined);
+  // One with text, in a comment too, as a table's source is, a web address in
+  // < and >, or an image
+  return [before, after].map(html => MEDIA_TAG_RE.test(html) || /\S/.test(html.replace(/<!--|--!?>/g, ' ').replace(/<(?![a-z][a-z\d+.-]+:)[/!?A-Za-z][^<>]*>/gi, '')) ? tableHtmlComment(html) : undefined);
 }
 
 /** The HTML around a table in its block as a comment, where it can't go as
