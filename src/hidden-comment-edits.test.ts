@@ -65,9 +65,15 @@ describe('a hidden comment', () => {
     expect(back.markdown).toBe('First.\n\nRates <!-- Check -->\n\n' + after + '\n\nLast.\n');
   });
 
-  test('that ended takes no heading that starts with a hidden space after it', async () => {
-    const heading = (xml: string) => xml.replace(/(<w:p(?: [^>]*)?><w:pPr><w:pStyle w:val="Heading1"\/>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)/, '$1' + hiddenRun(' '));
-    expect(await edited('Text.\n\n<!-- a -->\n\n# Head\n', undefined, heading)).toBe('Text.\n\n<!-- a -->\n\n# Head\n');
+  test.each([['', '# Head'], ['', '# <!-- b -->Head'], ['its end deleted, ', '# <!-- b -->Head']])('%stakes no heading that starts with a hidden space after it: %s', async (deleted, heading) => {
+    const space = (xml: string) => (deleted ? xml.replace('a --&gt;', 'a') : xml).replace(/(<w:pStyle w:val="Heading1"\/>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)/, '$1' + hiddenRun(' '));
+    expect(await edited('Text.\n\n<!-- a -->\n\n' + heading + '\n', undefined, space)).toMatch(new RegExp('^Text\\.\n\n<!-- a -->\n\n# ?' + heading.slice(1) + '\n$'));
+  });
+
+  test('keeps the hidden lines typed in it past an arrow, or between two of a block', async () => {
+    const typed = '</w:t></w:r></w:p><w:p>' + hiddenRun('(ask Ann)') + '</w:p><w:p><w:r>' + HIDDEN + '<w:t xml:space="preserve">', at = (xml: string) => xml.replace('source', 'source' + typed);
+    expect(await edited('Rates <!-- Phase I ---> Check source here --> fell.\n', undefined, at)).toBe('Rates <!-- Phase I ---> Check source\n(ask Ann)\n here --> fell.\n');
+    expect(await edited('<!-- a --> Check source here. <!-- b -->\n', undefined, at)).toBe('<!-- a Check source\n(ask Ann)\n here. b -->\n');
   });
 
   test('stops at a section break or its own end, even one split across runs', async () => {

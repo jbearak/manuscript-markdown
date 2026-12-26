@@ -3197,7 +3197,7 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       continue;
     }
     let read: ContentItem[] = [];
-    let mark: XmlNode[] | undefined, closed = false;
+    let mark: XmlNode[] | undefined, closed = false, between = '';
     for (let j = i; j < nodes.length; j++) {
       if (nodes[j]['#text'] !== undefined || Object.keys(nodes[j]).some(key => TABLE_SHOWS_NOTHING.has(key))) continue;
       const p = nodes[j]['w:p'];
@@ -3207,19 +3207,25 @@ function joinHiddenComments(nodes: XmlNode[]): void {
       const props = asXmlNodes(p.find(c => c['w:pPr'])?.['w:pPr']);
       const endsSection = props.some(c => c['w:sectPr']);
       if (j > i) {
-        if (!parts.length && !endsSection) continue;
-        if (!parts[0] || parts[0].startsWith(HIDDEN_START)) break;
-        const shown = parts.indexOf(''), rest = (shown < 0 ? parts : parts.slice(0, shown)).join('');
-        // A zero-width space can be the author's or start a new comment or
-        // picture, whose opening Word may have split over several runs. After
-        // a comment's end only what holds another's goes on, not a hidden space.
-        if (/^\u200B+(?:\s*<!--|!\[|<img\b)/i.test(rest) || closed && !rest.includes('-->')) break;
+        // Its hidden text up to what shows or a comment or picture of its own.
+        // A zero-width space can be the author's or start one, whose opening
+        // Word may have split over several runs.
+        const shown = parts.indexOf(''), all = (shown < 0 ? parts : parts.slice(0, shown)).join('');
+        const rest = /^\s*\u200B+(?:\s*<!--|!\[|<img\b)/i.test(all) ? '' : all.split(HIDDEN_START)[0];
+        // A hidden space doesn't show that it goes on, nor, after a comment's
+        // end, does text with no other, so the next paragraph has to.
+        if (!rest.trim() || closed && !rest.includes('-->')) {
+          if (shown >= 0 || rest !== all || endsSection) break;
+          between += '\n' + rest;
+          continue;
+        }
         while (i < j) {
           const next = nodes[++i];
           if (!next['w:p']) { first.push(next); continue; }
           pushAll(first, [{ 'w:r': [{ 'w:rPr': [{ 'w:vanish': [] }] }, { 'w:br': [] }] }, ...asXmlNodes(next['w:p']).filter(c => !c['w:pPr'])]);
-          readHiddenText('\n', read, comments);
         }
+        readHiddenText(between + '\n', read, comments);
+        between = '';
         mark = props.filter(c => c['w:rPr'] || c['w:sectPr']);
       }
       if (endsSection) break;
