@@ -739,6 +739,20 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('that would be a directive takes no file in once its list item\'s number or bullet is taken off', async () => {
+    for (const directive of ['include: methods.md', 'embed: sample.csv']) {
+      const item = '- Recruitment\n\n  <!-- ' + directive + ' -->\n\n  <img src="flow.svg">\n- Analysis\n';
+      expect(await edited(item, undefined, xml => xml)).toContain('\n  <!-- ' + directive + ' -->\n');
+      expect(await edited('Study design\n\n' + item, undefined, xml => xml.replace(/<w:numPr>[^]*?<\/w:numPr>/, ''))).toContain('\n<!-- --><!-- ' + directive + ' -->\n');
+    }
+  });
+
+  test('with a line break typed before it, after what it starts with, stays hidden', async () => {
+    const paper = '**<!-- check -->Results.** Mortality fell.\n', BREAK = '</w:t><w:br/><w:t xml:space="preserve">';
+    const unedited = await edited(paper, undefined, xml => xml);
+    for (const breaks of [BREAK, BREAK + ' ' + BREAK]) expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!-- check)/, marks => marks + breaks))).toBe(unedited);
+  });
+
   test('stays in its quote or list item above a table with settings', async () => {
     const table = '\n\n<!-- table-font: Arial -->\n| a |\n| --- |\n| 1 |\n';
     for (const before of ['> <!-- c -->', '> Q.\n>\n> <!-- c -->', '> <!-- landscape -->', '> <!-- embed: t.csv -->', '- <!-- c -->', '- a\n\n  <!-- c -->']) {

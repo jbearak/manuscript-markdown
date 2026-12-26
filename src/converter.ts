@@ -6751,9 +6751,12 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
   while (rest) {
     // With those before the word, but where they're more than one starts with,
     // so another payload's, whose text went
-    const payload = rest.replace(/^\u200B+/, ''), own = rest.length - payload.length, before: number = taken, spaces = own > 0 && before + own > 6 ? own : before + own;
+    let payload = rest.replace(/^\u200B+/, '');
+    const own = rest.length - payload.length, before: number = taken, spaces = own > 0 && before + own > 6 ? own : before + own;
     taken = 0;
     if (payload.trimStart().startsWith('<!--')) {
+      // A line break someone typed before it is none of the comment's
+      payload = payload.replace(/^\s*\n(?=[ \t]*<!--)/, '');
       const end = afterComment(payload, payload.indexOf('<!--') + 4, spaces > 1);
       const read = end === -1 ? payload : payload.slice(0, end), comment: Extract<ContentItem, { type: 'html_comment' }> = { type: 'html_comment', text: spaces > 1 ? zeroWidthSpacesHeld(read) : read, commentIds: new Set(activeComments), ...otherLineEnds ? { otherLineEnds: true as const } : {},
         // By how many ZWSPs it starts with (see generateRuns in md-to-docx.ts)
@@ -17527,19 +17530,20 @@ const INERT_MARK = '\u0013';
  *  over lines is a comment to export */
 const isDirective = (text: string): boolean => text.split('-->').some(part => directiveRest(part + '-->') !== undefined || !part.trim().includes('\n') && !!parseEmbedDirective(part + '-->'));
 
-/** `content` with a mark in each such comment. A file exported before doesn't
- *  say which they are, and one still alone in its paragraph of a list item goes
- *  as it was, as what kept it from being one, as a fence after it with no end,
- *  is the paper's to fix. */
+/** `content` with a mark in each such comment, and two in one still alone in
+ *  its paragraph of a list item. That goes as it was, as what kept it from
+ *  being one, as a fence after it with no end, is the paper's to fix, but where
+ *  its line is in no item any more. A file exported before doesn't say which
+ *  they are. */
 function withInertDirectives(content: ContentItem[]): ContentItem[] {
   let para: ParaItem | undefined, marked: ContentItem[] | undefined;
   content.forEach((item, k) => {
     if (item.type === 'para') para = item;
     if (item.type !== 'html_comment' || !item.isHeld || wasBlock(item) || !isDirective(item.text)) return;
     const next = content[k + 1];
-    if (item.asBlock && (para?.generatedListContinuation || para?.listContinuation) && content[k - 1] === para && (!next || isStructuralBoundaryItem(next))) return;
+    const inItem = item.asBlock && (para?.generatedListContinuation || para?.listContinuation) && content[k - 1] === para && (!next || isStructuralBoundaryItem(next));
     marked ??= content.slice();
-    marked[k] = { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK) };
+    marked[k] = { ...item, text: item.text.replace(/<!--/g, '<!--' + INERT_MARK.repeat(inItem ? 2 : 1)) };
   });
   return marked ?? content;
 }
@@ -17565,16 +17569,22 @@ function withInertDirectivesApart(markdown: string): string {
     at += piece.length;
   };
   add(pieces[0]);
+  let inItem = false;
   for (const piece of pieces.slice(1)) {
+    // Between two marks
+    if (piece === '') {
+      inItem = true;
+      continue;
+    }
     // After its <!--
     const start = at - 4;
-    if (isFirst && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start))) {
+    if (isFirst && (!inItem || start === lineStart) && /^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*)?$/.test(plain.slice(lineStart, start))) {
       const close = plain.indexOf('-->', at), lineEnd = plain.indexOf('\n', Math.max(close, at));
       // The whole line can be one, as a style's around text, or an include
       // with another comment after it
       if (embeds.has(line) || close !== -1 && directiveRest(plain.slice(start, lineEnd === -1 ? plain.length : lineEnd)) !== undefined) out += ' --><!--';
     }
-    isFirst = false;
+    isFirst = inItem = false;
     add(piece);
   }
   return out;
