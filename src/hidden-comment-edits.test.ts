@@ -7,6 +7,7 @@ import { convertMdToDocx } from './md-to-docx';
 // one in its hidden run, or join its paragraph to the one before. Import keeps
 // the comment, and the next export hides all of it.
 
+const MATH = '$' + '$';
 const HIDDEN = '<w:rPr><w:vanish/></w:rPr>';
 const lines = (text: string) => text.replace(/</g, '&lt;').replace(/>/g, '&gt;').split('\n').join('</w:t><w:br/><w:t xml:space="preserve">');
 const hidden = (text: string, before = '') => '<w:r>' + HIDDEN + before + '<w:t xml:space="preserve">\u200B' + lines(text) + '</w:t></w:r>';
@@ -51,6 +52,10 @@ describe('a hidden comment', () => {
     ['after a space, with a table in it', paragraph(shown(' ') + hidden('<!-- one\n\nb | c\n--|--\n-->') + shown('Text')), '&#32;<!-- one\nb | c\n    --|--\n-->Text', [' Text']],
     ['joined to a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n\n- two\nthree -->') + shown(' more') + '</w:p>', '# Text<!-- one - two three --> more', ['Text more']],
     ['after a paragraph break a tracked change deletes at a heading\'s end', '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + shown('Text') + '</w:p>' + paragraph(hidden('<!-- one\ntwo -->') + shown('Next')), '# Text{--\n\n--}<!-- one two -->Next', ['Text', 'Next']],
+    // Which inline Markdown reads on past
+    ['ending in three hyphens', paragraph(shown('Text') + hidden('<!--- one\ntwo --->')), 'Text<!--- one\ntwo - -->', ['Text']],
+    ['ending in three hyphens in a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n---->') + '</w:p>', '# Text<!-- one -- -->', ['Text']],
+    ['ending in five hyphens, which it does not', paragraph(shown('Text') + hidden('<!-- one\ntwo ----->')), 'Text<!-- one\ntwo ----->', ['Text']],
   ])('with a line end in it stays hidden %s', async (_what, xml, markdown, text) => {
     const back = await imported(xml);
     expect(back.markdown).toBe('First.\n\n' + markdown + '\n\nLast.\n');
@@ -269,6 +274,21 @@ describe('a hidden comment', () => {
     expect(back).toBe(markdown);
     const next = await (await JSZip.loadAsync((await convertMdToDocx(back)).docx)).file('word/document.xml')!.async('string');
     expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toMatch(/&lt;!--|--&gt;|\\/);
+  });
+
+  test.each([
+    // A change that starts in one comment and ends in another or in the text
+    'a <!-- {++b\n\nc --> d <!-- e++} --> f\n',
+    'a <!-- {==b\n\nc --> d ==} e\n',
+    'a <!-- {>>b\n\nc --> **d <<} e**\n',
+    '# a <!-- {++b --> d <!-- e++} -->\n',
+    '> a <!-- {++b\n>\n> c --> d <!-- e++} -->\n',
+    // On the line of an equation, where a line after it starts no block
+    MATH + '\nx\n' + MATH + '&#32;<!-- c\n2. d --> e\n',
+    '> ' + MATH + '\n> x\n> ' + MATH + '&#32;<!-- c\n> | d | --> e\n',
+    'x[^9]\n\n[^9]:\n\n    ' + MATH + '\n    x\n    ' + MATH + '&#32;<!-- c\n    2) d --> e\n',
+  ])('goes as it is where export hides it so, as in a paper no one edited: %j', async paper => {
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
   });
 
   test('over lines after a line break and spaces comes back the same', async () => {
