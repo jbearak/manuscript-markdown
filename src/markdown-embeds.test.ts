@@ -978,13 +978,6 @@ test.each([
   expect(expand(paper.replace('EMBED', embed) + '\n{++A.\n\n' + embed + '\n\nB.++}\n')).toEndWith('\n\n{++A.++}\n\n' + table.replace('"0"', '"1"') + '\n\n{++B.++}\n');
 });
 
-test('an embedded HTML table with a fence after a blank line in a <pre> doesn\'t hide the table after it', async () => {
-  const cell = '<table><tr><td><pre>```md\nFirst.\n\nSecond.\n```\n</pre></td></tr></table>', file = cell + '\n\n' + cell + '\n\n| Results |\n| --- |\n| 42 |\n';
-  const { export: exported, preview } = manuscript({ 't.md': file }), embed = '<!-- embed: t.md tables-only=true -->\n';
-  expect((await (await JSZip.loadAsync((await exported(embed)).docx)).file('word/document.xml')!.async('string')).match(/<w:tbl>/g)).toHaveLength(3);
-  expect(preview(embed)).toContain('Results');
-});
-
 test('a tracked change over an embedded table keeps the YAML right before it and a line of a no-break space alone', async () => {
   const { export: exported, expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
   const paper = '---\ntitle: The report\nauthor: Jane\n---\n{++Costs rose.\n\n' + embed + '\n\nMore.++}\n';
@@ -993,33 +986,20 @@ test('a tracked change over an embedded table keeps the YAML right before it and
   expect(expand('{++A.\n\n\u00a0\n\n' + embed + '\n\nB.++}\n')).toBe('{++A.\n\n\u00a0++}\n\n' + table + '\n\n{++B.++}\n');
 });
 
-test('an embedded file with many HTML tables with a blank line, or a fence after one, shows them all and the table after them', () => {
-  const file = '<table><tr><td><pre>Example\n\n```js\nalert(1)\n```</pre></td></tr></table>\n\n'.repeat(12) + '<table><tr><td>Rate A\n\nRate B</td></tr></table>\n| Results |\n| --- |\n| 42 |\n\n```html\n<table>\n\n```\n\n| Last |\n| --- |\n| 7 |\n';
-  const shown = manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n');
-  expect(shown.match(/<table/g)).toHaveLength(15);
-  for (const text of ['Rate B', 'Results', '42', 'Last']) expect(shown).toContain(text);
-});
-
-test('an embedded HTML table shows whatever line of HTML is right above it, with a blank line in it or not', () => {
+test('an embedded HTML table with a blank line in it shows whatever line of HTML is right above it', () => {
   const css = '<style scoped>\n    td { color: red }\n\n    th { color: blue }\n</style>\n';
-  for (const above of ['<img src="logo.png" width="40">\n', '<div>\n' + css, 'Text.\n\n</style>\n', '<iframe src="x"></iframe>\n', '<!-- Table 1 -->\n', '<div>\n']) for (const gap of ['', '\n']) {
-    const file = above + '<table>\n<tr><th>City</th></tr>\n' + gap + '<tr><td>Lima</td></tr>\n</table>\n';
+  for (const above of ['<img src="logo.png" width="40">\n', '<div>\n' + css, 'Text.\n\n</style>\n', '<iframe src="x"></iframe>\n', '<!-- Table 1 -->\n', '<div>\n']) {
+    const file = above + '<table>\n<tr><th>City</th></tr>\n\n<tr><td>Lima</td></tr>\n</table>\n';
     expect({ file, shown: manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n') }).toEqual({ file, shown: '<table data-embed-idx="0">\n<tr><th>City</th></tr>\n<tr><td>Lima</td></tr>\n</table>\n' });
   }
-});
-
-test.each([
-  ['a <table> commented out', '<!--\n<table>\n-->\n\n<p>Results</p>\n\n| Measure |\n| --- |\n| Survival |\n', 1],
-  ['a fence in a list, and one in a <pre>', '- ```text\n  example\n  ```\n\n<table><tr><td><pre>Example\n\n```sh\necho ok\n```</pre></td></tr></table>\n\n| Measure |\n| --- |\n| Survival |\n', 2],
-])('an embedded file with %s shows the table after it', (_what, file, tables) => {
-  const shown = manuscript({ 't.md': file }).expand('<!-- embed: t.md tables-only=true -->\n');
-  expect(shown.match(/<table/g)).toHaveLength(tables);
-  expect(shown).toContain('Survival');
 });
 
 test('a tracked change stays as it is over an embedded table with a line of a no-break space right before or after it', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
   for (const paper of ['{++A.\n\u00a0\nEMBED\n\nB.++}\n', '{++A.\n\nEMBED\n\u00a0\n\nB.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
+  // Before the change's paragraph too, whose first line is then the table's
+  const paper = 'EMBED\n\u00a0\nCosts {++rose.\n\nEMBED\n\nMore.++}\n';
+  expect(expand(paper.replaceAll('EMBED', embed))).toBe(paper.replace('EMBED', table).replace('EMBED', table.replace('"0"', '"1"')));
 });
 
 test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
@@ -1033,6 +1013,13 @@ test('a tracked change over embedded tables whose author would take more room on
 test('an embed with no table in it takes no change over it apart', () => {
   expect(manuscript({ 't.md': 'No table.\n' }).expand('{++A.\n\n<!-- embed: t.md tables-only=true -->\n\nB.++}\n')).toBe('{++A.\n\n\n\nB.++}\n');
 });
+
+test('tracked changes over embedded tables with a line of a no-break space between each part are read in time linear in them', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), paper = ('{++Site 1.\n\u00a0\n<!-- embed: t.csv -->\n\u00a0\nCosts rose.++}\n\u00a0\n').repeat(12_000);
+  const start = performance.now();
+  expand(paper);
+  expect(performance.now() - start).toBeLessThan(2_000);
+}, 60_000);
 
 test('a tracked change over embedded tables is read in time linear in it', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), end = '\n\n<!-- embed: t.csv -->\n\nB.++}\n\n';

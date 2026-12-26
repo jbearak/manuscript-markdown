@@ -1,4 +1,3 @@
-import { pushAll } from './arrays';
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
@@ -791,6 +790,10 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
   const rows = src.split('\n');
   const lineOf = (at: number) => firstFrom(starts, start => start > at) - 1;
   const isBlank = (line: number) => !/[^ \t]/.test(rows[line] ?? '');
+  // The first and last line of the stretch without a blank one each is in
+  const firstOf = new Int32Array(rows.length), lastOf = new Int32Array(rows.length);
+  for (let line = 0; line < rows.length; line++) firstOf[line] = line > 0 && !isBlank(line) && !isBlank(line - 1) ? firstOf[line - 1] : line;
+  for (let line = rows.length - 1; line >= 0; line--) lastOf[line] = line + 1 < rows.length && !isBlank(line) && !isBlank(line + 1) ? lastOf[line + 1] : line;
   let isLeft = false, copied = 0;
   for (const start of criticSpanStarts(src)) {
     const span = criticSpanAt(state, start);
@@ -798,8 +801,11 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
     let first = lineOf(start), last = lineOf(span.contentEnd);
     let table = firstFrom(tables, ({ line }) => line > first);
     if (!(tables[table]?.line < last)) continue;
-    while (!isBlank(first - 1)) first--;
-    while (!isBlank(last + 1)) last++;
+    // Its paragraphs, whole, where a blank line it starts or ends on is one's
+    // edge
+    if (!isBlank(first - 1)) first = firstOf[first - 1];
+    if (!isBlank(last + 1)) last = lastOf[last + 1];
+    table = firstFrom(tables, ({ line }) => line >= first);
     const boundary = boundaries[firstFrom(boundaries, ({ line }) => line > first)];
     if (boundary && boundary.line <= last) continue;
     // The paragraphs, and those of each stretch between tables that have text
@@ -817,7 +823,11 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
       }
       if (isBlank(line)) continue;
       const from = line;
-      while (!isBlank(line + 1)) line++;
+      line = lastOf[line];
+      if (tables[table]?.line <= line) {
+        allPlain = false;
+        break;
+      }
       // A table's settings
       if (rows.slice(from, line + 1).every(row => TABLE_DIRECTIVE_RE.test(row) && row.indexOf('-->') === row.trimEnd().length - 3)) {
         stretches.push([]);
@@ -827,7 +837,7 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
       const opens = start >= at, closes = span.contentEnd < end;
       const before = opens ? src.slice(at, start) : '', after = closes ? src.slice(span.end, end) : '';
       const text = src.slice(opens ? span.contentStart : at, closes ? span.contentEnd : end), whole = before + text + after;
-      allPlain = !(tables[table]?.line <= line) && [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
+      allPlain = [before, text, after].every(isPlain) && !/^[-+=]|[-+=]$/.test(text)
         && !(opens ? whole.replace(/^[ \t\n]+/, '') : whole).split('\n').some(row => BLOCK_LINE_RE.test(row));
       parts.push({ line: from, before, text, after });
       if (/[^ \t\n]/.test(text)) stretches[stretches.length - 1].push(parts[parts.length - 1]);
@@ -1267,7 +1277,7 @@ function resolveMdTables(content: string, text: { left: number }): string {
   // Phase 1: Extract table blocks and their preceding directives.
   // A "block" is a sequence of: optional directives, optional blank lines,
   // then a table (pipe, grid, or HTML). Non-table content is discarded.
-  const { blocks, literal: { references } } = extractTableBlocks(content);
+  const { blocks, references } = extractTableBlocks(content);
   if (blocks.length === 0) return '';
 
   // Phase 2: Convert each block's table content to HTML.
@@ -1342,17 +1352,13 @@ function literalLines(lines: string[], includeTables = false): LiteralLines {
     while (starts[line] < end) line++;
     return line;
   };
-  const holds = (line: number) => !!regionAt(starts[line], literalHtmlRegions)?.endsAtItsEnd;
-  return { at, holds, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
+  return { at, pipeTableEnd, pastHtmlTable, references: regions.linkDefinitions, inPlace: line => endsListInPlace(starts[line], starts[line] + lines[line].length, regions) };
 }
 
 type Literal = 'code' | 'alone' | 'within' | 'table' | undefined;
 interface LiteralLines {
   references?: Record<string, unknown>;
   at: (line: number) => Literal;
-  /** Whether a line is in an HTML block that only its end ends, as a <pre>'s,
-   *  of those export writes as text */
-  holds: (line: number) => boolean;
   inPlace: (line: number) => boolean;
   pipeTableEnd: (line: number) => number;
   pastHtmlTable: (line: number) => number;
@@ -1363,54 +1369,10 @@ interface TableBlock {
   tableLines: string[];
 }
 
-/** `content` with each HTML table in it as one block (see asOneBlock), and a
- *  blank line on each side of it. Else its own first blank line ends it to
- *  Markdown, which can read a fence in it after that as one that hides the
- *  tables after it, and one right under a line of HTML, as a </style>, is
- *  that line's block's. Up to one with no end, and none on a line that `holds`
- *  says is a <pre>'s or a comment's text. */
-function htmlTablesAsBlocks(content: string, holds: (line: number) => boolean): string {
-  if (!/<table/i.test(content)) return content;
-  const lines = content.split('\n'), starts = computeLineStarts(content), out: string[] = [];
-  const isText = (line: string | undefined) => /[^ \t]/.test(line ?? '');
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^ {0,3}<table(?=[\s>]|$)/i.test(lines[i]) || holds(i)) {
-      out.push(lines[i]);
-      continue;
-    }
-    const end = htmlTableEnd(content, starts[i]);
-    if (end === undefined) {
-      pushAll(out, lines.slice(i));
-      break;
-    }
-    const from = i;
-    while (starts[i + 1] < end) i++;
-    if (isText(out[out.length - 1])) out.push('');
-    out.push(asOneBlock(lines.slice(from, i + 1).join('\n')));
-    if (isText(lines[i + 1])) out.push('');
-  }
-  return out.join('\n');
-}
-
 /**
  * Scan markdown content and extract table blocks with their preceding directives.
  */
-function extractTableBlocks(content: string): TableBlocks {
-  const read = tableBlocksIn(content), joined = htmlTablesAsBlocks(content, read.literal.holds);
-  if (joined === content) return read;
-  // Only where it finds more, as it can take one from after text that isn't a
-  // table, as a commented-out <table>
-  const readJoined = tableBlocksIn(joined);
-  return readJoined.blocks.length > read.blocks.length ? readJoined : read;
-}
-
-interface TableBlocks {
-  blocks: TableBlock[];
-  hasNonTableContent: boolean;
-  literal: LiteralLines;
-}
-
-function tableBlocksIn(content: string): TableBlocks {
+function extractTableBlocks(content: string): { blocks: TableBlock[]; hasNonTableContent: boolean; references?: Record<string, unknown> } {
   const lines = content.split('\n');
   const blocks: TableBlock[] = [];
   let pendingDirectives: string[] = [];
@@ -1483,7 +1445,7 @@ function tableBlocksIn(content: string): TableBlocks {
     i++;
   }
 
-  return { blocks, literal, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
+  return { blocks, references: literal.references, hasNonTableContent: hasNonTableContent || pendingDirectives.length > 0 };
 }
 
 /** Use the same table boundaries for the editor's diagnostic and the embed. */
