@@ -12158,9 +12158,10 @@ function keylessCitationRun(item: ContentItem): ContentItem {
  *  there has its [ escaped (see escapeBracketAfterCitation). Only where
  *  neither is changed or in a comment's range, nor the citation highlighted,
  *  whose delimiters mostly go between the two, and in whose spans an HTML
- *  comment is text, as it is in a code block, and in a paragraph that starts
- *  with a comment, which can make its line HTML. Nor before a link of its URL
- *  alone, which mostly goes without its [ (see bareLinkChoice). */
+ *  comment is text, as it is in a code block, and after a hidden comment in
+ *  its paragraph that can make its line HTML: one that starts it, but for a
+ *  heading, or that isn't one comment on one line. Nor before a link of its
+ *  URL alone, which mostly goes without its [ (see bareLinkChoice). */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
   // The citation right before the item, where it's such a one
@@ -12179,11 +12180,12 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
       }
     }
     const isEmpty = item.type === 'text' && item.text === '';
-    if (item.type === 'para') {
-      asText = !!item.isCodeBlock;
-      isFirst = !item.headingLevel;
-    } else if (isFirst && !isEmpty) {
-      asText ||= item.type === 'html_comment';
+    if (isMarkdownBlockEdge(item)) {
+      // Display math can go on in the paragraph
+      if (item.type !== 'math') asText = item.type === 'para' && !!item.isCodeBlock;
+      isFirst = item.type !== 'para' || !item.headingLevel;
+    } else if (!isEmpty) {
+      asText ||= item.type === 'html_comment' && (isFirst || item.text.includes('\n') || !isWholeComment(item.text));
       isFirst = false;
     }
     if (item.type === 'citation') {

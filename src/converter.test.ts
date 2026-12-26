@@ -11836,9 +11836,17 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     };
     const run = /<w:r>(?:(?!<w:r>)[^])*?<w:t(?: [^>]*)?>[^<]*(?:QQ|c --&gt;)[^<]*<\/w:t><\/w:r>/g;
     expect(await imported(xml.replace(run, text => text.includes('QQ') ? '' : text))).toBe('<!-- c -->[see @roe2019][x](https://e.org) e.');
+    // Nor after one over lines, after which the line can be HTML
+    expect(await imported(xml.replace(run, text => text.includes('QQ') ? text.includes('<w:t>QQ') ? text.replace('QQ', 'S') : '' : text.replace('c --&gt;', 'c</w:t><w:br/><w:br/><w:t>- d --&gt;')))).not.toContain('<!-- -->');
     const code = await imported(xml.replace(run, '').replace(/<w:p [^>]*>/, start => start + '<w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr>'));
     expect(code).toContain('```');
     expect(code).toContain('[see @roe2019][x](https://e.org) e.');
+  });
+
+  test('puts no comment before a link after one that starts a section', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('<!-- landscape -->\n\nQQ<!-- c -->[see @roe2019] QQ [x](https://e.org) e.\n\n<!-- /landscape -->\n\nB.\n', { bibtex })).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:r>(?:(?!<w:r>)[^])*?<w:t(?: [^>]*)?> ?QQ ?<\/w:t><\/w:r>/g, ''));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain('<!-- landscape -->\n\n<!-- c -->[see @roe2019][x](https://e.org) e.\n');
   });
 
   test('keeps a citation\'s field right after a link', async () => {
