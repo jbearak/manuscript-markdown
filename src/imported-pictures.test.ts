@@ -269,6 +269,16 @@ describe('an imported picture', () => {
       expect(again.warnings).toEqual([]);
     });
 
+    test('is saved with what comes after its end, as in a phone\'s HDR photo', async () => {
+      for (const [format, bytes] of [['png', PNG], ['gif', gif], ['jpg', jpg]] as const) {
+        const more = Buffer.concat([bytes, jpg]);
+        const back = await imported(await exported('![A](' + uri(more) + ')\n'));
+        expect(back.written).toEqual(['paper/m/image.' + format]);
+        expect(readFileSync(join(root, back.written[0])).equals(more)).toBe(true);
+        rmSync(join(root, back.written[0]));
+      }
+    });
+
     test('uses the section\'s own path, even in a note, and keeps changes and comments', async () => {
       const image = '![A](' + uri(PNG) + ')';
       put('paper/parts/s.md', 'In a section ' + image + '.[^n]\n\n[^n]: See ' + image + '.\n');

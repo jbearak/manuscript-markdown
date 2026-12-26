@@ -66,7 +66,8 @@ function imageSignature(data: Uint8Array): 'png' | 'jpg' | 'gif' | 'svg' | undef
 }
 
 /** A paste can end short. Before taking its data out of the paper, follow
- *  the file's structure to its end, without decoding any pixels. */
+ *  the file's structure to its end, without decoding any pixels. There can be
+ *  more after it, as the second picture of a phone's HDR photo. */
 export function pastedImageFormat(data: Buffer): string | undefined {
   const format = imageSignature(data);
   if (format === 'png') {
@@ -76,7 +77,7 @@ export function pastedImageFormat(data: Buffer): string | undefined {
       if (i === 8 && (type !== 'IHDR' || size !== 13)) return undefined;
       i += 12 + size; // length, type, contents and checksum
       if (type === 'IDAT' && size) pixels = true;
-      if (type === 'IEND') return pixels && !size && i === data.length ? format : undefined;
+      if (type === 'IEND') return pixels && !size && i <= data.length ? format : undefined;
     }
   } else if (format === 'jpg') {
     // Skip each segment, as a thumbnail in one can have its own end marker.
@@ -86,7 +87,7 @@ export function pastedImageFormat(data: Buffer): string | undefined {
       if (data[i] !== 0xff) return undefined;
       while (data[i] === 0xff) i++;
       const marker = data[i++];
-      if (marker === 0xd9) return frame && scan && i === data.length ? format : undefined;
+      if (marker === 0xd9) return frame && scan ? format : undefined;
       if (marker === 0 || marker === 1 || marker >= 0xd0 && marker <= 0xd7) continue;
       const size = i + 2 <= data.length ? data.readUInt16BE(i) : 0;
       if (size < 2) return undefined;
@@ -100,7 +101,7 @@ export function pastedImageFormat(data: Buffer): string | undefined {
     let frame = false;
     for (let i = 13 + palette(data[10]); i < data.length;) {
       const block = data[i++];
-      if (block === 0x3b) return frame && i === data.length ? format : undefined;
+      if (block === 0x3b) return frame ? format : undefined;
       if (block === 0x21) i++; // extension label
       else if (block === 0x2c) {
         i += 9 + palette(data[i + 8]) + 1; // descriptor, local palette, code size
