@@ -489,6 +489,8 @@ A bare environment in a quote, an alert or a list item is recognized at the star
 
 It stays as written where its paragraph has a line without the quote's `>` or the item's indent, where it runs past the paragraph, where it holds another `\begin`, as a nested environment, where text follows its `\end` on that line, where the next line is a lone HTML tag, a link definition, a list item or indented four spaces more, where its paragraph has a `*`, `_` or `~` outside its environments, a dollar sign that shows as text before it, or a line before it that ends in a backslash, in a quote in a list item in a quote, where it or another environment in its paragraph holds nothing its equation would show, as a `\label`, a `\notag` or a comment alone, or stays as written, or where a link, an image, a citation, a tag, a URL, a highlight or CriticMarkup comes before it in its paragraph. In a footnote's or an endnote's quote or list item, it stays as written.
 
+An opening `<!--` with no `-->` of its own, even one in code, as in "Use `` `<!--` `` for comments.", hides the bare environments between it and the next `-->` in the paper, so Word shows their LaTeX as text. Put `$$` around those equations.
+
 On round-trip through DOCX, bare environments are converted to the `$$`-wrapped form.
 
 ### Aligned equations (with `&` alignment points)
