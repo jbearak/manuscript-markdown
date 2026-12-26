@@ -497,6 +497,8 @@ function parseGridTable(lines: string[], sources?: GridRowSource[]): GridTableDa
   // The '=' separator marks all rows above it as header rows.
   const rows: Array<{ cells: string[]; header: boolean }> = [];
   let currentContent: GridLine[] = [];
+  // Those marked so far, from the first
+  let headers = 0;
 
   for (let li = 1; li < lines.length; li++) {
     const trimmed = lines[li].trim();
@@ -513,7 +515,9 @@ function parseGridTable(lines: string[], sources?: GridRowSource[]): GridTableDa
           // reads them, and aren't line breaks, but a backslash before them
           // ends its line in one
           const text = lineCells.map(cells => cells[col]).join('\n');
-          const trimmed = text.replace(/\n+$/, '');
+          let end = text.length;
+          while (text[end - 1] === '\n') end--;
+          const trimmed = text.slice(0, end);
           cells.push(trimmed !== text && /(?<!\\)(?:\\\\)*\\$/.test(trimmed) ? trimmed + '\n' : trimmed);
         }
         // header=false initially; we'll retroactively mark header rows below
@@ -521,9 +525,7 @@ function parseGridTable(lines: string[], sources?: GridRowSource[]): GridTableDa
       }
       // If this separator uses '=', all rows above it are header rows
       if (/=/.test(trimmed)) {
-        for (const row of rows) {
-          row.header = true;
-        }
+        for (; headers < rows.length; headers++) rows[headers].header = true;
       }
       currentContent = [];
     } else if (trimmed.startsWith('|') && trimmed.endsWith('|')) {

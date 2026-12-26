@@ -33,15 +33,15 @@ import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
-import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, preprocessGridTables, readGridTableCells, type TableAlign } from './grid-table-preprocess';
+import { getDisplayWidth as displayWidthOf, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
 import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
 import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
-import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, holdsDirective, holdsTable, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
-import { bibliographyHash, escapeOtherIncludes, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
+import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
+import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
 import { htmlTagEnd, isWholeComment } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
@@ -563,11 +563,9 @@ const COMMENT_OR_AUTOLINK_AT = /<(?:[!?]|[A-Za-z][A-Za-z\d+.-]{1,31}:[!-;=?-\uFF
  * Text that's inline, as a grid table cell's, which export reads as one
  * paragraph's text whatever its lines start with, has no HTML block. Where
  * `tags` is given, it gets the start and end of each element's start or
- * end tag the pass reads. Of the lines that start an HTML block, those are
- * in it whose spaces or tabs, as references, keep the line's comment in the
- * paragraph, with one over lines only where `overLines`.
+ * end tag the pass reads.
  */
-function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[number, number]>, overLines = true): number[] {
+function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[number, number]>): number[] {
   const starts: number[] = [];
   // Each closer's offset from its last search, -1 for none
   const closers = new Map<string, number>();
@@ -640,20 +638,19 @@ function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[numbe
   const html = !inline && text.includes('<') ? computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions : [];
   if (html.length === 0) return starts;
   const blockStarts = new Set(html.map(region => region.start));
-  return starts.filter(start => !isInsideCodeRegion(start, html) || blockStarts.has(start) && commentAfterIndent(text, start, overLines));
+  return starts.filter(start => !isInsideCodeRegion(start, html) || blockStarts.has(start) && commentAfterIndent(text, start));
 }
 
 /** Whether the line at `start` in `text` is spaces or tabs, then an HTML
- *  comment that ends on that line, as inline Markdown reads one, or, where
- *  `overLines`, over lines that go on in a paragraph */
-function commentAfterIndent(text: string, start: number, overLines: boolean): boolean {
+ *  comment that ends on that line, as inline Markdown reads one */
+function commentAfterIndent(text: string, start: number): boolean {
   const indent = /[ \t]+/y;
   indent.lastIndex = start;
   if (!indent.test(text) || !text.startsWith('<!--', indent.lastIndex)) return false;
   const end = htmlTagEnd(text, indent.lastIndex);
   if (end === -1) return false;
   const lineEnd = text.indexOf('\n', start);
-  return lineEnd === -1 || end <= lineEnd || overLines && readsAsParagraph('x' + text.slice(indent.lastIndex, end));
+  return lineEnd === -1 || end <= lineEnd;
 }
 
 /**
@@ -5986,11 +5983,9 @@ function trailingBreakOf(before: string, piece: string, after: string): Trailing
  *  the hidden runs outside them, as the x of <!-- a -->x<!-- b -->, which a
  *  block that starts and ends with a comment hides, but a paragraph shows.
  *  A comment with a blank line in it stays in its block, which keeps it
- *  hidden, as does one with a line that would start a block, and it goes
- *  there as it is (`block`), not as in a paragraph (see
- *  keepCommentInParagraph), but on one line in a heading. Where text goes on
- *  after it, whose line the block would show it on, it goes after the <br>
- *  without its blank lines (see keepCommentHidden). A list item's or quote's
+ *  hidden, as does one with a line that would start a block, and one in a
+ *  heading over lines, and it goes there as it is (`block`), not as in a
+ *  paragraph (see keepCommentInParagraph). A list item's or quote's
  *  prefixes on the lines after change none of that, as its paragraph reads
  *  as one does alone. A table's cell keeps the break, which it writes as
  *  its cells take one, and which starts no block there, but the comments at
@@ -6007,28 +6002,20 @@ function trailingBreakOf(before: string, piece: string, after: string): Trailing
  *  at any paragraph's end, where a \ would be text, and each starts after
  *  a blank line. The index of the last item they hold is returned, and
  *  true. */
-function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, opts: InlineRangeOpts | undefined, comment: string, rest: (blankLines: boolean) => RestOfLine, block = comment,
+function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, opts: InlineRangeOpts | undefined, comment: string, rest: () => { line: string; raw: string; payloads: string[]; last: number }, block = comment,
   blocks?: () => { text: string; through: number } | undefined): [string, number, boolean | undefined] {
   if (!trailing || trailing.after !== out) return [out + comment, -1, undefined];
-  const { line, raw, payloads, last, shown } = rest(true);
+  const { line, raw, payloads, last } = rest();
   if (opts?.cell) return [out + payloads[0], last, undefined];
   // The spaces and tabs the line starts with, which go as references,
   // after which no block starts (see lineStartsAfterBreaks)
-  if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw, false, undefined, false).includes(3)) return [out + comment, -1, undefined];
-  const inLine = (line: string, payloads: string[]) => readsCommentsInline((opts?.heading ? '# ' : '') + 'x<br>' + line, payloads, false, opts?.heading) && !/\S/.test(outsideComments(payloads.join('')));
-  if (inLine(line, payloads) || opts?.heading && inLine(changesOnOneLine(line), payloads.map(changesOnOneLine))) return [trailing.before + '<br>' + payloads[0], last, undefined];
-  const forms = opts?.forms;
-  // One of several comments that ends in ---> goes on the line with them, as
-  // a block with one in it isn't read back (see readsAsWord)
-  const held = forms && !((shown || payloads.length > 1) && line.includes('--->')) && blocks?.();
-  if (!forms || !held) {
-    const joined = (shown || payloads.length > 1) && /\n|--->/.test(line) ? rest(false) : undefined;
-    // The blank lines left are a CriticMarkup span's, which export reads as one
-    const asRead = (text: string) => text.replace(/\n(?:[ \t]*\n)+/g, '\n');
-    if (joined && inLine(asRead(joined.line), joined.payloads.map(asRead))) return [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined];
-    // The block holds its blank lines, but where the line shows something
-    return [out + (shown || opts?.heading || !/^ {0,3}<!--/.test(raw) ? keepCommentHidden(block, opts?.heading) : block), -1, undefined];
+  if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw).includes(3)) return [out + comment, -1, undefined];
+  if (readsCommentsInline((opts?.heading ? '# ' : '') + 'x<br>' + line, payloads, false, opts?.heading) && !/\S/.test(outsideComments(payloads.join('')))) {
+    return [trailing.before + '<br>' + payloads[0], last, undefined];
   }
+  const forms = opts?.forms;
+  const held = forms && blocks?.();
+  if (!forms || !held) return [out + block, -1, undefined];
   forms.used = true;
   return [trailing.before + '<br>\n\n' + held.text, held.through, true];
 }
@@ -6128,10 +6115,9 @@ function withoutSpaceAtLineStart(text: string, payloads: string[]): { text: stri
 }
 
 /** The Markdown of each hidden comment's run in `items`, in order, as
- *  rendering writes it in a paragraph's text, or a table cell's (`cell`),
- *  with those it had to write otherwise (see RenderedRange) */
-function commentPayloads(items: ContentItem[], cell = false, written?: ReadonlyMap<ContentItem, string>): string[] {
-  return items.flatMap((item, k) => item.type === 'html_comment' ? [written?.get(item) ?? markdownComment(item.text, items[k + 1]?.type === 'html_comment', cell)] : []);
+ *  rendering writes it in a paragraph's text, or a table cell's (`cell`) */
+function commentPayloads(items: ContentItem[], cell = false): string[] {
+  return items.flatMap((item, k) => item.type === 'html_comment' ? [markdownComment(item.text, items[k + 1]?.type === 'html_comment', cell)] : []);
 }
 
 /** `text`, the text of a paragraph, a heading, a note or a table cell,
@@ -6169,9 +6155,142 @@ function withoutLeadingCommentSpace(text: string, payloads: string[], reads: (te
   return inline.text !== text && inline.text.split('\n').length === text.split('\n').length && reads(inline.text, inline.payloads) ? inline.text : text;
 }
 
-/** The rest of a line, as lineAfterBreak reads it, and whether it shows
- *  anything (`shown`) */
-interface RestOfLine { line: string; raw: string; payloads: string[]; last: number; shown: boolean }
+/** The Markdown of a list's items before a line `columns` in, which has it
+ *  in the last of them */
+function listItemOf(columns: number): string {
+  let items = '', column = 0;
+  for (; columns > column; ) {
+    // As wide as one item's marker is, but for the last
+    const width = columns - column > 11 ? 4 : columns - column;
+    items += ' '.repeat(column) + (width < 3 ? '- ' : '1'.repeat(width - 2) + '. ') + 'x\n\n';
+    column += width;
+  }
+  return items;
+}
+
+/** What export reads of a paragraph as `markdown` has it, with what's before
+ *  it on its lines, as a quote's >: the text of its hidden comments, and all
+ *  that shows, both without whitespace. Undefined where an embed runs in it,
+ *  a note's definition in it goes from the body, or it goes on in the
+ *  paragraph `after` it */
+function readHidden(markdown: string, after: string, inNote: boolean): { hidden: string; shown: string } | undefined {
+  if (HAS_EMBED.test(markdown) && documentEmbeds(markdown).length > 0) return undefined;
+  if (!inNote && markdown.includes('[^') && extractFootnoteDefinitions(markdown).definitions.size > 0) return undefined;
+  const tokens = parseMd(markdown + '\n\n' + after + '\n', [], false, undefined, undefined, undefined, inNote), last = tokens.pop();
+  if (last?.type !== 'paragraph' || last.runs.some(run => run.type !== 'text') || last.runs.map(run => run.text).join('') !== after) return undefined;
+  let hidden = '', shown = '';
+  for (const { type, runs, rows } of tokens) {
+    let text = '';
+    for (const run of rows ? rows.flatMap(row => row.cells.flatMap(cell => cell.runs)) : runs) {
+      if (run.type === 'html_comment') hidden += run.text;
+      else if (run.type === 'text') text += run.text;
+      else if (run.type !== 'softbreak') text += '\0' + run.type + run.text;
+    }
+    if (/\S/.test(text)) shown += (type === 'paragraph' ? '' : '\0' + type) + text;
+  }
+  return { hidden: hidden.replace(/\s+/g, ''), shown: shown.replace(/\s+/g, '') };
+}
+
+/** A paragraph's Markdown, `text`, with the hidden comments of its `items`
+ *  as they are where export hides them all in it, as it does those of a
+ *  paper no one edited, which it wrote. An edit in Word can join one to text
+ *  that has export show it: its blank line ends the paragraph, one of its
+ *  lines starts a list, or the paragraph starts with it, which Markdown
+ *  reads as an HTML block. Then each goes without its blank lines, or with
+ *  each line indented past what starts a block, by four spaces after
+ *  `linePrefix`, or on one line, or with a space after each mark in it that
+ *  CriticMarkup or math would read. A --> after another hyphen, which inline
+ *  Markdown would read on past, gets a space before it, a line break before
+ *  a comment is a <br>, as one at a line's start starts a block, and those
+ *  that start the paragraph go to its end, where it shows them else. Each
+ *  form is read as export reads it, with `write`, which gives the
+ *  paragraph's lines what's before them, so none is a guess, and shows what
+ *  the paragraph does with an x in each comment. The first form export hides
+ *  them all in is it, or else `text` */
+function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false): string {
+  const payloads = commentPayloads(items);
+  if (payloads.length === 0) return text;
+  // Each comment, and where it is in the text, which has them in order, some
+  // with their lines indented (see keepCommentInParagraph)
+  const written = payloads.join(''), comments = written.match(/<!--(?:-?>|[^]*?-->)/g) ?? [];
+  // Text the runs hold outside them, which a block of comments hides
+  if (/\S/.test(written.replace(/<!--(?:-?>|[^]*?-->)/g, ''))) return text;
+  // One line apiece without a mark in them, which inline Markdown reads
+  // wherever they go but at a line's start
+  if (!/(?:^|\n)[ \t]*<!--/.test(text) && !/[\n{}$`~=+|]|--->/.test(written)) return text;
+  const bare = (text: string) => text.replace(/\s+/g, ''), bareComments = comments.map(bare);
+  const places: Array<[number, number]> = [];
+  // The text without whitespace, and where each character of the text is in it
+  const bareText = bare(text), bareAt = new Uint32Array(text.length + 1);
+  for (let at = 0; at < text.length; at++) bareAt[at + 1] = bareAt[at] + (/\s/.test(text[at]) ? 0 : 1);
+  for (let at = text.indexOf('<!--'), close = 0; at !== -1 && places.length < comments.length;) {
+    const empty = /^-?>/.exec(text.slice(at + 4, at + 6));
+    if (!empty && close < at + 4) close = text.indexOf('-->', at + 4);
+    if (!empty && close === -1) break;
+    const end = empty ? at + 4 + empty[0].length : close + 3, comment = bareComments[places.length];
+    const found = bareAt[end] - bareAt[at] === comment.length && bareText.startsWith(comment, bareAt[at]);
+    if (found) places.push([at, end]);
+    at = text.indexOf('<!--', found ? end : at + 4);
+  }
+  // One Word split between two of its comments isn't there whole
+  if (places.length < comments.length || places.length === 0) return text;
+
+  const read = (form: string, after: string) => readHidden(write(placeRevisionHeaders(form)), after, inNote);
+  const expected = bareComments.join('');
+  // The text with each comment as `inside` has what it holds, those that
+  // start it past the first thing it shows (`later`), before the comment
+  // after that or at its end
+  const withInside = (inside: (text: string) => string, later = false): string | undefined => {
+    const parts: string[] = [];
+    let moved = '', shows = !later, from = 0;
+    places.forEach(([start, stop], k) => {
+      const before = text.slice(from, start).replace(/^[ \t]*\n[ \t]*/, k > 0 ? '' : '$&')
+        .replace(/(?<!\\)((?:\\\\)*)\\\n([ \t]*)$/, (_match, backslashes: string, space: string) => backslashes + (space ? '\\\n' + space.replace(/[ \t]/g, c => c === ' ' ? '&#32;' : '&#9;') : '<br>'))
+        .replace(/(?<![\\\n])\n[ \t\n]*$/, '');
+      const comment = text.slice(start, stop);
+      const piece = /^<!---?>$/.test(comment) ? comment : '<!--' + inside(comment.slice(4, -3)).replace(/-$/, '- ') + '-->';
+      shows ||= /[^ \t]/.test(before);
+      parts.push(before);
+      if (shows) parts.push(moved, piece);
+      else moved += piece;
+      if (shows) moved = '';
+      from = stop;
+    });
+    const rest = text.slice(from).replace(/^[ \t]*\n[ \t]*/, '');
+    const end = withoutEnding(rest, '\\\n \t').length;
+    if (moved && end === 0 || later && !/^[ \t]*<!--/.test(text)) return undefined;
+    const form = parts.join('') + rest.slice(0, end) + moved + rest.slice(end);
+    // Not whitespace Word hides, in the first one's run, nor what keeps one
+    // in an alert's paragraph
+    return keepParagraphWhitespace(items[0].type === 'html_comment' || form.startsWith('    ') ? form.replace(/^[ \t]+/, '') : form, true, false);
+  };
+  const insides = [
+    (text: string) => keepCommentInParagraph(text.replace(/\n(?:[ \t]*\n)+/g, '\n'), undefined, linePrefix),
+    (text: string) => text.replace(/\n[ \t\n]*/g, '\n' + linePrefix + '    '),
+    (text: string) => text.replace(/\n[ \t\n]*/g, ' '),
+    (text: string) => text.replace(/\n[ \t\n]*/g, ' ').replace(/\{(?=\S)|[$`]|[+\-=~<](?=\})/g, mark => mark + ' '),
+  ];
+  // What the paragraph shows, with nothing in its comments to show
+  const plain = read(withInside(() => ' x ', true) ?? withInside(() => ' x ')!, 'z')?.shown;
+  const hides = (form: string, after: string) => {
+    const found = read(form, after);
+    return !!found && found.hidden === expected && (plain === undefined || found.shown === plain);
+  };
+  // Before a paragraph that ends any change one of them leaves open, as a
+  // later one can, but as the text is where no edit joined it to one
+  const closers = 'z ++} --} ~~} ==} <<}';
+  const joined = items.some(item => item.type === 'html_comment' && item.counted) && items.some(item => item.type !== 'html_comment');
+  if (hides(text, joined ? closers : 'z')) return text;
+  for (const after of [closers, 'z']) {
+    for (const inside of insides) {
+      for (const later of [false, true]) {
+        const form = withInside(inside, later);
+        if (form !== undefined && hides(form, after)) return form;
+      }
+    }
+  }
+  return text;
+}
 
 /** The rest of the line after a line break that the hidden comment at
  *  segment[i], before `end`, starts, as export would read it after a <br>:
@@ -6184,11 +6303,9 @@ interface RestOfLine { line: string; raw: string; payloads: string[]; last: numb
  *  whitespace outside them (see breakBeforeComment), and `last` is the
  *  index of the last of them. Those after it are as that left them, as it
  *  left them after text. The line with them all as it left them, as it's
- *  written after a \ and a line end, is `raw`. Without its comments' blank
- *  lines but with `blankLines`, nor a table's lines, and with each ended by
- *  itself (see keepCommentHidden and keepLinesInParagraph). Each item is read once or twice, for the one
- *  break before it */
-function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: string, opts: InlineRangeOpts | undefined, blankLines = true): RestOfLine {
+ *  written after a \ and a line end, is `raw`. Each item is read once, for
+ *  the one break before it */
+function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: string, listLinePrefix?: string): { line: string; raw: string; payloads: string[]; last: number } {
   const payloads: string[] = [];
   let line = '';
   let raw = '';
@@ -6198,11 +6315,8 @@ function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: s
   for (let k = i; k < end; k++) {
     const item = segment[k];
     if (item.type === 'html_comment') {
-      const inParagraph = k === i ? first
-        : keepCommentInParagraph(markdownComment(item.text, segment[k + 1]?.type === 'html_comment'), lineBeforeComment(segment, k), opts?.listLinePrefix);
-      const keptHidden = () => keepCommentHidden(inParagraph, opts?.heading, blankLines && segment[k + 1]?.type === 'html_comment');
-      const markdown = opts?.heading ? keptHidden()
-        : blankLines ? inParagraph : keepLinesInParagraph('x' + keptHidden(), opts?.listLinePrefix ?? '', 'quote').slice(1);
+      const markdown = k === i ? first
+        : keepCommentInParagraph(markdownComment(item.text, segment[k + 1]?.type === 'html_comment'), lineBeforeComment(segment, k), listLinePrefix);
       const payload = shown ? markdown : withoutSpaceOutsideComments(markdown);
       if (!shown) last = k;
       payloads.push(payload);
@@ -6223,7 +6337,7 @@ function lineAfterBreak(segment: ContentItem[], i: number, end: number, first: s
       shown ||= showsInline(item);
     }
   }
-  return { line, raw, payloads, last, shown };
+  return { line, raw, payloads, last };
 }
 
 /** Whether `item`, neither text nor a hidden comment, shows something on
@@ -6243,77 +6357,11 @@ interface HtmlBlock { open: boolean; closed: boolean; from: number }
 /** Whether a hidden comment after `out`, the Markdown before it, begins an
  *  HTML block, as one after up to three spaces or tabs at the start of its
  *  paragraph, which starts at `from`, does, but not in a heading or a
- *  table's cell, which hold only inline Markdown. Where the paragraph shows
- *  that whitespace, in its items `before` the comment, it writes it as a
- *  reference, but in a block (see `blockColumn`) where it shows nothing
- *  else but line breaks, `after` it. There the comments go as they are too,
- *  where inline Markdown reads them so, as those of a paper no one edited */
-function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | undefined, before: () => ContentItem[], after: () => ContentItem[]): boolean {
-  if (opts?.heading || opts?.cell || out.length - from > 3 || !/^[ \t]*$/.test(out.slice(from))) return false;
-  if (from > 0 || out === '' || !before().some(item => item.type === 'text' && item.text !== '')) return true;
-  const column = opts?.blockColumn, items = after();
-  // Not after a tab in a list item, though from its column that may be as
-  // short as a block's indent, as only a block after spaces takes the item's
-  // indent on its lines (see startsHtmlBlock)
-  return column !== undefined && columnAfter(' '.repeat(column) + out) - column <= 3 && !(opts?.listLinePrefix && out.includes('\t'))
-    && items.every(item => item.type === 'html_comment' || item.type === 'text' && /^(?:[ \t]|\\\n)*$/.test(item.text))
-    || readsAsTheyAre(items);
-}
-
-/** Whether what a paragraph holds from segment[start] goes on the line of the
- *  closing fence of its display math, where a comment starts no HTML block,
- *  as in a quote, a list item and a note, and where text goes on after it,
- *  but not in the body, where comments alone go in a block after it */
-function goesOnMathLine(segment: ContentItem[], start: number, opts: InlineRangeOpts | undefined): boolean {
-  const before = segment[start - 1];
-  return before?.type === 'math' && before.display && (opts?.nested !== false || goesOnFrom(segment, start, true));
-}
-
-/** `text` with the line ends of its CriticMarkup spans as spaces, as export
- *  reads each span as one */
-function changesOnOneLine(text: string): string {
-  let read = '', from = 0;
-  // Which it finds in no comment
-  for (const [start, end] of criticPayloadRanges(text.replace(/<!--/g, 'text')).sort(([a], [b]) => a - b)) {
-    if (start < from) continue;
-    read += text.slice(from, start) + text.slice(start, end).replace(/\n/g, ' ');
-    from = end;
-  }
-  return read + text.slice(from);
-}
-
-/** Whether inline Markdown reads the hidden comments of `items`, a
- *  paragraph's from the first on, or a `heading`'s, whole as they are, with
- *  an x for each word it shows. A CriticMarkup span can start in one and end
- *  in another, at an ==} or <<} of the text, which import doesn't escape, or
- *  with a tracked change or, but with IDs (`withIds`), a comment's range,
- *  whose closers import writes, and export reads the lines between as one */
-function readsAsTheyAre(items: ContentItem[], heading = false, withIds = false): boolean {
-  let text = heading ? '# x' : 'x';
-  const payloads: Array<[number, number]> = [];
-  const revisionOf = (item: ContentItem | undefined) => item && 'revision' in item ? item.revision : undefined;
-  const idsOf = (item: ContentItem | undefined) => !withIds && item && 'commentIds' in item && item.commentIds?.size ? [...item.commentIds].sort().join() : '';
-  // Whether a deletion and the insertion after it are a substitution
-  let substitutes = false;
-  for (const [k, item] of items.entries()) {
-    if (item.type === 'math' && item.display) break;
-    const revision = revisionOf(item), next = revisionOf(items[k + 1]), ids = idsOf(item);
-    if (ids && ids !== idsOf(items[k - 1])) text += '{==';
-    if (item.type === 'html_comment') {
-      const from = text.length;
-      text += markdownComment(item.text, items[k + 1]?.type === 'html_comment');
-      payloads.push([from, text.length]);
-    } else {
-      const word = item.type === 'text' ? item.text.replace(/\S+/g, word => 'x' + (word.match(/(?:==|<<)\}/g) ?? []).join('')) : 'x';
-      const before = substitutes;
-      substitutes = revision?.type === 'deletion' && next?.type === 'addition' && sameCredit(next, revision) && !ids && !idsOf(items[k + 1]);
-      text += !revision ? word : (before ? '~>' : substitutes ? '{~~' : revision.type === 'addition' ? '{++' : '{--') + word
-        + (before ? '~~}' : substitutes ? '' : revision.type === 'addition' ? '++}' : '--}');
-    }
-    if (ids && ids !== idsOf(items[k + 1])) text += '==}{>>x<<}';
-  }
-  const read = changesOnOneLine(text + 'x');
-  return readsCommentsInline(read, payloads.map(([from, to]) => read.slice(from, to)), false, heading);
+ *  table's cell, which hold only inline Markdown. Where the paragraph writes
+ *  that whitespace as references, which makes it a paragraph's text, a line
+ *  of the comment that starts a block still ends it */
+function beginsHtmlBlock(out: string, from: number, opts: InlineRangeOpts | undefined): boolean {
+  return !opts?.heading && !opts?.cell && out.length - from <= 3 && /^[ \t]*$/.test(out.slice(from));
 }
 
 /** Notes `piece`, Markdown written last, which makes the Markdown `length`
@@ -6344,50 +6392,7 @@ export function breaksParagraph(line: string): boolean {
   // The whitespace after a rule's last character goes to that character's
   // own [ \t]*, not to one after the group too, which would try each split
   // of it between the two, in time in the square of its length
-  return startsBlockLine(line) || /^[ \t]{0,3}(?:=+[ \t]*|-+[ \t]*|(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
-}
-
-/** A paragraph's Markdown, `text`, with each line of its hidden comments
- *  that export takes out of the text before it reads the paragraphs indented
- *  by four spaces, past `prefix`, its list item's indent, at which it takes
- *  none: a note's definition in the body, and a grid table's borders, but in
- *  no quote. And a pipe table's row of dashes, where it makes a table of the
- *  lines, after `lead`, the Markdown before the text that decides it, in a
- *  list (see listLead). An HTML block keeps such lines, which none starts on
- *  the line of an equation before the text (`onMathLine`). Text of Word's
- *  starts none, as its [, + and | are escaped. */
-function keepLinesInParagraph(text: string, prefix: string, place: 'body' | 'quote' | 'note', lead = () => '', onMathLine = false): string {
-  if (!/\n(?:\[\^|[ \t]*\+| {0,3}[-:|])/.test(text) || !onMathLine && startsHtmlBlock(text)) return text;
-  const lines = text.split('\n'), hidden = linesInComments(text);
-  const indent = (starts: (line: string, k: number) => boolean) => {
-    for (const k of hidden) if (starts(lines[k], k)) lines[k] = prefix + '    ' + lines[k];
-  };
-  if (place === 'body') indent(line => /^\[\^[\w-]+\]:/.test(line));
-  const isDashes = (line: string, k: number) => /^ {0,3}[-:|][-:| \t]*$/.test(line) && lines[k - 1].includes('|');
-  const read = (text: string) => onMathLine ? 'x' + text : text;
-  if (hidden.some(k => isDashes(lines[k], k)) && holdsTable(lead() + read(changesOnOneLine(text)))) indent(isDashes);
-  const isBorder = (line: string) => GRID_TABLE_SEPARATOR_RE.test(line.trim());
-  if (place !== 'quote' && hidden.some(k => isBorder(lines[k])) && preprocessGridTables(read(lines.join('\n'))) !== read(lines.join('\n'))) indent(isBorder);
-  return lines.join('\n');
-}
-
-/** The lines of `text`, by their indices, that start in an HTML comment, but
- *  not in a CriticMarkup span, whose lines export reads as one */
-function linesInComments(text: string): number[] {
-  const spans = criticPayloadRanges(text).sort(([a], [b]) => a - b);
-  const found: number[] = [];
-  let line = 0, lineEnd = text.indexOf('\n'), span = 0;
-  for (let open = text.indexOf('<!--'), close: number; open !== -1; open = text.indexOf('<!--', close)) {
-    while (span < spans.length && spans[span][1] <= open) span++;
-    if (span < spans.length && spans[span][0] <= open) { close = spans[span][1]; continue; }
-    close = htmlTagEnd(text, open);
-    if (close === -1) break;
-    for (; lineEnd !== -1 && lineEnd < close; lineEnd = text.indexOf('\n', lineEnd + 1)) {
-      line++;
-      if (lineEnd > open) found.push(line);
-    }
-  }
-  return found;
+  return startsBlockLine(line) || /^[ \t]{0,3}(?:=+[ \t]*|-+[ \t]*|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
 }
 
 /** A hidden comment's Markdown in a paragraph, `text`, with each of its
@@ -6403,38 +6408,12 @@ function linesInComments(text: string): number[] {
  *  whose last line, `before`, is the start of its line. Where that line
  *  would end the paragraph by itself, the comment before indented it, and
  *  four spaces more would go in the line, after its start. A blank line
- *  ends the paragraph whatever its indent (see keepCommentHidden) */
+ *  ends the paragraph whatever its indent */
 function keepCommentInParagraph(text: string, before: string | undefined, listLinePrefix = ''): string {
   return text.replace(/(^|\n)([^\n]*)/g, (match, end: string, line: string, offset: number) => {
     if (offset === 0) return before !== undefined && !breaksParagraph(before) && breaksParagraph(before + line) ? '    ' + line : match;
     if (breaksParagraph(line)) return end + listLinePrefix + '    ' + line;
     return /^[ \t]/.test(line) || line === '' && offset === text.length - 1 ? end + listLinePrefix + line : match;
-  });
-}
-
-/** `text`, a hidden comment's Markdown in a paragraph's text, without its
- *  blank lines, the first of which would end the paragraph and show the rest
- *  of the comment, and in a heading, which any line end would end, on one
- *  line, but not where one is right before it. But not in a CriticMarkup
- *  span the comment holds, whose lines export reads as one. And one that
- *  ends in ---> with a space before its -->, as inline Markdown reads each
- *  three hyphens in a comment together, so one before a --> alone reads on
- *  past it, though an HTML block ends there. But not one before another
- *  (`beforeComment`), which it reads on into, as one hidden comment */
-function keepCommentHidden(text: string, heading = false, beforeComment = false): string {
-  const close = text.trimEnd().length - '-->'.length;
-  let hyphens = close;
-  if (!beforeComment && text.startsWith('--->', close - 1)) for (const from = text.indexOf('<!--') + 4; hyphens > from && text[hyphens - 1] === '-';) hyphens--;
-  const comment = (close - hyphens) % 3 === 0 ? text : text.slice(0, close) + ' ' + text.slice(close);
-  if (!(heading ? /\n/ : /\n[ \t]*\n/).test(comment)) return comment;
-  const start = Math.max(0, comment.indexOf('<!--')), end = comment.lastIndexOf('-->');
-  if (heading && /\n[ \t]*$/.test(comment.slice(0, start))) return keepCommentHidden(comment, false, beforeComment);
-  // Which it finds in no comment
-  const spans = criticPayloadRanges(comment.replace(/<!--/g, 'text')).sort(([a], [b]) => a - b);
-  let next = 0, reach = 0;
-  return comment.replace(heading ? /\n[ \t\n]*/g : /\n(?:[ \t]*\n)+/g, (lines, at: number) => {
-    for (; next < spans.length && spans[next][0] <= at; next++) reach = Math.max(reach, spans[next][1]);
-    return at < reach || heading && (at < start || at > end) ? lines : heading ? ' ' : '\n';
   });
 }
 
@@ -12630,7 +12609,7 @@ function pointsTakingIdSyntax(items: ContentItem[], takesNoRanges: (table: Table
         continue;
       }
       if (atStart) {
-        if (item.type === 'html_comment') block = beginsHtmlBlock('', 0, { heading: headings && heading, cell: inTable }, () => [], () => []);
+        if (item.type === 'html_comment') block = beginsHtmlBlock('', 0, { heading: headings && heading, cell: inTable });
         if (!(item.type === 'text' && item.commentIds.size === 0 && /^[ \t]*$/.test(item.text))) atStart = false;
       }
       if (item.type === 'text' && item.text === '' && !item.revision && item.commentIds.size === 0) continue;
@@ -12720,9 +12699,6 @@ type InlineRangeOpts = {
   // Where the paragraph may take the forms buildMarkdown reads back (see
   // breakBeforeComment), whether it took one
   forms?: { used: boolean };
-  // The column the paragraph's text starts at, where it can start an HTML
-  // block after up to three columns of whitespace
-  blockColumn?: number;
 };
 
 /** A segment's runs from the start of a paragraph to `end` as text, by
@@ -13354,12 +13330,6 @@ function linkGroup(
  *  last's unclosed, can hold a < or > */
 const OPEN_TAG_AT_END_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*(?:"[^"]*|'[^']*)?)?$/;
 
-/** The Markdown of a paragraph's runs from one to `nextIndex`, the comments
- *  that go in paragraphs of their own after it, and its hidden comments'
- *  Markdown, where that's other than markdownComment's, as lines of it
- *  would end the paragraph (`comments`) */
-interface RenderedRange { text: string; nextIndex: number; deferredComments: string[]; comments: ReadonlyMap<ContentItem, string> }
-
 /** Whether a link of several runs starts at `start` with tracked changes in
  *  part of it, which linkGroup writes inside its text */
 function partlyRevisedLinkAt(segment: ContentItem[], start: number, end: number, commentIds: ReadonlySet<string>): boolean {
@@ -13373,7 +13343,7 @@ function renderInlineRange(
   comments: Map<string, Comment>,
   opts?: InlineRangeOpts,
   renderOpts?: RenderOpts
-): RenderedRange {
+): { text: string; nextIndex: number; deferredComments: string[] } {
   let out = '';
   // Where the Markdown ends with an inline equation's closing $, which text
   // after it mustn't run into (textNextToMath)
@@ -13388,16 +13358,6 @@ function renderInlineRange(
   // The HTML block a comment at the paragraph's start began, while the
   // Markdown is in it (see beginsHtmlBlock)
   const htmlBlock: HtmlBlock = { open: false, closed: false, from: 0 };
-  const onMathLine = goesOnMathLine(segment, startIndex, opts);
-  // Whether inline Markdown hides the paragraph's comments as they are,
-  // read once, where one would go otherwise
-  let hiddenAsTheyAre: boolean | undefined;
-  const asTheyAre = () => hiddenAsTheyAre ??= readsAsTheyAre(segment.slice(startIndex, segmentEnd), opts?.heading && !isInParagraphMath(segment[startIndex - 1]));
-  const keptHidden = (comment: string, i: number) => {
-    const kept = keepCommentHidden(comment, opts?.heading, segment[i + 1]?.type === 'html_comment');
-    return kept !== comment && asTheyAre() ? comment : kept;
-  };
-  const keptComments = new Map<ContentItem, string>();
   // The comments that go in a paragraph of their own after this one, where
   // its HTML block can't hold them (see where a hidden comment's go)
   const deferred: string[] = [];
@@ -13424,7 +13384,7 @@ function renderInlineRange(
   // never the hidden paragraph between files. Leave open ranges alone.
   const first = segment[startIndex];
   if (first?.type === 'html_comment' && segmentEnd === startIndex + 1 && isSectionMarker(first)) {
-    return { text: first.text, nextIndex: segmentEnd, deferredComments: [], comments: new Map() };
+    return { text: first.text, nextIndex: segmentEnd, deferredComments: [] };
   }
   const forceIdCommentIds = renderOpts?.forceIdCommentIds;
   const hasForcedIdCommentInSegment = !!forceIdCommentIds && [...segment.slice(startIndex, segmentEnd)].some(item => (
@@ -13545,20 +13505,17 @@ function renderInlineRange(
     // html_comment: emit the raw <!-- ... --> syntax directly
     if (item.type === 'html_comment') {
       const comment = markdownComment(item.text, segment[i + 1]?.type === 'html_comment', opts?.cell);
-      if (!htmlBlock.open && !(onMathLine && htmlBlock.from === 0 && !asTheyAre()) && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
+      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts)) Object.assign(htmlBlock, { open: true, closed: false });
       if (htmlBlock.open) {
         out += comment;
         noteHtmlBlock(htmlBlock, comment, out.length);
       } else {
         // As it is in a table's cell, where no line of it starts a block
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, lineBeforeComment(segment, i), opts?.listLinePrefix);
-        if (!opts?.cell) keptComments.set(item, keptHidden(inParagraph, i));
         let last: number;
         let held: boolean | undefined;
-        const text = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
-        const written = opts?.cell ? text : keptHidden(text, i);
-        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
-          blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), comment, () => commentBlocks(segment, i, segmentEnd));
+        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
+          () => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts?.listLinePrefix), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
         if (held) i = last;
         else inlineThrough = Math.max(inlineThrough, last);
@@ -13772,7 +13729,7 @@ function renderInlineRange(
     }
     i++;
   }
-  return { text: withRawLineEnds(resolveBareLinks(resolveEmphasis(joinRevisedSpans(out)), opts?.cell, !opts?.heading && isInParagraphMath(segment[i]))), nextIndex: i, deferredComments: deferred, comments: keptComments };
+  return { text: withRawLineEnds(resolveBareLinks(resolveEmphasis(joinRevisedSpans(out)), opts?.cell, !opts?.heading && isInParagraphMath(segment[i]))), nextIndex: i, deferredComments: deferred };
 }
 
 /** Render inline content using ID-based comment syntax ({#id}...{/id}).
@@ -13789,7 +13746,7 @@ function renderInlineRangeWithIds(
   timezone?: string,
   openIdComments?: Set<string>,
   lastCommentItem?: Map<string, ContentItem>,
-): RenderedRange {
+): { text: string; nextIndex: number; deferredComments: string[] } {
   let out = '';
   // Where the Markdown ends with an inline equation's closing $, which text
   // after it mustn't run into (textNextToMath)
@@ -13804,16 +13761,6 @@ function renderInlineRangeWithIds(
   // The HTML block a comment at the paragraph's start began, while the
   // Markdown is in it (see beginsHtmlBlock)
   const htmlBlock: HtmlBlock = { open: false, closed: false, from: 0 };
-  const onMathLine = goesOnMathLine(segment, startIndex, opts);
-  // Whether inline Markdown hides the paragraph's comments as they are,
-  // read once, where one would go otherwise
-  let hiddenAsTheyAre: boolean | undefined;
-  const asTheyAre = () => hiddenAsTheyAre ??= readsAsTheyAre(segment.slice(startIndex, segmentEnd), opts?.heading && !isInParagraphMath(segment[startIndex - 1]), true);
-  const keptHidden = (comment: string, i: number) => {
-    const kept = keepCommentHidden(comment, opts?.heading, segment[i + 1]?.type === 'html_comment');
-    return kept !== comment && asTheyAre() ? comment : kept;
-  };
-  const keptComments = new Map<ContentItem, string>();
   // Whether the Markdown may hold only ID syntax's range starts. It holds
   // more for good once it holds anything else, so it's read until then and
   // not each time a comment comes after, which would take time in its length
@@ -13980,7 +13927,7 @@ function renderInlineRangeWithIds(
       rangeStartsOnly = rangeStartsOnly && /^(?:\{#[^}\s]+\})*$/.test(out);
       const text = rangeStartsOnly && out !== '' ? item.text.replace(/^[ \t]+/, '') : item.text;
       const comment = markdownComment(text, segment[i + 1]?.type === 'html_comment', opts?.cell);
-      if (!htmlBlock.open && !(onMathLine && htmlBlock.from === 0 && !asTheyAre()) && beginsHtmlBlock(out, htmlBlock.from, opts, () => segment.slice(startIndex, i), () => segment.slice(i, segmentEnd))) Object.assign(htmlBlock, { open: true, closed: false });
+      if (!htmlBlock.open && beginsHtmlBlock(out, htmlBlock.from, opts)) Object.assign(htmlBlock, { open: true, closed: false });
       if (htmlBlock.open) {
         out += comment;
         noteHtmlBlock(htmlBlock, comment, out.length);
@@ -13990,13 +13937,10 @@ function renderInlineRangeWithIds(
         // a table's cell, where no line of it starts a block
         const before = lineBeforeComment(segment, i);
         const inParagraph = opts?.cell ? comment : keepCommentInParagraph(comment, before === undefined ? undefined : before + markers, opts?.listLinePrefix);
-        if (!opts?.cell) keptComments.set(item, keptHidden(inParagraph, i));
         let last: number;
         let held: boolean | undefined;
-        const inLine = i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph;
-        const written = opts?.cell ? inLine : keptHidden(inLine, i);
-        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, written,
-          blankLines => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts, blankLines), comment, () => commentBlocks(segment, i, segmentEnd));
+        [out, last, held] = breakBeforeComment(out, trailingBreak, opts, i <= inlineThrough ? withoutSpaceOutsideComments(inParagraph) : inParagraph,
+          () => lineAfterBreak(segment, i, segmentEnd, inParagraph, opts?.listLinePrefix), comment, () => commentBlocks(segment, i, segmentEnd));
         // The blocks hold the rest of the paragraph
         if (held) i = last;
         else inlineThrough = Math.max(inlineThrough, last);
@@ -14101,7 +14045,7 @@ function renderInlineRangeWithIds(
     return a.remappedId.localeCompare(b.remappedId);
   });
 
-  return { text: withRawLineEnds(resolveBareLinks(resolveEmphasis(joinRevisedSpans(out)), opts?.cell, !opts?.heading && isInParagraphMath(segment[i]))), nextIndex: i, deferredComments: deferred.map(d => d.body), comments: keptComments };
+  return { text: withRawLineEnds(resolveBareLinks(resolveEmphasis(joinRevisedSpans(out)), opts?.cell, !opts?.heading && isInParagraphMath(segment[i]))), nextIndex: i, deferredComments: deferred.map(d => d.body) };
 }
 
 /**
@@ -18127,9 +18071,11 @@ function buildMarkdownOnce(
     while (slashes < space && text[space - 1 - slashes] === '\\') slashes++;
     return text.slice(0, space) + (slashes % 2 === 1 ? '\\' : '');
   };
-  // The marker of the open list item at each level, whose width the items
-  // and paragraphs under it indent by
-  let listMarkers: string[] = [];
+  // The width of the marker of the open list item at each level, which the
+  // items and paragraphs under it indent by
+  let listMarkerWidths: number[] = [];
+  // Whether an item of its list is before the open one
+  let itemBefore = false;
   // The level Word gives the open list item at each level, which rises from
   // each to the next, as Markdown can't skip one (see atOpenListDepth)
   let listWordLevels: number[] = [];
@@ -18725,7 +18671,7 @@ function buildMarkdownOnce(
     if (useTab) {
       return '\t'.repeat(list.level + 1);
     }
-    if (listMarkers.length > list.level) return ' '.repeat(listItemIndent(list.level + 1));
+    if (listMarkerWidths.length > list.level) return ' '.repeat(listItemIndent(list.level + 1));
     // Before the render loop reaches the item, as for a tracked break
     if (list.indent !== undefined) return ' '.repeat(list.indent);
     if (list.type === 'bullet') {
@@ -18830,26 +18776,12 @@ function buildMarkdownOnce(
   let listContentEnd: number | undefined;
   let topOrderedNext: number | undefined;
   // What follows starts a new list, with its own indent sentinel
-  const endListContext = () => { lastListType = undefined; lastListLevel = undefined; listTypeByLevel.clear(); listMarkers = []; listWordLevels = []; };
+  const endListContext = () => { lastListType = undefined; lastListLevel = undefined; listTypeByLevel.clear(); listMarkerWidths = []; listWordLevels = []; };
   /** The columns a list item at `level` indents by: its parents' markers */
   const listItemIndent = (level: number) => {
     let columns = 0;
-    for (let k = 0; k < level; k++) columns += listMarkers[k].length;
+    for (let k = 0; k < level; k++) columns += listMarkerWidths[k];
     return columns;
-  };
-  // The marker of the item before the open one in its list, if any
-  let markerBefore: string | undefined;
-  /** Markdown before the current paragraph's text that has it read as in
-   *  its list: the marker of each item it's in, and an item before its own
-   *  in the list, as only the line a list starts on can be a table's */
-  const listLead = () => {
-    const { listMeta, listContinuation } = currentPara ?? {};
-    const level = (listMeta ?? listContinuation)?.level;
-    if (level === undefined || level >= listMarkers.length) return '';
-    const line = (k: number, marker = listMarkers[k]) => (options?.listIndent === 'tab' ? '\t'.repeat(k) : ' '.repeat(listItemIndent(k))) + marker;
-    const parents = listMarkers.slice(0, level).map((_, k) => line(k) + 'x\n\n').join('');
-    return listMeta ? parents + (markerBefore === undefined ? '' : line(level, markerBefore) + 'x\n\n') + line(level)
-      : parents + line(level) + 'x\n\n' + listLinePrefix;
   };
   /** A list item at the level Markdown can nest it at: under the open item
    *  of the nearest level Word gives above its own, or at the top where no
@@ -18877,7 +18809,7 @@ function buildMarkdownOnce(
   };
   /** Ends the items under the open one at Markdown's list `level` */
   const endItemsUnder = (level: number) => {
-    listMarkers = listMarkers.slice(0, level + 1);
+    listMarkerWidths = listMarkerWidths.slice(0, level + 1);
     listWordLevels = listWordLevels.slice(0, level + 1);
   };
   /** Ends the items under the open one of the nearest Word level above
@@ -19132,7 +19064,7 @@ function buildMarkdownOnce(
     // nothing after nests in it
     if (lastListItemEmpty && wordItem.type === 'para' && (!wordItem.listMeta || wordItem.headingLevel)
       && !(wordItem.blockquoteLevel && wordItem.listContinuation && blankLinesBeforeListQuote(wordItem) === 0)) {
-      listMarkers = listMarkers.slice(0, -1);
+      listMarkerWidths = listMarkerWidths.slice(0, -1);
       listWordLevels = listWordLevels.slice(0, -1);
       lastListItemEmpty = false;
     }
@@ -19616,8 +19548,8 @@ function buildMarkdownOnce(
         // A task item's box is its text, which its sublists indent past only the marker of
         const marker = listMarker + (item.listMeta.taskChecked === undefined ? '' : item.listMeta.taskChecked ? '[x] ' : '[ ] ');
         if (item.listMeta.level === 0) topOrderedNext = item.listMeta.type === 'ordered' ? orderedNum + 1 : undefined;
-        markerBefore = listMarkers[item.listMeta.level];
-        listMarkers = [...listMarkers.slice(0, item.listMeta.level), listMarker];
+        itemBefore = listMarkerWidths.length > item.listMeta.level;
+        listMarkerWidths = [...listMarkerWidths.slice(0, item.listMeta.level), listMarker.length];
         listWordLevels = [...listWordLevels.slice(0, item.listMeta.level), wordLevel ?? item.listMeta.level];
         lastListItemEmpty = isEmptyListItem(i);
         output.push(indent + marker);
@@ -20087,7 +20019,6 @@ function buildMarkdownOnce(
     const forms = (plain.has(formsKey) || lines.changed.has(formsKey)) && !fallback.has(formsKey) ? { used: lines.changed.has(formsKey) } : undefined;
     const rendered = renderInlineRange(mergedContent, i, comments, {
       stopBeforeDisplayMath: true, nested: paragraphNested, heading: paragraphHeading, ...(quoteLinePrefix ? {} : { listLinePrefix }), forms,
-      ...(ownLine && isMarkdownBlockEdge(mergedContent[i - 1]) ? { blockColumn: columnAfter(lastLine(output)) } : {}),
     }, renderOpts);
     if (rendered.nextIndex <= i) {
       throw new Error('Invariant violated: renderInlineRange did not advance index');
@@ -20210,9 +20141,6 @@ function buildMarkdownOnce(
     // after the heading's line (see the math branch), as text after one
     // equation ends at the next, which goes after it too
     const headingEnds = paragraphHeading && isInParagraphMath(next);
-    // A row of dashes that would make a table is indented (see
-    // keepLinesInParagraph)
-    const withoutTableRows = (text: string) => text.replace(/\n(?= {0,3}[-:|][-:| \t]*(?:\n|$))/g, '\n    ');
     const withEdges = (text: string) => {
       // Whitespace alone on the heading's line goes too, which as references
       // would be the heading's text, and the next import drops from a heading
@@ -20229,7 +20157,7 @@ function buildMarkdownOnce(
       const commentsAlone = items.every(item => item.type === 'html_comment' || item.type === 'text' && /^[ \t]*$/.test(item.text));
       const runHoldsIndent = commentsAlone && items[0]?.type === 'html_comment' && /^[ \t]/.test(items[0].text);
       const inline = () => !hidesText(text, commentsAlone) && (isLineBreakBlock(text) || /^[ \t]*<!--/.test(text) && !runHoldsIndent)
-        && readsCommentsInline(withoutTableRows(referenced), commentPayloads(items, false, rendered.comments).map(withoutTableRows), !blockKeepsRuns(text));
+        && readsCommentsInline(referenced, payloads, !blockKeepsRuns(text));
       // Whitespace alone before an equation in the paragraph keeps the space
       // export wrote for its line end as it is, which the math branch takes
       // off, as it does after other text, or it would gain one each round
@@ -20467,12 +20395,15 @@ function buildMarkdownOnce(
       }
       return indented + text.slice(last);
     };
-    // Read without a quote's prefix, but with a list item's indent
-    const fenceBefore = mergedContent[i - 1];
-    const onMathLine = fenceBefore?.type === 'math' && fenceBefore.display && lastLine(output).endsWith(MATH_FENCE);
-    if (quoteLinePrefix) textOut = keepLinesInParagraph(textOut, '', 'quote', undefined, onMathLine);
+    // As export reads it: on its line, with a list item before it where the
+    // line is one's or in one, the lines of an equation it goes on after, and
+    // an alert's marker
+    const lineStart = lastLine(output), indent = /^[ \t]*/.exec(lineStart)![0], start = lineStart.slice(indent.length);
+    const linesBefore = listItemOf(columnAfter(indent)) + (itemBefore && currentPara?.listMeta && /^(?:[-*+]|\d+[.)])[ \t]/.test(start) ? lineStart + 'x\n\n' : '')
+      + (start.endsWith(MATH_FENCE) ? lineStart + '\n' + lineStart.slice(0, -MATH_FENCE.length) + 'x\n' : alertNextLine ? lineStart + '[!NOTE]\n' : '');
+    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + lineStart + prefixLines(text), listLinePrefix);
+    if (withHidden !== textOut) [textOut, opensBlock] = [withHidden, undefined];
     textOut = prefixLines(textOut);
-    if (!quoteLinePrefix) textOut = keepLinesInParagraph(textOut, listLinePrefix, 'body', listLead, onMathLine);
     // Inline math right after an equation's closing fence would run into
     // it, a run of three dollars, after which export reads the math's $ as
     // text, and a preview drops what follows a closing fence on its line.
@@ -20480,14 +20411,15 @@ function buildMarkdownOnce(
     // line end export reads as a space, and so does inline math after a
     // space there, which the line end stands for. Not where a line end is a
     // line break (breaks: true), which export would write in Word there
-    if (!options?.breaks && onMathLine) {
+    const fenceBefore = mergedContent[i - 1];
+    if (!options?.breaks && fenceBefore?.type === 'math' && fenceBefore.display && lastLine(output).endsWith(MATH_FENCE)) {
       const space = items[0]?.type === 'text' && items[0].text === ' ' ? 1 : 0;
       const math = items[space];
       if (math?.type === 'math' && !math.display && textOut.startsWith(space ? '&#32;$' : '$')) {
         textOut = '\n' + (currentPara ? paragraphLinePrefix(currentPara) : '') + textOut.slice(space ? 5 : 0);
       }
     }
-    listHtmlBlockOpen = !!listLinePrefix && !onMathLine && startsHtmlBlock(textOut) && !HTML_BLOCK_ENDS_AT_MARKER.test(textOut.trimStart());
+    listHtmlBlockOpen = !!listLinePrefix && startsHtmlBlock(textOut) && !HTML_BLOCK_ENDS_AT_MARKER.test(textOut.trimStart());
     // Whether text before an equation in the paragraph starts its line,
     // after the prefixes of the quotes and list items it's in alone, as no
     // task's box or alert's marker
@@ -20615,7 +20547,7 @@ function buildMarkdownOnce(
       // it (see HARD_BREAK_BEFORE_HIGHLIGHT_CLOSE_AT_END), and where
       // whitespace alone keeps the space export wrote for its line end as it
       // is, as in the body.
-      const inlinePart = (text: string, beforeMath = false) => {
+      const inlinePart = ({ text, nextIndex }: { text: string; nextIndex: number }, beforeMath = false) => {
         const write = (text: string) => {
           const broken = (beforeMath ? text : text.replace(HARD_BREAK_AT_END, (_m, backslashes: string) => backslashes + '<br>'))
             .replace(HARD_BREAK_BEFORE_HIGHLIGHT_CLOSE_AT_END, (_m, backslashes: string, close: string) => backslashes + '<br>' + close);
@@ -20627,8 +20559,9 @@ function buildMarkdownOnce(
         // After the label or the part's indent, which a block can start
         // after, or on the line of the equation the text goes on after,
         // and before the lines of one in the paragraph after it
-        return keepLinesInParagraph(checkedHtmlBlock(text, write, () => paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]), beforeMath), '', 'note', undefined,
-          paragraphPart !== undefined && bodyParts[paragraphPart].endsWith(MATH_FENCE));
+        const before = paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]);
+        const lineStart = before.endsWith(MATH_FENCE) ? before + '\nx\n' + before : '';
+        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true);
       };
       // The part that holds the paragraph's text and display math so far,
       // which an equation in the paragraph goes on in, on the next line, and
@@ -20683,7 +20616,7 @@ function buildMarkdownOnce(
           const code = codeBlockFence(bodyMerged, bi, languageAt(codeBlockGroupIndex++));
           if (bi > partStart) {
             const part = renderInlineRange(bodyMerged, partStart, comments, { stopBeforeDisplayMath: true }, noteRenderOpts);
-            pushInline(inlinePart(part.text));
+            pushInline(inlinePart(part));
             pushAll(paragraphBodies, part.deferredComments);
           }
           endParagraph();
@@ -20699,7 +20632,7 @@ function buildMarkdownOnce(
         if (item.type === 'para') {
           if (bi > partStart) {
             const part = renderInlineRange(bodyMerged, partStart, comments, { stopBeforeDisplayMath: true }, noteRenderOpts);
-            pushInline(inlinePart(part.text));
+            pushInline(inlinePart(part));
             pushAll(paragraphBodies, part.deferredComments);
           }
           endParagraph();
@@ -20710,7 +20643,7 @@ function buildMarkdownOnce(
           // Flush preceding inline content and keep display math as its own block part.
           if (bi > partStart) {
             const part = renderInlineRange(bodyMerged, partStart, comments, { stopBeforeDisplayMath: true }, noteRenderOpts);
-            pushInline(inlinePart(part.text, !!item.inParagraph));
+            pushInline(inlinePart(part, !!item.inParagraph));
             pushAll(paragraphBodies, part.deferredComments);
           }
           const commented = displayMathWithComments(item, bodyMerged[bi + 1]);
@@ -20731,7 +20664,7 @@ function buildMarkdownOnce(
           // Flush preceding inline content
           if (bi > partStart) {
             const part = renderInlineRange(bodyMerged, partStart, comments, { stopBeforeDisplayMath: true }, noteRenderOpts);
-            pushInline(inlinePart(part.text));
+            pushInline(inlinePart(part));
             pushAll(paragraphBodies, part.deferredComments);
           }
           endParagraph();
@@ -20807,7 +20740,7 @@ function buildMarkdownOnce(
       skipDemoted();
       if (partStart < bodyMerged.length) {
         const part = renderInlineRange(bodyMerged, partStart, comments, { stopBeforeDisplayMath: true }, noteRenderOpts);
-        pushInline(inlinePart(part.text));
+        pushInline(inlinePart(part));
         pushAll(paragraphBodies, part.deferredComments);
       }
       const noteLeftOpen = closeOpenRanges();

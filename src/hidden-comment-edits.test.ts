@@ -49,10 +49,10 @@ describe('a hidden comment', () => {
     ['after a paragraph break a tracked change deletes', paragraph(shown('Text'), 'del') + paragraph(hidden('<!-- one\n\ntwo -->') + shown('Next')), 'Text{--\n\n--}<!-- one\ntwo -->Next', ['Text', 'Next']],
     ['joined to a tab alone', paragraph('<w:r><w:tab/></w:r>' + hidden('<!-- one\n\ntwo -->')), '&#9;<!-- one\ntwo -->', []],
     ['after a space', paragraph(shown(' ') + hidden('<!-- one\n\ntwo -->') + shown('Text')), '&#32;<!-- one\ntwo -->Text', [' Text']],
-    ['after a space, with a table in it', paragraph(shown(' ') + hidden('<!-- one\n\nb | c\n--|--\n-->') + shown('Text')), '&#32;<!-- one\nb | c\n    --|--\n-->Text', [' Text']],
+    ['after a space, with a table in it', paragraph(shown(' ') + hidden('<!-- one\n\nb | c\n--|--\n-->') + shown('Text')), '&#32;<!-- one\n    b | c\n    --|--\n    -->Text', [' Text']],
     ['joined to a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n\n- two\nthree -->') + shown(' more') + '</w:p>', '# Text<!-- one - two three --> more', ['Text more']],
     ['after a paragraph break a tracked change deletes at a heading\'s end', '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr>' + shown('Text') + '</w:p>' + paragraph(hidden('<!-- one\ntwo -->') + shown('Next')), '# Text{--\n\n--}<!-- one two -->Next', ['Text', 'Next']],
-    ['with a line of dashes and spaces', paragraph(shown('Text') + hidden('<!-- a  b\n\n--  --\n1  2 -->')), 'Text<!-- a  b\n    --  --\n1  2 -->', ['Text']],
+    ['with a line of dashes and spaces', paragraph(shown('Text') + hidden('<!-- a  b\n\n--  --\n1  2 -->')), 'Text<!-- a  b\n    --  --\n    1  2 -->', ['Text']],
     // Which inline Markdown reads on past
     ['ending in three hyphens', paragraph(shown('Text') + hidden('<!--- one\ntwo --->')), 'Text<!--- one\ntwo - -->', ['Text']],
     ['ending in three hyphens in a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('Text') + hidden('<!-- one\n---->') + '</w:p>', '# Text<!-- one -- -->', ['Text']],
@@ -160,15 +160,17 @@ describe('a hidden comment', () => {
     expect(performance.now() - start).toBeLessThan(20_000);
   }, 60_000);
 
-  test.each(['landscape', 'style: X', 'references', 'embed: t.csv'])('that reads as a directive alone, <!-- %s -->, stays on the line of the text after it', async directive => {
-    // As one it would turn the page, or bring the file in
-    expect((await imported(paragraph(hidden('<!-- ' + directive + ' -->') + shown('two.')))).markdown).toBe('First.\n\n<!-- ' + directive + ' -->two.\n\nLast.\n');
+  test.each(['landscape', 'style: X', 'references', 'embed: t.csv'])('that reads as a directive alone, <!-- %s -->, goes on the line of the text it was before', async directive => {
+    // Alone it would turn the page, or bring the file in
+    const back = await imported(paragraph(hidden('<!-- ' + directive + ' -->') + shown('two.')));
+    expect(back.markdown).toBe('First.\n\ntwo.<!-- ' + directive + ' -->\n\nLast.\n');
+    expect(back.shown.split(/\n+/)).toEqual(['First.', 'two.', 'Last.']);
   });
 
   test.each([
     ['a note\'s definition', '<!-- a\n\n[^1]: b -->', '<!-- a\n    [^1]: b -->'],
-    ['a grid table', '<!-- a\n\n+---+\n| b |\n+---+\n-->', '<!-- a\n    +---+\n    | b |\n    +---+\n-->'],
-    ['a table with no bars around it', '<!-- a\n\nb | c\n--|--\n1 | 2 -->', '<!-- a\nb | c\n    --|--\n1 | 2 -->'],
+    ['a grid table', '<!-- a\n\n+---+\n| b |\n+---+\n-->', '<!-- a\n    +---+\n    | b |\n    +---+\n    -->'],
+    ['a table with no bars around it', '<!-- a\n\nb | c\n--|--\n1 | 2 -->', '<!-- a\n    b | c\n    --|--\n    1 | 2 -->'],
   ])('that holds %s stays hidden where it\'s joined to the paragraph before it', async (_what, comment, markdown) => {
     const back = await imported(paragraph(shown('Text') + hidden(comment)));
     expect(back.markdown).toBe('First.\n\nText' + markdown + '\n\nLast.\n');
@@ -201,8 +203,8 @@ describe('a hidden comment', () => {
   });
 
   test.each([
-    ['a line break in a paragraph\'s text, a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd | e\n--|--\n-->') + shown('b')), 'a<br><!-- c\nd | e\n    --|--\n-->b', ['ab']],
-    ['a line break in a paragraph\'s text, a change over a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\n{++d\n\ne++} -->') + shown('b')), 'a<br><!-- c\n{++d\n\ne++} -->b', ['ab']],
+    ['a line break in a paragraph\'s text, a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd | e\n--|--\n-->') + shown('b')), 'a<br><!-- c\n    d | e\n    --|--\n    -->b', ['ab']],
+    ['a line break in a paragraph\'s text, a change over a blank line in it', paragraph(shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\n{++d\n\ne++} -->') + shown('b')), 'a<br><!-- c\n{++d\ne++} -->b', ['ab']],
     ['a line break in a heading', '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>' + shown('a') + '<w:r><w:br/></w:r>' + hidden('<!-- c\n\nd -->') + shown('b') + '</w:p>', '# a<br><!-- c d -->b', ['ab']],
     ['a paragraph\'s start, before a line break a tracked change deletes', paragraph(hidden('<!-- c\nd -->') + '<w:del w:id="90" w:author="" w:date="2024-01-01T00:00:00Z"><w:r><w:br/></w:r></w:del>'), '<!-- c\nd -->\n\n{--\\\n--}', []],
   ])('over lines stays hidden after %s', async (_what, xml, markdown, text) => {
@@ -324,5 +326,42 @@ describe('a hidden comment', () => {
   test('over lines in a heading goes on one line, as a line end would end the heading', async () => {
     const { markdown } = await convertDocx((await convertMdToDocx('a <!-- b\nc --> d\n===\n\nx\n')).docx);
     expect(markdown).toBe('# a <!-- b c --> d\n\nx\n');
+  });
+
+  const table = '<!-- hc\n    Wave | N\n    --- | ---\n    1 | 20 -->', bibtex = '@book{doe, title={T}, author={Doe, J}, year={2020}}\n';
+  // Each hidden comment, joined to the paragraph it's beside
+  test.each([
+    ['before', 'with a change over lines, to a heading that ends in a line break', '# A<br>\n\n<!-- hc {++\ny++} -->\n'],
+    ['before', 'with a line of hyphens at its end', 'A.\n\n<!-- hc\n\n--->\n'],
+    ['before', 'with a line of hyphens at its end', 'Text.\n\n<!---\nhc\n--->\n'],
+    ['before', 'with a table in it, to an equation in a list item', '10. P\n\n    ' + MATH + '\n    x\n    ' + MATH + '\n\n    ' + table + '\n'],
+    ['before', 'with a line break after it, to an equation', 'A.\n\n' + MATH + '\nx\n' + MATH + '\n\n<!-- hc\n\nb --><br>\n'],
+    ['before', 'with an embed in it', 'A.\n\n<!-- hc\n\n<!-- embed: t.csv -->\n'],
+    ['before', 'with a mark that one in the next paragraph would end', 'A.\n\n<!-- hc {==\nb -->\n\nC {==x==}{>>n<<} d.\n'],
+    ['after', 'after a space', ' <!-- hc --->\n\nText.\n'],
+    ['after', 'with a line of hyphens at its end, to a line break', 'One.\n\n<!---\nhc\n--->\n\n<br>Next.\n'],
+    ['after', 'to a line break and a citation of a work that isn\'t there', 'A.\n\n<!-- hc -->\n\n<br>[@gone] cites.\n'],
+    ['after', 'to one with a Word comment on it', 'A.\n\n<!-- hc -->\n\n{#1}<!-- hc2 -->{/1}\n{#1>>note<<}\n'],
+    ['after', 'to a list item\'s text', '- <!-- hc\n  | b -->\n\n  Text.\n'],
+  ])('joined to the paragraph %s it stays hidden %s: %j', async (where, _what, paper) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper, { bibtex })).docx), xml = await zip.file('word/document.xml')!.async('string');
+    const at = xml.indexOf('hc'), end = where === 'after' ? xml.indexOf('</w:p>', at) : xml.lastIndexOf('</w:p>', at);
+    zip.file('word/document.xml', xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^(?:<w:bookmark[^>]*>)*<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, ''));
+    const joined = await zip.generateAsync({ type: 'uint8array' });
+    // What Word shows, but whitespace, as a space goes at a line's end
+    const shownIn = async (docx: Uint8Array) => (await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))
+      .replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '').replace(/<w:instrText[^]*?<\/w:instrText>/g, '').replace(/<[^>]*>|\s+/g, '');
+    const markdown = (await convertDocx(joined)).markdown;
+    const next = (await convertMdToDocx(markdown, { bibtex })).docx;
+    expect(await shownIn(next)).toBe(await shownIn(joined));
+    expect(await shownIn(next)).not.toContain('hc');
+    expect(markdown).toContain('hc');
+    expect((await convertDocx(next)).markdown).toBe(markdown);
+  });
+
+  test.each([
+    'a <!-- hc {++V\n-- --\nY++} --> t', 'a <!-- hc {++b\n\nc --> d {>>e++}<<}', 'a <!-- hc {++b\n\nc --> d `++}`', '1. One\n2. Two <!-- b | c\n--- | ---\n1 | 2 -->',
+  ])('comes back the same from a paper no one edited: %j', async paper => {
+    expect((await convertDocx((await convertMdToDocx(paper + '\n')).docx)).markdown).toBe(paper + '\n');
   });
 });
