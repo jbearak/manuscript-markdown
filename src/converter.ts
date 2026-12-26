@@ -18591,7 +18591,8 @@ function readFieldParagraph(markdown: string, breaks?: boolean, held?: Set<numbe
       const format = run.type === 'math' || run.type === 'citation' ? run.type
         : [run.type, run.highlight ? '=' : '', run.bold ? '*' : '', run.italic ? '_' : '', run.strikethrough ? '~' : '', run.code ? '`' : '', around].join(' ');
       const inner = [run.innerRuns, run.oldRuns, run.newRuns];
-      inner.forEach((runs, k) => { if (runs) read(runs, k + format); });
+      // Import can write a replacement as a deletion and an insertion too
+      inner.forEach((runs, k) => { if (runs) read(runs, format.replace('critic_sub', k === 1 ? 'critic_del' : 'critic_add')); });
       if (held || inner.some(runs => runs?.length)) continue;
       const text = run.type === 'text' || run.type === 'html_comment' || run.value || run.text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) ? run.text : '';
       // Import can write a change as two, one right after the other, by what

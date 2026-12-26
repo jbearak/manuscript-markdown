@@ -774,3 +774,8 @@ test('an equation with a tracked change keeps it where import writes no highligh
     expect({ around, changed: markdown.includes('C={~~p~>q~~}d'), warnings }).toEqual({ around, changed: true, warnings: [] });
   }
 });
+
+test('a replacement keeps an equation\'s own tracked change in it, in whichever form import writes it', async () => {
+  const { markdown, warnings } = await convertDocx(await exported('A {--old $5--}{++$a$ plain $y {~~p~>q~~} 2$++} b.\n'));
+  expect({ markdown, warnings }).toEqual({ markdown: 'A {--old \\$5--}{++$a$ plain $y {~~p~>q~~} 2$++} b.\n', warnings: [] });
+});
