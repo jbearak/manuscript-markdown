@@ -6216,11 +6216,27 @@ function readHidden(markdown: string, after: string, inNote: boolean): { hidden:
  *  a lot: export reads that as none of the paragraph's, but it can take
  *  minutes to, as it's written as it is, thousands of lines of > and >>>>,
  *  say. Not where it's short, as a ++} in one can end a change that a hidden
- *  comment starts. */
+ *  comment starts, nor in a hidden comment, whose text it is. */
 function withoutLongWordComments(markdown: string): string {
-  const end = markdown.lastIndexOf('<<}') + 3, comment = /(\{(?:#[^\s{}>]+)?>>)[^]*?<<\}/g;
-  const text = markdown.slice(0, end), short = text.replace(comment, '$1x<<}');
-  return text.length - short.length < 2_000 ? markdown : short + markdown.slice(end);
+  const open = /<!--|\{(?:#[^\s{}>]+)?>>/g, kept: string[] = [];
+  let from = 0, left = 0, hasEnd = true;
+  for (let m = open.exec(markdown); m; m = open.exec(markdown)) {
+    const isHidden = m[0] === '<!--';
+    if (isHidden && !hasEnd) continue;
+    const end = markdown.indexOf(isHidden ? '-->' : '<<}', open.lastIndex);
+    if (end === -1) {
+      if (!isHidden) break;
+      hasEnd = false;
+      continue;
+    }
+    if (!isHidden) {
+      kept.push(markdown.slice(from, open.lastIndex), 'x');
+      left += end - open.lastIndex;
+      from = end;
+    }
+    open.lastIndex = end + 3;
+  }
+  return left < 2_000 ? markdown : kept.join('') + markdown.slice(from);
 }
 
 /** The text of a block of comments and between them, `block`, with a space
@@ -8251,10 +8267,13 @@ const MOST_HIDDEN_TEXT = 10_000;
  *  alone, so nothing else in the document takes time to read: each paragraph
  *  that hides any, its comments empty, and an x for whatever Word shows, with
  *  a line end after a line break or display math, as a line that starts with
- *  a comment is an HTML block's, which shows no image. It's for a warning of what hidden text plainly names, not of all
- *  it could have export read, which export itself refuses outside the
- *  paper's project (see project-files.ts). */
-function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined): string[] {
+ *  a comment is an HTML block's, which shows no image. Not one that the
+ *  Markdown, `written`, has in its comments alone, as those an edit joined
+ *  to text can go in one with what's between them. It's for a warning of
+ *  what hidden text plainly names, not of all it could have export read,
+ *  which export itself refuses outside the paper's project (see
+ *  project-files.ts). */
+function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<ContentItem, string> | undefined, written: readonly string[]): string[] {
   const hidden = new Map<string, string[]>(); // the paragraphs of each folder
   let line = '', folder = '.', before = '', shows = false, inline = false;
   // Where `heading`, a line starts no block, nor in a table's cell
@@ -8288,13 +8307,14 @@ function imagesBesideComments(contents: ContentItem[][], folders: ReadonlyMap<Co
   };
   for (const items of contents) { collect(items); end(); }
   const images: string[] = [];
-  let left = MOST_HIDDEN_TEXT;
+  let left = MOST_HIDDEN_TEXT, shown: string[] | undefined;
+  const isShown = (path: string) => (shown ??= written.map(outsideHiddenComments)).some(text => text.includes(path)) || !written.some(text => text.includes(path));
   for (const [folder, paragraphs] of hidden) {
     const text = paragraphs.join('\n\n');
     left -= text.length;
     if (left < 0) break;
     try {
-      for (const path of imagesRead(text)) images.push(/^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(path) ? path : posix.join(folder, path));
+      for (const path of new Set(imagesRead(text))) if (isShown(path)) images.push(/^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(path) ? path : posix.join(folder, path));
     } catch { /* Export can't read it either, as where V8's stack ends */ }
   }
   return images;
@@ -23772,7 +23792,11 @@ async function convertDocxWith(
     }
     if (images.size === 0) images = undefined;
   }
-  if (unembedded) for (const path of imagesBesideComments(contents, restored?.folders)) unembedded.paths.add(path);
+  if (unembedded) {
+    // Not those the document has a picture of too, which it shows already
+    const placed = new Set(imageFiles.entries.flatMap(({ placed }) => placed ? posix.normalize(placed.path) : []));
+    for (const path of imagesBesideComments(contents, restored?.folders, [markdown, ...restored?.markdownFiles?.values() ?? []])) if (!placed.has(posix.normalize(path))) unembedded.paths.add(path);
+  }
   const pictureWarnings = unembedded ? pictures!.unembedded(unembedded) : [];
   if (pictures) pushAll(pictureWarnings, pictures.warnings(imageFiles.entries.flatMap(({ placed }) => placed && !imageFiles.place!.fenced.has(placed.path) ? placed : [])));
   for (const media of imageFiles.place?.missing ?? []) pictureWarnings.push('The Word document has no file for one of its pictures, ' + media + ', so the Markdown may name a file that isn\'t there.');

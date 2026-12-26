@@ -374,6 +374,20 @@ describe('an imported picture', () => {
     expect(edit.warnings).toEqual([]);
   });
 
+  test('in a hidden figure whose paragraph an edit joins to the one before, which goes in one comment, gets no warning', async () => {
+    put('.git/HEAD', '');
+    put('output/x.png', PNG);
+    const join = (xml: string) => {
+      const at = xml.indexOf('</w:p>', xml.indexOf('First.'));
+      return xml.slice(0, at) + xml.slice(at + 6).replace(/^\s*<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>).)*<\/w:pPr>)?/s, '');
+    };
+    for (const shown of ['', '![A](../output/x.png){width=1 height=1}\n\n']) {
+      const back = await imported(await edited(await exported(shown + 'First.\n\n<!-- old --> ![O](../output/x.png) <!-- /old -->\n\nLast.\n'), (_zip, xml) => join(xml)));
+      expect(back.markdown).toBe(shown + 'First.<!-- old ![O](../output/x.png) /old -->\n\nLast.\n');
+      expect(back.warnings).toEqual([]);
+    }
+  });
+
   test('in a hidden comment stays in it, also after a blank line, and gets no warning', async () => {
     put('.git/HEAD', '');
     put('secret.png', PNG);

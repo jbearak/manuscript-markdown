@@ -633,6 +633,13 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('with a long Word comment in it, as a draft commented out with its reviewer\'s, comes back as it was', async () => {
+    for (const long of ['Is this right? '.repeat(200), '> a\n>>>> b\n'.repeat(300)]) {
+      const paper = 'Methods.\n\n<!-- We compared {==both samples==}{>>' + long + '<<}.\n\nWe report the difference below. -->\n\nResults.\n';
+      expect(await edited(paper, undefined, xml => xml)).toBe(paper);
+    }
+  });
+
   test('joined to an include that found no file goes back apart from it', async () => {
     const include = '<!-- include: methods.md -->';
     for (const comment of ['<!-- draft -->', '<!-- draft\n\nthe numbers -->']) for (const [first, second, mark] of [[include, comment, 'draft'], [comment, include, 'methods']]) {
