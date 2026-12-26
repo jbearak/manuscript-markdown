@@ -19,7 +19,7 @@ const CRITIC_MATH_OPENER_RE = /\{(?:\+\+|--|==|~~|>>)/;
  * fragment. That lets the preview and DOCX exporter put semantic CriticMarkup
  * wrappers around only the changed portion of an equation.
  */
-export function splitCriticMarkupInMath(src: string): CriticMathPart[] | undefined {
+export function splitCriticMarkupInMath(src: string, cuts?: number[]): CriticMathPart[] | undefined {
   if (!CRITIC_MATH_OPENER_RE.test(src)) return undefined;
   src = restoreCriticLineBreaks(src);
   // Each opener's closer, and a substitution's ~>, from one search of the
@@ -46,6 +46,11 @@ export function splitCriticMarkupInMath(src: string): CriticMathPart[] | undefin
       pos++;
       continue;
     }
+    // Each fragment ends a LaTeX comment, even when import has to put
+    // them all on one line. Give it the same boundaries.
+    cuts?.push(span.contentStart);
+    if (span.kind === 'substitution') cuts?.push(span.separator);
+    cuts?.push(span.contentEnd);
     pushMathBefore(pos);
     const credit = 'metadata' in span && span.metadata ? { metadata: span.metadata } : {};
     if (span.kind === 'substitution') {

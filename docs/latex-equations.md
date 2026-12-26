@@ -219,6 +219,8 @@ Word shows `\$` and `\%` as a dollar sign and a percent sign, even alongside a c
 
 Import writes a dollar sign in a Word equation as `\$`, since a bare `$` would end the equation, so Word's `$x` comes back as `$\$x$`. A `\$` that an older version exported to Word as text, backslash included, comes back as `\$` and exports as a dollar sign.
 
+If an edit in Word would end the equation early or start a new block of Markdown, import may put the equation on one line or separate punctuation with spaces. It warns you which equation to check. Putting an equation on one line can remove hidden LaTeX comments.
+
 Import writes a brace in a Word equation as `\{` or `\}` too, since export reads a bare one as a group's brace, which Word doesn't show: Word's `{x}` comes back as `$\{x\}$`, not as `$x$`. A brace in a style's group, as `\mathbf{\{x\}}`, or in `\text{}`, already came back so.
 
 If the equation's text in Word contains a backslash, import keeps the braces as written. They may belong to a LaTeX command such as `\begin{array}{cc}` or `\foo` that Word holds as text, possibly split across runs. Export writes `\{` and `\}` in such an equation as written, backslash included, as before, so `$\foo\{x\}$` comes back as it was. A `\{` or `\}` that an older version exported to Word as text, backslash included, comes back as written, and exports as the brace where nothing else in the equation holds LaTeX.

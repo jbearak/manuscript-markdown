@@ -21,12 +21,23 @@ export const zeroWidthSpacesHeld = (text: string): string => text.replaceAll(HEL
  * that ends in a paragraph of many that don't, as `a <!-- --->` many times,
  * which markdown-it reads as text, took time past the square of their
  * number. And V8's runs out of stack in a comment of some ten million
- * characters, as one with a picture's data. Preview and Word export must
- * install the same rule.
+ * characters, as one with a picture's data. So did a `<?` or `<!A` that
+ * nothing ends, as in 1<?<3. Preview and Word export must install the same
+ * rule.
  */
 export function linearInlineComments(md: MarkdownIt): void {
+  const ends = new WeakMap<object, { src: string; last: Map<string, number> }>();
   md.inline.ruler.at('html_inline', (state, silent) => {
     const pos = state.pos;
+    // Look for the end of each kind of tag once per inline state.
+    const other = /^<(?:\?|!(?:[A-Za-z]|\[CDATA\[))/.exec(state.src.slice(pos, pos + 9))?.[0];
+    if (other) {
+      const end = other[1] === '?' ? '?>' : other[2] === '[' ? ']]>' : '>';
+      let found = ends.get(state);
+      if (found?.src !== state.src) ends.set(state, found = { src: state.src, last: new Map() });
+      if (!found.last.has(end)) found.last.set(end, state.src.lastIndexOf(end));
+      if (found.last.get(end)! < pos + other.length) return false;
+    }
     // markdown-it's own rule reads anything else
     if (!state.md.options.html || pos + 2 >= state.posMax || !state.src.startsWith('<!--', pos)
       || state.src.startsWith('<!-->', pos) || state.src.startsWith('<!--->', pos)) return html_inline(state, silent);
