@@ -296,6 +296,9 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['with a no-break space alone on the line after it', env + '\n\u00a0'],
 		['with a note\'s mark in it', env.replace('x', 'x[^a]') + '\n\nSecond.[^b]\n\n[^a]: A note.\n[^b]: B note.'],
 		['with a comment\'s text in it', '{#n}Rate{/n}\n\n' + env.replace('x', 'x % {#n>>Check units.<<}')],
+		['with an insertion after a charge in it', 'z = x^{2{++} + y^{2++}}'.replace(/^/, '\\begin{equation}\n') + '\n\\end{equation}'],
+		['with a highlight in it', env.replace('x', 'y = ==x== + b')],
+		['with a link in it', env.replace('x', 'y = 1 \\text{[source](https://example.org)}')],
 		['with a highlight and a substitution in it', env.replace('x', '{==m==}x + {~~b~>c~~}')],
 		['with a citation in it', env.replace('x', 'x \\text{[@a]}')],
 		['with a citation after a prefix in it', env.replace('x', 'x \\text{[see @a]}')],
@@ -323,7 +326,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	});
 
 	test.each([
-		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''],
+		['on one line', '\\begin{equation}x\\end{equation}', ''], ['over lines, before a space', env, ' '], ['before a rule', env, '\n\n---'], ['with a ++} in it', env.replace('x', 'Ca^{++}'), ''], ['with a == in it', env.replace('x', 'x == 1 -- 2'), ''],
 		['with inline math in its text', env.replace('x', '1 & \\text{if $x > 0$}'), ''],
 	])('is wrapped %s', (_name, equation, after) => {
 		const md = (equation: string) => 'Write `<!--` first.\n\n' + equation + after + '\n\n# Methods\n\n<!-- c -->\n';
@@ -341,6 +344,7 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['display math and code after an escaped backtick', 'Count the \\` character.\n' + display + 'n = 3' + display + '\n<small>\nRun `count`. <!-- old model\n\nEQ\n\n<hr>\n-->\n</small>\n\nResults.\n'],
 		['a comment that ends in the next item of a list only the preview reads', 'The model is\n' + display + 'y = 3' + display + '\n2. <!-- Old step.\n3. Older step. -->\n\nWrite `<!--` first.\n\nEQ\n\n<!-- c -->\n'],
 		['a comment of CriticMarkup\'s with a tag\'s start in it', 'Fit it.{>>Use a\n<pre> tag here?<<}\n\n1. <!-- Old step.\n\nEQ\n\n<hr>\n-->\n'],
+		['display math, a tag and fences', 'Use `<!--` first.\n\n' + display + 'x = 1' + display + '\n<br>\n```\none\n\ntwo\n```\n\n```\n<p>Title</p>\n<!--\n```\n\nEQ\n\n<!-- end -->\n'],
 		['a quote\'s marker', '> <!-- old\n\nWrite `<!--` first.\n\nEQ\n\n<hr>\n-->\n'],
 		['an HTML block, past an arrow and another opener', '<p align="center">Draft</p>\n<!-- old notes\n\nIn the model A --> B.\n\nWrite `<!--` to start one.\n\nEQ\n\n<hr>\n-->\n'],
 	])('stays as it is in a comment only the browser reads, after %s', (_what, md) => {
@@ -369,6 +373,15 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 		['a closed comment after an equation in its paragraph and an indented one', '    <!--\n\nLet $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.', false],
 		['a closed comment after an equation in its paragraph', 'Let $x$ be the mean. <!-- verify -->\n\nUse `<!--` first.', true],
 		['a heading right under another', '## Syntax\n### Opening one with `<!--`', true],
+		['a comparison with letters', 'If x<y, use `<!--` to hide the row.', true],
+		['a tag', 'If <b>x</b>, use `<!--` to hide the row.', false],
+		['emphasis of a bracket', '**(Optional)** Use `<!--` first.', true],
+		['a marker and two spaces', '1.  Use `<!--` first.', true],
+		['Japanese quote marks', '\u300C\u6CE8\u300D `<!--` first.', true],
+		['a rule', '***\n\n***\nUse `<!--` first.', false],
+		['the YAML and a fence', '---\ntitle: Paper\n---\n\n```html\n<!-- sample -->\n```\n\nUse `<!--` first.', true],
+		['display math with a line of text right after it', display + 'x = 1' + display + '\nwhere x is one.\n\nUse `<!--` first.', true],
+		['display math with a tag right after it', display + 'x = 1' + display + '\n<br>\n\nUse `<!--` first.', false],
 		['a comparison', 'For p<.05, use `<!--` to flag the row.', true],
 		['the YAML, right after it', '---\ntitle: Methods\n---\nUse `<!--` first.', true],
 		['strong emphasis', '***Note*** the `<!--` here.', true],
@@ -378,6 +391,11 @@ describe('a bare environment after an opener in a code block, or a comment\'s th
 	])('after %s is read by the rule', (_what, before, isWrapped) => {
 		const md = (equation: string) => before + '\n\n' + equation + '\n\n<!-- c -->\n';
 		expect(wrapBareLatexEnvironments(md(env))).toBe(md(isWrapped ? display + env + display : env));
+	});
+
+	test('stays as it is after an environment with a list right after it, which only the preview reads', () => {
+		const md = (fence: string) => fence + '\\begin{align}\nx = 1\n\\end{align}' + fence + '\n2. Two.\n\nUse `<!--` first.\n\n' + env + '\n\n<!-- c -->\n';
+		expect(wrapBareLatexEnvironments(md(''))).toBe(md(display));
 	});
 
 	test('is wrapped before an opener that could be a comment\'s start, which leaves none after it', () => {

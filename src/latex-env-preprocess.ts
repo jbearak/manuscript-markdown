@@ -19,6 +19,7 @@ import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, type ContainedParagraph } from './code-regions';
 import { exportsLiterally } from './html-blocks';
+import { splitCriticMarkupInMath } from './critic-math';
 import { criticCloserSearch, preprocessCriticMarkupWithLines } from './critic-markup';
 import { linearInlineComments } from './inline-html-comments';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
@@ -415,7 +416,10 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 			for (let k = close; k > at && mark < at; k--) if ('$`\\{}'.includes(text[k])) mark = k;
 		}
 		const code = holding(codeBlocks, at);
-		if (code) return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && /(?:^|\n[ \t]*\n)$/.test(text.slice(Math.max(0, code.start - 100), code.start));
+		if (code) {
+			const above = text.slice(Math.max(0, code.start - 100), code.start);
+			return /^(?:```|~~~)/.test(text.slice(code.start, code.start + 3)) && (/\n[ \t]*\n$/.test(above) || code.start < 100 && !above.trim());
+		}
 		const block = holding(htmlBlocks, at);
 		if (block) return end <= block.end && block.end <= before;
 		while (at >= after) {
@@ -442,14 +446,39 @@ function openersAreText(text: string, htmlBlocks: readonly Zone[], codeBlocks: r
 
 /** Whether `text`, from one blank line to the next, or a # heading's line, is
  *  a paragraph, a heading, list items or a pipe table to export and to the
- *  preview, whatever is before it: each line starts with a word, a quote mark,
- *  emphasis, code or a |, past an item's marker, and it has no dollar sign,
- *  backslash, brace, ~ or tag out of its code spans, each of one backtick on
- *  either side on a line */
+ *  preview, whatever is before it: no line starts with what starts another
+ *  block, past an item's marker, and it has no dollar sign, backslash, brace,
+ *  ~ or tag out of its code spans, each of one backtick on either side on a
+ *  line */
 function isPlainParagraph(text: string): boolean {
-	const words = text.replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd();
-	return !/[$`\\{}~\t]|<(?!!--)[A-Za-z/!?]/.test(words) && words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) )?(?!\d{1,9}[.)] )(?:[\p{L}\d"'(“‘„«|]|[*_]{1,3}[\p{L}\d])/u.test(line));
+	const words = text.replace(/`[^`\n]+`/g, 'c').replace(/^#{1,6} +/, '').trimEnd(), tag = words.search(/<(?!!--)[A-Za-z/!?]/);
+	return !/[$`\\{}~\t]/.test(words) && (tag === -1 || !words.includes('>', tag))
+		&& words.split('\n').every(line => /^(?:(?:[-*+]|\d{1,9}[.)]) {1,4})?(?!\d{1,9}[.)](?: |$)|[*_][*_ ]*(?: |$))[^\s>#\-+=:<&[]/.test(line));
 }
+
+/** Where display math or an environment of `text`, those in `fences` or not,
+ *  first has a line right after it that doesn't start as text does, which can
+ *  start a block, as an HTML one or a list, to the preview alone, whose math
+ *  ends the paragraph it's in. What's after that can read otherwise there. */
+function blockAfterMath(text: string, fences: readonly FenceZone[]): number {
+	const TEXT_LINE = /\n(?: {0,3}[\p{L}"'(\u201C\u2018$\\]|[ \t]*(?:\n|$))/uy;
+	const isText = (end: number) => {
+		TEXT_LINE.lastIndex = text.indexOf('\n', end);
+		return TEXT_LINE.lastIndex === -1 || text.indexOf('\n', end) === -1 || TEXT_LINE.test(text);
+	};
+	const math = fences.find(({ end }) => !isText(end))?.end ?? Infinity;
+	for (const { index, 0: { length } } of text.matchAll(/\\end\{[^{}\n]*\}/g)) {
+		if (index > math) break;
+		const fence = fences[firstEndingAfter(fences, index)];
+		if (!(fence && fence.start <= index) && !isText(index + length)) return index;
+	}
+	return math;
+}
+
+/** What reads as more than text in an environment that isn't math: a blank
+ *  line, a note's or a citation's mark, a comment's range, a value, a
+ *  highlight, struck text, a link, an address, code or a tag */
+const MORE_THAN_TEXT = /\n[ \t]*\n|\[\^|@|\{[#/]|<<\}|\{\{<|==[^=]+==|~~|\]\(|:\/\/|`|<[/!?]?[A-Za-z][^<>]*>/;
 
 /**
  * The environments of `text` in a zone of `comments`, from a <!-- to the
@@ -457,30 +486,31 @@ function isPlainParagraph(text: string): boolean {
  * heading's or a pipe table's text, or is a whole comment there, <!-->: those
  * in a paragraph that starts after it and ends before the -->, a directive's
  * or an arrow, as a comment in a paragraph's text ends with it. But none past
- * a <!-- the browser may read as a comment's start (see openersAreText). Only
- * one that is all of its paragraph, of `units`, so that its wrap changes no
- * other text, in Word or in the preview, whose display math ends the paragraph it's in, with a blank line
- * or a # heading before it and a blank line after it, so it's no heading's
- * text, and no line before it goes on in it. With no spaces before it, which
- * could have it in a list item that only the preview reads, after display
- * math. And in no quote or list item, of `inContainer`, nor where two dollar
- * signs, of `fences`, have no others or have a blank line between. Nor one
- * with two in it, or with CriticMarkup, a note's or a citation's mark or a
- * value, which are more than text. Not one in
- * code, of `notComments`. The caller adds none where they change how other
- * text is read (see changesNothingElse).
+ * a <!-- the browser may read as a comment's start (see openersAreText), or
+ * past a block that only the preview may read (see blockAfterMath). Only one
+ * that is all of its paragraph, of `units`, so that its wrap changes no other
+ * text, in Word or in the preview, whose display math ends the paragraph it's
+ * in, with a blank line or a # heading before it and a blank line after it,
+ * so it's no heading's text, and no line before it goes on in it. In no quote
+ * or list item, of `inContainer`, nor where two dollar signs, of `fences`,
+ * have no others or have a blank line between. Nor one with two in it, or
+ * with what's more than text in a paragraph (see MORE_THAN_TEXT). Not one in
+ * code or CriticMarkup, of `notComments`. The caller adds none where they
+ * change how other text is read (see changesNothingElse).
  */
 function equationsHiddenByOpener(text: string, comments: readonly Zone[], notComments: Zone[], htmlBlocks: readonly Zone[], codeBlocks: readonly Zone[], fences: FenceZone[], units: Zone[], inContainer: ReadonlySet<number>): BareEnvironment[] {
 	if (fences.some(({ start, end, closed }) => !closed || /\n[ \t]*\n/.test(text.slice(start, end)))) return [];
 	const hidden: BareEnvironment[] = [];
-	const areText = openersAreText(text, htmlBlocks, codeBlocks);
+	const areText = openersAreText(text, htmlBlocks, codeBlocks), limit = blockAfterMath(text, fences);
+	let next = 0;
 	for (const { start, end } of comments) {
-		for (let k = firstEndingAfter(units, start); k < units.length && units[k].end <= end - 3; k++) {
+		while (next < units.length && units[next].end <= start) next++;
+		for (let k = next; k < units.length && units[k].end <= end - 3; k++) {
 			const unit = units[k];
 			if (unit.start <= start || inContainer.has(k)) continue;
-			if (!areText(unit.start)) return hidden;
+			if (unit.start > limit || !areText(unit.start)) return hidden;
 			const source = text.slice(unit.start, unit.end);
-			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || /\n[ \t]*\n|\[\^|@|\{(?:[#/]|(?:\+\+|--|~~|==|>>)(?!\}))|<<\}|\{\{</.test(source)) continue;
+			if (!source.startsWith('\\begin{') || source.includes('$' + '$') || MORE_THAN_TEXT.test(source) || splitCriticMarkupInMath(source)) continue;
 			// The line before it, and what's after its last line's end, blank to
 			// Markdown, as a no-break space alone isn't
 			const before = text.slice(text.lastIndexOf('\n', unit.start - 2) + 1, unit.start), after = text.slice(text.indexOf('\n', unit.end - 1), unit.end + 1000);
