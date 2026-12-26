@@ -563,9 +563,11 @@ const COMMENT_OR_AUTOLINK_AT = /<(?:[!?]|[A-Za-z][A-Za-z\d+.-]{1,31}:[!-;=?-\uFF
  * Text that's inline, as a grid table cell's, which export reads as one
  * paragraph's text whatever its lines start with, has no HTML block. Where
  * `tags` is given, it gets the start and end of each element's start or
- * end tag the pass reads.
+ * end tag the pass reads. Of the lines that start an HTML block, those are
+ * in it whose spaces or tabs, as references, keep the line's comment in the
+ * paragraph, with one over lines only where `overLines`.
  */
-function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[number, number]>): number[] {
+function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[number, number]>, overLines = true): number[] {
   const starts: number[] = [];
   // Each closer's offset from its last search, -1 for none
   const closers = new Map<string, number>();
@@ -638,19 +640,20 @@ function lineStartsAfterBreaks(text: string, inline = false, tags?: Array<[numbe
   const html = !inline && text.includes('<') ? computeMarkdownRegions(text, { includeCode: false, html: 'all' }).htmlRegions : [];
   if (html.length === 0) return starts;
   const blockStarts = new Set(html.map(region => region.start));
-  return starts.filter(start => !isInsideCodeRegion(start, html) || blockStarts.has(start) && commentAfterIndent(text, start));
+  return starts.filter(start => !isInsideCodeRegion(start, html) || blockStarts.has(start) && commentAfterIndent(text, start, overLines));
 }
 
 /** Whether the line at `start` in `text` is spaces or tabs, then an HTML
- *  comment that ends on that line, as inline Markdown reads one */
-function commentAfterIndent(text: string, start: number): boolean {
+ *  comment that ends on that line, as inline Markdown reads one, or, where
+ *  `overLines`, over lines that go on in a paragraph */
+function commentAfterIndent(text: string, start: number, overLines: boolean): boolean {
   const indent = /[ \t]+/y;
   indent.lastIndex = start;
   if (!indent.test(text) || !text.startsWith('<!--', indent.lastIndex)) return false;
   const end = htmlTagEnd(text, indent.lastIndex);
   if (end === -1) return false;
   const lineEnd = text.indexOf('\n', start);
-  return lineEnd === -1 || end <= lineEnd;
+  return lineEnd === -1 || end <= lineEnd || overLines && readsAsParagraph('x' + text.slice(indent.lastIndex, end));
 }
 
 /**
@@ -6011,13 +6014,13 @@ function breakBeforeComment(out: string, trailing: TrailingBreak | undefined, op
   if (opts?.cell) return [out + payloads[0], last, undefined];
   // The spaces and tabs the line starts with, which go as references,
   // after which no block starts (see lineStartsAfterBreaks)
-  if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw).includes(3)) return [out + comment, -1, undefined];
+  if (/^[ \t]/.test(raw) && lineStartsAfterBreaks('x\\\n' + raw, false, undefined, false).includes(3)) return [out + comment, -1, undefined];
   const inLine = (line: string, payloads: string[]) => readsCommentsInline((opts?.heading ? '# ' : '') + 'x<br>' + line, payloads, false, opts?.heading) && !/\S/.test(outsideComments(payloads.join('')));
   if (inLine(line, payloads) || opts?.heading && inLine(changesOnOneLine(line), payloads.map(changesOnOneLine))) return [trailing.before + '<br>' + payloads[0], last, undefined];
   const forms = opts?.forms;
   const held = forms && blocks?.();
   if (!forms || !held) {
-    const joined = shown && line.includes('\n') ? rest(false) : undefined;
+    const joined = (shown || payloads.length > 1) && line.includes('\n') ? rest(false) : undefined;
     // The blank lines left are a CriticMarkup span's, which export reads as one
     const asRead = (text: string) => text.replace(/\n(?:[ \t]*\n)+/g, '\n');
     if (joined && inLine(asRead(joined.line), joined.payloads.map(asRead))) return [trailing.before + '<br>' + joined.payloads[0], joined.last, undefined];
@@ -6339,7 +6342,7 @@ function keepLinesInParagraph(text: string, prefix: string, place: 'body' | 'quo
   if (place === 'body') indent(line => /^\[\^[\w-]+\]:/.test(line));
   const isDashes = (line: string, k: number) => /^ {0,3}[-:|][-:| \t]*$/.test(line) && lines[k - 1].includes('|');
   const read = (text: string) => onMathLine ? 'x' + text : text;
-  if (hidden.some(k => isDashes(lines[k], k)) && holdsTable(lead() + read(text))) indent(isDashes);
+  if (hidden.some(k => isDashes(lines[k], k)) && holdsTable(lead() + read(changesOnOneLine(text)))) indent(isDashes);
   const isBorder = (line: string) => GRID_TABLE_SEPARATOR_RE.test(line.trim());
   if (place !== 'quote' && hidden.some(k => isBorder(lines[k])) && preprocessGridTables(read(lines.join('\n'))) !== read(lines.join('\n'))) indent(isBorder);
   return lines.join('\n');

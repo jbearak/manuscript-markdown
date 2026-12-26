@@ -254,6 +254,27 @@ describe('a hidden comment', () => {
     expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toMatch(/&lt;!--|--&gt;/);
   });
 
+  // One Backspace at the start of the comment's paragraph
+  test.each([
+    ['> a<br><!-- z -->\n>\n> <!-- c --\n>\n> q -->\n', '> a<br><!-- z --><!-- c --\n> q -->\n'],
+    ['- a<br><!-- z -->\n\n<!-- c --\n\nq -->\n', '- a<br><!-- z --><!-- c --\nq -->\n'],
+    ['a `c`<br><!-- z -->\n\n<!-- c --\n\nq -->\n', 'a `c`<br><!-- z --><!-- c --\nq -->\n'],
+    ['- a<br>&#32;&#32;\n\n<!-- c --\n\nq -->\n', '- a\\\n&#32;&#32;<!-- c --\nq -->\n'],
+  ])('with a blank line in it, joined to a paragraph that ends in a line break and a comment or spaces, stays hidden: %j', async (paper, markdown) => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const at = xml.lastIndexOf('<w:p ', xml.indexOf('&lt;!-- c --'));
+    zip.file('word/document.xml', xml.slice(0, xml.lastIndexOf('</w:p>', at)) + xml.slice(at).replace(/^<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, ''));
+    const back = (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+    expect(back).toBe(markdown);
+    const next = await (await JSZip.loadAsync((await convertMdToDocx(back)).docx)).file('word/document.xml')!.async('string');
+    expect(next.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '')).not.toMatch(/&lt;!--|--&gt;|\\/);
+  });
+
+  test('over lines after a line break and spaces comes back the same', async () => {
+    for (const paper of ['a\\\n&#32;<!-- c\nz -->t\n', '- a\\\n&#32;&#32;<!-- c\nz -->\n']) expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+  });
+
   test.each(['# T<br><!-- c {++b\nc++} -->u', '# T<br><!-- c {==b\n\nc==} -->'])('with a change over lines in it stays hidden after a line break in a heading: %j', async heading => {
     // An underlined heading can hold it
     const paper = heading.slice(2) + '\n===\n\nz\n';
