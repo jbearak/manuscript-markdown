@@ -772,6 +772,9 @@ function isPlain(text: string): boolean {
   while (PLAIN_RE.lastIndex < text.length) if (!PLAIN_RE.test(text)) return false;
   return !ADDRESS_RE.test(text);
 }
+/** Whether Markdown reads `line` as a blank one, as it doesn't one with a
+ *  nonbreaking space alone, which goes on with a table's HTML */
+const isBlankLine = (line: string): boolean => !/[^ \t]/.test(line);
 /** A paragraph's line that could start another block, or a caption */
 const BLOCK_LINE_RE = /^(?:[ \t]|\d{1,9}[.)](?:\s|$)|[-+*:<>=](?:\s|$)|[-+=:<>]|table:)/i;
 
@@ -789,7 +792,7 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
   const src = maskFrontmatter(words.join('\n')), state = { src, posMax: src.length }, starts = computeLineStarts(src);
   const rows = src.split('\n');
   const lineOf = (at: number) => firstFrom(starts, start => start > at) - 1;
-  const isBlank = (line: number) => !/[^ \t]/.test(rows[line] ?? '');
+  const blank = rows.map(isBlankLine), isBlank = (line: number) => blank[line] ?? true;
   // The first and last line of the stretch without a blank one each is in
   const firstOf = new Int32Array(rows.length), lastOf = new Int32Array(rows.length);
   for (let line = 0; line < rows.length; line++) firstOf[line] = line > 0 && !isBlank(line) && !isBlank(line - 1) ? firstOf[line - 1] : line;
@@ -807,7 +810,11 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
     if (!isBlank(last + 1)) last = lastOf[last + 1];
     table = firstFrom(tables, ({ line }) => line >= first);
     const boundary = boundaries[firstFrom(boundaries, ({ line }) => line > first)];
-    if (boundary && boundary.line <= last) continue;
+    if (boundary && boundary.line <= last) {
+      // One the change isn't over, on the line after it
+      if (boundary.line > lineOf(span.contentEnd)) isLeft = true;
+      continue;
+    }
     // The paragraphs, and those of each stretch between tables that have text
     // in the change
     const parts: { line: number; before: string; text: string; after: string }[] = [], stretches: (typeof parts)[] = [[]];
@@ -815,7 +822,6 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
     for (let line = first; allPlain && line <= last; line++) {
       if (tables[table]?.line === line) {
         const next = line + tables[table].lines;
-        // A line of other whitespace, as a nonbreaking space, is no blank one
         allPlain = !tables[table++].isInBlock && isBlank(line - 1) && isBlank(next);
         line = next - 1;
         stretches.push([]);
@@ -941,7 +947,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       // A hidden marker is a block on its own, even without a blank
       // line. Preserve the parent’s original gaps between directives.
       const separate = !(full && options?.trackMarkdown);
-      if (separate && result.length && result[result.length - 1].trim() !== '') push('', from);
+      if (separate && result.length && !isBlankLine(result[result.length - 1])) push('', from);
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
@@ -1001,7 +1007,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         if ('html' in loaded && !options?.forOtherTools && expanded) tables.push({ line: result.length, lines: lines.length, isInBlock: prefix !== '' });
         lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
-      if (separate && i + 1 < lines.length && lines[i + 1].trim() && result[result.length - 1]?.trim()) push('', parentLine ?? i + 1);
+      if (separate && i + 1 < lines.length && !isBlankLine(lines[i + 1]) && !isBlankLine(result[result.length - 1] ?? '')) push('', parentLine ?? i + 1);
     }
   };
   const source = normalizeNewlines(markdown);

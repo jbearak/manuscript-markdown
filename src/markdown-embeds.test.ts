@@ -9,6 +9,8 @@ import { findEmbedPathRanges } from './embed-link-provider';
 import { markdownFileOutput } from './markdown-embed-import';
 import { convertMdToDocx } from './md-to-docx';
 import { createMarkdownItWithPlugin } from './test-helpers';
+import { resolvedPaper } from './resolved-paper';
+import * as XLSX from '@e965/xlsx';
 import { crossRefCompletions, findCrossRefProblems, scanCrossRefLabels } from './lsp/crossref-language';
 
 const documentPath = '/paper/paper.md';
@@ -994,12 +996,31 @@ test('an embedded HTML table with a blank line in it shows whatever line of HTML
   }
 });
 
-test('a tracked change stays as it is over an embedded table with a line of a no-break space right before or after it', () => {
-  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
-  for (const paper of ['{++A.\n\u00a0\nEMBED\n\nB.++}\n', '{++A.\n\nEMBED\n\u00a0\n\nB.++}\n']) expect(expand(paper.replace('EMBED', embed))).toBe(paper.replace('EMBED', table));
-  // Before the change's paragraph too, whose first line is then the table's
-  const paper = 'EMBED\n\u00a0\nCosts {++rose.\n\nEMBED\n\nMore.++}\n';
-  expect(expand(paper.replaceAll('EMBED', embed))).toBe(paper.replace('EMBED', table).replace('EMBED', table.replace('"0"', '"1"')));
+test('text after a line of a no-break space under an embedded table stays, and a tracked change over both', async () => {
+  const cell = '<table>\n<tr><td>First.\n\nSecond.</td></tr>\n</table>\n', { export: exported, expand } = manuscript({ 't.csv': 'h\n1\n', 't.md': cell });
+  const csv = '<!-- embed: t.csv -->', table = expand(csv + '\n').trimEnd();
+  for (const embed of [csv, '<!-- embed: t.md tables-only=true -->']) {
+    for (const [after, shown] of [['Prices rose.', 'Prices rose.'], ['<!-- table-font: Arial -->\n' + csv, 'w:ascii="Arial"'], ['Costs {++rose.\n\n' + csv + '\n\nMore.++}', '>rose.<']]) {
+      const { docx } = await exported(embed + '\n\u00a0\n' + after + '\n');
+      expect(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).toContain(shown);
+      expect((await convertDocx(docx)).markdown).toContain(after.split('\n')[0].replace('rose.', 'rose.' + (after.includes('{++') ? '++}' : '')));
+    }
+  }
+  expect(expand('{++A.\n\u00a0\n' + csv + '\n\u00a0\nB.++}\n')).toBe('{++A.\n\u00a0++}\n\n' + table + '\n\n{++\u00a0\nB.++}\n');
+});
+
+test('a dollar sign the number step writes from an Excel format is escaped in the paper for other tools', () => {
+  const sheet = XLSX.utils.aoa_to_sheet([['Cost'], [0]]), book = XLSX.utils.book_new();
+  sheet.A2.z = '$#,##0.00;($#,##0.00);-';
+  XLSX.utils.book_append_sheet(book, sheet, 'S');
+  const resolver: EmbedResolver = { resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file), readFile: () => new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' })) };
+  expect(resolvedPaper('<!-- table-digits: 1 -->\n<!-- embed: t.xlsx -->\n', documentPath, '/paper', undefined as never, resolver).markdown).toContain('| \\$0.0 |');
+});
+
+test('export warns of a tracked change over an embedded table right before a section, with no blank line between', async () => {
+  const { export: exported } = manuscript({ 't.csv': 'h\n1\n', 's.md': 'Section.\n' }), paper = '{++A.\n\n<!-- embed: t.csv -->\n\nB.++}\n\n<!-- embed: s.md -->\n';
+  expect((await exported(paper)).warnings.join()).not.toContain('End it before the table');
+  expect((await exported(paper.replace('++}\n\n', '++}\n'))).warnings.join()).toContain('End it before the table');
 });
 
 test('a tracked change over embedded tables whose author would take more room on each paragraph than there is stays as it is', () => {
@@ -1016,6 +1037,13 @@ test('an embed with no table in it takes no change over it apart', () => {
 
 test('tracked changes over embedded tables with a line of a no-break space between each part are read in time linear in them', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' }), paper = ('{++Site 1.\n\u00a0\n<!-- embed: t.csv -->\n\u00a0\nCosts rose.++}\n\u00a0\n').repeat(12_000);
+  const start = performance.now();
+  expand(paper);
+  expect(performance.now() - start).toBeLessThan(2_000);
+}, 60_000);
+
+test('tracked changes over embedded tables in one paragraph that starts with many spaces are read in time linear in them', () => {
+  const { expand } = manuscript({ 't.csv': 'h\n1\n' }), paper = ' '.repeat(240_000) + 'X\n' + '{++Site 1.\n\n<!-- embed: t.csv -->\n\nCosts rose.++}\n'.repeat(12_000);
   const start = performance.now();
   expand(paper);
   expect(performance.now() - start).toBeLessThan(2_000);
