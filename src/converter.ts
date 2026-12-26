@@ -12158,10 +12158,12 @@ function keylessCitationRun(item: ContentItem): ContentItem {
  *  there has its [ escaped (see escapeBracketAfterCitation). Only where
  *  neither is changed or in a comment's range, nor the citation highlighted,
  *  whose delimiters mostly go between the two, and in whose spans an HTML
- *  comment is text, as it is in a code block, and after a hidden comment in
- *  its paragraph that can make its line HTML: one that starts it, but for a
- *  heading, or that isn't one comment on one line. Nor before a link of its
- *  URL alone, which mostly goes without its [ (see bareLinkChoice). */
+ *  comment is text, as it is in a code block. Nor after a hidden comment in
+ *  its paragraph that can make its line HTML, one that starts it, but for a
+ *  heading, or any but one on one line without two hyphens in it, as inline
+ *  Markdown reads one that ends in ---> on to the next -->, nor after an
+ *  <!-- in a citation or the like, which that would end. Nor before a link
+ *  of its URL alone, which mostly goes without its [ (see bareLinkChoice). */
 function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
   let apart: ContentItem[] | undefined;
   // The citation right before the item, where it's such a one
@@ -12185,7 +12187,8 @@ function citationsApartFromLinks(items: ContentItem[]): ContentItem[] {
       if (item.type !== 'math') asText = item.type === 'para' && !!item.isCodeBlock;
       isFirst = item.type !== 'para' || !item.headingLevel;
     } else if (!isEmpty) {
-      asText ||= item.type === 'html_comment' && (isFirst || item.text.includes('\n') || !isWholeComment(item.text));
+      asText ||= item.type === 'html_comment' ? isFirst || !/^<!--(?!-?>)(?:[^-\n\r]|-(?!-))*-->$/.test(item.text)
+        : item.type === 'text' ? !!item.href?.includes('<!--') : JSON.stringify(item).includes('<!--');
       isFirst = false;
     }
     if (item.type === 'citation') {

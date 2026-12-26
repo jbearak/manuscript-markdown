@@ -11838,6 +11838,10 @@ describe('A citation whose key comes after a prefix, right before a bracket', ()
     expect(await imported(xml.replace(run, text => text.includes('QQ') ? '' : text))).toBe('<!-- c -->[see @roe2019][x](https://e.org) e.');
     // Nor after one over lines, after which the line can be HTML
     expect(await imported(xml.replace(run, text => text.includes('QQ') ? text.includes('<w:t>QQ') ? text.replace('QQ', 'S') : '' : text.replace('c --&gt;', 'c</w:t><w:br/><w:br/><w:t>- d --&gt;')))).not.toContain('<!-- -->');
+    // Nor after one that ends in --->, which Markdown reads on to the next -->
+    const kept = (edit: (text: string) => string) => imported(xml.replace(run, text => text.includes('QQ') ? text.includes('<w:t>QQ') ? text.replace('QQ', 'S') : '' : edit(text)));
+    expect(await kept(text => text)).toContain('[see @roe2019]<!-- -->[x]');
+    expect(await kept(text => text.replace('c --&gt;', 'c ---&gt;'))).toContain('[see @roe2019][x]');
     const code = await imported(xml.replace(run, '').replace(/<w:p [^>]*>/, start => start + '<w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr>'));
     expect(code).toContain('```');
     expect(code).toContain('[see @roe2019][x](https://e.org) e.');
