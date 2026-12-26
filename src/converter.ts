@@ -6231,10 +6231,11 @@ function withoutCommentMarks(block: string): string {
  *  a comment is a <br>, as one at a line's start starts a block, and those
  *  that start the paragraph go past the text they start, where it shows them
  *  else. Each form is read as export reads it, with `write`, which gives the
- *  paragraph's lines what's before them, so none is a guess, and shows what
- *  the paragraph does. The first form export hides them all in is it, or
+ *  paragraph's lines what's before them, a heading's # or an equation on the
+ *  line too (`goesOnLine`), so none is a guess, and shows what the paragraph
+ *  does. The first form export hides them all in is it, or
  *  else `text` */
-function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false, inHeading = false): string {
+function withCommentsHidden(text: string, items: ContentItem[], write: (text: string) => string, linePrefix = '', inNote = false, goesOnLine = false): string {
   let payloads = commentPayloads(items);
   const written = payloads.join('');
   const bare = (text: string) => text.replace(/\s+/g, '');
@@ -6248,10 +6249,10 @@ function withCommentsHidden(text: string, items: ContentItem[], write: (text: st
   // Each comment, or a run of them that was a block of its own with text
   // outside them, which the block hid, as one, as the runs hold them. Text
   // outside others is as it was, and so is a block's no edit joined to more
-  // or made a heading, or typed a hidden word after, or a space before, or
+  // or an equation, or made a heading, or typed a hidden word after, or a space before, or
   // put a Word comment on. A word typed after
   // another comment in its run is the paragraph's
-  const isJoined = inHeading || items.filter(item => !isBlankText(item)).length > 1 || !/^ {0,3}<!--/.test(text);
+  const isJoined = goesOnLine || items.filter(item => !isBlankText(item)).length > 1 || !/^ {0,3}<!--/.test(text);
   const blocks = items.filter(item => item.type === 'html_comment').map(item => isHiddenBlock(item) && (!!item.counted || isJoined || !item.text.trimEnd().endsWith('-->')));
   payloads = payloads.map((payload, k) => blocks[k] || !holdsText(payload) ? payload : payload.slice(0, payload.lastIndexOf('-->') + 3));
   if (payloads.some((payload, k) => !blocks[k] && holdsText(payload))) return text;
@@ -20794,7 +20795,7 @@ function buildMarkdownOnce(
     const lineStart = lastLine(output), indent = /^[ \t]*/.exec(lineStart)![0], start = lineStart.slice(indent.length);
     const linesBefore = listItemOf(columnAfter(indent)) + (itemBefore && currentPara?.listMeta && /^(?:[-*+]|\d+[.)])[ \t]/.test(start) ? lineStart + 'x\n\n' : '')
       + (start.endsWith(MATH_FENCE) ? lineStart + '\n' + lineStart.slice(0, -MATH_FENCE.length) + 'x\n' : alertNextLine ? lineStart + '[!NOTE]\n' : '');
-    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + lineStart + prefixLines(text), listLinePrefix, false, !!paragraphHeading);
+    const withHidden = withCommentsHidden(textOut, items, text => linesBefore + lineStart + prefixLines(text), listLinePrefix, false, !!paragraphHeading || start.endsWith(MATH_FENCE));
     if (withHidden !== textOut) [textOut, opensBlock] = [withHidden, undefined];
     textOut = prefixLines(textOut);
     // Inline math right after an equation's closing fence would run into
@@ -20955,7 +20956,7 @@ function buildMarkdownOnce(
         const before = paragraphPart === undefined ? '' : lastLine([bodyParts[paragraphPart]]);
         // or after a style's fence on its line (see isStyledLine)
         const lineStart = before.endsWith(MATH_FENCE) ? before + '\nx\n' + before : isStyledLine(bodyMerged, partStart, entry.customStyleName) ? 'x ' : '';
-        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true);
+        return withCommentsHidden(checkedHtmlBlock(text, write, () => before, beforeMath), bodyMerged.slice(partStart, nextIndex), text => lineStart + text, '', true, before.endsWith(MATH_FENCE));
       };
       // The part that holds the paragraph's text and display math so far,
       // which an equation in the paragraph goes on in, on the next line, and

@@ -783,6 +783,22 @@ describe('a hidden comment', () => {
     }
   });
 
+  test('in a block joined to an equation before it stays hidden, with the image in it', async () => {
+    const shown = (xml: string) => xml.replace(/<w:r>(?:(?!<\/w:r>)[^])*<w:vanish\/>[^]*?<\/w:r>/g, '').replace(/<w:drawing>/g, 'IMAGE').replace(/<[^>]*>/g, '').replace(/\s+/g, ''), EQUATION = MATH + 'y = 2' + MATH, end = ' Verify counts -->![Flow](sample.png)<!-- end -->\n';
+    for (const [paper, part] of [
+      ['> ' + EQUATION + '\n>\n> <!-- Draft\n>\n>' + end, 'word/document.xml'], ['- Item.\n\n  ' + EQUATION + '\n\n  <!-- Draft' + end, 'word/document.xml'],
+      ['N[^1]\n\n[^1]: Note.\n\n    ' + EQUATION + '\n\n    <!-- Draft\n\n   ' + end, 'word/footnotes.xml'],
+    ]) {
+      const markdown = await edited(paper, undefined, xml => {
+        const at = xml.lastIndexOf('</w:p>', xml.indexOf('&lt;!-- Draft'));
+        return xml.slice(0, at) + xml.slice(at).replace(/^<\/w:p>\s*<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
+      }, part);
+      expect(markdown).toContain('Verify counts');
+      const next = await (await JSZip.loadAsync((await convertMdToDocx(markdown, { sourceDir: process.cwd() })).docx)).file(part)!.async('string');
+      expect(shown(next)).not.toMatch(/Verify|IMAGE|--/);
+    }
+  });
+
   test('stays in its quote or list item above a table with settings', async () => {
     const table = '\n\n<!-- table-font: Arial -->\n| a |\n| --- |\n| 1 |\n';
     for (const before of ['> <!-- c -->', '> Q.\n>\n> <!-- c -->', '> <!-- landscape -->', '> <!-- embed: t.csv -->', '- <!-- c -->', '- a\n\n  <!-- c -->']) {
