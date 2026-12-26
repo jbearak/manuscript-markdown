@@ -34,6 +34,30 @@ async function imported(paragraphs: string): Promise<{ markdown: string; shown: 
 
 describe('a hidden comment', () => {
   test.each([
+    ['<!-- a -->![S](old.png)', '<!-- a ![S](old.png) -->'],
+    ['<!-- a --><!-- ![S](old.png)', '<!-- a  ![S](old.png) -->'],
+    ['<!-- a --->![S](old.png)', '<!-- a - ![S](old.png) -->'],
+    ['<!--->![S](old.png)', '<!-- ![S](old.png) -->'],
+    ['<!-->![S](old.png) -->', '<!-- ![S](old.png) -->'],
+    ['<!-- Phase I ---> Phase II -->', '<!-- Phase I ---> Phase II -->'],
+  ])('keeps the rest of its run hidden in a paragraph: %s', async (text, comment) => {
+    const back = await imported(paragraph(shown('Before ') + hidden(text) + shown(' after.')));
+    expect(back.markdown).toBe('First.\n\nBefore ' + comment + ' after.\n\nLast.\n');
+    expect(back.shown).toBe('First.\nBefore  after.\nLast.');
+  });
+
+  test.each([
+    ['<!-- --> include: other.md', '<!-- --><!-- include: other.md -->'],
+    ['<!-- --> references', '<!-- --><!-- references -->'],
+    ['<!-- a --> references', '<!-- a references -->'],
+    ['<!-- include: a.md --> x', '<!-- --><!-- include: a.md x -->'],
+  ])('alone in a paragraph keeps its whole run hidden without making a directive: %s', async (text, comment) => {
+    const { markdown } = await imported(paragraph(hidden(text)));
+    expect(markdown).toBe('First.\n\n' + comment + '\n\nLast.\n');
+    expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown).toBe(markdown);
+  });
+
+  test.each([
     ['a line break typed before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:br/>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
     ['a line break typed before it in a paragraph of its own', paragraph(hidden('<!-- c -->', '<w:br/>')), '<!-- c -->', ''],
     ['zero-width spaces before it', paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>x\u200B\u200B\u200B</w:t>') + shown(' more')), 'Text<!-- c --> more', 'Text more'],
@@ -479,6 +503,17 @@ describe('a hidden comment', () => {
   };
   const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200B)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
 
+  test('in a block that Word moves into a cell keeps the figure between its comments hidden', async () => {
+    const paper = 'Text.\n\n<!-- old --> ![Old](sample.png) <!-- /old -->\n\nEnd.\n';
+    expect(await edited(paper, undefined, xml => xml)).toBe(paper);
+    const markdown = await edited(paper, undefined, xml => xml.replace(/<w:p[ >](?:(?!<\/w:p>)[^])*?&lt;!-- old[^]*?<\/w:p>/,
+      p => '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' + p + '</w:tc></w:tr></w:tbl>'));
+    expect(markdown).toContain('<!-- old ![Old](sample.png) /old -->');
+    const { docx } = await convertMdToDocx(markdown, { sourceDir: process.cwd() });
+    expect((await JSZip.loadAsync(docx)).file(/^word\/media\//)).toHaveLength(0);
+    expect((await convertDocx(docx)).markdown).toBe(markdown);
+  });
+
   test.each([
     ['one', 'Results.\n\n<!-- hc\n\nLine two. -->\n\nLast.\n'], ['one after another', 'Results. <!-- one -->\n\n<!-- hc\n\nTwo. -->\n\nLast.\n'],
     ['a block with an image', 'Results.\n\n <!-- hc\n\n-->![M](m.png)<!-- end -->\n\nLast.\n'], ['a block in a quote', '> Q.\n>\n> <!-- hc -->text<!-- end -->\n>\n> End.\n'],
@@ -564,7 +599,7 @@ describe('a hidden comment', () => {
     const quote = '> <!-- check --> <!-- todo -->\n>\n> <!-- draft\n> ![Map](m.png)\n> -->\n\nLast.\n';
     expect(await edited(quote, 'draft', joinRuns)).toBe(quote);
     const heading = 'Results <!-- check --><!-- draft\n![Map](m.png) -->\n===\n\nEnd.\n';
-    expect(await edited(heading, undefined, xml => joinRuns(xml).replace(/check --&gt;(?=\u2064)/, '$&ask'))).toBe('# Results <!-- check -->ask<!-- draft ![Map](m.png) -->\n\nEnd.\n');
+    expect(await edited(heading, undefined, xml => joinRuns(xml).replace(/check --&gt;(?=\u2064)/, '$&ask'))).toBe('# Results <!-- check ask --><!-- draft ![Map](m.png) -->\n\nEnd.\n');
   });
 
   test('with zero-width spaces of its own keeps them, whole or split, and hides an image after one', async () => {
@@ -572,8 +607,9 @@ describe('a hidden comment', () => {
     for (const paper of ['<!-- draft --> \u200B![Map](m.png)<!-- end -->\n', '<!-- draft --><!-- Hide \u200B![Map](m.png) for now -->\n', 'Text <!-- draft --><!-- \u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35\u200B\u0E42\u0E25\u0E01 --> on.\n']) {
       expect(await edited(paper, undefined, xml => xml)).toBe(paper);
       if (/Hide|\u0E2A/.test(paper)) expect(await edited(paper, undefined, split)).toBe(paper);
-      // And in a file exported before they were held apart
-      expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'))).toBe(paper);
+      // Older files have no mark that says the run was a block of its own.
+      expect(await edited(paper, undefined, xml => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B')))
+        .toBe(paper.replace('draft --> \u200B![Map](m.png)<!-- end', 'draft \u200B![Map](m.png) end'));
     }
   });
 
@@ -612,9 +648,10 @@ describe('a hidden comment', () => {
   test('with zero-width spaces of its author\'s stays whole in a file exported before those were held', async () => {
     const asBefore = (xml: string) => xml.replace(/\u200B+(?=&lt;!--)/g, '\u200B').replace(/\uF20B/g, '\u200B'), image = '\u200B![Map](m.png)\u200B';
     for (const paper of ['See <!-- Phase I ---> Phase II ' + image + ' draft --> below.\n', '<!-- check --> ' + image + ' <!-- draft -->\n', '> Quote.\n>\n> <!-- check --> ' + image + ' <!-- draft -->\n', 'See <!-- one \u200B<!-- two --> below.\n']) {
-      expect(await edited(paper, undefined, asBefore)).toBe(paper);
+      const expected = paper.replace('check --> ' + image + ' <!-- draft', 'check ' + image + ' draft');
+      expect(await edited(paper, undefined, asBefore)).toBe(expected);
       // And where a line break is typed before it
-      expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(paper);
+      expect(await edited(paper, undefined, xml => asBefore(xml).replace(/<w:t(?: [^>]*)?>(?=\u200B&lt;!--)/, '<w:br/>$&'))).toBe(expected);
     }
     // Where Word splits one after a --->, in two or more, its rest is still its
     // own, and a comment after it another
@@ -717,7 +754,9 @@ describe('a hidden comment', () => {
     // text, or one between two rules that start the paper
     const check = '<!-- include: "methods.md" --> <!-- check -->', chart = '<!-- style: Abstract -->![Flow](flow.png)<!-- /style -->';
     const apart = (xml: string) => xml.replace(/<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?((?:(?!<\/w:p>)[^])*&lt;!--(?:(?!<\/w:p>)[^])*)<\/w:p>(?:<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?<\/w:p>)?(<w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?)/, '$2$1');
-    for (const block of [check, chart]) expect(await edited('A.\n\n- ' + block + '\n\nResults.\n', undefined, apart)).toBe('A.\n\n<!-- -->' + block + '\n\nResults.\n');
+    for (const [block, after] of [[check, check], [chart, '<!-- style: Abstract ![Flow](flow.png) /style -->']]) {
+      expect(await edited('A.\n\n- ' + block + '\n\nResults.\n', undefined, apart)).toBe('A.\n\n<!-- -->' + after + '\n\nResults.\n');
+    }
     expect(await edited('****\n<!-- Cover -->\n\n**' + include + 'Methods.**\n\n---\n\nResults.\n', undefined, xml => xml)).toBe('---\n\n<!-- Cover -->\n\n<!-- -->' + include + '\n\n**Methods.**\n\n---\n\nResults.\n');
     // Nor does another trip add to one that has an empty comment before it
     for (const paper of ['- Item.\n\n  <!-- -->' + include + '\n\n  More.\n', '- Item.\n\n  <!-- was:\n  landscape --> <!-- landscape -->\n\n  More.\n', '<!-- -->' + include + '\n\nMore.\n']) expect(await edited(paper, undefined, xml => xml)).toBe(paper);

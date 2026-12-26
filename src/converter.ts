@@ -6233,6 +6233,36 @@ function withoutCommentMarks(block: string): string {
   return parts.map((part, k) => (k < parts.length - 1 ? withoutEnding(part, ' ') : part).replace(k > 0 ? /^ +/ : /^/, '')).join(' ');
 }
 
+/** Word hides the whole run, even text between comments, as a figure in a
+ *  block someone moved into a table cell. Only a block export wrote that's
+ *  still alone in its paragraph can keep that text outside the comments. */
+function oneCommentEach(items: ContentItem[], cell = false): void {
+  const edge = (item: ContentItem | undefined) => !item || isStructuralBoundaryItem(item);
+  items.forEach((item, k) => {
+    if (item.type === 'table') for (const row of item.rows) for (const c of row.cells) for (const p of c.paragraphs) oneCommentEach(p, true);
+    if (item.type !== 'html_comment' || !cell && isHiddenBlock(item) && edge(items[k - 1]) && edge(items[k + 1])) return;
+    if (!hasTextOutsideComments(item.text)) return;
+    item.text = '<!-- ' + withoutCommentMarks(item.text).trim() + ' -->';
+    if (holdsDirective(item.text)) item.text = item.text.replace('<!--', '<!--' + INERT_MARK);
+  });
+}
+
+/** Read past an arrow in <!-- Phase I ---> Phase II --> as inline Markdown
+ *  does. With no end at all the run may go on in the next one. Where only
+ *  a block reads an end, as in <!-- a --->, check what's outside there. */
+function hasTextOutsideComments(text: string): boolean {
+  if (!text.includes('-->')) return false;
+  const next = /\S/g;
+  while (next.test(text)) {
+    const at = next.lastIndex - 1;
+    if (!text.startsWith('<!--', at)) return true;
+    const end = htmlTagEnd(text, at);
+    if (end === -1) return /\S/.test(outsideHiddenComments(text.slice(at)));
+    next.lastIndex = end;
+  }
+  return false;
+}
+
 /** `line`, which text goes on after, up to the closing fence of display math
  *  on it, without what closes the marks around the equation, as a highlight's
  *  == or a tracked change's ++} */
@@ -23839,6 +23869,8 @@ async function convertDocxWith(
   const bibliographyStart = zoteroBiblData || sections && !sections.bibliographyHash ? undefined
     : unmarkedBibliographyStart(docContent, sections?.bibliographyHash, allCitations);
   const fieldWarnings: string[] = [];
+  oneCommentEach(docContent);
+  for (const note of notesMap.values()) oneCommentEach(note.body);
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     fieldWarnings.length = 0;
