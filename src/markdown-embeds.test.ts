@@ -1017,12 +1017,12 @@ test('a section right above a note\'s definition cuts a change over both before 
 test('a change over a table stays as it is where a block other than a paragraph would take in what goes on after one of its marks', () => {
   const { expand } = manuscript({ 't.csv': 'h\n1\n' });
   const embed = '<!-- embed: t.csv -->', table = expand(embed + '\n').trimEnd();
-  const ends = ['| a |\n| - |\n| 1 |', 'a | b\n- | -\n1 | 2', '```\nx\n```', '<table><tr><td>1</td></tr></table>'];
+  const ends = ['| a |\n| - |\n| 1 |', 'a | b\n--- | ---\n1 | 2', '```\nx\n```', '<table><tr><td>1</td></tr></table>'];
   for (const block of ends) for (const start of ['Old.\n\n', '\n\n']) {
     for (const paper of [
       '{~~' + start + embed + '\n\n' + block + '~>See B.~~}\n', '{~~' + start + block + '~>See B.\n\n' + embed + '\n\nC.~~}\n',
       '{++' + start + embed + '\n\n' + block + '++}{>>Check.<<}\n', '{==' + start + embed + '\n\n' + block + '==}{>>Check.<<}\n', '{++' + start + embed + '\n\n' + block + '++} Then more.\n',
-      'A {++' + ends[1] + '\n\n' + embed + '\n++}\n',
+      'A {++' + ends[1] + '\n\n' + embed + '\n\n++}\n',
     ]) expect(expand(paper)).toBe(paper.replace(embed, table));
   }
   // Nor where they're on the next line, but for a comment after a fence
