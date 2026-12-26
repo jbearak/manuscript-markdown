@@ -90,8 +90,10 @@ export function pastedImageFormat(data: Buffer): string | undefined {
       if (marker === 0xd9) return frame && scan ? format : undefined;
       if (marker === 0 || marker === 1 || marker >= 0xd0 && marker <= 0xd7) continue;
       const size = i + 2 <= data.length ? data.readUInt16BE(i) : 0;
-      if (size < 2) return undefined;
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) frame = true;
+      const isFrame = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
+      // A frame or a scan of one component, at least
+      if (size < (isFrame ? 11 : marker === 0xda ? 8 : 2)) return undefined;
+      if (isFrame) frame = true;
       if (marker === 0xda) scan = true;
       i += size;
     }

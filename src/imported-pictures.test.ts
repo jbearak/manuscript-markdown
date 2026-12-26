@@ -295,7 +295,7 @@ describe('an imported picture', () => {
       const broken = Buffer.from(PNG);
       broken.writeUInt32BE(50, 33); // no whole IDAT before IEND
       const data = [PNG.subarray(0, 8), PNG.subarray(0, -1), broken, gif.subarray(0, -1), jpg.subarray(0, -2),
-        '<svg><g/>', '<svg/', 'not a picture', 'RIFFxxxxWEBP'];
+        Buffer.from('ffd8ffc00002ffda0002ffd9', 'hex'), '<svg><g/>', '<svg/', 'not a picture', 'RIFFxxxxWEBP'];
       const paper = [...data.map(bytes => '![A](' + uri(bytes) + ')'), 'A <!-- ![A](' + uri(PNG) + ') --> b.'].join('\n\n') + '\n';
       const back = await imported(await exported(paper));
       expect(back.markdown).toBe(paper);
