@@ -6635,7 +6635,9 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     if (otherLineEnds) lastItem.otherLineEnds = true;
     // Read from the end of what's before, as reading all of it for each of
     // many runs would take time in its square
-    const { tail } = hiddenEnd(lastItem), read = tail + rest, open = read.lastIndexOf('<!--');
+    // From the last <!-- before the first -->, as the next payload's can be in
+    // the run too
+    const { tail } = hiddenEnd(lastItem), read = tail + rest, close = read.indexOf('-->'), open = read.lastIndexOf('<!--', close === -1 ? read.length : close);
     const end = open !== -1 ? afterComment(read, open + 4) : afterClose(read, 0), piece = end === -1 ? rest : rest.slice(0, end - tail.length);
     lastItem.text += piece;
     hiddenEnds.set(lastItem, { length: lastItem.text.length, tail: (tail + piece).slice(-6),
@@ -6643,14 +6645,18 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
     rest = end === -1 ? '' : read.slice(end);
   } else if (continues && !newPayload && lastItem.type === 'html_comment' && isHiddenBlock(lastItem)) {
     // A block's text after a comment in it that Word split from its run
-    const end = rest.indexOf('\u200B');
-    lastItem.text += end === -1 ? rest : rest.slice(0, end);
+    const { tail } = hiddenEnd(lastItem), end = rest.indexOf('\u200B'), piece = end === -1 ? rest : rest.slice(0, end), read = tail + piece, open = read.lastIndexOf('<!--');
+    lastItem.text += piece;
+    hiddenEnds.set(lastItem, { length: lastItem.text.length, tail: read.slice(-6), closed: open === -1 || read.includes('-->', open + 4) });
     rest = end === -1 ? '' : rest.slice(end);
   } else if (continues && lastItem.type === 'image' && lastItem.markdown !== undefined && !lastItem.markdown.endsWith('\u200B')) {
     const end = rest.indexOf('\u200B');
     lastItem.markdown += end === -1 ? rest : rest.slice(0, end + 1);
     rest = end === -1 ? '' : rest.slice(end + 1);
   }
+  // Where the next <!-- is, from the end of `rest`, and 0 where there's none,
+  // searched once for the many ZWSPs text can have
+  let openFromEnd = Infinity;
   while (rest) {
     const payload = rest.replace(/^\u200B+/, '');
     if (payload.trimStart().startsWith('<!--')) {
@@ -6676,13 +6682,21 @@ function readHiddenText(runText: string, target: ContentItem[], activeComments: 
       }
       // Hidden text that is neither, as a line break typed before a comment,
       // which Word joins to its run, or a word typed after its ZWSPs
-      const spaces = rest.length - payload.length, open = payload.indexOf('<!--');
-      const next = rest.indexOf('\u200B', Math.max(1, spaces));
-      if (spaces > 0 && open !== -1 && (next === -1 || spaces + open < next)) {
-        rest = rest.slice(0, spaces) + payload.slice(open);
+      const spaces = rest.length - payload.length, next = rest.indexOf('\u200B', Math.max(1, spaces));
+      if (openFromEnd > rest.length) {
+        const found = rest.indexOf('<!--');
+        openFromEnd = found === -1 ? 0 : rest.length - found;
+      }
+      const open = rest.length - openFromEnd;
+      if (spaces > 0 && openFromEnd > 0 && (next === -1 || open < next)) {
+        rest = rest.slice(0, spaces) + rest.slice(open);
         continue;
       }
-      if (next === -1) break;
+      if (next === -1) {
+        // Whose <!-- can be in the next run, or start in this one
+        if (spaces > 0) pendingHiddenText.set(target, { text: rest.slice(0, spaces) + (/<(?:!-?)?$/.exec(rest.slice(-3))?.[0] ?? ''), at: target.length, last: target[target.length - 1] });
+        break;
+      }
       rest = rest.slice(next);
     }
   }

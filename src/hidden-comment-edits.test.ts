@@ -478,6 +478,33 @@ describe('a hidden comment', () => {
   };
   const splitBefore = (text: string) => (xml: string) => xml.replace(/<w:t>(?=\u200B)/g, '<w:t xml:space="preserve">').replace(text, () => '</w:t></w:r><w:r>' + HIDDEN + '<w:t xml:space="preserve">' + text);
 
+  test.each([
+    ['one', 'Results.\n\n<!-- hc\n\nLine two. -->\n\nLast.\n'], ['one after another', 'Results. <!-- one -->\n\n<!-- hc\n\nTwo. -->\n\nLast.\n'],
+    ['a block with an image', 'Results.\n\n <!-- hc\n\n-->![M](m.png)<!-- end -->\n\nLast.\n'], ['a block in a quote', '> Q.\n>\n> <!-- hc -->text<!-- end -->\n>\n> End.\n'],
+  ])('that Word splits in two anywhere comes back as with its run whole: %s', async (_what, paper) => {
+    const RUN = /(?:<w:r><w:rPr><w:vanish\/>(?:(?!<\/w:r>)[^])*<\/w:r>)+(?=(?:(?!<w:r>)[^])*$|(?:(?!hc)[^])*$)/;
+    const run = (units: string[]) => '<w:r>' + HIDDEN + units.map(unit => unit === '<w:br/>' ? unit : '<w:t xml:space="preserve">' + unit + '</w:t>').join('') + '</w:r>';
+    const typed = ['n', 'o'];
+    // As it is, and with a word typed before it or after its zero-width spaces
+    for (const type of [(units: string[]) => units, (units: string[]) => [...typed, ...units], (units: string[]) => { const at = units.findIndex(unit => unit !== '\u200B'); return [...units.slice(0, at), ...typed, ...units.slice(at)]; }]) {
+      const withCut = (cut?: (length: number) => number) => edited(paper, 'hc', xml => xml.replace(RUN, runs => {
+        const units = type([...runs.matchAll(/<w:br\/>|(?<=<w:t(?: [^>]*)?>(?:&[a-z]+;|[^<])*)(?:&[a-z]+;|[^<&])/g)].map(([unit]) => unit)), at = cut?.(units.length);
+        length = units.length;
+        return at === undefined ? run(units) : run(units.slice(0, at)) + run(units.slice(at));
+      }));
+      let length = 0;
+      const whole = (await withCut()).replace(/\s+/g, '');
+      expect(whole).toContain('hc');
+      for (let at = 1; at < length; at++) expect({ at, back: (await withCut(() => at)).replace(/\s+/g, '') }).toEqual({ at, back: whole });
+    }
+  });
+
+  test('in text with many zero-width spaces, or many runs, in a block is read in time linear in them', async () => {
+    const start = performance.now();
+    await imported(paragraph(shown('A') + hidden('\u0E01\u200B\u0E02 '.repeat(100_000) + '\u200B<!-- hc -->')) + paragraph(hidden('\u200B<!-- hc -->') + ('<w:r>' + HIDDEN + '<w:t>Rates fell. </w:t></w:r>').repeat(30_000) + shown('b')));
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 30_000);
+
   test('between two Word comments that hold the same text stays hidden', async () => {
     const hc = '<!-- hc\n![a](m.png) -->', paper = 'A {>>Use ' + hc + ' here<<} b ' + hc + ' c {#1}d{/1} {#1>>Not ' + hc + '<<}\n===\n';
     expect(await edited(paper, undefined, xml => xml)).toContain('here<<} b <!-- hc ![a](m.png) --> c');
