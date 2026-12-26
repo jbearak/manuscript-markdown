@@ -625,11 +625,12 @@ export function sectionMarker(id: string, end = false): string {
   return '<!-- ' + (end ? '/' : '') + 'mm-section-' + id + ' -->';
 }
 
-/** Where a line of the assembled paper starts or ends a section, or starts
- *  a table of `table` lines, after `before` characters of the first and
- *  `indent` of the others, or where a change goes into a note or out of
- *  one, over `note` lines, which none of its marks go on */
-interface FileBoundary { line: number; table?: number; before?: number; indent?: number; note?: number }
+/** Where a line of the assembled paper starts a section, or its end is
+ *  before one (`isEnd`), with the line it starts on where it's in a note
+ *  (`inNote`), or starts a table of `table` lines, after `before` characters
+ *  of the first and `indent` of the others, or where a change goes into a
+ *  note or out of one, over `note` lines, which none of its marks go on */
+interface FileBoundary { line: number; isEnd?: boolean; inNote?: number; table?: number; before?: number; indent?: number; note?: number }
 
 /** The body of the paper or of a note, as export reads each on its own: its
  *  text, a note's without the indent of its lines, with where each line
@@ -668,23 +669,25 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
   const notes: OwnText[] = [];
   if (src.includes('[^')) extractFootnoteDefinitions(masked, (_label, text, first) => { notes.push(own(first, text.split('\n'))); });
   const paper = own(0, body);
-  let next = 0;
+  const noteFrom = (line: number) => firstFrom(notes, ({ after }) => after > line);
+  const noteOf = (line: number) => {
+    const note = notes[noteFrom(line)];
+    return note && note.first <= line ? note : undefined;
+  };
+  // Each in the text its directive is in, not one its own text or the line
+  // after it is in. And each note's first section
+  const sectionIn = new Map<OwnText, FileBoundary>();
   for (const cut of boundaries) {
-    while (next < notes.length && notes[next].after <= cut.line) next++;
-    (next < notes.length && notes[next].first <= cut.line ? notes[next] : paper).cuts.push(cut);
+    const line = cut.table ? cut.line : cut.inNote, note = line === undefined ? undefined : noteOf(line);
+    (note ?? paper).cuts.push(cut);
+    if (note && !cut.table && !sectionIn.has(note)) sectionIn.set(note, cut);
   }
   for (const { first, after } of notes) body.fill('', first, after);
   if (notes.length) {
     const lineOf = (at: number) => firstFrom(offsets, start => start > at) - 1;
-    const noteFrom = (line: number) => firstFrom(notes, ({ after }) => after > line);
-    const noteOf = (line: number) => {
-      const note = notes[noteFrom(line)];
-      return note && note.first <= line ? note : undefined;
-    };
     const across = ({ start, end }: { start: number; end: number }) => noteFrom(lineOf(start)) < firstFrom(notes, ({ first }) => first > lineOf(end - 1))
-      && firstFrom(boundaries, cut => cut.line >= lineOf(start)) < firstFrom(boundaries, cut => cut.line > lineOf(end - 1));
-    const sections = boundaries.filter(({ table }) => !table);
-    const holdsSection = (from: number, to: number) => firstFrom(sections, ({ line }) => line >= from) < firstFrom(sections, ({ line }) => line >= to);
+      && firstFrom(boundaries, cut => lineIn(cut) >= lineOf(start)) < firstFrom(boundaries, cut => lineIn(cut) > lineOf(end - 1));
+    const lineIn = ({ line, isEnd }: FileBoundary) => isEnd ? line - 1 : line;
     const state = { src: masked, posMax: masked.length };
     // The changes that are whole in one of the texts, read alone as export
     // does, by where they start, and where they end. Not one over another's
@@ -729,10 +732,10 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
       const marks: [number, number][] = [[start, span.contentStart], ...span.kind === 'substitution' ? [[span.separator, span.separator + 2] satisfies [number, number]] : [], [span.contentEnd, span.end]];
       const cutNotes = new Set<OwnText | undefined>([starts]);
       for (let k = noteFrom(lineOf(start)) + (starts ? 1 : 0); k < notes.length && offsets[notes[k].first] < span.contentEnd; k++) {
-        const note = notes[k], section = sections[firstFrom(sections, ({ line }) => line >= note.first)];
+        const note = notes[k], section = sectionIn.get(note);
         // From its first section, where the change goes on over it, or else
         // its second paragraph
-        const cutBySection = note !== ends && section && section.line < note.after;
+        const cutBySection = note !== ends && section;
         const paragraph = cutBySection ? section.line - note.first : note.lines.indexOf('', note.lines.findIndex(line => line !== ''));
         // Its definition too, where a substitution's ~> is in it
         const all = span.kind === 'substitution' && noteOf(lineOf(span.separator)) === note;
@@ -740,7 +743,7 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
         // One the change only goes over leaves the paper's as it is, as one
         // with a paragraph in a table's place does, but where a section in it
         // cuts both or the ~> is out of the paper's
-        if (note === ends || all || holdsSection(note.first, note.after)) paper.cuts.push({ line: note.first, note: 0 });
+        if (note === ends || all || section) paper.cuts.push({ line: note.first, note: 0 });
         if (!all && !isCut) continue;
         cutNotes.add(note);
         note.cuts.push({ line: note.first, note: all ? 0 : paragraph });
@@ -789,7 +792,8 @@ function cutTexts(src: string, lines: string[], boundaries: FileBoundary[], trac
     return {
       text, starts, others,
       offsets: order.map(({ line, at }) => offsets[line] + at),
-      cuts: cuts.sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
+      // Not a section's end at the end of a note
+      cuts: cuts.filter(({ line }) => line <= order[order.length - 1].line).sort((a, b) => a.line - b.line).map(({ line, table, note }) => {
         const at = firstFrom(order, ({ line: number }) => number >= line), last = at + (table || note || 1) - 1;
         return { start: starts[at], end: table || note || tracked && note === undefined ? starts[last] + order[last].text.length : starts[at], isTable: !!table, isDefinition: !!note };
       }),
@@ -1153,7 +1157,8 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note, boundariesBefore = boundaries.length;
-        boundaries.push({ line: begin });
+        const inNoteAt = inNote === undefined ? undefined : begin;
+        boundaries.push({ line: begin, inNote: inNoteAt });
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
           metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
@@ -1165,7 +1170,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         append(options?.forOtherTools?.section(child, absolutePath) ?? child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
-        boundaries.push({ line: result.length });
+        boundaries.push({ line: result.length, isEnd: true, inNote: inNoteAt });
         if (id) push(continuation + sectionMarker(id, true), from);
         if (startCol) {
           result[begin] = prefix + result[begin].slice(continuation.length);

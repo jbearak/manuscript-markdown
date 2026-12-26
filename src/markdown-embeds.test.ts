@@ -1004,6 +1004,16 @@ test('a change over a section leaves a note it only goes over as it is, but from
   expect(await back('T[^1]\n\n{--Old.\n\n[^1]: First.\n\n    Second {++new++}.\n\n    <!-- embed: s.md -->\n\n    Third.\n\nEnd.--}\n')).toContain('[^1]: First.\n\n    Second {++new++}.\n\n    <!-- embed: s.md -->\n\n    {--Third.--}\n');
 });
 
+test('a section right above a note\'s definition cuts a change over both before the note', () => {
+  const { expand } = manuscript({ 's.md': 'Methods.\n' });
+  const note = '[^1]: See {++the++} archive.\n\n    Later.\n';
+  for (const gap of ['\n', '\n\n']) {
+    expect(expand('T[^1]\n\n{--Old.\n\n<!-- embed: s.md -->' + gap + note + '\nEnd.--}\n')).toBe('T[^1]\n\n{--Old.--}\n\n{--Methods.--}\n' + gap + note + '\n{--End.--}\n');
+    // And one in the note before it, before that note
+    expect(expand('T[^2][^1]\n\n{--Old.\n\n[^2]: First.\n\n    <!-- embed: s.md -->' + gap + note + '\nEnd.--}\n')).toBe('T[^2][^1]\n\n{--Old.--}\n\n[^2]: First.\n\n    {--Methods.--}\n    ' + gap + note + '\n{--End.--}\n');
+  }
+});
+
 test('a substitution over a note with a ~> in its code replaces the text it did', async () => {
   const { docx } = await manuscript({ 't.csv': 'h\n1.23\n' }).export('Results.[^1]\n\n{~~Old method.\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n\nOld conclusion.~>New conclusion.~~}\n');
   expect((await convertDocx(docx)).markdown).toBe('Results.[^1]\n\n{~~Old method.\n\nOld conclusion.~>New conclusion.~~}\n\n[^1]: We required `~> 2.1`.\n\n    <!-- embed: t.csv -->\n');
