@@ -26,6 +26,7 @@ import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
+import { outsideHiddenComments } from './inline-html-comments';
 import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -1909,8 +1910,10 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       if (state.commentIdMap.get(run.commentId || '') === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
-      // One more ZWSP starts one with a number (see annotateHtmlCommentIndices)
-      xml += generateHiddenHtmlCommentRun((run.counted ? '\u200B' : '') + run.text);
+      // One more ZWSP starts one with a number (see annotateHtmlCommentIndices),
+      // and two more another block of comments with text outside them, which
+      // the block hides, as in a quote
+      xml += generateHiddenHtmlCommentRun((run.counted ? '\u200B' : run.text.includes('-->') && /\S/.test(outsideHiddenComments(run.text)) ? '\u200B\u200B' : '') + run.text);
     } else if (run.type === 'image') {
       xml += imageRunXml(run, state, options);
     }

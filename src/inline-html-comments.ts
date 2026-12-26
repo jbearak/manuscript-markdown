@@ -55,6 +55,14 @@ export function isWholeComment(text: string, open = false): boolean {
   return end.test(text) ? end.lastIndex === text.length : open;
 }
 
+/** What `text`, hidden comments as Markdown has them, holds outside them:
+ *  nothing, or as an HTML block can, text and images. Past the last -->,
+ *  where no comment ends, a <!-- isn't searched for one */
+export function outsideHiddenComments(text: string): string {
+  const end = text.lastIndexOf('-->') + 3;
+  return end < 3 ? text : text.slice(0, end).replace(/<!--(?:-?>|[^]*?-->)/g, '') + text.slice(end);
+}
+
 const HTML_TAG_AT = new RegExp(HTML_TAG_RE.source.replace(/^\^/, ''), 'y');
 
 const statesEnds = new WeakMap<object, { src: string; ends: Int32Array }>();

@@ -139,13 +139,36 @@ describe('a hidden comment', () => {
   });
 
   test.each([
-    ['T.\n\n<!-- a -->![S](s.png)<!-- b -->\n', 'T.<!-- a  ![S](s.png)  b -->\n'], ['T.\n\n<!-- a\n\nb -->![S](s.png)<!-- c -->\n', 'T.<!-- a\nb  ![S](s.png)  c -->\n'],
+    ['T.\n\n<!-- a -->![S](s.png)<!-- b -->\n', 'T.<!-- a ![S](s.png) b -->\n'], ['T.\n\n<!-- a\n\nb -->![S](s.png)<!-- c -->\n', 'T.<!-- a\nb ![S](s.png) c -->\n'],
     ['T <!-->\n\n<!-- a\n\n![S](s.png)\n-->\n', 'T <!--><!-- a\n![S](s.png)\n-->\n'],
+    ['T.\n\n<!-->![S](s.png)<!-- b -->\n', 'T.<!-- ![S](s.png) b -->\n'],
+    ['- T.\n\n  <!-- a -->![S](s.png)<!-- b -->\n', '- T.<!-- a ![S](s.png) b -->\n'],
+    // With backticks in it that pair with one before, as code
+    ['T {>>A stray `<<}\n\n<!-- `y`\n\n![S](s.png) -->\n', 'T {>>A stray `<<}<!-- `y`\n![S](s.png) -->\n'],
+    ['T <!-- was ``a\'\' --> t.\n\n<!-- hc: ``b\'\'\n\n![S](s.png) -->\n', 'T <!-- was ``a\'\' --> t.<!-- hc: ``b\'\'\n![S](s.png) -->\n'],
+    ['Fit with `lm()`.\n\n<!-- hc\n\n- ask --> <!-- done -->\n', 'Fit with `lm()`.<!-- hc\n    - ask --><!-- done -->\n'],
   ])('in one block with an image or after an empty one stays hidden joined to text: %j', async (paper, markdown) => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(paper)).docx), xml = await zip.file('word/document.xml')!.async('string');
     const joined = xml.replace(/<\/w:p><w:p(?: [^>]*)?>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, '');
     zip.file('word/document.xml', joined);
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown);
+  });
+
+  test.each([
+    ['T <!-- a ---> b\n![S](s.png) -->\n===\n', '# T <!-- a ---> b ![S](s.png) -->\n'], ['T <!-- was ``a\'\' --> <!-- ``b\'\'\nc -->\n===\n', '# T <!-- was ``a\'\' --> <!-- ``b\'\' c -->\n'],
+  ])('over lines in a heading goes on one line, as Markdown reads it: %j', async (paper, markdown) => {
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(markdown);
+  });
+
+  test.each(['', 'First.\n\n    '])('that starts a note\'s text on one line with its style comes back the same: %j', async before => {
+    const paper = 'N[^1]\n\n[^1]: ' + before + '<!-- style: source --><!-- c -->T.<!-- /style -->\n';
+    expect((await convertDocx((await convertMdToDocx(paper)).docx)).markdown).toBe(paper);
+  });
+
+  test('joined to a list item\'s backslash goes after it', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('A.\n\n<!-- c -->\n\n- &#92;\n- /\n')).docx);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/(--&gt;<\/w:t><\/w:r>)<\/w:p><w:p(?: [^>]*)?>(<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)/, '$1').replace(/<w:p(?: [^>]*)?>(?=(?:(?!<w:p[ >])[^])*--&gt;)/, start => start + '<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toContain('- \\\\<!-- c -->\n');
   });
 
   test('is found in time linear in the comments in code before it', async () => {
@@ -414,7 +437,7 @@ describe('a hidden comment', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx('Findings.\n\n<!-- hc\n\nCheck --><br><!-- end -->\n\nDone.\n')).docx), xml = await zip.file('word/document.xml')!.async('string');
     const end = xml.lastIndexOf('</w:p>', xml.indexOf('hc'));
     zip.file('word/document.xml', xml.slice(0, end) + xml.slice(end + '</w:p>'.length).replace(/^<w:p [^>]*>(?:<w:pPr>(?:(?!<\/w:pPr>)[^])*<\/w:pPr>)?/, ''));
-    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('Findings.<!-- hc\nCheck  <br>  end -->\n\nDone.\n');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe('Findings.<!-- hc\nCheck <br> end -->\n\nDone.\n');
   });
 
   test('pasted into text again leaves the blank lines of those after it as they were', async () => {
