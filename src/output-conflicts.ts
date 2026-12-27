@@ -77,7 +77,7 @@ export function getSymlinkConflictMessage(
 	return file(scenario) + ' already exists and is a symlink. Replace the symlink target, replace the symlink with a regular file, or save with a new name?';
 }
 
-export function getDocxSymlinkConflictMessage(basePath: string, ext: 'docx' | 'pdf' = 'docx'): string {
+export function getDocxSymlinkConflictMessage(basePath: string, ext: 'docx' | 'pdf' | 'html' = 'docx'): string {
 	const name = basePath.split(/[/\\]/).pop()!;
 	return '"' + name + '.' + ext + '" already exists and is a symlink. Replace the symlink target, replace the symlink with a regular file, or save with a new name?';
 }

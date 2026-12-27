@@ -1,0 +1,98 @@
+// The page HTML export writes: a paper's typography, for a screen of any
+// width and for print, with what the preview's stylesheet
+// (media/manuscript-markdown.css) gives the same classes. That one follows
+// VS Code's color theme; a page is on white, as paper is, so its colors are
+// the light theme's.
+
+import { alertColorsByScheme } from '../alert-colors';
+import type { ColorScheme } from '../frontmatter';
+import { GFM_ALERT_TYPES } from '../gfm';
+
+const alertCss = (scheme: ColorScheme, selector: string) => GFM_ALERT_TYPES.map(type => {
+  const color = '#' + alertColorsByScheme(scheme)[type];
+  return selector + '.markdown-alert-' + type + ' { border-left-color: ' + color + '; background: color-mix(in srgb, ' + color + ' 8%, transparent); }\n'
+    + selector + '.markdown-alert-' + type + ' > .markdown-alert-title { color: ' + color + '; }\n';
+}).join('');
+
+const HIGHLIGHTS: Record<string, string> = {
+  yellow: 'rgba(255, 255, 0, 0.4)', green: 'rgba(0, 255, 0, 0.3)', turquoise: 'rgba(0, 255, 255, 0.35)', pink: 'rgba(255, 0, 255, 0.25)',
+  blue: 'rgba(0, 0, 255, 0.2)', red: 'rgba(255, 0, 0, 0.25)', 'dark-blue': 'rgba(0, 0, 128, 0.25)', teal: 'rgba(0, 128, 128, 0.25)',
+  violet: 'rgba(128, 0, 128, 0.25)', 'dark-red': 'rgba(128, 0, 0, 0.25)', 'dark-yellow': 'rgba(128, 128, 0, 0.3)',
+  'gray-50': 'rgba(128, 128, 128, 0.3)', 'gray-25': 'rgba(192, 192, 192, 0.4)', black: 'rgba(0, 0, 0, 0.15)',
+};
+
+export const PAGE_CSS = `:root { color-scheme: light; --addition: #008800; --deletion: #cc0000; --rule: #c8ccd1; --vscode-editorError-foreground: #b00020; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: #1a1a1a; font: 1.0625rem/1.6 Charter, "Bitstream Charter", "Source Serif 4", Cambria, "Times New Roman", serif; overflow-wrap: break-word; }
+main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.8em 0 0.6em; }
+h1 { font-size: 1.6em; } h2 { font-size: 1.35em; } h3 { font-size: 1.15em; } h4, h5, h6 { font-size: 1em; }
+.title { font-size: 2em; margin: 0 0 1.2em; }
+a { color: #0b5cad; }
+img, svg { max-width: 100%; }
+img { height: auto; }
+hr { border: none; border-top: 1px solid var(--rule); margin: 2em 0; }
+pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.875em; }
+pre { overflow-x: auto; padding: 0.8em 1em; background: #f5f6f7; border-radius: 4px; line-height: 1.45; }
+pre code { font-size: 1em; }
+.table { overflow-x: auto; margin: 1.2em 0; }
+/* An embedded table's or a raw HTML one's, which .table isn't around */
+main > table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; }
+table { font-size: 0.92em; line-height: 1.4; }
+th, td { padding: 6px 8px; text-align: left; vertical-align: top; }
+figure { margin: 1.8em 0; }
+figure img, figure svg { display: block; }
+figcaption, .manuscript-markdown-table-caption { font-size: 0.92em; line-height: 1.45; }
+figcaption { margin-top: 0.6em; }
+.manuscript-markdown-table-caption { margin: 1.8em 0 0.4em; }
+.task-list-item { list-style: none; }
+.task-list-item-checkbox { margin: 0 0.4em 0 -1.4em; }
+blockquote { margin: 1em 0; padding: 0.5rem 1rem; border-left: 0.25rem solid #d0d7de; background: rgba(175, 184, 193, 0.1); }
+blockquote > p { margin: 0.5em 0; }
+.markdown-alert-title { display: flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+.markdown-alert-icon { fill: currentcolor; flex: none; }
+${alertCss('github', '')}${alertCss('guttmacher', '.color-scheme-guttmacher')}ins { text-decoration: none; }
+.manuscript-markdown-addition { color: var(--addition); background: rgba(0, 136, 0, 0.1); }
+.manuscript-markdown-deletion { color: var(--deletion); background: rgba(204, 0, 0, 0.1); text-decoration: line-through; }
+mark { color: inherit; background: #ffeb3b; }
+.manuscript-markdown-highlight { background: rgba(200, 200, 200, 0.35); }
+${Object.entries(HIGHLIGHTS).map(([name, color]) => '.manuscript-markdown-highlight-' + name + ' { background: ' + color + '; }\n').join('')}.manuscript-markdown-bibliography { margin-top: 1em; }
+.manuscript-markdown-bibliography-entry { margin-bottom: 0.7em; white-space: pre-wrap; tab-size: 4; }
+.manuscript-markdown-bibliography-hanging .manuscript-markdown-bibliography-entry { padding-left: 2em; text-indent: -2em; }
+.manuscript-markdown-footnote-ref { line-height: 0; }
+.manuscript-markdown-footnote-ref a, .manuscript-markdown-footnote-backref { text-decoration: none; }
+.manuscript-markdown-footnotes { margin-top: 3em; font-size: 0.9em; }
+.manuscript-markdown-footnotes-rule { width: 33%; margin: 0 0 1em; }
+.manuscript-markdown-footnote { display: flex; gap: 0.5em; margin-top: 0.4em; }
+.manuscript-markdown-footnote-backref { flex: none; min-width: 1.5em; text-align: right; }
+.manuscript-markdown-footnote-backref-arrow { align-self: flex-end; min-width: 0; margin-bottom: 1em; }
+.manuscript-markdown-footnote-body { flex: 1; min-width: 0; }
+.manuscript-markdown-footnote-body > :first-child { margin-top: 0; }
+:target { scroll-margin-top: 1em; background: #fff6d6; }
+.page-break { display: block; break-after: page; }
+.manuscript-mermaid { margin: 1.2em 0; overflow-x: auto; }
+.manuscript-mermaid svg { height: auto; }
+.manuscript-mermaid-error { font-size: 0.9em; color: #9a6700; }
+math { font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", math; font-size: 1.08em; }
+.equation { display: block; overflow-x: auto; overflow-y: hidden; padding: 0.3em 0; }
+.math-rows mtd { padding-left: 0; padding-right: 0; }
+.math-rows .math-apart { padding-left: 1.5em; }
+.math-rows .math-right { text-align: right; text-align: -webkit-right; }
+.math-rows .math-left { text-align: left; text-align: -webkit-left; }
+.math-rows .math-number { padding-left: 2.5em; }
+.math-box { border: 1px solid; padding: 0.2em; }
+.math-addition { color: var(--addition); background: rgba(0, 136, 0, 0.1); }
+.math-deletion { color: var(--deletion); background: linear-gradient(currentcolor, currentcolor) center / 100% 1px no-repeat, rgba(204, 0, 0, 0.1); }
+.math-highlight { background: rgba(255, 255, 0, 0.4); }
+.math-strike-across { background: linear-gradient(currentcolor, currentcolor) center / 100% 1px no-repeat; }
+.math-strike-up { background: linear-gradient(to bottom right, transparent calc(50% - 0.6px), currentcolor calc(50% - 0.5px), currentcolor calc(50% + 0.5px), transparent calc(50% + 0.6px)); }
+.math-strike-down { background: linear-gradient(to top right, transparent calc(50% - 0.6px), currentcolor calc(50% - 0.5px), currentcolor calc(50% + 0.5px), transparent calc(50% + 0.6px)); }
+.math-strike-both { background: linear-gradient(to bottom right, transparent calc(50% - 0.6px), currentcolor calc(50% - 0.5px), currentcolor calc(50% + 0.5px), transparent calc(50% + 0.6px)), linear-gradient(to top right, transparent calc(50% - 0.6px), currentcolor calc(50% - 0.5px), currentcolor calc(50% + 0.5px), transparent calc(50% + 0.6px)); }
+@media print {
+  @page { margin: 1in; }
+  main { max-width: none; padding: 0; }
+  body { font-size: 11pt; }
+  figure, .equation, tr { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+}
+`;

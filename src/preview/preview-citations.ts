@@ -58,6 +58,9 @@ export function bibliographyActionUri(uriBase: string, action: BibliographyActio
 
 /** What the extension gives the preview to find a document's citations */
 export interface PreviewCitationOptions {
+  /** false for a page with no popups, as HTML export's, which would hold
+   *  the paths of the author's files */
+  popups?: boolean;
   /** The .bib file's commands each popup offers; none where omitted */
   bibliographyActions?: PreviewBibliographyActions;
   /** Where downloaded CSL styles are kept, which export looks in too */
@@ -79,6 +82,8 @@ export interface PreviewCitations {
   bibHref?: string;
   /** The document's folder, which a link's href is relative to */
   docDir?: string;
+  /** Whether each citation holds a popup */
+  popups: boolean;
   /** The .bib file's commands each popup offers */
   actions?: PreviewBibliographyActions;
   /** Each key's line in the .bib file, from 1 */
@@ -249,7 +254,7 @@ export function previewCitations(
   // document with none has nothing to show, and the preview reads it no
   // further. Embedded Markdown is already part of the source.
   const none = (noteLines: Set<number>): PreviewCitations =>
-    ({ entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
+    ({ popups: false, entries: new Map(), keyLines: new Map(), entryHtml: new Map(), bibliography: [], mayCite: false, readable: true, missingKeys: [], hangingIndent: true, noteLines, shown: cluster => citationShown(cluster, new Map()) });
   if (!source.includes('@')) return none(new Set());
   const { metadata, body } = parseFrontmatter(source);
   const frontmatterLines = (source.slice(0, source.length - body.length).match(/\n/g) ?? []).length;
@@ -346,6 +351,7 @@ export function previewCitations(
     bibPath: file?.path,
     bibHref: file && docPath ? fileHref(dirname(docPath), file.path, options.bibliographyActions) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
+    popups: options.popups !== false,
     actions: options.bibliographyActions,
     keyLines,
     get entryHtml() { return bibliographyMade().entryHtml; },
@@ -493,7 +499,7 @@ export function citationHtml(cluster: CitationCluster, citations: PreviewCitatio
   if (shown.missingText !== undefined) html += (html ? ' ' : '') + escapeHtmlAttr(shown.missingText);
   const keys = cluster.keys ?? [];
   if (keys.length === 0) return html;
-  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + popupHtml(keys, citations, popups) + '</span>';
+  return '<span class="manuscript-markdown-citation" data-citekeys="' + escapeHtmlAttr(keys.join(' ')) + '">' + html + (citations.popups ? popupHtml(keys, citations, popups) : '') + '</span>';
 }
 
 /** The bibliography's HTML, as export writes it: its entries, where the

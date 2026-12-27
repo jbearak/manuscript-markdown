@@ -355,11 +355,12 @@ test('DOCX→MD writes each warning of the conversion to stderr, as for a tracke
   }
 });
 
-test('MD export format: --to, else a .pdf --output, else docx', () => {
+test('MD export format: --to, else a .pdf or .html --output, else docx', () => {
   expect(parseArgs(['node', 'cli', 'a.md', '--to', 'PDF']).to).toBe('pdf');
-  expect(() => parseArgs(['node', 'cli', 'a.md', '--to', 'rtf'])).toThrow('Invalid output format "rtf". Use docx, pdf or md');
+  expect(() => parseArgs(['node', 'cli', 'a.md', '--to', 'rtf'])).toThrow('Invalid output format "rtf". Use docx, pdf, html or md');
   expect(mdExportFormat({})).toBe('docx');
   expect(mdExportFormat({ outputPath: 'out/Paper.PDF' })).toBe('pdf');
+  expect(mdExportFormat({ outputPath: 'out/Paper.HTML' })).toBe('html');
   expect(mdExportFormat({ outputPath: 'out/paper.docx' })).toBe('docx');
   expect(mdExportFormat({ to: 'docx', outputPath: 'x.pdf' })).toBe('docx');
   expect(deriveMdToDocxPath('/tmp/paper.md', undefined, 'pdf')).toBe('/tmp/paper.pdf');

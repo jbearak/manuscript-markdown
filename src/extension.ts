@@ -13,6 +13,7 @@ import * as author from './author';
 import { randomBytes } from 'crypto';
 import { BUILT_IN_MERMAID, diagramPageHtml, diagramRequestFromContext, diagramRequestOf, previewDrawsAsExported, type DiagramRequest } from './diagram-view';
 import { mermaidRenderer } from './mermaid/load';
+import { convertMdToHtml } from './html-export';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
@@ -1078,6 +1079,19 @@ export function activate(context: vscode.ExtensionContext) {
 		})
 	);
 
+	// Register Markdown to HTML export command: a web page of what the
+	// preview shows (see html-export.ts)
+	context.subscriptions.push(
+		vscode.commands.registerCommand('manuscript-markdown.exportToHtml', async (uri?: vscode.Uri) => {
+			try {
+				await exportMdToDocx(uri, undefined, 'html');
+			} catch (err: unknown) {
+				const message = err instanceof Error ? err.message : String(err);
+				vscode.window.showErrorMessage('Export to HTML failed: ' + message);
+			}
+		})
+	);
+
 	// Create and register word count controller
 	const wordCountController = new WordCountController(embedFiles);
 	context.subscriptions.push(wordCountController);
@@ -1884,11 +1898,12 @@ interface DocxOutputResolution {
 	writeThrough: boolean;
 }
 
-type ExportFormat = 'docx' | 'pdf';
+type ExportFormat = 'docx' | 'pdf' | 'html';
 
 const EXPORT_FILTERS: Record<ExportFormat, Record<string, string[]>> = {
 	docx: { 'Word Documents': ['docx'] },
 	pdf: { 'PDF Documents': ['pdf'] },
+	html: { 'HTML Pages': ['html'] },
 };
 
 function docxUriForSource(sourceUri: vscode.Uri, format: ExportFormat = 'docx'): vscode.Uri {
@@ -1988,7 +2003,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	// Auto-use existing .docx as style template when no explicit template
 	// is provided; a PDF reuses it too, so it matches the Word export. Only
 	// a regular file: a FIFO there would hold the export forever
-	if (!templateDocx && siblingDocxIsFile) {
+	if (!templateDocx && siblingDocxIsFile && format !== 'html') {
 		try {
 			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
 		} catch (err) {
@@ -2036,7 +2051,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 
 	const docxOutput = await resolveDocxOutputUri({
 		basePath: input.basePath,
-		uri: format === 'pdf' ? docxUriForSource(input.sourceUri, 'pdf') : siblingDocxUri,
+		uri: format === 'docx' ? siblingDocxUri : docxUriForSource(input.sourceUri, format),
 	}, format);
 	if (!docxOutput) {
 		return;
@@ -2046,8 +2061,20 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	// loads here, not at startup, for those who never export one: in the
 	// bundle it's out/pdf.js (see esbuild.mjs).
 	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx) : undefined;
-	const output = pdf ? pdf.pdf : result.docx;
-	const warnings = pdf ? [...result.warnings, ...pdf.warnings] : result.warnings;
+	// A web page is what the preview shows, made after the .docx, whose export
+	// downloads the CSL style, and whose warnings are the page's too
+	const page = format === 'html' ? convertMdToHtml(input.markdown, {
+		documentPath: input.sourceUri.fsPath,
+		bibtex: input.bibtex,
+		cslCacheDir,
+		colors,
+		embedResolver,
+		maxDtaFileSize,
+	}) : undefined;
+	const output = pdf ? pdf.pdf : page ? new TextEncoder().encode(page.html) : result.docx;
+	const warnings = pdf ? [...result.warnings, ...pdf.warnings]
+		: page ? [...result.warnings.filter(warning => !result.wordWarnings?.includes(warning)), ...page.warnings]
+		: result.warnings;
 
 	if (docxOutput.unlinkSymlink) {
 		const stat = await fs.promises.lstat(docxOutput.uri.fsPath);

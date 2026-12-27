@@ -1,0 +1,428 @@
+// HTML export: the paper as one web page, which opens in any browser with
+// nothing else beside it.
+//
+// The page is what the preview shows (src/preview/), by the same parser and
+// renderers, so captions, citations, notes, values, tables and diagrams are
+// decided where they are for the preview. This module only makes that a page
+// for others:
+//
+// - Comments, Word's and HTML's alike, are for the authors, so the page holds
+//   none, nor what the preview keeps for its popups: a citation's place in
+//   the .bib file, or a value's in its file.
+// - Its images are in it, those export may embed (see paper-images.ts).
+// - Its equations are those Word gets, as MathML (see html/mathml.ts), where
+//   VS Code's preview has KaTeX of its own.
+// - It runs no script: a Content-Security-Policy refuses any that raw HTML in
+//   the Markdown brings, which can come from someone else's Word file.
+
+import MarkdownIt from 'markdown-it';
+import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
+import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
+import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import type Token from 'markdown-it/lib/token.mjs';
+import { basename, dirname, extname, posix, resolve, win32 } from 'path';
+import { getDefaultColorScheme } from './alert-colors';
+import { restoreCriticLineBreaks } from './critic-markup';
+import { splitCriticMarkupInMath } from './critic-math';
+import type { EmbedResolver } from './embed-preprocess';
+import { parseFrontmatter, type ColorScheme } from './frontmatter';
+import { escapeHtmlText, filterGfmDisallowedTags, isGfmDisallowedRawHtml } from './gfm';
+import { htmlAttribute, htmlPieceAt } from './html-table-parser';
+import { PAGE_CSS } from './html/styles';
+import { ommlToMathml } from './html/mathml';
+import { getImageContentType } from './image-utils';
+import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
+import { titlePieces } from './md-to-docx';
+import { generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
+import { isTrackedMathPart, parseMarkdownImageDimension } from './md-to-docx-parse';
+import { mermaidRenderer } from './mermaid/load';
+import { normalizeNewlines } from './newlines';
+import { imageFileOf, readImageFile } from './paper-images';
+import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './preview/manuscript-markdown-plugin';
+import { renderHtmlCellReferences } from './preview/preview-footnotes';
+
+export interface HtmlExportOptions {
+  /** The Markdown file's path, which its files are found from */
+  documentPath: string;
+  /** The .bib file's text, as Word export takes it */
+  bibtex?: string;
+  /** Where downloaded CSL styles are kept */
+  cslCacheDir?: string;
+  colors?: ColorScheme;
+  embedResolver?: EmbedResolver;
+  maxDtaFileSize?: number;
+}
+
+/** The bytes of all the images in a page, each time it shows one, as each
+ *  is written there: base64 takes a third more, and a string has a limit */
+const MAX_PAGE_IMAGE_BYTES = 256 * 1_048_576;
+
+/** No script, frame, form or stylesheet from anywhere, whatever raw HTML asks for */
+const CONTENT_SECURITY_POLICY = "default-src 'none'; img-src * data:; media-src * data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
+
+/** The page's images: each file read once, and written in as a data URI */
+class PageImages {
+  private read = new Map<string, { data: Uint8Array; uri: string } | string>();
+  private left = MAX_PAGE_IMAGE_BYTES;
+  constructor(private options: HtmlExportOptions, private warnings: string[]) {}
+
+  /** What the page has in place of the image URL `url`: a data URI, `url`
+   *  itself where it's elsewhere on the web or a file that isn't embedded,
+   *  or nothing, for a file whose path says where the author's files are:
+   *  an absolute one's, or one outside the project */
+  source(url: string): string | undefined {
+    if (/^(?:https?:|data:|\/\/)/i.test(url)) return url;
+    let src = url;
+    try { src = decodeURIComponent(url); } catch { /* a malformed escape is the path's own */ }
+    const file = imageFileOf(src, this.options);
+    const unread = (warning: string) => {
+      this.warnings.push(warning);
+      const { documentPath, embedResolver } = this.options;
+      const outside = embedResolver?.project && !embedResolver.project.has(resolve(dirname(documentPath), src), documentPath);
+      return outside || /^file:/i.test(src) || posix.isAbsolute(src) || win32.isAbsolute(src) ? undefined : url;
+    };
+    if (typeof file === 'string') return unread(file);
+    let image = this.read.get(file.absPath);
+    if (image === undefined || typeof image !== 'string' && image.data.length > this.left) {
+      const data = readImageFile(src, file.absPath, this.left);
+      image = typeof data === 'string' ? data
+        : { data, uri: 'data:' + getImageContentType(file.ext) + ';base64,' + Buffer.from(data).toString('base64') };
+      this.read.set(file.absPath, image);
+    }
+    if (typeof image === 'string') return unread(image);
+    this.left -= image.data.length;
+    return image.uri;
+  }
+}
+
+/** The end of what a browser takes for a comment at `at`, a processing
+ *  instruction or character data, or undefined where none starts there */
+function bogusCommentEnd(html: string, at: number): number | undefined {
+  if (!/^<[?!](?!--)/.test(html.slice(at, at + 4))) return undefined;
+  const close = html.startsWith('<?', at) ? '?>' : html.startsWith('<![CDATA[', at) ? ']]>' : '>';
+  const end = html.indexOf(close, at);
+  return end < 0 ? html.length : end + close.length;
+}
+
+/** Where a comment starts in an HTML block's `html` that it doesn't end */
+function openCommentIn(html: string): number | undefined {
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'comment' && piece.rest) return at;
+    at = piece.end;
+  }
+  return undefined;
+}
+
+/** The rest of each comment that its HTML block leaves open, as at a blank
+ *  line, taken out: markdown-it reads it as Markdown, to the --> in some
+ *  block after. Before its headings, figures and notes are numbered, or a
+ *  note it alone refers to is listed. One that ends nowhere in the text, or
+ *  in its note, ends with its block. */
+function openCommentsRule(state: StateCore): void {
+  const { tokens } = state;
+  const kept: Token[] = [];
+  const endsIn = (token: Token) => token.content.includes('-->') || !!token.children?.some(child => child.content.includes('-->'));
+  const isNote = (token: Token) => token.type === 'manuscript_footnote_open' || token.type === 'manuscript_footnote_close';
+  // Where the last search for an end that found none stopped
+  let searched = -1;
+  // The block the comment at hand ends in, or -1 outside one
+  let end = -1;
+  // Where each block that starts in it is in `kept`: one that ends in it too
+  // is hidden whole, as a list
+  const opens: number[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (end >= 0 && token.nesting === 0) {
+      if (token.type === 'inline') {
+        let open = true;
+        // What's around the text stays, without a link's address
+        token.children = token.children!.filter(child => {
+          if (!open) return true;
+          const at = child.content.indexOf('-->');
+          if (at >= 0) {
+            open = false;
+            child.content = child.content.slice(at + 3);
+            return child.type === 'text';
+          }
+          child.attrs = null;
+          return child.nesting !== 0;
+        });
+        const before = kept[kept.length - 1];
+        if (!token.children.some(child => child.nesting === 0) && /^(?:paragraph|heading)_open$/.test(before.type)) {
+          kept.pop();
+          opens.pop();
+          i++;
+        } else kept.push(token);
+      } else if (i === end) {
+        token.content = token.content.slice(token.content.indexOf('-->') + 3);
+        // A fence's language is on its first line, in the comment
+        token.info = '';
+        kept.push(token);
+      }
+      if (i < end) continue;
+      end = -1;
+      opens.length = 0;
+    } else {
+      if (end >= 0 && token.nesting === 1) opens.push(kept.length);
+      kept.push(token);
+      if (end >= 0 && token.nesting === -1 && opens.length) kept.length = opens.pop()!;
+    }
+    const start = token.type === 'html_block' ? openCommentIn(token.content) : undefined;
+    if (start === undefined) continue;
+    if (i >= searched) {
+      let k = i + 1;
+      while (k < tokens.length && !isNote(tokens[k]) && !endsIn(tokens[k])) k++;
+      if (k < tokens.length && !isNote(tokens[k])) end = k;
+      else searched = k;
+    }
+    token.content = token.content.slice(0, start);
+  }
+  state.tokens = kept;
+}
+
+/** Raw HTML as the page has it: without comments, nor a tag that says where
+ *  the page goes or what else it loads, and with its images in it */
+function pageHtml(html: string, images: PageImages): string {
+  let out = '';
+  for (let at = 0; at < html.length;) {
+    const bogus = bogusCommentEnd(html, at);
+    if (bogus !== undefined) {
+      at = bogus;
+      continue;
+    }
+    const piece = htmlPieceAt(html, at);
+    let text = html.slice(at, piece.end);
+    at = piece.end;
+    if (piece.kind === 'comment' || piece.kind === 'tag' && /^<(?:meta|base|link)(?=[\s/>])/i.test(text)) continue;
+    const isImage = piece.kind === 'tag' && /^<img(?=[\s/>])/i.test(text);
+    // Its other sizes' files, which a browser would show in place of src
+    const others = isImage ? htmlAttribute(text, 'srcset') : undefined;
+    if (others) text = text.slice(0, others.start) + text.slice(others.end);
+    const src = isImage ? htmlAttribute(text, 'src') : undefined;
+    if (!src) {
+      out += text;
+      continue;
+    }
+    const source = images.source(src.value);
+    out += text.slice(0, src.start) + (source === undefined ? '' : 'src="' + escapeHtmlText(source) + '"') + text.slice(src.end);
+  }
+  return out;
+}
+
+/** The frontmatter's lines, which show nothing: the page's title is written
+ *  apart, and its settings are read where they're used */
+function frontmatterRule(state: StateBlock, startLine: number, _endLine: number, silent: boolean): boolean {
+  if (startLine !== 0 || state.level !== 0 || !state.src.startsWith('---')) return false;
+  const { body } = parseFrontmatter(state.src);
+  if (body.length === state.src.length) return false;
+  // All of it where the paper has nothing else
+  if (!silent) state.line = body ? state.src.slice(0, state.src.length - body.length).split('\n').length - 1 : state.lineMax;
+  return true;
+}
+
+/** An equation, as Word export reads one (see mathRule in
+ *  md-to-docx-parse.ts), but for inline math that a comment splits, or a
+ *  highlight one equation can't hold, which the preview's own rule after
+ *  this splits alike */
+function mathRule(state: StateInline, silent: boolean): boolean {
+  if (state.src.charCodeAt(state.pos) !== 0x24) return false;
+  const match = findDollarMathAt(state.src, state.pos, DOCX_DOLLAR_MATH_OPTIONS);
+  if (match?.kind !== 'math') return false;
+  const content = state.src.slice(match.contentStart, match.contentEnd);
+  const display = match.delimiterLength === 2;
+  const parts = display ? undefined : splitCriticMarkupInMath(content);
+  if (parts && !(parts.every(isTrackedMathPart) && (!parts.some(part => part.type === 'highlight') || trackedEquationLatex(parts) !== undefined))) return false;
+  if (!silent) {
+    const token = state.push('math_inline', 'math', 0);
+    token.markup = '$';
+    token.content = content;
+    token.meta = { display };
+  }
+  state.pos = match.end;
+  return true;
+}
+
+function equationHtml(token: Token): string {
+  const display = !!token.meta?.display;
+  const latex = restoreCriticLineBreaks(token.meta?.manuscriptMathSource ?? token.content);
+  if (!latex.trim()) return '';
+  // Its unsupported commands are in Word export's warnings, which HTML's hold.
+  // A comment in display math splits nothing in Word, which has it as LaTeX.
+  const parts = splitCriticMarkupInMath(latex)?.filter(part => part.type !== 'comment');
+  const omml = parts
+    ? generateTrackedMathXml(parts, (element, content) => '<' + element + '>' + content + '</' + element + '>', undefined, display)
+    : generateMathXml(latex, display);
+  const math = ommlToMathml(omml, display);
+  return display ? '<span class="equation">' + math + '</span>' : math;
+}
+
+const hasComment = (token: Token) => token.attrIndex('data-comment') >= 0;
+
+/** `children` without comments, nor the marks that show where one is. Text highlighted for a comment alone, as
+ *  `{==text==}{>>comment<<}`, isn't, as Word has none there. */
+function withoutComments(children: Token[]): Token[] {
+  const kept: Token[] = [];
+  let depth = 0;
+  // Whether each highlight open is a comment's
+  const highlights: boolean[] = [];
+  for (const child of children) {
+    if (child.type === 'manuscript_markdown_comment_open') depth++;
+    else if (child.type === 'manuscript_markdown_comment_close') depth--;
+    else if (depth === 0) {
+      if (/^manuscript_markdown_(?:comment_indicator|range_marker|comment_range_open|comment_range_close)$/.test(child.type)) continue;
+      if (child.type === 'html_inline' && /^<[!?]/.test(child.content)) continue;
+      if (child.type === 'manuscript_markdown_highlight_open') {
+        highlights.push(hasComment(child));
+        if (hasComment(child)) continue;
+      } else if (child.type === 'manuscript_markdown_highlight_close' && highlights.pop()) continue;
+      if (child.attrs) child.attrs = child.attrs.filter(([name]) => !name.startsWith('data-comment'));
+      if (child.children) child.children = withoutComments(child.children);
+      kept.push(child);
+    }
+  }
+  return kept;
+}
+
+/** The size a `{width=300}` after an image gives it, which the image takes,
+ *  as in Word export (see processInlineChildren in md-to-docx-parse.ts).
+ *  Before markdown-it joins an escaped brace, which is text, to the rest. */
+function imageSizesRule(state: StateCore): void {
+  for (const { children } of state.tokens) {
+    if (!children) continue;
+    children.forEach((image, k) => {
+      const next = children[k + 1];
+      if (image.type !== 'image' || image.meta?.figure || next?.type !== 'text') return;
+      const block = /^\{([^}]+)\}/.exec(next.content);
+      if (!block) return;
+      next.content = next.content.slice(block[0].length);
+      for (const name of ['width', 'height'] as const) {
+        const size = parseMarkdownImageDimension(block[1], name);
+        if (size) image.attrSet(name, String(size));
+      }
+    });
+  }
+}
+
+/** A heading's ID, as VS Code's preview and GitHub make one of its text, so
+ *  that a link to #methods goes to it */
+function headingId(inline: Token, taken: Set<string>): string {
+  const text = (inline.children ?? []).map(child => child.type === 'text' || child.type === 'code_inline' ? child.content : child.type === 'softbreak' ? ' ' : '').join('');
+  const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/\s/g, '-') || 'section';
+  let id = slug;
+  for (let k = 1; taken.has(id); k++) id = slug + '-' + k;
+  taken.add(id);
+  return id;
+}
+
+/** The preview's tokens as the page has them, the last of the core rules */
+function pageRule(state: StateCore): void {
+  const kept: Token[] = [];
+  const { tokens } = state;
+  // A figure's or a table's, which cross-references go to
+  const ids = new Set(tokens.flatMap(token => token.attrGet('id') ?? []));
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    // The line it's on, which the preview scrolls by
+    token.map = null;
+    if (token.type === 'html_block' && token.content.startsWith('<span data-manuscript-color-scheme=')) continue;
+    const inline = tokens[i + 1];
+    if (token.nesting === 1 && inline?.type === 'inline' && inline.children) {
+      inline.children = withoutComments(inline.children);
+      // A paragraph of comments alone
+      if (token.type === 'paragraph_open' && inline.children.every(child => child.type === 'softbreak' || child.type === 'hardbreak' || child.type === 'text' && /^[ \t\n]*$/.test(child.content))) {
+        i += 2;
+        continue;
+      }
+      if (token.type === 'heading_open') token.attrSet('id', headingId(inline, ids));
+    }
+    kept.push(token);
+  }
+  state.tokens = kept;
+}
+
+function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptMarkdownIt {
+  // As export's parser and the preview's are set
+  const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true, linkify: true });
+  md.linkify.set({ fuzzyLink: false });
+  md.linkify.add('//', null);
+  manuscriptMarkdownPlugin(md);
+  md.manuscriptColors = options.colors ?? getDefaultColorScheme();
+  md.manuscriptEmbedResolver = options.embedResolver;
+  md.manuscriptEmbedOptions = { maxDtaFileSize: options.maxDtaFileSize };
+  md.manuscriptDocumentPath = options.documentPath;
+  md.manuscriptCitationOptions = {
+    cslCacheDir: options.cslCacheDir,
+    popups: false,
+    readBibliography: () => options.bibtex === undefined ? undefined : { path: 'references.bib', text: options.bibtex },
+  };
+  md.manuscriptDiagrams = (source, font) => {
+    const result = mermaidRenderer().renderMermaid(source, font);
+    return result.ok ? { ok: true, svg: result.diagram.svg, kind: result.diagram.kind } : result;
+  };
+
+  md.block.ruler.before('table', 'html_frontmatter', frontmatterRule);
+  md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', mathRule);
+  md.core.ruler.after('inline', 'html_open_comments', openCommentsRule);
+  md.core.ruler.before('text_join', 'html_image_sizes', imageSizesRule);
+  md.core.ruler.push('html_page', pageRule);
+
+  const { rules } = md.renderer;
+  rules.math_inline = (tokens, idx) => equationHtml(tokens[idx]);
+  const imageHtml = rules.image!;
+  rules.image = (tokens, idx, ...rest) => {
+    const source = images.source(tokens[idx].attrGet('src') ?? '');
+    if (source === undefined) tokens[idx].attrs = tokens[idx].attrs!.filter(([name]) => name !== 'src');
+    else tokens[idx].attrSet('src', source);
+    return imageHtml(tokens, idx, ...rest);
+  };
+  rules.html_inline = (tokens, idx) => {
+    const { content } = tokens[idx];
+    return isGfmDisallowedRawHtml(content) ? escapeHtmlText(content) : pageHtml(content, images);
+  };
+  rules.html_block = (tokens, idx) => {
+    const content = renderHtmlCellReferences(tokens[idx]);
+    return isGfmDisallowedRawHtml(content) ? '<p>' + escapeHtmlText(content.replace(/<!--[\s\S]*?(?:-->|$)/g, '')) + '</p>\n' : pageHtml(filterGfmDisallowedTags(content), images);
+  };
+  const valueHtml = rules.manuscript_value!;
+  rules.manuscript_value = (tokens, idx, ...rest) => {
+    const { shown } = tokens[idx].meta;
+    return shown === undefined ? valueHtml(tokens, idx, ...rest) : escapeHtmlText(shown);
+  };
+  rules.manuscript_page_break = () => '<span class="page-break"></span>';
+  rules.table_open = (tokens, idx, renderOptions, _env, self) => '<div class="table">' + self.renderToken(tokens, idx, renderOptions);
+  rules.table_close = () => '</table></div>\n';
+  return md;
+}
+
+/** A title line's HTML, its changes marked as the text's are */
+function titleHtml(line: string): string {
+  return titlePieces(line).map(piece => 'text' in piece ? escapeHtmlText(piece.text)
+    : (piece.deleted && '<del class="manuscript-markdown-deletion">' + escapeHtmlText(piece.deleted) + '</del>')
+      + (piece.inserted && '<ins class="manuscript-markdown-addition">' + escapeHtmlText(piece.inserted) + '</ins>')).join('');
+}
+
+/**
+ * The paper `markdown` as a web page, and warnings of its images. What else
+ * may be wrong with it, Word export's warnings say, which the caller gives
+ * too, having made that first: it downloads a missing CSL style, and stops
+ * at a value's warning where the paper asks it to.
+ */
+export function convertMdToHtml(markdown: string, options: HtmlExportOptions): { html: string; warnings: string[] } {
+  // Without a byte order mark, which would hide the frontmatter's fence
+  const source = normalizeNewlines(markdown.replace(/^\uFEFF/, ''));
+  const { metadata } = parseFrontmatter(source);
+  const warnings: string[] = [];
+  const images = new PageImages(options, warnings);
+  const body = pageParser(options, images).render(source, { currentDocument: options.documentPath });
+  const title = metadata.title?.filter(line => line.trim()) ?? [];
+  const name = title.map(line => titlePieces(line).map(piece => 'text' in piece ? piece.text : piece.inserted).join('').trim()).join(' ')
+    || basename(options.documentPath, extname(options.documentPath));
+  const html = '<!DOCTYPE html>\n<html' + (metadata.locale ? ' lang="' + escapeHtmlText(metadata.locale) + '"' : '') + '>\n<head>\n<meta charset="utf-8">\n'
+    + '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_SECURITY_POLICY + '">\n'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    + '<title>' + escapeHtmlText(name) + '</title>\n<style>\n' + PAGE_CSS + '</style>\n</head>\n<body>\n<main>\n'
+    + (title.length ? '<h1 class="title">' + title.map(titleHtml).join('<br>\n') + '</h1>\n' : '')
+    + body + '</main>\n</body>\n</html>\n';
+  return { html, warnings: [...new Set(warnings)] };
+}
