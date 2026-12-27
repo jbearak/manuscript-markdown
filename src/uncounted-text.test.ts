@@ -122,6 +122,11 @@ describe('HTML comments', () => {
   test('in HTML count nothing, but the text around them does', () => {
     expect(words('<div>\none <!-- a $ b --> two <!-- c\nd -->\n</div>')).toBe(4);
     expect(words('<div title="<!-- a">one</div>')).toBe(3);
+    expect(words('<div title="<!-- a -->">one <!-- a --> two</div>')).toBe(5);
+    expect(words('<p title="<!--">one two three</p>\n<!--\nfoo\n-->')).toBe(4);
+    expect(words('- a\n\n\tUse `<!--` to start one two <!--\n\tnote --> end')).toBe(9);
+    expect(words('> <!-- a\n>\n> b --> c')).toBe(2);
+    expect(words('<script>\n<img src="a"> <!-- b -->\n</script>')).toBe(4);
     expect(words('<!-- style: box -->\nOne two.\n<!-- /style -->\n\n<!-- indent -->\nThree')).toBe(3);
   });
 

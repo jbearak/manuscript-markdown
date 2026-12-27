@@ -55,9 +55,9 @@ function uncountedIn(content: string, env: object): CodeRegion[] {
   return found;
 }
 
-/** The images and comments in an HTML block's text, which holds no Markdown,
- *  as offsets of `content`. A comment without its end goes on to the block's. */
-function uncountedInHtml(content: string): CodeRegion[] {
+/** The comments in an HTML block's text, which holds no Markdown, and its
+ *  images if `images`, as offsets of `content`. A comment without its end goes on to the block's. */
+function uncountedInHtml(content: string, images: boolean): CodeRegion[] {
   const found: CodeRegion[] = [];
   // A tag whole, so an attribute's <!-- starts no comment
   const part = /<!---?>|<!--|<[a-z](?:"[^"]*"|'[^']*'|[^'"<>])*>/gi;
@@ -66,7 +66,7 @@ function uncountedInHtml(content: string): CodeRegion[] {
     if (match[0] === '<!--') {
       const close = content.indexOf('-->', part.lastIndex);
       part.lastIndex = close < 0 ? content.length : close + 3;
-    } else if (!/^<(?:!--|img\s)/i.test(match[0])) continue;
+    } else if (!(images ? /^<(?:!--|img\s)/i : /^<!--/).test(match[0])) continue;
     found.push({ start, end: part.lastIndex });
   }
   return found;
@@ -109,28 +109,27 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
       while (to < blocks.lines.length && blocks.lines[to] === blocks.lines[from]) to++;
       leaveOut(starts[blocks.lines[from]], starts[blocks.lines[to]] ?? source.length);
     };
-    /** Leave out `parts` of a block's `content`, on lines `from` to before
-     *  `to` of those the parser read, where its lines aren't the ends of
-     *  theirs, as in a heading with #s after it or past a tab the parser cut:
-     *  each from where its first line is found to where its last is */
-    const leaveOutFound = (parts: CodeRegion[], content: string, from: number, to: number) => {
-      const end = parsedStarts[to] ?? blocks.output.length;
-      // Of offsets that only grow, as `at` below
-      let line = from;
-      const inSource = (at: number) => {
-        while (line + 1 < to && parsedStarts[line + 1] <= at) line++;
-        return starts[blocks.lines[line]] + at - parsedStarts[line];
-      };
-      let at = parsedStarts[from];
-      for (const part of parts) {
-        let first = -1;
-        for (const piece of content.slice(part.start, part.end).split('\n').map(line => line.trim())) {
-          const found = blocks.output.indexOf(piece, at);
-          if (found < 0 || found >= end) break;
-          if (first < 0) first = found;
-          at = found + piece.length;
+    /** Leave out `parts` of a block's `content`, from line `from` of those the
+     *  parser read, where its lines aren't the ends of theirs, as in a heading
+     *  with #s after it or past a tab the parser cut: each line is found whole
+     *  in its own, but for the spaces around it */
+    const leaveOutFound = (parts: CodeRegion[], content: string, from: number) => {
+      let next = 0, start = 0;
+      for (const [k, line] of content.split('\n').entries()) {
+        const end = start + line.length, text = line.trim();
+        const found = blocks.output.slice(parsedStarts[from + k], parsedStarts[from + k + 1]).indexOf(text);
+        if (found >= 0) {
+          const textStart = start + line.indexOf(text), lineStart = starts[blocks.lines[from + k]], at = lineStart + found - textStart;
+          for (let i = next; i < parts.length && parts[i].start < end; i++) {
+            const { start: partStart, end: partEnd } = parts[i];
+            // With the quote's > before a line a part goes on to, also a blank one
+            const last = partEnd > end ? (starts[blocks.lines[from + k] + 1] ?? source.length) : at + Math.min(partEnd, textStart + text.length);
+            const first = partStart < start ? lineStart : at + Math.max(partStart, textStart);
+            if (first < last) leaveOut(first, last);
+          }
         }
-        if (first >= 0) leaveOut(inSource(first), inSource(at - 1) + 1);
+        while (next < parts.length && parts[next].end <= end) next++;
+        start = end + 1;
       }
     };
     // The first line of an open style block that is a caption
@@ -145,17 +144,15 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
       } else if (token.type === 'html_block') {
         const { content } = token;
         const fence = styleFence(content);
+        const kind = fence ? undefined : htmlBlockKind(content);
         if (fence?.kind === 'open') caption = isCaptionStyle(fence.style) ? from : undefined;
         else if (fence?.kind === 'close') {
           if (caption !== undefined) leaveOutLines(caption, to);
           caption = undefined;
-        } else {
-          const kind = fence ? undefined : htmlBlockKind(content);
-          if (fence ? isCaptionStyle(fence.style) : kind === 'tables' || kind === 'grid') leaveOutLines(from, to);
-          if (kind === 'grid') continue;
-        }
-        // Export keeps the text around an image
-        if (/<!--|<img\s/i.test(content)) leaveOutFound(uncountedInHtml(content), content, from, to);
+        } else if (fence ? isCaptionStyle(fence.style) : kind === 'tables' || kind === 'grid') leaveOutLines(from, to);
+        // Export keeps the text around an image, and in HTML it writes as
+        // text, as a <script>, the image's tag
+        if (kind !== 'grid' && /<!--|<img\s/i.test(content)) leaveOutFound(uncountedInHtml(content, kind !== 'raw'), content, from);
       } else if (token.type === 'fence' && isMermaidInfo(token.info)) {
         // Its caption is among the options its code starts with
         leaveOutLines(from, to);
@@ -168,7 +165,7 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
           const lines = inlineLines(token, blocks.output, parsedStarts);
           const parts = uncountedIn(content, env);
           if (!lines) {
-            leaveOutFound(parts, content, from, to);
+            leaveOutFound(parts, content, from);
             continue;
           }
           // Of indices that only grow
