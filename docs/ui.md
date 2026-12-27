@@ -136,6 +136,7 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 | Export | **Export to Word** |
 | | **Export to Word with Template** |
 | | **Export to PDF** |
+| | **Export to HTML** |
 | Settings | **Document** — title, author, timezone, hard line breaks, and caption titles, locations and [style names](specification.md#styles-for-numbered-captions) |
 | | **Typography** — body, heading, and title typography; paragraph layout; blockquotes; callout labels; colors; and custom styles |
 | | **Tables** — fonts, widths, borders, number formatting, and source line-width limits |
@@ -146,7 +147,9 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 >
 > **Export to PDF** writes a `.pdf`: the `.docx` that **Export to Word** would write, laid out as pages as Word would. See [Export to PDF](#export-to-pdf-md--pdf).
 >
-> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to Word with Template** and **Export to PDF**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
+> **Export to HTML** writes a `.html`: what the preview shows, as one web page. See [Export to HTML](#export-to-html-md--html).
+>
+> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to Word with Template**, **Export to PDF** and **Export to HTML**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
 >
 > **Export to Word with Template** first opens a file picker so you can choose any `.docx` file whose paragraph formatting styles (fonts, sizes, spacing, colors), and headers and footers, will be applied to the exported document.
 >
@@ -211,6 +214,7 @@ Right-click a file in the Explorer to see these items:
 | `.md` | **Export to Word** | `manuscript-markdown.exportToWord` |
 | `.md` | **Export to Word with Template** | `manuscript-markdown.exportToWordWithTemplate` |
 | `.md` | **Export to PDF** | `manuscript-markdown.exportToPdf` |
+| `.md` | **Export to HTML** | `manuscript-markdown.exportToHtml` |
 
 ---
 
@@ -334,6 +338,14 @@ Its bibliography and CSL messages are Export to Word's. An existing `.pdf` gets 
 **Font not found** — a font the document asks for that the PDF sets in another is listed among the notification's warnings: `Font "<name>" not found; the PDF uses <font> in its place`.
 
 **Error** — `"Export to PDF failed: <error>"`
+
+### Export to HTML (MD → HTML)
+
+Writes what the preview shows as a web page with the same base name (e.g., `report.md` → `report.html`), without comments. See [Export to HTML](converter.md#export-to-html) for what the page shows.
+
+Its bibliography and CSL messages are Export to Word's, and an existing `.html` gets the same dialog and [choices](#export-to-word-md--docx) as an existing `.docx`. The finished notification's local button is **Open in Browser**.
+
+**Error** — `"Export to HTML failed: <error>"`
 
 ---
 

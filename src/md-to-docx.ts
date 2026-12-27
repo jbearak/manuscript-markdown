@@ -6,10 +6,9 @@ import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
-import { dirname, resolve } from 'path';
+import { resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
 import type { SectionFolders } from './markdown-embed-paths';
-import { readRegularFileSync } from './regular-file';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
 import { formatTableNumbers } from './table-number-format';
@@ -23,11 +22,11 @@ import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
-import { pixelsToEmu, isSupportedImageFormat, getImageContentType, readImageDimensions, hasImageSignature, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
+import { pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
+import { imageFileOf, readImageFile } from './paper-images';
 import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
 import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
-import { isForeignNetworkPath } from './network-path';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
 export { commentsEnd, isLineBreakBlock } from './html-blocks';
@@ -552,6 +551,9 @@ export interface MdToDocxResult {
   /** Those of `warnings` about values, which the CLI gives with where each
    *  is (see locatedValueWarnings) */
   valueWarnings?: string[];
+  /** Those of `warnings` about what Word's file holds, as an image it can't
+   *  embed, which HTML export leaves out, giving its own of images */
+  wordWarnings?: string[];
 }
 
 export interface FootnoteEntry {
@@ -578,6 +580,7 @@ export interface DocxGenState {
   nextRId: number;
   rIdOffset: number; // reserved rIds for fixed relationships (styles, numbering, comments, theme, settings)
   warnings: string[];
+  wordWarnings?: Set<string>; // those of them about Word's file alone (see warnOfWord)
   hasList: boolean;
   listStartOverrides: NumberingOverride[]; // ordered lists after the first
   firstOverrideNumId?: number; // numIds below it are bullets', numbers', and a template's styles' and headers' (default 3)
@@ -739,7 +742,7 @@ function recordTableMetadata(token: MdToken, state: DocxGenState): void {
   if (token.tableDigitGrouping) state.tableDigitGroupings.set(tableIndex, token.tableDigitGrouping);
   // But for the line end or spaces before another table, which Word doesn't
   // need to show
-  if (token.tableHtmlAround && /\S/.test(token.tableHtmlAround.join('')) && !state.warnings.includes(HTML_AROUND_TABLE_WARNING)) state.warnings.push(HTML_AROUND_TABLE_WARNING);
+  if (token.tableHtmlAround && /\S/.test(token.tableHtmlAround.join('')) && !state.warnings.includes(HTML_AROUND_TABLE_WARNING)) warnOfWord(state, HTML_AROUND_TABLE_WARNING);
 }
 
 /** A table's XML, as generateTable wrote it, of the table at `index`, in
@@ -945,7 +948,7 @@ const MAX_UNEMBEDDED_IMAGE_SOURCE = 16_000_000;
 function warnUnembeddedImageSource(state: DocxGenState): void {
   if (state.unembeddedImageSourceWarned) return;
   state.unembeddedImageSourceWarned = true;
-  state.warnings.push(UNEMBEDDED_IMAGE_SOURCE_WARNING);
+  warnOfWord(state, UNEMBEDDED_IMAGE_SOURCE_WARNING);
 }
 const UNEMBEDDED_IMAGE_SOURCE_WARNING = 'Later images that can\'t be embedded leave no Markdown in Word for import to restore, as their Markdown would take more than ' + (MAX_UNEMBEDDED_IMAGE_SOURCE / 1_000_000) + ' million characters';
 
@@ -2109,15 +2112,15 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
   if (scale < wanted) {
     const textPt = bodyTextSize(scene) * scale * 0.75;
     const small = textPt < MIN_DIAGRAM_TEXT_PT ? ', and its text is ' + textPt.toFixed(1) + ' pt, too small to read: shorten its labels, draw it in another direction where it has one, as flowchart TB for LR, or put it in a landscape section' : '';
-    if (sized) state.warnings.push('A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
-    else if (small) state.warnings.push('A Mermaid diagram is shrunk to fit the page' + small + '.');
+    if (sized) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
+    else if (small) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page' + small + '.');
   }
   let png: Uint8Array | undefined;
   try {
     png = mermaidRenderer().sceneToPng(scene, 2 * scale);
   } catch (e) {
     // The SVG alone, which Word 2016 and later show
-    state.warnings.push('A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
+    warnOfWord(state, 'A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
   }
   const pngRId = png && register('png', png);
   const svgRId = register('svg', new TextEncoder().encode(diagram.svg));
@@ -2144,57 +2147,33 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     + '</wp:inline></w:drawing></w:r>';
 }
 
+/** Warn of what Word's file can't hold, which HTML export has no need to
+ *  say (see wordWarnings in MdToDocxResult) */
+function warnOfWord(state: DocxGenState, warning: string): void {
+  state.warnings.push(warning);
+  (state.wordWarnings ??= new Set()).add(warning);
+}
+
 /** Read a picture once, returning its media path or its warning. A figure
  *  whose caption cites a source needs this decision before CSL assigns
  *  numbers. Without a drawing Word gets no caption or citation. */
 function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions | undefined): { absPath: string; mediaPath: string; ext: string } | string {
-  // Detect unsupported URL/data URI sources
-  if (/^(https?:|data:)/i.test(src)) {
-    return 'Image "' + src.slice(0, 80) + '" is a URL or data URI; only local file paths are supported';
-  }
-  const srcBase = src.split('?')[0].split('#')[0];
-  const ext = srcBase.split('.').pop()?.toLowerCase() || '';
-  if (!isSupportedImageFormat(ext)) {
-    return IMAGE_WARNINGS.unsupportedFormat(ext, src);
-  }
-  // Resolve file path
-  const sourceDir = options?.sourceDir ?? (options?.documentPath && dirname(options.documentPath));
-  const absPath = sourceDir ? resolve(sourceDir, src) : resolve(src);
-  // Not a picture on another machine, whose read would connect to it
-  if (isForeignNetworkPath(absPath, sourceDir)) {
-    return 'Image "' + src.slice(0, 80) + '" is on another machine; only local files are embedded';
-  }
-  // Nor one outside the paper's project (see project-files.ts)
-  const project = options?.embedResolver?.project;
-  if (project && !project.has(absPath, options.documentPath ?? resolve(sourceDir ?? '', 'paper.md'))) {
-    return 'Image "' + src.slice(0, 80) + '" is outside the project, so it wasn\'t embedded. ' + project.hint;
-  }
+  const file = imageFileOf(src, options);
+  if (typeof file === 'string') return file;
+  const { absPath, ext } = file;
   const cached = state.imageMediaPaths.get(absPath);
   if (cached) return { absPath, mediaPath: cached, ext };
   // Do not read the same failed file at each use.
   const failed = state.imageFailures.get(absPath);
   if (failed !== undefined) return failed;
-  const fail = (warning: string) => {
-    state.imageFailures.set(absPath, warning);
-    return warning;
-  };
-  // Read file
-  let fileData: Uint8Array;
-  // Each within MAX_IMAGE_FILE_BYTES, and all within the document's
-  // MAX_DOCUMENT_IMAGE_BYTES: a document can name one large file by
-  // many paths, as symlinks, each read and held
-  const maxBytes = Math.min(MAX_IMAGE_FILE_BYTES, state.imageBytesLeft);
-  try {
-    fileData = new Uint8Array(readRegularFileSync(absPath, maxBytes));
-  } catch (err: unknown) {
-    const errorCode = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
-    if (errorCode === 'EFBIG') return fail(IMAGE_WARNINGS.tooLarge(src, maxBytes));
-    const candidateMessage = err && typeof err === 'object' && 'message' in err ? err.message : undefined;
-    const errorMessage = typeof candidateMessage === 'string' && candidateMessage ? candidateMessage : String(err);
-    return fail(errorCode === 'ENOENT' ? IMAGE_WARNINGS.notFound(src) : IMAGE_WARNINGS.readError(src, errorMessage));
+  // All within the document's MAX_DOCUMENT_IMAGE_BYTES: a document can name
+  // one large file by many paths, as symlinks, each read and held
+  const fileData = readImageFile(src, absPath, state.imageBytesLeft);
+  if (typeof fileData === 'string') {
+    state.imageFailures.set(absPath, fileData);
+    return fileData;
   }
   state.imageBytesLeft -= fileData.length;
-  if (!hasImageSignature(fileData)) return fail(IMAGE_WARNINGS.notAnImage(src));
   const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
   state.imageMediaPaths.set(absPath, mediaPath);
   state.imageBinaries.set(mediaPath, fileData);
@@ -2234,7 +2213,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   const syntax = run.imageSyntax || 'md';
   const media = imageMedia(src, state, options);
   if (typeof media === 'string') {
-    state.warnings.push(media);
+    warnOfWord(state, media);
     return generateUnembeddedImageRun(run, state, deleted);
   }
   const { absPath, mediaPath, ext } = media;
@@ -2276,7 +2255,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
       } else {
         if (!width) width = 100;
         if (!height) height = 100;
-        state.warnings.push(IMAGE_WARNINGS.defaultDimensions(src));
+        warnOfWord(state, IMAGE_WARNINGS.defaultDimensions(src));
       }
     } else {
       if (!width) width = 100;
@@ -2297,7 +2276,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   // Sizes DrawingML holds: an SVG's viewBox or a {height=} can be 1e18,
   // which would write 9.525e+21, and Word would refuse the file
   if (!validDrawingExtent(cx) || !validDrawingExtent(cy)) {
-    state.warnings.push(IMAGE_WARNINGS.defaultDimensions(src));
+    warnOfWord(state, IMAGE_WARNINGS.defaultDimensions(src));
     cx = cy = pixelsToEmu(100);
   }
   const docPrId = state.nextImageDocPrId++;
@@ -2783,7 +2762,7 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
   }
   if (!runs.every(captionKeeps)) {
     runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
-    state.warnings.push('The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    warnOfWord(state, 'The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
   const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'text' && (run.value || isCaptionText(run.text)));
   const separator = captionSeparator(titleDelim, hasText);
@@ -3833,32 +3812,50 @@ function withoutUnwrittenMarkerSpaces(runs: MdRun[], edges: boolean): MdRun[] {
 const TITLE_CHANGE_RE = /\{\+\+([\s\S]*?)\+\+\}|\{--([\s\S]*?)--\}|\{~~((?:(?!~~\})[\s\S])*?)~>([\s\S]*?)~~\}/g;
 
 /**
- * The runs of a title line, in `rPr`, its additions, deletions and
- * substitutions, as `{++new++}`, `{--old--}` and `{~~old~>new~~}`, as Word's
- * tracked changes, attributed as generateRuns attributes the body's. The
- * rest of the line is text as it is, as the title takes no other Markdown,
- * and so is an opener with no closer. Import writes them back (see
- * extractTitleLines).
+ * A title line's text, in order: its additions, deletions and
+ * substitutions, as `{++new++}`, `{--old--}` and `{~~old~>new~~}`, and the
+ * rest of it as it is, as the title takes no other Markdown, and so is an
+ * opener with no closer.
  */
-function titleRunsXml(title: string, rPr: string, state: DocxGenState, options?: MdToDocxOptions): string {
-  let xml = '';
+export function titlePieces(title: string): Array<{ text: string } | { deleted: string; inserted: string; metadata?: RevisionMetadata }> {
+  const pieces: ReturnType<typeof titlePieces> = [];
   let last = 0;
   for (const change of title.matchAll(TITLE_CHANGE_RE)) {
     if (change.index < last) continue;
-    if (change.index > last) xml += generateRun(title.slice(last, change.index), rPr);
-    const text = change[1] ?? change[2] ?? change[3];
+    if (change.index > last) pieces.push({ text: title.slice(last, change.index) });
     const end = change.index + change[0].length;
     // The credit after it, or a backslash import wrote before text that
     // would read as one, which a title, taking no escapes, doesn't keep
     const header = revisionHeaderAt(title, end);
-    const deleted = change[1] === undefined ? text : '';
-    const inserted = change[1] !== undefined ? text : change[4];
-    if (deleted) xml += deletionXml('<w:r>' + rPr + delText(deleted) + '</w:r>', state, header?.metadata, options);
-    if (inserted) xml += insertionXml(generateRun(inserted, rPr), state, header?.metadata, options);
+    pieces.push({
+      deleted: change[2] ?? change[3] ?? '',
+      inserted: change[1] ?? change[4] ?? '',
+      metadata: header?.metadata,
+    });
     last = header?.end ?? (title[end] === '\\' && startsWithLiteralHeader(title, end) ? end + 1 : end);
   }
+  if (last < title.length) pieces.push({ text: title.slice(last) });
+  return pieces;
+}
+
+/**
+ * The runs of a title line, in `rPr`, its changes (see titlePieces) as
+ * Word's tracked changes, attributed as generateRuns attributes the body's.
+ * Import writes them back (see extractTitleLines).
+ */
+function titleRunsXml(title: string, rPr: string, state: DocxGenState, options?: MdToDocxOptions): string {
+  let xml = '';
+  for (const piece of titlePieces(title)) {
+    if ('text' in piece) {
+      xml += generateRun(piece.text, rPr);
+      continue;
+    }
+    const { deleted, inserted, metadata } = piece;
+    if (deleted) xml += deletionXml('<w:r>' + rPr + delText(deleted) + '</w:r>', state, metadata, options);
+    if (inserted) xml += insertionXml(generateRun(inserted, rPr), state, metadata, options);
+  }
   // A line with no text, as `title:` alone, still gets its empty run
-  return last < title.length || !xml ? xml + generateRun(title.slice(last), rPr) : xml;
+  return xml || generateRun('', rPr);
 }
 
 /**
@@ -5243,8 +5240,7 @@ export function missingKeyNoteLines(body: string): Set<number> | undefined {
   return notes;
 }
 
-/** The bytes of one image file export embeds, and of all a document's */
-const MAX_IMAGE_FILE_BYTES = 64 * 1_048_576;
+/** The bytes of all the image files a document's export embeds */
 const MAX_DOCUMENT_IMAGE_BYTES = 512 * 1_048_576;
 
 /** The longest template sectPr export copies into its sections (see convertMdToDocx) */
@@ -6378,7 +6374,7 @@ export async function convertMdToDocx(
     await removeCharactersXmlCantHold(zip, rewritten);
   }
   if (removed > 0) {
-    state.warnings.push('Removed ' + removed + ' character' + (removed === 1 ? '' : 's') + ' a Word document can\'t hold, such as control characters');
+    warnOfWord(state, 'Removed ' + removed + ' character' + (removed === 1 ? '' : 's') + ' a Word document can\'t hold, such as control characters');
   }
 
   // References to the styles of a template's that went, or took export's
@@ -6420,7 +6416,7 @@ export async function convertMdToDocx(
   // DEFLATE compression prevents Word from marking the file as modified on open.
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
   const docx = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  return { docx, warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])] };
+  return { docx, warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
 /** The error export throws under value-strict (see strictValues) */

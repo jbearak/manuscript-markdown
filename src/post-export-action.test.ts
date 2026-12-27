@@ -24,6 +24,7 @@ describe('getPostExportAction', () => {
 	});
 	it('offers to open a PDF locally', () => {
 		expect(getPostExportAction(undefined, true, 'pdf')).toEqual({ label: 'Open PDF', kind: 'openExternal' });
+		expect(getPostExportAction(undefined, true, 'html')).toEqual({ label: 'Open in Browser', kind: 'openExternal' });
 		expect(getPostExportAction('ssh-remote', true, 'pdf')).toEqual({ label: 'Show in Explorer', kind: 'revealInExplorer' });
 	});
 });

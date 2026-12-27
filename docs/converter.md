@@ -8,6 +8,7 @@
 | Send an editable draft | Open `paper.md` → **Export → Export to Word** | `paper.docx` with Word comments and revisions |
 | Use a journal’s layout | **Export → Export to Word with Template** → choose a `.docx` | Your manuscript with the [template’s styles and page setup](#template-support) |
 | Check pagination | **Export → Export to PDF** | `paper.pdf` without writing a Word file |
+| Share a web page | **Export → Export to HTML** | `paper.html`, [one file](#export-to-html) that opens in any browser |
 
 The [CLI](cli.md) offers the same conversion directions. For a paper in sections, export [the parent file](guides/research-paper.md#writing-a-paper-in-separate-files).
 
@@ -470,6 +471,19 @@ What the PDF shows differs from Word's printout in a few places:
 - A line with inline code is as tall as the code font's metrics make it, as in Word. LibreOffice sets such lines about 1pt taller, so a document with a lot of inline code takes a little less room here than LibreOffice gives it.
 
 The page counts are checked against LibreOffice's for the same `.docx` (see [Development](development.md#pdf-page-counts)).
+
+## Export to HTML
+
+**Export to HTML** (in the **Export** submenu, or `manuscript-markdown paper.md --to html` on the [command line](cli.md)) writes `paper.html`, a web page that opens in any browser. It is one file: images, styles and diagrams are inside it, so you can email it or put it on a website as it is.
+
+The page shows what the preview shows, with the frontmatter's title at the top: numbered figures and tables, formatted citations and the bibliography, notes, values and embedded tables. Cross-references, notes and links to headings, as `[Methods](#methods)`, are links. It fits screens of any width, and prints without the screen's margins.
+
+- **Tracked changes** show as insertions and deletions, in color, whichever markup view the preview is in. For clean text, [resolve them in a copy](guides/review.md#accept-reject-or-reply-in-markdown) first.
+- **Comments** are left out of the file, both reviewers' comments and HTML comments (`<!-- ... -->`), so nobody finds them in the page's source. So is the text highlight that marks only what a comment is about.
+- **Equations** are MathML, which current browsers draw themselves, and are the ones Word gets.
+- **Images** in the paper's project are embedded where they are PNG, JPEG, GIF or SVG files. An image on the web stays a link to it. A local image that can't be embedded has a warning.
+- **Fonts, sizes, templates and page setup** are for Word and PDF. The page has a style of its own, with the [custom styles](specification.md#custom-styles), heading styles and table borders the preview shows.
+- **Raw HTML** in the paper is kept, but the page runs no scripts and loads no frames.
 
 ## Export to Word
 
