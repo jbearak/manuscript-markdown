@@ -128,6 +128,9 @@ function openCommentsRule(state: StateCore): void {
   let searched = -1;
   // The block the comment at hand ends in, or -1 outside one
   let end = -1;
+  // Where each block that starts in it is in `kept`: one that ends in it too
+  // is hidden whole, as a list
+  const opens: number[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (end >= 0 && token.nesting === 0) {
@@ -148,15 +151,21 @@ function openCommentsRule(state: StateCore): void {
         const before = kept[kept.length - 1];
         if (!token.children.some(child => child.nesting === 0) && /^(?:paragraph|heading)_open$/.test(before.type)) {
           kept.pop();
+          opens.pop();
           i++;
         } else kept.push(token);
-      } else if (i === end && token.type === 'html_block') {
+      } else if (i === end) {
         token.content = token.content.slice(token.content.indexOf('-->') + 3);
         kept.push(token);
       }
       if (i < end) continue;
       end = -1;
-    } else kept.push(token);
+      opens.length = 0;
+    } else {
+      if (end >= 0 && token.nesting === 1) opens.push(kept.length);
+      kept.push(token);
+      if (end >= 0 && token.nesting === -1 && opens.length) kept.length = opens.pop()!;
+    }
     const start = token.type === 'html_block' ? openCommentIn(token.content) : undefined;
     if (start === undefined) continue;
     if (i >= searched) {
