@@ -69,6 +69,19 @@ describe('HTML export', () => {
     expect(document.querySelector('main')!.textContent).toMatch(/e {2}f/);
   });
 
+  it('counts nothing in a comment its HTML block leaves open', () => {
+    const { html, document } = page('<div>\n<!-- old\n\n# Methods\n\n[SECRET](https://SECRET.com)[^a] **SECRET -->x** ok\n\n</div>\n\n# Methods\n\ny[^b]\n\n[^a]: SECRET\n\n[^b]: Note');
+    expect(html).not.toContain('SECRET');
+    expect([...document.querySelectorAll('h1')].map(h => h.id)).toEqual(['methods']);
+    expect(document.querySelector('strong')!.textContent).toBe('x');
+    expect([...document.querySelectorAll('.manuscript-markdown-footnote')].map(note => note.id)).toEqual(['mm-fn-b']);
+    expect(document.querySelector('.manuscript-markdown-footnote-ref')!.textContent).toBe('1');
+    // Another comment's end ends it, and one with none hides its block alone
+    const inner = page('<div>\n<!-- SECRET\n\nSECRET\n\n<!-- SECRET -->\n\nshown\n</div>\n\n<div>\n<!-- SECRET\n\nkept').document;
+    expect(inner.querySelector('main')!.textContent).not.toContain('SECRET');
+    expect([...inner.querySelectorAll('main p')].map(p => p.textContent!.trim())).toEqual(['shown', 'kept']);
+  });
+
   it('shows no frontmatter, after a byte order mark or with nothing after it', () => {
     expect(page('\uFEFF---\ntitle: a\nauthor: b\n---\n\nc').document.querySelector('main')!.textContent).not.toContain('author');
     expect(page('---\ntitle: a\n---').document.querySelector('hr')).toBeNull();

@@ -95,11 +95,6 @@ class PageImages {
   }
 }
 
-/** Where a comment starts that its HTML block doesn't end, as at a blank
- *  line (see withoutOpenComments). No Markdown holds it, as markdown-it
- *  reads a NUL as U+FFFD. */
-const OPEN_COMMENT = '\0comment';
-
 /** The end of what a browser takes for a comment at `at`, a processing
  *  instruction or character data, or undefined where none starts there */
 function bogusCommentEnd(html: string, at: number): number | undefined {
@@ -109,24 +104,70 @@ function bogusCommentEnd(html: string, at: number): number | undefined {
   return end < 0 ? html.length : end + close.length;
 }
 
-/** The page's `html` without the rest of each comment that its HTML block
- *  left open, whose text markdown-it reads as Markdown: to its -->, as
- *  written or as text, but the tags there, which what's around it needs.
- *  One that ends nowhere ends with its block. */
-function withoutOpenComments(html: string): string {
-  const parts = html.split(OPEN_COMMENT);
-  let out = parts[0];
-  for (const part of parts.slice(1)) {
-    const end = /--(?:>|&gt;)/.exec(part);
-    if (!end) out += part;
-    else {
-      out += (part.slice(0, end.index).match(/<\/?[a-z][a-z0-9]*(?=[\s/>])[^>]*>/gi) ?? [])
-        .map(tag => /^<(\/?)(\w+)/.exec(tag)!)
-        .filter(([, , name]) => !/^(?:img|input|br|hr|path)$/i.test(name))
-        .map(([, slash, name]) => '<' + slash + name + '>').join('') + part.slice(end.index + end[0].length);
-    }
+/** Where a comment starts in an HTML block's `html` that it doesn't end */
+function openCommentIn(html: string): number | undefined {
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    if (piece.kind === 'comment' && piece.rest) return at;
+    at = piece.end;
   }
-  return out;
+  return undefined;
+}
+
+/** The rest of each comment that its HTML block leaves open, as at a blank
+ *  line, taken out: markdown-it reads it as Markdown, to the --> in some
+ *  block after. Before its headings, figures and notes are numbered, or a
+ *  note it alone refers to is listed. One that ends nowhere in the text, or
+ *  in its note, ends with its block. */
+function openCommentsRule(state: StateCore): void {
+  const { tokens } = state;
+  const kept: Token[] = [];
+  const endsIn = (token: Token) => token.content.includes('-->') || !!token.children?.some(child => child.content.includes('-->'));
+  const isNote = (token: Token) => token.type === 'manuscript_footnote_open' || token.type === 'manuscript_footnote_close';
+  // Where the last search for an end that found none stopped
+  let searched = -1;
+  // The block the comment at hand ends in, or -1 outside one
+  let end = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (end >= 0 && token.nesting === 0) {
+      if (token.type === 'inline') {
+        let open = true;
+        // What's around the text stays, without a link's address
+        token.children = token.children!.filter(child => {
+          if (!open) return true;
+          const at = child.content.indexOf('-->');
+          if (at >= 0) {
+            open = false;
+            child.content = child.content.slice(at + 3);
+            return child.type === 'text';
+          }
+          child.attrs = null;
+          return child.nesting !== 0;
+        });
+        const before = kept[kept.length - 1];
+        if (!token.children.some(child => child.nesting === 0) && /^(?:paragraph|heading)_open$/.test(before.type)) {
+          kept.pop();
+          i++;
+        } else kept.push(token);
+      } else if (i === end && token.type === 'html_block') {
+        token.content = token.content.slice(token.content.indexOf('-->') + 3);
+        kept.push(token);
+      }
+      if (i < end) continue;
+      end = -1;
+    } else kept.push(token);
+    const start = token.type === 'html_block' ? openCommentIn(token.content) : undefined;
+    if (start === undefined) continue;
+    if (i >= searched) {
+      let k = i + 1;
+      while (k < tokens.length && !isNote(tokens[k]) && !endsIn(tokens[k])) k++;
+      if (k < tokens.length && !isNote(tokens[k])) end = k;
+      else searched = k;
+    }
+    token.content = token.content.slice(0, start);
+  }
+  state.tokens = kept;
 }
 
 /** Raw HTML as the page has it: without comments, nor a tag that says where
@@ -142,7 +183,6 @@ function pageHtml(html: string, images: PageImages): string {
     const piece = htmlPieceAt(html, at);
     const text = html.slice(at, piece.end);
     at = piece.end;
-    if (piece.kind === 'comment' && piece.rest) out += OPEN_COMMENT;
     if (piece.kind === 'comment' || piece.kind === 'tag' && /^<(?:meta|base|link)(?=[\s/>])/i.test(text)) continue;
     const src = piece.kind === 'tag' && /^<img(?=[\s/>])/i.test(text) ? htmlAttribute(text, 'src') : undefined;
     if (!src) {
@@ -309,6 +349,7 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
 
   md.block.ruler.before('table', 'html_frontmatter', frontmatterRule);
   md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', mathRule);
+  md.core.ruler.after('inline', 'html_open_comments', openCommentsRule);
   md.core.ruler.before('text_join', 'html_image_sizes', imageSizesRule);
   md.core.ruler.push('html_page', pageRule);
 
@@ -359,7 +400,7 @@ export function convertMdToHtml(markdown: string, options: HtmlExportOptions): {
   const { metadata } = parseFrontmatter(source);
   const warnings: string[] = [];
   const images = new PageImages(options, warnings);
-  const body = withoutOpenComments(pageParser(options, images).render(source, { currentDocument: options.documentPath }));
+  const body = pageParser(options, images).render(source, { currentDocument: options.documentPath });
   const title = metadata.title?.filter(line => line.trim()) ?? [];
   const name = title.map(line => titlePieces(line).map(piece => 'text' in piece ? piece.text : piece.inserted).join('').trim()).join(' ')
     || basename(options.documentPath, extname(options.documentPath));
