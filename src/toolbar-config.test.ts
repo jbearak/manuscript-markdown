@@ -238,6 +238,7 @@ describe('Toolbar Configuration Property-Based Tests', () => {
         'manuscript-markdown.exportToWord',
         'manuscript-markdown.exportToWordWithTemplate',
         'manuscript-markdown.exportToPdf',
+        'manuscript-markdown.exportToHtml',
       ]);
     });
 

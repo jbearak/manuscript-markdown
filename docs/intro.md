@@ -128,7 +128,7 @@ When a saved `.md` file is open in the normal editor (not a preview or a file co
 1. **Pencil icon** — **Markdown Formatting**: bold, italic, headings, lists, highlight colors, code, links, and table reflow.
 2. **Speech-bubble icon** — **Markdown Annotations**: comments, tracked changes (additions, deletions, substitutions), and navigation between changes.
 3. **Book icon** — **Bibliography**: sync with Zotero and add entries to the file's `.bib` bibliography.
-4. **Document icon** — **Export**: export to Word, export with a template, export to PDF, and document settings such as the citation style.
+4. **Document icon** — **Export**: export to Word, export with a template, export to PDF or HTML, and document settings such as the citation style.
 
 The formatting and annotation commands act on the text you've selected: for example, select a phrase, then choose **Markdown Formatting > Bold**. Export and Bibliography commands act on the whole file.
 
@@ -235,6 +235,8 @@ If a `.docx` with the same name already exists, its formatting styles (fonts, sp
 **Export to Word with Template** lets you pick any `.docx` file to use as a style template.
 
 **Export to PDF**, in the same menus, writes a `.pdf` of the document **Export to Word** would write, laid out as Word would lay it out, so it has about as many pages. See [Export to PDF](converter.md#export-to-pdf).
+
+**Export to HTML** writes the paper as one web page, without comments, to share with readers. See [Export to HTML](converter.md#export-to-html).
 
 #### Exporting to Markdown (DOCX to Markdown)
 

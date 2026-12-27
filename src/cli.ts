@@ -89,7 +89,7 @@ function saveOriginal(fd: number, size: number, backup: string) {
 
 // Capture the intended file before conversion. A sync client can replace it
 // while we render, so check the opened file before truncating anything.
-export function targetWriter(link: string, input: string, format: 'docx' | 'pdf') {
+export function targetWriter(link: string, input: string, format: 'docx' | 'pdf' | 'html') {
   const error = '--replace-target requires a symlink to an existing regular .' + format + ' file: ' + link;
   if (!fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(error);
   const before = fs.statSync(link, { bigint: true, throwIfNoEntry: false });
@@ -174,7 +174,7 @@ export interface CliOptions {
   colors: ColorScheme;
   /** What a Markdown input exports to: --to, else --output's extension, else
    *  docx; md, the Markdown with its values filled in (see resolvedMarkdown) */
-  to?: 'docx' | 'pdf' | 'md';
+  to?: 'docx' | 'pdf' | 'html' | 'md';
   /** Print the licenses of the fonts PDF export bundles */
   licenses?: boolean;
   /** Stop, writing nothing, at any value's warning (see strictValues) */
@@ -255,8 +255,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.citationKeyFormat = format as CliOptions['citationKeyFormat'];
     } else if (arg === '--to') {
       const format = requireValue('--to').toLowerCase();
-      if (format !== 'docx' && format !== 'pdf' && format !== 'md') {
-        throw new Error('Invalid output format "' + format + '". Use docx, pdf or md');
+      if (format !== 'docx' && format !== 'pdf' && format !== 'html' && format !== 'md') {
+        throw new Error('Invalid output format "' + format + '". Use docx, pdf, html or md');
       }
       options.to = format;
     } else if (arg === '--bib') {
@@ -339,10 +339,11 @@ export function parseArgs(argv: string[]): CliOptions {
   return options;
 }
 
-/** What Markdown exports to: --to, else a .pdf --output, else docx */
-export function mdExportFormat(options: Pick<CliOptions, 'to' | 'outputPath'>): 'docx' | 'pdf' {
-  if (options.to === 'docx' || options.to === 'pdf') return options.to;
-  return options.outputPath && path.extname(options.outputPath).toLowerCase() === '.pdf' ? 'pdf' : 'docx';
+/** What Markdown exports to: --to, else a .pdf or .html --output, else docx */
+export function mdExportFormat(options: Pick<CliOptions, 'to' | 'outputPath'>): 'docx' | 'pdf' | 'html' {
+  if (options.to && options.to !== 'md') return options.to;
+  const ext = options.outputPath && path.extname(options.outputPath).toLowerCase();
+  return ext === '.pdf' ? 'pdf' : ext === '.html' ? 'html' : 'docx';
 }
 
 export function detectDirection(inputPath: string): 'docx-to-md' | 'md-to-docx' {
@@ -357,9 +358,10 @@ function showHelp() {
        manuscript-markdown --install-csl <name> [--csl-cache-dir <path>]
        manuscript-markdown zotero <push|collections|authorize> [options]
 
-Convert between Manuscript Markdown and DOCX, or export Markdown to PDF.
+Convert between Manuscript Markdown and DOCX, or export Markdown to PDF or HTML.
 Conversion direction is determined by input file extension.
 A PDF is the DOCX export laid out as pages, with about as many as Word gives it.
+An HTML page has its images in it and leaves out comments.
 Markdown export downloads missing CSL styles automatically and caches them for reuse.
 "manuscript-markdown zotero --help" describes pushing a bibliography to Zotero.
 
@@ -369,12 +371,12 @@ Options:
   --licenses                      Show the licenses of the fonts PDF export bundles
   --output <path>                 Output file path
   --force                         Overwrite outputs, replacing symlinks with files
-  --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/MD)
+  --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/HTML/MD)
   --check <docx>                  List a .docx's values that differ from what the values files give now, each with its sentence (MD)
   --word-count                    Print the number of words, overall and by section, with tracked changes accepted, and convert nothing
   --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
-  --replace-target                Update a linked .docx or .pdf in place instead of --force
-  --to <format>                   What Markdown exports to: docx, pdf, or md with values and includes filled in (default: docx, or pdf for a .pdf --output)
+  --replace-target                Update a linked .docx, .pdf or .html in place instead of --force
+  --to <format>                   What Markdown exports to: docx, pdf, html, or md with values and includes filled in (default: docx, or pdf or html for an --output so named)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
   --bib <path>                    BibTeX file path (MD→DOCX)
   --root <folder>                 Also let the paper use files in this folder, outside its project (repeatable)
@@ -694,7 +696,7 @@ async function runDocxToMd(options: CliOptions) {
   if (warning) console.error(`Warning: ${warning}`);
 }
 
-export function deriveMdToDocxPath(inputPath: string, outputPath?: string, format: 'docx' | 'pdf' = 'docx'): string {
+export function deriveMdToDocxPath(inputPath: string, outputPath?: string, format: 'docx' | 'pdf' | 'html' = 'docx'): string {
   if (outputPath) return outputPath;
   const inputDir = path.dirname(inputPath);
   const ext = path.extname(inputPath);
@@ -803,8 +805,8 @@ async function runMdToDocx(options: CliOptions) {
   // export would write. A PDF lays out the .docx Export to Word writes, so
   // it reuses the .docx beside the source, as export to .docx does.
   const format = mdExportFormat(options);
-  if (format === 'pdf' && options.outputPath && path.extname(options.outputPath).toLowerCase() !== '.pdf') {
-    throw new Error('A PDF export needs a .pdf --output path: ' + options.outputPath);
+  if (format !== 'docx' && options.outputPath && path.extname(options.outputPath).toLowerCase() !== '.' + format) {
+    throw new Error((format === 'pdf' ? 'A PDF' : 'An HTML') + ' export needs a .' + format + ' --output path: ' + options.outputPath);
   }
   let templateDocx: Uint8Array | undefined;
   const outPath = deriveMdToDocxPath(options.inputPath, options.outputPath, format);
@@ -817,7 +819,7 @@ async function runMdToDocx(options: CliOptions) {
       throw new Error(`Template file not found: ${options.templatePath}`);
     }
     templateDocx = new Uint8Array(readRegularFileSync(options.templatePath, MAX_DOCX_BYTES));
-  } else if (!options.noTemplate && fs.existsSync(templateCandidate)) {
+  } else if (format !== 'html' && !options.noTemplate && fs.existsSync(templateCandidate)) {
     // Only a regular file: the .docx beside the source can be a FIFO,
     // whose read never ends, and its conflict check comes after
     try { templateDocx = new Uint8Array(readRegularFileSync(templateCandidate, MAX_DOCX_BYTES)); }
@@ -877,12 +879,21 @@ async function runMdToDocx(options: CliOptions) {
     return tails.has(warning) || [...byLength].some(([length, same]) => length <= warning.length && same.has(warning.slice(warning.length - length)));
   };
   const valueWarnings = new Set((result.valueWarnings ?? []).filter(covered));
-  const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
+  // Nor, of a web page, what Word's file can't hold
+  const wordWarnings = new Set(format === 'html' ? result.wordWarnings : []);
+  const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning) && !wordWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
     const pdf = await convertDocxToPdf(result.docx);
     writeExport(pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
+  } else if (format === 'html') {
+    const { convertMdToHtml } = await import('./html-export');
+    const page = convertMdToHtml(markdown, {
+      documentPath: path.resolve(options.inputPath), bibtex, cslCacheDir: options.cslCacheDir, colors: options.colors, embedResolver,
+    });
+    writeExport(new TextEncoder().encode(page.html));
+    for (const warning of page.warnings) warnings.push(warning);
   } else {
     writeExport(result.docx);
   }

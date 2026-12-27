@@ -226,6 +226,10 @@
         "title": "Export to PDF"
       },
       {
+        "command": "manuscript-markdown.exportToHtml",
+        "title": "Export to HTML"
+      },
+      {
         "command": "manuscript-markdown.setCitationStyle",
         "title": "Set Citation Style"
       },
@@ -1003,6 +1007,11 @@
           "group": "1_export@3"
         },
         {
+          "command": "manuscript-markdown.exportToHtml",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "1_export@4"
+        },
+        {
           "submenu": "markdown.frontmatter.document",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "2_settings@1"
@@ -1040,6 +1049,10 @@
         {
           "command": "manuscript-markdown.exportToPdf",
           "group": "1_export@3"
+        },
+        {
+          "command": "manuscript-markdown.exportToHtml",
+          "group": "1_export@4"
         }
       ],
       "markdown.preview.bibliography": [
@@ -1431,6 +1444,11 @@
           "command": "manuscript-markdown.exportToPdf",
           "when": "resourceExtname == .md",
           "group": "9_export@3"
+        },
+        {
+          "command": "manuscript-markdown.exportToHtml",
+          "when": "resourceExtname == .md",
+          "group": "9_export@4"
         }
       ],
       "bibtex.actions": [
@@ -1642,7 +1660,7 @@
             "Overwrite existing files without asking and replace symlinks with regular files"
           ],
           "default": "ask",
-          "description": "What Export to Word and Export to PDF do when the .docx or .pdf they write already exists"
+          "description": "What Export to Word, Export to PDF and Export to HTML do when the .docx, .pdf or .html they write already exists"
         },
         "manuscriptMarkdown.colors": {
           "type": "string",

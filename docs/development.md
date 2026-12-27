@@ -88,6 +88,7 @@ PDF export sets a few things differently from LibreOffice, so these pages can di
   - `formatting.ts` - Text transformation and formatting
   - `author.ts` - Author name and timestamp handling
   - `preview/` - Markdown preview rendering
+  - `html-export.ts`, `html/` - HTML export: the preview's output as a page of its own
   - `pdf/` - PDF export's layout of the `.docx` export builds (`pdf-fonts/` holds its fonts)
 - `syntaxes/` - TextMate grammars (syntax highlighting): `manuscript-markdown.json`, and `manuscript-markdown-comment-closer.json` for a comment's `<<}` on a later line than its opener, which Markdown's paragraph rule, starting again at each line, leaves out of the comment's span
 - `media/` - CSS styles for preview

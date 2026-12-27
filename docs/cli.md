@@ -1,6 +1,6 @@
 # CLI Tool
 
-Standalone command-line tool for converting between Manuscript Markdown and DOCX, and for exporting Markdown to PDF.
+Standalone command-line tool for converting between Manuscript Markdown and DOCX, and for exporting Markdown to PDF or HTML.
 
 ## Installation
 
@@ -71,7 +71,7 @@ manuscript-markdown paper.md --replace-target
 
 In Command Prompt on Windows, use `dir paper.docx` instead of `ls -l paper.docx`.
 
-`--replace-target` keeps the link and overwrites its destination without prompting. The link must lead to an existing regular file with the export format’s extension (`.docx` or `.pdf`). If the target changes during export, check for new edits before retrying. Use `--force` only if you want to replace the link itself with a local file. The two flags are mutually exclusive.
+`--replace-target` keeps the link and overwrites its destination without prompting. The link must lead to an existing regular file with the export format’s extension (`.docx`, `.pdf` or `.html`). If the target changes during export, check for new edits before retrying. Use `--force` only if you want to replace the link itself with a local file. The two flags are mutually exclusive.
 
 Before writing, the CLI saves the original in a temporary folder. If that fails, it leaves the target untouched. If writing or the final link check fails, look for **Recovery copy** in the error message. Move that file somewhere permanent before your system clears temporary files. Compare it with the shared file and version history before restoring anything.
 
@@ -85,6 +85,15 @@ manuscript-markdown paper.md --output out/paper.pdf
 ```
 
 Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out as pages as Word lays it out. `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
+
+### Markdown to HTML
+
+```bash
+manuscript-markdown paper.md --to html
+manuscript-markdown paper.md --output out/paper.html
+```
+
+Produces `paper.html`, one web page with its images in it and no comments. See [Export to HTML](converter.md#export-to-html).
 
 ### Word counts
 
@@ -121,7 +130,7 @@ manuscript-markdown paper.md --root ../shared
 
 The [23 bundled styles](zotero-roundtrip.md#bundled-styles) work offline on the first run. For AMA, set `csl: american-medical-association` in the Markdown frontmatter. You can use the CLI without installing the VS Code extension.
 
-For other styles, use the short name, for example `csl: the-lancet`. DOCX and PDF export automatically download missing styles from the [CSL styles repository](https://github.com/citation-style-language/styles-distribution) and cache them for later use. A value ending in `.csl` tells the CLI to look for a local file first. If a bare filename such as `american-medical-association.csl` is missing, export warns about the missing file and can still use the cached or bundled style.
+For other styles, use the short name, for example `csl: the-lancet`. DOCX, PDF and HTML export automatically download missing styles from the [CSL styles repository](https://github.com/citation-style-language/styles-distribution) and cache them for later use. A value ending in `.csl` tells the CLI to look for a local file first. If a bare filename such as `american-medical-association.csl` is missing, export warns about the missing file and can still use the cached or bundled style.
 
 To install a style before going offline or retry a failed download, run
 
@@ -135,7 +144,7 @@ If a download fails, export finishes without CSL formatting. Check the short nam
 
 ## Options
 
-Export options apply to Word and PDF. For the table width limits, see [format selection](specification.md#format-selection-on-docxmd-conversion).
+Export options apply to Word and PDF. HTML takes them too, but for the Word template, author and blockquote style. For the table width limits, see [format selection](specification.md#format-selection-on-docxmd-conversion).
 
 | Flag | Applies to | Description | Default |
 |------|-----------|-------------|---------|
@@ -153,10 +162,10 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--help` | both | Show help message | — |
 | `--version` | both | Show the version, as `2.1.0`. An executable built from a git checkout between releases adds its commit, as `2.1.0 (92d7249a)`, so a project can say which build it needs | — |
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
-| `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` path, which exports to PDF | derived from input |
-| `--to <format>` | Export | `docx`, or `pdf` to export to PDF | `docx`, or `pdf` for a `.pdf` `--output` |
+| `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` or `.html` path, which exports to that | derived from input |
+| `--to <format>` | Export | `docx`, `pdf` or `html` | `docx`, or `pdf` or `html` for an `--output` with that extension |
 | `--force` | both | Overwrite the main output and companion bibliography. Symlinks become regular files. Section files are protected. | `false` |
-| `--replace-target` | Export | Write through an existing symlink to a Word or PDF file. | `false` |
+| `--replace-target` | Export | Write through an existing symlink to a Word, PDF or HTML file. | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | Export | BibTeX file path | auto-detect |
 | `--root <folder>` | both | Also let the paper use files in this folder, [outside its project](#files-outside-the-project). Can be repeated | — |
@@ -186,6 +195,9 @@ manuscript-markdown paper.md --bib references.bib
 
 # Export to PDF, overwriting paper.pdf
 manuscript-markdown paper.md --to pdf --force
+
+# Export to one web page
+manuscript-markdown paper.md --to html
 ```
 
 ## Zotero

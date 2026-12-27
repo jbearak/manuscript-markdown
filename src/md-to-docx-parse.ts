@@ -1155,7 +1155,7 @@ function mathRule(state: StateInline, silent: boolean): boolean {
  *  which no span inside an equation can hold, or a % comment, whose hidden
  *  run takes no highlight, so import wouldn't read the highlight back. An
  *  equation with any other highlight splits, as before. */
-function isTrackedMathPart(part: CriticMathPart): boolean {
+export function isTrackedMathPart(part: CriticMathPart): boolean {
   return part.type === 'math' || part.type === 'addition' || part.type === 'deletion' || part.type === 'substitution'
     || part.type === 'highlight' && splitCriticMarkupInMath(part.content) === undefined && !holdsLatexComment(part.content);
 }
@@ -4805,7 +4805,7 @@ function htmlImageBlock(content: string): MdRun[] {
   return runs;
 }
 
-function parseMarkdownImageDimension(attrs: string, attrName: 'width' | 'height'): number | undefined {
+export function parseMarkdownImageDimension(attrs: string, attrName: 'width' | 'height'): number | undefined {
   const re = new RegExp('(?:^|\\s)' + attrName + '=' + IMAGE_DIMENSION_ATTR_RE + '(?=\\s|$)', 'i');
   const match = attrs.match(re);
   if (!match) return undefined;
