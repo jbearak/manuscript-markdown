@@ -77,10 +77,11 @@ describe('HTML export', () => {
     expect([...document.querySelectorAll('.manuscript-markdown-footnote')].map(note => note.id)).toEqual(['mm-fn-b']);
     expect(document.querySelector('.manuscript-markdown-footnote-ref')!.textContent).toBe('1');
     // Nor leaves the empty blocks of what it hides, but what's after it
-    const lists = page('<div>\n<!-- SECRET\n\n1. SECRET\n\n   > SECRET\n\n| SECRET |\n|---|\n| SECRET |\n\n- SECRET\n- SECRET --> a\n- b\n\n<div>\n<!-- SECRET\n\n    SECRET\n    -->\n    c').document;
+    const lists = page('<div>\n<!-- SECRET\n\n1. SECRET\n\n   > SECRET\n\n| SECRET |\n|---|\n| SECRET |\n\n- SECRET\n- SECRET --> a\n- b\n\n<div>\n<!-- SECRET\n\n    SECRET\n    -->\n    c\n\n<div>\n<!-- SECRET\n\n```SECRET\n-->\nd\n```').document;
+    expect(lists.documentElement.outerHTML).not.toContain('SECRET');
     expect(lists.querySelectorAll('ol, table, blockquote')).toHaveLength(0);
     expect([...lists.querySelectorAll('li')].map(item => item.textContent!.trim())).toEqual(['a', 'b']);
-    expect(lists.querySelector('pre')!.textContent!.trim()).toBe('c');
+    expect([...lists.querySelectorAll('pre')].map(pre => pre.textContent!.trim())).toEqual(['c', 'd']);
     // Another comment's end ends it, and one with none hides its block alone
     const inner = page('<div>\n<!-- SECRET\n\nSECRET\n\n<!-- SECRET -->\n\nshown\n</div>\n\n<div>\n<!-- SECRET\n\nkept').document;
     expect(inner.querySelector('main')!.textContent).not.toContain('SECRET');

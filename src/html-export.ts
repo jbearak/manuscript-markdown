@@ -156,6 +156,8 @@ function openCommentsRule(state: StateCore): void {
         } else kept.push(token);
       } else if (i === end) {
         token.content = token.content.slice(token.content.indexOf('-->') + 3);
+        // A fence's language is on its first line, in the comment
+        token.info = '';
         kept.push(token);
       }
       if (i < end) continue;
