@@ -2245,7 +2245,7 @@ describe('Custom Styles — Preview Plugin', () => {
     ].join('\n');
     const html = renderWithPlugin(md, 'github');
     expect(html).toContain('ms-custom-style-pullquote');
-    expect(html).toContain('font-family: "Georgia"');
+    expect(html).toContain('font-family: "Georgia", Charter,');
     expect(html).toContain('font-size: 14pt');
     expect(html).toContain('margin-top: 12pt');
   });
@@ -2263,7 +2263,7 @@ describe('Custom Styles — Preview Plugin', () => {
     ].join('\n');
     const html = renderWithPlugin(md, 'github');
     const style = html.slice(html.indexOf('.ms-custom-style-pullquote'));
-    expect(style.slice(0, style.indexOf('</style>'))).toMatch(/^\.ms-custom-style-pullquote p \{ font-family: "Evil[^"<;{}]*"; \}\n$/);
+    expect(style.slice(0, style.indexOf('</style>'))).toMatch(/^\.ms-custom-style-pullquote p \{ font-family: "Evil[^"<;{}]*", [^<;{}]*; \}\n$/);
   });
 
   it('generates zero text-indent for paragraph-indent: none', () => {

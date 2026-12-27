@@ -25,16 +25,17 @@ import { getDefaultColorScheme } from './alert-colors';
 import { restoreCriticLineBreaks } from './critic-markup';
 import { splitCriticMarkupInMath } from './critic-math';
 import type { EmbedResolver } from './embed-preprocess';
-import { parseFrontmatter, type ColorScheme } from './frontmatter';
+import { MAX_NAME_LENGTH, parseFrontmatter, type ColorScheme, type Frontmatter } from './frontmatter';
 import { escapeHtmlText, filterGfmDisallowedTags, isGfmDisallowedRawHtml } from './gfm';
-import { htmlAttribute, htmlPieceAt } from './html-table-parser';
+import { extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
+import { fontCss, fontSettingsCss, titleLineCss } from './html/font-settings';
 import { PAGE_CSS } from './html/styles';
 import { ommlToMathml } from './html/mathml';
 import { getImageContentType } from './image-utils';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { titlePieces } from './md-to-docx';
 import { generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
-import { isTrackedMathPart, parseMarkdownImageDimension } from './md-to-docx-parse';
+import { TABLE_FONT_RE, TABLE_FONT_SIZE_RE, isTrackedMathPart, parseMarkdownImageDimension } from './md-to-docx-parse';
 import { mermaidRenderer } from './mermaid/load';
 import { normalizeNewlines } from './newlines';
 import { imageFileOf, readImageFile } from './paper-images';
@@ -181,6 +182,86 @@ function openCommentsRule(state: StateCore): void {
   state.tokens = kept;
 }
 
+/** The font and size a raw HTML table's tag gives it, of those Word export
+ *  reads there (see HtmlTableMeta in html-table-parser.ts) */
+function tableTagFont(tag: string): { font?: string; size?: number } {
+  const size = Number(/^\d+(?:\.\d+)?/.exec(htmlAttribute(tag, 'data-font-size')?.value.trim() ?? '')?.[0]);
+  const font = htmlAttribute(tag, 'data-font')?.value.trim().replace(/\s+/g, ' ');
+  return {
+    font: font && font.length <= MAX_NAME_LENGTH ? font : undefined,
+    size: Number.isFinite(size) && size > 0 ? size : undefined,
+  };
+}
+
+const isTableTag = (tag: string) => /^<table(?=[\s/>])/i.test(tag);
+
+/** Where the first table's tag starts in an HTML block, 'comments' for a block
+ *  of nothing else, or undefined for any other */
+function firstTable(html: string): number | 'comments' | undefined {
+  let comments = true;
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    const text = html.slice(at, piece.end);
+    if (piece.kind === 'tag' && isTableTag(text)) return at;
+    if (piece.kind !== 'comment' && text.trim()) comments = false;
+    at = piece.end;
+  }
+  return comments ? 'comments' : undefined;
+}
+
+/** Each table's own font and size, from the comments right before it, the
+ *  nearest first, as Word export reads them (see applyTableDirectives in
+ *  md-to-docx-parse.ts): the first table's of an HTML block, whose
+ *  attributes hold over them, or a Markdown one's style. After block
+ *  parsing, before a caption goes between the two. */
+function tableFontsRule({ tokens }: StateCore): void {
+  let table: { token: Token; start?: number; font?: string; size?: number } | undefined;
+  const finish = () => {
+    if (table?.font || table?.size) {
+      const { token, font, size } = table;
+      if (table.start !== undefined) {
+        const { content } = token;
+        // The first export reads, which one with no rows isn't
+        const start = extractHtmlTables(content).find(({ rows }) => rows.length)?.start ?? table.start;
+        const own = tableTagFont(content.slice(start, htmlPieceAt(content, start).end));
+        // Before one it has with no value to read, as a browser reads the first
+        const attributes = (font && !own.font ? ' data-font="' + escapeHtmlText(font) + '"' : '')
+          + (size && !own.size ? ' data-font-size="' + size + '"' : '');
+        const at = start + '<table'.length;
+        token.content = content.slice(0, at) + attributes + content.slice(at);
+      } else token.attrSet('style', fontCss(font, size).join('; '));
+    }
+    table = undefined;
+  };
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i];
+    const first = token.type === 'html_block' ? firstTable(token.content) : undefined;
+    if (first !== 'comments') {
+      finish();
+      if (token.type === 'table_open' || first !== undefined) table = { token, start: first };
+    } else if (table) {
+      const comment = token.content.trim();
+      const size = parseFloat(TABLE_FONT_SIZE_RE.exec(comment)?.[1] ?? '');
+      const font = TABLE_FONT_RE.exec(comment)?.[1].trim();
+      if (Number.isFinite(size) && size > 0) table.size ??= size;
+      else if (font && font.length <= MAX_NAME_LENGTH) table.font ??= font;
+    }
+  }
+  finish();
+}
+
+/** A raw HTML table's tag with its data-font and data-font-size as its style */
+function styledTable(tag: string): string {
+  const { font, size } = tableTagFont(tag);
+  const css = fontCss(font, size);
+  if (!css.length) return tag;
+  const style = htmlAttribute(tag, 'style');
+  // What its own style sets holds
+  const attribute = ' style="' + escapeHtmlText([...css, ...style?.value ? [style.value] : []].join('; ')) + '"';
+  const rest = style ? tag.slice(0, style.start) + tag.slice(style.end) : tag;
+  return rest.slice(0, '<table'.length) + attribute + rest.slice('<table'.length);
+}
+
 /** Raw HTML as the page has it: without comments, nor a tag that says where
  *  the page goes or what else it loads, and with its images in it */
 function pageHtml(html: string, images: PageImages): string {
@@ -195,6 +276,7 @@ function pageHtml(html: string, images: PageImages): string {
     let text = html.slice(at, piece.end);
     at = piece.end;
     if (piece.kind === 'comment' || piece.kind === 'tag' && /^<(?:meta|base|link)(?=[\s/>])/i.test(text)) continue;
+    if (piece.kind === 'tag' && isTableTag(text)) text = styledTable(text);
     const isImage = piece.kind === 'tag' && /^<img(?=[\s/>])/i.test(text);
     // Its other sizes' files, which a browser would show in place of src
     const others = isImage ? htmlAttribute(text, 'srcset') : undefined;
@@ -363,6 +445,7 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
 
   md.block.ruler.before('table', 'html_frontmatter', frontmatterRule);
   md.inline.ruler.before('manuscript_markdown_critic_math', 'html_math', mathRule);
+  md.core.ruler.after('block', 'html_table_fonts', tableFontsRule);
   md.core.ruler.after('inline', 'html_open_comments', openCommentsRule);
   md.core.ruler.before('text_join', 'html_image_sizes', imageSizesRule);
   md.core.ruler.push('html_page', pageRule);
@@ -402,6 +485,15 @@ function titleHtml(line: string): string {
       + (piece.inserted && '<ins class="manuscript-markdown-addition">' + escapeHtmlText(piece.inserted) + '</ins>')).join('');
 }
 
+/** The title's paragraphs, each on a line, in its own font where the frontmatter gives one */
+function titleBlockHtml(settings: Frontmatter): string {
+  // A blank one shows nothing, but counts, as in Word
+  const lines = settings.title!.map((line, i) => ({ line, css: titleLineCss(settings, i).join('; ') })).filter(({ line }) => line.trim());
+  return '<h1 class="title">' + (lines[0].css
+    ? lines.map(({ line, css }) => '<span style="display: block; ' + escapeHtmlText(css) + '">' + titleHtml(line) + '</span>').join('\n')
+    : lines.map(({ line }) => titleHtml(line)).join('<br>\n')) + '</h1>\n';
+}
+
 /**
  * The paper `markdown` as a web page, and warnings of its images. What else
  * may be wrong with it, Word export's warnings say, which the caller gives
@@ -421,8 +513,8 @@ export function convertMdToHtml(markdown: string, options: HtmlExportOptions): {
   const html = '<!DOCTYPE html>\n<html' + (metadata.locale ? ' lang="' + escapeHtmlText(metadata.locale) + '"' : '') + '>\n<head>\n<meta charset="utf-8">\n'
     + '<meta http-equiv="Content-Security-Policy" content="' + CONTENT_SECURITY_POLICY + '">\n'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-    + '<title>' + escapeHtmlText(name) + '</title>\n<style>\n' + PAGE_CSS + '</style>\n</head>\n<body>\n<main>\n'
-    + (title.length ? '<h1 class="title">' + title.map(titleHtml).join('<br>\n') + '</h1>\n' : '')
+    + '<title>' + escapeHtmlText(name) + '</title>\n<style>\n' + PAGE_CSS + fontSettingsCss(metadata) + '</style>\n</head>\n<body>\n<main>\n'
+    + (title.length ? titleBlockHtml(metadata) : '')
     + body + '</main>\n</body>\n</html>\n';
   return { html, warnings: [...new Set(warnings)] };
 }

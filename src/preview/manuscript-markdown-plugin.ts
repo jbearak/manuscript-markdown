@@ -31,6 +31,7 @@ import { pushAll, spliceAll } from '../arrays';
 import { attributeValue, CaptionNumbering, captionOptions, captionSeparator, citedFigureAlt, DEFAULT_CAPTION_OPTIONS, isCaptionText, tableCaptionSource, type CaptionLabel, type CaptionOptions, type FigureAttributes } from '../captions';
 import type { EmbedResolver, EmbedOptions } from '../embed-preprocess';
 import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escapeHtmlText, parseTaskListMarker, parseGfmAlertMarker, gfmAlertTitle, type GfmAlertType } from '../gfm';
+import { fontFamily, fontStyleCss } from '../font-family';
 import { blockListAfter, parseFrontmatter, type ColorScheme, type Frontmatter } from '../frontmatter';
 import { styleFence } from '../style-fence';
 import { htmlBlockKind } from '../html-blocks';
@@ -3107,24 +3108,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     if (styles && styles.length > 0) {
       for (let i = 0; i < 6; i++) {
         const style = i < styles.length ? styles[i] : styles[styles.length - 1];
-        const rules: string[] = [];
-        if (style === 'normal') {
-          rules.push('font-weight: normal', 'font-style: normal', 'text-decoration: none', 'font-variant: normal', 'text-transform: none', 'text-align: left');
-        } else {
-          rules.push(style.includes('bold') ? 'font-weight: bold' : 'font-weight: normal');
-          rules.push(style.includes('italic') ? 'font-style: italic' : 'font-style: normal');
-          rules.push(style.includes('underline') ? 'text-decoration: underline' : 'text-decoration: none');
-          // smallcaps/allcaps: check smallcaps first since 'smallcaps' contains 'allcaps' as substring
-          if (style.includes('smallcaps')) {
-            rules.push('font-variant: small-caps', 'text-transform: none');
-          } else if (style.includes('allcaps')) {
-            rules.push('font-variant: normal', 'text-transform: uppercase');
-          } else {
-            rules.push('font-variant: normal', 'text-transform: none');
-          }
-          rules.push(style.includes('center') ? 'text-align: center' : 'text-align: left');
-        }
-        css += 'h' + (i + 1) + ' { ' + rules.join('; ') + '; }\n';
+        css += 'h' + (i + 1) + ' { ' + fontStyleCss(style).join('; ') + '; }\n';
       }
     }
     // Custom named styles CSS (independent of headerFontStyle)
@@ -3133,7 +3117,7 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
       for (const [name, def] of Object.entries(metadata.styles)) {
         const safeName = name.replace(/[^a-zA-Z0-9-]/g, '-');
         const csRules: string[] = [];
-        if (def.font) csRules.push('font-family: ' + cssString(def.font));
+        if (def.font) csRules.push('font-family: ' + fontFamily(def.font));
         if (def.fontSize !== undefined) csRules.push('font-size: ' + def.fontSize + 'pt');
         const fs = def.fontStyle ?? '';
         if (fs.includes('bold')) csRules.push('font-weight: bold');
@@ -3637,10 +3621,4 @@ export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
     return blockquote + '<p class="markdown-alert-title">' + alertOcticonSvg(alertType) + ' ' + escapeHtmlText(title) + '</p>\n';
   };
 
-}
-
-/** `text` as a CSS string, in quotes: a frontmatter value, which could
- *  otherwise end the declaration, or the <style> element, it's written in */
-function cssString(text: string): string {
-  return '"' + text.replace(/[^\p{L}\p{N} _.,'-]/gu, ch => '\\' + ch.codePointAt(0)!.toString(16) + ' ') + '"';
 }

@@ -5,6 +5,7 @@
 // the light theme's.
 
 import { alertColorsByScheme } from '../alert-colors';
+import { FONT_STACKS } from '../font-family';
 import type { ColorScheme } from '../frontmatter';
 import { GFM_ALERT_TYPES } from '../gfm';
 
@@ -23,16 +24,16 @@ const HIGHLIGHTS: Record<string, string> = {
 
 export const PAGE_CSS = `:root { color-scheme: light; --addition: #008800; --deletion: #cc0000; --rule: #c8ccd1; --vscode-editorError-foreground: #b00020; }
 * { box-sizing: border-box; }
-body { margin: 0; background: #fff; color: #1a1a1a; font: 1.0625rem/1.6 Charter, "Bitstream Charter", "Source Serif 4", Cambria, "Times New Roman", serif; overflow-wrap: break-word; }
+body { margin: 0; background: #fff; color: #1a1a1a; font: 1.0625rem/1.6 ${FONT_STACKS.serif}; overflow-wrap: break-word; }
 main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
 h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.8em 0 0.6em; }
 h1 { font-size: 1.6em; } h2 { font-size: 1.35em; } h3 { font-size: 1.15em; } h4, h5, h6 { font-size: 1em; }
-.title { font-size: 2em; margin: 0 0 1.2em; }
+.title { font-size: 2em; margin: 0 0 1.2em; font-weight: bold; font-style: normal; font-variant: normal; text-decoration: none; text-transform: none; text-align: left; }
 a { color: #0b5cad; }
 img, svg { max-width: 100%; }
 img { height: auto; }
 hr { border: none; border-top: 1px solid var(--rule); margin: 2em 0; }
-pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.875em; }
+pre, code { font-family: ${FONT_STACKS.monospace}; font-size: 0.875em; }
 pre { overflow-x: auto; padding: 0.8em 1em; background: #f5f6f7; border-radius: 4px; line-height: 1.45; }
 pre code { font-size: 1em; }
 .table { overflow-x: auto; margin: 1.2em 0; }
