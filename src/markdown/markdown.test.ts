@@ -127,8 +127,20 @@ test.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdownIt(
   expect(growthOverSixteenfold(n => { const given = '<a ' + 'x=a\u00a0b '.repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
 }, 60_000);
 
-test('reads the URLs in one no link can have in time linear in the text', () => {
+describe('a URL no link can have', () => {
   const md = new Markdown({ linkify: true });
-  md.validateLink = () => false;
-  expect(growthOverSixteenfold(n => { const given = 'http://a/'.repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
-}, 60_000);
+  const { validateLink } = md;
+  md.validateLink = url => !url.includes('refused') && validateLink(url);
+
+  test.each([
+    ['http://a.org/refused/https://e.org', 'http://a.org/refused/<a href="https://e.org">https://e.org</a>'],
+    ['http://a.org/(https://e.org)refused', '<a href="http://a.org/">http://a.org/</a>(<a href="https://e.org">https://e.org</a>)refused'],
+    ['http://a.org/http://b.org/refused https://e.org', 'http://a.org/http://b.org/refused <a href="https://e.org">https://e.org</a>'],
+  ])('leaves others a link in %s', (given, rendered) => {
+    expect(md.render(given)).toBe('<p>' + rendered + '</p>\n');
+  });
+
+  test('is read in time linear in the text, with others in it', () => {
+    expect(growthOverSixteenfold(n => { const given = 'http://a/'.repeat(n) + 'refused'; return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+});

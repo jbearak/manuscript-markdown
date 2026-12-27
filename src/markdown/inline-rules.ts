@@ -46,9 +46,11 @@ function pushLink(state: StateInline, href: string, address: string, markup: str
   open.info = close.info = 'auto';
 }
 
-// For each state's text, the end of the last bare URL no link can have. Each
-// URL in it has no link either, and would be read to the same end again.
-const refusedUrls = new WeakMap<StateInline, { src: string; end: number }>();
+// For each state's text, where the last bare URL that no link can have ends,
+// and how many were refused by there. A URL within it may still be a link's,
+// so it's read too, but only up to a limit, as each can go on to the same end.
+const refusedUrls = new WeakMap<StateInline, { src: string; end: number; count: number }>();
+const MAX_REFUSED_IN_ONE = 32;
 
 /** A bare URL, at the :// after its scheme, which is text so far. Here
  *  rather than among the text's tokens (see core-rules.ts), so that its _ or *
@@ -62,8 +64,9 @@ const linkify: RuleInline = (state, silent) => {
   // after an escape or a token, as in {++https://a.org++}.
   const scheme = /(?:^|[^a-z0-9.+-])(https?|ftp)$/i.exec(src.slice(pos - Math.min(state.pending.length, 6), pos))?.[1];
   if (!scheme) return false;
-  const refused = refusedUrls.get(state);
-  if (refused?.src === src && pos < refused.end) return false;
+  const last = refusedUrls.get(state);
+  const around = last?.src === src && pos < last.end ? last : undefined;
+  if (around && around.count >= MAX_REFUSED_IN_ONE) return false;
   const link = md.linkify.matchAtStart(src, pos - scheme.length, state);
   if (!link) return false;
   // The *s at its end may end emphasis around it
@@ -72,7 +75,8 @@ const linkify: RuleInline = (state, silent) => {
   const url = link.url.slice(0, length);
   const href = md.normalizeLink(url);
   if (!md.validateLink(href)) {
-    refusedUrls.set(state, { src, end: pos - scheme.length + length });
+    const end = pos - scheme.length + length;
+    refusedUrls.set(state, { src, end: Math.max(end, around?.end ?? 0), count: (around?.count ?? 0) + 1 });
     return false;
   }
   state.pending = state.pending.slice(0, -scheme.length);
