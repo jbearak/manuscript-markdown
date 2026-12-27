@@ -10,7 +10,7 @@ import { uncountedRegions } from './uncounted-text';
 // --word-count (section-word-counts.ts), which hold no count of their own.
 
 // A count is of a text's words below its frontmatter, but those of tables,
-// figures and captions (see uncounted-text.ts), and a shortcode, as
+// figures, captions and HTML comments (see uncounted-text.ts), and a shortcode, as
 // {{< var n digits=1 >}}, is one word. The status bar counts the whole
 // document again after each edit, so a text that can hold no such part isn't
 // parsed. The count with changes accepted reads no CriticMarkup of its own:
@@ -96,8 +96,8 @@ export function countedText(written: string, accepted: boolean, added: readonly 
  * whitespace boundaries (spaces, tabs, newlines). Consecutive whitespace
  * characters are treated as a single separator. Leading and trailing
  * whitespace is excluded from the count. A YAML frontmatter block at the
- * start is left out, as are tables, figures and captions, and a shortcode
- * is one word.
+ * start is left out, as are tables, figures, captions and HTML comments, and
+ * a shortcode is one word.
  *
  * @param text - The text string to count words in
  * @param added - Lines of it that closed an included file's block
