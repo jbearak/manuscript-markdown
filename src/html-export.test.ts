@@ -140,6 +140,52 @@ describe('HTML export', () => {
     expect(warnings).toHaveLength(4);
   });
 
+  it('has the fonts, sizes, styles and code colors the frontmatter gives', () => {
+    const { html, document } = page([
+      '---', 'title: One', 'title: ""', 'title: Two', 'font: Georgia', 'font-size: 12', 'header-font: [Arial, Times New Roman]', 'header-font-size: 20, 16', 'header-font-style: center',
+      'title-font: A, B, C', 'title-font-size: 30, 20', 'title-font-style: bold-smallcaps, normal', 'table-font: Verdana', 'table-font-size: 9',
+      'code-font: Fira', 'code-font-size: 8', 'code-font-color: 112233', 'code-background-color: AABBCC', 'code-block-inset: 16', '---', '', 'Text',
+    ].join('\n'));
+    const css = document.querySelector('style')!.textContent!;
+    for (const rule of [
+      'body { font-family: "Georgia", Charter, "Bitstream', 'h1:not(.title) { font-family: "Arial", "Helvetica Neue"', 'h6:not(.title) { font-family: "Times New Roman", Charter',
+      'sans-serif; font-size: 20pt; }\nh2:', 'serif; font-size: 16pt; }\nh3:', 'table { font-family: "Verdana", "Helvetica Neue", Arial, "Liberation Sans", sans-serif; font-size: 9pt; }',
+      'pre { font-size: 8pt; }', 'pre, code { font-family: "Fira", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #112233; background: #AABBCC; }', 'pre { padding: 10pt; }',
+    ]) expect(css).toContain(rule);
+    // By their place in the frontmatter, a blank one's too
+    const [one, two] = [...document.querySelectorAll('.title > span')].map(span => span.getAttribute('style')!);
+    expect(one).toMatch(/^font-family: "A", .*font-size: 30pt; font-weight: bold; .*font-variant: small-caps; text-transform: none; text-align: left$/);
+    expect(two).toMatch(/^font-family: "C", .*font-size: 20pt; font-weight: normal; /);
+    expect(html).not.toContain('text-transform: uppercase');
+  });
+
+  it('keeps its own look where the frontmatter sets none, and shades no code it says not to', () => {
+    const plain = page('---\ntitle: One\ntitle: Two\n---\n\nText').html;
+    expect(plain).toContain('<h1 class="title">One<br>\nTwo</h1>');
+    expect(plain.slice(0, plain.indexOf('</style>'))).toEndWith('}\n}\n');
+    expect(page('---\ncode-background: none\ncode-block-inset: 16\n---\n\nText').html).toContain('}\n}\npre, code { background: none; }\n</style>');
+  });
+
+  it('lets no font\'s name end the stylesheet or the attribute it\'s in', () => {
+    const { document } = page('---\ntitle: T\nfont: \'a"</style><b>\'\ntitle-font: \'a"><b>\'\n---\n\n<!-- table-font: a"><b> -->\n| a |\n|---|\n');
+    expect(document.querySelector('b')).toBeNull();
+    expect(document.querySelector('.title')!.textContent).toBe('T');
+  });
+
+  it('gives a table the font and size of its own', () => {
+    const { document } = page([
+      '<!-- table-font-size: 7 -->\n<!-- table-font: Arial -->\n<!-- table-font-size: 8 -->\n<!-- table-font-size: 0 -->\n| a |\n|---|', '<!-- table-font: Arial -->', 'Text', '| b |\n|---|',
+      '<!-- table-font-size: 7 -->\n\n<!-- table-font: Georgia -->\n\n  <table data-font-size="6.5" style="color: red"><tr><td>c</td></tr></table>',
+      '<!-- table-font-size: 5 -->\n+---+\n| d |\n+---+', '<div><table data-font="Courier New"><tr><td>e</td></tr></table></div>',
+    ].join('\n\n'));
+    const [a, b, c, d, e] = [...document.querySelectorAll('table')].map(table => table.getAttribute('style'));
+    expect(a).toBe('font-family: "Arial", "Helvetica Neue", Arial, "Liberation Sans", sans-serif; font-size: 8pt');
+    expect(b).toBeNull();
+    expect(c).toMatch(/^font-family: "Georgia", .*, serif; font-size: 6\.5pt; color: red$/);
+    expect(d).toBe('font-size: 5pt');
+    expect(e).toMatch(/^font-family: "Courier New", ui-monospace.*monospace$/);
+  });
+
   it('lets raw HTML run nothing', () => {
     const { html, document } = page('<div onclick="x()">\n<base href="https://example.com/"><meta http-equiv="refresh" content="0"><script>x()</script>\n</div>');
     const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute('content')!;

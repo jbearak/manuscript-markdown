@@ -14,6 +14,7 @@
 // ordinary letters, not for a long run of one narrow letter that's
 // wider in the font than in the table, as Verdana's i.
 
+import { fontKind } from '../font-family';
 import { FONT_METRICS, type FaceMetrics } from './font-widths';
 
 /** A face of the bundled ones, which the PNG of a diagram is drawn in */
@@ -62,10 +63,6 @@ const EXACT: Record<string, [FaceMetrics, string, RasterFace, string]> = {
   consolas: [FONT_METRICS.liberationMono, 'Liberation Mono', 'LiberationMono', 'monospace'],
 };
 
-// Serif and monospaced fonts' names, of those not measured exactly
-const SERIF = /serif|roman|georgia|cambria|caladea|garamond|palatino|baskerville|bookantiqua|bookman|centuryschoolbook|constantia|didot|minion|charter|sabon|caslon|bodoni|hoefler|newyork|literata|merriweather|sourceserif|notoserif|ptserif|crimson|lora/;
-const MONO = /mono|courier|consol|menlo|monaco|code|inconsolata|lucidaconsole|andale/;
-
 /** A font's name as a CSS font-family list holds it without quotes, as
  *  the default's names are: its words, without quotes, commas,
  *  backslashes, semicolons, braces or angle brackets */
@@ -90,11 +87,10 @@ export function diagramTypeface(name: string | undefined): Typeface {
     return { family: font + ', ' + twin + ', ' + generic, metrics, slack: 1, raster };
   }
   // Sans-serif fonts' kind isn't named: measured as the widest of them
-  const serif = SERIF.test(k) && !/sansserif|sans$/.test(k);
-  const mono = !serif && MONO.test(k);
-  return serif
+  const kind = fontKind(written);
+  return kind === 'serif'
     ? { family: font + ', Liberation Serif, serif', metrics: FONT_METRICS.liberationSerif, slack: UNKNOWN_SLACK, raster: 'LiberationSerif' }
-    : mono
+    : kind === 'monospace'
       ? { family: font + ', Liberation Mono, monospace', metrics: FONT_METRICS.liberationMono, slack: UNKNOWN_SLACK, raster: 'LiberationMono' }
       : { family: font + ', Liberation Sans, Arial, sans-serif', metrics: FONT_METRICS.liberationSans, slack: UNKNOWN_SLACK, raster: 'Carlito' };
 }

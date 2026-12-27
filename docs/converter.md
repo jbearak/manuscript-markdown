@@ -482,7 +482,8 @@ The page shows what the preview shows, with the frontmatter's title at the top: 
 - **Comments** are left out of the file, both reviewers' comments and HTML comments (`<!-- ... -->`), so nobody finds them in the page's source. A `{>>comment<<}` typed where Word shows it as text, as in the title or a raw HTML table, is text here too. The highlight on the text a comment is about is left out too. The bibliography lists what Word's does, so a work cited only in a comment that has a blank line in it, inside raw HTML, stays there.
 - **Equations** are MathML, which current browsers draw themselves, and are the ones Word gets.
 - **Images** in the paper's project are embedded where they are PNG, JPEG, GIF or SVG files. An image on the web stays a link to it. A local image that can't be embedded has a warning.
-- **Fonts, sizes, templates and page setup** are for Word and PDF. The page has a style of its own, with the [custom styles](specification.md#custom-styles), heading styles and table borders the preview shows.
+- **Fonts, sizes, font styles and code colors** are the ones the [frontmatter](specification.md#yaml-frontmatter) sets, such as `font`, `font-size`, `header-font`, `title-font-style`, `table-font-size` and `code-background-color`, and a [table's own font and size](specification.md#table-font-configuration). What you don't set keeps the page's own look, with sizes in proportion to the text's. The page names its fonts but doesn't contain them, so a reader without one sees a similar font.
+- **Word templates, line spacing, paragraph indents, column widths and page setup** are for Word and PDF. The page does have the [custom styles](specification.md#custom-styles) and table borders the preview shows.
 - **Raw HTML** in the paper is kept, but the page runs no scripts and loads no frames.
 
 ## Export to Word

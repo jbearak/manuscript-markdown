@@ -46,8 +46,8 @@ import { withoutNonXmlCharacters } from './xml-parser';
 const ORIENTATION_OPEN_RE = /^<!--\s*(landscape|portrait)\s*-->$/i;
 const ORIENTATION_CLOSE_RE = /^<!--\s*\/(landscape|portrait)\s*-->$/i;
 // The other directives a comment alone in a paragraph is (see directiveRest)
-const TABLE_FONT_SIZE_RE = /^<!--\s*table-font-size:\s*(\d+(?:\.\d+)?)\s*-->$/;
-const TABLE_FONT_RE = new RegExp('^<!--\\s*table-font:' + DIRECTIVE_VALUE);
+export const TABLE_FONT_SIZE_RE = /^<!--\s*table-font-size:\s*(\d+(?:\.\d+)?)\s*-->$/;
+export const TABLE_FONT_RE = new RegExp('^<!--\\s*table-font:' + DIRECTIVE_VALUE);
 const TABLE_ORIENTATION_RE = /^<!--\s*table-orientation:\s*(landscape|portrait)\s*-->$/i;
 const TABLE_COL_WIDTHS_RE = new RegExp('^<!--\\s*table-col-widths:' + DIRECTIVE_VALUE);
 const TABLE_NUMBER_FORMAT_RE = new RegExp('^<!--\\s*table-(digits|decimal-mark|digit-grouping):' + DIRECTIVE_VALUE, 'i');
