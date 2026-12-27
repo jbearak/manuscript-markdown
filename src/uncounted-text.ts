@@ -75,7 +75,15 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
     if (inNote) env.references = noteLinks(env.references, documentLinks);
     else documentLinks = env.references;
     const starts = computeLineStarts(source), parsedStarts = computeLineStarts(blocks.output);
-    const leaveOut = (start: number, end: number) => { if (end > start) regions.push({ start: offset(start), end: offset(end - 1) + 1 }); };
+    // Each line on its own, as a note's definition can be between two
+    const leaveOut = (start: number, end: number) => {
+      for (let at = start; at < end;) {
+        const lineEnd = source.indexOf('\n', at);
+        const next = lineEnd < 0 ? end : Math.min(end, lineEnd + 1);
+        regions.push({ start: offset(at), end: offset(next - 1) + 1 });
+        at = next;
+      }
+    };
     /** Leave out lines `from` to before `to` of those the parser read */
     const leaveOutLines = (from: number, to: number) => {
       // A grid table's placeholder and the blank line after it, all of which
@@ -89,8 +97,9 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
      *  each from where its first line is found to where its last is */
     const leaveOutFound = (images: CodeRegion[], content: string, from: number, to: number) => {
       const end = parsedStarts[to] ?? blocks.output.length;
+      // Of offsets that only grow, as `at` below
+      let line = from;
       const inSource = (at: number) => {
-        let line = from;
         while (line + 1 < to && parsedStarts[line + 1] <= at) line++;
         return starts[blocks.lines[line]] + at - parsedStarts[line];
       };
@@ -136,6 +145,8 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
         if (options) leaveOutLines(from + 1, from + 1 + options);
       } else if (token.type === 'inline') {
         const { content } = token;
+        // Its label says it's a table's caption, also where export captions no
+        // table with it, as after an embedded one, which the text doesn't hold
         if (tokens[i - 1].type === 'paragraph_open' && tableCaptionSource(content)) leaveOutLines(from, to);
         else if (/!\[|<img\s/i.test(content)) {
           const lines = inlineLines(token, blocks.output, parsedStarts);
@@ -144,9 +155,10 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
             leaveOutFound(images, content, from, to);
             continue;
           }
+          // Of indices that only grow
+          let k = 0;
           const at = (index: number) => {
-            let k = lines.length - 1;
-            while (lines[k].content > index) k--;
+            while (k + 1 < lines.length && lines[k + 1].content <= index) k++;
             return starts[blocks.lines[from + k]] + lines[k].source - parsedStarts[from + k] + index - lines[k].content;
           };
           for (const { start, end } of images) leaveOut(at(start), at(end - 1) + 1);
