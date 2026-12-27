@@ -632,7 +632,9 @@ async function runWordCount(options: CliOptions, isDocx: boolean) {
       readFile: file => { const text = files.get(file); return text === undefined ? null : new TextEncoder().encode(text); },
     };
   } else {
-    markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+    // Without a byte order mark, as VS Code opens it, which would hide
+    // frontmatter or a heading at the start
+    markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8').replace(/^\uFEFF/, ''));
   }
   const counts = sectionWordCounts(markdown, path.resolve(options.inputPath), resolver);
   for (const line of wordCountLines(counts)) console.log(line);

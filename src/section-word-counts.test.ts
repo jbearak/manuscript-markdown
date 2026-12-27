@@ -77,7 +77,8 @@ describe('--word-count', () => {
     try {
       const markdown = '# Intro\n\nOne {++two++} {--three--}\n\n<!-- include: part.md -->\n';
       const paper = path.join(dir, 'paper.md');
-      fs.writeFileSync(paper, markdown);
+      // With a byte order mark, as some editors write
+      fs.writeFileSync(paper, '\uFEFF' + markdown);
       fs.writeFileSync(path.join(dir, 'part.md'), '## Part\n\nFour.\n');
       const { docx } = await convertMdToDocx(markdown, {
         documentPath: paper,

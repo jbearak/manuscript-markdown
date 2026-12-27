@@ -107,7 +107,7 @@ The count accepts every [tracked change](criticmarkup.md) and leaves out comment
 
 The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md). It counts the Markdown as written, so footnotes, the text and column marks of tables, and code all count. An inline value counts as its shortcode, and an embedded table as its directive. Word's own count can differ.
 
-With a `.docx`, the command counts the Markdown that import would create, so you can check a coauthor's copy without converting it.
+With a `.docx`, the command counts the Markdown that import would create, so you can check a coauthor's copy without converting it. Import puts footnotes at the end, so they count in the last section.
 
 ### Files outside the project
 
