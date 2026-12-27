@@ -103,9 +103,9 @@ Prints the number of words in the whole paper, then in each section, and writes 
 2500  Results
 ```
 
-The count accepts every [tracked change](criticmarkup.md) and leaves out comments and frontmatter. A section's number includes its heading and its subsections. Sections in [included files](guides/research-paper.md#writing-a-paper-in-separate-files) count where the paper includes them.
+The count accepts every [tracked change](criticmarkup.md) and leaves out reviewers' comments (`{>>like this<<}`) and frontmatter. A section's number includes its heading and its subsections. Sections in [included files](guides/research-paper.md#writing-a-paper-in-separate-files) count where the paper includes them.
 
-The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md). It counts the Markdown as written, so footnotes, the text and column marks of tables, and code all count. An inline value counts as its shortcode, and an embedded table as its directive. Word's own count can differ.
+The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md). It counts the Markdown as written, so footnotes, the text and column marks of tables, code and HTML comments (`<!-- like this -->`) all count. An inline value counts as its shortcode, and an embedded table as its directive. Word's own count can differ.
 
 With a `.docx`, the command counts the Markdown that import would create, so you can check a coauthor's copy without converting it. Import puts footnotes at the end, so they count in the last section.
 
