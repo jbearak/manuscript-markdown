@@ -4,7 +4,6 @@
  *  push(...items), overflowed the stack. Each gives a summary of what it
  *  made, by which the test knows it ran to the end. */
 import JSZip from 'jszip';
-import MarkdownIt from 'markdown-it';
 import { convertDocx } from './converter';
 import { convertMdToDocx, parseMd } from './md-to-docx';
 import { htmlToOoxmlRuns } from './md-to-docx-citations';
@@ -14,6 +13,7 @@ import { formatTableNumbers } from './table-number-format';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
 import { computeCodeRegions } from './code-regions';
 import { dropRangesInCode, extractAllDecorationRanges } from './highlight-colors';
+import { hostMarkdownIt } from './test-helpers';
 
 const repeat = (n: number, item: (i: number) => string, separator = '') => Array.from({ length: n }, (_, i) => item(i)).join(separator);
 const count = (text: string, re: RegExp) => (text.match(re) ?? []).length;
@@ -134,12 +134,12 @@ export const SPREAD_LIMIT_CASES: Record<string, (n: number) => Promise<string> |
   // Which close inside the one the strong emphasis ends, and open again
   // after it
   'the elements open where an element ends in the preview': n => {
-    const md = new MarkdownIt({ html: true });
+    const md = hostMarkdownIt({ html: true });
     md.use(manuscriptMarkdownPlugin);
     return String(count(md.render('**a ' + '<sup>'.repeat(n) + 'b** c\n'), /<sup>/g));
   },
   'the alerts in a quote\'s paragraph': n => {
-    const md = new MarkdownIt();
+    const md = hostMarkdownIt({});
     md.use(manuscriptMarkdownPlugin);
     return String(count(md.render('> [!NOTE]\n' + '> [!TIP]\n> a\n'.repeat(n)), /<blockquote/g));
   },

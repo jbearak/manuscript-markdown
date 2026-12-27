@@ -1,35 +1,19 @@
-import type MarkdownIt from 'markdown-it';
-import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
-import type Token from 'markdown-it/lib/token.mjs';
+import type { Markdown, StateCore, Token } from './markdown';
+import { CRITIC_BREAK_RE, CRITIC_BREAK_SENTINEL, LINE_PLACEHOLDER, PARA_PLACEHOLDER } from './markdown/critic-breaks';
 import { type CodeRegion, computeMarkdownRegions, isInsideCodeRegion, mergeRegions } from './code-regions';
 import { computeDollarMathRegions, DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines } from './line-map';
 
-// Placeholder used to preserve paragraph breaks inside CriticMarkup spans.
-// Uses Private Use Area characters to avoid markdown-it's normalize step
-// which replaces \u0000 with \uFFFD.
-const CRITIC_BREAK_SENTINEL = String.fromCharCode(0xE000);
-export const PARA_PLACEHOLDER = CRITIC_BREAK_SENTINEL + 'PARA' + CRITIC_BREAK_SENTINEL;
-export const LINE_PLACEHOLDER = CRITIC_BREAK_SENTINEL + 'LINE' + CRITIC_BREAK_SENTINEL;
-const CRITIC_BREAK_PLACEHOLDER_RE = new RegExp(CRITIC_BREAK_SENTINEL + '(?:PARA|LINE)' + CRITIC_BREAK_SENTINEL, 'g');
+export { LINE_PLACEHOLDER, PARA_PLACEHOLDER };
 
-/** End a link linkify finds at a break preprocessCriticMarkup wrote as a
- * placeholder, as at the line end it stands for. Its letters, as any but a
- * space, went on a URL before it, so https://e.com{++a, a line break and
- * b++} took the markup in. Nor is a destination or an autolink with one in
- * it a link's, as with the line end, which none holds, where markdown-it
- * read [a](<u{++x, a line break and y++}>) as a link to a URL with the
- * placeholder in it. A title, which may go over a line end, has the line
- * end back. Preview and Word export must install the same rule. */
-export function criticBreaksEndLinks(md: MarkdownIt): void {
-  const linkify = md.linkify;
-  const spaced = (text: string) => text.includes(CRITIC_BREAK_SENTINEL)
-    ? text.replace(CRITIC_BREAK_PLACEHOLDER_RE, placeholder => ' '.repeat(placeholder.length))
-    : text;
-  const { test, match, matchAtStart } = linkify;
-  linkify.test = text => test.call(linkify, spaced(text));
-  linkify.match = text => match.call(linkify, spaced(text));
-  linkify.matchAtStart = text => matchAtStart.call(linkify, spaced(text));
+/** Read no link whose destination or autolink has a break in it that
+ * preprocessCriticMarkup wrote as a placeholder, as with the line end it
+ * stands for, which none holds, where [a](<u{++x, a line break and y++}>)
+ * would be a link to a URL with the placeholder in it. A title, which may go
+ * over a line end, has the line end back. A bare URL ends at one (see
+ * markdown/link-finder.ts). Preview and Word export must install the same
+ * rule. */
+export function criticBreaksEndLinks(md: Markdown): void {
   // A placeholder, as it is or as normalizeLink encodes it before
   // validateLink reads it, but not the sentinel alone, which a URL may hold
   const placeholderIn = new RegExp([CRITIC_BREAK_SENTINEL, encodeURI(CRITIC_BREAK_SENTINEL)]
@@ -52,7 +36,7 @@ export function criticBreaksEndLinks(md: MarkdownIt): void {
  * break and ++} showed its asterisks. For the preview, which reads a
  * change's text in its paragraph, where Word export reads it alone, with
  * the line breaks put back. */
-export function criticBreaksAreSpaces(md: MarkdownIt): void {
+export function criticBreaksAreSpaces(md: Markdown): void {
   md.inline.State = class extends md.inline.State {
     scanDelims(start: number, canSplitWord: boolean) {
       const { src, posMax } = this;
@@ -81,7 +65,7 @@ export function criticBreaksAreSpaces(md: MarkdownIt): void {
  * it is, and which kept the placeholders, where Word export hid them in the
  * comment's run and the preview wrote them in its HTML. Preview and Word
  * export must install the same rule. */
-export function criticBreaksInRawHtml(md: MarkdownIt): void {
+export function criticBreaksInRawHtml(md: Markdown): void {
   const restore = (tokens: readonly Token[]) => {
     for (const token of tokens) {
       if (token.type === 'html_inline') token.content = restoreCriticLineBreaks(token.content);
@@ -102,7 +86,7 @@ export function criticBreaksInRawHtml(md: MarkdownIt): void {
  * span's as spaces, as markdown-it reads its line ends, and another
  * token's, as an equation's or an HTML block's, as the line ends. Preview
  * and Word export must install the same rule, last. */
-export function criticBreaksLeftOver(md: MarkdownIt): void {
+export function criticBreaksLeftOver(md: Markdown): void {
   const restore = (state: StateCore, tokens: Token[]): Token[] => {
     let restored: Token[] | undefined;
     for (let index = 0; index < tokens.length; index++) {
@@ -111,7 +95,7 @@ export function criticBreaksLeftOver(md: MarkdownIt): void {
       const breaks = token.content.includes(CRITIC_BREAK_SENTINEL) ? [...iterateCriticBreaks(token.content)] : [];
       if (breaks.length > 0 && token.type !== 'text') {
         token.content = token.type === 'code_inline'
-          ? token.content.replace(CRITIC_BREAK_PLACEHOLDER_RE, ' ')
+          ? token.content.replace(CRITIC_BREAK_RE, ' ')
           : restoreCriticLineBreaks(token.content);
       }
       if (breaks.length === 0 || token.type !== 'text') {

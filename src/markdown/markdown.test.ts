@@ -1,0 +1,118 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import fc from 'fast-check';
+import { tests as spec } from 'commonmark-spec';
+import MarkdownIt from 'markdown-it';
+import { manuscriptMarkdownPlugin } from '../preview/manuscript-markdown-plugin';
+import { hostMarkdownIt } from '../test-helpers';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
+import { readAsExport } from './host';
+import { Markdown, type Token } from './index';
+
+const OPTIONS = [{ html: true, linkify: true }, { html: true, linkify: false }, { html: false, linkify: false }];
+const html = new Markdown({ html: true });
+
+/** Tokens as plain objects. markdown-it gives a list's start as a number. */
+function plain(tokens: Token[]): unknown[] {
+  return tokens.map(({ type, tag, attrs, map, nesting, level, children, content, markup, info, block, hidden }) => ({
+    type, tag, attrs: attrs?.map(attr => attr.map(String)) ?? null, map, nesting, level, children: children && plain(children), content, markup, info, block, hidden,
+  }));
+}
+const read = (md: Markdown, text: string) => {
+  const env = {};
+  return { tokens: plain(md.parse(text, env)), env };
+};
+
+test('CommonMark\'s examples render as its spec says', () => {
+  // Where the spec's HTML has a line end in an empty quote, as markdown-it
+  // hasn't either, and with XHTML's tags
+  const same = (text: string) => text.replace(/ \/>/g, '>').replace(/<blockquote>\n<\/blockquote>/g, '<blockquote></blockquote>');
+  expect(spec.length).toBeGreaterThan(600);
+  for (const example of spec) {
+    // The spec writes a tab as →
+    const markdown = example.markdown.replace(/→/g, '\t');
+    expect({ markdown, html: same(html.render(markdown)) }).toEqual({ markdown, html: same(example.html.replace(/→/g, '\t')) });
+  }
+});
+
+// Text of the pieces Markdown is made of, in lines that start as blocks do
+const INLINE = ['*', '**', '***', '_', '__', '~~', '~', '~~~', '`', '``', '```', '\\', '\\\\', '[', ']', '](', '![', '](u)', '](<u v> "t")', '][a]', '[]', '[a]', '[b]', '(', ')', '<', '>', '<b>', '</b>', '<a href="x">', '</a>', '<!--', '-->', '<!-- c -->', '<?', '?>', '<!A', '<![CDATA[', ']]>', '&amp;', '&#35;', '&copy;', '&nope;', '&', ';', '"', '\'', ' ', '  ', 'a', 'b', 'word', 'é', '。', '!', '#', '$', ':', '://', 'http://e.org/x', 'https://e.org/a_(b)', 'x@y.com', '<http://e.org>', '<x@y.com>', '|', '\t', '.', ',', '=', '-', '+', '1', '\u00a0', '😀', '{', '}', '@', '%'];
+const STARTS = ['', ' ', '  ', '   ', '    ', '     ', '\t', ' \t', '> ', '>', '>\t', '>  ', '- ', '-', '-\t', '-   ', '-      ', '* ', '+ ', '1. ', '1) ', '2. ', '10. ', '123456789. ', '1234567890. ', '# ', '## ', '#', '####### ', '```', '```js', '~~~', '````', '---', '***', '- - -', '===', '--', '=', '<div>', '</div>', '<pre>', '</pre>', '<!--', '-->', '<b>', '<script>', '</script>', '<?', '?>', '| a | b |', '|---|:-:|', '| - |', ':-:|-', '--|--', '|', '[a]: /u', '[a]:', '[b]: <u v> \'t\'', '[a]: b "t', 't"', '[a', ']: x', '"" x', '\\', '\u00a0', 'a | b'];
+const joined = (pieces: string[], maxLength: number, by = '') => fc.array(fc.constantFrom(...pieces), { maxLength }).map(parts => parts.join(by));
+const line = fc.tuple(joined(STARTS, 4), joined(INLINE, 6), fc.constantFrom('', '', '', ' ', '  ', ' #', '\\', '\t')).map(parts => parts.join(''));
+const text = fc.oneof(
+  { weight: 3, arbitrary: fc.array(line, { maxLength: 9 }).map(lines => lines.join('\n')) },
+  { weight: 1, arbitrary: joined([...INLINE, '\n'], 24) },
+  { weight: 1, arbitrary: joined([...STARTS, '\n', '\n', '\n', 'a'], 24) },
+);
+
+test.each(OPTIONS)('reads as markdown-it does with the rules the preview gives it, with %o', options => {
+  // The preview runs on VS Code's markdown-it, so it shows what export
+  // writes only where the two read the same
+  const host = hostMarkdownIt(options).use(readAsExport);
+  const ours = new Markdown(options);
+  fc.assert(fc.property(text, given => {
+    expect(read(ours, given)).toEqual(read(host, given));
+    expect(ours.render(given)).toBe(host.render(given));
+  }), { numRuns: 8_000 });
+}, 60_000);
+
+test('the preview\'s plugin renders this project\'s documents the same on markdown-it and on ours', () => {
+  const docs = join(import.meta.dir, '../../docs');
+  const files = [...readdirSync(docs).filter(name => name.endsWith('.md')).map(name => join(docs, name)), ...['../../README.md', '../../sample.md', '../../test/fixtures/draft.md', '../../test/fixtures/tables.md'].map(name => join(import.meta.dir, name))];
+  const host = hostMarkdownIt({ html: true, linkify: true }).use(manuscriptMarkdownPlugin);
+  const ours = new Markdown({ html: true, linkify: true }).use(manuscriptMarkdownPlugin);
+  expect(files.length).toBeGreaterThan(10);
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    expect(ours.render(source)).toBe(host.render(source));
+  }
+}, 60_000);
+
+describe('where markdown-it 14.1 reads otherwise', () => {
+  const linked = new Markdown({ html: true, linkify: true });
+  test.each([
+    ['code after a [ that no ] ends, with a longer run of backticks after it', '[`a` ``b', '<p>[<code>a</code> ``b</p>'],
+    ['code of spaces alone', '`   `', '<p><code>   </code></p>'],
+    ['a URL before a backslash that ends its line', 'https://e.org/a\\\nb', '<p><a href="https://e.org/a">https://e.org/a</a><br>\nb</p>'],
+    ['a definition\'s empty title with text after it', '[a]: /u\n"" b\n\n[a]', '<p>&quot;&quot; b</p>\n<p><a href="/u">a</a></p>'],
+    ['a citation before a colon', '[@smith2020]: text', '<p>[@smith2020]: text</p>'],
+  ])('reads %s', (_name, markdown, rendered) => {
+    expect(linked.render(markdown).trimEnd()).toBe(rendered);
+    expect(hostMarkdownIt({ html: true, linkify: true }).use(readAsExport).render(markdown).trimEnd()).toBe(rendered);
+    const plainly = new MarkdownIt({ html: true, linkify: true });
+    plainly.linkify.set({ fuzzyLink: false });
+    expect(plainly.render(markdown).trimEnd()).not.toBe(rendered);
+  });
+
+  test('reads no reference or definition by a label longer than one may be', () => {
+    const [longest, longer] = [999, 1000].map(length => { const label = '𝑎'.repeat(length); return html.render('[' + label + ']: /u\n\n[' + label + ']'); });
+    expect(longest).toContain('<a href="/u">');
+    expect(longer).not.toContain('<a href="/u">');
+  });
+});
+
+// Each took time in the square of its length, or worse, in markdown-it, or
+// may in a parser written otherwise
+test.each<[string, (n: number) => string, number?]>([
+  ['open brackets', n => '['.repeat(n)],
+  ['images in one another', n => '!['.repeat(n) + '](u)'.repeat(n), 500],
+  ['links with no end', n => '[a](<b "'.repeat(n)],
+  ['a definition\'s label over lines', n => '[' + 'a\n'.repeat(n) + ']: u'],
+  ['a definition\'s title over lines', n => '[a]: b "\n' + 'c\n'.repeat(n)],
+  ['definitions in a title with no end', n => '[a]: b\n"\n' + '[a]: b\n'.repeat(n)],
+  ['runs of backticks of every length', n => Array.from({ length: n }, (_, i) => '`'.repeat(i % 60 + 1) + 'a').join(' '), 500],
+  ['emphasis that nothing ends', n => '*a _b **c '.repeat(n), 500],
+  ['emphasis that nothing starts', n => 'a* b_ c** '.repeat(n), 500],
+  ['comments with no end', n => 'a <!-- '.repeat(n)],
+  ['tags with no end', n => '<a b="'.repeat(n)],
+  ['a tag whose attributes no-break spaces part', n => '<a ' + 'x=y\u00a0z=w '.repeat(n)],
+  ['addresses of a scheme there isn\'t', n => 'x://'.repeat(n)],
+  ['a quote\'s paragraph that goes on without its marker', n => '> a\n' + 'b\n'.repeat(n)],
+  ['lists in one another', n => Array.from({ length: n }, (_, i) => '  '.repeat(i % 60) + '- a').join('\n'), 250],
+  ['a table\'s short rows', n => '|a'.repeat(100) + '|\n' + '|-'.repeat(100) + '|\n' + 'x\n'.repeat(n), 250],
+])('reads %s in time linear in the text', (_name, repeat, size = 1_000) => {
+  const md = new Markdown({ html: true, linkify: true });
+  expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, size)).toBeLessThan(GROWTH_LIMIT);
+}, 60_000);

@@ -1,7 +1,7 @@
 // A citation as export reads one, which the preview reads the same way, so
 // what it shows of one is what export makes of it
-import type Token from 'markdown-it/lib/token.mjs';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import type { Token, StateInline } from './markdown';
+import { nextBacktickRun } from './markdown/inline-rules';
 import { footnoteRefAt } from './inline-syntax';
 
 // Start of a citation item's key: `@` or `-@` at the start of the item or
@@ -375,25 +375,20 @@ export function linkTextEnd(state: StateInline, start: number): number {
 }
 
 // What opensLinkPast reads each state's text with: a state of its own,
-// apart from the state markdown-it is reading, which no scan ahead may
-// change, as its backtick rule's cache assumes it reads its text once, in
-// order, and the backtick runs of the text, found once
-interface Lookahead {
-  state: StateInline;
-  runs?: Map<number, number[]>;
-}
+// apart from the state being read, which no scan ahead may change
+interface Lookahead { state: StateInline }
 const lookaheads = new WeakMap<object, Lookahead>();
 
 /** opensLinkPast's reading of `state`'s text, to where it ends, at its
  *  nesting and link level */
 function lookaheadOf(state: Pick<StateInline, 'src' | 'md' | 'env'>): Lookahead {
-  const live = state instanceof state.md.inline.State ? state as StateInline & { linkLevel: number } : undefined;
+  const live = state instanceof state.md.inline.State ? state as StateInline : undefined;
   const posMax = live?.posMax ?? state.src.length;
   const level = live?.level ?? 0;
   const linkLevel = live?.linkLevel ?? 0;
   let ahead = lookaheads.get(state);
   if (!ahead || ahead.state.src !== state.src || ahead.state.md !== state.md) lookaheads.set(state, ahead = { state: new state.md.inline.State(state.src, state.md, state.env, []) });
-  const scan = ahead.state as StateInline & { linkLevel: number };
+  const scan = ahead.state;
   // Where each token ends depends on these
   if (scan.posMax !== posMax || scan.level !== level || scan.linkLevel !== linkLevel) {
     scan.posMax = posMax;
@@ -409,7 +404,7 @@ function lookaheadOf(state: Pick<StateInline, 'src' | 'md' | 'env'>): Lookahead 
  *  there: a tag or an autolink, CriticMarkup, a highlight's == or a URL's
  *  :, which these scans don't read. An equation is the reader's own, its
  *  rule run once for each $, whose search ends at the next $. Code ends
- *  at the next run of as many backticks, from an index of the runs. */
+ *  at the next run of as many backticks. */
 function lookaheadStep(ahead: Lookahead, pos: number): number {
   const { src, posMax } = ahead.state;
   const ch = src.charAt(pos);
@@ -423,40 +418,12 @@ function lookaheadStep(ahead: Lookahead, pos: number): number {
     let end = pos;
     while (end < posMax && src.charCodeAt(end) === 0x60) end++;
     const length = end - pos;
-    const close = nextRun(ahead, length, end);
+    const close = nextBacktickRun(ahead.state, length, end);
     // A run with no other as long after it is text, as markdown-it reads it
     return close !== -1 && close + length <= posMax ? close + length : end;
   }
   if (ch === '{' || ch === ':' || ch === '<' && /[A-Za-z/!?]/.test(src.charAt(pos + 1)) || ch === '=' && src.charAt(pos + 1) === '=') return -1;
   return pos + 1;
-}
-
-/** Where the first run of exactly `length` backticks at or after `from`
- *  starts, or -1 */
-function nextRun(ahead: Lookahead, length: number, from: number): number {
-  if (!ahead.runs) {
-    const runs = new Map<number, number[]>();
-    const { src } = ahead.state;
-    for (let at = src.indexOf('`'); at !== -1; at = src.indexOf('`', at)) {
-      let end = at;
-      while (src.charCodeAt(end) === 0x60) end++;
-      let starts = runs.get(end - at);
-      if (!starts) runs.set(end - at, starts = []);
-      starts.push(at);
-      at = end;
-    }
-    ahead.runs = runs;
-  }
-  const starts = ahead.runs.get(length);
-  if (!starts) return -1;
-  let low = 0;
-  let high = starts.length;
-  while (low < high) {
-    const mid = (low + high) >> 1;
-    if (starts[mid] < from) low = mid + 1;
-    else high = mid;
-  }
-  return low < starts.length ? starts[low] : -1;
 }
 
 /** A citation prefix as the plain text Zotero stores: backslash escapes

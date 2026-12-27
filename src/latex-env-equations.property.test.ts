@@ -221,8 +221,8 @@ function exportEquations(processed: string): { ranges: Range[]; unplaced: number
 			stack.pop();
 		}
 	};
-	const rules = inline.ruler.__rules__ as Array<{ name: string; fn: (state: { pos: number }, silent: boolean) => boolean }>;
-	const math = rules.find(rule => rule.name === 'math')!.fn;
+	const rules = inline.ruler.rules as Array<{ name: string; read: (state: { pos: number }, silent: boolean) => boolean }>;
+	const math = rules.find(rule => rule.name === 'math')!.read;
 	md.inline.ruler.at('math', (state, silent) => {
 		const start = state.pos;
 		const read = math(state, silent);

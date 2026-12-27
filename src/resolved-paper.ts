@@ -6,8 +6,7 @@
 // -----------------------------------------------------------
 
 import { dirname, isAbsolute, relative, sep } from 'path';
-import type MarkdownIt from 'markdown-it';
-import type Token from 'markdown-it/lib/token.mjs';
+import type { Markdown, Token } from './markdown';
 import { computeMarkdownRegions, isInsideCodeRegion, mergeRegions } from './code-regions';
 import { MARKDOWN_FILE_RE, parseEmbedDirective, preprocessEmbedsTracked, withEmbedPath, type EmbedResolver } from './embed-preprocess';
 import { plainTable } from './formatting';
@@ -27,7 +26,7 @@ import type { ValueSet } from './values';
 import { yamlScalar } from './yaml-scalar';
 
 // Export's own parser, so an equation's or a note's brackets are no link
-let exportParser: MarkdownIt | undefined;
+let exportParser: Markdown | undefined;
 
 /** The destinations of the links and images `text` shows, and of its link
  *  definitions, as markdown-it writes them */

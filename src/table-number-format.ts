@@ -8,7 +8,7 @@ import type { LineEdit } from './line-map';
 import { decodeHtmlCharacterReferences, HTML_CHARACTER_REFERENCE } from './html-entities';
 import { isGfmDisallowedRawHtml } from './gfm';
 import { computeDollarMathRegions, DOCX_DOLLAR_MATH_OPTIONS } from './math-delimiters';
-import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
+import { normalizeReference } from './markdown/text';
 import {
   MAX_TABLE_DIGITS,
   parseHtmlTableCellSourceKind,

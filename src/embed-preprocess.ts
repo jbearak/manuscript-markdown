@@ -3,14 +3,12 @@ import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DO
 import { isForeignNetworkPath } from './network-path';
 import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
-import MarkdownIt from 'markdown-it';
-import type Token from 'markdown-it/lib/token.mjs';
+import { Markdown, type Token } from './markdown';
 import { createHash } from 'crypto';
 import { realpathSync } from 'fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
-import { citationsDefineNoLinks } from './link-definitions';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
 import { criticSpanAt, includeShortcode } from './inline-syntax';
 import { tableCaptionSource } from './captions';
@@ -24,7 +22,7 @@ import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 import { DIRECTIVE_VALUE } from './style-fence';
 
-const sharedMarkdownIt = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
+const sharedMarkdownIt = new Markdown({ html: true });
 // An embedded grid cell reads ordinary inline Markdown like a pipe cell,
 // but each line break starts a new line. Keep the generated HTML on one
 // line even for consecutive breaks, which would end its Markdown block.
@@ -1484,7 +1482,7 @@ export function hasNonTableEmbedContent(content: string): boolean {
 
 /**
  * Convert table content (pipe, grid, or HTML) to an HTML <table> string.
- * Uses preprocessGridTables + markdown-it to handle all formats uniformly.
+ * Uses preprocessGridTables + the Markdown parser to handle all formats uniformly.
  */
 function tableContentToHtml(tableContent: string, env: TableEnvironment): string | null {
   // If already HTML, return as-is
@@ -1501,7 +1499,7 @@ function tableContentToHtml(tableContent: string, env: TableEnvironment): string
   const data = placeholderMatch ? decodeGridPlaceholder(placeholderMatch[1]) : null;
   if (data) return gridTableDataToHtml(data, env);
 
-  // Must be a pipe table — render via markdown-it
+  // Must be a pipe table — render it as Markdown
   const html = sharedMarkdownIt.render(processed, env);
 
   // A cell's inline HTML may include </table> in a comment or a

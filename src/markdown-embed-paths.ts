@@ -3,9 +3,8 @@
 import { posix } from 'path';
 import { htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { escapeHtmlText } from './gfm';
-import type MarkdownIt from 'markdown-it';
-import type Token from 'markdown-it/lib/token.mjs';
-import { linkDefinition } from './link-definitions';
+import type { Markdown, Token } from './markdown';
+import { reference } from './markdown/block-rules';
 import type { MdRun, MdToken } from './md-to-docx-parse';
 
 /** Folder of each line in the assembled paper, relative to the parent.
@@ -19,17 +18,17 @@ export type SectionFolders = Map<number, string>;
 const RESOLVED = '\0';
 const ABSOLUTE = /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i;
 
-/** Let markdown-it read the definition, including its title and any
+/** Let the parser read the definition, including its title and any
  * continuation lines. Only its location decides the destination. */
-export function sectionReferenceLinks(md: MarkdownIt): void {
+export function sectionReferenceLinks(md: Markdown): void {
   md.block.ruler.at('reference', (state, line, end, silent) => {
     const folderAt = state.env.sectionFolderAt;
-    if (!folderAt || silent || state.src[state.bMarks[line] + state.tShift[line]] !== '[') return linkDefinition(state, line, end, silent);
+    if (!folderAt || silent || state.src[state.bMarks[line] + state.tShift[line]] !== '[') return reference(state, line, end, silent);
     const previous = state.env.references;
     const found: Record<string, { href: string; title: string }> = {};
     state.env.references = found;
     try {
-      if (!linkDefinition(state, line, end, silent)) return false;
+      if (!reference(state, line, end, silent)) return false;
     } finally {
       state.env.references = previous;
     }

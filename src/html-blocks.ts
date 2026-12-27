@@ -1,7 +1,7 @@
 // How export reads markdown-it's HTML blocks, which the orientation scan
 // reads the same way, so the language server flags what export does.
 
-import type Token from 'markdown-it/lib/token.mjs';
+import type { Token } from './markdown';
 import { isGfmDisallowedRawHtml } from './gfm';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { extractHtmlTables } from './html-table-parser';

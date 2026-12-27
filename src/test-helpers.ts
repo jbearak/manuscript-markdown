@@ -23,9 +23,15 @@ export const hasNoSpecialSyntax = (s: string) => {
   return !/[\\`*_\[\]&<>"']/.test(s) && !/==[\s\S]*==/.test(s);
 };
 
+/** A markdown-it as VS Code's preview gives the extension, whose classes have
+ *  the fields and methods of ours that a plugin uses (see markdown/index.ts) */
+export function hostMarkdownIt(options: { html?: boolean; linkify?: boolean }): ManuscriptMarkdownIt {
+  return new MarkdownIt(options) as unknown as ManuscriptMarkdownIt;
+}
+
 /** Create a MarkdownIt instance with the Manuscript Markdown plugin. */
 export function createMarkdownItWithPlugin(colorScheme?: ColorScheme): ManuscriptMarkdownIt {
-  const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true });
+  const md = hostMarkdownIt({ html: true });
   if (colorScheme !== undefined) md.manuscriptColors = colorScheme;
   md.use(manuscriptMarkdownPlugin);
   return md;
@@ -73,7 +79,7 @@ export function withoutCitationMarkup(html: string): string {
  *  random text keep it off (see renderWithPlugin), as linkify links text
  *  that looks like a domain, as "a.co". */
 export function renderLikePreview(input: string): string {
-  const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true, linkify: true });
+  const md = hostMarkdownIt({ html: true, linkify: true });
   md.use(manuscriptMarkdownPlugin);
   return md.render(input);
 }

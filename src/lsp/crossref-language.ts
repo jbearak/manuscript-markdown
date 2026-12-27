@@ -12,9 +12,7 @@
 // reads them.
 
 import { documentCodeRegions, noteLinks, readDocumentParts } from './notes-as-text';
-import MarkdownIt from 'markdown-it';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
-import type Token from 'markdown-it/lib/token.mjs';
+import { Markdown, type StateInline, type Token } from '../markdown';
 import { deLazifyBlockquotesWithLines } from '../block-preprocess';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
 import { withoutIncludes } from '../embed-preprocess';
@@ -83,7 +81,7 @@ function equationRule(state: StateInline, silent: boolean): boolean {
  *  does, and no others (see captionsRule there), and reads the
  *  cross-references export does (see crossRefRule there), with export's
  *  equations */
-let parser: MarkdownIt | undefined;
+let parser: Markdown | undefined;
 
 /** The document's parse, as export reads its blocks */
 interface DocumentParse {
@@ -113,7 +111,7 @@ function parseOf(text: string): DocumentParse[] {
 	const cached = recentParses.get(text);
 	if (cached) return cached.parts;
 	if (!parser) {
-		const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true });
+		const md: ManuscriptMarkdownIt = new Markdown({ html: true });
 		// Where cross-references are, not what citations show
 		md.manuscriptCitations = false;
 		parser = md.use(manuscriptMarkdownPlugin);

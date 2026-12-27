@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { commentEnds, htmlTagEnd, isWholeComment, linearInlineComments } from './inline-html-comments';
+import { isWholeComment } from './inline-html-comments';
+import { Markdown } from './markdown';
+import { commentEnds, htmlTagEnd } from './markdown/html';
 import { parseMd } from './md-to-docx';
 import { manuscriptMarkdownPlugin } from './preview/manuscript-markdown-plugin';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
@@ -42,7 +44,7 @@ describe('comments in a paragraph\'s text', () => {
 
   test('render as markdown-it renders them', () => {
     const plain = new MarkdownIt({ html: true });
-    const linear = new MarkdownIt({ html: true }).use(linearInlineComments);
+    const linear = new Markdown({ html: true });
     fc.assert(fc.property(texts, src => {
       expect(linear.render(src)).toBe(plain.render(src));
     }), { numRuns: 1000 });

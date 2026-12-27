@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, linkTextEnd, readCitationItems } from '../citation-syntax';
 import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
-import { commentEnds } from '../inline-html-comments';
+import { commentEnds } from '../markdown/html';
 import { citationSpanAt, criticSpanAt } from '../inline-syntax';
 import { isEscapedAt } from '../math-delimiters';
 import { citationTextParser } from '../md-to-docx-parse';

@@ -16,7 +16,7 @@
 
 import { decodeHtmlCharacterReferences } from './html-entities';
 import type { Frontmatter } from './frontmatter';
-import type Token from 'markdown-it/lib/token.mjs';
+import type { Token } from './markdown';
 
 /** Whether `id`, the ID in a `{#id}`, is a caption's label, `fig-` or `tbl-`
  *  and more, which is no comment's range start */

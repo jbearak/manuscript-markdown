@@ -15,11 +15,7 @@
 // - It runs no script: a Content-Security-Policy refuses any that raw HTML in
 //   the Markdown brings, which can come from someone else's Word file.
 
-import MarkdownIt from 'markdown-it';
-import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
-import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
-import type Token from 'markdown-it/lib/token.mjs';
+import { Markdown, type StateBlock, type StateCore, type StateInline, type Token } from './markdown';
 import { basename, dirname, extname, posix, resolve, win32 } from 'path';
 import { getDefaultColorScheme } from './alert-colors';
 import { restoreCriticLineBreaks } from './critic-markup';
@@ -425,9 +421,7 @@ function pageRule(state: StateCore): void {
 
 function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptMarkdownIt {
   // As export's parser and the preview's are set
-  const md: ManuscriptMarkdownIt = new MarkdownIt({ html: true, linkify: true });
-  md.linkify.set({ fuzzyLink: false });
-  md.linkify.add('//', null);
+  const md: ManuscriptMarkdownIt = new Markdown({ html: true, linkify: true });
   manuscriptMarkdownPlugin(md);
   md.manuscriptColors = options.colors ?? getDefaultColorScheme();
   md.manuscriptEmbedResolver = options.embedResolver;
