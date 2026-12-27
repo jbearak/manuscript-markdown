@@ -222,7 +222,7 @@ function tableFontsRule({ tokens }: StateCore): void {
       if (table.start !== undefined) {
         const { content } = token;
         // The first export reads, which one with no rows isn't
-        const start = extractHtmlTables(content)[0]?.start ?? table.start;
+        const start = extractHtmlTables(content).find(({ rows }) => rows.length)?.start ?? table.start;
         const own = tableTagFont(content.slice(start, htmlPieceAt(content, start).end));
         // Before one it has with no value to read, as a browser reads the first
         const attributes = (font && !own.font ? ' data-font="' + escapeHtmlText(font) + '"' : '')

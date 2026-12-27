@@ -194,12 +194,12 @@ describe('HTML export', () => {
     for (const [after, sizes] of [
       ['<div>\n<p>Text</p>' + table() + table() + '\n</div>', ['9pt', undefined]], ['<!-- note -->' + table(), ['9pt']],
       [table(' data-font-size="0"'), ['9pt']], [table(' data-font-size=""'), ['9pt']], [table(' data-font-size="7"'), ['7pt']],
-      ['<table></table>' + table(), [undefined, '9pt']], ['<!-- note --> Text\n\n' + table(), [undefined]], ['<div>\n\n' + table() + '\n\n</div>', [undefined]],
+      ['<table></table>' + table(), [undefined, '9pt']], ['<table><!-- <tr><td>B</td></tr> --></table>' + table(), [undefined, '9pt']], ['<!-- note --> Text\n\n' + table(), [undefined]], ['<div>\n\n' + table() + '\n\n</div>', [undefined]],
     ] as const) {
       const markdown = '<!-- table-font-size: 9 -->\n' + after;
       const { document } = page(markdown);
       expect([...document.querySelectorAll('table')].map(t => /font-size: (\S+)/.exec(t.getAttribute('style') ?? '')?.[1]), after).toEqual([...sizes]);
-      expect(parseMd(markdown).filter(t => t.type === 'table').map(t => (t.tableFontSize ? t.tableFontSize + 'pt' : undefined)), after).toEqual(sizes.slice(after.startsWith('<table></table>') ? 1 : 0));
+      expect(parseMd(markdown).filter(t => t.type === 'table').map(t => (t.tableFontSize ? t.tableFontSize + 'pt' : undefined)), after).toEqual(sizes.slice(/^<table>(?!<tr>)/.test(after) ? 1 : 0));
     }
   });
 
