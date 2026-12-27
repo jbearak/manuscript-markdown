@@ -27,7 +27,7 @@ import { splitCriticMarkupInMath } from './critic-math';
 import type { EmbedResolver } from './embed-preprocess';
 import { MAX_NAME_LENGTH, parseFrontmatter, type ColorScheme, type Frontmatter } from './frontmatter';
 import { escapeHtmlText, filterGfmDisallowedTags, isGfmDisallowedRawHtml } from './gfm';
-import { htmlAttribute, htmlPieceAt } from './html-table-parser';
+import { extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { fontCss, fontSettingsCss, titleLineCss } from './html/font-settings';
 import { PAGE_CSS } from './html/styles';
 import { ommlToMathml } from './html/mathml';
@@ -186,22 +186,23 @@ function openCommentsRule(state: StateCore): void {
  *  reads there (see HtmlTableMeta in html-table-parser.ts) */
 function tableTagFont(tag: string): { font?: string; size?: number } {
   const size = Number(/^\d+(?:\.\d+)?/.exec(htmlAttribute(tag, 'data-font-size')?.value.trim() ?? '')?.[0]);
+  const font = htmlAttribute(tag, 'data-font')?.value.trim().replace(/\s+/g, ' ');
   return {
-    font: htmlAttribute(tag, 'data-font')?.value.trim().replace(/\s+/g, ' ') || undefined,
+    font: font && font.length <= MAX_NAME_LENGTH ? font : undefined,
     size: Number.isFinite(size) && size > 0 ? size : undefined,
   };
 }
 
 const isTableTag = (tag: string) => /^<table(?=[\s/>])/i.test(tag);
 
-/** Where the first table's tag is in an HTML block, 'comments' for a block of
- *  nothing else, or undefined for any other */
-function firstTable(html: string): { start: number; end: number } | 'comments' | undefined {
+/** Where the first table's tag starts in an HTML block, 'comments' for a block
+ *  of nothing else, or undefined for any other */
+function firstTable(html: string): number | 'comments' | undefined {
   let comments = true;
   for (let at = 0; at < html.length;) {
     const piece = htmlPieceAt(html, at);
     const text = html.slice(at, piece.end);
-    if (piece.kind === 'tag' && isTableTag(text)) return { start: at, end: piece.end };
+    if (piece.kind === 'tag' && isTableTag(text)) return at;
     if (piece.kind !== 'comment' && text.trim()) comments = false;
     at = piece.end;
   }
@@ -214,17 +215,19 @@ function firstTable(html: string): { start: number; end: number } | 'comments' |
  *  attributes hold over them, or a Markdown one's style. After block
  *  parsing, before a caption goes between the two. */
 function tableFontsRule({ tokens }: StateCore): void {
-  let table: { token: Token; tag?: { start: number; end: number }; font?: string; size?: number } | undefined;
+  let table: { token: Token; start?: number; font?: string; size?: number } | undefined;
   const finish = () => {
     if (table?.font || table?.size) {
-      const { token, tag, font, size } = table;
-      if (tag) {
+      const { token, font, size } = table;
+      if (table.start !== undefined) {
         const { content } = token;
-        const own = tableTagFont(content.slice(tag.start, tag.end));
+        // The first export reads, which one with no rows isn't
+        const start = extractHtmlTables(content)[0]?.start ?? table.start;
+        const own = tableTagFont(content.slice(start, htmlPieceAt(content, start).end));
         // Before one it has with no value to read, as a browser reads the first
         const attributes = (font && !own.font ? ' data-font="' + escapeHtmlText(font) + '"' : '')
           + (size && !own.size ? ' data-font-size="' + size + '"' : '');
-        const at = tag.start + '<table'.length;
+        const at = start + '<table'.length;
         token.content = content.slice(0, at) + attributes + content.slice(at);
       } else token.attrSet('style', fontCss(font, size).join('; '));
     }
@@ -235,7 +238,7 @@ function tableFontsRule({ tokens }: StateCore): void {
     const first = token.type === 'html_block' ? firstTable(token.content) : undefined;
     if (first !== 'comments') {
       finish();
-      if (token.type === 'table_open' || first) table = { token, tag: first };
+      if (token.type === 'table_open' || first !== undefined) table = { token, start: first };
     } else if (table) {
       const comment = token.content.trim();
       const size = parseFloat(TABLE_FONT_SIZE_RE.exec(comment)?.[1] ?? '');
