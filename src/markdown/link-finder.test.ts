@@ -68,6 +68,9 @@ describe('bare addresses', () => {
     ['schemes with no address', n => 'http://'.repeat(n)],
     ['a host of many labels', n => 'http://' + 'a.'.repeat(n) + '_'],
     ['users with no host', n => 'http://' + 'a@'.repeat(n)],
+    ['mailto:s in one name', n => 'mailto:a;'.repeat(n)],
+    ['mailto:s in the name of a host that has no end', n => 'mailto:a;'.repeat(n) + '@' + 'a.'.repeat(n) + '-'],
+    ['URLs with a name after them that no address has', n => 'mailto:x@y,foo@invalid '.repeat(n)],
   ])('are found in %s in time linear in the text', (_name, repeat) => {
     expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => new LinkFinder().match(given)); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
   }, 60_000);

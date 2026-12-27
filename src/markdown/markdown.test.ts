@@ -7,6 +7,7 @@ import MarkdownIt from 'markdown-it';
 import { manuscriptMarkdownPlugin } from '../preview/manuscript-markdown-plugin';
 import { hostMarkdownIt } from '../test-helpers';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from '../test-timing';
+import { reference } from './block-rules';
 import { readAsExport } from './host';
 import { Markdown, type Token } from './index';
 
@@ -58,6 +59,16 @@ test.each(OPTIONS)('reads as markdown-it does with the rules the preview gives i
   }), { numRuns: 8_000 });
 }, 60_000);
 
+test('reads blocks as markdown-it\'s own rules do, but for a link\'s definition', () => {
+  const host = hostMarkdownIt({ html: true });
+  host.block.ruler.at('reference', reference);
+  const blocks = (md: Markdown, given: string) => md.parse(given, {}).map(({ type, map, content }) => ({ type, map, content }));
+  // It takes a no-break space for a space between a tag's attributes
+  fc.assert(fc.property(text.map(given => given.replaceAll('\u00a0', ' ')), given => {
+    expect(blocks(html, given)).toEqual(blocks(host, given));
+  }), { numRuns: 8_000 });
+}, 60_000);
+
 test('the preview\'s plugin renders this project\'s documents the same on markdown-it and on ours', () => {
   const docs = join(import.meta.dir, '../../docs');
   const files = [...readdirSync(docs).filter(name => name.endsWith('.md')).map(name => join(docs, name)), ...['../../README.md', '../../sample.md', '../../test/fixtures/draft.md', '../../test/fixtures/tables.md'].map(name => join(import.meta.dir, name))];
@@ -85,12 +96,6 @@ describe('where markdown-it 14.1 reads otherwise', () => {
     plainly.linkify.set({ fuzzyLink: false });
     expect(plainly.render(markdown).trimEnd()).not.toBe(rendered);
   });
-
-  test('reads no reference or definition by a label longer than one may be', () => {
-    const [longest, longer] = [999, 1000].map(length => { const label = '𝑎'.repeat(length); return html.render('[' + label + ']: /u\n\n[' + label + ']'); });
-    expect(longest).toContain('<a href="/u">');
-    expect(longer).not.toContain('<a href="/u">');
-  });
 });
 
 // Each took time in the square of its length, or worse, in markdown-it, or
@@ -107,12 +112,17 @@ test.each<[string, (n: number) => string, number?]>([
   ['emphasis that nothing starts', n => 'a* b_ c** '.repeat(n), 500],
   ['comments with no end', n => 'a <!-- '.repeat(n)],
   ['tags with no end', n => '<a b="'.repeat(n)],
-  ['a tag whose attributes no-break spaces part', n => '<a ' + 'x=y\u00a0z=w '.repeat(n)],
   ['addresses of a scheme there isn\'t', n => 'x://'.repeat(n)],
   ['a quote\'s paragraph that goes on without its marker', n => '> a\n' + 'b\n'.repeat(n)],
   ['lists in one another', n => Array.from({ length: n }, (_, i) => '  '.repeat(i % 60) + '- a').join('\n'), 250],
+  ['URLs in images after other URLs', n => 'http://a/{![http://b](pic)'.repeat(n), 250],
   ['a table\'s short rows', n => '|a'.repeat(100) + '|\n' + '|-'.repeat(100) + '|\n' + 'x\n'.repeat(n), 250],
 ])('reads %s in time linear in the text', (_name, repeat, size = 1_000) => {
   const md = new Markdown({ html: true, linkify: true });
   expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, size)).toBeLessThan(GROWTH_LIMIT);
+}, 60_000);
+
+// markdown-it's own rule for an HTML block takes twice as long with each more
+test.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdownIt({ html: true }).use(readAsExport)]])('%s reads a tag whose attributes no-break spaces part in time linear in the text', (_name, md) => {
+  expect(growthOverSixteenfold(n => { const given = '<a ' + 'x=a\u00a0b '.repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
 }, 60_000);

@@ -76,12 +76,6 @@ export function parseLinkTitle(text: string, start: number, max: number, before?
   return title;
 }
 
-/** Whether a definition's label or a reference's is longer than one may be,
- *  999 characters */
-export function isPastLabelLength(label: string): boolean {
-  return label.length > 999 && (label.length > 1998 || Array.from(label).length > 999);
-}
-
 /** Where the label whose [ is at `start` has its ], past the brackets and
  *  the code, HTML and other tokens in it, or -1. With `disableNested`, -1 too
  *  where a link is in it, as a link's text holds none. */

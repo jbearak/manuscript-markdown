@@ -12,7 +12,7 @@
 import type { StateBlock } from './state-block';
 import { HTML_BLOCK_NAMES, HTML_OPEN_CLOSE_TAG_RE } from './html';
 import { isSpace, normalizeReference } from './text';
-import { isPastLabelLength, type LinkTitle, parseLinkDestination, parseLinkTitle } from './link-parts';
+import { type LinkTitle, parseLinkDestination, parseLinkTitle } from './link-parts';
 import { isCitationLabel } from '../link-definitions';
 
 export type RuleBlock = (state: StateBlock, startLine: number, endLine: number, silent: boolean) => boolean;
@@ -349,11 +349,11 @@ const reference: RuleBlock = (state, startLine, _endLine, silent) => {
     pos++;
     if (code !== 0x0A) continue;
     label += src.slice(from, end);
-    if (isPastLabelLength(label) || !nextLine()) return false;
+    if (!nextLine()) return false;
     from = pos;
   }
   label += src.slice(from, pos);
-  if (src.charCodeAt(pos + 1) !== 0x3A /* : */ || isPastLabelLength(label)) return false;
+  if (src.charCodeAt(pos + 1) !== 0x3A /* : */) return false;
 
   pos += 2;
   skipSpaces();
@@ -587,7 +587,7 @@ const table: RuleBlock = (state, startLine, endLine, silent) => {
   return true;
 };
 
-export { blockquote, paragraph, reference };
+export { blockquote, htmlBlock, paragraph, reference };
 
 /** Each rule, in the order they're tried, with the blocks its own ends */
 export const BLOCK_RULES: Array<[name: string, read: RuleBlock, alt?: string[]]> = [

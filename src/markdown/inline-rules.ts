@@ -15,7 +15,7 @@ import type { Token } from './token';
 import { commentEnds, htmlTagEnd } from './html';
 import { isMdAsciiPunct, isSpace, isValidEntityCode, normalizeReference } from './text';
 import { emphasis, strikethrough } from './emphasis';
-import { isPastLabelLength, parseLinkDestination, parseLinkLabel, parseLinkTitle } from './link-parts';
+import { parseLinkDestination, parseLinkLabel, parseLinkTitle } from './link-parts';
 
 export type RuleInline = (state: StateInline, silent: boolean) => boolean;
 
@@ -58,7 +58,7 @@ const linkify: RuleInline = (state, silent) => {
   // after an escape or a token, as in {++https://a.org++}.
   const scheme = /(?:^|[^a-z0-9.+-])(https?|ftp)$/i.exec(src.slice(pos - Math.min(state.pending.length, 6), pos))?.[1];
   if (!scheme) return false;
-  const link = md.linkify.matchAtStart(src, pos - scheme.length);
+  const link = md.linkify.matchAtStart(src, pos - scheme.length, state);
   if (!link) return false;
   // The *s at its end may end emphasis around it
   let { length } = link.url;
@@ -215,7 +215,7 @@ function linkTarget(state: StateInline, labelStart: number, labelEnd: number, im
   }
   // [label][] and [label] name the text itself
   label ||= src.slice(labelStart, labelEnd);
-  const found = isPastLabelLength(label) ? undefined : references[normalizeReference(label)];
+  const found = references[normalizeReference(label)];
   return found && { href: found.href, title: found.title, end };
 }
 

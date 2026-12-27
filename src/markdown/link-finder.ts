@@ -129,6 +129,8 @@ class Search {
   // Where the next of each bracket or quote is, or a space before it, from
   // where it was looked for last
   private readonly closers = new Map<string, { from: number; at: number }>();
+  // The last name after a mailto:, and where the host after it ends, or -1
+  private mailto = { from: 0, nameEnd: 0, end: -1 };
 
   readonly text: string;
 
@@ -201,8 +203,13 @@ class Search {
     const { text } = this;
     if (scheme === 'mailto:') {
       if (!isNameCharacter(text[at]) || text[at] === '"') return -1;
-      while (isNameCharacter(text[at])) at++;
-      return text[at] === '@' ? hostEnd(text, at + 1) : -1;
+      // A name can hold another mailto:, whose own name ends with it
+      if (at < this.mailto.from || at >= this.mailto.nameEnd) {
+        const from = at;
+        while (isNameCharacter(text[at])) at++;
+        this.mailto = { from, nameEnd: at, end: text[at] === '@' ? hostEnd(text, at + 1) : -1 };
+      }
+      return this.mailto.end;
     }
     if (!text.startsWith('//', at)) return -1;
     at += 2;
@@ -258,12 +265,25 @@ class Search {
         // The word starts after a quote in it
         while (from < at && text[from] !== '"') from++;
       }
-      while (text[from] === '"') from++;
-      if (from >= at) continue;
-      const end = hostEnd(text, at + 1, { topLevel: true });
-      if (end !== -1) return this.link('mailto:', from, end);
+      const email = this.email(from, at);
+      if (email) return email;
     }
     return undefined;
+  }
+
+  /** The email address whose name is from `from`, past its quotes, to the @
+   *  at `at` */
+  private email(from: number, at: number): BareLink | undefined {
+    while (this.text[from] === '"') from++;
+    const end = from < at ? hostEnd(this.text, at + 1, { topLevel: true }) : -1;
+    return end === -1 ? undefined : this.link('mailto:', from, end);
+  }
+
+  /** The email address that starts right at `start`, or past its quotes */
+  private emailAt(start: number): BareLink | undefined {
+    let at = start;
+    while (isNameCharacter(this.text[at])) at++;
+    return this.text[at] === '@' ? this.email(start, at) : undefined;
   }
 
   all(): BareLink[] {
@@ -274,22 +294,13 @@ class Search {
       const link = !url || email && (email.index < url.index || email.index === url.index && email.lastIndex > url.lastIndex) ? email! : url;
       links.push(link);
       const start = link.lastIndex;
-      // A word starts at a link's end too, where the search before had none
-      if (url) url = url.index < start || this.startsUrl(start) ? this.nextUrl(start) : url;
-      else if (this.startsUrl(start)) url = this.nextUrl(start);
-      if (email && email.index < start || this.startsEmail(start)) email = this.nextEmail(start);
+      if (url && url.index < start) url = this.nextUrl(start);
+      // A word starts at a link's end too, where the search before had none,
+      // as at the comma of mailto:a@b.com,c@d.com. No URL is missed so, as a
+      // letter only comes after another URL, which is searched after anyway.
+      email = this.emailAt(start) ?? (email && email.index < start ? this.nextEmail(start) : email);
     }
     return links;
-  }
-
-  private startsUrl(at: number): boolean {
-    return /^(?:mailto|https?|ftp):/i.test(this.text.slice(at, at + 7));
-  }
-
-  private startsEmail(at: number): boolean {
-    const from = at;
-    while (isNameCharacter(this.text[at])) at++;
-    return at > from && this.text[at] === '@';
   }
 }
 
@@ -297,9 +308,15 @@ class Search {
  *  rules call */
 export class LinkFinder {
   private last: Search | undefined;
+  private readonly searches = new WeakMap<object, Search>();
 
-  private search(text: string): Search {
-    return this.last?.source === text ? this.last : this.last = new Search(text);
+  private search(text: string, reader?: object): Search {
+    const last = reader ? this.searches.get(reader) : this.last;
+    if (last?.source === text) return last;
+    const search = new Search(text);
+    if (reader) this.searches.set(reader, search);
+    else this.last = search;
+    return search;
   }
 
   /** The links in `text`, or null for none */
@@ -323,11 +340,14 @@ export class LinkFinder {
    * null. It ends before a backslash that ends its line, a hard break
    * (CommonMark §6.7), as the backslash's escape isn't read yet, but not an
    * escaped one, as in https://e.com/a\\
+   *
+   * What it found out of `text` is kept for `reader`, as an image's label is
+   * read while the text around it is.
    */
-  matchAtStart(text: string, index = 0): BareLink | null {
+  matchAtStart(text: string, index = 0, reader?: object): BareLink | null {
     const scheme = /^(?:mailto|https?|ftp):/i.exec(text.slice(index, index + 7))?.[0].toLowerCase();
     if (!scheme) return null;
-    const search = this.search(text);
+    const search = this.search(text, reader);
     const end = search.urlEnd(scheme, index + scheme.length);
     if (end === -1) return null;
     if (text[end] === '\n' || endsAtCriticBreak(text, end)) {
