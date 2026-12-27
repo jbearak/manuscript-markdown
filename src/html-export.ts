@@ -30,11 +30,11 @@ import { escapeHtmlText, filterGfmDisallowedTags, isGfmDisallowedRawHtml } from 
 import { htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { PAGE_CSS } from './html/styles';
 import { ommlToMathml } from './html/mathml';
-import { getImageContentType, parseImageDimension } from './image-utils';
+import { getImageContentType } from './image-utils';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt } from './math-delimiters';
 import { titlePieces } from './md-to-docx';
 import { generateMathXml, generateTrackedMathXml, trackedEquationLatex } from './md-to-docx-citations';
-import { isTrackedMathPart } from './md-to-docx-parse';
+import { isTrackedMathPart, parseMarkdownImageDimension } from './md-to-docx-parse';
 import { mermaidRenderer } from './mermaid/load';
 import { normalizeNewlines } from './newlines';
 import { imageFileOf, readImageFile } from './paper-images';
@@ -192,10 +192,14 @@ function pageHtml(html: string, images: PageImages): string {
       continue;
     }
     const piece = htmlPieceAt(html, at);
-    const text = html.slice(at, piece.end);
+    let text = html.slice(at, piece.end);
     at = piece.end;
     if (piece.kind === 'comment' || piece.kind === 'tag' && /^<(?:meta|base|link)(?=[\s/>])/i.test(text)) continue;
-    const src = piece.kind === 'tag' && /^<img(?=[\s/>])/i.test(text) ? htmlAttribute(text, 'src') : undefined;
+    const isImage = piece.kind === 'tag' && /^<img(?=[\s/>])/i.test(text);
+    // Its other sizes' files, which a browser would show in place of src
+    const others = isImage ? htmlAttribute(text, 'srcset') : undefined;
+    if (others) text = text.slice(0, others.start) + text.slice(others.end);
+    const src = isImage ? htmlAttribute(text, 'src') : undefined;
     if (!src) {
       out += text;
       continue;
@@ -292,9 +296,8 @@ function imageSizesRule(state: StateCore): void {
       const block = /^\{([^}]+)\}/.exec(next.content);
       if (!block) return;
       next.content = next.content.slice(block[0].length);
-      for (const name of ['width', 'height']) {
-        const value = new RegExp('(?:^|\\s)' + name + '=(?:"([^"]*)"|\'([^\']*)\'|(\\S+))', 'i').exec(block[1]);
-        const size = value && parseImageDimension(value[1] ?? value[2] ?? value[3]);
+      for (const name of ['width', 'height'] as const) {
+        const size = parseMarkdownImageDimension(block[1], name);
         if (size) image.attrSet(name, String(size));
       }
     });

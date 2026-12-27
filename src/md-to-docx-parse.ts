@@ -4805,7 +4805,7 @@ function htmlImageBlock(content: string): MdRun[] {
   return runs;
 }
 
-function parseMarkdownImageDimension(attrs: string, attrName: 'width' | 'height'): number | undefined {
+export function parseMarkdownImageDimension(attrs: string, attrName: 'width' | 'height'): number | undefined {
   const re = new RegExp('(?:^|\\s)' + attrName + '=' + IMAGE_DIMENSION_ATTR_RE + '(?=\\s|$)', 'i');
   const match = attrs.match(re);
   if (!match) return undefined;

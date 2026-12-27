@@ -59,6 +59,10 @@ const LETTERLIKE: Record<string, string> = {
   'double-struckC': 'ℂ', 'double-struckH': 'ℍ', 'double-struckN': 'ℕ', 'double-struckP': 'ℙ', 'double-struckQ': 'ℚ', 'double-struckR': 'ℝ', 'double-struckZ': 'ℤ',
 };
 
+/** Greek's variant letters, which end each bold alphabet in this order */
+const VARIANTS = [...'ϵϑϰϕϱϖ'];
+const VARIANTS_START: Record<string, number> = { bold: 0x1D6DC, 'bold-italic': 0x1D750 };
+
 function styled(text: string, alphabet: string | undefined): string {
   const starts = alphabet === undefined ? undefined : ALPHABETS[alphabet];
   if (!starts) return text;
@@ -71,6 +75,7 @@ function styled(text: string, alphabet: string | undefined): string {
     if (ch >= '0' && ch <= '9') return from(starts[2], 0x30);
     if (ch >= 'Α' && ch <= 'Ω') return from(starts[3], 0x391);
     if (ch >= 'α' && ch <= 'ω') return from(starts[4], 0x3B1);
+    if (VARIANTS.includes(ch) && VARIANTS_START[alphabet!]) return String.fromCodePoint(VARIANTS_START[alphabet!] + VARIANTS.indexOf(ch));
     return ch;
   }).join('');
 }

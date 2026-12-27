@@ -113,11 +113,12 @@ describe('HTML export', () => {
   });
 
   it('embeds local images, at the size given, and leaves the web\'s where they are', () => {
-    const { document, warnings } = page('![a](figures/a%20map.png){width=2in} b\n\nc <img src="figures/a map.png" width=9> ![d](https://example.com/d.png) ![e](none.png)');
+    const { document, warnings } = page('![a](figures/a%20map.png){width=2 in} b\n\nc <img srcset="/Users/ann/b.png 2x" src="figures/a map.png" width=9> ![d](https://example.com/d.png) ![e](none.png)');
     const images = [...document.querySelectorAll('img')];
     const data = 'data:image/png;base64,' + PNG.toString('base64');
     expect(images.map(image => image.getAttribute('src'))).toEqual([data, data, 'https://example.com/d.png', 'none.png']);
     expect(images[0].getAttribute('width')).toBe('192');
+    expect(images[1].outerHTML).not.toContain('ann');
     expect(document.querySelector('main > p')!.textContent).toBe(' b');
     expect(warnings).toEqual(['Image not found: none.png']);
   });
@@ -170,6 +171,10 @@ describe('MathML', () => {
     expect(math('x_1 = -12.5\\sin\\alpha')).toBe('<math><mrow><msub><mrow><mi>x</mi></mrow><mrow><mn>1</mn></mrow></msub><mo>=</mo><mo form="prefix">−</mo><mn>12.5</mn>'
       + '<mrow><mi>sin</mi></mrow><mo>\u2061</mo><mspace width="0.167em"></mspace><mrow><mi>α</mi></mrow></mrow></math>');
     expect(math('\\mathrm{d}\\mathbf{v}\\mathbb{R}\\mathcal{L}\\text{if }x<y')).toBe('<math><mrow><mi mathvariant="normal">d</mi><mi>𝐯</mi><mi>ℝ</mi><mi>ℒ</mi><mtext>if\u00A0</mtext><mi>x</mi><mo>&lt;</mo><mi>y</mi></mrow></math>');
+  });
+
+  it('has a bold letter for each Greek one', () => {
+    expect(math('\\boldsymbol{\\epsilon\\phi\\beta}')).toContain('<mi>𝝐</mi><mi>𝝓</mi><mi>𝜷</mi>');
   });
 
   it('sets rows in columns, with their numbers', () => {

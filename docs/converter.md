@@ -474,7 +474,7 @@ The page counts are checked against LibreOffice's for the same `.docx` (see [Dev
 
 ## Export to HTML
 
-**Export to HTML** (in the **Export** submenu, or `manuscript-markdown paper.md --to html` on the [command line](cli.md)) writes `paper.html`, a web page that opens in any browser. It is one file: images, styles and diagrams are inside it, so you can email it or put it on a website as it is.
+**Export to HTML** (in the **Export** submenu, or `manuscript-markdown paper.md --to html` on the [command line](cli.md)) writes `paper.html`, a web page that opens in any browser. It is one file: the paper's own images, styles and diagrams are inside it, so you can email it or put it on a website as it is.
 
 The page shows what the preview shows, with the frontmatter's title at the top: numbered figures and tables, formatted citations and the bibliography, notes, values and embedded tables. Cross-references, notes and links to headings, as `[Methods](#methods)`, are links. It fits screens of any width, and prints without the screen's margins.
 
