@@ -36,6 +36,8 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 pre { overflow-x: auto; padding: 0.8em 1em; background: #f5f6f7; border-radius: 4px; line-height: 1.45; }
 pre code { font-size: 1em; }
 .table { overflow-x: auto; margin: 1.2em 0; }
+/* An embedded table's or a raw HTML one's, which .table isn't around */
+main > table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; }
 table { font-size: 0.92em; line-height: 1.4; }
 th, td { padding: 6px 8px; text-align: left; vertical-align: top; }
 figure { margin: 1.8em 0; }

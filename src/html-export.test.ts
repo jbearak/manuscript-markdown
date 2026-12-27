@@ -57,6 +57,28 @@ describe('HTML export', () => {
     expect([...document.querySelectorAll('p')].filter(p => !p.innerHTML.trim())).toEqual([]);
   });
 
+  it('holds none that its HTML block leaves open, or that a browser alone reads as one', () => {
+    const { html, document } = page([
+      '<div>\n<!-- SECRET', '![SECRET](SECRET.png) SECRET -->\n</div>', 'a', '- b\n\n  <div>\n  <!-- SECRET\n\n  SECRET\n\nSECRET --> c', '# d',
+      '<script></script><!-- SECRET -->', '<div>\n<?x SECRET ?> e <![CDATA[SECRET > SECRET]]> f\n</div>',
+    ].join('\n\n'));
+    expect(html).not.toContain('SECRET');
+    expect(document.querySelector('main > p')!.textContent).toBe('a');
+    expect([...document.querySelectorAll('main > p')].some(p => p.textContent === ' c')).toBe(true);
+    expect(document.querySelector('main > h1')!.textContent).toBe('d');
+    expect(document.querySelector('main')!.textContent).toMatch(/e {2}f/);
+  });
+
+  it('shows no frontmatter, after a byte order mark or with nothing after it', () => {
+    expect(page('\uFEFF---\ntitle: a\nauthor: b\n---\n\nc').document.querySelector('main')!.textContent).not.toContain('author');
+    expect(page('---\ntitle: a\n---').document.querySelector('hr')).toBeNull();
+  });
+
+  it('gives each heading an ID of its own', () => {
+    const { document } = page('# A\n\n# A\n\n# A-1\n\n# fig-a\n\n![b](figures/a%20map.png){#fig-a}');
+    expect([...document.querySelectorAll('[id]')].map(element => element.id)).toEqual(['a', 'a-1', 'a-1-1', 'fig-a-1', 'fig-a']);
+  });
+
   it('keeps a highlight that is no comment\'s', () => {
     expect(page('{==a==} ==b== {==c==}{>>x<<} {==d==}').document.querySelectorAll('mark')).toHaveLength(3);
   });
@@ -91,6 +113,13 @@ describe('HTML export', () => {
     expect(warnings[0]).toContain('outside the project');
   });
 
+  it('names no absolute path of an image it can\'t embed', () => {
+    const { html, warnings } = page('![a](/Users/ann/private.bmp) ![b](' + dir + '/paper/private.png) ![c](C:/ann/private.bmp) ![d](figures/kept.bmp)');
+    expect(html).not.toContain('private');
+    expect(html).toContain('src="figures/kept.bmp"');
+    expect(warnings).toHaveLength(4);
+  });
+
   it('lets raw HTML run nothing', () => {
     const { html, document } = page('<div onclick="x()">\n<base href="https://example.com/"><meta http-equiv="refresh" content="0"><script>x()</script>\n</div>');
     const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute('content')!;
@@ -109,6 +138,9 @@ describe('HTML export', () => {
     const { document } = page('Costs $5 or $6, $x$, $a {++b++}$ and $' + '$\nc {--d--} = 1\n$' + '$');
     expect(document.querySelectorAll('math')).toHaveLength(3);
     expect(document.querySelector('main > p')!.textContent).toContain('Costs $5 or $6, ');
+    const highlighted = page('$\\frac{ {==x==} }{y}$').document;
+    expect(highlighted.querySelectorAll('math')).toHaveLength(1);
+    expect(highlighted.querySelector('mfrac .math-highlight')!.textContent).toBe('x');
     expect(document.querySelector('.math-addition')!.textContent).toBe('b');
     expect(document.querySelector('math[display=block] .math-deletion')!.textContent).toBe('d');
   });
