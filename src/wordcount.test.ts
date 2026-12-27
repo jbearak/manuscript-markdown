@@ -1077,17 +1077,17 @@ describe('WordCountController', () => {
       text: literal + '\n' + directive, files: { '/paper/part.md': 'Short section.' },
     });
     expect(item.text).toBe(wordCountText(countWords(literal) + 2, false));
-    editor.selections = [{ isEmpty: false, text: directive }];
+    editor.selections = [{ isEmpty: false, text: 'A ' + directive }];
     refresh();
-    expect(item.text).toBe('$(book) 4 words');
+    expect(item.text).toBe('$(book) 1 words');
     expect(reads).toEqual(['/paper/part.md']);
     controller.dispose();
   });
 
   it('does not read relative files from plain text or untitled documents', () => {
     for (const options of [{ languageId: 'plaintext' }, { scheme: 'untitled' }]) {
-      const { controller, item, reads } = setup({ text: '<!-- include: part.md -->', ...options });
-      expect(item.text).toBe('$(book) 4 words');
+      const { controller, item, reads } = setup({ text: 'A\n\n<!-- include: part.md -->', ...options });
+      expect(item.text).toBe('$(book) 1 words');
       expect(reads).toEqual([]);
       controller.dispose();
     }

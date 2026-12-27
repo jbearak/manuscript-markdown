@@ -47,7 +47,7 @@ describe('sectionWordCounts', () => {
       '/paper/b.md': '## More {--old--}\n\nTwo.\n\n<!-- c\n\nd',
     };
     expect(lines('# Methods\n\n<!-- include: a.md -->\n\n{>>note<<}<!-- x -->\n\n<!-- include: b.md -->\n\n# End', files)).toEqual([
-      '18  Total', '16  Methods', ' 8    Data', ' 6    More', ' 2  End',
+      '12  Total', '10  Methods', ' 5    Data', ' 3    More', ' 2  End',
     ]);
     expect(count('<!-- include: none.md -->').warnings).toHaveLength(1);
   });

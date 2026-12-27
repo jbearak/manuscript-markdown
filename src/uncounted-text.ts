@@ -1,13 +1,14 @@
 // The parts of a paper that a word count leaves out (see word-tally.ts):
 // tables, whatever their format, with the directives of embedded ones, and
-// figures and captions. What is one is what export reads as one, from its
+// figures, Mermaid diagrams among them, and captions, and HTML comments,
+// which no reader sees. What is one is what export reads as one, from its
 // own block parser and readers. A figure is its image, whose alt text is its
 // caption, with its path and attributes, and so is an image without a
 // caption, whose alt text Word shows nowhere in the text.
 //
 // The status bar counts again after edits, so a text that can hold none of
-// these is not parsed, and only paragraphs with an image in them are read
-// inside.
+// these is not parsed, and only paragraphs with an image or a comment in
+// them are read inside.
 
 import { preprocessBlocks } from './block-preprocess';
 import { captionOptions, nextIndexFinder, parseAttributeBlock, tableCaptionSource } from './captions';
@@ -20,22 +21,22 @@ import { blocksIn, citationTextParser } from './md-to-docx-parse';
 import { isMermaidInfo } from './mermaid/info';
 import { styleFence } from './style-fence';
 
-/** What a text with a part to leave out holds: a pipe, a grid's border or
- *  a diagram's %%| option, HTML's table or image, an image, a table's
- *  caption's label, a style block or an embed */
-const MAY_LEAVE_OUT = /\||<table|<img|!\[|\{#tbl-|style:|embed:|include/i;
+/** What a text with a part to leave out holds: a pipe, a grid's border,
+ *  a diagram, HTML's table, image or comment, as a style block's fences, an
+ *  image, a table's caption's label or an embed */
+const MAY_LEAVE_OUT = /\||mermaid|<table|<img|<!--|!\[|\{#tbl-|include/i;
 /** The styles a caption with a number typed by hand has (see "Figure and
  *  table captions in a working draft" in docs/specification.md) */
 const CAPTION_STYLES = ['figure-caption', 'figured-caption', 'table-caption'];
 
-/** The images in a paragraph's text, each with the attributes after it, as
- *  offsets of `content`. It goes into links, highlights and changes, but
- *  not code, equations or HTML, as export's inline parser skips each. */
-function imagesIn(content: string, env: object): CodeRegion[] {
+/** The images in a paragraph's text, each with the attributes after it, and
+ *  its comments, as offsets of `content`. It goes into links, highlights and
+ *  changes, but not code, equations or other HTML, as export's inline parser skips each. */
+function uncountedIn(content: string, env: object): CodeRegion[] {
   const md = citationTextParser();
   const state = new md.inline.State(content, md, env, []);
   const next = nextIndexFinder(content);
-  const images: CodeRegion[] = [];
+  const found: CodeRegion[] = [];
   while (state.pos < state.posMax) {
     const start = state.pos;
     const isImage = content.startsWith('![', start);
@@ -44,14 +45,31 @@ function imagesIn(content: string, env: object): CodeRegion[] {
       continue;
     }
     md.inline.skipToken(state);
-    if (isImage ? state.pos === start + 1 : !/^<img\s/i.test(content.slice(start, start + 5))) continue;
+    if (state.pos === start + 1 || !isImage && !/^<(?:!--|img\s)/i.test(content.slice(start, start + 5))) continue;
     if (isImage && content[state.pos] === '{') {
       const close = next('}', state.pos), open = next('{', state.pos + 1);
       if (close > 0 && !(open > 0 && open < close) && parseAttributeBlock(content.slice(state.pos + 1, close))) state.pos = close + 1;
     }
-    images.push({ start, end: state.pos });
+    found.push({ start, end: state.pos });
   }
-  return images;
+  return found;
+}
+
+/** The images and comments in an HTML block's text, which holds no Markdown,
+ *  as offsets of `content`. A comment without its end goes on to the block's. */
+function uncountedInHtml(content: string): CodeRegion[] {
+  const found: CodeRegion[] = [];
+  // A tag whole, so an attribute's <!-- starts no comment
+  const part = /<!---?>|<!--|<[a-z](?:"[^"]*"|'[^']*'|[^'"<>])*>/gi;
+  for (let match = part.exec(content); match; match = part.exec(content)) {
+    const start = match.index;
+    if (match[0] === '<!--') {
+      const close = content.indexOf('-->', part.lastIndex);
+      part.lastIndex = close < 0 ? content.length : close + 3;
+    } else if (!/^<(?:!--|img\s)/i.test(match[0])) continue;
+    found.push({ start, end: part.lastIndex });
+  }
+  return found;
 }
 
 /** The parts of `text`, Markdown without its frontmatter, `metadata`, whose
@@ -91,11 +109,11 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
       while (to < blocks.lines.length && blocks.lines[to] === blocks.lines[from]) to++;
       leaveOut(starts[blocks.lines[from]], starts[blocks.lines[to]] ?? source.length);
     };
-    /** Leave out `images` of a block's `content`, on lines `from` to before
+    /** Leave out `parts` of a block's `content`, on lines `from` to before
      *  `to` of those the parser read, where its lines aren't the ends of
      *  theirs, as in a heading with #s after it or past a tab the parser cut:
      *  each from where its first line is found to where its last is */
-    const leaveOutFound = (images: CodeRegion[], content: string, from: number, to: number) => {
+    const leaveOutFound = (parts: CodeRegion[], content: string, from: number, to: number) => {
       const end = parsedStarts[to] ?? blocks.output.length;
       // Of offsets that only grow, as `at` below
       let line = from;
@@ -104,9 +122,9 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
         return starts[blocks.lines[line]] + at - parsedStarts[line];
       };
       let at = parsedStarts[from];
-      for (const image of images) {
+      for (const part of parts) {
         let first = -1;
-        for (const piece of content.slice(image.start, image.end).split('\n').map(line => line.trim())) {
+        for (const piece of content.slice(part.start, part.end).split('\n').map(line => line.trim())) {
           const found = blocks.output.indexOf(piece, at);
           if (found < 0 || found >= end) break;
           if (first < 0) first = found;
@@ -125,34 +143,32 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
         leaveOutLines(from, to);
         while (tokens[i].type !== 'table_close') i++;
       } else if (token.type === 'html_block') {
-        const fence = styleFence(token.content);
+        const { content } = token;
+        const fence = styleFence(content);
         if (fence?.kind === 'open') caption = isCaptionStyle(fence.style) ? from : undefined;
         else if (fence?.kind === 'close') {
           if (caption !== undefined) leaveOutLines(caption, to);
           caption = undefined;
         } else {
-          const kind = fence ? undefined : htmlBlockKind(token.content);
+          const kind = fence ? undefined : htmlBlockKind(content);
           if (fence ? isCaptionStyle(fence.style) : kind === 'tables' || kind === 'grid') leaveOutLines(from, to);
-          // Export keeps the text around an image
-          else if ((kind === 'image' || kind === 'text') && /<img\s/i.test(token.content)) leaveOutFound(imagesIn(token.content, env), token.content, from, to);
+          if (kind === 'grid') continue;
         }
+        // Export keeps the text around an image
+        if (/<!--|<img\s/i.test(content)) leaveOutFound(uncountedInHtml(content), content, from, to);
       } else if (token.type === 'fence' && isMermaidInfo(token.info)) {
-        // Its caption is among the options its code starts with (see
-        // mermaid/cell-options.ts), as an image's attributes
-        const code = token.content.split('\n');
-        let options = 0;
-        while (/^[ \t]*%%\|/.test(code[options] ?? '')) options++;
-        if (options) leaveOutLines(from + 1, from + 1 + options);
+        // Its caption is among the options its code starts with
+        leaveOutLines(from, to);
       } else if (token.type === 'inline') {
         const { content } = token;
         // Its label says it's a table's caption, also where export captions no
         // table with it, as after an embedded one, which the text doesn't hold
         if (tokens[i - 1].type === 'paragraph_open' && tableCaptionSource(content)) leaveOutLines(from, to);
-        else if (/!\[|<img\s/i.test(content)) {
+        else if (/!\[|<!--|<img\s/i.test(content)) {
           const lines = inlineLines(token, blocks.output, parsedStarts);
-          const images = imagesIn(content, env);
+          const parts = uncountedIn(content, env);
           if (!lines) {
-            leaveOutFound(images, content, from, to);
+            leaveOutFound(parts, content, from, to);
             continue;
           }
           // Of indices that only grow
@@ -161,7 +177,7 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
             while (k + 1 < lines.length && lines[k + 1].content <= index) k++;
             return starts[blocks.lines[from + k]] + lines[k].source - parsedStarts[from + k] + index - lines[k].content;
           };
-          for (const { start, end } of images) leaveOut(at(start), at(end - 1) + 1);
+          for (const { start, end } of parts) leaveOut(at(start), at(end - 1) + 1);
         }
       }
     }

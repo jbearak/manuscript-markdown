@@ -117,10 +117,11 @@ The count accepts every [tracked change](criticmarkup.md) and leaves out reviewe
 It also leaves out
 
 - **Tables**, whether pipe, grid, HTML or [embedded](embedded-tables.md).
-- **Figures**, with their captions. An image's alt text doesn't count, even without a figure label. In a [Mermaid diagram](specification.md#diagram-captions), the option lines that hold the caption don't count, but the diagram's code does.
+- **Figures**, with their captions. An image's alt text doesn't count, even without a figure label. Nor does a [Mermaid diagram](specification.md#diagram-captions)'s code.
 - **Table captions**, as in `: Rates by region {#tbl-rates}`, and [captions you number yourself](specification.md#figure-and-table-captions-in-a-working-draft) in a `figure-caption` or `table-caption` style block.
+- **HTML comments**, `<!-- like this -->`.
 
-A shortcode, such as `{{< var age.estimate digits=1 >}}`, counts as one word. Everything else counts as written, including footnotes, code and HTML comments (`<!-- like this -->`). Word's own count can differ.
+A shortcode, such as `{{< var age.estimate digits=1 >}}`, counts as one word. Everything else counts as written, including footnotes and code. Word's own count can differ.
 
 The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md).
 
