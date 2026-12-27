@@ -41,6 +41,10 @@ describe('tables', () => {
     expect(words('One two.\r\n\r\n' + PIPE.replace(/\n/g, '\r\n') + '\r\n\r\nThree.')).toBe(3);
   });
 
+  test('leave in a note defined between two of their rows', () => {
+    expect(words('See rates.[^1]\n\n| A |\n|---|\n| B |\n[^1]: Three note words\n| C |')).toBe(6);
+  });
+
   test('that a data file holds count nothing, but a section of the paper does', () => {
     expect(words('a\n\n<!-- embed: data.csv -->\n\n{{< include "my data.xlsx" sheet=B >}}\n\n<!-- embed: t.md tables-only=true -->\n\nb')).toBe(2);
     expect(words('<!-- include: part.md -->')).toBe(4);
@@ -63,6 +67,7 @@ describe('captions', () => {
       expect(words('One.\n\n' + table + '\n\n: **Rates.** By region,\n2010 to 2020 {#tbl-rates}\n\nTwo.')).toBe(2);
     }
     expect(words(PIPE + '\n: Right below {#tbl-rates number="Table A#"}\n\nTwo.')).toBe(1);
+    expect(words('One.\n\n<!-- embed: data.csv -->\n\n: Rates by region {#tbl-rates}')).toBe(1);
     expect(words(': Just text')).toBe(3);
   });
 
@@ -115,7 +120,7 @@ test('a section leaves out its figures and tables, and the block a file left ope
 });
 
 test('counts text of many images and unclosed brackets in time that grows with it', () => {
-  for (const part of ['![a](b){', '![a](b) ', '![', '![a](b){#fig-x {{< ', '> ![a\n', '![a](b)\n\n']) {
+  for (const part of ['![a](b){', '![a](b) ', '![', '![a](b){#fig-x {{< ', '> ![a\n', '![a](b)\n\n', '![a](b)\n']) {
     expect(growthOverSixteenfold(size => fastestRun(() => countWords(part.repeat(size))), 500)).toBeLessThan(GROWTH_LIMIT);
   }
 });
