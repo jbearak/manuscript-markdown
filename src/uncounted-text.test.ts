@@ -75,6 +75,14 @@ describe('captions', () => {
     expect(countAcceptedWords('![a {--b--} c](x.png){#fig-x} {++![d e](y.png) f++}')).toBe(1);
   });
 
+  test('of images are found past a tab, and the text around one in HTML counts', () => {
+    expect(words('1. item\n\n\t![A long caption\n\tthat wraps](x.png){#fig-x width=3}\n\n\tafter')).toBe(3);
+    expect(words('- see ![a b\n\tc d](x.png) now')).toBe(3);
+    expect(words('<img src="x.png" alt="b c">\nThe rates rose.\n\nNext.')).toBe(4);
+    expect(words('<p align="center">\n<img src="x.png"\n  alt="b c">\n</p>')).toBe(3);
+    expect(words('{{< var x "![a b](c) d e" >}} end')).toBe(2);
+  });
+
   test('no image is read in code, an equation or a comment', () => {
     expect(words('`![a b](c)` $![a b](c)$ <!-- ![a b](c) --> \\![a b](c)')).toBe(10);
   });

@@ -83,6 +83,29 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
       while (to < blocks.lines.length && blocks.lines[to] === blocks.lines[from]) to++;
       leaveOut(starts[blocks.lines[from]], starts[blocks.lines[to]] ?? source.length);
     };
+    /** Leave out `images` of a block's `content`, on lines `from` to before
+     *  `to` of those the parser read, where its lines aren't the ends of
+     *  theirs, as in a heading with #s after it or past a tab the parser cut:
+     *  each from where its first line is found to where its last is */
+    const leaveOutFound = (images: CodeRegion[], content: string, from: number, to: number) => {
+      const end = parsedStarts[to] ?? blocks.output.length;
+      const inSource = (at: number) => {
+        let line = from;
+        while (line + 1 < to && parsedStarts[line + 1] <= at) line++;
+        return starts[blocks.lines[line]] + at - parsedStarts[line];
+      };
+      let at = parsedStarts[from];
+      for (const image of images) {
+        let first = -1;
+        for (const piece of content.slice(image.start, image.end).split('\n').map(line => line.trim())) {
+          const found = blocks.output.indexOf(piece, at);
+          if (found < 0 || found >= end) break;
+          if (first < 0) first = found;
+          at = found + piece.length;
+        }
+        if (first >= 0) leaveOut(inSource(first), inSource(at - 1) + 1);
+      }
+    };
     // The first line of an open style block that is a caption
     let caption: number | undefined;
     for (let i = 0; i < tokens.length; i++) {
@@ -98,7 +121,12 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
         else if (fence?.kind === 'close') {
           if (caption !== undefined) leaveOutLines(caption, to);
           caption = undefined;
-        } else if (fence ? isCaptionStyle(fence.style) : ['tables', 'grid', 'image'].includes(htmlBlockKind(token.content))) leaveOutLines(from, to);
+        } else {
+          const kind = fence ? undefined : htmlBlockKind(token.content);
+          if (fence ? isCaptionStyle(fence.style) : kind === 'tables' || kind === 'grid') leaveOutLines(from, to);
+          // Export keeps the text around an image
+          else if ((kind === 'image' || kind === 'text') && /<img\s/i.test(token.content)) leaveOutFound(imagesIn(token.content, env), token.content, from, to);
+        }
       } else if (token.type === 'fence' && isMermaidInfo(token.info)) {
         // Its caption is among the options its code starts with (see
         // mermaid/cell-options.ts), as an image's attributes
@@ -111,24 +139,17 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
         if (tokens[i - 1].type === 'paragraph_open' && tableCaptionSource(content)) leaveOutLines(from, to);
         else if (/!\[|<img\s/i.test(content)) {
           const lines = inlineLines(token, blocks.output, parsedStarts);
-          let searched = parsedStarts[from];
-          for (const { start, end } of imagesIn(content, env)) {
-            const at = (index: number) => {
-              let k = lines!.length - 1;
-              while (lines![k].content > index) k--;
-              return starts[blocks.lines[from + k]] + lines![k].source - parsedStarts[from + k] + index - lines![k].content;
-            };
-            if (lines) {
-              leaveOut(at(start), at(end - 1) + 1);
-              continue;
-            }
-            // As in a heading with #s after it
-            const found = blocks.output.indexOf(content.slice(start, end), searched);
-            if (found < 0 || found >= (parsedStarts[to] ?? blocks.output.length)) continue;
-            searched = found + end - start;
-            const inSource = starts[blocks.lines[from]] + found - parsedStarts[from];
-            leaveOut(inSource, inSource + end - start);
+          const images = imagesIn(content, env);
+          if (!lines) {
+            leaveOutFound(images, content, from, to);
+            continue;
           }
+          const at = (index: number) => {
+            let k = lines.length - 1;
+            while (lines[k].content > index) k--;
+            return starts[blocks.lines[from + k]] + lines[k].source - parsedStarts[from + k] + index - lines[k].content;
+          };
+          for (const { start, end } of images) leaveOut(at(start), at(end - 1) + 1);
         }
       }
     }

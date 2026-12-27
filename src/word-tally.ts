@@ -41,7 +41,8 @@ function wordsIn(text: string, from: number, to: number, out: readonly CodeRegio
   }
   for (let i = from; i < to; i++) {
     if (i >= (out[next]?.start ?? to)) {
-      i = out[next++].end - 1;
+      // One in a shortcode already read ends before `i`
+      i = Math.max(i, out[next++].end) - 1;
       continue;
     }
     const c = text.charCodeAt(i);
