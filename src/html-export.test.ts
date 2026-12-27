@@ -7,6 +7,7 @@ import { main } from './cli';
 import { convertMdToHtml, type HtmlExportOptions } from './html-export';
 import { ommlToMathml } from './html/mathml';
 import { generateMathXml } from './md-to-docx-citations';
+import { parseMd } from './md-to-docx-parse';
 import { projectFiles } from './project-files';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
@@ -154,8 +155,8 @@ describe('HTML export', () => {
     ]) expect(css).toContain(rule);
     // By their place in the frontmatter, a blank one's too
     const [one, two] = [...document.querySelectorAll('.title > span')].map(span => span.getAttribute('style')!);
-    expect(one).toMatch(/^font-family: "A", .*font-size: 30pt; font-weight: bold; .*font-variant: small-caps; text-transform: none; text-align: left$/);
-    expect(two).toMatch(/^font-family: "C", .*font-size: 20pt; font-weight: normal; /);
+    expect(one).toMatch(/^display: block; font-family: "A", .*font-size: 30pt; font-weight: bold; .*font-variant: small-caps; text-transform: none; text-align: left$/);
+    expect(two).toMatch(/^display: block; font-family: "C", .*font-size: 20pt; font-weight: normal; /);
     expect(html).not.toContain('text-transform: uppercase');
   });
 
@@ -184,6 +185,20 @@ describe('HTML export', () => {
     expect(c).toMatch(/^font-family: "Georgia", .*, serif; font-size: 6\.5pt; color: red$/);
     expect(d).toBe('font-size: 5pt');
     expect(e).toMatch(/^font-family: "Courier New", ui-monospace.*monospace$/);
+  });
+
+  it('gives the first table of an HTML block the directives before it, as Word export does', () => {
+    const table = (attributes = '') => '<table' + attributes + '><tr><td>A</td></tr></table>';
+    for (const [after, sizes] of [
+      ['<div>\n<p>Text</p>' + table() + table() + '\n</div>', ['9pt', undefined]], ['<!-- note -->' + table(), ['9pt']],
+      [table(' data-font-size="0"'), ['9pt']], [table(' data-font-size=""'), ['9pt']], [table(' data-font-size="7"'), ['7pt']],
+      ['<!-- note --> Text\n\n' + table(), [undefined]], ['<div>\n\n' + table() + '\n\n</div>', [undefined]],
+    ] as const) {
+      const markdown = '<!-- table-font-size: 9 -->\n' + after;
+      const { document } = page(markdown);
+      expect([...document.querySelectorAll('table')].map(t => /font-size: (\S+)/.exec(t.getAttribute('style') ?? '')?.[1]), after).toEqual([...sizes]);
+      expect(parseMd(markdown).filter(t => t.type === 'table').map(t => (t.tableFontSize ? t.tableFontSize + 'pt' : undefined)), after).toEqual([...sizes]);
+    }
   });
 
   it('lets raw HTML run nothing', () => {

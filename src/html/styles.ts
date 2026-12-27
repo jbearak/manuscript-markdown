@@ -29,7 +29,6 @@ main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
 h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.8em 0 0.6em; }
 h1 { font-size: 1.6em; } h2 { font-size: 1.35em; } h3 { font-size: 1.15em; } h4, h5, h6 { font-size: 1em; }
 .title { font-size: 2em; margin: 0 0 1.2em; font-weight: bold; font-style: normal; font-variant: normal; text-decoration: none; text-transform: none; text-align: left; }
-.title span { display: block; }
 a { color: #0b5cad; }
 img, svg { max-width: 100%; }
 img { height: auto; }

@@ -182,38 +182,65 @@ function openCommentsRule(state: StateCore): void {
   state.tokens = kept;
 }
 
+/** The font and size a raw HTML table's tag gives it, of those Word export
+ *  reads there (see HtmlTableMeta in html-table-parser.ts) */
+function tableTagFont(tag: string): { font?: string; size?: number } {
+  const size = Number(/^\d+(?:\.\d+)?/.exec(htmlAttribute(tag, 'data-font-size')?.value.trim() ?? '')?.[0]);
+  return {
+    font: htmlAttribute(tag, 'data-font')?.value.trim().replace(/\s+/g, ' ') || undefined,
+    size: Number.isFinite(size) && size > 0 ? size : undefined,
+  };
+}
+
+const isTableTag = (tag: string) => /^<table(?=[\s/>])/i.test(tag);
+
+/** Where the first table's tag is in an HTML block, 'comments' for a block of
+ *  nothing else, or undefined for any other */
+function firstTable(html: string): { start: number; end: number } | 'comments' | undefined {
+  let comments = true;
+  for (let at = 0; at < html.length;) {
+    const piece = htmlPieceAt(html, at);
+    const text = html.slice(at, piece.end);
+    if (piece.kind === 'tag' && isTableTag(text)) return { start: at, end: piece.end };
+    if (piece.kind !== 'comment' && text.trim()) comments = false;
+    at = piece.end;
+  }
+  return comments ? 'comments' : undefined;
+}
+
 /** Each table's own font and size, from the comments right before it, the
  *  nearest first, as Word export reads them (see applyTableDirectives in
- *  md-to-docx-parse.ts), as a raw HTML table's attributes, which hold over
- *  them, or a Markdown one's style. After block parsing, before a caption
- *  goes between the two. */
+ *  md-to-docx-parse.ts): the first table's of an HTML block, whose
+ *  attributes hold over them, or a Markdown one's style. After block
+ *  parsing, before a caption goes between the two. */
 function tableFontsRule({ tokens }: StateCore): void {
-  let table: { token: Token; font?: string; size?: string } | undefined;
+  let table: { token: Token; tag?: { start: number; end: number }; font?: string; size?: number } | undefined;
   const finish = () => {
-    if (table?.token.type === 'html_block') {
-      const { content } = table.token;
-      const start = content.indexOf('<');
-      const open = htmlPieceAt(content, start).end;
-      let tag = content.slice(start, open);
-      for (const [name, value] of [['data-font', table.font], ['data-font-size', table.size]] as const) {
-        if (value && !htmlAttribute(tag, name)) tag = '<table ' + name + '="' + escapeHtmlText(value) + '"' + tag.slice('<table'.length);
-      }
-      table.token.content = content.slice(0, start) + tag + content.slice(open);
-    } else if (table?.font || table?.size) {
-      table.token.attrSet('style', fontCss(table.font, table.size === undefined ? undefined : parseFloat(table.size)).join('; '));
+    if (table?.font || table?.size) {
+      const { token, tag, font, size } = table;
+      if (tag) {
+        const { content } = token;
+        const own = tableTagFont(content.slice(tag.start, tag.end));
+        // Before one it has with no value to read, as a browser reads the first
+        const attributes = (font && !own.font ? ' data-font="' + escapeHtmlText(font) + '"' : '')
+          + (size && !own.size ? ' data-font-size="' + size + '"' : '');
+        const at = tag.start + '<table'.length;
+        token.content = content.slice(0, at) + attributes + content.slice(at);
+      } else token.attrSet('style', fontCss(font, size).join('; '));
     }
     table = undefined;
   };
   for (let i = tokens.length - 1; i >= 0; i--) {
     const token = tokens[i];
-    const comment = token.type === 'html_block' ? token.content.trim() : '';
-    if (!comment.startsWith('<!--')) {
+    const first = token.type === 'html_block' ? firstTable(token.content) : undefined;
+    if (first !== 'comments') {
       finish();
-      if (token.type === 'table_open' || /^<table(?=[\s>])/i.test(comment)) table = { token };
+      if (token.type === 'table_open' || first) table = { token, tag: first };
     } else if (table) {
-      const size = TABLE_FONT_SIZE_RE.exec(comment)?.[1];
+      const comment = token.content.trim();
+      const size = parseFloat(TABLE_FONT_SIZE_RE.exec(comment)?.[1] ?? '');
       const font = TABLE_FONT_RE.exec(comment)?.[1].trim();
-      if (size && parseFloat(size) > 0) table.size ??= size;
+      if (Number.isFinite(size) && size > 0) table.size ??= size;
       else if (font && font.length <= MAX_NAME_LENGTH) table.font ??= font;
     }
   }
@@ -222,8 +249,8 @@ function tableFontsRule({ tokens }: StateCore): void {
 
 /** A raw HTML table's tag with its data-font and data-font-size as its style */
 function styledTable(tag: string): string {
-  const size = Number(/^\d+(?:\.\d+)?/.exec(htmlAttribute(tag, 'data-font-size')?.value.trim() ?? '')?.[0]);
-  const css = fontCss(htmlAttribute(tag, 'data-font')?.value.trim().replace(/\s+/g, ' '), size > 0 ? size : undefined);
+  const { font, size } = tableTagFont(tag);
+  const css = fontCss(font, size);
   if (!css.length) return tag;
   const style = htmlAttribute(tag, 'style');
   // What its own style sets holds
@@ -246,7 +273,7 @@ function pageHtml(html: string, images: PageImages): string {
     let text = html.slice(at, piece.end);
     at = piece.end;
     if (piece.kind === 'comment' || piece.kind === 'tag' && /^<(?:meta|base|link)(?=[\s/>])/i.test(text)) continue;
-    if (piece.kind === 'tag' && /^<table(?=[\s/>])/i.test(text)) text = styledTable(text);
+    if (piece.kind === 'tag' && isTableTag(text)) text = styledTable(text);
     const isImage = piece.kind === 'tag' && /^<img(?=[\s/>])/i.test(text);
     // Its other sizes' files, which a browser would show in place of src
     const others = isImage ? htmlAttribute(text, 'srcset') : undefined;
@@ -460,7 +487,7 @@ function titleBlockHtml(settings: Frontmatter): string {
   // A blank one shows nothing, but counts, as in Word
   const lines = settings.title!.map((line, i) => ({ line, css: titleLineCss(settings, i).join('; ') })).filter(({ line }) => line.trim());
   return '<h1 class="title">' + (lines[0].css
-    ? lines.map(({ line, css }) => '<span style="' + escapeHtmlText(css) + '">' + titleHtml(line) + '</span>').join('\n')
+    ? lines.map(({ line, css }) => '<span style="display: block; ' + escapeHtmlText(css) + '">' + titleHtml(line) + '</span>').join('\n')
     : lines.map(({ line }) => titleHtml(line)).join('<br>\n')) + '</h1>\n';
 }
 
