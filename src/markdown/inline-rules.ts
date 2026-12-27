@@ -46,6 +46,10 @@ function pushLink(state: StateInline, href: string, address: string, markup: str
   open.info = close.info = 'auto';
 }
 
+// For each state's text, the end of the last bare URL no link can have. Each
+// URL in it has no link either, and would be read to the same end again.
+const refusedUrls = new WeakMap<StateInline, { src: string; end: number }>();
+
 /** A bare URL, at the :// after its scheme, which is text so far. Here
  *  rather than among the text's tokens (see core-rules.ts), so that its _ or *
  *  is no emphasis. Not in a link's label, where one is no link, and the label's
@@ -58,6 +62,8 @@ const linkify: RuleInline = (state, silent) => {
   // after an escape or a token, as in {++https://a.org++}.
   const scheme = /(?:^|[^a-z0-9.+-])(https?|ftp)$/i.exec(src.slice(pos - Math.min(state.pending.length, 6), pos))?.[1];
   if (!scheme) return false;
+  const refused = refusedUrls.get(state);
+  if (refused?.src === src && pos < refused.end) return false;
   const link = md.linkify.matchAtStart(src, pos - scheme.length, state);
   if (!link) return false;
   // The *s at its end may end emphasis around it
@@ -65,7 +71,10 @@ const linkify: RuleInline = (state, silent) => {
   while (link.url[length - 1] === '*') length--;
   const url = link.url.slice(0, length);
   const href = md.normalizeLink(url);
-  if (!md.validateLink(href)) return false;
+  if (!md.validateLink(href)) {
+    refusedUrls.set(state, { src, end: pos - scheme.length + length });
+    return false;
+  }
   state.pending = state.pending.slice(0, -scheme.length);
   pushLink(state, href, url, 'linkify');
   state.pos += length - scheme.length;

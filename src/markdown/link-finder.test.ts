@@ -71,6 +71,7 @@ describe('bare addresses', () => {
     ['mailto:s in one name', n => 'mailto:a;'.repeat(n)],
     ['mailto:s in the name of a host that has no end', n => 'mailto:a;'.repeat(n) + '@' + 'a.'.repeat(n) + '-'],
     ['URLs with a name after them that no address has', n => 'mailto:x@y,foo@invalid '.repeat(n)],
+    ['URLs with an address right after them', n => 'mailto:a@b,c@d.org '.repeat(n)],
   ])('are found in %s in time linear in the text', (_name, repeat) => {
     expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => new LinkFinder().match(given)); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
   }, 60_000);

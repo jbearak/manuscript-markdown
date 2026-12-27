@@ -289,7 +289,10 @@ class Search {
   all(): BareLink[] {
     const links: BareLink[] = [];
     let url = this.nextUrl(0);
-    let email = this.nextEmail(0);
+    // The first found by a search of the text ahead, apart from one right at a
+    // link's end, as undefined says there's none ahead to search for again
+    let ahead = this.nextEmail(0);
+    let email = ahead;
     while (url || email) {
       const link = !url || email && (email.index < url.index || email.index === url.index && email.lastIndex > url.lastIndex) ? email! : url;
       links.push(link);
@@ -298,7 +301,8 @@ class Search {
       // A word starts at a link's end too, where the search before had none,
       // as at the comma of mailto:a@b.com,c@d.com. No URL is missed so, as a
       // letter only comes after another URL, which is searched after anyway.
-      email = this.emailAt(start) ?? (email && email.index < start ? this.nextEmail(start) : email);
+      if (ahead && ahead.index < start) ahead = this.nextEmail(start);
+      email = this.emailAt(start) ?? ahead;
     }
     return links;
   }

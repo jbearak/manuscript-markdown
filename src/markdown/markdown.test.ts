@@ -126,3 +126,9 @@ test.each<[string, (n: number) => string, number?]>([
 test.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdownIt({ html: true }).use(readAsExport)]])('%s reads a tag whose attributes no-break spaces part in time linear in the text', (_name, md) => {
   expect(growthOverSixteenfold(n => { const given = '<a ' + 'x=a\u00a0b '.repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
 }, 60_000);
+
+test('reads the URLs in one no link can have in time linear in the text', () => {
+  const md = new Markdown({ linkify: true });
+  md.validateLink = () => false;
+  expect(growthOverSixteenfold(n => { const given = 'http://a/'.repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
+}, 60_000);
