@@ -179,8 +179,8 @@ export class WordCountController {
     return isTextDocument(document);
   }
 
-  private count(text: string): number {
-    return this.acceptChanges ? countAcceptedWords(text) : countWords(text);
+  private count(text: string, addedBlockEnds?: number[]): number {
+    return this.acceptChanges ? countAcceptedWords(text, addedBlockEnds) : countWords(text, addedBlockEnds);
   }
 
   /** An edit, a discarded draft or a file change can change the paper's
@@ -226,7 +226,7 @@ export class WordCountController {
       return kept.words;
     }
     let text = document.getText();
-    let addedBlockEnds = 0;
+    let addedBlockEnds: number[] | undefined;
     let sections: Sections | undefined;
     if (isMarkdownLanguageId(document.languageId) && document.uri.scheme === 'file' && HAS_EMBED.test(text)) {
       const resolver = this.embedFiles.resolver;
@@ -256,12 +256,12 @@ export class WordCountController {
         },
       }, document.uri.fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
       text = paper.output;
-      // Each generated fence or HTML closer is one whitespace-delimited
-      // word. Keep it for parsing changes in the next file, then discount it.
-      addedBlockEnds = paper.addedBlockEnds.length;
+      // Keep each generated fence or HTML closer for parsing the next file,
+      // but don't count it.
+      addedBlockEnds = paper.addedBlockEnds;
     }
     this.watchSections(sections);
-    const words = this.count(text) - addedBlockEnds;
+    const words = this.count(text, addedBlockEnds);
     this.documentCount = { document, version: document.version, acceptChanges: this.acceptChanges, words, sections };
     return words;
   }
@@ -294,11 +294,11 @@ export class WordCountController {
     // Get selections from editor
     const selections = editor.selections;
 
-    // Use the entire document when no text is selected, else all selected
-    // text joined with spaces
+    // Use the entire document when no text is selected, else each selection
+    // on its own, as a table is one only from the start of a line
     const wordCount = selections.every(selection => selection.isEmpty)
       ? this.countDocument(editor.document)
-      : this.count(selections.map(selection => editor.document.getText(selection)).join(' '));
+      : selections.reduce((words, selection) => words + this.count(editor.document.getText(selection)), 0);
 
     this.statusBarItem.text = wordCountText(wordCount, this.acceptChanges);
     this.statusBarItem.tooltip = this.acceptChanges

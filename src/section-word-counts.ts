@@ -2,10 +2,11 @@
 // status bar counts them (see countAcceptedWords in word-tally.ts), overall
 // and under each heading.
 import { preprocessBlocks } from './block-preprocess';
+import { computeLineStarts } from './code-regions';
 import { type EmbedResolver, preprocessEmbedsTracked } from './embed-preprocess';
 import { throughLines, withEnd } from './line-map';
 import { blocksIn, citationTextParser, extractFootnoteDefinitions } from './md-to-docx-parse';
-import { acceptedText, countWordsBetween } from './word-tally';
+import { countedText } from './word-tally';
 
 export interface SectionWords {
   /** The heading's text, or undefined for what's before the first */
@@ -39,18 +40,8 @@ function headingsOf(accepted: string): Array<{ line: number; level: number; head
 
 export function sectionWordCounts(markdown: string, documentPath: string, resolver: EmbedResolver): { total: number; sections: SectionWords[]; warnings: string[] } {
   const paper = preprocessEmbedsTracked(markdown, resolver, documentPath, 0, { wordCount: 'accepted' });
-  const { accepted, offsetOf } = acceptedText(paper.output);
-  const lineStarts = (text: string) => {
-    const starts = [0];
-    for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) starts.push(at + 1);
-    return starts;
-  };
-  // Each line that closes a file's block, one word that isn't the paper's
-  const written = lineStarts(paper.output);
-  const added = paper.addedBlockEnds.map(line => offsetOf(written[line])).filter(offset => offset !== -1);
-  const wordsIn = (from: number, to: number) => countWordsBetween(accepted, from, to) - added.filter(at => at >= from && at < to).length;
-
-  const starts = lineStarts(accepted);
+  const { text: accepted, words: wordsIn } = countedText(paper.output, true, paper.addedBlockEnds);
+  const starts = computeLineStarts(accepted);
   const headings = headingsOf(accepted).map(heading => ({ ...heading, from: starts[heading.line] }));
   const sections: SectionWords[] = [];
   const before = wordsIn(0, headings[0]?.from ?? accepted.length);

@@ -1,0 +1,143 @@
+// The parts of a paper that a word count leaves out (see word-tally.ts):
+// tables, whatever their format, with the directives of embedded ones, and
+// figures and captions. What is one is what export reads as one, from its
+// own block parser and readers. A figure is its image, whose alt text is its
+// caption, with its path and attributes, and so is an image without a
+// caption, whose alt text Word shows nowhere in the text.
+//
+// The status bar counts again after edits, so a text that can hold none of
+// these is not parsed, and only paragraphs with an image in them are read
+// inside.
+
+import { preprocessBlocks } from './block-preprocess';
+import { captionOptions, nextIndexFinder, parseAttributeBlock, tableCaptionSource } from './captions';
+import { computeLineStarts, inlineLines, mergeRegions, type CodeRegion } from './code-regions';
+import { documentEmbeds, isMarkdownEmbed } from './embed-preprocess';
+import type { Frontmatter } from './frontmatter';
+import { htmlBlockKind } from './html-blocks';
+import { noteLinks, readDocumentParts } from './lsp/notes-as-text';
+import { blocksIn, citationTextParser } from './md-to-docx-parse';
+import { isMermaidInfo } from './mermaid/info';
+import { styleFence } from './style-fence';
+
+/** What a text with a part to leave out holds: a pipe, a grid's border or
+ *  a diagram's %%| option, HTML's table or image, an image, a table's
+ *  caption's label, a style block or an embed */
+const MAY_LEAVE_OUT = /\||<table|<img|!\[|\{#tbl-|style:|embed:|include/i;
+/** The styles a caption with a number typed by hand has (see "Figure and
+ *  table captions in a working draft" in docs/specification.md) */
+const CAPTION_STYLES = ['figure-caption', 'figured-caption', 'table-caption'];
+
+/** The images in a paragraph's text, each with the attributes after it, as
+ *  offsets of `content`. It goes into links, highlights and changes, but
+ *  not code, equations or HTML, as export's inline parser skips each. */
+function imagesIn(content: string, env: object): CodeRegion[] {
+  const md = citationTextParser();
+  const state = new md.inline.State(content, md, env, []);
+  const next = nextIndexFinder(content);
+  const images: CodeRegion[] = [];
+  while (state.pos < state.posMax) {
+    const start = state.pos;
+    const isImage = content.startsWith('![', start);
+    if (!isImage && !'\\`$<'.includes(content[start])) {
+      state.pos++;
+      continue;
+    }
+    md.inline.skipToken(state);
+    if (isImage ? state.pos === start + 1 : !/^<img\s/i.test(content.slice(start, start + 5))) continue;
+    if (isImage && content[state.pos] === '{') {
+      const close = next('}', state.pos), open = next('{', state.pos + 1);
+      if (close > 0 && !(open > 0 && open < close) && parseAttributeBlock(content.slice(state.pos + 1, close))) state.pos = close + 1;
+    }
+    images.push({ start, end: state.pos });
+  }
+  return images;
+}
+
+/** The parts of `text`, Markdown without its frontmatter, `metadata`, whose
+ *  line ends are \n alone, that a word count leaves out, sorted */
+export function uncountedRegions(text: string, metadata: () => Frontmatter | undefined): CodeRegion[] {
+  if (!MAY_LEAVE_OUT.test(text)) return [];
+  const regions: CodeRegion[] = [];
+  let styles: Set<string> | undefined;
+  const isCaptionStyle = (style: string) => {
+    if (!styles) {
+      const { figCapStyle, tblCapStyle } = captionOptions(metadata());
+      styles = new Set([...CAPTION_STYLES, figCapStyle, tblCapStyle].filter(name => name !== undefined));
+    }
+    return styles.has(style);
+  };
+  let documentLinks: Record<string, unknown> | undefined;
+  readDocumentParts(text, (source, offset, inNote) => {
+    const blocks = preprocessBlocks(source, inNote);
+    const env: { references?: Record<string, unknown> } = {};
+    const tokens = blocksIn(blocks.output, env);
+    if (inNote) env.references = noteLinks(env.references, documentLinks);
+    else documentLinks = env.references;
+    const starts = computeLineStarts(source), parsedStarts = computeLineStarts(blocks.output);
+    const leaveOut = (start: number, end: number) => { if (end > start) regions.push({ start: offset(start), end: offset(end - 1) + 1 }); };
+    /** Leave out lines `from` to before `to` of those the parser read */
+    const leaveOutLines = (from: number, to: number) => {
+      // A grid table's placeholder and the blank line after it, all of which
+      // come from the table's first line
+      while (to < blocks.lines.length && blocks.lines[to] === blocks.lines[from]) to++;
+      leaveOut(starts[blocks.lines[from]], starts[blocks.lines[to]] ?? source.length);
+    };
+    // The first line of an open style block that is a caption
+    let caption: number | undefined;
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (!token.map) continue;
+      const [from, to] = token.map;
+      if (token.type === 'table_open') {
+        leaveOutLines(from, to);
+        while (tokens[i].type !== 'table_close') i++;
+      } else if (token.type === 'html_block') {
+        const fence = styleFence(token.content);
+        if (fence?.kind === 'open') caption = isCaptionStyle(fence.style) ? from : undefined;
+        else if (fence?.kind === 'close') {
+          if (caption !== undefined) leaveOutLines(caption, to);
+          caption = undefined;
+        } else if (fence ? isCaptionStyle(fence.style) : ['tables', 'grid', 'image'].includes(htmlBlockKind(token.content))) leaveOutLines(from, to);
+      } else if (token.type === 'fence' && isMermaidInfo(token.info)) {
+        // Its caption is among the options its code starts with (see
+        // mermaid/cell-options.ts), as an image's attributes
+        const code = token.content.split('\n');
+        let options = 0;
+        while (/^[ \t]*%%\|/.test(code[options] ?? '')) options++;
+        if (options) leaveOutLines(from + 1, from + 1 + options);
+      } else if (token.type === 'inline') {
+        const { content } = token;
+        if (tokens[i - 1].type === 'paragraph_open' && tableCaptionSource(content)) leaveOutLines(from, to);
+        else if (/!\[|<img\s/i.test(content)) {
+          const lines = inlineLines(token, blocks.output, parsedStarts);
+          let searched = parsedStarts[from];
+          for (const { start, end } of imagesIn(content, env)) {
+            const at = (index: number) => {
+              let k = lines!.length - 1;
+              while (lines![k].content > index) k--;
+              return starts[blocks.lines[from + k]] + lines![k].source - parsedStarts[from + k] + index - lines![k].content;
+            };
+            if (lines) {
+              leaveOut(at(start), at(end - 1) + 1);
+              continue;
+            }
+            // As in a heading with #s after it
+            const found = blocks.output.indexOf(content.slice(start, end), searched);
+            if (found < 0 || found >= (parsedStarts[to] ?? blocks.output.length)) continue;
+            searched = found + end - start;
+            const inSource = starts[blocks.lines[from]] + found - parsedStarts[from];
+            leaveOut(inSource, inSource + end - start);
+          }
+        }
+      }
+    }
+  });
+  // The tables of a data file, whose directive is all the text has of them
+  const embeds = documentEmbeds(text).filter(embed => !isMarkdownEmbed(embed.directive));
+  if (embeds.length) {
+    const starts = computeLineStarts(text);
+    for (const { line, startCol, source } of embeds) regions.push({ start: starts[line] + startCol, end: starts[line] + startCol + source.length });
+  }
+  return mergeRegions(regions);
+}

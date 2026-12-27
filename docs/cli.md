@@ -105,7 +105,15 @@ Prints the number of words in the whole paper, then in each section, and writes 
 
 The count accepts every [tracked change](criticmarkup.md) and leaves out reviewers' comments (`{>>like this<<}`) and frontmatter. A section's number includes its heading and its subsections. Sections in [included files](guides/research-paper.md#writing-a-paper-in-separate-files) count where the paper includes them.
 
-The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md). It counts the Markdown as written, so footnotes, the text and column marks of tables, code and HTML comments (`<!-- like this -->`) all count. An inline value counts as its shortcode, and an embedded table as its directive. Word's own count can differ.
+It also leaves out
+
+- **Tables**, whether pipe, grid, HTML or [embedded](embedded-tables.md).
+- **Figures**, with their captions. An image's alt text doesn't count, even without a figure label. In a [Mermaid diagram](specification.md#diagram-captions), the option lines that hold the caption don't count, but the diagram's code does.
+- **Table captions**, as in `: Rates by region {#tbl-rates}`, and [captions you number yourself](specification.md#figure-and-table-captions-in-a-working-draft) in a `figure-caption` or `table-caption` style block.
+
+A shortcode, such as `{{< var age.estimate digits=1 >}}`, counts as one word. Everything else counts as written, including footnotes, code and HTML comments (`<!-- like this -->`). Word's own count can differ.
+
+The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md).
 
 With a `.docx`, the command counts the Markdown that import would create, so you can check a coauthor's copy without converting it. Import puts footnotes at the end, so they count in the last section.
 

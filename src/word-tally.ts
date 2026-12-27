@@ -1,19 +1,22 @@
 import { criticSpanStarts } from './critic-markup';
-import { frontmatterRange } from './frontmatter';
-import { type CriticSpan, criticSpanAt } from './inline-syntax';
+import { type CodeRegion, mergeRegions } from './code-regions';
+import { frontmatterRange, parseFrontmatter } from './frontmatter';
+import { type CriticSpan, criticSpanAt, shortcodeEnd } from './inline-syntax';
 import { isEscapedAt } from './math-delimiters';
 import { normalizeNewlines } from './newlines';
+import { uncountedRegions } from './uncounted-text';
 
 // How words are counted, for the status bar (wordcount.ts) and the CLI's
 // --word-count (section-word-counts.ts), which hold no count of their own.
 
-// The count as written reads each character once and allocates nothing, as
-// the status bar counts the whole document again after each edit: the
-// split(/\s+/) it was counted with made an array of every word. The count
-// with changes accepted reads no CriticMarkup of its own: the spans are
-// those preprocessing reads for the preview and Word export (see
-// criticSpanStarts), each read with criticSpanAt (see inline-syntax.ts), and
-// a text with no opener costs one more regex test.
+// A count is of a text's words below its frontmatter, but those of tables,
+// figures and captions (see uncounted-text.ts), and a shortcode, as
+// {{< var n digits=1 >}}, is one word. The status bar counts the whole
+// document again after each edit, so a text that can hold no such part isn't
+// parsed. The count with changes accepted reads no CriticMarkup of its own:
+// the spans are those preprocessing reads for the preview and Word export
+// (see criticSpanStarts), each read with criticSpanAt (see inline-syntax.ts),
+// and a text with no opener costs one more regex test.
 
 /** Whether `c` is a character /\s/ matches */
 function isSpace(c: number): boolean {
@@ -23,26 +26,66 @@ function isSpace(c: number): boolean {
     || c === 0x2029 || c === 0x202F || c === 0x205F || c === 0x3000 || c === 0xFEFF;
 }
 
-/** A count of words over pieces of text read in order, as if joined: a word
- *  that runs to a piece's end goes on into the next, as foo{--x--}bar is
- *  one word once the deletion is accepted */
-interface Tally {
-  words: number;
-  inWord: boolean;
-  /** The pieces read, where the text they join to is wanted too: `from` is
-   *  where one was, or absent for a paragraph's break the count puts in */
-  pieces?: Array<{ text: string; from?: number }>;
+/** The number of words in `text` from `from` to `to`, a shortcode one word,
+ *  but none of those in `out`, sorted: a word goes on past one, as text with
+ *  no image between its ends */
+function wordsIn(text: string, from: number, to: number, out: readonly CodeRegion[]): number {
+  let words = 0;
+  let inWord = false;
+  // The first region that ends past `from`
+  let next = 0;
+  for (let hi = out.length; next < hi;) {
+    const mid = (next + hi) >>> 1;
+    if (out[mid].end <= from) next = mid + 1;
+    else hi = mid;
+  }
+  for (let i = from; i < to; i++) {
+    if (i >= (out[next]?.start ?? to)) {
+      i = out[next++].end - 1;
+      continue;
+    }
+    const c = text.charCodeAt(i);
+    if (isSpace(c)) {
+      inWord = false;
+      continue;
+    }
+    if (!inWord) { inWord = true; words++; }
+    if (c === 0x7B /* { */) i = (shortcodeEnd(text, i, to) ?? i + 1) - 1;
+  }
+  return words;
 }
 
-function tally(text: string, from: number, to: number, t: Tally): void {
-  let { words, inWord } = t;
-  for (let i = from; i < to; i++) {
-    if (isSpace(text.charCodeAt(i))) inWord = false;
-    else if (!inWord) { inWord = true; words++; }
+/** A text whose words are counted: below its frontmatter, with \n line ends
+ *  and, for a count with changes accepted, as it reads with them accepted
+ *  and comments out */
+export interface CountedText {
+  text: string;
+  /** Its words from `from` to `to`, offsets of `text` */
+  words(from?: number, to?: number): number;
+}
+
+/** The text of Markdown `written` that is counted, with changes `accepted`
+ *  or as written. The lines `added`, which closed an included file's block
+ *  and aren't the paper's, are left out: lines of `written`, whose line ends
+ *  are \n alone where there are any. */
+export function countedText(written: string, accepted: boolean, added: readonly number[] = []): CountedText {
+  const bodyStart = frontmatterRange(written)?.bodyStart ?? 0;
+  const body = normalizeNewlines(bodyStart > 0 ? written.slice(bodyStart) : written);
+  const pieces = accepted ? acceptedPieces(body) : [{ text: body, from: 0 }];
+  const text = pieces.map(piece => piece.text).join('');
+  const out = uncountedRegions(text, () => bodyStart > 0 ? parseFrontmatter(written).metadata : undefined);
+  if (added.length) {
+    const starts = [0];
+    for (let at = written.indexOf('\n'); at !== -1; at = written.indexOf('\n', at + 1)) starts.push(at + 1);
+    for (const line of added) {
+      const start = offsetIn(pieces, starts[line] - bodyStart);
+      if (start === -1) continue;
+      const end = text.indexOf('\n', start);
+      out.push({ start, end: end === -1 ? text.length : end });
+    }
   }
-  if (t.pieces && to > from) t.pieces.push({ text: text.slice(from, to), from });
-  t.words = words;
-  t.inWord = inWord;
+  const regions = mergeRegions(out);
+  return { text, words: (from = 0, to = text.length) => wordsIn(text, from, to, regions) };
 }
 
 /**
@@ -52,9 +95,11 @@ function tally(text: string, from: number, to: number, t: Tally): void {
  * whitespace boundaries (spaces, tabs, newlines). Consecutive whitespace
  * characters are treated as a single separator. Leading and trailing
  * whitespace is excluded from the count. A YAML frontmatter block at the
- * start is left out.
+ * start is left out, as are tables, figures and captions, and a shortcode
+ * is one word.
  *
  * @param text - The text string to count words in
+ * @param added - Lines of it that closed an included file's block
  * @returns The number of words in the text
  *
  * @example
@@ -63,11 +108,32 @@ function tally(text: string, from: number, to: number, t: Tally): void {
  * countWords("  hello  ") // returns 1 (leading/trailing whitespace ignored)
  * countWords("") // returns 0
  * countWords("hello-world") // returns 1 (hyphenated words count as one)
+ * countWords("{{< var n digits=1 >}}") // returns 1
  */
-export function countWords(text: string): number {
-  const t: Tally = { words: 0, inWord: false };
-  tally(text, frontmatterRange(text)?.bodyStart ?? 0, text.length, t);
-  return t.words;
+export function countWords(text: string, added?: readonly number[]): number {
+  return countedText(text, false, added).words();
+}
+
+/** The pieces of a text that a count reads, in order, as if joined: a word
+ *  that runs to a piece's end goes on into the next, as foo{--x--}bar is
+ *  one word once the deletion is accepted. `from` is where a piece was, or
+ *  absent for a paragraph's break the count puts in. */
+type Pieces = Array<{ text: string; from?: number }>;
+
+function keep(text: string, from: number, to: number, pieces: Pieces): void {
+  if (to > from) pieces.push({ text: text.slice(from, to), from });
+}
+
+/** Where the character at `offset` of the text `pieces` are from is in the
+ *  text they join to, or -1 where it was left out */
+function offsetIn(pieces: Pieces, offset: number): number {
+  let at = 0;
+  for (const { text, from } of pieces) {
+    const within = from === undefined ? -1 : offset - from;
+    if (within >= 0 && within < text.length) return at + within;
+    at += text.length;
+  }
+  return -1;
 }
 
 /** The markdown's state for criticSpanAt, one for the whole count, as its
@@ -75,8 +141,8 @@ export function countWords(text: string): number {
  *  a span's text is read with posMax at its end */
 type SpanState = { src: string; posMax: number };
 
-/** Tally the words of `span` as they read with it accepted */
-function tallySpan(state: SpanState, span: CriticSpan, t: Tally): void {
+/** Keep the text of `span` as it reads with it accepted */
+function keepSpan(state: SpanState, span: CriticSpan, pieces: Pieces): void {
   if (span.kind === 'range_start' || span.kind === 'range_end') return;
   const text = state.src;
   // An opener at a line's end starts a new paragraph, as preprocessing moves
@@ -84,16 +150,15 @@ function tallySpan(state: SpanState, span: CriticSpan, t: Tally): void {
   // for a span of the line end alone
   const opener = span.kind === 'comment' && span.id !== undefined ? -1 : text.charCodeAt(span.contentStart);
   if (opener === 0x0A /* \n */ && text.slice(span.contentStart, span.contentEnd).trim() !== '') {
-    t.inWord = false;
-    t.pieces?.push({ text: '\n\n' });
+    pieces.push({ text: '\n\n' });
   }
   switch (span.kind) {
     case 'addition':
     case 'highlight':
-      tallySpanText(state, span.contentStart, span.contentEnd, t);
+      keepSpanText(state, span.contentStart, span.contentEnd, pieces);
       break;
     case 'substitution':
-      tallySpanText(state, span.separator + 2, span.contentEnd, t);
+      keepSpanText(state, span.separator + 2, span.contentEnd, pieces);
       break;
     // A deletion and a comment leave no words
   }
@@ -125,10 +190,10 @@ function firstFrom(starts: readonly number[] | undefined, from: number): number 
   return lo < starts.length ? starts[lo] : -1;
 }
 
-/** Tally the words of a span's text from `from` to `to`, read on its own, as
- *  the preview reads it: a code span closed in it, or a { after a
+/** Keep a span's text from `from` to `to`, read on its own, as the
+ *  preview reads it: a code span closed in it, or a { after a
  *  backslash, is text, and the CriticMarkup in it is read as in a span */
-function tallySpanText(state: SpanState, from: number, to: number, t: Tally): void {
+function keepSpanText(state: SpanState, from: number, to: number, pieces: Pieces): void {
   const text = state.src;
   let runs: Map<number, number[]> | undefined;
   let pos = from;
@@ -151,23 +216,15 @@ function tallySpanText(state: SpanState, from: number, to: number, t: Tally): vo
       state.posMax = to;
       const span = criticSpanAt(state, i);
       if (span && span.kind !== 'range_start' && span.kind !== 'range_end') {
-        tally(text, pos, i, t);
-        tallySpan(state, span, t);
+        keep(text, pos, i, pieces);
+        keepSpan(state, span, pieces);
         pos = i = span.end;
         continue;
       }
     }
     i++;
   }
-  tally(text, pos, to, t);
-}
-
-/** The number of words in `text` from `from` to `to`, with none of it read
- *  as frontmatter */
-export function countWordsBetween(text: string, from: number, to: number): number {
-  const t: Tally = { words: 0, inWord: false };
-  tally(text, from, to, t);
-  return t.words;
+  keep(text, pos, to, pieces);
 }
 
 /**
@@ -187,47 +244,24 @@ export function countWordsBetween(text: string, from: number, to: number): numbe
  * one after a backtick that pairs with another past a span or a blank
  * line, which is a change there, is read here as code.
  */
-export function countAcceptedWords(text: string): number {
-  return tallyAccepted(text, { words: 0, inWord: false }).words;
+export function countAcceptedWords(text: string, added?: readonly number[]): number {
+  return countedText(text, true, added).words();
 }
 
-/** Markdown `text` below its frontmatter as countAcceptedWords reads it, with
- *  every change accepted and comments out, and where the character at an
- *  offset of `text`, whose line ends are \n alone, is in it, or -1 where it
- *  was left out */
-export function acceptedText(text: string): { accepted: string; offsetOf(offset: number): number } {
-  const bodyStart = frontmatterRange(text)?.bodyStart ?? 0;
-  const pieces: NonNullable<Tally['pieces']> = [];
-  tallyAccepted(text, { words: 0, inWord: false, pieces });
-  return {
-    accepted: pieces.map(piece => piece.text).join(''),
-    offsetOf(offset) {
-      let at = 0;
-      for (const { text: piece, from } of pieces) {
-        const within = from === undefined ? -1 : offset - bodyStart - from;
-        if (within >= 0 && within < piece.length) return at + within;
-        at += piece.length;
-      }
-      return -1;
-    },
-  };
-}
-
-function tallyAccepted(text: string, t: Tally): Tally {
-  const from = frontmatterRange(text)?.bodyStart ?? 0;
-  let body = from > 0 ? text.slice(from) : text;
-  // Preprocessing reads \n line ends alone; a \r\n is as much a space
-  body = normalizeNewlines(body);
+/** `body`, Markdown with \n line ends, as preprocessing reads, and without
+ *  its frontmatter, with its changes accepted (see countAcceptedWords) */
+function acceptedPieces(body: string): Pieces {
+  const pieces: Pieces = [];
   const state: SpanState = { src: body, posMax: body.length };
   let pos = 0;
   for (const start of criticSpanStarts(body)) {
     state.posMax = body.length;
     const span = criticSpanAt(state, start);
     if (!span || start < pos) continue;
-    tally(body, pos, start, t);
-    tallySpan(state, span, t);
+    keep(body, pos, start, pieces);
+    keepSpan(state, span, pieces);
     pos = span.end;
   }
-  tally(body, pos, body.length, t);
-  return t;
+  keep(body, pos, body.length, pieces);
+  return pieces;
 }
