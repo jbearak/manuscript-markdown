@@ -621,11 +621,12 @@ export function citationTextParser(): MarkdownIt {
 }
 
 /** The blocks that parser reads in `text`, but not what's in them, whose
- *  read can take far longer, as time in the square of a paragraph */
-export function blocksIn(text: string): Token[] {
+ *  read can take far longer, as time in the square of a paragraph. Its link
+ *  definitions go in `env`. */
+export function blocksIn(text: string, env: { references?: Record<string, unknown> } = {}): Token[] {
   const md = citationTextParser(), tokens: Token[] = [];
   // As its parse starts
-  md.block.parse(normalizeNewlines(text).replace(/\0/g, '\uFFFD'), md, {}, tokens);
+  md.block.parse(normalizeNewlines(text).replace(/\0/g, '\uFFFD'), md, env, tokens);
   return tokens;
 }
 

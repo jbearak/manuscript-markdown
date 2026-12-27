@@ -393,6 +393,15 @@ function shortcodeClose(src: string, start: number, max: number): { close: numbe
   return { close: -1, stop: limit, limit };
 }
 
+/** The end of the shortcode of any name at `start`, before `max`, or
+ *  undefined where its line doesn't close one, for a count of words, which
+ *  counts one as a word (see word-tally.ts) */
+export function shortcodeEnd(src: string, start: number, max = src.length): number | undefined {
+  if (!src.startsWith('{{<', start)) return undefined;
+  const { close } = shortcodeClose(src, start, max);
+  return close < 0 ? undefined : close + 3;
+}
+
 /** What Quarto's include shortcode, all of `text`, as
  *  `{{< include methods.md >}}`, has after its name, and where that starts,
  *  or undefined where `text` isn't one. parseEmbedDirective reads it. */

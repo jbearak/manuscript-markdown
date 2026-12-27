@@ -566,7 +566,7 @@ export function computeMarkdownRegions(text: string, options?: MarkdownRegionOpt
 /** Where each line of an inline token's text starts, in the text and in
  *  `text`, from its map's lines, or null where a line of it isn't the end
  *  of its line in `text`, as where markdown-it cut a tab in an indent */
-function inlineLines(token: Token, text: string, lineStarts: number[]): Array<{ content: number; source: number }> | null {
+export function inlineLines(token: Token, text: string, lineStarts: number[]): Array<{ content: number; source: number }> | null {
 	const contentLines = token.content.split('\n');
 	const lines: Array<{ content: number; source: number }> = [];
 	let content = 0;
