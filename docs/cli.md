@@ -86,6 +86,29 @@ manuscript-markdown paper.md --output out/paper.pdf
 
 Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out as pages as Word lays it out. `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
 
+### Word counts
+
+```sh
+manuscript-markdown paper.md --word-count
+```
+
+Prints the number of words in the whole paper, then in each section, and writes no files.
+
+```text
+4210  Total
+ 250  (before the first heading)
+1460  Methods
+ 620    Data
+ 790    Analysis
+2500  Results
+```
+
+The count accepts every [tracked change](criticmarkup.md) and leaves out comments and frontmatter. A section's number includes its heading and its subsections. Sections in [included files](guides/research-paper.md#writing-a-paper-in-separate-files) count where the paper includes them.
+
+The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md). It counts the Markdown as written, so footnotes, the text and column marks of tables, and code all count. An inline value counts as its shortcode, and an embedded table as its directive. Word's own count can differ.
+
+With a `.docx`, the command counts the Markdown that import would create, so you can check a coauthor's copy without converting it.
+
 ### Files outside the project
 
 A paper can use images, tables, sections and values files from its own folder, the Git, Quarto or RStudio project it's in, and the folder you run the CLI in. Export leaves out any other and warns (see [Files a paper can use](specification.md#files-a-paper-can-use)). To allow another folder, add `--root`, once for each.
@@ -124,6 +147,7 @@ Export options apply to Word and PDF. For the table width limits, see [format se
 | `--colors <scheme>` | Export | Alert colors, `GitHub` or `Guttmacher` | `Guttmacher` |
 | `--to md` | Export | Write `name.resolved.md` with each [value](values.md#quarto-and-other-tools), included section and included table filled in, for other tools. It's written even with value warnings: a value with a warning is still filled in where it has text, and only one that can't be read stays as its shortcode; add `--strict` to write nothing then | — |
 | `--check <docx>` | Export | List the values in a .docx that differ from what the values files give now, each with [the sentence it's in](values.md#staying-current), and fail if any does | — |
+| `--word-count` | both | Print the [number of words](#word-counts), overall and by section, with tracked changes accepted. Converts nothing | `false` |
 | `--strict` | Export | Stop, writing nothing, while any [value](values.md#typos) has a warning, as `value-strict: true` does. Each value's warning names its place, as `paper.md:12:5:`, or `sections/methods.md:3:10:` for one in an included section | `false` |
 | `--read-rds` | both | Read `.rds` [values files](values.md#from-an-rds-file) and [embedded tables](embedded-tables.md#r-rds) by running your own `Rscript`, from your `PATH` or where R's installers put it. Needs R 4.4.0 or later, or an older one with its fix for .rds files. Only for files you trust, as opening one can run code it holds | `false` |
 | `--help` | both | Show help message | — |

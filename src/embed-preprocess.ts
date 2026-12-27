@@ -457,8 +457,8 @@ const TABLE_START = /^<table(?=[\s>]|$)/i;
  */
 export interface PreprocessEmbedsResult {
   output: string;
-  /** Closing lines added to keep unfinished blocks inside their own files. */
-  addedBlockEnds: number;
+  /** The lines of `output` added to close unfinished blocks inside their own files. */
+  addedBlockEnds: number[];
   markdownEmbeds?: MarkdownEmbeds;
   folders?: SectionFolders;
   warnings: string[];
@@ -914,6 +914,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     sourceLines.push(from);
   };
   const embedDirectives: string[] = [];
+  const addedBlockEnds: number[] = [];
   const tablePaths: string[] = [];
   const warnings: string[] = [];
   let metadata: MarkdownEmbeds | undefined;
@@ -924,7 +925,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
     resolver, budget, maxDtaFileSize: options?.maxDtaFileSize, paper: documentPath,
-    active: new Set(), markdownCount: 0, addedBlockEnds: 0,
+    active: new Set(), markdownCount: 0,
     workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
   };
 
@@ -969,7 +970,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
-        const { absolutePath, identity, markdown: child, firstLine } = loaded;
+        const { absolutePath, identity, markdown: child, closed, firstLine } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
@@ -983,6 +984,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         }
         context.active.add(identity);
         append(options?.forOtherTools?.section(child, absolutePath) ?? child, absolutePath, childNotes, { line: from, indent: continuation, note: inNote, firstLine });
+        if (closed) addedBlockEnds.push(result.length - 1);
         context.active.delete(identity);
         if (id && result[result.length - 1].trim()) push('', from);
         boundaries.push({ line: result.length, indent: inNote ? continuation : '' });
@@ -1045,7 +1047,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     const start = frontmatterRange(output)?.start;
     if (start !== undefined) output = output.slice(0, start) + '-' + output.slice(start);
   }
-  return { output, addedBlockEnds: context.addedBlockEnds, embedDirectives, lines: sourceLines, markdownEmbeds: metadata, folders, warnings };
+  return { output, addedBlockEnds, embedDirectives, lines: sourceLines, markdownEmbeds: metadata, folders, warnings };
 }
 
 interface EmbedContext {
@@ -1057,10 +1059,9 @@ interface EmbedContext {
   workbooks: LruCache<string, CachedWorkbook>;
   active: Set<string>;
   markdownCount: number;
-  addedBlockEnds: number;
 }
 
-type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
 
 /** Why a file isn't read that the paper may not show (see project-files.ts) */
 export const OUTSIDE_PROJECT = 'it is outside the project';
@@ -1224,9 +1225,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
         budget.left -= breaks;
         text.left -= body.length;
         const end = closingBlockAtEnd(body);
-        if (end) context.addedBlockEnds++;
         const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
-        return { markdown: section, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
+        return { markdown: section, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
       }
       case '.dta':
         return { html: dtaParser().parseDta(data, directive, maxDtaFileSize, text) };

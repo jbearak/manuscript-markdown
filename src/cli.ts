@@ -186,6 +186,8 @@ export interface CliOptions {
   roots: string[];
   /** A .docx whose values to check against the Markdown's files (--check) */
   checkPath?: string;
+  /** Print the paper's words, overall and by section, and write nothing */
+  wordCount?: boolean;
 }
 
 const DEFAULT_CSL_CACHE_DIR = path.join(os.homedir(), '.manuscript-markdown', 'csl-cache');
@@ -231,6 +233,8 @@ export function parseArgs(argv: string[]): CliOptions {
       options.licenses = true;
     } else if (arg === '--strict') {
       options.strict = true;
+    } else if (arg === '--word-count') {
+      options.wordCount = true;
     } else if (arg === '--read-rds') {
       options.readRds = true;
     } else if (arg === '--check') {
@@ -327,6 +331,10 @@ export function parseArgs(argv: string[]): CliOptions {
     throw new Error('No input file specified');
   }
 
+  if (options.wordCount) {
+    const other = options.checkPath !== undefined ? '--check' : options.to ? '--to' : options.outputPath !== undefined ? '--output' : undefined;
+    if (other) throw new Error('--word-count only prints counts. Run it without ' + other);
+  }
   if (options.force && options.replaceTarget) throw new Error('Choose either --force or --replace-target');
   return options;
 }
@@ -363,6 +371,7 @@ Options:
   --force                         Overwrite outputs, replacing symlinks with files
   --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/MD)
   --check <docx>                  List a .docx's values that differ from what the values files give now, each with its sentence (MD)
+  --word-count                    Print the number of words, overall and by section, with tracked changes accepted, and convert nothing
   --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx or .pdf in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, or md with values and includes filled in (default: docx, or pdf for a .pdf --output)
@@ -603,6 +612,31 @@ async function runResolvedMarkdown(options: CliOptions) {
   writeOutputFile(outPath, new TextEncoder().encode(result.markdown));
   console.log(outPath);
   for (const warning of [...problems, ...others]) console.error(`Warning: ${warning}`);
+}
+
+/** --word-count: a paper's words, overall and by section, with its changes
+ *  accepted. A .docx is counted as the Markdown import would write. */
+async function runWordCount(options: CliOptions, isDocx: boolean) {
+  const { sectionWordCounts, wordCountLines } = await import('./section-word-counts');
+  let markdown: string;
+  let resolver = fileResolver(options.roots);
+  if (isDocx) {
+    const { convertDocx } = await import('./converter');
+    const result = await convertDocx(new Uint8Array(readRegularFileSync(options.inputPath, MAX_DOCX_BYTES)));
+    markdown = result.markdown;
+    // Its sections are those in the .docx, not files of their names here
+    const folder = path.dirname(path.resolve(options.inputPath));
+    const files = new Map([...result.markdownFiles ?? []].map(([name, text]) => [path.resolve(folder, name), text]));
+    resolver = {
+      resolveRelative: resolver.resolveRelative,
+      readFile: file => { const text = files.get(file); return text === undefined ? null : new TextEncoder().encode(text); },
+    };
+  } else {
+    markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+  }
+  const counts = sectionWordCounts(markdown, path.resolve(options.inputPath), resolver);
+  for (const line of wordCountLines(counts)) console.log(line);
+  for (const warning of counts.warnings) console.error(`Warning: ${warning}`);
 }
 
 async function runDocxToMd(options: CliOptions) {
@@ -899,7 +933,9 @@ export async function main() {
 
   const direction = detectDirection(options.inputPath);
 
-  if (direction === 'docx-to-md') {
+  if (options.wordCount) {
+    await runWordCount(options, direction === 'docx-to-md');
+  } else if (direction === 'docx-to-md') {
     if (options.replaceTarget) throw new Error('--replace-target is only available for Markdown export');
     if (options.checkPath !== undefined) throw new Error('--check takes the Markdown file, then the .docx: manuscript-markdown paper.md --check paper.docx');
     await runDocxToMd(options);
