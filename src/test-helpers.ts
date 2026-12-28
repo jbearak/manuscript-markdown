@@ -178,3 +178,9 @@ export async function stringCalls(method: 'indexOf' | 'normalize', counts: (text
   }
   return calls;
 }
+
+/** A .docx's custom properties, as `custom.xml`, but for the ID of the text it
+ *  was exported from, which two papers that give Word the same don't share */
+export function withoutSourceId(custom: string | undefined): string | undefined {
+  return custom?.replace(/(name="MANUSCRIPT_SOURCE_1"><vt:lpwstr>)[0-9a-f]{40}/, '$1');
+}

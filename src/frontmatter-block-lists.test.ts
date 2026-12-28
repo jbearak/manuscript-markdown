@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import { ARRAY_KEYS, SINGLE_VALUE_KEYS, blockListAfter, parseFrontmatter } from './frontmatter';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
+import { withoutSourceId } from './test-helpers';
 import { fastestRun } from './test-timing';
 
 const fm = (yaml: string): string => '---\n' + yaml + '\n---\n\nP.\n';
@@ -16,7 +17,7 @@ async function wordParts(markdown: string): Promise<{ document: string; styles: 
   return {
     document: (await part('word/document.xml')).replace(/ w:rsid\w*="[^"]*"/g, ''),
     styles: await part('word/styles.xml'),
-    custom: await part('docProps/custom.xml'),
+    custom: withoutSourceId(await part('docProps/custom.xml'))!,
     creator: (await part('docProps/core.xml')).match(/<dc:creator>(.*?)<\/dc:creator>/)?.[1],
     warnings,
   };
