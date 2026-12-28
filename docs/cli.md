@@ -123,7 +123,7 @@ It also leaves out
 
 A shortcode, such as `{{< var age.estimate digits=1 >}}`, counts as one word. Everything else counts as written, including footnotes and code. Word's own count can differ.
 
-The total is the one the status bar shows in VS Code when it counts [accepted changes](configuration.md).
+In VS Code, hover over the word count in the status bar to see the same list. The numbers match the command's when the status bar counts [accepted changes](configuration.md). Otherwise the list counts the text as written, with deleted text and comments in.
 
 With a `.docx`, the command counts the Markdown that import would create, so you can check a coauthor's copy without converting it. Import puts footnotes at the end, so they count in the last section.
 

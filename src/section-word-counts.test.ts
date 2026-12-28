@@ -6,8 +6,8 @@ import * as path from 'path';
 import type { EmbedResolver } from './embed-preprocess';
 import { convertMdToDocx } from './md-to-docx';
 import { parseArgs } from './cli';
-import { sectionWordCounts, wordCountLines } from './section-word-counts';
-import { countAcceptedWords } from './word-tally';
+import { countSections, sectionWordCounts, wordCountLines } from './section-word-counts';
+import { countAcceptedWords, countedText } from './word-tally';
 
 function count(markdown: string, files: Record<string, string> = {}) {
   const resolver: EmbedResolver = {
@@ -34,6 +34,15 @@ describe('sectionWordCounts', () => {
       '# {--Old--}{++New++} title{>>why?<<}', 'a {--b c--} {~~d~>e f~~}',
       '{--## Gone\n\nold text--}', '{++## Added\n\nnew text++}', '## {--Emptied--}', 'x',
     ].join('\n\n'))).toEqual(['12  Total', '12  New title', ' 6    Added']);
+  });
+
+  test('names each section of a text counted as written, those added or deleted too', () => {
+    const written = [
+      '# {--Old--}{++New++} title{>>why?<<}', '{--## Gone', 'old text--}', '{++## Added++}', '{==## Kept {--x--}==}', '## {--Emptied--}', '```\n{++# code++}\n```',
+    ].join('\n\n');
+    expect(wordCountLines(countSections(countedText(written, false), false))).toEqual([
+      '18  Total', '18  New title', ' 4    Gone', ' 2    Added', ' 3    Kept', ' 6    Emptied',
+    ]);
   });
 
   test('takes no heading from code, a comment, a quote, a list or a note', () => {

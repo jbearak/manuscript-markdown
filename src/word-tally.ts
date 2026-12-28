@@ -6,8 +6,9 @@ import { isEscapedAt } from './math-delimiters';
 import { normalizeNewlines } from './newlines';
 import { uncountedRegions } from './uncounted-text';
 
-// How words are counted, for the status bar (wordcount.ts) and the CLI's
-// --word-count (section-word-counts.ts), which hold no count of their own.
+// How words are counted, for the status bar (wordcount.ts), and by section for
+// its hover and the CLI's --word-count (section-word-counts.ts), which hold no
+// count of their own.
 
 // A count is of a text's words below its frontmatter, but those of tables,
 // figures, captions and HTML comments (see uncounted-text.ts), and a shortcode, as
@@ -247,6 +248,11 @@ function keepSpanText(state: SpanState, from: number, to: number, pieces: Pieces
  */
 export function countAcceptedWords(text: string, added?: readonly number[]): number {
   return countedText(text, true, added).words();
+}
+
+/** `text`, Markdown with no frontmatter, with its changes accepted */
+export function acceptedText(text: string): string {
+  return acceptedPieces(text).map(piece => piece.text).join('');
 }
 
 /** `body`, Markdown with \n line ends, as preprocessing reads, and without

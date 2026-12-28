@@ -13,6 +13,13 @@ mock.module('vscode', () => ({
   RelativePattern: class {
     constructor(public base: string, public pattern: string) {}
   },
+  MarkdownString: class {
+    constructor(public value: string) {}
+    appendCodeblock(code: string, language: string) {
+      this.value += '\n```' + language + '\n' + code + '\n```\n';
+      return this;
+    }
+  },
   window: {
     createStatusBarItem: () => ({
       text: '',
@@ -804,7 +811,7 @@ describe('WordCountController', () => {
     let foldersListener: (() => void) | undefined;
     let toggle: (() => Promise<void>) | undefined;
     const updates: unknown[][] = [];
-    const item = { text: '', tooltip: '', command: undefined as string | undefined, visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
+    const item = { text: '', tooltip: '' as string | { value: string }, command: undefined as string | undefined, visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
     vscode.window.createStatusBarItem = () => item;
     vscode.window.onDidChangeActiveTextEditor = (f: () => void) => { editorListener = f; return { dispose() {} }; };
     vscode.window.onDidChangeTextEditorSelection = () => ({ dispose() {} });
@@ -877,6 +884,37 @@ describe('WordCountController', () => {
       await Bun.sleep(550);
       expect(item.text).toBe('$(book) 13 words (accepted)');
     } finally {
+      controller.dispose();
+    }
+  });
+
+  it('lists each section\'s words on hover, in the mode the status bar counts in', async () => {
+    const { controller, item, editor, refresh, toggle } = setup({
+      text: 'Opening.\n\n# Methods {>>why?<<}\n\nOne {--two--} three.\n\n<!-- include: part.md -->\n\n{--# Gone\n\nOld text.--}',
+      files: { '/paper/part.md': '## Data\n\nFour.' },
+    });
+    const listed = () => typeof item.tooltip === 'string' ? undefined : item.tooltip.value.split('\n').slice(2, -2);
+    try {
+      expect(listed()).toEqual(['14  Total', ' 1  (before the first heading)', ' 9  Methods', ' 3    Data', ' 4  Gone']);
+      expect(item.text).toBe('$(book) 14 words');
+      const { tooltip } = item;
+      refresh();
+      expect(item.tooltip).toBe(tooltip);
+      await toggle();
+      expect(listed()).toEqual(['8  Total', '1  (before the first heading)', '7  Methods', '3    Data']);
+      expect(item.text).toBe('$(book) 8 words (accepted)');
+      editor.selections = [{ isEmpty: false, text: '# Methods' }];
+      refresh();
+      expect(listed()).toBeUndefined();
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it('lists no sections for plain text or a document without headings', () => {
+    for (const options of [{ languageId: 'plaintext', text: '# One\n\nTwo.' }, { text: 'Two.' }]) {
+      const { controller, item } = setup(options);
+      expect(item.tooltip).toBe('Words as written. Click to count them with every change accepted.');
       controller.dispose();
     }
   });

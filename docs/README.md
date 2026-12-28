@@ -28,7 +28,7 @@
 | Include a CSV file | `<!-- embed: visits.csv -->` on its own line | [Try a two-row CSV](embedded-tables.md#try-a-csv-table) |
 | Show a number from your analysis | `{{< var n >}}` with `values: results.json` in the initial YAML block | [Values from your analysis](values.md) |
 | Count words after revisions | Click the word count in the status bar | [Extension settings](configuration.md#preview) |
-| Count words in each section | `manuscript-markdown paper.md --word-count` | [CLI word counts](cli.md#word-counts) |
+| Count words in each section | Hover over the word count in the status bar, or run `manuscript-markdown paper.md --word-count` | [CLI word counts](cli.md#word-counts) |
 | Double-space a manuscript | Set `line-spacing: double` in the initial YAML block | [Document settings](specification.md#yaml-frontmatter) |
 
 ## Troubleshooting
