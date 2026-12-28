@@ -4,9 +4,9 @@ Write your paper in Markdown, spend less time formatting it, and review it with 
 
 **Trade drafts with coauthors in Word.** Send a `.docx` with tracked changes, comments, editable equations and Zotero citations. When they send it back, convert it to Markdown and keep their tracked changes and comments. A git diff shows their edits, and the text they left alone stays as it was. The first trip through Word may tidy your Markdown, for example by joining hard-wrapped lines. [See the exceptions](#known-limitations).
 
-**Spend less time on formatting.** Quarto and LaTeX can give you the document you want, but getting there can take a lot of fiddling. Here most changes take a line or two of text. Set the [fonts](docs/specification.md#font-customization-example) and [line spacing](docs/specification.md#line-spacing-and-paragraph-indent) at the top of the file, [turn a page landscape](docs/specification.md#page-orientation-sections), or give a table its [column widths](docs/specification.md#table-column-widths). Those settings stay in place as your text and numbers change, so you don’t have to redo them for the next draft.
+![A Word file back from coauthors beside the Markdown it imports to. The number is still linked to its results file, the citation is a citation key, the equation is LaTeX, the comment and tracked change are kept, and the table is one line that names its data file](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/word-round-trip.png)
 
-![A paper in Markdown beside its exported pages: one with citations, an equation and a figure, then a wide results table on a landscape page](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/formatting.png)
+**Spend less time on formatting.** Quarto and LaTeX can give you the document you want, but getting there can take a lot of fiddling. Here most changes take a line or two of text. Set the [fonts](docs/specification.md#font-customization-example) and [line spacing](docs/specification.md#line-spacing-and-paragraph-indent) at the top of the file, [turn a page landscape](docs/specification.md#page-orientation-sections), or give a table its [column widths](docs/specification.md#table-column-widths). Those settings stay in place as your text and numbers change, so you don’t have to redo them for the next draft.
 
 [Install for VS Code](https://marketplace.visualstudio.com/items?itemName=jbearak.manuscript-markdown) · [Open VSX](https://open-vsx.org/extension/jbearak/manuscript-markdown) · [Standalone CLI](docs/cli.md) · [User guide](docs/README.md) · [Troubleshooting](docs/README.md#troubleshooting)
 
@@ -24,7 +24,7 @@ We counted {~~18~>24~~} visits to the {==south garden==}{>>Check the site name.<
 2. Click the markup button in the preview’s title bar (initially **Markup: All Markup**). Switch between **Original** (18 visits) and **No Markup** (24 visits). The comment stays visible. Switching views leaves your file unchanged.
 3. In the editor, choose **Export → Export to Word**. Find `paper.docx` beside your Markdown file and open it in Word. In **Review → All Markup**, look for the deletion of 18, the insertion of 24 and a comment on “south garden”.
 
-![The example in the VS Code editor and the preview, which shows 18 deleted, 24 inserted and the comment on “south garden”](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/tracked-change.png)
+![The example three ways: its markup in the VS Code editor, then the preview and Word, which both show 18 deleted, 24 inserted and the comment on “south garden”](https://raw.githubusercontent.com/jbearak/manuscript-markdown/main/docs/images/tracked-change-views.png)
 
 For a full paper, save [sample.md](sample.md) and [sample.bib](sample.bib) together. Open `sample.md` to see formatted citations, math, code and review comments in the preview.
 
