@@ -1247,7 +1247,7 @@ The preview reads the `.bib` file from disk. A saved change to it shows at once 
 
 Hovering over a citation shows each of its keys' bibliography entries, with a link that opens the `.bib` file at the key's entry.
 
-Under each entry, the hover gives the links the editor's hover of its key gives: its DOI, ISBN, ISSN and URL, and each file its `file` field attaches (as JabRef and Zotero's Better BibTeX write it), with **Open file**, which opens it in VS Code, and **Show in Finder** (**Show in Explorer** on Windows, **Show in File Manager** on Linux), which shows that file, not the `.bib` file. A file that isn't there says so, with neither.
+Under each entry, the hover gives the links the editor's hover of its key gives: its DOI, ISBN, ISSN and URL, and each file its `file` field attaches (as JabRef and Zotero's Better BibTeX write it), with **Open file**, which opens it in VS Code, and **Show in Finder** (**Show in Explorer** on Windows, **Show in File Manager** on Linux), which shows that file, not the `.bib` file. A file that isn't there says so, with neither. The preview looks for the files after it shows the page, so attachments on a slow drive don't hold up your typing. Until a file has been looked for, or while its drive doesn't answer, the hover offers both. A file added or removed since shows within about half a minute, at the next edit or refresh.
 
 Preview puts short links such as **DOI** and **URL** on the last file row with **Open file**. If no file can be opened, the links keep their own row and full labels such as **Access via DOI**. Neither hover offers Zotero's sync or push, which act on the whole `.bib` file: the **Bibliography** menu has them.
 

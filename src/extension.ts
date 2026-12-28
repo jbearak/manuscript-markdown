@@ -16,6 +16,7 @@ import { mermaidRenderer } from './mermaid/load';
 import { convertMdToHtml } from './html-export';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
+import { attachmentChecks } from './preview/attachment-checks';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
@@ -1469,6 +1470,7 @@ export function activate(context: vscode.ExtensionContext) {
 				cslCacheDir,
 				workspaceRoot: () => workspaceRootPath(),
 				bibliographyActions: previewBibliographyActions(context.extension.id),
+				attachmentThere: attachmentChecks(() => void vscode.commands.executeCommand('markdown.preview.refresh')),
 			};
 
 			// Set initial document path from active editor
