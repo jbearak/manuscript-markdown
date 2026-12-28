@@ -181,6 +181,49 @@ describe('the characters copied from PDF text', () => {
   });
 });
 
+describe('a hyphen in a font that has one glyph for it and the soft hyphen', () => {
+  // As Arial has. fontkit hides a soft hyphen, and then each glyph it first made for one
+  it('is drawn, whatever is measured or drawn before it', async () => {
+    const fonts = new FontSet(await PDFDocument.create(), () => [], []);
+    const face = await fonts.face('Calibri', 'Regular');
+    const { _cmapProcessor: cmap } = face.font as unknown as { _cmapProcessor: { lookup(cp: number, selector?: number): number } };
+    const lookup = cmap.lookup.bind(cmap), hyphen = lookup(0x2d), space = lookup(0x20);
+    cmap.lookup = (cp, selector) => cp === 0xad ? hyphen : lookup(cp, selector);
+    fonts.width(face, 'co\u00adoperate', 1);
+    fonts.width(face, 'well-known', 1);
+    face.pdf.encodeText('co\u00adoperate');
+    const code = String(face.pdf.encodeText('well-known')).slice(17, 21);
+    const { glyphs } = (face.pdf as unknown as { embedder: { glyphs: { id: number }[] } }).embedder;
+    expect(glyphs[parseInt(code, 16) - 1].id).toBe(hyphen);
+    expect(glyphs[parseInt(code, 16) - 1].id).not.toBe(space);
+    expect(fonts.width(face, 'well-known', 1)).toBeGreaterThan(fonts.width(face, 'wellknown', 1));
+  });
+});
+
+describe('a text in scripts its font has rules for only some of', () => {
+  // fontkit shapes a script a font has no rules for by those of the text it
+  // shaped before. A word over 64 characters was shaped again to be drawn, by
+  // then without the Arabic forms it was measured with, over the text after it
+  it('is drawn as it was measured, however long it is and whatever is measured after it', async () => {
+    const fonts = new FontSet(await PDFDocument.create(), () => [], []);
+    const face = await fonts.symbols(); // DejaVu Sans
+    const { font } = face as unknown as { font: { _layoutEngine: { engine: { GSUBProcessor: { findScript(script: unknown): unknown } } } } };
+    fonts.width(face, 'x', 1);
+    // With rules for Arabic alone, as Arial Unicode MS has
+    const processor = font._layoutEngine.engine.GSUBProcessor;
+    const findScript = processor.findScript.bind(processor);
+    processor.findScript = script => [script].flat().includes('arab') ? findScript('arab') : [script].flat().includes('hebr') ? findScript('hebr') : null;
+    const arabic = '\u0633\u0644\u0627\u0645', url = 'https://example.org/' + 'archive/'.repeat(8) + arabic + '.html';
+    for (const text of [arabic, url, '\u05d0']) fonts.width(face, text, 1);
+    const { glyphs } = (face.pdf as unknown as { embedder: { glyphs: { id: number }[] } }).embedder;
+    const drawn = (text: string) => String(face.pdf.encodeText(text)).slice(1, -1).match(/.{4}/g)!.map(code => glyphs[parseInt(code, 16) - 1].id);
+    // Seen, lam-alef and meem, each in the form that joins the next: right to left alone, left to right in the address
+    const joined = drawn(arabic);
+    expect(joined).toHaveLength(3);
+    expect(drawn(url).slice(-8, -5)).toEqual(joined.reverse());
+  });
+});
+
 describe("a font's characters, read from its cmap table alone", () => {
   /** A cmap table of one subtable, which maps U+4E00-4E0F and U+20000-2000F where its format can */
   function cmap(format: number, platform = 3, encoding = 10): Buffer {

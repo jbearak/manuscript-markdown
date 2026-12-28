@@ -230,9 +230,9 @@ function macRoman(bytes: Uint8Array): string {
   return text;
 }
 
-// The encodings of names in Chinese, Japanese and Korean, by platform and encoding
-const CJK_NAME_ENCODINGS: Record<string, string> = {
-  '1 1': 'shift_jis', '1 2': 'big5', '1 3': 'euc-kr', '1 25': 'gb18030', // Mac
+// The encodings of names in Chinese, Japanese and Korean, Arabic and Hebrew, by platform and encoding
+const NAME_ENCODINGS: Record<string, string> = {
+  '1 1': 'shift_jis', '1 2': 'big5', '1 3': 'euc-kr', '1 4': 'iso-8859-6', '1 5': 'iso-8859-8', '1 25': 'gb18030', // Mac
   '3 2': 'shift_jis', '3 3': 'gb18030', '3 4': 'big5', '3 5': 'euc-kr', // Windows
 };
 
@@ -241,7 +241,7 @@ function nameText(platform: number, encoding: number, bytes: Uint8Array): string
   // UTF-16: a last odd byte of it, which swap16 throws at, is no character
   if (platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10))) return Buffer.from(bytes.subarray(0, bytes.length & ~1)).swap16().toString('utf16le');
   if (platform === 1 && encoding === 0) return macRoman(bytes);
-  const label = CJK_NAME_ENCODINGS[platform + ' ' + encoding];
+  const label = NAME_ENCODINGS[platform + ' ' + encoding];
   return label && new TextDecoder(label).decode(bytes);
 }
 
@@ -504,71 +504,64 @@ function fixCffEmbedder(pdf: PDFFont): void {
   };
 }
 
-/** Longest text whose glyphs are kept from its measuring to its drawing: a
- *  longer one is shaped again, as one wider than its line is measured in many
- *  parts that are never drawn */
-const MAX_KEPT_GLYPHS = 64;
-
-const sameCharacters = (a: number[], b: number[]) => a.length === b.length && a.every((cp, i) => cp === b[i]);
+/** A text as it was shaped: its glyphs, and each glyph its shaping made, with the characters it stood for */
+interface Shaped { glyphs: number[]; made: { id: number; codePoints: number[] }[]; width: number }
 
 /**
  * Has `pdf` draw each text as it was shaped to be measured, and returns what
  * measures it, in ems. Shaping (ligatures, kerning) takes most of the time of
  * PDF export, and pdf-lib shapes a text each time it draws it.
  *
- * What's drawn is what pdf-lib would draw. fontkit keeps each glyph with the
- * characters it stood for in the text it was first in (a ligature's f and i,
- * or its own character), which it shapes later texts by, and which are what's
- * copied from the PDF. So texts are measured with glyphs kept apart from those
- * drawn, and one is drawn as measured only where each glyph its shaping asked
- * for stands for the same characters in both. (Arabic beside Latin in a font
- * with rules for Arabic alone is the exception: fontkit shapes it by the text
- * before it, so pdf-lib could draw it otherwise than it was measured.)
+ * fontkit keeps each glyph it makes with the characters it first stood for,
+ * and shapes later texts by them: after a soft hyphen, which it hides, it
+ * hides a hyphen that has the same glyph. So each text is shaped with no
+ * glyphs kept from another, and is never shaped again to be drawn, as where a
+ * font has rules for Arabic alone, Latin is shaped by the text before it.
+ * What's copied from the PDF is what each glyph stood for in the first text
+ * drawn that made it (a ligature's f and i, or its own character), as pdf-lib
+ * has it.
  */
 function shapeOnce(pdf: PDFFont): (text: string) => number {
   const embedder = (pdf as unknown as { embedder: { font: FontkitFont; encodeText(text: string): PDFHexString } }).embedder;
   const { font } = embedder;
-  const getGlyph = font.getGlyph.bind(font), shape = font.layout.bind(font), encode = embedder.encodeText.bind(embedder);
-  const drawing = font._glyphs, measuring: FontkitFont['_glyphs'] = {};
-  const widths = new Map<string, number>();
-  const measured = new Map<string, { asked: FontkitGlyph[]; glyphs: FontkitGlyph[] }>();
-  const encoded = new Map<string, PDFHexString>();
-  // The glyphs asked for as a text is measured, or none once one stands for other characters than it's asked for
-  let asked: FontkitGlyph[] | undefined;
-  font.getGlyph = (id, characters = []) => {
-    const glyph = getGlyph(id, characters);
-    if (glyph && asked) {
-      if (sameCharacters(glyph.codePoints, characters)) asked.push(glyph);
-      else asked = undefined;
+  const layout = font.layout.bind(font), encode = embedder.encodeText.bind(embedder);
+  const drawn = font._glyphs;
+  const shape = (text: string): Shaped => {
+    const own: FontkitFont['_glyphs'] = font._glyphs = {};
+    try {
+      const { glyphs, positions } = layout(text);
+      return {
+        glyphs: glyphs.map(g => g.id), made: Object.values(own).map(({ id, codePoints }) => ({ id, codePoints })),
+        width: positions.reduce((sum, p) => sum + p.xAdvance, 0) / font.unitsPerEm,
+      };
+    } finally {
+      font._glyphs = drawn;
     }
-    return glyph;
   };
+  const widths = new Map<string, number>();
+  // Texts measured and not yet drawn, and those drawn
+  const measured = new Map<string, Shaped>();
+  const encoded = new Map<string, PDFHexString>();
   // What pdf-lib's encodeText asks for a text's glyphs
   font.layout = text => {
-    const kept = measured.get(text);
-    measured.delete(text);
-    return kept?.asked.every(g => sameCharacters(getGlyph(g.id, g.codePoints)!.codePoints, g.codePoints))
-      ? { glyphs: kept.glyphs.map(g => getGlyph(g.id)!), positions: [] } : shape(text);
+    const { glyphs, made } = measured.get(text) ?? shape(text);
+    for (const { id, codePoints } of made) font.getGlyph(id, codePoints);
+    return { glyphs: glyphs.map(id => font.getGlyph(id)!), positions: [] };
   };
   embedder.encodeText = text => {
     let codes = encoded.get(text);
-    if (!codes) encoded.set(text, codes = encode(text));
+    if (!codes) {
+      encoded.set(text, codes = encode(text));
+      measured.delete(text);
+    }
     return codes;
   };
   return text => {
     let width = widths.get(text);
     if (width === undefined) {
-      font._glyphs = measuring;
-      asked = [];
-      try {
-        const { glyphs, positions } = shape(text);
-        width = positions.reduce((sum, p) => sum + p.xAdvance, 0) / font.unitsPerEm;
-        if (asked && text.length <= MAX_KEPT_GLYPHS && !encoded.has(text)) measured.set(text, { asked, glyphs });
-      } finally {
-        font._glyphs = drawing;
-        asked = undefined;
-      }
-      widths.set(text, width);
+      const shaped = shape(text);
+      widths.set(text, width = shaped.width);
+      if (!encoded.has(text)) measured.set(text, shaped);
     }
     return width;
   };
