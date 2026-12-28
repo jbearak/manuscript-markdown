@@ -101,9 +101,19 @@ To count the whole paper, open `paper.md` and clear any selection. The status ba
 
 ### Bringing Word edits back
 
-Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, Manuscript Markdown restores the directives in the parent and puts the edited text in separate Markdown files. The section files contain the body only. The original section YAML stays in the original files.
+Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place.
 
-Import into an empty folder to recover the original relative filenames. When the folder already contains `intro.md`, import keeps it, saves the reviewed introduction as `intro.imported.md`, and updates the imported parent to point there. This also applies when you choose **Replace** for the parent or pass `--force` to the CLI.
+To put their edits in your files, save the document that comes back over the one you sent, as `paper.docx` beside `paper.md`. In VS Code's Explorer, right-click it, choose **Export to Markdown**, then **Update Paper**. With the CLI, the document can have any name.
+
+```sh
+manuscript-markdown returned.docx --output paper.md --force
+```
+
+Each edit goes in the file it belongs to. Files your coauthor didn't change stay as they are, and in the others only the edited words change. Each section keeps its own YAML. Commit your files first, then look through what changed in the Source Control view.
+
+You can go on writing while the document is away. If you committed the version you sent, their edits are added beside your newer ones. A section you both changed in the same paragraph is left as it is. So is one that changed since you exported it, if the version you sent isn't in the repository. Their version of it goes in a file of its own, such as `intro.imported.md`, and a warning names it. Copy over what you want and delete that file.
+
+A document exported by version 2.2 or earlier doesn't say which text it came from. Import then writes the paper anew. In a folder that already has `intro.md`, it puts the reviewed introduction in `intro.imported.md` and points the imported parent there. The section files it writes hold the body only, without the YAML.
 
 If you move the paper to a new folder, keep linked files such as figures and spreadsheets at the same relative paths. Import recreates the section Markdown and preserves its links.
 

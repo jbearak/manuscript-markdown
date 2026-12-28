@@ -92,6 +92,19 @@ export const theirLines: Clash = (_was, _here, there) => there;
 
 const wordsOf = (lines: readonly string[]) => lines.join('\n').match(/[\p{L}\p{N}]+|[^\S\n]+|[^]/gu) ?? [];
 
+/** Where `part` starts in `whole`, or -1 */
+const indexOfRun = (whole: readonly string[], part: readonly string[]) =>
+  part.length ? whole.findIndex((_, at) => at + part.length <= whole.length && part.every((line, i) => line === whole[at + i])) : -1;
+
+/** A clash of words: theirs, with what mine adds around the ones they changed,
+ *  as quotes, or mine, with what they add around the ones I changed */
+const eitherSide: Clash = (was, here, there) => {
+  let at = indexOfRun(here, was);
+  if (at >= 0) return [...here.slice(0, at), ...there, ...here.slice(at + was.length)];
+  at = indexOfRun(there, was);
+  return at >= 0 ? [...there.slice(0, at), ...here, ...there.slice(at + was.length)] : there;
+};
+
 /** A clash merged by its words, and theirs where both changed the same ones */
 export const theirWords: Clash = (was, here, there) => was.length && here.length && there.length
-  ? mergeLines(wordsOf(was), wordsOf(here), wordsOf(there), theirLines)!.join('').split('\n') : there;
+  ? mergeLines(wordsOf(was), wordsOf(here), wordsOf(there), eitherSide)!.join('').split('\n') : there;

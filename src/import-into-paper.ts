@@ -59,8 +59,10 @@ export interface IntoPaper {
 
 /** After a tracked change, who made it */
 const CREDIT_RE = /(?:\+\+|--|~~)\}\{@/;
-/** What a paper names only once: a comment's ID, or a note's label */
-const DEFINITION_RE = /\{#([\w-]+)>>|^\[\^([\w-]+)\]:/gm;
+/** What `texts` name, each of which a paper may have only once: a comment's
+ *  ID, a note's label, or a figure's, a table's or an equation's */
+const namesIn = (texts: Iterable<string>) => new Set([...texts].flatMap(text =>
+  [...text.matchAll(/\{#([\w-]+)>>|^(\[\^[\w-]+\]):|\{#((?:fig|tbl|eq)-[\w-]+)/gm)].map(match => match[1] ?? match[2] ?? match[3])));
 
 const withoutFrontmatter = (text: string): [string, string] => {
   const start = frontmatterRange(text)?.bodyStart ?? 0;
@@ -70,8 +72,9 @@ const withoutFrontmatter = (text: string): [string, string] => {
 
 /** What the coauthor changed, put in the paper's own files, or undefined
  *  where that can't be told: the .docx doesn't say what it was exported from,
- *  that isn't in the paper's folder or repository, or the sections' places in
- *  the .docx are lost, so import puts them all in the paper. */
+ *  or the sections' places in it are lost, so import puts them all in the
+ *  paper; or the paper is one import may not replace (see PaperHost.read). A
+ *  file whose text at export is nowhere to be found is kept as it is. */
 export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promise<IntoPaper | undefined> {
   const folder = dirname(host.path), name = posix.basename(host.path.replace(/\\/g, '/'));
   const absolute = (file: string) => file === name ? host.path : resolve(folder, file);
@@ -88,7 +91,7 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
     const source = text !== undefined && sourceId(text) === id ? text : host.committed(id);
     if (source !== undefined) then.set(file, source);
   }
-  if (!then.has(name) || !now.has(name)) return undefined;
+  if (!now.has(name)) return undefined;
 
   const imported = async (texts: ReadonlyMap<string, string>, credits: boolean) => {
     const sections = new Map([...texts].filter(([file]) => file !== name).map(([file, text]) => [absolute(file), text]));
@@ -134,28 +137,28 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
     into.created.set(copied, text);
     return copied;
   };
+  // What the author named since, which would mean the coauthor's of that name
+  const before = namesIn(then.values()), since = namesIn(now.values());
   for (const file of edited) {
-    const text = merged.get(file) ?? theirs.get(file)!, mine = now.get(file), was = then.get(file);
+    const text = merged.get(file) ?? theirs.get(file)!, isNamedTwice = [...namesIn([text])].some(id => since.has(id) && !before.has(id));
+    const mine = now.get(file), was = then.get(file);
     if (mine === undefined) {
       // One no longer there, or a second copy of one the paper has twice
       if (host.available(file) === true) into.created.set(file, text);
       else into.warnings.push(file + ' can\'t be written, so its changes are in ' + copy(file, text) + '.');
-    } else if (mine === was) into.changed.set(file, { from: mine, to: text });
+    } else if (mine === was && !isNamedTwice) into.changed.set(file, { from: mine, to: text });
     else {
       const both = was === undefined ? undefined : mergeLines(was.split('\n'), mine.split('\n'), text.split('\n'))?.join('\n');
-      if (both !== undefined && !namesTwice(was!, mine, text)) into.changed.set(file, { from: mine, to: both });
-      else into.warnings.push(file + ' has changed since it was exported' + (was === undefined ? '' : ', in the same places') + ', so it was kept. The coauthor\'s version is in ' + copy(file, text) + '.');
+      if (both === mine) continue; // in it already
+      if (both !== undefined && !isNamedTwice) into.changed.set(file, { from: mine, to: both });
+      else {
+        const why = isNamedTwice ? 'A comment, note or label new in the paper has the same name as one new in ' + file
+          : file + ' has changed since it was exported' + (was === undefined ? '' : ', in the same places');
+        into.warnings.push(why + ', so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
+      }
     }
   }
   return into;
-}
-
-/** Whether both texts now define a comment or a note that `was` doesn't,
- *  under the same name, so one's would show for the other */
-function namesTwice(was: string, mine: string, theirs: string): boolean {
-  const names = (text: string) => new Set([...text.matchAll(DEFINITION_RE)].map(match => match[1] ?? '^' + match[2]));
-  const before = names(was), added = names(mine);
-  return [...names(theirs)].some(id => added.has(id) && !before.has(id));
 }
 
 /** How a file ends its lines and starts, which an edited one keeps */

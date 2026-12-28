@@ -116,6 +116,8 @@ This is what's new. A returned Word file becomes Markdown again, so you can see 
 3. Select `sent.md` and `returned.md` in the Explorer, right-click and choose **Compare Selected**. Copy the changes you accept into `paper.md`. Import doesn't touch that file, so what you've written since is safe. If you've both changed a sentence, combine the two by hand.
 4. If the paper includes other files, such as a table from R, each import writes its own copy of them: `means.imported.md`, then `means.imported-2.md`. Compare those too. Copy the changes you accept into the original file, or into the script if that writes it, and keep the include line in `paper.md` as it is.
 
+If your paper is in a Git repository, you can skip the comparison and have import [put the edits in your files](research-paper.md#bringing-word-edits-back) for you.
+
 Tracked changes and comments arrive as markup in the text: `{++added++}`, `{--deleted--}`, `{~~old~>new~~}` and `{>>a comment<<}`. Numbers your coauthor left alone come back as shortcodes. If they typed over one, you see both:
 
 ```markdown

@@ -649,7 +649,7 @@ test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside th
   }
 }, 60000);
 
-test('Word import restores nested Markdown files and keeps existing files even with --force', async () => {
+test('Word import puts edits in the paper\'s own files, or beside them where it can\'t tell what changed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sections-'));
   const { error } = console;
   const warnings: string[] = [];
@@ -678,6 +678,21 @@ test('Word import restores nested Markdown files and keeps existing files even w
     expect(fs.readFileSync(path.join(fresh, 'parts', 'methods.md'), 'utf8')).toBe('Edited.\n');
 
     console.error = message => { warnings.push(message); };
+    const before = [paper, path.join(parts, 'intro text.md')].map(file => fs.readFileSync(file, 'utf8'));
+    expect((await runCli([word, '--force'])).filter(file => file.endsWith('.md')).sort()).toEqual([path.join(parts, 'methods.md'), path.join(dir, 'results.md')].sort());
+    expect(fs.readFileSync(path.join(parts, 'methods.md'), 'utf8')).toBe('Edited.\n');
+    expect(fs.readFileSync(path.join(dir, 'results.md'), 'utf8')).toBe('Revised.\n');
+    expect([paper, path.join(parts, 'intro text.md')].map(file => fs.readFileSync(file, 'utf8'))).toEqual(before);
+    expect(fs.existsSync(path.join(dir, 'results.imported.md'))).toBe(false);
+    expect(await runCli([word, '--force'])).toEqual([]);
+    expect(warnings.join('\n')).toContain('Nothing was changed.');
+
+    // From a version that didn't record what it exported
+    fs.writeFileSync(path.join(parts, 'methods.md'), 'Original.\n');
+    fs.writeFileSync(path.join(dir, 'results.md'), 'Results.\n');
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    zip.file('docProps/custom.xml', custom.replace('MANUSCRIPT_SOURCE_1', 'OTHER'));
+    fs.writeFileSync(word, await zip.generateAsync({ type: 'uint8array' }));
     fs.writeFileSync(path.join(dir, 'results.imported.md'), 'A different draft.\n');
     const written = await runCli([word, '--force']);
     expect(fs.readFileSync(path.join(parts, 'intro text.md'), 'utf8')).toBe(intro);
