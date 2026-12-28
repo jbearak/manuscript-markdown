@@ -114,6 +114,7 @@ import {
 } from './frontmatter-language';
 import { toLspFrontmatterCompletionItem } from './frontmatter-completion-adapter';
 import { findBibliographyLink } from './bibliography-link';
+import { updateDocument } from './document-changes';
 import { isForeignNetworkPath } from '../network-path';
 import {
 	findBibKeyMatches,
@@ -123,7 +124,7 @@ import {
 } from './bib-workspace-symbols';
 
 const connection = createConnection(ProposedFeatures.all);
-const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
+const documents = new TextDocuments<TextDocument>({ create: TextDocument.create, update: updateDocument });
 let openDocumentVersion = 0;
 const openDocuments: OpenDocumentIndex = {
 	get membershipVersion() { return openDocumentVersion; },
