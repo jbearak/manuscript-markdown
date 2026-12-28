@@ -44,9 +44,9 @@ const document = {
   offsetAt({ line, character }: Position) { return this.text.split('\n').slice(0, line).join('\n').length + (line ? 1 : 0) + character; },
   lineAt(line: number) { return { text: this.text.split('\n')[line] }; },
 };
-const editor = () => {
+const editor = (of = document) => {
   const at = new Position(0, 0), selection = { active: at, anchor: at, start: at, end: at, isEmpty: true };
-  return { document, selection, selections: [selection], sent: 0, setDecorations(_: unknown, ranges: unknown[]) { if (ranges.length) this.sent++; } };
+  return { document: of, selection, selections: [selection], sent: 0, setDecorations(_: unknown, ranges: unknown[]) { if (ranges.length) this.sent++; } };
 };
 const type = (rangeOffset: number, text: string) => {
   document.text = document.text.slice(0, rangeOffset) + text + document.text.slice(rangeOffset);
@@ -94,4 +94,9 @@ test('typing sends only the colors that VS Code does not have in place', async (
   expect([first.sent, due.size]).toEqual([2, 1]);
   await Bun.sleep(0);
   expect(await pause(first)).toEqual([4]);
+  // Another paper beside it, whose colors are on their way when the first's last are due
+  const beside = editor({ ...document, uri: file('/x/beside.md'), fileName: '/x/beside.md' });
+  type(document.text.indexOf('++}'), 'a');
+  show(beside);
+  expect(await pause(first, beside)).toEqual([all, all]);
 });

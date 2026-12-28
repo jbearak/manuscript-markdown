@@ -1257,7 +1257,8 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		highlightDecorationUpdateTimer = setTimeout(() => {
 			highlightDecorationUpdateTimer = undefined;
-			if (sentDecorations.busy) { scheduleHighlightDecorationsUpdate(editor); return; }
+			// But not one just left for another paper's, whose next edit would put this off for good
+			if (sentDecorations.busy && editor === vscode.window.activeTextEditor) { scheduleHighlightDecorationsUpdate(editor); return; }
 			updateHighlightDecorations(editor, true);
 		}, 150);
 	}
