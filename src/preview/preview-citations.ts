@@ -163,9 +163,9 @@ function readCached(path: string): string | undefined {
 
 // The last .bib texts read, with their entries and each key's line
 const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> }>();
-// The engines made, by the .bib text, the style and the locale. Making one
-// reads its style, which takes a good part of a second for some, so each
-// render registers its keys again with one already made (see updateItems).
+// The engines made, by the .bib text, the style and the locale. Each render
+// registers its keys with one already made, which shows what a new one would
+// (see CiteprocEngine) and has read the style and the entries cited before.
 const engineCache = new Map<string, { engine?: CiteprocEngine }>();
 
 // What each engine last rendered, for the keys registered with it, in their

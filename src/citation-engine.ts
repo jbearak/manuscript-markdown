@@ -80,6 +80,9 @@ interface CiteprocBibliographyMeta {
   entry_ids?: Array<Array<string | number>>;
 }
 
+/** citeproc's engine. What one of ours shows (see buildEngine) depends only
+ *  on the keys registered, in their order, not on what it showed or had
+ *  registered before, so each host shows the same whatever it makes first. */
 export interface CiteprocEngine {
   makeCitationCluster(items: CiteprocCitationItem[]): string;
   makeBibliography(): [CiteprocBibliographyMeta, string[]] | false | null;
@@ -89,6 +92,21 @@ export interface CiteprocEngine {
   /** citeproc-js internal: the style's in-cluster sort keys. makeCitationCluster
    *  sorts whenever these are non-empty; it has no "unsorted" option. */
   citation_sort?: { tokens: unknown[] };
+}
+
+/** citeproc's record of the people of one family name: the items that name
+ *  them, by their initials, then by their given names */
+interface MetName {
+  count: number;
+  items: string[];
+  ikey: Record<string, { count: number; items: string[]; skey: Record<string, { items: string[] }> }>;
+}
+type MetNames = Record<string, MetName>;
+
+/** The engine with what we reach into: the names it has met, by which it
+ *  tells people of one family name apart */
+interface CiteprocEngineInternals extends CiteprocEngine {
+  registry: { namereg: { namereg: MetNames } };
 }
 
 interface CiteprocSystem {
@@ -104,7 +122,7 @@ interface CslNode {
 }
 
 interface CiteprocNamespace extends CiteprocMacros {
-  Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
+  Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngineInternals;
   parseXml(xml: string): CslNode;
   XmlJSON: { prototype: { getNodesByName: NodesByName } };
 }
@@ -547,6 +565,28 @@ export function styleMacroExpansion(styleXml: string): number {
   }
 }
 
+/** `names`, to add names to and leave it as it is: each name's record is
+ *  copied when it's first looked up */
+function namesToAddTo(names: MetNames): MetNames {
+  const copyEach = <T>(records: Record<string, T>, copy: (record: T) => T): Record<string, T> =>
+    Object.fromEntries(Object.entries(records).map(([key, record]) => [key, copy(record)]));
+  return new Proxy(Object.create(null) as MetNames, {
+    get(added, name: string) {
+      if (!(name in added) && Object.hasOwn(names, name)) {
+        const { count, items, ikey } = names[name];
+        added[name] = {
+          count, items: [...items],
+          ikey: copyEach(ikey, initials => ({
+            ...initials, items: [...initials.items],
+            skey: copyEach(initials.skey, given => ({ items: [...given.items] })),
+          })),
+        };
+      }
+      return added[name];
+    },
+  });
+}
+
 function buildEngine(
   entries: Map<string, BibtexEntry>,
   styleXml: string,
@@ -594,7 +634,27 @@ function buildEngine(
   };
 
   try {
-    const engine = new citeproc.Engine(sys, style, locale || 'en-US');
+    const newEngine = (style: CslNode) => new citeproc.Engine(sys, style, locale || 'en-US');
+    let engine = newEngine(style);
+    // The keys registered, none before the first
+    let registered: Set<string> | undefined;
+    let used = false;
+    const numbersItems = costs.citation.uses.has('citation-number');
+    // citeproc adds the names a citation or the bibliography prints to those
+    // it tells later ones' from, so a citation made after the bibliography,
+    // as in a note in Word, could have an author's initials for an editor
+    // only the bibliography names. Registering adds each name a registered
+    // item's citation prints, so what else is met is forgotten.
+    const leavingNames = <T>(show: () => T): T => {
+      const register = engine.registry.namereg;
+      const met = register.namereg;
+      register.namereg = namesToAddTo(met);
+      try {
+        return show();
+      } finally {
+        register.namereg = met;
+      }
+    };
     // updateItems builds disambiguation strings and sort keys for the
     // entire set, and makeBibliography returns every entry at once. Check
     // before either, and separately before a cluster repeats one item.
@@ -609,7 +669,7 @@ function buildEngine(
       return known;
     };
     return {
-      citation_sort: engine.citation_sort,
+      get citation_sort() { return engine.citation_sort; },
       updateItems(ids) {
         let citations = 0, bibliography = 0;
         this.registrationRefused = false;
@@ -623,20 +683,32 @@ function buildEngine(
             return;
           }
         }
-        return engine.updateItems(ids);
+        // As Word export registers its keys again before the bibliography
+        if (registered?.size === ids.length && [...registered].every((id, i) => id === ids[i])) return;
+        // Other keys go to a new engine, as one that had some before tells
+        // works of a year apart by those it had first, not by title, and
+        // now and then throws
+        if (used) engine = newEngine(parsedStyle(citeproc, styleXml));
+        used = true;
+        registered = undefined;
+        engine.updateItems([...ids]);
+        registered = new Set(ids);
       },
       makeBibliography() {
-        return this.registrationRefused ? false : engine.makeBibliography();
+        return this.registrationRefused ? false : leavingNames(() => engine.makeBibliography());
       },
       makeCitationCluster(cluster) {
         if (this.registrationRefused) return '';
+        // An item not registered has no number: citeproc throws at one, and
+        // then shows nothing after it right
+        if (numbersItems && cluster.some(item => !registered?.has(String(item.id)))) return '';
         let length = 0;
         for (const item of cluster) {
           length += measure(String(item.id))?.citation ?? 0;
           length += (item.locator?.length ?? 0) * (costs.citation.uses.get('locator') ?? 0);
           if (length > MAX_DOCUMENT_CITATION_TEXT) return '';
         }
-        return engine.makeCitationCluster(cluster);
+        return leavingNames(() => engine.makeCitationCluster(cluster));
       },
     };
   } catch {

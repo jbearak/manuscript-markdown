@@ -689,6 +689,37 @@ describe('preview citations read only what a document needs', () => {
     expect(previewCitationCacheSizes().engines).toBe(1);
   });
 
+  test('a citation export does not register changes no other, in a style that numbers works', () => {
+    const table = '> | A |\n> | --- |\n> | [@doe2019] |\n\n';
+    const source = (quoted: string) => '---\ncsl: ieee\n---\n\n' + quoted + 'As shown [@smith2020] and [see @lee2021].\n';
+    const { paragraphs, entries } = previewParts(renderFresh(source(table)));
+    expect(paragraphs).toEqual(['As shown [1] and see [2].']);
+    expect(entries).toEqual(previewParts(renderFresh(source(''))).entries);
+    expect(shownText(renderFresh(source(table)))).toContain('(Doe 2019)');
+  });
+
+  test('works of a year keep Word\'s letters as citations come and go', () => {
+    const options = citationOptions(['a', 'b', 'c'].map(key => '@book{' + key + ',\n author = {Smith, Ann},\n title = {Title ' + key + '},\n year = {2001}\n}').join('\n'));
+    const shown = (text: string) => previewParts(render('---\ncsl: chicago-author-date\n---\n\n' + text + '\n', options)).paragraphs[0];
+    clearPreviewCitationCaches();
+    expect(shown('[@b] [@a]')).toBe('(Smith 2001b) (Smith 2001a)');
+    expect(shown('[@c] [@b] [@a]')).toBe('(Smith 2001c) (Smith 2001b) (Smith 2001a)');
+    expect(shown('[@c] [@b]')).toBe('(Smith 2001b) (Smith 2001a)');
+  });
+
+  test('an author has initials only where another author cited shares the name, as in Word', async () => {
+    const bib = '@book{smith, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n'
+      + '@incollection{lee, author = {Lee, Carol}, title = {Births}, booktitle = {A handbook}, editor = {Smith, Robert}, publisher = {P}, year = {2004}}\n'
+      + '@book{bob, author = {Smith, Bob}, title = {Deaths}, year = {2005}}\n';
+    const source = (text: string) => '---\ncsl: apa\n---\n\nBirths fell [@smith], as elsewhere [@lee].' + text + '\n';
+    clearPreviewCitationCaches();
+    for (const [text, name] of [['', 'Smith'], ['\n\n> | A |\n> | --- |\n> | [@bob] |', 'Smith'], [' And [@bob].', 'A. Smith'], ['', 'Smith']]) {
+      expect(previewParts(render(source(text), citationOptions(bib))).paragraphs[0]).toStartWith('Births fell (' + name + ', 2001)');
+      const { docx } = await convertMdToDocx(source(text), { bibtex: bib });
+      expect(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string')).toContain('>(' + name + ', 2001)<');
+    }
+  });
+
   test('a citation export does not register still shows in the style', () => {
     // A table in a quote, which Word's pre-scan does not reach
     const html = render('> | A |\n> | --- |\n> | [@doe2019] |\n');
