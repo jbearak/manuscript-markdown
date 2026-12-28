@@ -13,8 +13,12 @@ export function matchLines(a: readonly string[], b: readonly string[]): Int32Arr
   const ranges: [number, number, number, number][] = [[0, a.length, 0, b.length]];
   for (let range = ranges.pop(); range; range = ranges.pop()) {
     let [from, to, bFrom, bTo] = range;
+    const end = to;
     while (from < to && bFrom < bTo && a[from] === b[bFrom]) matched[from++] = bFrom++;
     while (from < to && bFrom < bTo && a[to - 1] === b[bTo - 1]) matched[--to] = --bTo;
+    // A blank line goes with the paragraph before it, not with one added
+    // after it, or what both added there would be in two places
+    if (from < to || bFrom < bTo) while (to < end && !a[to]) { matched[to++] = -1; bTo++; }
     if (from === to || bFrom === bTo) continue;
     let start = from, bStart = bFrom;
     for (const [at, bAt] of uniqueInBoth(a, from, to, b, bFrom, bTo)) {
@@ -23,8 +27,16 @@ export function matchLines(a: readonly string[], b: readonly string[]): Int32Arr
       start = at + 1;
       bStart = bAt + 1;
     }
-    // What's left holds no line that's in both once, so nothing to match by
     if (start > from) ranges.push([start, to, bStart, bTo]);
+    else {
+      // No line is in both once, so there's nothing to match by but blank ones
+      let at = from, bAt = bFrom;
+      while (at < to && a[at]) at++;
+      while (bAt < bTo && b[bAt]) bAt++;
+      if (at === to || bAt === bTo) continue;
+      matched[at] = bAt;
+      while (to - 1 > at && bTo - 1 > bAt && !a[to - 1] && !b[bTo - 1]) matched[--to] = --bTo;
+    }
   }
   return matched;
 }
@@ -76,7 +88,10 @@ export function mergeLines(origin: readonly string[], mine: readonly string[], t
     const mineNext = next < origin.length ? inMine[next] : mine.length;
     const theirsNext = next < origin.length ? inTheirs[next] : theirs.length;
     const was = origin.slice(at, next), here = mine.slice(mineAt, mineNext), there = theirs.slice(theirsAt, theirsNext);
-    const settled = same(was, there) || same(here, there) ? here : same(was, here) ? there : clash(was, here, there);
+    const settled = same(was, there) || same(here, there) ? here : same(was, here) ? there
+      // Both added there, and one what the other did, and more
+      : !was.length && indexOfRun(there, here) >= 0 ? there : !was.length && indexOfRun(here, there) >= 0 ? here
+      : clash(was, here, there);
     if (!settled) return undefined;
     for (const line of settled) merged.push(line);
     if (next === origin.length) return merged;
@@ -85,6 +100,17 @@ export function mergeLines(origin: readonly string[], mine: readonly string[], t
     mineAt = mineNext + 1;
     theirsAt = theirsNext + 1;
   }
+}
+
+/** Whether `merged` has a line of words more often than either text it's
+ *  merged from, as both added it, each in a place of its own */
+export function isAddedTwice(merged: readonly string[], mine: readonly string[], theirs: readonly string[]): boolean {
+  const counts = [merged, mine, theirs].map(lines => {
+    const count = new Map<string, number>();
+    for (const line of lines) if (/\S\s+\S/.test(line) && /\p{L}/u.test(line)) count.set(line, (count.get(line) ?? 0) + 1);
+    return count;
+  });
+  return [...counts[0]].some(([line, count]) => count > Math.max(counts[1].get(line) ?? 0, counts[2].get(line) ?? 0));
 }
 
 /** A clash that's theirs */
@@ -107,4 +133,4 @@ const eitherSide: Clash = (was, here, there) => {
 
 /** A clash merged by its words, and theirs where both changed the same ones */
 export const theirWords: Clash = (was, here, there) => was.length && here.length && there.length
-  ? mergeLines(wordsOf(was), wordsOf(here), wordsOf(there), eitherSide)!.join('').split('\n') : there;
+  ? mergeLines(wordsOf(was), wordsOf(here), wordsOf(there), eitherSide)!.join('').split('\n') : eitherSide(was, here, there);

@@ -17,12 +17,14 @@
 
 import { lstatSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, posix, resolve } from 'path';
-import { parseBibtex } from './bibtex-parser';
+import { BibtexReader } from './bibtex-parser';
 import type { ConvertResult } from './converter';
 import { MARKDOWN_FILE_RE, sourceId } from './embed-preprocess';
 import { frontmatterRange } from './frontmatter';
 import type { MarkdownFileAvailable } from './markdown-embed-import';
-import { matchLines, mergeLines, theirLines, theirWords } from './merge-lines';
+import { citationKeysAsExported } from './md-to-docx';
+import { extractFootnoteDefinitions } from './md-to-docx-parse';
+import { isAddedTwice, matchLines, mergeLines, theirLines, theirWords, type Clash } from './merge-lines';
 import { normalizeNewlines } from './newlines';
 
 export interface PaperHost {
@@ -35,16 +37,22 @@ export interface PaperHost {
   /** The text with this ID (see sourceId) in the paper's repository, if any */
   committed(id: string): string | undefined;
   /** Export the paper, whose text is `paper`, with those of `sections` by
-   *  their absolute paths in place of its files' */
-  toWord(paper: string, sections: ReadonlyMap<string, string>): Promise<Uint8Array>;
+   *  their absolute paths in place of its files', and `bibtex` of its .bib
+   *  file's, whatever problems its values have */
+  toWord(paper: string, sections: ReadonlyMap<string, string>, bibtex: string): Promise<Uint8Array>;
   /** Import `docx`, each section by the name it has, with the author and time
-   *  of each tracked change if `credits` */
-  fromWord(docx: Uint8Array, credits: boolean): Promise<ConvertResult>;
+   *  of each tracked change if `credits`, and the author's own pictures (see
+   *  convertDocx's keepsPicture) */
+  fromWord(docx: Uint8Array, credits: boolean, keepsPicture: (path: string) => boolean): Promise<ConvertResult>;
+  /** The texts of the files the paper, whose text is `paper`, includes now */
+  sections(paper: string): Promise<string[]>;
+  /** The text of the .bib file the paper cites from, if any */
+  bibtex?: string;
   available: MarkdownFileAvailable;
 }
 
 export interface IntoPaper {
-  /** What the import of the .docx gave: its bibliography, pictures and warnings */
+  /** What the import of the .docx gave, for its pictures and warnings */
   result: ConvertResult;
   /** The text to give each of the paper's files that changes, by its path
    *  from the paper's folder, with the text it's to replace */
@@ -52,20 +60,22 @@ export interface IntoPaper {
   /** New files, by their paths from the paper's folder: copies of what the
    *  coauthor changed in files whose newer edits it can't be put in */
   created: Map<string, string>;
-  /** Whether the coauthor cited works the paper didn't */
-  hasNewWorks: boolean;
+  /** The works the coauthor cited that the paper's .bib file lacks, if any,
+   *  as BibTeX to merge into it */
+  works?: string;
   warnings: string[];
 }
 
 /** After a tracked change, who made it */
 const CREDIT_RE = /(?:\+\+|--|~~)\}\{@/;
-const DATES_RE = /\(\d{4}-\d\d-\d\d \d\d:\d\d\)/g;
+/** When a comment or a tracked change was made, after who made it */
+const DATES_RE = /((?:>>|\{)@[^\n|{}>]* )\(\d{4}-\d\d-\d\d \d\d:\d\d\)(?= \||\})/g;
 /** `theirs` with the dates `untouched` has in each line that's otherwise the
  *  same: a paper with no `timezone` has its dates in the computer's, so they
  *  move where it was exported in another. No one edits a comment's date. */
 function withOurDates(theirs: string, untouched: string): string {
   const [ours, lines] = [untouched, theirs].map(text => text.split('\n'));
-  const [a, b] = [ours, lines].map(list => list.map(line => line.replace(DATES_RE, '()')));
+  const [a, b] = [ours, lines].map(list => list.map(line => line.replace(DATES_RE, '$1()')));
   matchLines(a, b).forEach((to, at) => { if (to >= 0) lines[to] = ours[at]; });
   return lines.join('\n');
 }
@@ -81,6 +91,59 @@ const withoutFrontmatter = (text: string): [string, string] => {
   return [text.slice(0, text.length - body.length), body];
 };
 
+/** The lines of `text` without its notes' definitions, and the lines of each
+ *  by its label, with the blank one before it. In its place, where `places`
+ *  has a character for it, is a line of that. */
+function withoutNotes(text: string, places?: (label: string) => string): { lines: string[]; notes: Map<string, string[]> } {
+  const all = text.split('\n'), lines: string[] = [], notes = new Map<string, string[]>();
+  let at = 0;
+  extractFootnoteDefinitions(text, (label, body, line) => {
+    if (notes.has(label)) return;
+    const start = line > at && !all[line - 1] ? line - 1 : line, end = line + body.split('\n').length;
+    for (const kept of all.slice(at, start)) lines.push(kept);
+    if (places) lines.push(places(label));
+    notes.set(label, all.slice(start, end));
+    at = end;
+  });
+  for (const kept of all.slice(at)) lines.push(kept);
+  return { lines, notes };
+}
+
+/** `mine`, the author's text, with what `theirs` changed of `untouched`, both
+ *  as import writes them, which puts the notes' definitions after the text,
+ *  wherever the author has them. So each is merged with the one of its label
+ *  and goes back to its place, and one new in `theirs`, or whose place is in
+ *  what the coauthor deleted, goes last. */
+function withChanges(untouched: string, mine: string, theirs: string, clash: Clash): string {
+  const places: string[] = [];
+  const was = withoutNotes(untouched), there = withoutNotes(theirs), here = withoutNotes(mine, label => {
+    places.push(label);
+    return String.fromCodePoint(0xF0000 + places.length - 1);
+  });
+  const lines: string[] = [], left = new Set([...here.notes.keys(), ...there.notes.keys()]);
+  const note = (label: string) => {
+    const own = here.notes.get(label), before = was.notes.get(label), after = there.notes.get(label);
+    left.delete(label);
+    // One the coauthor deleted, with its references
+    return own && before ? after ? mergeLines(before, own, after, clash)! : [] : own ?? after ?? [];
+  };
+  for (const line of mergeLines(was.lines, here.lines, there.lines, clash)!) {
+    const label = places[(line.codePointAt(0) ?? 0) - 0xF0000];
+    if (label !== undefined && line.length === 2) for (const own of note(label)) lines.push(own);
+    else lines.push(line);
+  }
+  const last = [...left].map(note).filter(own => own.length);
+  if (last.length) {
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    for (const own of last) {
+      if (own[0]) lines.push('');
+      for (const line of own) lines.push(line);
+    }
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 /** What the coauthor changed, put in the paper's own files, or undefined
  *  where that can't be told: the .docx doesn't say what it was exported from,
  *  or the sections' places in it are lost, so import puts them all in the
@@ -89,7 +152,11 @@ const withoutFrontmatter = (text: string): [string, string] => {
 export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promise<IntoPaper | undefined> {
   const folder = dirname(host.path), name = posix.basename(host.path.replace(/\\/g, '/'));
   const absolute = (file: string) => file === name ? host.path : resolve(folder, file);
-  let result = await host.fromWord(docx, false);
+  const paper = host.read(host.path);
+  if (paper === undefined) return undefined;
+  const current = [paper, ...await host.sections(paper)];
+  const keepsPicture = (path: string) => current.some(text => [path, encodeURI(path)].some(written => text.includes(posix.basename(written))));
+  let result = await host.fromWord(docx, false, keepsPicture);
   const { sources } = result;
   const textsOf = (imported: ConvertResult) => new Map([[name, imported.markdown], ...imported.markdownFiles ?? []]);
   if (!sources || textsOf(result).size !== (result.markdownFiles?.size ?? 0) + 1) return undefined;
@@ -102,42 +169,53 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
     const source = text !== undefined && sourceId(text) === id ? text : host.committed(id);
     if (source !== undefined) then.set(file, source);
   }
-  if (!now.has(name)) return undefined;
 
   const imported = async (texts: ReadonlyMap<string, string>, credits: boolean) => {
     const sections = new Map([...texts].filter(([file]) => file !== name).map(([file, text]) => [absolute(file), text]));
-    return host.fromWord(await host.toWord(texts.get(name)!, sections), credits);
+    // With the works each side has, as one that's missing reads otherwise
+    const exported = await host.toWord(texts.get(name)!, sections, result.bibtex).catch(error => {
+      throw new Error('Import can\'t tell what the coauthor changed, as ' + name + ' can\'t be exported now. ' + (error instanceof Error ? error.message : error), { cause: error });
+    });
+    return host.fromWord(exported, credits, keepsPicture);
   };
   const credits = [...then.values()].some(text => CREDIT_RE.test(text));
-  if (credits) result = await host.fromWord(docx, true);
-  const exported = await imported(new Map([...now, ...then]), credits);
-  const untouched = textsOf(exported);
+  if (credits) result = await host.fromWord(docx, true, keepsPicture);
+  // As the coauthor's .docx has it where its text at export is nowhere to be
+  // found, as the file now may no longer include a section that's in there
+  const base = new Map([...textsOf(result), ...then]);
+  const untouched = textsOf(await imported(base, credits));
+  // For what the coauthor changed in one of those, the file now is all
+  // there is to tell by
+  for (const file of untouched.keys()) if (!then.has(file)) untouched.delete(file);
+  const newer = [...now].filter(([file]) => !then.has(file));
+  if (newer.length) {
+    const today = textsOf(await imported(new Map([...base, ...newer]), credits));
+    for (const [file] of newer) if (today.has(file)) untouched.set(file, today.get(file)!);
+  }
   const theirs = new Map([...textsOf(result)].map(([file, text]) => [file, withOurDates(text, untouched.get(file) ?? '')]));
 
   // Each changed file with the changes in it, its YAML and the rest as they were
-  const merged = new Map(then);
+  const merged = new Map([...then].filter(([file]) => theirs.has(file)));
   const edited = [...theirs].filter(([file, text]) => untouched.get(file) !== text).map(([file]) => file);
   // The author's text but for the words that changed, or where those don't
-  // read there as they do in the coauthor's file, for the lines, or for all
-  // of it: import writes a list or a comment its own way
+  // read there as they do in the coauthor's file, for the lines: import
+  // writes a list or a comment its own way
   let left = edited.filter(file => then.has(file));
-  for (const clash of [theirWords, theirLines, undefined]) {
+  for (const clash of [theirWords, theirLines]) {
+    if (!left.length) break;
     for (const file of left) {
       const [head, body] = file === name ? ['', then.get(file)!] : withoutFrontmatter(then.get(file)!);
-      const text = theirs.get(file)!;
-      merged.set(file, head + (clash ? mergeLines((untouched.get(file) ?? '').split('\n'), body.split('\n'), text.split('\n'), clash)!.join('\n') : text));
+      merged.set(file, head + withChanges(untouched.get(file)!, body, theirs.get(file)!, clash));
     }
-    if (!left.length || !clash) break;
-    const check = textsOf(await imported(new Map([...now, ...merged]), credits));
+    const check = textsOf(await imported(new Map([...base, ...merged]), credits));
     left = left.filter(file => check.get(file) !== theirs.get(file));
   }
 
-  const works = parseBibtex(exported.bibtex);
   const into: IntoPaper = {
     result, changed: new Map(), created: new Map(), warnings: [],
-    hasNewWorks: [...parseBibtex(result.bibtex).keys()].some(key => !works.has(key)),
+    works: worksAdded(host.bibtex ?? '', result.bibtex, theirs.values(), untouched.values()),
   };
-  const taken = new Set<string>();
+  const taken = new Set([...theirs.keys()].map(file => file.toLowerCase()));
   const copy = (file: string, text: string) => {
     let copied = file;
     for (let k = 1; taken.has(copied.toLowerCase()) || copied === file || host.available(copied) !== true; k++) {
@@ -149,43 +227,76 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
     return copied;
   };
   // What the author named since, which would mean the coauthor's of that name
-  const before = namesIn(then.values()), since = namesIn(now.values());
+  const before = namesIn(then.values()), since = namesIn([...current, ...now.values()]);
   for (const file of edited) {
-    const text = merged.get(file) ?? theirs.get(file)!, isNamedTwice = [...namesIn([text])].some(id => since.has(id) && !before.has(id));
-    const mine = now.get(file), was = then.get(file);
+    const mine = now.get(file), was = then.get(file), isMerged = was !== undefined && !left.includes(file);
+    const text = isMerged ? merged.get(file)! : theirs.get(file)!, isNamedTwice = [...namesIn([text])].some(id => since.has(id) && !before.has(id));
     if (mine === undefined) {
-      // One no longer there, or a second copy of one the paper has twice
-      if (host.available(file) === true) into.created.set(file, text);
-      else into.warnings.push(file + ' has unsaved edits, or is a link or another file import can\'t change, so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
-    } else if (mine === was && !isNamedTwice) into.changed.set(file, { from: mine, to: text });
+      // A second copy of one the paper has twice, or one no longer there
+      if (host.available(file) === true) {
+        into.created.set(file, text);
+        if (sources.sections.has(file)) into.warnings.push(file + ' is no longer there, so import wrote it again, with what the coauthor changed.');
+      } else into.warnings.push(file + ' has unsaved edits, isn\'t UTF-8, or is a link or another file import can\'t change, so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
+      continue;
+    }
+    const both = !isMerged ? undefined : mine === was ? text.split('\n') : mergeLines(was.split('\n'), mine.split('\n'), text.split('\n'));
+    if (both?.join('\n') === mine) continue; // in it already
+    if (both && !isNamedTwice && !isAddedTwice(both, mine.split('\n'), text.split('\n'))) into.changed.set(file, { from: mine, to: both.join('\n') });
     else {
-      const both = was === undefined ? undefined : mergeLines(was.split('\n'), mine.split('\n'), text.split('\n'))?.join('\n');
-      if (both === mine) continue; // in it already
-      if (both !== undefined && !isNamedTwice) into.changed.set(file, { from: mine, to: both });
-      else {
-        const why = isNamedTwice ? 'A comment, note or label new in the paper has the same name as one new in ' + file
-          : file + ' has changed since it was exported' + (was === undefined ? '' : ', in the same places');
-        into.warnings.push(why + ', so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
-      }
+      const why = isNamedTwice ? 'A comment, note or label new in the paper has the same name as one new in ' + file
+        : was === undefined ? file + ' has changed since it was exported'
+        : !isMerged ? 'Import can\'t put the coauthor\'s changes in ' + file + ' without changing more of it'
+        : file + ' has changed since it was exported, in the same places';
+      into.warnings.push(why + ', so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
     }
   }
   return into;
 }
 
-/** How a file ends its lines and starts, which an edited one keeps */
-const asRead = (raw: string) => ({ bom: raw.startsWith('\uFEFF') ? '\uFEFF' : '', crlf: raw.includes('\r\n') });
-const rewritten = (text: string, { bom, crlf }: ReturnType<typeof asRead>) => bom + (crlf ? text.replace(/\n/g, '\r\n') : text);
+/** The works of `imported`, the .bib file import gives, that `theirs` cite,
+ *  `untouched` don't and `bibtex`, the paper's own, lacks, with the macros
+ *  declared there. The rest of `imported` is as the paper was exported, so
+ *  what the author has changed or deleted since stays so. */
+function worksAdded(bibtex: string, imported: string, theirs: Iterable<string>, untouched: Iterable<string>): string | undefined {
+  const reader = new BibtexReader(), has = reader.parse(bibtex), works = reader.parse(imported);
+  if ([...works.keys()].every(key => has.has(key))) return undefined;
+  const citedIn = (texts: Iterable<string>) => new Set([...texts].flatMap(text => citationKeysAsExported(text, works).citedKeys));
+  const before = citedIn(untouched), cited = citedIn(theirs);
+  const { ranges, strings } = reader.scan(imported);
+  const added = ranges.filter(({ key }) => cited.has(key) && !before.has(key) && !has.has(key));
+  if (!added.length) return undefined;
+  return [...strings, ...added].sort((a, b) => a.start - b.start).map(({ start, end }) => imported.slice(start, end))
+    .filter(text => !/^@\s*preamble/i.test(text)).join('\n\n');
+}
 
-/** PaperHost's read, of the disk. Not a file whose lines end in more than one
- *  way, which writing it again would change. */
+const LINE_END_RE = /\r\n|\r|\n/g;
+/** `text` as the file whose text is `raw` starts and ends its lines: each it
+ *  has as it's there, and a new one as the one before it */
+function writtenAs(raw: string, text: string): string {
+  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '', ends = raw.match(LINE_END_RE) ?? [];
+  let end = ends[0] ?? '\n';
+  if (ends.every(other => other === end)) return bom + text.replaceAll('\n', end);
+  const lines = text.split('\n'), endOf = new Map<number, string | undefined>();
+  matchLines(raw.slice(bom.length).split(/\r\n|\r|\n/), lines).forEach((to, at) => endOf.set(to, ends[at]));
+  return bom + lines.map((line, i) => i === lines.length - 1 ? line : line + (end = endOf.get(i) ?? end)).join('');
+}
+
+const rawText = (file: string) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+
+/** PaperHost's read, of the disk. Not a file that isn't UTF-8, which writing
+ *  it again would damage. */
 export function readPaperFile(file: string): string | undefined {
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
-  const raw = readFileSync(file, 'utf8'), text = normalizeNewlines(raw.replace(/^\uFEFF/, ''));
-  return rewritten(text, asRead(raw)) === raw ? text : undefined;
+  try {
+    return normalizeNewlines(rawText(file).replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  }
 }
 
 /** Gives a file the text import has for it, unless it changed since it was read */
 export function writePaperFile(file: string, { from, to }: { from: string; to: string }): void {
   if (readPaperFile(file) !== from) throw new Error(file + ' changed while the Word document was imported. Import it again.');
-  writeFileSync(file, rewritten(to, asRead(readFileSync(file, 'utf8'))));
+  writeFileSync(file, writtenAs(rawText(file), to));
 }

@@ -542,6 +542,23 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('DOCX→MD
   }
 });
 
+// Which wrote it again with U+FFFD for each letter it couldn't read
+test('DOCX→MD --force stops at a sidecar .bib that isn\'t UTF-8, before it writes anything', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-latin1-'));
+  try {
+    const { convertMdToDocx } = await import('./md-to-docx');
+    const { docx } = await convertMdToDocx('Text [@a].', { bibtex: '@book{a, title = {A}}\n' });
+    fs.writeFileSync(path.join(tempDir, 'paper.docx'), docx);
+    const bib = Buffer.from('% Bibliothèque\n@book{b, title = {B}}\n', 'latin1');
+    fs.writeFileSync(path.join(tempDir, 'paper.bib'), bib);
+    await expect(runCli([path.join(tempDir, 'paper.docx'), '--force'])).rejects.toThrow(/paper\.bib is not UTF-8/);
+    expect(fs.readFileSync(path.join(tempDir, 'paper.bib')).equals(bib)).toBe(true);
+    expect(fs.existsSync(path.join(tempDir, 'paper.md'))).toBe(false);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 // A .bib refused after the .md was written left a .md without it
 test.skipIf(process.platform === 'win32')('DOCX→MD --force writes no .md where the .bib it writes is no regular file', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));

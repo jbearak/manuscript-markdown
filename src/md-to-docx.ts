@@ -22,6 +22,7 @@ import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
+import { pictureId } from './imported-pictures';
 import { pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { imageFileOf, readImageFile } from './paper-images';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
@@ -545,7 +546,8 @@ export interface MdToDocxOptions {
   /** Maximum .dta file size in bytes (default 10 MB). */
   maxDtaFileSize?: number;
   /** Stop, throwing, at any value's warning, as frontmatter
-   *  `value-strict: true` does (the CLI's --strict) */
+   *  `value-strict: true` does (the CLI's --strict), or, where false, not
+   *  even with that */
   strictValues?: boolean;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
    *  only laid out, so it isn't compressed, and lacks its `latePictures`. For
@@ -6273,6 +6275,7 @@ export async function convertMdToDocx(
     }
     pushAll(customProps, embedDirectiveProps(state.embedDirectiveMap));
     customProps.push({ name: 'MANUSCRIPT_SOURCE_1', value: sourceId(normalized) });
+    if (format === 'docx') pushAll(customProps, chunkCustomProps('MANUSCRIPT_PICTURES_', [...new Set([...state.imageBinaries.values()].map(pictureId))].join(' ')));
     if (manuscript) {
       // Word contains only referenced notes. An unused definition has
       // neither boundaries to restore nor a claim on a new Word note.
@@ -6457,7 +6460,7 @@ export async function convertMdToDocx(
   }
   // Nothing written where a value has a warning under value-strict: the
   // files' own and each use's, as the editor shows them
-  if (options?.strictValues || values.strict) {
+  if (options?.strictValues ?? values.strict) {
     const problems = [...new Set([...values.warnings, ...(state.valueProblems ?? [])])];
     if (problems.length) throw new ValueStrictError(problems);
   }

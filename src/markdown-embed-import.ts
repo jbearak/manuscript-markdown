@@ -10,7 +10,7 @@ import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
 import { tableCaptionSource } from './captions';
-import { importedPictures, type ImportedPictures } from './imported-pictures';
+import { importedPictures, type ImportedPictures, type KeepsPicture } from './imported-pictures';
 import type { ProjectFiles } from './project-files';
 
 const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|svg)$/i;
@@ -435,7 +435,7 @@ export function markdownFileOutput(parent: string) {
     },
     available: (relative: string) => available(relative),
     /** Where to put the paper's pictures, for one conversion */
-    pictures: (project: ProjectFiles): ImportedPictures => importedPictures(resolve(parent), path => available(path, PICTURE_FILE_RE), project),
+    pictures: (project: ProjectFiles, keeps?: KeepsPicture): ImportedPictures => importedPictures(resolve(parent), path => available(path, PICTURE_FILE_RE), project, keeps),
     async write(files: ReadonlyMap<string, string> | undefined, pictures: ReadonlyMap<string, Uint8Array> | undefined, writeParent: () => void | Promise<void>): Promise<string[]> {
       const written: string[] = [];
       try {

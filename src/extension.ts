@@ -22,6 +22,7 @@ import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
+import { mergeBibtex } from './bibtex-parser';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
 import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
@@ -31,7 +32,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isForeignNetworkPath } from './network-path';
 import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './frontmatter';
-import { MARKDOWN_FILE_RE, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, markdownSectionsOf, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
 import { NamedFiles } from './named-files';
@@ -69,6 +70,7 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	bibliographyTextToMerge,
 	mayMergeExistingBibliography,
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
@@ -879,16 +881,17 @@ export function activate(context: vscode.ExtensionContext) {
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
 					if (await regularFileExists(existingBibUri.fsPath)) {
-						existingBibtex = readDocumentFile(existingBibUri.fsPath);
+						existingBibtex = readBibliographyToMerge(existingBibUri.fsPath);
 						existingBibPath = existingBibUri.fsPath;
 					}
 				}
 				let mdUri = existingMdUri;
 				let sections = markdownFileOutput(mdUri.fsPath);
-				const convert = (bibtex: string | undefined, docx: Uint8Array = data, paper?: { credits: boolean }) => convertDocx(docx, format, {
+				const convert = (bibtex: string | undefined, docx: Uint8Array = data, paper?: { credits: boolean; keepsPicture: (path: string) => boolean }) => convertDocx(docx, format, {
 					markdownFileAvailable: sections.available,
 					keepSectionNames: !!paper,
-					pictures: () => sections.pictures(project),
+					pictures: keeps => sections.pictures(project, keeps),
+					keepsPicture: paper?.keepsPicture,
 					tableIndent: ' '.repeat(tableIndentSpaces),
 					alwaysUseCommentIds,
 					trackedChangeAttribution: trackedChangeAttribution || paper?.credits,
@@ -903,22 +906,34 @@ export function activate(context: vscode.ExtensionContext) {
 					path: existingMdUri.fsPath,
 					read: file => vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.fsPath === file) ? undefined : readPaperFile(file),
 					committed: id => committedText(path.dirname(existingMdUri.fsPath), id),
-					toWord: (paper, texts) => paperToWord(existingMdUri.fsPath, paper, texts),
-					fromWord: (docx, credits) => convert(existingBibtex, docx, { credits }),
+					toWord: (paper, texts, bibtex) => paperToWord(existingMdUri.fsPath, paper, texts, bibtex),
+					fromWord: (docx, credits, keepsPicture) => convert(existingBibtex, docx, { credits, keepsPicture }),
+					sections: async paper => markdownSectionsOf(paper, existingMdUri.fsPath, embedResolver).sections.map(section => section.text),
+					bibtex: existingBibtex,
 					available: sections.available,
+				}).catch(error => {
+					vscode.window.showWarningMessage(error instanceof Error ? error.message : String(error));
+					return undefined;
 				});
-				if (into && !into.changed.size && !into.created.size && !into.hasNewWorks) {
+				if (into && !into.changed.size && !into.created.size && into.works === undefined) {
 					const doc = await vscode.workspace.openTextDocument(existingMdUri);
 					await vscode.window.showTextDocument(doc);
-					vscode.window.showInformationMessage('"' + path.basename(existingMdUri.fsPath) + '" already has everything in "' + path.basename(uri.fsPath) + '". Nothing was changed.');
+					vscode.window.showInformationMessage('Import found nothing in "' + path.basename(uri.fsPath) + '" to change in the paper.');
 					return;
 				}
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
 					? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 					: vscode.Uri.file(basePath + '.bib');
-				if (into && (await isSymlink(mdUri.fsPath) || into.hasNewWorks && await isSymlink(bibUri.fsPath))) into = undefined;
-				let hasBibtex = into ? into.hasNewWorks : Boolean(result.bibtex);
+				// A paper's own is the one it cites from
+				const paperBibUri = into && existingBibPath !== undefined ? vscode.Uri.file(existingBibPath) : bibUri;
+				if (into && (await isSymlink(mdUri.fsPath) || into.works !== undefined && await isSymlink(paperBibUri.fsPath))) into = undefined;
+				if (into) bibUri = paperBibUri;
+				if (into?.works !== undefined && vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.fsPath === bibUri.fsPath)) {
+					vscode.window.showErrorMessage('"' + path.basename(bibUri.fsPath) + '" has unsaved edits, and "' + path.basename(uri.fsPath) + '" cites works it lacks. Save it and import again.');
+					return;
+				}
+				let hasBibtex = into ? into.works !== undefined : Boolean(result.bibtex);
 				if (hasBibtex && !await confirmBibliographyTarget(bibUri, mdUri)) { return; }
 				const mdExists = await fileExists(mdUri);
 				const bibExists = hasBibtex ? await fileExists(bibUri) : false;
@@ -1019,18 +1034,24 @@ export function activate(context: vscode.ExtensionContext) {
 						if (isLink) await sections.reserveLinkTarget(target.fsPath);
 					}
 				}
+				// Merged into the file that's written, where the .docx names
+				// another than the one read
+				const mergesAnother = !into && Boolean(result.bibtex) && await regularFileExists(bibUri.fsPath)
+					&& (existingBibPath === undefined || await canonicalPath(existingBibPath) !== await canonicalPath(bibUri.fsPath));
+				if (mergesAnother) {
+					existingBibPath = bibUri.fsPath;
+					existingBibtex = readBibliographyToMerge(existingBibPath);
+				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
-				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
+				if (!into && existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
 					existingBibPath,
 					bibUri.fsPath,
 					unlinkBeforeWrite && bibIsSymlink,
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
-				} else if (into) {
-					result = into.result;
-				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
+				} else if (mergesAnother || !into && (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images)))) {
 					result = await convert(existingBibtex);
 				}
 
@@ -1055,7 +1076,8 @@ export function activate(context: vscode.ExtensionContext) {
 					}
 				});
 				if (into) {
-					result = { ...into.result, bibtex: hasBibtex ? result.bibtex : '', markdown: readPaperFile(mdUri.fsPath) ?? into.result.markdown, warnings: [...into.warnings, ...into.result.warnings] };
+					const own = into.works !== undefined && await regularFileExists(bibUri.fsPath) ? readBibliographyToMerge(bibUri.fsPath) : '';
+					result = { ...into.result, bibtex: into.works === undefined ? '' : mergeBibtex(own, into.works), markdown: readPaperFile(mdUri.fsPath) ?? into.result.markdown, warnings: [...into.warnings, ...into.result.warnings] };
 				}
 				if (result.bibtex) {
 					const bibData = new TextEncoder().encode(result.bibtex);
@@ -1729,7 +1751,7 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return { path: resolved, text: readDocumentFile(resolved) };
+	return { path: resolved, text: readBibliographyToMerge(resolved) };
 }
 
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a
@@ -1949,10 +1971,10 @@ async function exportBibliography(markdown: string, basePath: string): Promise<P
 /** Exports the paper at `file`, whose text is `markdown`, with `texts` in
  *  place of its sections', to tell what a coauthor changed (see
  *  import-into-paper.ts). So nothing is asked or downloaded for it. */
-async function paperToWord(file: string, markdown: string, texts: ReadonlyMap<string, string>): Promise<Uint8Array> {
+async function paperToWord(file: string, markdown: string, texts: ReadonlyMap<string, string>, bibtex: string): Promise<Uint8Array> {
 	await rdsFilesRead(markdown, file, true);
 	const { docx } = await convertMdToDocx(markdown, {
-		...await exportBibliography(markdown, getOutputBasePath(file)),
+		...await exportBibliography(markdown, getOutputBasePath(file)), bibtex, strictValues: false,
 		cslCacheDir, sourceDir: path.dirname(file), documentPath: file,
 		maxDtaFileSize: vscode.workspace.getConfiguration('manuscriptMarkdown').get<number>('embedDtaMaxFileSize', 10_485_760),
 		embedResolver: { ...embedResolver, readFile: (at, ...limits) => { const text = texts.get(at); return text === undefined ? embedResolver.readFile(at, ...limits) : new TextEncoder().encode(text); } },
@@ -2232,6 +2254,11 @@ export function deactivate(): Thenable<void> | undefined {
  *  never read */
 function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
 	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+}
+
+/** The text of a .bib file import merges into */
+function readBibliographyToMerge(fsPath: string): string {
+	return bibliographyTextToMerge(readRegularFileSync(fsPath, MAX_BIBLIOGRAPHY_BYTES), fsPath);
 }
 
 async function regularFileExists(fsPath: string): Promise<boolean> {
