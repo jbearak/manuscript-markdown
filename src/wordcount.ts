@@ -61,6 +61,9 @@ interface Sections {
   targets: Map<string, string>;
   /** The version of the document they're being read for, if they are */
   reading?: number;
+  /** The last read, which the next waits for, so that no look of it that
+   *  ends late takes the place of a newer one */
+  read: Promise<unknown>;
 }
 
 /**
@@ -271,14 +274,15 @@ export class WordCountController {
    *  can have changed since it was looked at with no watcher telling of it */
   private async countPaper(document: vscode.TextDocument): Promise<void> {
     const { version } = document;
-    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map() };
+    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map(), read: Promise.resolve() };
     if (sections.reading === version) return;
     sections.reading = version;
     const { project, openMarkdown } = this.host;
+    const { fsPath } = document.uri;
     // Those whose folder has left the workspace too, before they're looked at
     this.watchSections(sections.targets);
     try {
-      const read = await sections.files.read(disk => {
+      const reading = sections.read.catch(() => undefined).then(() => sections.files.read(disk => {
         // Only paths the reader allows, including files missing for now.
         const targets = new Map<string, string>();
         const paper = preprocessEmbedsTracked(document.getText(), {
@@ -292,11 +296,13 @@ export class WordCountController {
             targets.set(file, real ?? sections.targets.get(file) ?? file);
             return unsavedSection(openMarkdown, file, limit, real) ?? disk.readFile(file, limit);
           },
-        }, document.uri.fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
+        }, fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
         // Before a file is read, so a change after that is told of
         this.watchSections(new Map([...sections.targets, ...targets]));
         return { paper, targets };
-      }, () => this.sections !== sections || document.version !== version);
+      }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version));
+      sections.read = reading;
+      const read = await reading;
       if (!read) return;
       this.watchSections(read.targets);
       // Keep each generated fence or HTML closer for parsing the next file,

@@ -1,7 +1,7 @@
 import { afterAll, expect, spyOn, test } from 'bun:test';
 // Not the default export, whose spies a named import never calls
 import * as fs from 'fs';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { createEmbedFileCache } from './embed-file-cache';
@@ -22,7 +22,7 @@ async function assembled(files: SectionFiles, name: string, text: string) {
   const paper = await files.read(disk => {
     runs++;
     return preprocessEmbeds(text, { project, resolveRelative: (from, to) => resolve(dirname(from), to), ...disk }, at(name), { markdownOnly: true });
-  }, () => false);
+  }, () => true, () => false);
   expect(paper).toBe(preprocessEmbeds(text, createEmbedFileCache({ project }).resolver, at(name), { markdownOnly: true }));
   return { paper, runs };
 }
@@ -62,6 +62,17 @@ test('reads a section again when its time, its size or what it links to changes,
   expect(await step(() => unlinkSync(at('t/s.md')))).toContain('file not found');
   expect(await step(() => { write('t/x.md', 'linked'); symlinkSync(at('t/x.md'), at('t/s.md')); })).toBe('linked');
   expect(await step(() => { write('t/y.md', 'another'); unlinkSync(at('t/s.md')); symlinkSync(at('t/y.md'), at('t/s.md')); })).toBe('another');
+  // By another folder, where the file and its times are the same
+  mkdirSync(at('t/v1'));
+  write('t/v1/s.md', 'in a folder');
+  symlinkSync('v1', at('t/v'));
+  const linked = new SectionFiles();
+  const target = () => linked.read(disk => disk.identity(at('t/v/s.md')), () => true, () => false);
+  expect(await target()).toBe(fs.realpathSync.native(at('t/v1/s.md')));
+  renameSync(at('t/v1'), at('t/v2'));
+  unlinkSync(at('t/v'));
+  symlinkSync('v2', at('t/v'));
+  expect(await target()).toBe(fs.realpathSync.native(at('t/v2/s.md')));
   // On a drive that shows no change in the time
   const { stat } = fs.promises;
   const same = await stat(at('t/s.md'));
@@ -69,7 +80,7 @@ test('reads a section again when its time, its size or what it links to changes,
   const read = () => files.read(disk => {
     disk.identity(at('t/s.md'));
     return new TextDecoder().decode(disk.readFile(at('t/s.md')) ?? new Uint8Array());
-  }, () => false);
+  }, () => true, () => false);
   try {
     write('t/y.md', 'changed');
     expect(await read()).toBe('another');
@@ -90,55 +101,6 @@ test('reads a section again when its time, its size or what it links to changes,
   }
 });
 
-test('gives no text from before a change it saw, when told of another file or overtaken by another look', async () => {
-  const names = [at('r/a.md'), at('r/b.md')];
-  const read = (files: SectionFiles, isStale = () => false) => files.read(disk => names.map(name => {
-    disk.identity(name);
-    return new TextDecoder().decode(disk.readFile(name) ?? new Uint8Array());
-  }).join(), isStale);
-  /** Holds what the next look at `name` found, until it's let go */
-  const { stat } = fs.promises, spy = spyOn(fs.promises, 'stat');
-  const held = new Map<string, Promise<void>>();
-  spy.mockImplementation((async (path: string) => {
-    const wait = held.get(path);
-    held.delete(path);
-    try { return await stat(path); } finally { await wait; }
-  }) as never);
-  const hold = (name: string) => {
-    const { promise, resolve: letGo } = Promise.withResolvers<void>();
-    held.set(name, promise);
-    return letGo;
-  };
-  try {
-    write('r/a.md', 'one');
-    write('r/b.md', 'two');
-    const files = new SectionFiles();
-    expect(await read(files)).toBe('one,two');
-    write('r/a.md', 'three');
-    const letGo = hold(names[0]), reading = read(files);
-    await Bun.sleep(5);
-    files.changed(names[1]);
-    letGo();
-    expect(await reading).toBe('three,two');
-
-    // A look that found no file ends after a later one found it
-    unlinkSync(names[0]);
-    let isStale = false;
-    const letFirst = hold(names[0]), first = read(files, () => isStale);
-    await Bun.sleep(5);
-    isStale = true;
-    write('r/a.md', 'back');
-    const letSecond = hold(names[1]), second = read(files);
-    await Bun.sleep(5);
-    letFirst();
-    expect(await first).toBeUndefined();
-    letSecond();
-    expect(await second).toBe('back,two');
-  } finally {
-    spy.mockRestore();
-  }
-});
-
 test('looks at no file the paper may not show, and reads none that leads elsewhere', async () => {
   write('outside.md', 'Outside');
   write('q/secret.txt', 'Secret');
@@ -148,7 +110,7 @@ test('looks at no file the paper may not show, and reads none that leads elsewhe
   const spies = [spyOn(fs.promises, 'stat'), spyOn(fs.promises, 'open')];
   try {
     const project = projectFiles(() => [], '');
-    const paper = await new SectionFiles().read(disk => preprocessEmbeds(text, { project, resolveRelative: (from, to) => resolve(dirname(from), to), ...disk }, at('q/book.md'), { markdownOnly: true }), () => false);
+    const paper = await new SectionFiles().read(disk => preprocessEmbeds(text, { project, resolveRelative: (from, to) => resolve(dirname(from), to), ...disk }, at('q/book.md'), { markdownOnly: true }), () => true, () => false);
     expect(paper).toContain('it is outside the project');
     expect(paper).toContain('it links to a file that isn’t .md');
     expect(spies.map(spy => spy.mock.calls.map(([path]) => path))).toEqual([expect.arrayContaining([at('q/book.md'), at('q/notes.md')]), []]);
@@ -182,7 +144,7 @@ test('reads no more of a paper’s files than it may, and asks the disk for thre
           return (error as NodeJS.ErrnoException).code;
         }
       });
-    }, () => false);
+    }, () => true, () => false);
     expect(read).toEqual([...Array(3).fill('read'), ...Array(5).fill('EFBIG')]);
     expect(spies[0]).toHaveBeenCalledTimes(3);
     expect(most).toBe(3);
@@ -193,9 +155,24 @@ test('reads no more of a paper’s files than it may, and asks the disk for thre
 });
 
 test('stops once the paper it is for has changed', async () => {
+  // At the looks it's at, as the next check has its own
+  const names = Array.from({ length: 20 }, (_, k) => at('many/' + k + '.md'));
+  names.forEach((_, k) => write('many/' + k + '.md', 'S'));
+  const files = new SectionFiles();
+  const all = (disk: { identity(path: string): string | undefined }) => names.map(disk.identity);
+  await files.read(all, () => true, () => false);
+  let changed = false;
+  const { stat } = fs.promises;
+  const looks = spyOn(fs.promises, 'stat').mockImplementation((async (path: string) => { changed = true; return stat(path); }) as never);
+  try {
+    expect(await files.read(all, () => true, () => changed)).toBeUndefined();
+    expect(looks.mock.calls.length).toBeLessThanOrEqual(3);
+  } finally {
+    looks.mockRestore();
+  }
   write('s.md', 'S');
   let stale = false, runs = 0;
-  const reading = new SectionFiles().read(disk => { runs++; return disk.identity(at('s.md')); }, () => stale);
+  const reading = new SectionFiles().read(disk => { runs++; return disk.identity(at('s.md')); }, () => true, () => stale);
   expect(runs).toBe(0);
   stale = true;
   expect(await reading).toBeUndefined();

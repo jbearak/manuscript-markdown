@@ -482,11 +482,7 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
 	let cslChanged = false;
 	let bibChanged = false;
 	for (const change of params.changes) {
-		if (isMarkdownUri(change.uri) || MARKDOWN_FILE_RE.test(change.uri)) {
-			const file = uriToFsPath(change.uri);
-			if (file) for (const doc of documents.all()) sectionFiles.get(doc)?.changed(file);
-			sectionChanged(change.uri);
-		}
+		if (isMarkdownUri(change.uri) || MARKDOWN_FILE_RE.test(change.uri)) sectionChanged(change.uri);
 		if (isBibUri(change.uri)) {
 			bibChanged = true;
 			if (change.type !== FileChangeType.Changed) {
@@ -1508,7 +1504,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: bo
 	let including: TextDocument | undefined;
 	if (!owner) {
 		const file = uriToFsPath(doc.uri);
-		for (const [parent, paper] of papers) {
+		for (const [parent, paper] of openPapers()) {
 			if (!file || !paper.files.has(file)) continue;
 			if (listsValueFiles(parent.getText())) { owner = parent; break; }
 			including ??= parent;
@@ -1582,7 +1578,7 @@ function validateValues(doc: TextDocument): void {
 	const problems = findValueProblems(text, set, listed ? usages : usages.filter(usage => usage.problem), listed, own);
 	const path = uriToFsPath(doc.uri);
 	// Its conflict with each open paper that includes it, which export warns of
-	if (path && listsValueFiles(text)) for (const [parent, paper] of papers) {
+	if (path && listsValueFiles(text)) for (const [parent, paper] of openPapers()) {
 		const parentPath = parent !== doc && paper.files.has(path) && uriToFsPath(parent.uri);
 		// Not a section that includes it in turn, whose paper's settings are used
 		if (!parentPath || [...papers].some(([other, { files }]) => other !== parent && files.has(parentPath) && valuesFor(other).listed)) continue;
@@ -1636,8 +1632,15 @@ async function readPaper(doc: TextDocument, text: string): Promise<Omit<OpenPape
 			readFile: (at, maxBytes, target) => unsavedSection(unsaved, at, maxBytes, target) ?? disk.readFile(at, maxBytes),
 		}, file, { markdownOnly: true, origins });
 		return { files, assembled, origins };
-	}, () => changedSince(doc, version));
+	}, at => at === file || project.has(at, file), () => changedSince(doc, version));
 }
+
+/** The open papers in the order they were opened, not that their checks
+ *  finish in, as a section of two shows the values of the first */
+const openPapers = () => papers.size < 2 ? papers : documents.all().flatMap(doc => {
+	const paper = papers.get(doc);
+	return paper ? [[doc, paper] as const] : [];
+});
 
 function paperLabels(doc: TextDocument): Set<string> | undefined {
 	const file = uriToFsPath(doc.uri);
@@ -1652,6 +1655,9 @@ function paperLabels(doc: TextDocument): Set<string> | undefined {
 function sectionChanged(uri: string): void {
 	const file = uriToFsPath(uri);
 	if (!file) return;
+	// On disk, or closed, whose text is then the disk's: not an open one's,
+	// which is the editor's
+	if (!documents.get(uri)) for (const doc of documents.all()) sectionFiles.get(doc)?.changed(file);
 	for (const [parent, paper] of papers) {
 		if (!paper.files.has(file)) continue;
 		textDiagnostics.delete(parent);

@@ -1432,6 +1432,32 @@ describe('WordCountController', () => {
       }
     });
 
+    it('counts a file made while a look that didn\'t find it goes on', async () => {
+      const { at, including, write, start } = open({ 'a.md': 'Two words.', 'b.md': 'One.' });
+      const { controller, item, edit, idle } = start();
+      const { stat } = fs.promises, looked = spyOn(fs.promises, 'stat');
+      try {
+        await idle();
+        unlinkSync(at('a.md'));
+        // Each look at it ends 20 ms after what it found, the first 40 ms
+        let wait = 40;
+        looked.mockImplementation((async (path: string) => {
+          const found = stat(path).catch(() => undefined);
+          if (path === at('a.md')) { const ms = wait; wait = 20; await found; await Bun.sleep(ms); }
+          return await found ?? Promise.reject(new Error('gone'));
+        }) as never);
+        edit(including(['a.md', 'b.md']) + '\n\nFirst.');
+        await Bun.sleep(5);
+        write('a.md', 'Now three words.');
+        edit(including(['a.md', 'b.md']) + '\n\nFirst edit.');
+        await idle();
+        expect(item.text).toBe('$(book) 6 words');
+      } finally {
+        looked.mockRestore();
+        controller.dispose();
+      }
+    });
+
     it('watches a section whose folder leaves the workspace before looking at it again', async () => {
       const { start } = open({ 'a.md': 'Two words.' });
       const { controller, watch, changeFolders, idle } = start();
