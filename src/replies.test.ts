@@ -168,6 +168,31 @@ describe('groupCommentThreads', () => {
   });
 });
 
+describe('comment dates', () => {
+  const md = '---\ntimezone: -05:00\n---\n\n{==One==}{>>@A (2024-01-15 10:30) | first\n  {>>@B (2024-01-15 11:00) | reply<<}\n<<} and {==two==}{>>@C (2024-01-15 23:45) | second<<}.\n';
+  /** The export of `md` as Word saves it five hours behind UTC, its comments'
+   *  w:date local and durable IDs of its own */
+  async function savedByWord(edit = (extensible: string) => extensible): Promise<Uint8Array> {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const change = async (name: string, to: (xml: string) => string) => zip.file('word/' + name, to(await zip.file('word/' + name)!.async('string')));
+    await change('comments.xml', xml => xml.replace(/w:date="([^"]*)"/g, (_, date: string) => 'w:date="' + new Date(Date.parse(date) - 5 * 3600_000).toISOString().slice(0, 19) + 'Z"'));
+    await change('commentsIds.xml', xml => xml.replace(/durableId="1/g, 'durableId="2b'));
+    await change('commentsExtensible.xml', xml => edit(xml.replace(/durableId="1/g, 'durableId="2B')));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+
+  test('come from the UTC time Word keeps beside its local one, a reply\'s too', async () => {
+    expect((await convertDocx((await convertMdToDocx(md)).docx)).markdown).toBe(md);
+    expect((await convertDocx(await savedByWord())).markdown).toBe(md);
+  });
+
+  test('come from w:date where Word keeps no UTC time, or none that reads', async () => {
+    const shifted = md.replace('10:30', '05:30').replace('11:00', '06:00');
+    expect((await convertDocx(await savedByWord(xml => xml.replace(/ w16cex:dateUtc="2024-01-15[^"]*"/g, '')))).markdown).toBe(shifted);
+    expect((await convertDocx(await savedByWord(xml => xml.replace(/dateUtc="2024-01-15[^"]*"/g, 'dateUtc="soon"')))).markdown).toBe(shifted);
+  });
+});
+
 describe('Comment reply threads: MD→DOCX', () => {
   test('gives each comment and reply one valid durableId, the same in both parts', async () => {
     const { docx } = await convertMdToDocx([

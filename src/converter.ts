@@ -4896,17 +4896,35 @@ function commentParagraphMarkDeleted(paragraph: XmlNode): boolean {
   return !!rPr && asXmlNodes(rPr['w:rPr']).some(child => child['w:del'] !== undefined || child['w:moveFrom'] !== undefined);
 }
 
+/** When each comment was written, by its paraId, where the file says so.
+ *  Word's w:date is the writer's local time, though it ends in Z as UTC's
+ *  does, and commentsExtensible.xml has the UTC one, by the durable ID that
+ *  commentsIds.xml gives the paraId. */
+async function commentDatesUtc(zip: JSZip): Promise<Map<string, string>> {
+  const ids = await readZipXml(zip, 'word/commentsIds.xml');
+  const extensible = await readZipXml(zip, 'word/commentsExtensible.xml');
+  const attribute = (node: XmlNode, name: string) => String(node[':@']?.['@_' + name] ?? '');
+  const byDurableId = new Map(findAllDeep(extensible ?? [], 'w16cex:commentExtensible')
+    .map(node => [xmlHexId(attribute(node, 'w16cex:durableId')), attribute(node, 'w16cex:dateUtc').trim()]));
+  const dates = new Map<string, string>();
+  for (const node of findAllDeep(ids ?? [], 'w16cid:commentId')) {
+    const date = byDurableId.get(xmlHexId(attribute(node, 'w16cid:durableId')));
+    if (date && !isNaN(Date.parse(date))) dates.set(xmlHexId(attribute(node, 'w16cid:paraId')), date);
+  }
+  return dates;
+}
+
 export async function extractComments(data: Uint8Array | JSZip): Promise<Map<string, Comment>> {
   const comments = new Map<string, Comment>();
   const zip = data instanceof JSZip ? data : await loadZip(data);
   const parsed = await readZipXml(zip, 'word/comments.xml');
   if (!parsed) { return comments; }
   readLineEnds(parsed);
+  const utcDates = await commentDatesUtc(zip);
 
   for (const node of findAllDeep(parsed, 'w:comment')) {
     const id = xmlNumberId(getAttr(node, 'id'));
     const author = getAttr(node, 'author');
-    const date = getAttr(node, 'date') || '';
     // The comment's paragraphs, with a blank line between them, where
     // export splits them
     const paragraphs = findAllDeep(asXmlNodes(node['w:comment']), 'w:p');
@@ -4928,6 +4946,7 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
       const first = pNodes[0]?.[':@']?.['@_w14:paraId'];
       paraId = first === undefined ? undefined : xmlHexId(first);
     }
+    const date = utcDates.get(paraId ?? '') ?? getAttr(node, 'date');
     // The date too, which goes as it is where it's no date (see formatDateSuffix)
     const inertAuthor = inertCommentMarkers(author), inertText = inertCommentMarkers(text), inertDate = inertCommentMarkers(date);
     const markersBroken = inertAuthor !== author || inertText !== text || inertDate !== date;
