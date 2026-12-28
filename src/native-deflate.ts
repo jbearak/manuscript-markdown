@@ -4,7 +4,7 @@
  * it's compiled ahead of time, as in the CLI's binaries: 0.2 to 0.5 s for an
  * image of 4 MB. What's written is DEFLATE either way. A .docx is written
  * without pako (see zip-write.ts). And has JSZip inflate with zlib, which
- * import does twice to each part (see zip-budget.ts).
+ * import does to each part it reads twice, once to count it (see zip-budget.ts).
  */
 
 import * as zlib from 'zlib';
