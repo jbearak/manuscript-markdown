@@ -6,7 +6,7 @@
 // and with the CLI's --check.
 // -----------------------------------------------------------
 
-import { loadZipWithinBudget } from './zip-budget';
+import { DEFAULT_ZIP_BUDGET, loadZipWithinBudget } from './zip-budget';
 import { valueSpanAt } from './inline-syntax';
 import { readValues, resolveValue, usesVar, valueFieldPayload, type ValueFieldPayload, type ValueSet } from './values';
 import type { EmbedResolver } from './embed-preprocess';
@@ -28,8 +28,8 @@ function xmlText(xml: string): string {
  *  it. Deleted ones too, which still hold what was shown. */
 export async function valueFieldsOfDocx(docx: Uint8Array): Promise<ValueFieldPayload[]> {
   // Within the budget import reads a .docx in, as a small file can hold a
-  // very large part
-  const zip = await loadZipWithinBudget(docx);
+  // very large part. Its pictures aren't read
+  const zip = await loadZipWithinBudget(docx, DEFAULT_ZIP_BUDGET, { binaryWhenRead: true });
   const fields: ValueFieldPayload[] = [];
   for (const name of Object.keys(zip.files).filter(file => STORY.test(file)).sort()) {
     const xml = await zip.file(name)!.async('string');

@@ -896,7 +896,7 @@ async function runMdToDocx(options: CliOptions) {
   const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning) && !wordWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
-    const pdf = await convertDocxToPdf(result.docx);
+    const pdf = await convertDocxToPdf(result.docx, result.latePictures);
     writeExport(pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else if (format === 'html') {
