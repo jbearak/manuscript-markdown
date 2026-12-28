@@ -742,7 +742,7 @@ async function runDocxToMd(options: CliOptions) {
       writeOutputFile(paperBib, bibtex);
       console.log(paperBib);
     }
-    if (!changed.size && !created.size && works === undefined && !into.warnings.length) console.error('Import found nothing in ' + path.basename(options.inputPath) + ' to change in the paper.');
+    if (!changed.size && !written.length && works === undefined && !into.warnings.length) console.error('Import found nothing in ' + path.basename(options.inputPath) + ' to change in the paper.');
     for (const warning of [...into.warnings, ...result.warnings]) console.error(`Warning: ${warning}`);
     const { warning } = await staleWarning(options, data, readPaperFile(paperPath) ?? result.markdown, mdPath, path.basename(options.inputPath));
     if (warning) console.error(`Warning: ${warning}`);

@@ -19,7 +19,9 @@ import { lstatSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, posix, resolve } from 'path';
 import { BibtexReader } from './bibtex-parser';
 import type { ConvertResult } from './converter';
+import { criticSpanStarts } from './critic-markup';
 import { MARKDOWN_FILE_RE, sourceId } from './embed-preprocess';
+import { criticSpanAt } from './inline-syntax';
 import { frontmatterRange } from './frontmatter';
 import type { KeepsPicture } from './imported-pictures';
 import type { MarkdownFileAvailable } from './markdown-embed-import';
@@ -91,7 +93,7 @@ const namesIn = (texts: Iterable<string>) => new Map([...texts].flatMap(text =>
   })));
 
 /** Those of the same that `text` refers to */
-const namesUsedIn = (text: string) => new Set([...text.matchAll(/\{#([\w-]+)\}|(\[\^[\w-]+\])(?!:)|@((?:fig|tbl|eq)-[\w-]*\w)/g)].map(match => match[1] ?? match[2] ?? match[3]));
+const namesUsedIn = (text: string) => new Set([...text.matchAll(/\{#([\w-]+)\}|((?!^\[\^[\w-]+\]:)\[\^[\w-]+\])|@([Ff]ig|[Tt]bl|[Ee]q)(-[\w-]*\w)/gm)].map(match => match[1] ?? match[2] ?? match[3].toLowerCase() + match[4]));
 
 const withoutFrontmatter = (text: string): [string, string] => {
   const start = frontmatterRange(text)?.bodyStart ?? 0;
@@ -99,23 +101,43 @@ const withoutFrontmatter = (text: string): [string, string] => {
   return [text.slice(0, text.length - body.length), body];
 };
 
-/** A definition taken out of a text's lines: a note's, with the blank line
- *  before it, or, with no label, a link's */
+/** A definition taken out of a text's lines: a note's or a comment's, with the
+ *  blank line before it, or, with no label, a link's */
 interface Definition { label?: string; lines: string[] }
 
-/** The lines of `text`, and among them its notes' definitions, and its
- *  links' if `links` */
-function withDefinitions(text: string, links = false): (string | Definition)[] {
+/** The comments whose text has lines of its own in `text`, by their IDs after
+ *  {#, each with its first line and the one after its last */
+function commentsApart(text: string): Map<string, [number, number]> {
+  const found = new Map<string, [number, number]>(), state = { src: text, posMax: text.length };
+  let line = 0, at = 0;
+  const lineOf = (offset: number) => {
+    for (let next = text.indexOf('\n', at); next >= 0 && next < offset; next = text.indexOf('\n', at)) { at = next + 1; line++; }
+    return line;
+  };
+  for (const start of criticSpanStarts(text)) {
+    if (start > 0 && text[start - 1] !== '\n') continue;
+    const span = criticSpanAt(state, start);
+    if (span?.kind !== 'comment' || span.id === undefined || !/^[ \t]*(?:\n|$)/.test(text.slice(span.end, span.end + 80))) continue;
+    found.set('{#' + span.id, [lineOf(start), lineOf(span.end) + 1]);
+  }
+  return found;
+}
+
+/** The lines of `text`, and among them its notes' definitions, and those of
+ *  the comments in `comments`, and its links' if `links` */
+function withDefinitions(text: string, comments: ReadonlySet<string>, links = false): (string | Definition)[] {
   const all = text.split('\n'), parts: (string | Definition)[] = [], seen = new Set<string>();
+  const found = [...commentsApart(text)].flatMap(([label, [start, end]]) => comments.has(label) ? [{ label, start, end }] : []);
+  extractFootnoteDefinitions(text, (label, body, start) => { found.push({ label, start, end: start + body.split('\n').length }); });
   let at = 0;
-  extractFootnoteDefinitions(text, (label, body, line) => {
-    if (seen.has(label)) return;
+  for (const { label, start, end } of found.sort((a, b) => a.start - b.start)) {
+    if (start < at || seen.has(label)) continue;
     seen.add(label);
-    const start = line > at && !all[line - 1] ? line - 1 : line, end = line + body.split('\n').length;
-    for (; at < start; at++) parts.push(all[at]);
-    parts.push({ label, lines: all.slice(start, end) });
+    const from = start > at && !all[start - 1] ? start - 1 : start;
+    for (; at < from; at++) parts.push(all[at]);
+    parts.push({ label, lines: all.slice(from, end) });
     at = end;
-  });
+  }
   for (; at < all.length; at++) parts.push(all[at]);
   if (links && /^ {0,3}\[/m.test(text)) {
     // A link's definition shows nothing, so no block has its lines
@@ -136,32 +158,38 @@ const MERGES: Merge[] = [(...texts) => theirWords(...texts)!, ...[theirWords, th
 
 /** `mine`, the author's text, with what `theirs` changed of `untouched`, both
  *  as import writes them, which puts the notes' definitions after the text,
- *  wherever the author has them, and writes no link's. So those are merged
- *  apart, each note's with the one of its label, and go back to their
- *  places. One new in `theirs`, or whose place is in what the coauthor
- *  deleted, goes last. */
+ *  wherever the author has them, a comment's text after its paragraph, and
+ *  no link's. So those are merged apart, each with the one of its label, and
+ *  go back to their places. A note new in `theirs`, or one whose place is in
+ *  what the coauthor deleted, goes last. A comment whose range is gone, as
+ *  import writes a changed one in the text, goes too. */
 function withChanges(untouched: string, mine: string, theirs: string, merge: Merge): string {
   // Each has a character that's in neither text for its place
   const places: Definition[] = [], isPlace = (char: string) => char.codePointAt(0)! >= first;
   let first = 0x100000;
   for (const [char] of (mine + theirs).matchAll(/[\u{100000}-\u{10FFFF}]/gu)) first = Math.max(first, char.codePointAt(0)! + 1);
-  const here = withDefinitions(mine, true).map(part => typeof part === 'string' ? part : String.fromCodePoint(first + places.push(part) - 1));
+  const comments = new Set(commentsApart(mine).keys()), shared = new Set([...commentsApart(untouched).keys()].filter(label => comments.has(label)));
+  const here = withDefinitions(mine, comments, true).map(part => typeof part === 'string' ? part : String.fromCodePoint(first + places.push(part) - 1));
   const [was, there] = [untouched, theirs].map(text => {
     const lines: string[] = [], notes = new Map<string, Definition>();
-    for (const part of withDefinitions(text)) if (typeof part === 'string') lines.push(part); else notes.set(part.label!, part);
+    for (const part of withDefinitions(text, shared)) if (typeof part === 'string') lines.push(part); else notes.set(part.label!, part);
     return { lines, notes };
   });
+  const merged = merge(was.lines, here, there.lines);
+  // The comments with a range in the text, whose own import can write in it
+  const [ranges, rangesLeft] = [here, merged].map(lines => new Set(lines.flatMap(line => [...line.matchAll(/\{#[\w-]+(?=\})/g)].map(match => match[0]))));
   const left = new Set(places);
   const linesOf = (own: Definition): readonly string[] => {
     left.delete(own);
     if (own.label === undefined) return own.lines;
+    if (ranges.has(own.label) && !rangesLeft.has(own.label)) return [];
     const before = was.notes.get(own.label), after = there.notes.get(own.label);
     there.notes.delete(own.label);
     // One the coauthor deleted, with its references, goes
     return !before ? own.lines : after ? merge(before.lines, own.lines, after.lines) : [];
   };
   const lines: string[] = [];
-  for (const line of merge(was.lines, here, there.lines)) {
+  for (const line of merged) {
     const found = /[\u{100000}-\u{10FFFF}]/u.test(line) ? [...line].filter(isPlace) : [];
     const text = found.length ? [...line].filter(char => !isPlace(char)).join('') : line;
     if (text || !found.length) lines.push(text);
@@ -295,19 +323,21 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
       into.warnings.push(why + ', so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
     }
   }
-  // Nor may the coauthor's text refer to a note, a figure or the like that the
-  // author has deleted since
-  const defined = namesIn(theirs.values());
-  for (let isSound = false; !isSound;) {
-    isSound = true;
+  // Nor may one side's text refer to a note, a figure or the like that the
+  // other deleted
+  const usedIn = (texts: readonly string[]) => new Set(texts.flatMap(text => [...namesUsedIn(text)]));
+  const defined = namesIn(theirs.values()), usedInTheirs = usedIn([...theirs.values()]);
+  for (;;) {
     const replaced = new Set([...into.changed.values()].map(({ from }) => from));
-    const still = namesIn([...into.changed.values()].map(({ to }) => to).concat(current.filter(text => !replaced.has(text)), [...into.created].flatMap(([file, text]) => theirs.has(file) ? text : [])));
-    for (const [file, { from, to }] of into.changed) {
-      const already = namesUsedIn(from);
-      if ([...namesUsedIn(to)].every(id => already.has(id) || !defined.has(id) || still.has(id))) continue;
-      isSound = false;
+    const texts = [...[...into.changed.values()].map(({ to }) => to), ...current.filter(text => !replaced.has(text)), ...[...into.created].flatMap(([file, text]) => theirs.has(file) ? text : [])];
+    // But one the coauthor's own text lacks, as of a figure they deleted
+    const still = namesIn(texts), lost = [...usedIn(texts)].filter(id => !still.has(id) && (defined.has(id) || !usedInTheirs.has(id)));
+    const broken = [...into.changed].filter(([, { from, to }]) => lost.some(id =>
+      defined.has(id) && namesUsedIn(to).has(id) && !namesUsedIn(from).has(id) || namesIn([from]).has(id) && !namesIn([to]).has(id)));
+    if (!broken.length) break;
+    for (const [file] of broken) {
       into.changed.delete(file);
-      into.warnings.push('The coauthor refers in ' + file + ' to a comment, note or label that\'s no longer in the paper, so it was kept as it is. The coauthor\'s version is in ' + copy(file, theirs.get(file)!) + '.');
+      into.warnings.push('With the coauthor\'s changes in ' + file + ', the paper would refer to a comment, note or label that one of you has deleted, so it was kept as it is. The coauthor\'s version is in ' + copy(file, theirs.get(file)!) + '.');
     }
   }
   return into;

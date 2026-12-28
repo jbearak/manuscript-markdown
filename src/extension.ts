@@ -916,7 +916,7 @@ export function activate(context: vscode.ExtensionContext) {
 					vscode.window.showWarningMessage(error instanceof Error ? error.message : String(error));
 					return undefined;
 				});
-				if (into && !into.changed.size && !into.created.size && into.works === undefined) {
+				if (into && !into.changed.size && !into.created.size && into.works === undefined && !into.result.images?.size) {
 					const doc = await vscode.workspace.openTextDocument(existingMdUri);
 					await vscode.window.showTextDocument(doc);
 					if (into.warnings.length) vscode.window.showWarningMessage(into.warnings.join(' '));
@@ -963,7 +963,7 @@ export function activate(context: vscode.ExtensionContext) {
 							'New Name'
 						);
 					} else if (into) {
-						const files = [...into.changed.keys(), ...into.created.keys(), ...(hasBibtex ? [path.basename(bibUri.fsPath)] : [])];
+						const files = [...into.changed.keys(), ...into.created.keys(), ...(into.result.images?.keys() ?? []), ...(hasBibtex ? [path.basename(bibUri.fsPath)] : [])];
 						choice = await vscode.window.showWarningMessage(
 							'Put the edits from "' + path.basename(uri.fsPath) + '" in the paper it was exported from? This writes ' + (files.length > 6 ? files.length + ' files' : files.join(', ')) + '.',
 							{ modal: true },

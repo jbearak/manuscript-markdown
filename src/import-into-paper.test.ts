@@ -282,17 +282,39 @@ describe('importing a Word file into the paper it was exported from', () => {
     }
   });
 
-  test('keeps a file apart where the coauthor refers to a note the author has deleted', async () => {
-    const was = 'First.[^n]\n\nSecond.\n\nThird.\n\n[^n]: Counts are estimates.\n', now = 'First.\n\nSecond.\n\nThird.\n';
+  const NOTED = 'First.[^n]\n\nSecond.\n\nThird: so many.\n\n[^n]: Counts are estimates.\n';
+  const TABLED = 'First.\n\nThird: so many.\n\n| A |\n| --- |\n| 1 |\n\n: Counts {#tbl-x}\n';
+  test.each([
+    ['the author has deleted a note', NOTED, NOTED.replace('[^n]', '').replace(/\n\[\^n\].*\n/, ''), NOTED.replace('[^n]', '').replace('Third:', 'Third[^n]:')],
+    ['the coauthor has deleted a note', NOTED, NOTED.replace('[^n]', '').replace('Third:', 'Third[^n]:'), NOTED.replace('[^n]', '').replace(/\n\[\^n\].*\n/, '')],
+    ['the author has deleted a table', TABLED, TABLED.replace(/\n\|[^]*/, ''), TABLED.replace('so many', '@Tbl-x shows so many')],
+  ])('keeps a file apart where %s the other refers to anew', async (_who, was, now, theirs) => {
     const paper = paperOf({ 'paper.md': was });
     paper.commit();
-    const theirs = was.replace('First.[^n]', 'First.').replace('Third.', 'Third.[^n]');
     const docx = await exportedAs(paper, theirs, was);
     paper.write('paper.md', now);
     const into = await paper.import(docx);
     expect(paper.read('paper.md')).toBe(now);
-    expect(Object.fromEntries(into!.created)).toEqual({ 'paper.imported.md': theirs });
-    expect(into!.warnings.join()).toContain('no longer in the paper');
+    expect([...into!.created.keys()]).toEqual(['paper.imported.md']);
+    expect(into!.warnings.join()).toContain('that one of you has deleted');
+  });
+
+  test('answers a comment whose text the author has apart, once, and leaves the others', async () => {
+    const was = '{#1}One{/1} bee.\n\nTwo {#2}bees{/2}.\n\n{#1>>@Bo (2026-01-02 10:00) | Why?<<}\n\n{#2>>@Bo (2026-01-02 10:00) | Which?<<}\n';
+    const paper = paperOf({ 'paper.md': was });
+    const theirs = was.replace('Why?', 'Why?\n  {>>@Cy (2026-01-03 10:00) | Yes.<<}\n');
+    const into = await paper.import(await exportedAs(paper, theirs, was));
+    expect(into!.warnings).toEqual([]);
+    expect(paper.read('paper.md')).toBe('{==One==}{>>@Bo (2026-01-02 10:00) | Why?\n  {>>@Cy (2026-01-03 10:00) | Yes.<<}\n<<} bee.\n\nTwo {#2}bees{/2}.\n\n{#2>>@Bo (2026-01-02 10:00) | Which?<<}\n');
+  });
+
+  test('takes out a note, a table and a comment the coauthor deleted, with what refers to them', async () => {
+    const was = 'One.[^n] {#1}Two{/1}. See @tbl-x.\n\n| A |\n| --- |\n| 1 |\n\n: Counts {#tbl-x}\n\nEnd.\n\n[^n]: See.\n\n{#1>>@Bo (2026-01-02 10:00) | Why?<<}\n';
+    const paper = paperOf({ 'paper.md': was });
+    const theirs = 'One. Two.\n\nEnd.\n';
+    const into = await paper.import(await exportedAs(paper, theirs, was));
+    expect(into!.warnings).toEqual([]);
+    expect(paper.read('paper.md')).toBe(theirs);
   });
 
   test('writes a section again that the author has deleted, and says so', async () => {
