@@ -6,7 +6,8 @@ import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTable
 import { Markdown, type Token } from './markdown';
 import { trimSpacesEnd } from './markdown/text';
 import { createHash } from 'crypto';
-import { realpathSync } from 'fs';
+import { realpath, realpathSync } from 'fs';
+import { promisify } from 'util';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
@@ -94,6 +95,9 @@ export interface EmbedResolver {
    *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
+  /** Where `absolutePath` leads (see fileIdentity), for a host that has
+   *  looked, as the language server's (see lsp/section-files.ts) */
+  identity?(absolutePath: string): string | undefined;
   /** The files a paper may show (see project-files.ts), any where not given,
    *  as in tests. Checked by who asks for a file, with the paper it's for. */
   project?: ProjectFiles;
@@ -897,6 +901,17 @@ function fileIdentity(path: string): string | undefined {
   return target;
 }
 
+const realpathNative = promisify(realpath.native), realpathByLinks = promisify(realpath);
+/** As fileIdentity, without stopping the process for the disk */
+export async function fileIdentityAsync(path: string): Promise<string | undefined> {
+  let target: string | undefined;
+  try {
+    target = await realpathNative(path);
+    if (isForeignNetworkPath(target, path)) target = await realpathByLinks(path);
+  } catch { /* as there */ }
+  return target;
+}
+
 /**
  * Assemble one manuscript. A table has its own index for import. Every
  * line of a Markdown section (including its children) belongs to the
@@ -1143,10 +1158,11 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   if (!EMBED_FORMATS.has(ext)) {
     return { error: 'Error: unsupported embed format: ' + ext };
   }
+  const identityOf = (path: string) => resolver.identity ? resolver.identity(path) : fileIdentity(path);
   // Nor through a symlink to a file of another format: the folder a
   // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
   // text reads as a table of one column, shown and exported
-  const target = fileIdentity(absolutePath);
+  const target = identityOf(absolutePath);
   if (target && isForeignNetworkPath(target, documentPath)) {
     return embedError(directive, 'it is on another machine');
   }
@@ -1155,7 +1171,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   }
   const identity = full ? target ?? resolve(absolutePath) : undefined;
   if (identity !== undefined) {
-    if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
+    if (!active.size) active.add(identityOf(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
     if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
   }

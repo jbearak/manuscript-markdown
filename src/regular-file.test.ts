@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'f
 import { tmpdir } from 'os';
 import { join, relative } from 'path';
 import JSZip from 'jszip';
-import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
+import { assertNotSpecialFile, readRegularFile, readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
 import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
@@ -116,6 +116,39 @@ test('export embeds no file named as an image that is not one', async () => {
     const zip = await JSZip.loadAsync(docx);
     expect(Object.keys(zip.files).filter(n => n.startsWith('word/media/')).length).toBe(3);
     expect(warnings.filter(w => w.startsWith('Not embedded'))).toEqual(['key.png', 'key.svg', 'page.svg', 'skip.svg', 'tail.svg'].map(f => 'Not embedded, as it is not a PNG, JPEG, GIF or SVG image: ' + f));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reads a file without stopping the process as it does with', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+  try {
+    const file = join(dir, 'a.md'), limit = 1_048_576;
+    writeFileSync(file, 'x'.repeat(200_000));
+    expect((await readRegularFile(file, limit)).equals(readRegularFileSync(file, limit))).toBe(true);
+    writeFileSync(join(dir, 'empty.md'), '');
+    expect((await readRegularFile(join(dir, 'empty.md'), limit)).length).toBe(0);
+    await expect(readRegularFile(file, 199_999)).rejects.toMatchObject({ code: 'EFBIG' });
+    await expect(readRegularFile(join(dir, 'gone.md'), limit)).rejects.toMatchObject({ code: 'ENOENT' });
+    if (process.platform !== 'win32') {
+      await expect(readRegularFile(dir, limit)).rejects.toMatchObject({ code: 'ENOTFILE' });
+      spawnSync('mkfifo', [join(dir, 'pipe.md')]);
+      await expect(readRegularFile(join(dir, 'pipe.md'), limit)).rejects.toMatchObject({ code: 'ENOTFILE' });
+    }
+    // One that grows once its size is known: all of it, up to the limit
+    const { open } = fs.promises;
+    const growing = spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args), stat = handle.stat.bind(handle);
+      handle.stat = (async () => { const before = await stat(); fs.appendFileSync(file, 'y'.repeat(100_000)); return before; }) as typeof handle.stat;
+      return handle;
+    });
+    try {
+      expect((await readRegularFile(file, limit)).toString()).toBe('x'.repeat(200_000) + 'y'.repeat(100_000));
+      await expect(readRegularFile(file, 350_000)).rejects.toMatchObject({ code: 'EFBIG' });
+    } finally {
+      growing.mockRestore();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
