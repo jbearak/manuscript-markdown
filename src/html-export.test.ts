@@ -37,6 +37,44 @@ describe('HTML export', () => {
     expect(html).not.toContain('locale:');
   });
 
+  it('links back from a figure or a table to the reference followed there', () => {
+    const { document } = page([
+      '# Fig-a from 1', 'See @fig-a, **@Fig-a** and @tbl-b.[^n]', '![A map](<figures/a map.png>){#fig-a}', '![Another](<figures/a map.png>){#fig-a}', '| a |\n|---|\n| @fig-a |', ': B {#tbl-b}', '@fig-none', '[^n]: Or @tbl-b.',
+    ].join('\n\n'));
+    const references = [...document.querySelectorAll('.manuscript-markdown-cross-reference')];
+    expect(references.map(reference => reference.textContent)).toEqual(['Figure 1', 'Figure 1', 'Table 1', 'Figure 1', 'Table 1']);
+    const [first] = document.querySelectorAll('figure');
+    for (const reference of references) {
+      const place = document.getElementById(reference.getAttribute('href')!.slice(1))!;
+      expect(place.parentElement).toBe(reference.textContent === 'Figure 1' ? first : document.querySelector('.manuscript-markdown-table-caption'));
+      const back = place.querySelector('a')!;
+      expect(back.hasAttribute('hidden')).toBe(true);
+      expect(back.getAttribute('href')).toBe('#' + reference.id);
+    }
+    const ids = [...document.querySelectorAll('.return, .manuscript-markdown-cross-reference, h1')].map(element => element.id);
+    expect(ids).toHaveLength(12);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('links back to the one followed of a note\'s references, or of the links to a figure', () => {
+    const { document } = page([
+      'A[^n] {>>gone[^n]<<} b[^n] [c[^n]](https://example.com) [the map](#fig-a) [head](#head) @fig-a d[^once] e[^n-from-1]', '# Head', '![A map](<figures/a map.png>){#fig-a}', '<table><tr><td>[^n]</td></tr></table>', '[^n]: Note.', '[^once]: Once.', '[^n-from-1]: Other.',
+    ].join('\n\n'));
+    const ids = [...document.querySelectorAll('[id]')].map(element => element.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1)), link.outerHTML).not.toBeNull();
+    const follow = (link: Element) => document.getElementById(link.getAttribute('href')!.slice(1))!;
+    const links = [...document.querySelectorAll('.manuscript-markdown-footnote-ref > a, a[href^="#fig-a"]:not([hidden])')];
+    expect(links.map(link => link.textContent)).toEqual(['1', '1', 'the map', 'Figure 1', '2', '3', '1']);
+    for (const link of links) {
+      const back = follow(follow(link).querySelector('a')!);
+      expect(back === link || back === link.parentElement, link.outerHTML).toBe(true);
+    }
+    const [note, once] = [...document.querySelectorAll('.manuscript-markdown-footnote')].map(note => [...note.querySelectorAll('.backrefs > a')]);
+    expect(note.map(back => follow(back))).toEqual([...document.querySelectorAll('.manuscript-markdown-footnote-ref')].filter(reference => reference.textContent === '1'));
+    expect(once).toHaveLength(1);
+  });
+
   it('names a page with no title for its file', () => {
     expect(page('Text').document.querySelector('title')!.textContent).toBe('paper');
   });
