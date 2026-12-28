@@ -9,6 +9,7 @@ import { preprocessEmbedsTracked, rdsEmbedsOf } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { NeedsR, readRds } from './rds-read';
 import { MAX_RDS_JSON_BYTES, type RdsPart } from './rds-values';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { MAX_VALUES_FILE_BYTES, rdsFilesOf, readValues, shownValue } from './values';
 
 // .rds files read without R, against what R wrote of them (see make.R beside
@@ -83,6 +84,38 @@ describe('an .rds file read without R', () => {
     const { tables } = JSON.parse(readRds(bytes('sibling.rds'), 'tables', limits)) as { tables: { error?: string; columns?: { values: string[] }[] }[] };
     expect(tables.map(({ error, columns }) => error ?? columns![0].values)).toEqual(['it holds more than can be shown', ['a, b']]);
   });
+
+  // An environment is stored once, and each use of it as four bytes
+  test('doesn\'t read an environment\'s many names, or classes, at each use of it', () => {
+    const words = (...numbers: number[]) => { const all = Buffer.alloc(4 * numbers.length); numbers.forEach((one, i) => all.writeInt32BE(one, 4 * i)); return all; };
+    const text = (value: string) => Buffer.concat([words(262_153, value.length), Buffer.from(value)]);
+    const [one, environment] = [words(525, 1, 7), words(1 << 8 | 255)];
+    // `uses` of an environment whose attribute `name` is `length` texts
+    const file = (name: string, length: number, uses: number, use: (pairs: (values: Record<string, Buffer>) => Buffer) => Buffer) => {
+      // Attributes, each name written in full once: `used` are those so far, after the environment
+      const used = [''];
+      const pairs = (values: Record<string, Buffer>) => Buffer.concat([...Object.entries(values).flatMap(([name, value]) => {
+        const at = used.indexOf(name) + 1;
+        if (!at) used.push(name);
+        return [words(1026), at ? words(at << 8 | 255) : Buffer.concat([words(1), text(name)]), value];
+      }), words(254)]);
+      const many = Buffer.concat([words(16, length), Buffer.alloc(9 * length, text('a'))]);
+      const list = [words(4, 0, 242, 254, 254), pairs({ [name]: many }), ...Array.from({ length: uses }, () => use(pairs))];
+      return Buffer.concat([Buffer.from('X\n'), words(3, 0x40300, 0x30500, 5), Buffer.from('UTF-8'), words(19, uses + 1), ...list]);
+    };
+    const [square, texts] = [words(13, 2, 1, 1), (value: string) => Buffer.concat([words(16, 1), text(value)])];
+    for (const [name, use, shown] of [
+      ['class', () => environment, 'needsR'],
+      ['names', pairs => Buffer.concat([one, pairs({ dim: square, dimnames: environment })]), 'columns'],
+      // A data frame, whose column's labels it is
+      ['names', pairs => Buffer.concat([words(787, 1), one, pairs({ labels: environment }), pairs({ names: texts('x'), 'row.names': words(13, 1, 1), class: texts('data.frame') })]), 'columns'],
+    ] as [string, Parameters<typeof file>[3], string][]) {
+      const { tables } = JSON.parse(readRds(file(name, 3, 2, use), 'tables', limits)) as { tables: object[] };
+      expect(tables).toHaveLength(3);
+      expect(tables[2]).toHaveProperty(shown);
+      expect(growthOverSixteenfold(n => { const given = file(name, 40 * n, n, use); return fastestRun(() => readRds(given, 'tables', limits)); }, 100)).toBeLessThan(GROWTH_LIMIT);
+    }
+  }, 60_000);
 
   test('writes a long run of times, or of numbers', () => {
     expect((JSON.parse(readRds(bytes('many_numbers.rds'), 'values', limits)) as number[]).at(-1)).toBe(500_000);

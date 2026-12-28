@@ -476,9 +476,11 @@ function columnOf(value: RVector, name: string): RdsColumn {
   }
   else if (value.type === 'logical') column = { name, type: 'text', values: Array.from(value.values, one => one === NA_INTEGER ? null : one ? 'TRUE' : 'FALSE') };
   else column = { name, type: 'text', values: textOf(value)! };
-  const known = attribute(value, 'labels');
+  const known = inherits(value, 'haven_labelled') ? attribute(value, 'labels') : undefined;
+  // Not an environment, whose own names every column could share
+  if (known && !isVector(known)) throw new NeedsR();
   const names = known && texts(attribute(known, 'names'));
-  if (inherits(value, 'haven_labelled') && known && names) {
+  if (known && names) {
     const keys = isNumbers(known) ? numbers(known) : texts(known);
     const own = isNumbers(value) ? numbers(value) : texts(value);
     if (!keys || !own || isNumbers(known) !== isNumbers(value)) throw new NeedsR();
@@ -598,7 +600,9 @@ function tableOf(value: RList | RVector, maxCells: number): { header: boolean; r
     if (value.type === 'list' || inherits(value, 'ftable')) throw new NeedsR();
     const all = dimnames(value);
     names = texts(all[0]);
-    corner = texts(attribute(attribute(value, 'dimnames') ?? value, 'names'))?.[0] ?? '';
+    // Not the names of an environment, which every table could share
+    const own = attribute(value, 'dimnames') ?? value;
+    corner = own.type === 'list' || isVector(own) ? texts(attribute(own, 'names'))?.[0] ?? '' : '';
     check();
     const second = dims(value)[1];
     // A table() of one variable, as as.data.frame() has it
