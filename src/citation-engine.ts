@@ -12,6 +12,7 @@ import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
+import { shareSortMacros, type CiteprocMacros } from './citeproc-sort-macros';
 import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
@@ -102,7 +103,7 @@ interface CslNode {
   children?: unknown[];
 }
 
-interface CiteprocNamespace {
+interface CiteprocNamespace extends CiteprocMacros {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
   parseXml(xml: string): CslNode;
   XmlJSON: { prototype: { getNodesByName: NodesByName } };
@@ -148,6 +149,7 @@ function csl(): CiteprocNamespace | undefined {
       CSL = require('citeproc') as CiteprocNamespace;
       const reader = CSL.XmlJSON.prototype;
       reader.getNodesByName = indexedMacros(reader.getNodesByName);
+      shareSortMacros(CSL);
     } catch {
       CSL = null;
     }
