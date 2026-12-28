@@ -33,9 +33,10 @@ export function pictureId(path: string, data: Uint8Array): string {
   return createHash('sha1').update(posix.normalize(path.replace(/\\/g, '/')) + '\0').update(data).digest('hex').slice(0, 16);
 }
 
-/** Whether the Markdown names the author's file at `path`, where there's one,
- *  though it isn't `data`, the picture the document gives that name */
-export type KeepsPicture = (path: string, data: Uint8Array) => boolean;
+/** Whether the Markdown names `path` as the document does, and nothing is
+ *  written, though `data`, the picture the document gives that name, isn't
+ *  the file's there, or there's no file, if not `isThere` */
+export type KeepsPicture = (path: string, data: Uint8Array, isThere: boolean) => boolean;
 
 /** Whether nothing is at a path in the output folder (true), something is
  *  (false), or it's no place to write ('blocked'), as past a link */
@@ -129,8 +130,7 @@ function placePictures(parent: string, free: PathFree, inProject: (file: string)
       if (holder === media) return { path: saved.get(media)! };
       const state = holder === undefined ? there(path, media, data) : 'differs';
       if (state === 'same' && hasImageSignature(data)) return { path: written };
-      const isAuthors = holder === undefined && (state === 'differs' || state === 'missing') && keeps?.(path, data);
-      if (isAuthors && state === 'differs') return { path: written };
+      if (holder === undefined && (state === 'differs' || state === 'missing') && keeps?.(path, data, state === 'differs')) return { path: written };
       // Where it was, in the paper's folder. Not in a folder named as a
       // file is, which import may be about to write.
       if (state === 'missing' && !saved.has(media) && !isAbsolute(path) && !path.startsWith('../') && extensionOf(path) === extension

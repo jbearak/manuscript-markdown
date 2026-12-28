@@ -264,6 +264,21 @@ describe('importing a Word file into the paper it was exported from', () => {
     }
   });
 
+  test.each([['deleted', undefined], ['made anew', png(5)]])('puts edits in where the author has renamed a figure, and %s its old file', async (_what, left) => {
+    const was = 'We count.\n\n![Fig](b.png){#fig-b}\n';
+    const paper = paperOf({ 'paper.md': was });
+    paper.commit();
+    writeFileSync(paper.at('b.png'), png(1));
+    const docx = await edited(await paper.word(), word('We count', 'They count'));
+    if (left) writeFileSync(paper.at('b.png'), left); else rmSync(paper.at('b.png'));
+    writeFileSync(paper.at('c.png'), png(1));
+    paper.write('paper.md', was.replace('b.png', 'c.png'));
+    const into = await paper.import(docx);
+    expect(paper.read('paper.md')).toBe('They count.\n\n![Fig](c.png){#fig-b}\n');
+    expect([into!.warnings, into!.result.warnings, into!.created.size]).toEqual([[], [], 0]);
+    expect([existsSync(paper.at('b.png')), existsSync(paper.at('paper'))]).toEqual([!!left, false]);
+  });
+
   test('takes the pictures the coauthor replaced, or put in each other\'s place', async () => {
     const text = '![One](a.png){#fig-a}\n\n![Two](b.png){#fig-b}\n';
     for (const swapped of [false, true]) {

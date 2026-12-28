@@ -221,10 +221,10 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   // The pictures of the .docx that aren't their files' now, for the exports to
   // compare with it, as import gives each picture's size
   const pictures = new Map<string, Uint8Array>();
-  const keepsPicture: KeepsPicture = (path, data) => {
-    if (!current.some(text => [path, encodeURI(path)].some(written => text.includes(posix.basename(written))))) return false;
+  const isNamed = (path: string, texts: readonly string[]) => texts.some(text => [path, encodeURI(path)].some(written => text.includes(posix.basename(written))));
+  const keepsPicture: KeepsPicture = (path, data, isThere) => {
     pictures.set(resolve(folder, path), data);
-    return true;
+    return isThere && isNamed(path, current);
   };
   let result = await host.fromWord(docx, false, keepsPicture);
   const { sources } = result;
@@ -339,6 +339,12 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
       into.changed.delete(file);
       into.warnings.push('With the coauthor\'s changes in ' + file + ', the paper would refer to a comment, note or label that one of you has deleted, so it was kept as it is. The coauthor\'s version is in ' + copy(file, theirs.get(file)!) + '.');
     }
+  }
+  // Without the pictures no file names now, as the author has since renamed or
+  // dropped a figure
+  const texts = [...current, ...[...into.changed.values()].map(({ to }) => to), ...into.created.values()];
+  if ([...result.images?.keys() ?? []].some(path => !isNamed(path, texts))) {
+    into.result = await host.fromWord(docx, credits, (path, data, isThere) => keepsPicture(path, data, isThere) || !isNamed(path, texts));
   }
   return into;
 }

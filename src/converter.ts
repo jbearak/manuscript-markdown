@@ -23673,7 +23673,7 @@ async function convertDocxWith(
   const zip = await loadZip(data);
   const { keepsPicture } = options ?? {};
   const exportedPictures = new Set(keepsPicture && (await extractChunkedCustomProp(zip, 'MANUSCRIPT_PICTURES_'))?.split(' '));
-  const pictures = options?.pictures?.(keepsPicture && ((path, data) => exportedPictures.has(pictureId(path, data)) && keepsPicture(path, data)));
+  const pictures = options?.pictures?.(keepsPicture && ((path, data, isThere) => exportedPictures.has(pictureId(path, data)) && keepsPicture(path, data, isThere)));
   const storedHtmlWarnings: string[] = [];
   // Credits are written in the paper's timezone, which an equation's
   // change needs as the document is read
