@@ -1351,7 +1351,6 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
   return true;
 }
 
-/** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
 /** The inline tokens `children` without their comments, and with the text a
  *  comment is on, as {==text==}, read as its own tokens */
 function withoutComments(children: ManuscriptToken[]): ManuscriptToken[] {
@@ -1361,6 +1360,7 @@ function withoutComments(children: ManuscriptToken[]): ManuscriptToken[] {
       : withoutComments(getCriticInnerMarkdownIt().parseInline(child.content, {}).flatMap(token => token.children ?? [])));
 }
 
+/** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
 function parseCriticInnerRuns(content: string, references?: Record<string, unknown>, inLinkText?: boolean): MdRun[] {
   if (!content) return [];
   const md = getCriticInnerMarkdownIt();

@@ -3171,13 +3171,15 @@ async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> 
  *  run's properties, as Word shows nothing of a field whose result is all
  *  hidden. Another stays, for its text, or a HYPERLINK's its link, and so
  *  does one in a field that import reads whole, as a citation's, or in an
- *  instruction: the characters of a field in it would end the outer one's.
+ *  instruction, and one with a field in its own characters in it: the
+ *  characters of a field in another would end the outer one's.
  *  `open` holds the complex fields the walk is in. */
 function withComplexFields(nodes: XmlNode[], known: (instruction: string) => boolean, deleted = false, open: { instruction: string; read: boolean; whole: boolean }[] = []): XmlNode[] {
   const out: XmlNode[] = [];
   for (const node of nodes) {
     const instruction = node['w:fldSimple'] === undefined ? undefined : getAttr(node, 'instr');
-    const expanded = instruction !== undefined && known(instruction) && open.every(field => field.read && !field.whole);
+    const expanded = instruction !== undefined && known(instruction) && open.every(field => field.read && !field.whole)
+      && findAllDeep(asXmlNodes(node['w:fldSimple']), 'w:fldChar').length === 0;
     if (expanded) open.push({ instruction, read: true, whole: true });
     for (const key of Object.keys(node)) {
       if (key === ':@' || !Array.isArray(node[key])) continue;
@@ -3211,6 +3213,11 @@ function withComplexFields(nodes: XmlNode[], known: (instruction: string) => boo
  *  a value, a citation, the bibliography, a caption's number, or a reference
  *  to a caption or, by `crossRefMap`, to a note */
 function isKnownField(instruction: string, crossRefMap: Map<string, string> | undefined): boolean {
+  // A bibliography whose data is damaged keeps its text
+  const data = /^\s*ADDIN\s+ZOTERO_BIBL\b[^{]*(\{[^]*\}|\{)/i.exec(instruction)?.[1];
+  if (data !== undefined) {
+    try { JSON.parse(data); } catch { return false; }
+  }
   return /^\s*(?:ADDIN\s+ZOTERO_(?:ITEM|BIBL)\b|SEQ\s)/i.test(instruction) || valueFieldPayload(instruction) !== undefined
     || refFieldOf(instruction) !== undefined || /^\s*NOTEREF\s/.test(instruction) && noterefTarget(instruction, crossRefMap) !== undefined;
 }

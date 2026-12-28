@@ -121,7 +121,12 @@ describe('fields Word saved as w:fldSimple', () => {
     expect(await importOf(outer(' HYPERLINK "https://e.com/" ', run('of ') + whole(value, run('45.8'))))).toContain('See [of {{< var x.estimate >}}](https://e.com/) here.');
   });
 
-  test.each([' NOTEREF _Ref1 \\f \\h ', ' PAGEREF _Ref1 \\h ', ' STYLEREF 1 \\s ', ' DATE \\@ "d" ', ' FORMTEXT ', ' REF fig_a \\p ', ' = 1 + 1 ', ' ADDIN ZOTERO_ITEM CSL_CITATION {bad ', ' ADDIN MANUSCRIPT_VALUE {bad ', ''])(
+  test('one with a field of characters in it keeps all its text', async () => {
+    const link = complexOf(' HYPERLINK "https://e.com/" ', run('2020'));
+    expect(await importOf(whole(await citation(), run('(Doe, ') + link + run(')')))).toContain('See (Doe, [2020](https://e.com/)) here.');
+  });
+
+  test.each([' NOTEREF _Ref1 \\f \\h ', ' PAGEREF _Ref1 \\h ', ' STYLEREF 1 \\s ', ' DATE \\@ "d" ', ' FORMTEXT ', ' REF fig_a \\p ', ' = 1 + 1 ', ' ADDIN ZOTERO_ITEM CSL_CITATION {bad ', ' ADDIN ZOTERO_BIBL {bad CSL_BIBLIOGRAPHY', ' ADDIN MANUSCRIPT_VALUE {bad ', ''])(
     'one import can\'t read, as%p, leaves its text', async instruction => {
       expect(await importOf(whole(instruction, run('one')) + run(' and two'))).toContain('See one and two here.');
     });
