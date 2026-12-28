@@ -207,7 +207,7 @@ function keepSpanText(state: SpanState, from: number, to: number, pieces: Pieces
       if (isEscapedAt(text, open)) open++;
       if (open === i) continue;
       // Its closer: the next run of as many backticks, which runs finds
-      // once for the text, as markdown-it's backtick rule does
+      // once for the text, as the parser's own rule does
       runs ??= backtickRuns(text, from, to);
       const close = firstFrom(runs.get(i - open), i);
       if (close !== -1) i = close + (i - open);

@@ -2,7 +2,7 @@ import type * as vscode from 'vscode';
 import { computeMarkdownRegions } from './code-regions';
 import { RESOLVED_MARKER } from './critic-markup';
 import { maskFrontmatter } from './frontmatter';
-import { commentEnds } from './inline-html-comments';
+import { commentEnds } from './markdown/html';
 import { type CriticSpan, criticSpanAt } from './inline-syntax';
 import { readDocumentParts } from './lsp/notes-as-text';
 import { isEscapedAt } from './math-delimiters';

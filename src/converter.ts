@@ -26,9 +26,8 @@ import { styleFinder } from './style-element';
 import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUTES, xmlAttribute, xmlElement, xmlInteger, xmlMatches, xmlNumber, xmlNumberId, xmlOn, xmlStartTag, xmlTwips } from './xml-elements';
 import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import { normalizeNewlines } from './newlines';
-import htmlBlockNames from 'markdown-it/lib/common/html_blocks.mjs';
-import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from 'markdown-it/lib/common/utils.mjs';
+import { HTML_BLOCK_NAMES, HTML_OPEN_CLOSE_TAG_RE, htmlTagEnd } from './markdown/html';
+import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from './markdown/text';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
@@ -45,7 +44,7 @@ import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
 import { readMarkdownSections, restoreMarkdownSections, sectionNoteLabels, SECTION_MARKER, type MarkdownFileAvailable, type SectionTable } from './markdown-embed-import';
-import { HIDDEN_START, HIDDEN_START_RE, htmlTagEnd, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
+import { HIDDEN_START, HIDDEN_START_RE, isWholeComment, outsideHiddenComments, zeroWidthSpacesHeld } from './inline-html-comments';
 import { inSection } from './markdown-embed-paths';
 import { parseTableDigits, parseTableDecimalMark, parseTableDigitGrouping } from './table-number-format';
 import { type CommentNumber, commentNumbers } from './comment-numbers';
@@ -469,7 +468,7 @@ const HTML_BLOCK_ENDS_AT_MARKER = /^<(?:(?:script|pre|style|textarea)(?=[\s>]|$)
 
 const HTML_BLOCK_IN_PARAGRAPH = [
   /^<(script|pre|style|textarea)(?=(\s|>|$))/i, /^<!--/, /^<\?/, /^<![A-Z]/, /^<!\[CDATA\[/,
-  new RegExp('^</?(' + htmlBlockNames.join('|') + ')(?=(\\s|/?>|$))', 'i'),
+  new RegExp('^</?(' + HTML_BLOCK_NAMES.join('|') + ')(?=(\\s|/?>|$))', 'i'),
 ];
 
 // The HTML blocks that end at a marker, with it: a script, pre, style or
@@ -2944,9 +2943,9 @@ function parseParagraphLeftIndentTwips(pPrChildren: XmlNode[]): number | undefin
 
 /** The deepest blockquote import writes. A paragraph's left indent sets
  *  the level, and each level is a `> ` at each of its lines: 2 KB of .docx
- *  wrote 277 MB. markdown-it, which export reads with, nests at most 100
- *  deep, quotes, lists and the paragraph together, so this leaves room for
- *  the paragraph in a quote in lists, which export would drop past it. */
+ *  wrote 277 MB. Markdown is read at most 100 deep (maxNesting), quotes,
+ *  lists and the paragraph together, so this leaves room for the paragraph
+ *  in a quote in lists, which export would drop past it. */
 const MAX_BLOCKQUOTE_LEVEL = 64;
 
 function parseBlockquoteInfo(pPrChildren: XmlNode[]): { level?: number; indentUnitTwips?: 240 | 720; style?: BlockquoteStyle } {

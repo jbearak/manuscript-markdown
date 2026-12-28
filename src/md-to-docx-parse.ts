@@ -1,5 +1,5 @@
-// Markdown as export reads it: the markdown-it parsers and rules it reads
-// with, the preprocessing before them, and the tokens of blocks and runs,
+// Markdown as export reads it: the rules it adds to our parser (see
+// markdown/index.ts), the preprocessing before them, and the tokens of blocks and runs,
 // MdToken and MdRun, that md-to-docx.ts writes WordprocessingML from. What
 // the parsers read is decided with the preview, in inline-syntax.ts, so the
 // preview shows what export writes. Split out of md-to-docx.ts.
@@ -16,15 +16,11 @@ import { type GfmAlertType, isGfmDisallowedRawHtml, isHtmlLineBreak, parseGfmAle
 import { type HtmlTableRow, type HtmlTableRun, cellParagraphMarkAt, endsInTable, extractAttr, extractHtmlTables, htmlAttribute, htmlPieceAt } from './html-table-parser';
 import { LINE_PLACEHOLDER, PARA_PLACEHOLDER, criticBreaksEndLinks, criticBreaksInRawHtml, criticBreaksLeftOver, criticCloserSearch, criticSpanStarts, findMatchingClose, matchCriticHeadingPrefix, preprocessCriticMarkup, preprocessCriticMarkupWithLines, resolvedMarkerAt, RESOLVED_MARKER, restoreCriticLineBreaks } from './critic-markup';
 import { type LineMap, throughLines, withEnd } from './line-map';
-import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
-import MarkdownIt from 'markdown-it';
-import parseLinkDestination from 'markdown-it/lib/helpers/parse_link_destination.mjs';
-import StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import { Markdown, StateInline, Token } from './markdown';
+import type { BareLink } from './markdown/link-finder';
+import { parseLinkDestination } from './markdown/link-parts';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
-import Token from 'markdown-it/lib/token.mjs';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, inLinkText, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
-import { codeSpansOfSpaces } from './code-spans';
-import { hardBreaksEndLinks } from './link-breaks';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
 import { countsForIndent, isCommentsWithIds } from './md-to-docx-custom-props';
 import { holdsLatexComment, trackedEquationLatex } from './md-to-docx-citations';
@@ -32,7 +28,6 @@ import { holdsRawHtmlLineEnd } from './md-to-docx-styles';
 import { imageAltMarkdown } from './converter';
 import { imagePathsWithSpaces } from './image-paths';
 import { imageUrlAsWritten, sectionReferenceLinks, wordSectionPaths, type SectionFolders } from './markdown-embed-paths';
-import { linearInlineComments } from './inline-html-comments';
 import { normalizeNewlines } from './newlines';
 import { MAX_NAME_LENGTH, parseColWidths } from './frontmatter';
 import { parseImageDimension } from './image-utils';
@@ -568,9 +563,7 @@ function coloredHighlightRule(state: StateInline, silent: boolean): boolean {
     open.color = span.color;
     const children: Token[] = [];
     const inner = new state.md.inline.State(state.src.slice(span.contentStart, span.contentEnd), state.md, state.env, children);
-    // markdown-it's types leave out linkLevel, which linkify reads
-    type LinkState = StateInline & { linkLevel: number };
-    (inner as LinkState).linkLevel = (state as LinkState).linkLevel;
+    inner.linkLevel = state.linkLevel;
     state.md.inline.tokenize(inner);
     for (const rule of state.md.inline.ruler2.getRules('')) rule(inner);
     pushAll(state.tokens, children);
@@ -609,14 +602,14 @@ export function footnoteRefRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
-let citationTextMd: MarkdownIt | undefined;
+let citationTextMd: Markdown | undefined;
 /** Markdown as export reads it, but with a URL as written, not a link
  *  whose text linkify rewrites, as of a %5D, for a note's key */
-let noteKeyMd: MarkdownIt | undefined;
+let noteKeyMd: Markdown | undefined;
 
 /** The parser export reads Markdown with, made once, for text outside a
  *  document's own parse, as a citation's or a note's */
-export function citationTextParser(): MarkdownIt {
+export function citationTextParser(): Markdown {
   return citationTextMd ??= createMarkdownIt();
 }
 
@@ -631,7 +624,7 @@ export function blocksIn(text: string, env: { references?: Record<string, unknow
 }
 
 /** The parser of a note's key (see noteKeyMd), made once */
-export function noteKeyParser(): MarkdownIt {
+export function noteKeyParser(): Markdown {
   return noteKeyMd ??= createMarkdownIt().disable('linkify');
 }
 /** The ] that ends the citation the [ at `start` in Markdown `text` opens,
@@ -643,7 +636,7 @@ export function citationEndInText(text: string, start: number): number {
   if (citationTextState?.src !== text || citationTextState.md !== citationTextMd) citationTextState = { src: text, md: citationTextMd, env: {} };
   return citationEnd(citationTextState, start);
 }
-let citationTextState: { src: string; md: MarkdownIt; env: object } | undefined;
+let citationTextState: { src: string; md: Markdown; env: object } | undefined;
 
 /** The ] that ends the label of the image Markdown `markdown` starts with,
  *  at its ![, as export reads one, past brackets it nests and a ] in its
@@ -653,179 +646,17 @@ export function imageLabelEnd(markdown: string): number {
   return md.helpers.parseLinkLabel(new md.inline.State(markdown, md, {}, []), 1, false);
 }
 
-// linkify-it searches what's left of a text after each link it finds from
-// its start, for a scheme and for an email address, and each search can run
-// to the end, so text of many links took time quadratic in its length, as a
-// paragraph of email addresses on export, or a highlight's URLs before an
-// address on import. No link or address holds a space or a control
-// character, linkify's \p{Z} and \p{Cc}, and linkify reads one beside a link
-// as it reads the start or end of its text. So text goes to it in pieces of
-// about LINKIFY_PIECE characters, each cut before one of those, which find
-// the same links. That holds while fuzzyLink is off, as createMarkdownIt
-// sets it: its check for a host reads on past the link it finds.
-// linkify-it's match is also cubic in a run with no separator in it, as
-// http://a.b/( over and over, which took 8 s for 24 KB, so a piece ends at
-// LINKIFY_PIECE_MAX characters even with no separator. Only a link that
-// crosses such a cut, in a run longer than that with no space, is cut short.
-const LINKIFY_PIECE = 256;
-const LINKIFY_PIECE_MAX = 2048;
-let linkifySeparatorRe: RegExp | undefined;
-type Linkify = MarkdownIt['linkify'];
-type LinkifyMatch = NonNullable<ReturnType<Linkify['match']>>[number];
-
-/** GFM §6.9, example 625. Only surplus closing parentheses at
- *  the end of a bare URL belong to the surrounding text. */
-export function urlParenthesisBalance(url: string): number {
-  let balance = 0;
-  for (const ch of url) {
-    if (ch === '(') balance++;
-    else if (ch === ')') balance--;
-  }
-  return balance;
-}
-
-// linkify-it can end a URL after the inner close in a_(b_(c)).
-// Extend only through adjacent closes that belong to the path, in
-// both the inline rule and the matches import uses to test a bare URL.
-function completeUrl(link: LinkifyMatch, text: string): void {
-  if (text[link.lastIndex] !== ')' || !/^https?:$/i.test(link.schema)) return;
-  let balance = urlParenthesisBalance(link.raw);
-  const start = link.lastIndex;
-  while (balance > 0 && text[link.lastIndex] === ')') {
-    link.lastIndex++;
-    balance--;
-  }
-  if (start === link.lastIndex) return;
-  const suffix = text.slice(start, link.lastIndex);
-  link.raw += suffix;
-  link.url += suffix;
-  link.text += suffix;
-}
-
-/** The links `linkify` finds in text, as its own match finds them, from
- *  pieces of it about `pieceLength` long */
-function linkifyInPieces(linkify: Linkify, text: string, pieceLength: number): LinkifyMatch[] | null {
-  // Its own, which createMarkdownIt puts this in place of
-  const matchWhole: Linkify['match'] = Object.getPrototypeOf(linkify).match;
-  const matches = (piece: string) => {
-    const found = matchWhole.call(linkify, piece);
-    for (const link of found ?? []) completeUrl(link, piece);
-    return found;
-  };
-  if (text.length <= pieceLength) return matches(text);
-  // The separators linkify's own patterns use, which its typing leaves out
-  linkifySeparatorRe ??= new RegExp('(?:' + (linkify.re as unknown as Record<string, string>).src_ZCc + ')', 'g');
-  const links: LinkifyMatch[] = [];
-  for (let start = 0; start < text.length;) {
-    // Searched for in the piece at most, so a long run with no separator
-    // is read once
-    const limit = Math.min(text.length, start + Math.max(pieceLength, LINKIFY_PIECE_MAX));
-    linkifySeparatorRe.lastIndex = Math.min(pieceLength, limit - start);
-    const found = linkifySeparatorRe.exec(text.slice(start, limit));
-    const end = found ? start + found.index : limit;
-    for (const link of matches(text.slice(start, end)) ?? []) {
-      link.index += start;
-      link.lastIndex += start;
-      links.push(link);
-    }
-    start = end;
-  }
-  return links.length > 0 ? links : null;
-}
-
-/** Search for links as linkifyInPieces does, in place of linkify's own
- *  match, which createMarkdownIt and the preview both install */
-export function linkifyInPiecesRule(md: MarkdownIt): void {
-  const linkify = md.linkify;
-  linkify.match = text => linkifyInPieces(linkify, text, LINKIFY_PIECE);
-  // Its test too, which markdown-it's core rule asks before match, of a text
-  // longer than a piece can be, so it finds a link where match finds one,
-  // not one a cut parts, and in the time match takes. Its own for a shorter
-  // text, as match's own search asks of what's left of a piece.
-  const testWhole: Linkify['test'] = Object.getPrototypeOf(linkify).test;
-  linkify.test = text => text.length <= LINKIFY_PIECE_MAX ? testWhole.call(linkify, text) : linkifyInPieces(linkify, text, LINKIFY_PIECE) !== null;
-}
-
-/** Give linkify's matchAtStart at most LINKIFY_PIECE_MAX characters.
- *  markdown-it's inline linkify rule calls it at each scheme's colon with
- *  the rest of the inline text, which it reads to the end, so a paragraph
- *  of http://a.b/( over and over took time quadratic in its length, 9 s for
- *  24 KB. Only a link longer than that is cut short. Installed after
- *  criticBreaksEndLinks and hardBreaksEndLinks, whose wrappers read the text
- *  they're given too, in export and the preview alike. */
-export function linkifyAtStartBounded(md: MarkdownIt): void {
-  const linkify = md.linkify;
-  const { matchAtStart } = linkify;
-  linkify.matchAtStart = text => {
-    const piece = text.length > LINKIFY_PIECE_MAX ? text.slice(0, LINKIFY_PIECE_MAX) : text;
-    const link = matchAtStart.call(linkify, piece);
-    if (link) completeUrl(link, piece);
-    return link;
-  };
-}
-
-/** What markdown-it's inline linkify rule takes for the scheme before a ://,
- *  the end of the paragraph's text so far, any but the first of whose
- *  characters can be a digit, +, - or . */
-const SCHEME_AT_END = /(?:^|[^a-z0-9.+-])([a-z][a-z0-9.+-]*)$/i;
-/** How much of that text is read for a scheme linkify links, of up to six
- *  characters, with the one before it */
-const SCHEME_READ = 8;
-/** What can't be in a URL's user or host, as linkify reads them, which takes
- *  a U+FEFF, a space to \s, in them */
-const AFTER_HOST = /[/()[\]]|[^\S\uFEFF]/g;
-
-/** Ask markdown-it's inline linkify rule only where a link starts at the
- *  scheme before a ://, as it reads all the paragraph's text so far for that
- *  scheme at each, and linkify copies what it's given of the text after. A
- *  URL's user and host tell whether one does. The text so far tells the
- *  scheme where it's short, as an escape or a {++ can end just before it,
- *  and the source, which costs no copy of that text, where it's longer.
- *  While markdown-it looks for the ] of a link's label, the text so far
- *  stays what came before its [, so the rule takes a scheme of that word's
- *  length, and finds the URL in here[http://a.b/`c](u) but not in
- *  so[http://a.b/`c](u). No word longer than what linkify is given gives a
- *  link. Not in the preview, whose markdown-it may be one of VS Code's
- *  without the rule. */
-function linkifySchemesBounded(md: MarkdownIt): void {
-  // Where in the source each state's text so far ends
-  const textEnds = new WeakMap<StateInline, number>();
-  md.inline.ruler.before('text', 'manuscript_text_end', (state, silent) => {
-    if (!silent) textEnds.set(state, state.pos);
-    return false;
-  });
-  md.inline.ruler.at('linkify', (state, silent) => {
-    if (!state.src.startsWith('://', state.pos)) return false;
-    const { pending } = state;
-    const textEnd = silent ? textEnds.get(state) ?? state.pos : state.pos;
-    const read = silent ? LINKIFY_PIECE_MAX + 1 : SCHEME_READ;
-    const before = pending.length < read ? pending : state.src.slice(textEnd - read, textEnd);
-    const scheme = SCHEME_AT_END.exec(before)?.[1];
-    if (scheme === undefined) return false;
-    AFTER_HOST.lastIndex = state.pos + 3;
-    const end = AFTER_HOST.exec(state.src)?.index ?? state.src.length;
-    if (!md.linkify.matchAtStart(state.src.slice(state.pos - scheme.length, end + 3))) return false;
-    if (!silent) return linkifyRule(state, false);
-    state.pending = before;
-    const links = linkifyRule(state, true);
-    state.pending = pending;
-    return links;
-  });
-}
-
-/** The URLs and email addresses linkify finds in text, as export reads it,
- *  from pieces of it about `pieceLength` long */
-export function linkifyMatches(text: string, pieceLength = LINKIFY_PIECE): LinkifyMatch[] {
-  citationTextMd ??= createMarkdownIt();
-  return linkifyInPieces(citationTextMd.linkify, text, pieceLength) ?? [];
+/** The bare URLs and email addresses in text, as export reads it */
+export function linkifyMatches(text: string): BareLink[] {
+  return citationTextParser().linkify.match(text) ?? [];
 }
 
 // Where a URL's host ends at the latest, after the // after its colon: its
 // user and host hold no / or space
 const AUTHORITY_END_RE = /[\s/]/g;
 
-/** The colons of the URLs with // that markdown-it's own linkify rule links
- *  in Markdown `markdown`, as export reads it, which linkifyMatches can
+/** The colons of the URLs with // that the inline linkify rule links in
+ *  Markdown `markdown`, as export reads it, which linkifyMatches can
  *  miss: that rule runs before linkify's search, and reads the scheme from
  *  the text before the colon, which needs no space or punctuation before
  *  it but only no ASCII letter, digit, ., + or -, so it links the URL in
@@ -1270,25 +1101,13 @@ function paraPlaceholderRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
-/** markdown-it as export reads Markdown with it, which a test of the
- *  equations latex-env-preprocess.ts reads parses with too */
-export function createMarkdownIt(): MarkdownIt {
-  const md = new MarkdownIt({ html: true, linkify: true });
-  // Match the VS Code preview, which links only URLs with a scheme. Fuzzy
-  // matching would turn sd.ky or README.md into links to a country's TLD, and
-  // Word can't open a protocol-relative //example.com.
-  md.linkify.set({ fuzzyLink: false });
-  md.linkify.add('//', null);
-  // Its linkify rule's search, in pieces (see LINKIFY_PIECE)
-  md.use(linkifyInPiecesRule);
+/** The parser export reads Markdown with, with the paper's own syntax, which
+ *  a test of the equations latex-env-preprocess.ts reads parses with too */
+export function createMarkdownIt(): Markdown {
+  const md = new Markdown({ html: true, linkify: true });
   md.use(imagePathsWithSpaces);
   md.use(sectionReferenceLinks);
-  md.use(codeSpansOfSpaces);
-  md.use(linearInlineComments);
   md.use(criticBreaksEndLinks);
-  md.use(hardBreaksEndLinks);
-  md.use(linkifyAtStartBounded);
-  md.use(linkifySchemesBounded);
   md.use(criticBreaksInRawHtml);
 
   md.inline.ruler.before('emphasis', 'para_placeholder', paraPlaceholderRule);
@@ -1393,8 +1212,8 @@ export function createMarkdownIt(): MarkdownIt {
   return md;
 }
 
-/** Create a markdown-it instance for parsing inner formatting within CriticMarkup payloads. */
-function createCriticInnerMarkdownIt(): MarkdownIt {
+/** Create a parser for the inner formatting within CriticMarkup payloads. */
+function createCriticInnerMarkdownIt(): Markdown {
   const md = createMarkdownIt();
   md.inline.ruler.before('newline', 'critic_paragraph_break', criticParagraphBreakRule);
   // Inner parsing recurses into regular inline formatting and the custom
@@ -1409,8 +1228,8 @@ function createCriticInnerMarkdownIt(): MarkdownIt {
   return md;
 }
 
-let _cachedCriticInnerMd: MarkdownIt | undefined;
-function getCriticInnerMarkdownIt(): MarkdownIt {
+let _cachedCriticInnerMd: Markdown | undefined;
+function getCriticInnerMarkdownIt(): Markdown {
   if (!_cachedCriticInnerMd) {
     _cachedCriticInnerMd = createCriticInnerMarkdownIt();
   }

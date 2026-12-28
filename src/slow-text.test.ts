@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
+import MarkdownIt from 'markdown-it';
 import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
 import { convertDocx } from './converter';
 import { preprocessEmbeds } from './embed-preprocess';
+import { readAsExport } from './markdown/host';
 import { convertMdToDocx, createMarkdownIt, parseMd } from './md-to-docx';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { styleFence } from './style-fence';
@@ -75,16 +77,31 @@ test('a style directive is read as before', () => {
   }), { numRuns: 20_000 });
 });
 
+const barelinks = (md: { parseInline(text: string, env: object): Array<{ children: Array<{ type: string; content: string; attrs: unknown }> | null }> }, text: string) =>
+  md.parseInline(text, {})[0].children!.map(({ type, content, attrs }) => ({ type, content, attrs }));
+const markdownIt = () => {
+  const md = new MarkdownIt({ html: true, linkify: true });
+  md.linkify.set({ fuzzyLink: false });
+  md.linkify.add('//', null);
+  return md;
+};
+
 test.each(['a http://b.c d', 'xhttp://b.c', 'x+http://b.c', '(http://b.c)', 'http://http://b.c', 'http://b.c*http://d.e', 'HTTPS://b.c', '//b.c', 'a://b.c', 'x'.repeat(40) + 'http://b.c', 'x'.repeat(40) + ' http://b.c', '-http://b.c', '1http://b.c', 'http://',
   'x\\hhttp://b.c', 'x'.repeat(40) + '\\hhttp://b.c', 'x{++http://b.c++}', 'x{--http://b.c--}', '{==http://b.c==}{>>x: http://b.c<<}', '{~~http://b.c~>http://d.e~~}', 'x&amp;http://b.c',
-  'éhttp://a_b\uFEFFc@d.e', 'éhttp://a\uFEFFb-c.d', 'é'.repeat(40) + 'http://b.c', 'http://b.c/{++http://d.e++}',
-  // Where markdown-it looks for a label's ], it takes a scheme of the length
-  // of the word before its [
-  'here[http://a.b/\\](u)', 'so[http://a.b/\\](u)', 'note[http://a.b/`c](u) d`', 'data[http://a.b/[x](y)](u)', 'words http[xhttp://a.b/`c](u) d`', 'x '.repeat(40) + 'here[http://a.b/`c](u) d`', '![http://a.b/`c](u) d`', 'code[ftp://a.b//[x]](u)',
-  // A word as long as what comes before a URL's second ://
-  ...[65, 2_000].map(n => 'w'.repeat(n) + '[http://a.b/' + 'x'.repeat(n - 11) + '://y`c](u) d`')])('a link in %s is read as markdown-it reads it', text => {
-  const links = (md: ReturnType<typeof createMarkdownIt>) => md.parseInline(text, {})[0].children!.map(({ type, content, attrs }) => ({ type, content, attrs }));
+  'éhttp://a_b\uFEFFc@d.e', 'éhttp://a\uFEFFb-c.d', 'é'.repeat(40) + 'http://b.c', 'http://b.c/{++http://d.e++}'])('a link in %s is read as markdown-it reads it', text => {
   const plain = createMarkdownIt();
-  plain.inline.ruler.at('linkify', linkifyRule);
-  expect(links(createMarkdownIt())).toEqual(links(plain));
+  plain.inline.ruler.at('linkify', linkifyRule as never);
+  expect(barelinks(createMarkdownIt(), text)).toEqual(barelinks(plain, text));
+});
+
+// Where markdown-it looks for a label's ], it takes a URL's scheme to be as
+// long as the word before the [, so it read past the ] of the first here, but
+// not of the second. No URL ends a label for us, nor for the preview.
+test.each(['here[http://a.b/\\](u)', 'so[http://a.b/\\](u)', 'note[http://a.b/`c](u) d`', 'data[http://a.b/[x](y)](u)', 'words http[xhttp://a.b/`c](u) d`', 'x '.repeat(40) + 'here[http://a.b/`c](u) d`', '![http://a.b/`c](u) d`', 'code[ftp://a.b//[x]](u)',
+  ...[65, 2_000].map(n => 'w'.repeat(n) + '[http://a.b/' + 'x'.repeat(n - 11) + '://y`c](u) d`')])('a link in the label of %s is read the same after any word', text => {
+  const after = (word: string) => barelinks(createMarkdownIt(), word + text.slice(text.search(/!?\[/))).slice(1);
+  const read = after('so');
+  expect(after('here')).toEqual(read);
+  expect(after('w'.repeat(text.length))).toEqual(read);
+  expect(barelinks(markdownIt().use(readAsExport as never), 'here' + text.slice(text.search(/!?\[/))).slice(1)).toEqual(read);
 });

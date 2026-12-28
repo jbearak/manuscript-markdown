@@ -1,12 +1,7 @@
-import type MarkdownIt from 'markdown-it';
+import type { Markdown, StateCore, StateInline, StateBlock, Token } from '../markdown';
 import { imagePathsWithSpaces } from '../image-paths';
-import { codeSpansOfSpaces } from '../code-spans';
-import { hardBreaksEndLinks } from '../link-breaks';
-import { linearInlineComments } from '../inline-html-comments';
-import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
-import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
-import type Token from 'markdown-it/lib/token.mjs';
+import { readAsExport } from '../markdown/host';
+import { parenthesisBalance } from '../markdown/link-finder';
 import { VALID_COLOR_IDS, getDefaultHighlightColor } from '../highlight-colors';
 import {
   PARA_PLACEHOLDER,
@@ -42,7 +37,7 @@ import { findDollarMathAt } from '../math-delimiters';
 import { CITATION_ITEM_START_RE, citationPrefixText, crossRefLabel, readCitationCluster } from '../citation-syntax';
 import { bibliographyHtml, citationHtml, citationPopups, previewCitations, type PreviewCitationOptions, type PreviewCitations } from './preview-citations';
 import type { CitationCluster } from '../citation-engine';
-import { HTML_FORMAT_TAG_RE, linkifyAtStartBounded, linkifyInPiecesRule, REFERENCES_RE, urlParenthesisBalance } from '../md-to-docx-parse';
+import { HTML_FORMAT_TAG_RE, REFERENCES_RE } from '../md-to-docx-parse';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, formatHighlightAt, inLinkText, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueNearMiss } from '../inline-syntax';
 import { placeInFile, readValues, resolveValue, type ValueSet } from '../values';
 import { normalizeNewlines } from '../newlines';
@@ -51,7 +46,7 @@ import { diagramContext, diagramLink } from '../diagram-view';
 import { diagramFigure, diagramSize, sizedScale, withoutOptionsBeforeFrontMatter } from '../mermaid/cell-options';
 import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from '../mermaid/info';
 
-export interface ManuscriptMarkdownIt extends MarkdownIt {
+export interface ManuscriptMarkdownIt extends Markdown {
   manuscriptColors?: ColorScheme;
   manuscriptEmbedResolver?: EmbedResolver;
   manuscriptEmbedOptions?: EmbedOptions;
@@ -390,7 +385,7 @@ function autolinkLiteralsRule(state: StateCore): void {
         let balance: number | undefined;
         while (length > 0 && /[).,!?;:]/.test(match[0][length - 1])) {
           if (match[0][length - 1] === ')') {
-            balance ??= urlParenthesisBalance(match[0]);
+            balance ??= parenthesisBalance(match[0]);
             if (balance >= 0) break;
             balance++;
           }
@@ -1092,9 +1087,7 @@ function addInlineContent(state: StateInline, content: string, sourceStart?: num
       // md.inline.parse would, but where a URL or a cross-reference is the
       // link's text
       const inner = new state.md.inline.State(content, state.md, state.env, childTokens);
-      // markdown-it's types leave out linkLevel, which linkify reads
-      type LinkState = StateInline & { linkLevel: number };
-      (inner as LinkState).linkLevel = (state as LinkState).linkLevel;
+      inner.linkLevel = state.linkLevel;
       state.md.inline.tokenize(inner);
       for (const rule of state.md.inline.ruler2.getRules('')) rule(inner);
     } else {
@@ -3007,16 +3000,11 @@ export const MAX_DOCUMENT_COMMENT_CHARS = 16_000_000;
 export const COMMENT_NOT_SHOWN = '(Not shown: the document\'s comments are too long to show them all)';
 
 export function manuscriptMarkdownPlugin(md: ManuscriptMarkdownIt): void {
-  // Before criticBreaksEndLinks, which wraps it, as in export
-  md.use(linkifyInPiecesRule);
+  md.use(readAsExport);
   md.use(imagePathsWithSpaces);
   md.use(sectionReferenceLinks);
-  md.use(codeSpansOfSpaces);
-  md.use(linearInlineComments);
   md.use(criticBreaksAreSpaces);
   md.use(criticBreaksEndLinks);
-  md.use(hardBreaksEndLinks);
-  md.use(linkifyAtStartBounded);
   md.use(criticBreaksInRawHtml);
   // Standalone markdown-it consumers (including unit tests) do not load VS
   // Code's math extension. Keep CriticMarkup-in-math output readable there;

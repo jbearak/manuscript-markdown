@@ -81,7 +81,10 @@ describe('bundles', () => {
     }
     // SheetJS, which tests write workbooks with, is in none
     for (const [out, files] of all) expect(files.filter(f => /@e965\/|\bxlsx\.m?js$/.test(f)), out).toEqual([]);
-    expect((await inputs('out/mermaid.js')).filter(f => f.includes('markdown-it'))).toEqual([]);
+    // Nor is markdown-it, nor what it reads links with, which tests check our
+    // own parser against (see src/markdown)
+    for (const [out, files] of all) expect(files.filter(f => ['markdown-it', 'linkify-it', 'mdurl', 'uc.micro', 'punycode.js'].some(name => pkg(name, f))), out).toEqual([]);
+    expect((await inputs('out/mermaid.js')).filter(f => f.startsWith('src/markdown/'))).toEqual([]);
     for (const f of RENDERER) expect(await inputs('out/mermaid.js')).toContain(f);
   }, 60000);
 

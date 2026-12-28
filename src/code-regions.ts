@@ -4,14 +4,10 @@
  * Used by decoration, navigation, LSP, and preprocessing subsystems.
  */
 
-import MarkdownIt from 'markdown-it';
-import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import type Token from 'markdown-it/lib/token.mjs';
-import blockquote from 'markdown-it/lib/rules_block/blockquote.mjs';
-import paragraph from 'markdown-it/lib/rules_block/paragraph.mjs';
+import { Markdown, type Token } from './markdown';
+import { blockquote, paragraph } from './markdown/block-rules';
 import { parseGfmAlertMarker } from './gfm';
-import { commentEnds } from './inline-html-comments';
-import { citationsDefineNoLinks } from './link-definitions';
+import { commentEnds, HTML_OPEN_CLOSE_TAG_RE } from './markdown/html';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -110,8 +106,8 @@ export interface MarkdownRegionOptions {
 	exportQuotes?: boolean;
 }
 
-const blockParser = new MarkdownIt().use(citationsDefineNoLinks);
-const htmlBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
+const blockParser = new Markdown();
+const htmlBlockParser = new Markdown({ html: true });
 // For containedParagraphs, the first line of each paragraph with a line
 // that goes on it lazily: less indented than its item's text, or, in a
 // quote, without the quote's marker, which the blockquote rule marks so
@@ -130,7 +126,7 @@ htmlBlockParser.block.ruler.at('paragraph', (state, startLine, endLine, silent) 
 });
 /** The same, but for a quote, which ends at each of its env's `quoteEnds`,
  *  sorted, a line markdown-it would read as going on it (see exportQuotes) */
-const exportBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
+const exportBlockParser = new Markdown({ html: true });
 // markdown-it tests the blockquote terminators in table rows too (GFM
 // §4.10). Otherwise one pipe table can consume a whole grid and the pipe
 // table after it before the grid reader can check where that one starts.

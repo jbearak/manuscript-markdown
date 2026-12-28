@@ -16,10 +16,7 @@
  * two on a click, with a choice of references where a note has several.
  */
 
-import type MarkdownIt from 'markdown-it';
-import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
-import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
-import type Token from 'markdown-it/lib/token.mjs';
+import type { Markdown, StateBlock, StateCore, Token } from '../markdown';
 import { extractFootnoteDefinitions, footnoteRefRule, htmlTablesWithNotes } from '../md-to-docx-parse';
 import { htmlBlockKind } from '../html-blocks';
 import { parseFrontmatter } from '../frontmatter';
@@ -291,7 +288,7 @@ export function renderHtmlCellReferences(block: Token): string {
 /** Read notes in the preview (see the file's header). `afterResolution`
  *  is the core rule after which the notes are numbered: the one that
  *  resolves changes, so a reference a markup view drops gets no number. */
-export function footnotesPlugin(md: MarkdownIt, afterResolution: string): void {
+export function footnotesPlugin(md: Markdown, afterResolution: string): void {
   // Before cross-references and citations, as export reads it
   md.inline.ruler.before('manuscript_markdown_cross_reference', 'manuscript_footnote_ref', (state, silent) => {
     const start = state.pos;

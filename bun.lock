@@ -11,7 +11,6 @@
         "entities": "^4.5.0",
         "fast-xml-parser": "^5.5.7",
         "jszip": "^3.10.1",
-        "markdown-it": "^14.1.1",
         "omggif": "1.0.10",
         "pako": "1.0.11",
         "pdf-lib": "1.17.1",
@@ -30,10 +29,12 @@
         "@types/vscode": "^1.103.2",
         "@typescript-eslint/eslint-plugin": "^8.58.0",
         "@typescript-eslint/parser": "^8.58.0",
+        "commonmark-spec": "0.31.2",
         "esbuild": "^0.28.1",
         "eslint": "^10.2.0",
         "fast-check": "^4.5.3",
         "linkedom": "0.18.12",
+        "markdown-it": "14.1.1",
         "typescript": "^5.9.3",
         "typescript-eslint": "^8.58.0",
       },
@@ -181,6 +182,8 @@
     "brace-expansion": ["brace-expansion@5.0.5", "", { "dependencies": { "balanced-match": "^4.0.2" } }, "sha512-VZznLgtwhn+Mact9tfiwx64fA9erHH/MCXEUfB/0bX/6Fz6ny5EGTXYltMocqg4xFAQZtnO3DHWWXi8RiuN7cQ=="],
 
     "citeproc": ["citeproc@2.4.63", "", {}, "sha512-68F95Bp4UbgZU/DBUGQn0qV3HDZLCdI9+Bb2ByrTaNJDL5VEm9LqaiNaxljsvoaExSLEXe1/r6n2Z06SCzW3/Q=="],
+
+    "commonmark-spec": ["commonmark-spec@0.31.2", "", {}, "sha512-vXKxmclzJPymhOJYD26G0oBjVmIcKC8p5m2DvHIq1A1btr1m0r0dT/PzRA5/nwxUbCAPedMNPEoiQE+zvuOcOw=="],
 
     "core-util-is": ["core-util-is@1.0.3", "", {}, "sha512-ZQBvi1DcpJ4GDqanjucZ2Hj3wEO5pZDS89BWbkcrvdxksJorwUDDZamX9ldFkp9aw2lmBDLgkObEA4DWNJ9FYQ=="],
 

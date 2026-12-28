@@ -13,13 +13,11 @@
  * where that paragraph's own parse is sure of it (see decideContainers).
  */
 
-import MarkdownIt from 'markdown-it';
-import { HTML_OPEN_CLOSE_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import { Markdown, type StateInline } from './markdown';
+import { HTML_OPEN_CLOSE_TAG_RE } from './markdown/html';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, type ContainedParagraph } from './code-regions';
 import { exportsLiterally } from './html-blocks';
 import { criticCloserSearch, preprocessCriticMarkupWithLines } from './critic-markup';
-import { linearInlineComments } from './inline-html-comments';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, isEscapedAt } from './math-delimiters';
 import { previewEquations, type PreviewEquation } from './preview-math-read';
 import { equationShowsText } from './latex-to-omml';
@@ -814,22 +812,20 @@ interface ParagraphRead {
 	textDollar: boolean;
 }
 
-/** markdown-it with the inline rules of export's (see createMarkdownIt in
+/** Our parser with the inline rules of export's (see createMarkdownIt in
  *  md-to-docx.ts) that read past a dollar sign in a simple paragraph: an
- *  escape, a code span and a comment, through linearInlineComments, which
- *  reads no other HTML, as unsimpleRule reads each other < as text. And
+ *  escape, a code span and a comment, and no other HTML, as unsimpleRule
+ *  reads each other < as text. And
  *  export's math rule. Export's other rules read emphasis, entities and
  *  line ends, past no dollar sign, or start where unsimpleRule records it.
  *  Each rule reads in time linear in the paragraph, all of its openers
- *  together: a code span through markdown-it's cache of the backtick runs
- *  it found, a comment through commentEnds, and an equation, whose search
+ *  together: a code span through an index of the backtick runs, a comment through commentEnds, and an equation, whose search
  *  for its closer ends at the next run of dollar signs that may close it,
  *  of one for inline math and of two or more for display math, which no
  *  opener of its kind is before, so no part of the text is searched more
  *  than twice for each kind, but a run of four or more, read in one step */
-const reader = new MarkdownIt('zero', { html: true });
-reader.inline.ruler.enable(['escape', 'backticks', 'html_inline']);
-reader.use(linearInlineComments);
+const reader = new Markdown({ html: true });
+reader.inline.ruler.enableOnly(['text', 'escape', 'backticks', 'html_inline']);
 reader.inline.ruler.before('text', 'unsimple', unsimpleRule);
 reader.inline.ruler.before('escape', 'textDollar', textDollarRule);
 reader.inline.ruler.push('math', readMath);

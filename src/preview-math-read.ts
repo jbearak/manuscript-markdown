@@ -1,9 +1,9 @@
 /**
  * The display and inline equations VS Code's preview reads, by their lines:
- * markdown-it, as the preview parses the text, with the rules of VS Code's
- * math extension (markdown-math, through @vscode/markdown-it-katex 1.1.2,
- * with the options VS Code gives it, so without bare blocks), read in time
- * linear in the text.
+ * our parser, which reads the text as the preview's markdown-it does, with
+ * the rules of VS Code's math extension (markdown-math, through
+ * @vscode/markdown-it-katex 1.1.2, with the options VS Code gives it, so
+ * without bare blocks), read in time linear in the text.
  *
  * The extension's block rule reads display math from a line that starts
  * with a fence to the next line that holds one, over blank lines and
@@ -13,26 +13,15 @@
  * text, as here. Each search, as the extension's, for an equation's closer
  * ends at the next dollar sign or fence that may close it, which no opener
  * of its kind is before. The extension took the text before each closing
- * line, and html_inline searched on to the end from each of many
- * processing instructions, declarations or CDATA sections with no end,
- * which this reads apart, each to its end, found once for all of them, in
- * each text the inline rules read, a paragraph's and an image's alt, which
- * the image rule reads as a text of its own. And the extension's inline
- * math tested the tag before each of many dollar signs after it again,
- * which this tests once.
+ * line, and its inline math tested the tag before each of many dollar signs
+ * after it again, which this tests once.
  *
  * Not the preview's own rules (manuscript-markdown-plugin.ts), which read
  * CriticMarkup, citations and highlights, nor linkify, which the paragraphs
  * this reads for the wrapper hold none of where it matters.
  */
 
-import MarkdownIt from 'markdown-it';
-import html_inline from 'markdown-it/lib/rules_inline/html_inline.mjs';
-import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
-import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
-import { commentEnds } from './inline-html-comments';
-import { citationsDefineNoLinks } from './link-definitions';
+import { Markdown, type StateBlock, type StateInline, type StateCore } from './markdown';
 
 /** An equation the preview reads, from its first line to its last, by
  *  their numbers, as markdown-it numbers the text's lines */
@@ -56,26 +45,16 @@ interface PreviewRead {
 	wanted: (line: number) => boolean;
 }
 
-/** For html_inline, in a text the inline rules read, a paragraph's or an
- *  image's alt, which the image rule reads as a text of its own: the end of
- *  the next of each kind, as found last, and the end of each comment, found
- *  once */
-interface TextEnds {
-	next: Map<string, { from: number; at: number }>;
-	comments: Int32Array | undefined;
-}
-
 /** VS Code's math extension's rules, as it registers them, for a test that
  *  renders the preview with them */
-export function vscodeMath(md: MarkdownIt): void {
+export function vscodeMath(md: Markdown): void {
 	md.block.ruler.after('blockquote', 'math_block', blockMath, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
 	md.inline.ruler.after('escape', 'math_inline', inlineMath);
 	md.inline.ruler.after('escape', 'math_inline_block', inlineMathBlock);
 }
 
-const parser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks);
+const parser = new Markdown({ html: true });
 parser.use(vscodeMath);
-parser.inline.ruler.at('html_inline', htmlInline);
 // Each inline token on the line its text starts on, or its row's, for a
 // table's cell, which has no line of its own, and only those `wanted` asks for
 parser.core.ruler.at('inline', (state: StateCore) => {
@@ -90,7 +69,7 @@ parser.core.ruler.at('inline', (state: StateCore) => {
 		state.md.inline.parse(token.content, state.md, state.env, token.children ??= []);
 	}
 });
-parser.core.ruler.disable(['linkify', 'replacements', 'smartquotes', 'text_join']);
+parser.core.ruler.disable(['linkify', 'text_join']);
 
 /** The equations VS Code's preview reads in `text`: each display equation
  *  of the block rule, and those of the inline rules in each paragraph,
@@ -321,58 +300,3 @@ function inlineMath(state: StateInline, silent: boolean): boolean {
 	state.pos = match + 1;
 	return true;
 }
-
-/** markdown-it's html_inline, but a processing instruction, a declaration,
- *  a CDATA section and a comment each read to its end, as html_inline's
- *  regex reads it, from the end of the next of its kind, found once for all
- *  of them, not from each, to the text's end */
-function htmlInline(state: StateInline, silent: boolean): boolean {
-	const src = state.src;
-	const pos = state.pos;
-	if (src.charCodeAt(pos) !== 0x3C || pos + 2 >= state.posMax) return false;
-	const second = src.charCodeAt(pos + 1);
-	let end: number;
-	if (second === 0x3F) {
-		end = nextEnd(state, '?>', pos + 2);
-	} else if (second === 0x21) {
-		if (src.startsWith('<!-->', pos)) end = pos + 5;
-		else if (src.startsWith('<!--->', pos)) end = pos + 6;
-		else if (src.startsWith('<!--', pos)) {
-			const ends = endsIn(state).comments ??= commentEnds(src);
-			end = ends[pos + 4] === -1 ? -1 : ends[pos + 4] + 3;
-		} else if (src.startsWith('<![CDATA[', pos)) end = nextEnd(state, ']]>', pos + 9);
-		else if (/[A-Za-z]/.test(src[pos + 2])) end = nextEnd(state, '>', pos + 3);
-		else return false;
-	} else {
-		return html_inline(state, silent);
-	}
-	if (end === -1) return false;
-	if (!silent) state.push('html_inline', '', 0).content = src.slice(pos, end);
-	state.pos = end;
-	return true;
-}
-
-/** Past the first `needle` at or after `from` in the inline text, or -1,
- *  from the one found last where it is still the first */
-function nextEnd(state: StateInline, needle: string, from: number): number {
-	const { next } = endsIn(state);
-	const found = next.get(needle);
-	if (found && found.from <= from && (found.at === -1 || from <= found.at)) return found.at === -1 ? -1 : found.at + needle.length;
-	const at = state.src.indexOf(needle, from);
-	next.set(needle, { from, at });
-	return at === -1 ? -1 : at + needle.length;
-}
-
-/** What html_inline found in the text the inline rules read, by the
- *  inline parse's state, one for each text, not by the text, which a lookup
- *  compares with an equal one in time in its length */
-function endsIn(state: StateInline): TextEnds {
-	let ends = textEnds.get(state);
-	if (!ends) {
-		ends = { next: new Map(), comments: undefined };
-		textEnds.set(state, ends);
-	}
-	return ends;
-}
-
-const textEnds = new WeakMap<object, TextEnds>();

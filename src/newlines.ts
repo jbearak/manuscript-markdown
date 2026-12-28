@@ -1,7 +1,6 @@
-// The line ends markdown-it reads, which its core's normalize rule turns
-// into \n before it reads any block: a \r\n, a \r alone or a \n. Its regex,
-// NEWLINES_RE in markdown-it/lib/rules_core/normalize.mjs, isn't exported,
-// so this is a copy of it.
+// The line ends Markdown has, which our parser's normalize rule, by this, and
+// markdown-it's turn into \n before they read any block: a \r\n, a \r alone
+// or a \n.
 const NEWLINES_RE = /\r\n?|\n/g;
 
 /** `text` with each line end markdown-it reads as \n, as it reads it. Each

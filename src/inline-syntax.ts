@@ -6,8 +6,8 @@
 // one thing in the preview and wrote another to Word, so neither side reads
 // these spans any other way (see syntax-parity.test.ts).
 import { revisionHeaderAt, type RevisionMetadata } from './revision-metadata';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
-import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
+import type { StateInline } from './markdown';
+import { normalizeReference } from './markdown/text';
 import { isCaptionLabelId, tableCaptionSource } from './captions';
 import { citationEnd, crossRefAt, type CrossRefSource } from './citation-syntax';
 import { criticCloserSearchOf, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
@@ -276,8 +276,7 @@ export function formatHighlightAt(state: InlineState, start: number): FormatHigh
 /** Whether `state` reads a link's text, or a change's or a comment's range in
  *  one, whose own parse has it in its env */
 export function inLinkText(state: StateInline): boolean {
-  // markdown-it's types leave out linkLevel
-  return (state as StateInline & { linkLevel: number }).linkLevel > 0 || state.env?.inLinkText === true;
+  return state.linkLevel > 0 || state.env?.inLinkText === true;
 }
 
 /** Where the citation at `start` ends: the offset of its ], or -1 for

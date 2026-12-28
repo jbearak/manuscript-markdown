@@ -1,13 +1,12 @@
 import { htmlPieceAt, type HtmlTableCell } from './html-table-parser';
 import { DEFAULT_FORMATTING, inlineCodeMarkdown, inlineLinkMarkdown, MAX_PADDED_TABLE_CHARS, markdownTable, paddingOutgrowsCells, type ContentItem, type TableCell } from './converter';
-import MarkdownIt from 'markdown-it';
+import { Markdown } from './markdown';
 import { citationTextParser, extractFootnoteDefinitions, htmlTablesWithNotes } from './md-to-docx-parse';
-import { HTML_TAG_RE } from 'markdown-it/lib/common/html_re.mjs';
+import { HTML_TAG_RE } from './markdown/html';
 import { gridCellText, preprocessGridTablesWithSourceMap, separatorAlign, type TableAlign } from './grid-table-preprocess';
 import { maxOf } from './arrays';
 import { preprocessCriticMarkupWithLines } from './critic-markup';
 import { maskFrontmatter } from './frontmatter';
-import { citationsDefineNoLinks } from './link-definitions';
 import { hasNonXmlCharacter } from './xml-parser';
 
 export interface TextTransformation {
@@ -438,7 +437,7 @@ export function parseAlignment(cell: string): ColumnAlignment {
 
 /** Reads where a document's tables are, as the preview and export do, with
  * no inline parsing, which tables' places don't need */
-const tableBlockParser = new MarkdownIt({ html: true }).use(citationsDefineNoLinks).disable('inline');
+const tableBlockParser = new Markdown({ html: true }).disable('inline');
 
 /** A table's lines in a document: its first, its separator's, and the one
  * after its last */

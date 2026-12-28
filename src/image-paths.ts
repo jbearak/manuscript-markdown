@@ -1,6 +1,5 @@
-import type MarkdownIt from 'markdown-it';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
-import image from 'markdown-it/lib/rules_inline/image.mjs';
+import type { Markdown, StateInline } from './markdown';
+import { image } from './markdown/inline-rules';
 import { figureAttributesAt, nextIndexFinder } from './captions';
 
 // For each inline parse, its finder of the next of a character (see
@@ -27,7 +26,7 @@ function takeFigureAttributes(state: StateInline, silent: boolean): void {
  * declined them. Keep this inline so code, HTML, and ordinary links are untouched.
  * Preview and Word export must install the same rule.
  */
-export function imagePathsWithSpaces(md: MarkdownIt): void {
+export function imagePathsWithSpaces(md: Markdown): void {
   md.inline.ruler.at('image', (state, silent) => {
     const start = state.pos;
     if (image(state, silent)) {
@@ -102,5 +101,5 @@ export function imagePathsWithSpaces(md: MarkdownIt): void {
     state.pos = pos + 1;
     takeFigureAttributes(state, silent);
     return true;
-  });
+  }, { starts: '!' });
 }
