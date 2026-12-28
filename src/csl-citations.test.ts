@@ -413,6 +413,9 @@ describe('a DOI, however the .bib file writes it', () => {
     // A link's query and fragment aren't the DOI's
     ['https://doi.org/10.1000/Abc_d?utm_source=x#page=2', '10.1000/Abc_d'],
     ['https://doi.org/10.1000/Abc_d#page=2', '10.1000/Abc_d'],
+    // But a # that ends an old Wiley DOI is, as Crossref writes its link
+    ['http://dx.doi.org/10.1002/(SICI)1521-3951(199911)216:1%3C135::AID-PSSB135%3E3.0.CO;2-#', '10.1002/(SICI)1521-3951(199911)216:1%3C135::AID-PSSB135%3E3.0.CO;2-#'],
+    ['10.1002/(SICI)1521-3951(199911)216:1%3C135::AID-PSSB135%3E3.0.CO;2-\\#', '10.1002/(SICI)1521-3951(199911)216:1%3C135::AID-PSSB135%3E3.0.CO;2-#'],
     // DBLP's and Mendeley's exports
     ['10.1007/978-3\\_4', '10.1007/978-3_4'],
     ['10.1007/978-3{\\_}4', '10.1007/978-3_4'],
@@ -425,12 +428,12 @@ describe('a DOI, however the .bib file writes it', () => {
     for (const [style, before] of [['apa', 'https://doi.org/'], ['american-medical-association', 'doi:']]) {
       const engine = createCiteprocEngine(entries, style)!;
       engine.updateItems(['a']);
-      expect(renderBibliography(engine)!.entries[0].replace(/<[^>]+>/g, '').trim()).toEndWith(' ' + before + doi);
+      expect(renderBibliography(engine)!.entries[0].replace(/<[^>]+>/g, '').trim()).toEndWith(' ' + before + (style === 'apa' ? doi.replace('#', '%23') : doi));
     }
     expect(buildItemData(entries.get('a')!).DOI).toBe(doi);
   });
 
-  test('a .bib file that import writes from a Word document has the DOI alone', async () => {
+  test('import writes the DOI alone where the Word document has no .bib file stored', async () => {
     const { docx } = await convertMdToDocx('---\ncsl: apa\n---\n\nText [@a].\n', { bibtex: bibliography('https://doi.org/10.1007/978-3\\_4') });
     expect((await convertDocx(docx)).bibtex).toContain('doi = {https://doi.org/10.1007/978-3\\_4}');
     const zip = await JSZip.loadAsync(docx);

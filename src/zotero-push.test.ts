@@ -320,6 +320,19 @@ describe('createZoteroPushPlan', () => {
     expect(created.kind === 'create' && created.data.DOI).toBe('10.1007/978-3_4');
   });
 
+  it('reads an escaped tilde in a DOI', () => {
+    const other = item('OTHER001', { itemType: 'report', title: 'Other', DOI: '10.1000/a~b' });
+    expect(plan('@techreport{k, title = {New}, doi = {10.1000/a\\~b}}', [other]).actions[0]).toMatchObject({ kind: 'update', itemKey: 'OTHER001' });
+    const own = item('OWN00001', { itemType: 'report', title: 'Old', DOI: '10.1000/other', citationKey: 'k' });
+    expect(plan('@techreport{k, title = {New}, doi = {10.1000/a\\~b}}', [own]).actions[0]).toMatchObject({ kind: 'skip', reason: 'identity-disagreement' });
+  });
+
+  it('leaves alone an entry whose two DOIs differ by a group', () => {
+    const items = ['10.1000/a{_}b', '10.1000/a_b'].map((DOI, i) => item('ITEM000' + i, { itemType: 'report', title: 'Old', DOI }));
+    const p = plan('@techreport{k, title = {New}, doi = {10.1000/a{_}b}, doi = {10.1000/a{\\_}b}}', items);
+    expect(p.actions[0]).toMatchObject({ kind: 'skip', reason: 'conflict', detail: 'duplicate-field' });
+  });
+
   it("reads escaped punctuation in an ISSN but won't write braces", () => {
     const withIssn = { ...FLATO, ISSN: '0070-3370' };
     expect(plan(FLATO_BIB.replace('keywords', 'issn = {0070-3370},\n  keywords'), [withIssn as ZoteroItemJson]).changed).toBe(false);

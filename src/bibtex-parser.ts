@@ -837,8 +837,13 @@ export function unescapeBibtexPunctuation(s: string): string {
   return s.replace(/\\([&%$#_{}\\])/g, '$1');
 }
 
+// An escape, a tilde's with the empty group that can end it, or an escape in
+// a group of its own
+const VERBATIM_ESCAPES = /\\~(?:\{\})?|\\[^]|\{(\\[&%$#_])\}/g;
+
 /** A field value as the user typed it, reduced to comparable form: wrapping
- *  braces removed and BibTeX punctuation escapes undone (`10.1/a\_b`).
+ *  braces removed and BibTeX punctuation escapes undone (`10.1/a\_b`), as is
+ *  a tilde's, `\~` or `\~{}`, and the group Mendeley puts around one, `{\_}`.
  *
  *  Values reach this from the lexical walk with their delimiters stripped but
  *  nothing else done to them, so any number of brace pairs may remain:
@@ -853,13 +858,15 @@ export function unescapeBibtexPunctuation(s: string): string {
  *  to the value. */
 export function plainFieldValue(value: string | undefined): string {
   if (value === undefined) return '';
-  const plain = stripWrappingBraces(value.trim());
+  const plain = stripWrappingBraces(value.trim())
+    .replace(VERBATIM_ESCAPES, (escape: string, grouped?: string) => grouped ?? (escape.startsWith('\\~') ? '~' : escape));
   return stripWrappingBraces(unescapeBibtexPunctuation(plain).trim());
 }
 
 /** A link to a DOI, as Zotero, CrossRef and publishers all emit.  Its query
- *  and fragment aren't the DOI's, whose own ? and # a link percent-encodes. */
-const DOI_LINK_RE = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*)(?:[?#]\S*)?$/i;
+ *  and fragment aren't the DOI's, but a # that ends a SICI, the check
+ *  character of old Wiley DOIs, is: CrossRef links to `…3.0.CO;2-#`. */
+const DOI_LINK_RE = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*?(?:;2-#)?)(?:[?#]\S*)?$/i;
 const DOI_SCHEME_PREFIX_RE = /^doi:\s*/i;
 
 /** The DOI a `doi` field holds, in the case it's written in, without the
@@ -868,8 +875,7 @@ const DOI_SCHEME_PREFIX_RE = /^doi:\s*/i;
  *  Undefined if the field holds none.  A percent-encoded character stays so,
  *  as a link to the DOI has it (see encodeDoisOnce in citation-engine.ts). */
 export function bareDoi(value: string | undefined): string | undefined {
-  // The group around an escape comes off first; an escaped brace opens none
-  const doi = plainFieldValue(value?.replace(/\\[^]|\{(\\[&%$#_])\}/g, (written: string, escape?: string) => escape ?? written))
+  const doi = plainFieldValue(value)
     .replace(DOI_SCHEME_PREFIX_RE, '')
     .replace(DOI_LINK_RE, '$1')
     .trim();
