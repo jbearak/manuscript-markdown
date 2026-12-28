@@ -80,6 +80,12 @@ describe('an .rds file read without R', () => {
     });
   }
 
+  test('makes no more columns than can be shown, of tables left to R', () => {
+    const { tables } = JSON.parse(readRds(bytes('vast_left.rds'), 'tables', limits)) as { tables: { needsR?: boolean; error?: string }[] };
+    expect(tables).toHaveLength(30);
+    expect([tables[0].needsR, tables.at(-1)!.error]).toEqual([true, 'it holds more than can be shown']);
+  });
+
   test('shows a table after one that holds too much', () => {
     const { tables } = JSON.parse(readRds(bytes('sibling.rds'), 'tables', limits)) as { tables: { error?: string; columns?: { values: string[] }[] }[] };
     expect(tables.map(({ error, columns }) => error ?? columns![0].values)).toEqual(['it holds more than can be shown', ['a, b']]);
@@ -104,11 +110,13 @@ describe('an .rds file read without R', () => {
       return Buffer.concat([Buffer.from('X\n'), words(3, 0x40300, 0x30500, 5), Buffer.from('UTF-8'), words(19, uses + 1), ...list]);
     };
     const [square, texts] = [words(13, 2, 1, 1), (value: string) => Buffer.concat([words(16, 1), text(value)])];
+    // A data frame whose one column is `column`
+    const frame = (pairs: (values: Record<string, Buffer>) => Buffer, ...column: Buffer[]) => Buffer.concat([words(787, 1), ...column, pairs({ names: texts('x'), 'row.names': words(13, 1, 1), class: texts('data.frame') })]);
     for (const [name, use, shown] of [
       ['class', () => environment, 'needsR'],
       ['names', pairs => Buffer.concat([one, pairs({ dim: square, dimnames: environment })]), 'columns'],
-      // A data frame, whose column's labels it is
-      ['names', pairs => Buffer.concat([words(787, 1), one, pairs({ labels: environment }), pairs({ names: texts('x'), 'row.names': words(13, 1, 1), class: texts('data.frame') })]), 'columns'],
+      ['names', pairs => frame(pairs, one, pairs({ labels: environment })), 'columns'],
+      ['names', pairs => frame(pairs, one, pairs({ labels: environment, class: texts('haven_labelled') })), 'needsR'],
     ] as [string, Parameters<typeof file>[3], string][]) {
       const { tables } = JSON.parse(readRds(file(name, 3, 2, use), 'tables', limits)) as { tables: object[] };
       expect(tables).toHaveLength(3);

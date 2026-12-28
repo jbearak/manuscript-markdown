@@ -38,6 +38,10 @@ function writeOut(count: number): void {
   if (writtenOut + count > MAX_WRITTEN_OUT) throw new Error('it holds more than can be shown');
   writtenOut += count;
 }
+/** The most columns made of all a file's tables, each of which is made though
+ *  its table may then be left to R. Their JSON has room for far fewer. */
+const MAX_COLUMNS = 2_000_000;
+let columnsMade = 0;
 /** The length of `value`, counted where it's written out, a text as several,
  *  as it takes that much longer to make and more to hold */
 function lengthOf(value: RVector): number {
@@ -589,6 +593,7 @@ function tableOf(value: RList | RVector, maxCells: number): { header: boolean; r
     const size = rows * (total + (names ? 1 : 0));
     if (size > maxCells) throw cannot('It has ' + count(size) + ' cells, and an embedded table can have up to ' + count(maxCells) + '. Save only the rows and columns the paper shows.');
     if (total > maxCells) throw cannot('It has ' + count(total) + ' columns, more than a table can show.');
+    if ((columnsMade += total) > MAX_COLUMNS) throw new Error('it holds more than can be shown');
   };
   if (isDataFrame(value)) {
     names = texts(attribute(value, 'row.names'));
@@ -676,7 +681,7 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
  *  `file`. Throws NeedsR where R alone can read it, and otherwise why it
  *  can't be read. */
 export function readRds(file: Uint8Array, part: 'values' | 'tables', { maxBytes, maxCells }: { maxBytes: number; maxCells: number }): string {
-  writtenOut = 0;
+  writtenOut = columnsMade = 0;
   cellText = maxBytes;
   allCellText = 8 * maxBytes;
   let read: ReturnType<typeof readRData>;
