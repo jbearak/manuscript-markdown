@@ -35,6 +35,13 @@ describe('merging lines', () => {
     expect(mergeLines(origin, ['One!', '', 'Two.', '', 'Three.'], ['One?', '', 'Two.', '', 'Three.'])).toBeUndefined();
   });
 
+  test('sets aside what both added alike beside what one changed', () => {
+    const origin = ['One.'], first = ['New.', '', 'One.', '', 'Two.'];
+    expect(mergeLines(origin, first, ['New.', '', 'One!', '', 'Two.'])).toEqual(['New.', '', 'One!', '', 'Two.']);
+    expect(mergeLines(origin, ['New.', '', 'One!', '', 'Two.'], first)).toEqual(['New.', '', 'One!', '', 'Two.']);
+    expect(mergeLines(origin, ['New.', '', 'One!', '', 'Two.'], ['New.', '', 'One?', '', 'Two.'])).toBeUndefined();
+  });
+
   test.each([
     ['how mine lays out what didn\'t change', '| a | b |', '|a|b|', '| c | b |', '| c |b|'],
     ['what mine has around a changed word', 'title: Old bees', "title: 'Old bees'", 'title: New bees', "title: 'New bees'"],

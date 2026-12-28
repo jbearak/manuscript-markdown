@@ -194,7 +194,7 @@ function withChanges(untouched: string, mine: string, theirs: string, merge: Mer
   const places: Definition[] = [], isPlace = (char: string) => char.codePointAt(0)! >= first;
   let first = 0x100000;
   for (const [char] of (mine + theirs).matchAll(/[\u{100000}-\u{10FFFF}]/gu)) first = Math.max(first, char.codePointAt(0)! + 1);
-  const comments = new Set(commentsApart(mine).keys()), shared = new Set([...commentsApart(untouched).keys()].filter(label => comments.has(label)));
+  const comments = new Set(commentsApart(mine).keys()), shared = new Set([untouched, theirs].flatMap(text => [...commentsApart(text).keys()]).filter(label => comments.has(label)));
   const here = withDefinitions(mine, comments, true).map(part => typeof part === 'string' ? part : String.fromCodePoint(first + places.push(part) - 1));
   const [was, there] = [untouched, theirs].map(text => {
     const lines: string[] = [], notes = new Map<string, Definition>();
@@ -211,6 +211,8 @@ function withChanges(untouched: string, mine: string, theirs: string, merge: Mer
     if (ranges.has(own.label) && !rangesLeft.has(own.label)) return [];
     const before = was.notes.get(own.label), after = there.notes.get(own.label);
     there.notes.delete(own.label);
+    // A comment import writes in the text, but for the ones that overlap it
+    if (!before && after && own.label.startsWith('{#')) return own.lines[0] || !after.lines[0] ? after.lines : ['', ...after.lines];
     // One the coauthor deleted, with its references, goes
     return !before ? own.lines : after ? merge(before.lines, own.lines, after.lines) : [];
   };

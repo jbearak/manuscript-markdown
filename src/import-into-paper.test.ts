@@ -323,6 +323,32 @@ describe('importing a Word file into the paper it was exported from', () => {
     expect(paper.read('paper.md')).toBe('{==One==}{>>@Bo (2026-01-02 10:00) | Why?\n  {>>@Cy (2026-01-03 10:00) | Yes.<<}\n<<} bee.\n\nTwo {#2}bees{/2}.\n\n{#2>>@Bo (2026-01-02 10:00) | Which?<<}\n');
   });
 
+  test('has a comment\'s text once where the coauthor\'s overlaps it, and takes their next copy', async () => {
+    const was = '{#1}One bee{/1} flew off.\n\nNext para here.\n\n{#1>>@Bo (2026-01-02 10:00) | Why?<<}\n';
+    const paper = paperOf({ 'paper.md': was });
+    paper.commit();
+    const first = '{#1}One {#2}bee{/1} flew{/2} off.\n\nNext para here.\n\n{#1>>@Bo (2026-01-02 10:00) | Why?<<}\n\n{#2>>@Cy (2026-01-03 10:00) | Where?<<}\n';
+    for (const theirs of [first, first.replace('Why?', 'Why?\n  {>>@Cy (2026-01-04 10:00) | Asked.<<}\n')]) {
+      const into = await paper.import(await exportedAs(paper, theirs, was));
+      expect(into!.warnings).toEqual([]);
+      const text = paper.read('paper.md');
+      expect([text.match(/\{#1>>/g)?.length, text.match(/Why\?/g)?.length, text.match(/\{#2>>/g)?.length]).toEqual([1, 1, 1]);
+      expect(text.includes('Asked.')).toBe(theirs !== first);
+    }
+  });
+
+  test('finds nothing the second time where the coauthor replaced a picture', async () => {
+    const paper = paperOf({ 'paper.md': 'One.\n\n![Fig](fig.png){#fig-a}\n' });
+    writeFileSync(paper.at('fig.png'), png(1));
+    const zip = await JSZip.loadAsync(await paper.word());
+    zip.file(Object.keys(zip.files).find(name => /^word\/media\/./.test(name))!, png(3));
+    const docx = await zip.generateAsync({ type: 'uint8array' });
+    await paper.import(docx);
+    const text = paper.read('paper.md');
+    const again = await paper.import(docx);
+    expect([paper.read('paper.md'), again!.changed.size, again!.created.size, again!.warnings]).toEqual([text, 0, 0, []]);
+  });
+
   test('takes out a note, a table and a comment the coauthor deleted, with what refers to them', async () => {
     const was = 'One.[^n] {#1}Two{/1}. See @tbl-x.\n\n| A |\n| --- |\n| 1 |\n\n: Counts {#tbl-x}\n\nEnd.\n\n[^n]: See.\n\n{#1>>@Bo (2026-01-02 10:00) | Why?<<}\n';
     const paper = paperOf({ 'paper.md': was });

@@ -75,6 +75,18 @@ const same = (a: readonly string[], b: readonly string[]) => a.length === b.leng
  *  the origin, mine and theirs, or undefined where the two can't be merged */
 export type Clash = (was: readonly string[], here: readonly string[], there: readonly string[]) => readonly string[] | undefined;
 
+/** What to have where both added the same lines at the start or the end, and
+ *  only one changed the rest, or undefined */
+function withSameEnds(was: readonly string[], here: readonly string[], there: readonly string[]): readonly string[] | undefined {
+  const most = Math.min(here.length, there.length);
+  let start = 0, end = 0;
+  while (start < most && here[start] === there[start]) start++;
+  while (end < most - start && here[here.length - 1 - end] === there[there.length - 1 - end]) end++;
+  if (!start && !end) return undefined;
+  if (same(was, here.slice(start, here.length - end))) return there;
+  return same(was, there.slice(start, there.length - end)) ? here : undefined;
+}
+
 /** `mine` with what `theirs` changed of `origin`, or undefined where `clash`
  *  gives nothing for lines both changed */
 export function mergeLines(origin: readonly string[], mine: readonly string[], theirs: readonly string[], clash: Clash = () => undefined): string[] | undefined {
@@ -91,7 +103,7 @@ export function mergeLines(origin: readonly string[], mine: readonly string[], t
     const settled = same(was, there) || same(here, there) ? here : same(was, here) ? there
       // Both added there, and one what the other did, and more
       : !was.length && indexOfRun(there, here) >= 0 ? there : !was.length && indexOfRun(here, there) >= 0 ? here
-      : clash(was, here, there);
+      : withSameEnds(was, here, there) ?? clash(was, here, there);
     if (!settled) return undefined;
     for (const line of settled) merged.push(line);
     if (next === origin.length) return merged;
