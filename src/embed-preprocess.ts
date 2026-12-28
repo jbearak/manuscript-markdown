@@ -6,9 +6,8 @@ import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTable
 import { Markdown, type Token } from './markdown';
 import { trimSpacesEnd } from './markdown/text';
 import { createHash } from 'crypto';
-import { promises, realpath, realpathSync } from 'fs';
+import { realpathSync } from 'fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
-import { promisify } from 'util';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
 import { criticSpanStarts, RESOLVED_MARKER } from './critic-markup';
@@ -95,10 +94,6 @@ export interface EmbedResolver {
    *  paths still use `absolutePath`. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
-  /** Where `path` leads, as readFileIdentity gives, for a host that can't
-   *  wait for the disk (see sections-ahead.ts). Asked of the disk where not
-   *  given. */
-  realPath?(path: string): string | undefined;
   /** The files a paper may show (see project-files.ts), any where not given,
    *  as in tests. Checked by who asks for a file, with the paper it's for. */
   project?: ProjectFiles;
@@ -887,8 +882,7 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
   return isLeft;
 }
 
-function fileIdentity(path: string, resolver: EmbedResolver): string | undefined {
-  if (resolver.realPath) return resolver.realPath(path);
+function fileIdentity(path: string): string | undefined {
   let target: string | undefined;
   try {
     // Native realpath gives the spelling on disk, but can turn a mapped
@@ -899,19 +893,6 @@ function fileIdentity(path: string, resolver: EmbedResolver): string | undefined
   } catch {
     // Missing or virtual file. If only the second lookup failed, keep
     // the native path for the network check.
-  }
-  return target;
-}
-
-/** As fileIdentity asks the disk, without blocking */
-export async function readFileIdentity(path: string): Promise<string | undefined> {
-  let target: string | undefined;
-  try {
-    // The native one, as realpathSync.native
-    target = await promises.realpath(path);
-    if (isForeignNetworkPath(target, path)) target = await promisify(realpath)(path);
-  } catch {
-    // As there
   }
   return target;
 }
@@ -1165,7 +1146,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Nor through a symlink to a file of another format: the folder a
   // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
   // text reads as a table of one column, shown and exported
-  const target = fileIdentity(absolutePath, resolver);
+  const target = fileIdentity(absolutePath);
   if (target && isForeignNetworkPath(target, documentPath)) {
     return embedError(directive, 'it is on another machine');
   }
@@ -1174,7 +1155,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   }
   const identity = full ? target ?? resolve(absolutePath) : undefined;
   if (identity !== undefined) {
-    if (!active.size) active.add(fileIdentity(documentPath, resolver) ?? resolve(documentPath));
+    if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
     if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
   }

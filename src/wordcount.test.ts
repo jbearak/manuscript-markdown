@@ -1,9 +1,8 @@
-import { describe, it, expect, mock, spyOn } from 'bun:test';
-import * as fs from 'fs';
+import { describe, it, expect, mock } from 'bun:test';
 import * as fc from 'fast-check';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { basename, join, posix } from 'path';
+import { join, posix } from 'path';
 import { createEmbedFileCache, type EmbedFileCache } from './embed-file-cache';
 import type { EmbedResolver } from './embed-preprocess';
 import { projectFiles } from './project-files';
@@ -842,12 +841,11 @@ describe('WordCountController', () => {
     const reads: string[] = [];
     const resolver: EmbedResolver = {
       resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file),
-      readFile: file => { throw new Error('waited for ' + file); },
-    };
-    const readAhead = async (file: string) => {
-      reads.push(file);
-      const text = options.files?.[file];
-      return text === undefined ? null : Buffer.from(text);
+      readFile(file) {
+        reads.push(file);
+        const text = options.files?.[file];
+        return text === undefined ? null : Buffer.from(text);
+      },
     };
     const document = {
       languageId: options.languageId ?? 'markdown', version: 1, uri: { scheme: options.scheme ?? 'file', fsPath: '/paper/paper.md' },
@@ -857,11 +855,9 @@ describe('WordCountController', () => {
     const editor = { document, selections: [{ isEmpty: true, text: '' }] };
     vscode.window.activeTextEditor = editor;
     const { WordCountController } = require('./wordcount');
-    const controller = new WordCountController(options.embedFiles ?? { resolver, invalidate, readAhead, isUnsaved: () => false });
+    const controller = new WordCountController(options.embedFiles ?? { resolver, invalidate });
     return {
       controller, item, document, editor, reads, watch, unwatch, invalidate, updates,
-      /** The sections read, and the paper counted with them */
-      idle: async () => { do await Bun.sleep(1); while (controller.sections?.reading); },
       changeFile: (fsPath: string) => changed({ fsPath }), toggle: () => toggle!(), refresh: () => editorListener!(), changeFolders: () => foldersListener!(),
     };
   }
@@ -871,26 +867,21 @@ describe('WordCountController', () => {
       '/paper/parts/intro.md': '---\ntitle: A different title\n---\nTwo gardens {--once--} bloomed.\n\n<!-- embed: observations.md -->',
       '/paper/parts/observations.md': 'We counted five bees.',
     };
-    const { controller, item, reads, watch, refresh, toggle, idle } = setup({
+    const { controller, item, reads, watch, refresh, toggle } = setup({
       text: '---\ntitle: A long paper title\n---\nOpening words.\n\n<!-- include: parts/intro.md -->\n\nConclusion.',
       files,
     });
     try {
-      expect(item.visible).toBe(false);
-      await idle();
-      expect(item.visible).toBe(true);
       expect(item.text).toBe('$(book) 11 words');
       expect(watch).not.toHaveBeenCalled();
       controller.sectionChanged('/paper/unrelated.md');
       refresh();
-      await idle();
       expect(reads).toEqual(Object.keys(files));
       await toggle();
       expect(item.text).toBe('$(book) 10 words (accepted)');
       files['/paper/parts/observations.md'] = 'We counted five bees and two butterflies.';
       controller.sectionChanged('/paper/parts/observations.md');
       await Bun.sleep(550);
-      await idle();
       expect(item.text).toBe('$(book) 13 words (accepted)');
     } finally {
       controller.dispose();
@@ -898,13 +889,12 @@ describe('WordCountController', () => {
   });
 
   it('lists each section\'s words on hover, in the mode the status bar counts in', async () => {
-    const { controller, item, editor, refresh, toggle, idle } = setup({
+    const { controller, item, editor, refresh, toggle } = setup({
       text: 'Opening.\n\n# Methods {>>why?<<}\n\nOne {--two--} three.\n\n<!-- include: part.md -->\n\n{--# Gone\n\nOld text.--}',
       files: { '/paper/part.md': '## Data\n\nFour.' },
     });
     const listed = () => typeof item.tooltip === 'string' ? undefined : item.tooltip.value.split('\n').slice(2, -2);
     try {
-      await idle();
       expect(listed()).toEqual(['14  Total', ' 1  (before the first heading)', ' 9  Methods', ' 3    Data', ' 4  Gone']);
       expect(item.text).toBe('$(book) 14 words');
       const { tooltip } = item;
@@ -932,22 +922,15 @@ describe('WordCountController', () => {
   it('counts a section once a folder with it is opened', async () => {
     const opened: string[] = [];
     const resolver: EmbedResolver = {
-      resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file), readFile: () => null,
+      resolveRelative: (base, file) => posix.resolve(posix.dirname(base), file), readFile: () => Buffer.from('Two words.'),
       project: projectFiles(() => opened, ''),
     };
-    const readAhead = mock(async () => Buffer.from('Two words.'));
-    const { controller, item, changeFolders, idle } = setup({
-      text: 'One.\n\n<!-- include: ../shared/s.md -->',
-      embedFiles: { resolver, readAhead, isUnsaved: () => false, invalidate: () => true } as unknown as EmbedFileCache,
-    });
+    const { controller, item, changeFolders } = setup({ text: 'One.\n\n<!-- include: ../shared/s.md -->', embedFiles: { resolver, invalidate: () => true } as unknown as EmbedFileCache });
     try {
-      await idle();
       const before = item.text;
-      expect(readAhead).not.toHaveBeenCalled();
       opened.push('/shared');
       changeFolders();
       await Bun.sleep(550);
-      await idle();
       expect(item.text).toBe('$(book) 3 words');
       expect(before).not.toBe(item.text);
     } finally {
@@ -955,10 +938,9 @@ describe('WordCountController', () => {
     }
   });
 
-  it('stops watching a paper\'s sections once it\'s left just after a folder is opened', async () => {
-    const { controller, unwatch, refresh, changeFolders, idle } = setup({ text: '<!-- include: one.md -->', files: { '/paper/one.md': 'One.' }, singleFile: true });
+  it('stops watching a paper\'s sections once it\'s left just after a folder is opened', () => {
+    const { controller, unwatch, refresh, changeFolders } = setup({ text: '<!-- include: one.md -->', files: { '/paper/one.md': 'One.' }, singleFile: true });
     try {
-      await idle();
       changeFolders();
       require('vscode').window.activeTextEditor = undefined;
       refresh();
@@ -968,19 +950,17 @@ describe('WordCountController', () => {
     }
   });
 
-  it('watches each section folder once outside a workspace and stops when the includes go away', async () => {
+  it('watches each section folder once outside a workspace and stops when the includes go away', () => {
     const files = { '/paper/one.md': 'One.', '/paper/two.md': 'Two.' };
-    const { controller, item, document, watch, unwatch, changeFile, invalidate, refresh, idle } = setup({
+    const { controller, item, document, watch, unwatch, changeFile, invalidate, refresh } = setup({
       text: '<!-- include: one.md -->\n<!-- include: two.md -->', files, singleFile: true,
     });
-    await idle();
     expect(item.text).toBe('$(book) 2 words');
     invalidate.mockClear();
     files['/paper/one.md'] = 'One more.';
     changeFile('/paper/one.md');
     expect(invalidate).toHaveBeenCalledWith('/paper/one.md');
     refresh();
-    await idle();
     expect(item.text).toBe('$(book) 3 words');
     expect(watch).toHaveBeenCalledTimes(1);
     document.text = 'New paper.';
@@ -991,32 +971,29 @@ describe('WordCountController', () => {
   });
 
   const switchCases = process.platform === 'win32' ? ['standalone file'] : ['standalone file', 'workspace symlink'];
-  it.each(switchCases)('picks up external edits while inactive on a quick switch back to a %s', async kind => {
+  it.each(switchCases)('picks up external edits while inactive on a quick switch back to a %s', kind => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-')));
     const file = join(dir, 'part.md');
     writeFileSync(file, 'One.');
     const include = kind === 'workspace symlink' ? join(dir, 'link.md') : file;
     if (include !== file) symlinkSync(file, include);
-    const { controller, item, editor, refresh, idle } = setup({
+    const { controller, item, editor, refresh } = setup({
       text: '<!-- include: "' + include + '" -->', singleFile: kind === 'standalone file', embedFiles: createEmbedFileCache(),
     });
     const vscode = require('vscode');
     try {
-      await idle();
       expect(item.text).toBe('$(book) 1 words');
       vscode.window.activeTextEditor = undefined;
       refresh();
       writeFileSync(file, 'Two words.');
       vscode.window.activeTextEditor = editor;
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 2 words');
       vscode.window.activeTextEditor = undefined;
       refresh();
       unlinkSync(file);
       vscode.window.activeTextEditor = editor;
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 0 words');
     } finally {
       controller.dispose();
@@ -1024,23 +1001,22 @@ describe('WordCountController', () => {
     }
   });
 
-  it('matches the spelling on disk without merging distinct files on case-sensitive volumes', async () => {
+  it('matches the spelling on disk without merging distinct files on case-sensitive volumes', () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-case-')));
     const lower = join(dir, 'intro.md');
     const upper = join(dir, 'Intro.md');
     writeFileSync(lower, 'One.');
     const same = existsSync(upper);
     if (!same) writeFileSync(upper, 'Independent.');
-    const { controller, item, refresh, idle } = setup({
+    const { controller, item, document, refresh } = setup({
       text: '<!-- include: "' + upper + '" -->', embedFiles: createEmbedFileCache(),
     });
     try {
-      await idle();
       expect(item.text).toBe('$(book) 1 words');
       writeFileSync(lower, 'Two words.');
       controller.sectionChanged(lower, true);
       refresh();
-      await idle();
+      expect(document.reads).toBe(same ? 2 : 1);
       expect(item.text).toBe(wordCountText(same ? 2 : 1, false));
     } finally {
       controller.dispose();
@@ -1048,7 +1024,7 @@ describe('WordCountController', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('follows a symlink target outside the workspace and keeps nested paths relative to each link', async () => {
+  it.skipIf(process.platform === 'win32')('follows a symlink target outside the workspace and keeps nested paths relative to each link', () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-links-')));
     const paper = join(dir, 'paper');
     mkdirSync(paper);
@@ -1062,34 +1038,29 @@ describe('WordCountController', () => {
       return '<!-- include: "' + link + '" -->';
     });
     let draft: string | undefined;
-    const { controller, item, refresh, watch, changeFile, idle } = setup({
+    const { controller, item, refresh, watch, changeFile } = setup({
       text: includes.join('\n'), workspaceFolder: paper,
       embedFiles: createEmbedFileCache({ openMarkdown: file => file === target ? draft : undefined }),
     });
     try {
-      await idle();
       expect(item.text).toBe('$(book) 4 words');
       expect(watch.mock.calls.map(([pattern]) => pattern.base)).toEqual([dir]);
       writeFileSync(target, 'Two words.' + nested);
       changeFile(target);
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 6 words');
       draft = 'Three unsaved words.' + nested;
       controller.sectionChanged(target);
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 8 words');
       draft = undefined;
       unlinkSync(target);
       changeFile(target);
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 0 words');
       writeFileSync(target, 'Restored.');
       changeFile(target);
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 2 words');
     } finally {
       controller.dispose();
@@ -1097,20 +1068,18 @@ describe('WordCountController', () => {
     }
   });
 
-  it('counts each occurrence, skips missing and circular sections, and notices a newly created file', async () => {
+  it('counts each occurrence, skips missing and circular sections, and notices a newly created file', () => {
     const files: Record<string, string> = { '/paper/part one.MD': 'One two.\n<!-- include: paper.md -->' };
-    const { controller, item, refresh, idle } = setup({
+    const { controller, item, refresh } = setup({
       languageId: 'python-markdown',
       text: '<!-- include: "part one.MD" -->\n<!-- include: missing.md -->\n<!-- embed: "part one.MD" -->',
       files,
     });
     try {
-      await idle();
       expect(item.text).toBe('$(book) 4 words');
       files['/paper/missing.md'] = 'Three.';
-      controller.sectionChanged('/paper/missing.md', true);
+      controller.sectionChanged('/paper/missing.md');
       refresh();
-      await idle();
       expect(item.text).toBe('$(book) 5 words');
     } finally {
       controller.dispose();
@@ -1118,11 +1087,10 @@ describe('WordCountController', () => {
   });
 
   it('counts the original change markers as written and accepts a deletion spanning a section', async () => {
-    const { controller, item, toggle, idle } = setup({
+    const { controller, item, toggle } = setup({
       text: '{--\n<!-- include: part.md -->\n--}\nAfter.',
       files: { '/paper/part.md': 'Old text.' },
     });
-    await idle();
     expect(item.text).toBe('$(book) 5 words');
     await toggle();
     expect(item.text).toBe('$(book) 1 words (accepted)');
@@ -1130,24 +1098,22 @@ describe('WordCountController', () => {
   });
 
   it('ends an unfinished code block at the section boundary without counting a generated fence', async () => {
-    const { controller, item, toggle, idle } = setup({
+    const { controller, item, toggle } = setup({
       text: '<!-- include: part.md -->\nAfter. {--Removed.--}',
       files: { '/paper/part.md': '~~~\nLiteral {--example--}' },
     });
-    await idle();
     expect(item.text).toBe('$(book) 5 words');
     await toggle();
     expect(item.text).toBe('$(book) 4 words (accepted)');
     controller.dispose();
   });
 
-  it('leaves literal examples, table embeds and selected text as written', async () => {
+  it('leaves literal examples, table embeds and selected text as written', () => {
     const directive = '<!-- include: part.md -->';
     const literal = '~~~md\n' + directive + '\n~~~\n\n<!-- embed: data.xlsx -->\n<!-- include: part.md tables-only=true -->';
-    const { controller, item, editor, reads, refresh, idle } = setup({
+    const { controller, item, editor, reads, refresh } = setup({
       text: literal + '\n' + directive, files: { '/paper/part.md': 'Short section.' },
     });
-    await idle();
     expect(item.text).toBe(wordCountText(countWords(literal) + 2, false));
     editor.selections = [{ isEmpty: false, text: 'A ' + directive }];
     refresh();
@@ -1197,248 +1163,5 @@ describe('WordCountController', () => {
     await toggle();
     expect(document.reads).toBe(3);
     controller.dispose();
-  });
-
-  describe('while a paper\'s sections are read', () => {
-    /** A paper that includes `files`, each on disk, in an editor. What
-     *  `hold` holds is read, and kept from the count until it's let go. */
-    function open(files: Record<string, string>, options: { acceptChanges?: boolean } = {}) {
-      const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'word-count-ahead-')));
-      const at = (name: string) => join(dir, name);
-      const write = (name: string, text: string) => writeFileSync(at(name), text);
-      const including = (names: string[]) => names.map(name => '<!-- include: "' + at(name) + '" -->').join('\n');
-      for (const [name, text] of Object.entries(files)) write(name, text);
-      const drafts = new Map<string, string>();
-      const cache = createEmbedFileCache({ openMarkdown: file => drafts.get(file) });
-      const read: string[] = [];
-      let held: Promise<void> | undefined;
-      const hold = () => {
-        let letGo!: () => void;
-        held = new Promise<void>(resolve => { letGo = () => { held = undefined; resolve(); }; });
-        return letGo;
-      };
-      const embedFiles: EmbedFileCache = { ...cache, async readAhead(file, maxBytes) {
-        read.push(basename(file));
-        const bytes = await cache.readAhead(file, maxBytes);
-        await held;
-        return bytes;
-      } };
-      const until = async (is: () => boolean) => { while (!is()) await Bun.sleep(1); };
-      const vscode = require('vscode');
-      const start = () => {
-        const paper = setup({ ...options, text: including(Object.keys(files)), embedFiles });
-        const show = (editor?: unknown) => { vscode.window.activeTextEditor = editor; paper.refresh(); };
-        const edit = (text: string) => { paper.document.text = text; paper.document.version++; paper.refresh(); };
-        return { ...paper, show, edit };
-      };
-      return { at, write, including, drafts, read, hold, until, start, done: () => rmSync(dir, { recursive: true, force: true }) };
-    }
-
-    it('waits for no file as it opens, is edited or is returned to', async () => {
-      const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => ['s' + i + '.md', 'Two words.']));
-      const { including, start, done } = open(files);
-      const calls = [spyOn(fs.realpathSync, 'native'), ...(['realpathSync', 'statSync', 'existsSync', 'openSync', 'fstatSync', 'readSync', 'readFileSync'] as const).map(name => spyOn(fs, name))];
-      let paper: ReturnType<typeof start> | undefined;
-      try {
-        paper = start();
-        await paper.idle();
-        expect(paper.item.text).toBe('$(book) 60 words');
-        paper.edit(including(Object.keys(files)) + '\n\nOne.');
-        // At once, from memory
-        expect(paper.item.text).toBe('$(book) 61 words');
-        await paper.idle();
-        paper.show(undefined);
-        paper.show(paper.editor);
-        await paper.idle();
-        expect(paper.item.text).toBe('$(book) 61 words');
-        expect(calls.map(({ mock }) => mock.calls.length)).toEqual(calls.map(() => 0));
-      } finally {
-        for (const call of calls) call.mockRestore();
-        paper?.controller.dispose();
-        done();
-      }
-    });
-
-    it('counts an edit made meanwhile', async () => {
-      const { including, hold, read, until, start, done } = open({ 'a.md': 'Two words.' });
-      const letGo = hold();
-      const { controller, item, edit, idle } = start();
-      try {
-        await until(() => read.length === 1);
-        edit(including(['a.md']) + '\n\nThree more words.');
-        expect(item.visible).toBe(false);
-        letGo();
-        await idle();
-        expect(item.text).toBe('$(book) 5 words');
-        expect(item.visible).toBe(true);
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('counts a section changed or deleted meanwhile as it is after', async () => {
-      const { at, write, hold, read, until, start, done } = open({ 'a.md': 'Two words.', 'b.md': 'Here now.' });
-      const letGo = hold();
-      const { controller, item, idle } = start();
-      try {
-        await until(() => read.length === 2);
-        write('a.md', 'Now it has five words.');
-        controller.sectionChanged(at('a.md'), true);
-        unlinkSync(at('b.md'));
-        controller.sectionChanged(at('b.md'), true);
-        letGo();
-        await idle();
-        expect(item.text).toBe('$(book) 5 words');
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('counts a section\'s unsaved text, then the file once that\'s saved or discarded', async () => {
-      const { at, write, drafts, start, done } = open({ 'a.md': 'Two words.' });
-      drafts.set(at('a.md'), 'Not saved yet.');
-      const { controller, item, refresh, idle } = start();
-      try {
-        await idle();
-        expect(item.text).toBe('$(book) 3 words');
-        drafts.set(at('a.md'), 'Still not saved yet.');
-        controller.sectionChanged(at('a.md'));
-        refresh();
-        expect(item.text).toBe('$(book) 4 words');
-        await idle();
-        // Closed without saving
-        drafts.clear();
-        controller.sectionChanged(at('a.md'));
-        refresh();
-        await idle();
-        expect(item.text).toBe('$(book) 2 words');
-        // Saved, which no watcher tells of, and closed
-        drafts.set(at('a.md'), 'It was saved this time.');
-        controller.sectionChanged(at('a.md'));
-        refresh();
-        await idle();
-        write('a.md', 'It was saved this time.');
-        drafts.clear();
-        controller.sectionChanged(at('a.md'));
-        refresh();
-        await idle();
-        expect(item.text).toBe('$(book) 5 words');
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('shows no other paper\'s count when two are switched between', async () => {
-      const { including, hold, read, until, start, write, done } = open({ 'a.md': 'Two words.' });
-      write('b.md', 'Now three words.');
-      const letGo = hold();
-      const { controller, item, editor, document, show, idle } = start();
-      const second = { ...editor, document: { ...document, uri: { scheme: 'file', fsPath: '/paper/second.md' }, text: including(['b.md']) } };
-      const shown: string[] = [];
-      const { show: showItem } = item;
-      item.show = function () { shown.push(this.text); showItem.call(this); };
-      try {
-        await until(() => read.length === 1);
-        show(second);
-        expect(item.visible).toBe(false);
-        await until(() => read.length === 2);
-        // The first's file comes only now, with the second's
-        letGo();
-        await idle();
-        expect(shown).toEqual(['$(book) 3 words']);
-        show(editor);
-        expect(item.visible).toBe(false);
-        show(second);
-        show(editor);
-        await idle();
-        expect(shown).toEqual(['$(book) 3 words', '$(book) 2 words']);
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('stops at the files it is reading when the editor closes', async () => {
-      const names = Array.from({ length: 12 }, (_, i) => 's' + i + '.md');
-      const { hold, read, until, start, done } = open(Object.fromEntries(names.map(name => [name, 'One.'])));
-      const letGo = hold();
-      const { controller, item, show } = start();
-      try {
-        await until(() => read.length === 3);
-        show(undefined);
-        letGo();
-        await Bun.sleep(20);
-        expect(read.length).toBe(3);
-        expect(item.visible).toBe(false);
-        expect(item.text).toBe('');
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('finds a change no watcher told of after the next edit, and reads nothing as the cursor moves', async () => {
-      const { including, write, read, start, done } = open({ 'a.md': 'Two words.' });
-      const { controller, item, edit, refresh, idle } = start();
-      try {
-        await idle();
-        write('a.md', 'Now three words.');
-        read.length = 0;
-        refresh();
-        await idle();
-        expect(read).toEqual([]);
-        edit(including(['a.md']) + '\n\nOne.');
-        expect(item.text).toBe('$(book) 3 words');
-        await idle();
-        expect(item.text).toBe('$(book) 4 words');
-        expect(read).toEqual(['a.md']);
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('keeps the last count while a section just added is read, marked as it was counted', async () => {
-      const { including, write, hold, read, until, start, done } = open({ 'a.md': 'Two {--old--} words.' });
-      write('b.md', 'One.');
-      const { controller, item, editor, edit, refresh, toggle, idle } = start();
-      try {
-        await idle();
-        expect(item.text).toBe('$(book) 3 words');
-        const letGo = hold();
-        edit(including(['a.md', 'b.md']));
-        await until(() => read.length === 2);
-        expect(item.text).toBe('$(book) 3 words');
-        await toggle();
-        expect(item.text).toBe('$(book) 3 words');
-        expect(item.visible).toBe(true);
-        // Of the selection, also when the file comes
-        editor.selections = [{ isEmpty: false, text: 'Just this one here' }];
-        refresh();
-        letGo();
-        await idle();
-        expect(item.text).toBe('$(book) 4 words (accepted)');
-        editor.selections = [{ isEmpty: true, text: '' }];
-        refresh();
-        await idle();
-        expect(item.text).toBe('$(book) 3 words (accepted)');
-      } finally {
-        controller.dispose();
-        done();
-      }
-    });
-
-    it('counts a document at once that includes no section', () => {
-      for (const text of ['One word.', 'They include: this.', '<!-- embed: data.csv -->\n\nTwo words.', '`{{< include a.md >}}` is code.']) {
-        const { controller, item, reads } = setup({ text });
-        expect(item.visible).toBe(true);
-        expect(item.text).toBe(wordCountText(countWords(text), false));
-        expect(reads).toEqual([]);
-        controller.dispose();
-      }
-    });
   });
 });
