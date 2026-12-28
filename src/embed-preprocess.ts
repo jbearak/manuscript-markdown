@@ -1260,7 +1260,8 @@ let nextBytesId = 0;
 function tableKey(data: Uint8Array, ext: string, { sheet, range, headers, textFormatting }: EmbedDirective, maxDtaFileSize?: number): string {
   let id = bytesIds.get(data);
   if (id === undefined) bytesIds.set(data, id = nextBytesId++);
-  return JSON.stringify([id, ext, sheet, range, headers, textFormatting, ext === '.dta' ? maxDtaFileSize : undefined]);
+  // headers as text, as JSON has none for one too large for a number
+  return JSON.stringify([id, ext, sheet, range, String(headers), textFormatting, ext === '.dta' ? maxDtaFileSize : undefined]);
 }
 
 interface TableContext {

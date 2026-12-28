@@ -184,4 +184,32 @@ describe('a preview\'s tables', () => {
       expect(show(paper)).toBe(refused);
     });
   });
+
+  it.skipIf(process.platform === 'win32')('follow no link unchecked where another paper goes on reading its file, or one has little left to read', () => {
+    inFolder(({ dir, write, files, wait }) => {
+      const at = join(dir, 'link.csv');
+      const relink = (name: string) => { unlinkSync(at); symlinkSync(join(dir, name), at); };
+      const show = () => preprocessEmbeds('<!-- embed: link.csv -->', files.resolver, join(dir, 'paper.md'));
+      write('a.csv', 'shown');
+      write('key', 'SECRET');
+      const time = 1_600_000_000;
+      for (const name of ['a.csv', 'key']) utimesSync(join(dir, name), time, time);
+      symlinkSync(join(dir, 'a.csv'), at);
+      expect(show()).toContain('shown');
+      expect(show()).toContain('shown');
+      relink('key');
+      // As a values file of another paper is, whose kept bytes have this file's time
+      for (let i = 0; i < 2; i++) { wait(1000); files.resolver.readFile(at); }
+      expect(show()).toContain('it links to a file that isn\u2019t .csv');
+      // Kept, but too large for what this one has left
+      relink('a.csv');
+      files.invalidate(at);
+      expect(show()).toContain('shown');
+      expect(show()).toContain('shown');
+      relink('key');
+      expect(() => files.resolver.readFile(at, 3)).toThrow('larger than its limit');
+      write('key', 'BIT');
+      expect(() => files.resolver.readFile(at, 3)).toThrow('larger than its limit');
+    });
+  });
 });

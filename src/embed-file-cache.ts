@@ -14,8 +14,8 @@ interface CachedFile {
 	content: Uint8Array;
 	mtime: number;
 	checkedAt: number;
-	/** Where its links lead (see tableIdentity) */
-	identity?: string;
+	/** Where its links lead, and when that was looked at (see tableIdentity) */
+	links?: { identity: string; checkedAt: number };
 }
 
 export interface EmbedFileCache {
@@ -101,13 +101,12 @@ export function createEmbedFileCache({
 			try {
 				const now = Date.now();
 				const cached = cache.get(absolutePath);
-				if (isFresh(cached, now) && cached.content.byteLength <= maxFileBytes) {
-					keep(absolutePath, cached);
-					return cached.content;
-				}
-				const stat = fs.statSync(absolutePath);
-				if (cached && cached.mtime === stat.mtimeMs) {
-					cached.checkedAt = now;
+				// One too large for this read too: on disk, its links may lead
+				// elsewhere than tableIdentity just said
+				const fresh = isFresh(cached, now);
+				const mtime = fresh ? cached.mtime : fs.statSync(absolutePath).mtimeMs;
+				if (cached && cached.mtime === mtime) {
+					cached.checkedAt = fresh ? cached.checkedAt : now;
 					keep(absolutePath, cached);
 					if (cached.content.byteLength <= maxFileBytes) return cached.content;
 					// Current, but past this read's limit, which a document's
@@ -115,7 +114,7 @@ export function createEmbedFileCache({
 					throw Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG', kept: true });
 				}
 				const content = new Uint8Array(readRegularFileSync(absolutePath, maxFileBytes));
-				keep(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
+				keep(absolutePath, { content, mtime, checkedAt: now });
 				return content;
 			} catch (err) {
 				// Missed too, so the preview shows it once it's small enough
@@ -133,13 +132,14 @@ export function createEmbedFileCache({
 			return path.resolve(path.dirname(basePath), relativePath);
 		},
 		// On a network drive each look is a wait, at each table of each render.
-		// Kept with the content, by its time, so no link is followed to a file
-		// that wasn't checked: once readFile looks at the disk, so does this.
+		// Kept with the content, so no link is followed to a file that wasn't
+		// checked: once readFile looks at the disk, so does this. By a time of
+		// its own too, as readFile alone may go on looking, for another paper.
 		tableIdentity(absolutePath: string): string | undefined {
-			const cached = cache.get(absolutePath);
-			if (isFresh(cached, Date.now()) && cached.identity !== undefined) return cached.identity;
+			const now = Date.now(), cached = cache.get(absolutePath), links = cached?.links;
+			if (isFresh(cached, now) && links && now - links.checkedAt < EMBED_STAT_TTL_MS) return links.identity;
 			const identity = fileIdentity(absolutePath);
-			if (cached) cached.identity = identity;
+			if (cached) cached.links = identity === undefined ? undefined : { identity, checkedAt: now };
 			return identity;
 		},
 		modifiedTime(absolutePath: string): number | undefined {
