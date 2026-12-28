@@ -1590,6 +1590,35 @@ export function parseBibtexWithRaw(input: string): ParsedBibtexWithRaw {
   return scanBibtex(input);
 }
 
+/** An entry of the fields `written`, by their lowercase names, each decoded
+ *  when one of the entry's is first read: decoding takes most of the time a
+ *  .bib file does, and a paper cites a few of the thousands of entries a
+ *  reference manager may write to one. */
+function parsedEntry(type: string, key: string, written: Map<string, BibtexFieldRange>): BibtexEntry {
+  let decoded: Required<Pick<BibtexEntry, 'fields' | 'texFields' | 'writtenFields'>> | undefined;
+  const decode = () => {
+    if (decoded) return decoded;
+    decoded = { fields: new Map(), texFields: new Map(), writtenFields: new Map() };
+    for (const [name, field] of written) {
+      const { text, tex } = decodeBibtexFieldValue(name, field.value, field.braced);
+      decoded.fields.set(name, text);
+      if (tex !== undefined) decoded.texFields.set(name, tex);
+      decoded.writtenFields.set(name, field.parts[0]);
+    }
+    return decoded;
+  };
+  return {
+    type,
+    key,
+    get fields() { return decode().fields; },
+    get texFields() { return decode().texFields; },
+    get writtenFields() { return decode().writtenFields; },
+    // Read as they're written (see VERBATIM_BIBTEX_FIELDS)
+    zoteroKey: written.get('zotero-key')?.value,
+    zoteroUri: written.get('zotero-uri')?.value,
+  };
+}
+
 /** The scan itself.  Separate from `parseBibtexWithRaw` only so the construct
  *  boundaries stay off the public result — see `ScannedBibtex`. */
 function scanBibtex(input: string): ScannedBibtex {
@@ -1720,34 +1749,17 @@ function scanBibtex(input: string): ScannedBibtex {
 
     // Parsed entry
     try {
-      const fieldsStr = input.slice(startPos, endPos);
-      const fields = new Map<string, string>();
-      const texFields = new Map<string, string>();
-      const writtenFields = new Map<string, string>();
+      // The last value of a field given more than once is the one read (see
+      // BibtexSourceRange.repeatedFields)
+      const written = new Map<string, BibtexFieldRange>();
       const repeated = new Set<string>();
-
-      for (const field of readBibtexFieldRanges(fieldsStr)) {
+      for (const field of readBibtexFieldRanges(input.slice(startPos, endPos))) {
         const lowerField = field.name.toLowerCase();
-        // The last value of a field given more than once is the one read (see
-        // BibtexSourceRange.repeatedFields)
-        if (fields.has(lowerField)) repeated.add(lowerField);
-        const { text, tex } = decodeBibtexFieldValue(lowerField, field.value, field.braced);
-        fields.set(lowerField, text);
-        if (tex === undefined) texFields.delete(lowerField);
-        else texFields.set(lowerField, tex);
-        writtenFields.set(lowerField, field.parts[0]);
+        if (written.has(lowerField)) repeated.add(lowerField);
+        written.set(lowerField, field);
       }
       if (repeated.size > 0) range.repeatedFields = Array.from(repeated);
-
-      parsed.set(key, {
-        type: type.toLowerCase(),
-        key,
-        fields,
-        texFields,
-        writtenFields,
-        zoteroKey: fields.get('zotero-key'),
-        zoteroUri: fields.get('zotero-uri'),
-      });
+      parsed.set(key, parsedEntry(type.toLowerCase(), key, written));
     } catch {
       // Skip malformed entries — raw text is still preserved
     }

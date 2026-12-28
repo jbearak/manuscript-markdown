@@ -610,6 +610,10 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
     const file = zip.file(path);
     return file ? decodeXml(await file.async('uint8array')) : undefined;
   };
+  // The custom properties, which in a .docx export wrote hold all of its .bib
+  // file, so they're read as XML only for one there or asked for
+  const customXml = await read('docProps/custom.xml');
+  const customProperties = () => elementsOf(customXml, 'Properties', 'property');
   const types = await read('[Content_Types].xml');
   const overrides = new Map<string, string>(), defaults = new Map<string, string>();
   for (const o of elementsOf(types, 'Types', 'Override')) {
@@ -749,7 +753,7 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
     // with the layout export recorded as the template's, where it changed
     // it, and without what export gives sections of their own, or text,
     // which it can't hold (see elementsOnly)
-    const trailing = withTemplateLayout(effectiveSectPr(last.node, last.around), recordedLayout(elementsOf(await read('docProps/custom.xml'), 'Properties', 'property')));
+    const trailing = withTemplateLayout(effectiveSectPr(last.node, last.around), recordedLayout(customXml?.includes(TEMPLATE_LAYOUT_PROPERTY) ? customProperties() : []));
     const inside = contextIn(trailing, EXPORT_CONTEXT);
     const own = elementsOnly(childrenOf(trailing), inside.scope).filter(node => !TAKEN_PROPERTIES.has(sectPrPropertyOf(node, inside.scope)));
     result.sectPr = buildOrdered([{ ...trailing, [nameOf(trailing)]: await withIds(own) }]);
@@ -763,7 +767,7 @@ export async function readTemplateSections(zip: JSZip): Promise<TemplateSections
   }
 
   // A property a field shows, which the template, not export, holds
-  for (const property of elementsOf(await read('docProps/custom.xml'), 'Properties', 'property')) {
+  for (const property of shownProperties.size > 0 ? customProperties() : []) {
     const name = property['@_name'];
     const type = Object.keys(property).find(key => !key.startsWith('@_') && key !== '#text');
     const value = type && property[type];
