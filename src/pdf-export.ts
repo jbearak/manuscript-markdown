@@ -9,6 +9,7 @@
 // A bundle of its own, out/pdf.js, which export requires the first time a
 // PDF is asked for (see `lazy` in esbuild.mjs): import it only that way.
 
+import type { MdToDocxResult } from './md-to-docx';
 import { useNativeDeflate } from './native-deflate';
 import { readDocx } from './pdf/docx-model';
 import { renderPdf } from './pdf/layout';
@@ -19,8 +20,10 @@ export interface PdfResult {
   warnings: string[];
 }
 
-/** The PDF of `docx`, laid out as Word lays it out */
-export async function convertDocxToPdf(docx: Uint8Array): Promise<PdfResult> {
+/** The PDF of `docx`, laid out as Word lays it out. Of a .docx made for a
+ *  PDF, give the `latePictures` made with it: without them, a diagram whose
+ *  SVG the PDF can't draw whole is drawn in part, with a warning. */
+export async function convertDocxToPdf(docx: Uint8Array, latePictures?: MdToDocxResult['latePictures']): Promise<PdfResult> {
   useNativeDeflate();
-  return renderPdf(await readDocx(docx));
+  return renderPdf(await readDocx(docx, latePictures));
 }
