@@ -41,6 +41,9 @@ export interface EmbedFileCache {
 	 *  is an embed all the same; and any path once it has read more than
 	 *  `maxMisses`, which it can't tell from one it never read */
 	invalidate(absolutePath: string): boolean;
+	/** Look at the disk for `absolutePath` at its next read, as it may have
+	 *  changed. A preview that showed it still does, so hasRead stays. */
+	forget(absolutePath: string): void;
 }
 
 /**
@@ -175,5 +178,6 @@ export function createEmbedFileCache({
 			const cached = uncache(absolutePath);
 			return read.delete(absolutePath) || forgot || cached || missed;
 		},
+		forget(absolutePath: string): void { uncache(absolutePath); },
 	};
 }

@@ -60,7 +60,8 @@ interface Sections {
   /** Where each path the paper reads leads, both of which are watched */
   targets: Map<string, string>;
   /** While they're read: for which version of the document, and the files
-   *  that changed meanwhile */
+   *  that changed meanwhile, to read again after that. Told of at once, they'd
+   *  keep a read on a slow drive from ending for as long as changes go on. */
   reading?: { version: number; changed: Set<string> };
 }
 
@@ -231,14 +232,16 @@ export class WordCountController {
    *  again after an edit too, which can be saved by the time it's closed. */
   sectionChanged(file: string, onDisk = false): void {
     if (!this.sections) return;
-    // Also one that isn't known yet to be a section
-    this.sections.reading?.changed.add(file);
-    const paths = pathsTo(file, this.sections.targets);
-    if (!paths.length) return;
-    for (const path of paths) {
-      this.sections.files.changed(path);
-      if (onDisk) this.host.forget(path);
+    const { files, targets, reading } = this.sections;
+    const paths = pathsTo(file, targets);
+    if (onDisk) for (const path of paths) this.host.forget(path);
+    if (reading) {
+      // Also one that isn't known yet to be a section
+      reading.changed.add(file);
+      return;
     }
+    if (!paths.length) return;
+    for (const path of paths) files.changed(path);
     if (this.documentCount) this.documentCount.version = undefined;
     this.scheduleUpdate();
   }
@@ -303,6 +306,10 @@ export class WordCountController {
     const { project, openMarkdown } = this.host;
     const { fsPath } = document.uri;
     let isMixed: boolean;
+    const readChanged = () => {
+      for (const file of reading.changed) for (const path of pathsTo(file, sections.targets)) sections.files.changed(path);
+      reading.changed.clear();
+    };
     try {
       const read = await sections.files.read(disk => {
         // Only paths the reader allows, including files missing for now.
@@ -324,7 +331,7 @@ export class WordCountController {
         return { paper, targets };
       }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version,
       // What changed while it waited for the last is looked at after that
-      () => reading.changed.clear());
+      readChanged);
       if (!read) return;
       this.watchSections(read.targets);
       isMixed = [...reading.changed].some(file => pathsTo(file, read.targets).length > 0);
@@ -332,6 +339,7 @@ export class WordCountController {
       // but don't count it.
       this.countText(document, read.paper.output, read.paper.addedBlockEnds);
     } finally {
+      readChanged();
       if (sections.reading === reading) sections.reading = undefined;
     }
     this.updateWordCount();

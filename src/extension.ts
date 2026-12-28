@@ -1110,7 +1110,7 @@ export function activate(context: vscode.ExtensionContext) {
 	);
 
 	// Create and register word count controller
-	const wordCountController = new WordCountController({ project, openMarkdown, forget: file => { embedFiles.invalidate(file); } });
+	const wordCountController = new WordCountController({ project, openMarkdown, forget: embedFiles.forget });
 	context.subscriptions.push(wordCountController);
 
 	// --- Highlight decorations ---

@@ -1518,6 +1518,28 @@ describe('WordCountController', () => {
       }
     });
 
+    it('counts a paper whose section changes more often than it can be read', async () => {
+      const { at, write, reads, start } = open({ 'a.md': 'One.' });
+      const { stat } = fs.promises;
+      let changes = 0, goOn = true;
+      const { controller, item, idle } = start();
+      // Another change comes as each look at it, and each read of it, goes on
+      const change = () => { if (goOn) { changes++; write('a.md', 'More '.repeat(changes)); controller.sectionChanged(at('a.md'), true); } };
+      const looked = spyOn(fs.promises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => { const at = await stat(...args); change(); return at; }) as typeof stat);
+      try {
+        await Bun.sleep(50);
+        expect(item.visible).toBe(true);
+        expect(reads()).toEqual(['a.md']);
+        goOn = false;
+        await Bun.sleep(550);
+        await idle();
+        expect(item.text).toBe('$(book) ' + changes + ' words');
+      } finally {
+        looked.mockRestore();
+        controller.dispose();
+      }
+    });
+
     it('reads a paper once more after a slow read, however often it\'s edited and its sections change meanwhile', async () => {
       const { at, including, start } = open({ 'a.md': 'Two words.' });
       const { controller, item, edit, idle } = start();
