@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import * as zlib from 'zlib';
+import { decodePDFRawStream, PDFDocument, PDFRawStream } from 'pdf-lib';
 import { convertMdToDocx } from './md-to-docx';
+import { convertDocxToPdf } from './pdf-export';
 
 describe('the zip of an exported document', () => {
   test('is compressed by zlib, not by pako, and holds each part whole', async () => {
@@ -32,5 +34,18 @@ describe('the zip of an exported document', () => {
     }
     // About as small as zlib makes it
     expect(written.length - docx.length).toBeLessThan(zlib.deflateRawSync(image).length + 1000);
+  });
+});
+
+describe('the streams of an exported PDF', () => {
+  test('are compressed by zlib, not by pako, and can be read', async () => {
+    const pako = require('pako');
+    const { docx } = await convertMdToDocx('# Heading\n\n' + 'Another paragraph. '.repeat(300));
+    const pakoDeflate = pako.deflate = () => { throw new Error('pako compressed'); };
+    const { pdf } = await convertDocxToPdf(docx);
+    expect(pako.deflate).not.toBe(pakoDeflate);
+    const doc = await PDFDocument.load(pdf);
+    const streams = doc.context.enumerateIndirectObjects().flatMap(([, o]) => o instanceof PDFRawStream ? [Buffer.from(decodePDFRawStream(o).decode()).toString('latin1')] : []);
+    expect(streams.filter(s => s.includes(' Tj')).length).toBe(doc.getPageCount());
   });
 });

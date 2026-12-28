@@ -370,14 +370,12 @@ describe('PDF export edge cases', () => {
 
   // pdf-lib holds a PNG's decoded pixels until it saves, unless the image
   // is embedded: ten 7000 × 7000 PNGs, within the pixels allowed, held 2.6 GB
-  it('embeds each PNG once decoded, so its pixels are not held until the PDF is saved', async () => {
+  it('embeds each PNG pdf-lib decodes at once, so its pixels are not held until the PDF is saved', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
     try {
-      const gif = new Uint8Array(64);
-      const writer = new GifWriter(gif, 1, 1, { palette: [0x000000, 0xffffff] });
-      writer.addFrame(0, 0, 1, 1, [1]);
-      writeFileSync(path.join(dir, 'a.gif'), gif.subarray(0, writer.end()));
-      const { docx } = await convertMdToDocx('![a](a.gif){width=10px height=10px}\n', { sourceDir: dir });
+      // Of 16 bits a sample, which pdf-lib decodes (see src/pdf/png.ts)
+      writeFileSync(path.join(dir, 'a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAAAAABq7kcWAAAAC0lEQVR4nGNoYAAAAQMAgT5MxZMAAAAASUVORK5CYII=', 'base64'));
+      const { docx } = await convertMdToDocx('![a](a.png){width=10px height=10px}\n', { sourceDir: dir });
       const events: string[] = [];
       const embed = PDFImage.prototype.embed, save = PDFDocument.prototype.save;
       PDFImage.prototype.embed = function (this: PDFImage) { events.push('embed'); return embed.call(this); };
@@ -1404,6 +1402,10 @@ describe('fonts', () => {
     const mac = table([[1, 0, 0, 1, 'Caf?']]);
     mac[mac.length - 1] = 0x8e;
     expect(nameStrings(mac).get(1)).toBe('Café');
+    // A name cut short in one language leaves the font its others
+    const cut = table([[3, 1, 0x0409, 1, 'Windows'], [3, 1, 0x040c, 1, 'Fenêtres']]);
+    cut.writeUInt16BE(15, 6 + 12 + 8);
+    expect(nameStrings(cut).get(1)).toBe('Windows');
   });
 
   it('looks in the folders fonts install to', () => {

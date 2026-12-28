@@ -30,7 +30,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { existsSync, promises as fsp, readdirSync, readFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PDFDict, PDFName, type PDFContext, type PDFDocument, type PDFFont, type PDFRef } from 'pdf-lib';
+import { PDFDict, PDFName, type PDFContext, type PDFDocument, type PDFFont, type PDFHexString, type PDFRef } from 'pdf-lib';
 import { pushAll } from '../arrays';
 import { embeddedPdfFonts } from './embedded-fonts';
 import { bundledFontPath } from './font-files';
@@ -91,11 +91,13 @@ export interface Face {
   /** Ascent and descent of a single line, in ems, as Word measures them */
   ascent: number;
   descent: number;
+  /** The width of a text, in ems, kerned */
+  width(text: string): number;
 }
 
 interface FontkitFont {
   unitsPerEm: number;
-  layout(text: string): { positions: Array<{ xAdvance: number }> };
+  layout(text: string): { glyphs: unknown[]; positions: Array<{ xAdvance: number }> };
   hasGlyphForCodePoint(code: number): boolean;
   'OS/2'?: { winAscent: number; winDescent: number };
   hhea: { ascent: number; descent: number };
@@ -135,22 +137,10 @@ export function sfntMember(bytes: Buffer, index: number): Buffer {
   return Buffer.concat([header, ...tables]);
 }
 
-/** An installed font a PDF may embed a subset of for CJK text */
-interface FallbackCandidate {
-  file: string;
-  index: number;
-  /** Its family and full names, in each language its name table has, normalized */
-  names: string[];
-  regular: boolean;
-}
-
 interface FontkitFace extends FontkitFont {
-  name: { records: Record<string, Record<string, string> | undefined> };
-  postscriptName?: string;
   directory: { tables: Record<string, unknown> };
   cmap: { tables?: Array<{ platformID: number; encodingID: number }> };
   glyphForCodePoint(code: number): { path: { commands: unknown[] } } | null;
-  characterSet: number[];
 }
 
 const normalizeName = (name: string) => name.toLowerCase().replace(/[\s_-]/g, '');
@@ -164,10 +154,12 @@ function usable(font: FontkitFace): boolean {
   return !(fsType?.noEmbedding || fsType?.noSubsetting || fsType?.bitmapOnly);
 }
 
-/** Whether `font` is usable (above) with a Unicode cmap too (not only
- *  variation sequences, platform 0 encoding 5), for CJK and SVG text */
+/** Whether a cmap's subtable maps Unicode text, and not only variation sequences (platform 0, encoding 5) */
+const mapsUnicode = (platform: number, encoding: number) => (platform === 0 && encoding !== 5) || (platform === 3 && (encoding === 1 || encoding === 10));
+
+/** Whether `font` is usable (above) with a Unicode cmap too, for CJK and SVG text */
 function embeddable(font: FontkitFace): boolean {
-  return usable(font) && (font.cmap.tables ?? []).some(t => (t.platformID === 0 && t.encodingID !== 5) || (t.platformID === 3 && (t.encodingID === 1 || t.encodingID === 10)));
+  return usable(font) && (font.cmap.tables ?? []).some(t => mapsUnicode(t.platformID, t.encodingID));
 }
 
 /** Whether `font` draws `cp`: has a glyph for it with an outline */
@@ -178,54 +170,6 @@ function draws(font: FontkitFace, cp: number): boolean {
   } catch {
     return false;
   }
-}
-
-const candidateScans = new Map<string, Promise<FallbackCandidate[]>>();
-
-/** The installed fonts with CJK characters a PDF can embed, read once per
- *  process for each list of folders, without blocking on the reads */
-function fallbackCandidates(dirs: string[]): Promise<FallbackCandidate[]> {
-  const key = dirs.join('\u0000');
-  let scan = candidateScans.get(key);
-  if (!scan) {
-    scan = (async () => {
-      const files: string[] = [];
-      const visit = async (dir: string, depth: number) => {
-        let entries: import('fs').Dirent[];
-        try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
-        for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            if (depth < 3) await visit(full, depth + 1);
-          } else if (/\.(ttf|ttc|otf)$/i.test(entry.name)) {
-            files.push(full);
-          }
-        }
-      };
-      for (const dir of dirs) await visit(dir, 0);
-      const found: FallbackCandidate[] = [];
-      for (const file of [...new Set(files)]) {
-        try {
-          const font = fontkit.create(await fsp.readFile(file)) as unknown as FontkitFace | { fonts: FontkitFace[] };
-          const members = 'fonts' in font ? font.fonts : [font];
-          members.forEach((member, index) => {
-            if (!embeddable(member)) return;
-            // Some CJK character it draws (its first may be a blank, as U+3000)
-            if (!member.characterSet.some(cp => isCjk(cp) && draws(member, cp))) return;
-            const records = member.name.records;
-            const names = [records.fontFamily, records.preferredFamily, records.fullName]
-              .flatMap(r => Object.values(r ?? {})).concat(member.postscriptName ?? '').filter(Boolean).map(normalizeName);
-            found.push({ file, index, names: [...new Set(names)], regular: STYLE_WORDS.Regular.test((member.subfamilyName ?? '').toLowerCase()) });
-          });
-        } catch {
-          // not a font fontkit reads
-        }
-      }
-      return found;
-    })();
-    candidateScans.set(key, scan);
-  }
-  return scan;
 }
 
 /** Where a system font file may be: the folders fonts install to */
@@ -262,6 +206,10 @@ interface IndexedFont extends SystemFont {
   /** Its family name, normalized, and subfamily, lowercased (name IDs 1 and 2) */
   family: string;
   style: string;
+  /** Its family, full and PostScript names in each language it has them in, normalized */
+  names: Set<string>;
+  /** Where its cmap table is in the file */
+  cmap?: { at: number; length: number };
   /** TrueType or CFF outlines and a license that allows a subset in a PDF (see usable) */
   usable: boolean;
 }
@@ -277,24 +225,84 @@ function macRoman(bytes: Uint8Array): string {
   return text;
 }
 
-/** A name table's strings by name ID, English where it has several */
-export function nameStrings(table: Buffer): Map<number, string> {
+/** A name table's strings, each with its name ID and how much it's
+ *  preferred over others of that ID: English first */
+function nameRecords(table: Buffer): { id: number; rank: number; text: string }[] {
   // Windows English, then Mac English or Unicode, then Windows in another language
-  const rank = (platform: number, encoding: number, language: number) =>
+  const rankOf = (platform: number, encoding: number, language: number) =>
     platform === 3 && (encoding === 1 || encoding === 10) ? (language === 0x409 ? 4 : 1)
       : platform === 1 && encoding === 0 && language === 0 ? 3 : platform === 0 ? 2 : 0;
-  const best = new Map<number, { rank: number; text: string }>();
+  const records: { id: number; rank: number; text: string }[] = [];
   const count = table.readUInt16BE(2), strings = table.readUInt16BE(4);
   for (let i = 0; i < count && 6 + 12 * i + 12 <= table.length; i++) {
     const at = 6 + 12 * i;
-    const r = rank(table.readUInt16BE(at), table.readUInt16BE(at + 2), table.readUInt16BE(at + 4));
+    const rank = rankOf(table.readUInt16BE(at), table.readUInt16BE(at + 2), table.readUInt16BE(at + 4));
     const id = table.readUInt16BE(at + 6), length = table.readUInt16BE(at + 8), offset = strings + table.readUInt16BE(at + 10);
-    if (!r || (best.get(id)?.rank ?? 0) >= r || offset + length > table.length) continue;
-    const bytes = table.subarray(offset, offset + length);
-    const text = r === 3 ? macRoman(bytes) : Buffer.from(bytes).swap16().toString('utf16le');
-    best.set(id, { rank: r, text });
+    if (!rank || !NAME_IDS.has(id) || offset + length > table.length) continue;
+    // UTF-16 but for Mac Roman; a last odd byte of it, which swap16 throws at, is no character
+    records.push({ id, rank, text: rank === 3 ? macRoman(table.subarray(offset, offset + length)) : Buffer.from(table.subarray(offset, offset + (length & ~1))).swap16().toString('utf16le') });
   }
+  return records;
+}
+
+/** The name IDs an index reads: family, subfamily, full and PostScript
+ *  names, and the family of more than four styles */
+const NAME_IDS = new Set([1, 2, 4, 6, 16]);
+
+/** A name table's strings by name ID, English where it has several */
+export function nameStrings(table: Buffer): Map<number, string> {
+  const best = new Map<number, { rank: number; text: string }>();
+  for (const { id, rank, text } of nameRecords(table)) if ((best.get(id)?.rank ?? 0) < rank) best.set(id, { rank, text });
   return new Map([...best].map(([id, v]) => [id, v.text]));
+}
+
+/** Those of `chars` that a cmap table maps to a glyph in one of its Unicode
+ *  subtables, or all of them where one is of a format this doesn't read.
+ *  None in format 13, which maps a range to one glyph, as macOS's LastResort
+ *  font does: a box that names the script, not the character */
+export function mappedChars(table: Buffer, chars: string[]): string[] {
+  const maps: Array<(cp: number) => boolean> = [];
+  // Whether one of `count` ranges, in order, holds a character
+  const ranges = (count: number, startOf: (k: number) => number, endOf: (k: number) => number) => maps.push(cp => {
+    let lo = 0, hi = count;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cp > endOf(mid)) lo = mid + 1; else hi = mid;
+    }
+    return lo < count && cp >= startOf(lo);
+  });
+  for (let i = 0; i < table.readUInt16BE(2); i++) {
+    const record = 4 + 8 * i;
+    if (!mapsUnicode(table.readUInt16BE(record), table.readUInt16BE(record + 2))) continue;
+    const at = table.readUInt32BE(record + 4), format = table.readUInt16BE(at);
+    if (format === 4) {
+      const ends = at + 14, size = table.readUInt16BE(at + 6), starts = ends + size + 2;
+      ranges(size >> 1, k => table.readUInt16BE(starts + 2 * k), k => table.readUInt16BE(ends + 2 * k));
+    } else if (format === 12) {
+      const groups = at + 16;
+      ranges(table.readUInt32BE(at + 12), k => table.readUInt32BE(groups + 12 * k), k => table.readUInt32BE(groups + 12 * k + 4));
+    } else if (format !== 13) return chars;
+  }
+  return chars.filter(ch => maps.some(has => has(ch.codePointAt(0)!)));
+}
+
+/** `length` bytes of an open file from `position`, or as many as there are */
+async function readAt(handle: fsp.FileHandle, position: number, length: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(length);
+  const { bytesRead } = await handle.read(buffer, 0, length, position);
+  return buffer.subarray(0, bytesRead);
+}
+
+/** Those of `chars` an installed font may draw, by its cmap alone: reading
+ *  that takes far less than opening the font, tens of MB for a CJK one */
+async function charsIn(font: IndexedFont, chars: string[]): Promise<string[]> {
+  if (!font.cmap) return [];
+  const handle = await fsp.open(font.file, 'r');
+  try {
+    return mappedChars(await readAt(handle, font.cmap.at, Math.min(font.cmap.length, 1 << 24)), chars);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** The fonts of a font file, read from their table directories, name and
@@ -302,11 +310,7 @@ export function nameStrings(table: Buffer): Map<number, string> {
 async function indexFontFile(file: string): Promise<IndexedFont[]> {
   const handle = await fsp.open(file, 'r');
   try {
-    const read = async (position: number, length: number) => {
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, position);
-      return buffer.subarray(0, bytesRead);
-    };
+    const read = (position: number, length: number) => readAt(handle, position, length);
     const head = await read(0, 12);
     let starts = [0];
     if (head.toString('latin1', 0, 4) === 'ttcf') {
@@ -323,11 +327,13 @@ async function indexFontFile(file: string): Promise<IndexedFont[]> {
       }
       const name = tables.get('name');
       if (!name) continue;
-      const names = nameStrings(await read(name.at, Math.min(name.length, 1 << 20)));
+      const nameTable = await read(name.at, Math.min(name.length, 1 << 20));
+      const names = nameStrings(nameTable);
       const os2 = tables.get('OS/2');
       const fsType = os2 && os2.length >= 10 ? (await read(os2.at + 8, 2)).readUInt16BE(0) : 0;
       fonts.push({
-        file, index, family: normalizeName(names.get(1) ?? ''), style: (names.get(2) ?? '').toLowerCase(),
+        file, index, family: normalizeName(names.get(1) ?? ''), style: (names.get(2) ?? '').toLowerCase(), cmap: tables.get('cmap'),
+        names: new Set(nameRecords(nameTable).filter(r => r.id !== 2).map(r => normalizeName(r.text))),
         // TrueType or CFF outlines (see usable), and not: restricted license, no subsetting, bitmap only
         usable: (tables.has('glyf') || tables.has('CFF ')) && !(fsType & 0x0302),
       });
@@ -478,11 +484,51 @@ function fixCffEmbedder(pdf: PDFFont): void {
   };
 }
 
+/** Longest text whose glyphs are kept from its measuring to its drawing: a
+ *  longer one is shaped again, as one wider than its line is measured in many
+ *  parts that are never drawn */
+const MAX_KEPT_GLYPHS = 64;
+
+/** Has `pdf` shape each text once, however often it's measured and drawn,
+ *  and returns what measures it, in ems. Shaping (ligatures, kerning) is most
+ *  of the time PDF export takes, and pdf-lib shapes a text each time it draws it. */
+function shapeOnce(pdf: PDFFont): (text: string) => number {
+  const embedder = (pdf as unknown as { embedder: { font: FontkitFont; encodeText(text: string): PDFHexString } }).embedder;
+  const { font } = embedder;
+  const shape = font.layout.bind(font), encode = embedder.encodeText.bind(embedder);
+  const widths = new Map<string, number>();
+  const measured = new Map<string, unknown[]>();
+  const encoded = new Map<string, PDFHexString>();
+  // What pdf-lib's encodeText asks for a text's glyphs
+  font.layout = text => {
+    const glyphs = measured.get(text);
+    return glyphs ? { glyphs, positions: [] } : shape(text);
+  };
+  embedder.encodeText = text => {
+    let codes = encoded.get(text);
+    if (!codes) {
+      encoded.set(text, codes = encode(text));
+      measured.delete(text);
+    }
+    return codes;
+  };
+  return text => {
+    let width = widths.get(text);
+    if (width === undefined) {
+      const run = shape(text);
+      width = run.positions.reduce((sum, p) => sum + p.xAdvance, 0) / font.unitsPerEm;
+      widths.set(text, width);
+      if (text.length <= MAX_KEPT_GLYPHS && !encoded.has(text)) measured.set(text, run.glyphs);
+    }
+    return width;
+  };
+}
+
 /** The faces a PDF draws in, embedded in its document as it needs them */
 export class FontSet {
   private faces = new Map<string, Face>();
   private systemFaces = new Map<string, Promise<{ face?: Face; found: boolean }>>();
-  private widths = new Map<string, number>();
+  private fallbackFonts?: Promise<IndexedFont[]>;
   readonly warnings = new Set<string>();
 
   constructor(private doc: PDFDocument, private findSystemFonts: SystemFontFinder = systemFontFinder(),
@@ -496,23 +542,27 @@ export class FontSet {
    *  of the rest. Chars none has are left out. */
   async systemFallbackFaces(chars: string[], preferred?: string): Promise<Face[]> {
     const wanted = preferred ? normalizeName(preferred) : '';
-    const candidates = [...await fallbackCandidates(this.fallbackDirs)]
-      .sort((a, b) => Number(b.names.includes(wanted)) - Number(a.names.includes(wanted)) || Number(b.regular) - Number(a.regular));
+    const regular = (f: IndexedFont) => STYLE_WORDS.Regular.test(f.style);
+    const candidates = (await (this.fallbackFonts ??= indexFonts(this.fallbackDirs))).filter(f => f.usable)
+      .sort((a, b) => Number(b.names.has(wanted)) - Number(a.names.has(wanted)) || Number(regular(b)) - Number(regular(a)));
     let remaining = [...new Set(chars)];
     const faces: Face[] = [];
     while (remaining.length) {
-      let best: { candidate: FallbackCandidate; bytes: Buffer; covers: string[] } | undefined;
+      let best: { candidate: IndexedFont; bytes: Buffer; covers: string[] } | undefined;
       for (const candidate of candidates) {
         try {
+          // Open only one that may have more of them than the best so far
+          if ((await charsIn(candidate, remaining)).length <= (best?.covers.length ?? 0)) continue;
           const bytes = sfntMember(await fsp.readFile(candidate.file), candidate.index);
           const font = fontkit.create(bytes) as unknown as FontkitFace;
+          if (!embeddable(font)) continue;
           const covers = remaining.filter(ch => draws(font, ch.codePointAt(0)!));
           if (covers.length && (!best || covers.length > best.covers.length)) best = { candidate, bytes, covers };
         } catch {
           // unreadable: skip it
         }
         // The run's own font, where it has any of them, comes first; else the first with all
-        if (best && ((wanted && best.candidate.names.includes(wanted)) || best.covers.length === remaining.length)) break;
+        if (best && ((wanted && best.candidate.names.has(wanted)) || best.covers.length === remaining.length)) break;
       }
       if (!best) break;
       faces.push(await this.load(best.candidate.file + '#' + best.candidate.index, best.bytes));
@@ -525,13 +575,13 @@ export class FontSet {
   private async load(key: string, bytes: Uint8Array): Promise<Face> {
     const existing = this.faces.get(key);
     if (existing) return existing;
-    const font = fontkit.create(bytes as Buffer) as unknown as FontkitFont;
     const pdf = await this.doc.embedFont(bytes, { subset: true });
-    if ((font as unknown as FontkitFace).directory.tables['CFF ']) fixCffEmbedder(pdf);
+    const font = (pdf as unknown as { embedder: { font: FontkitFace } }).embedder.font;
+    if (font.directory.tables['CFF ']) fixCffEmbedder(pdf);
     const os2 = font['OS/2'];
     const ascent = (os2?.winAscent ?? font.hhea.ascent) / font.unitsPerEm;
     const descent = (os2 ? os2.winDescent : -font.hhea.descent) / font.unitsPerEm;
-    const face: Face = { key, pdf, font, ascent, descent };
+    const face: Face = { key, pdf, font, ascent, descent, width: shapeOnce(pdf) };
     this.faces.set(key, face);
     return face;
   }
@@ -629,13 +679,6 @@ export class FontSet {
   /** The width of `text` in `face` at `size` points, kerned, as Word
    *  kerns the text of a .docx export writes (w:kern) */
   width(face: Face, text: string, size: number): number {
-    const key = face.key + '\u0000' + text;
-    let w = this.widths.get(key);
-    if (w === undefined) {
-      const run = face.font.layout(text);
-      w = run.positions.reduce((sum, p) => sum + p.xAdvance, 0) / face.font.unitsPerEm;
-      this.widths.set(key, w);
-    }
-    return w * size;
+    return face.width(text) * size;
   }
 }
