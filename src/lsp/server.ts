@@ -4,7 +4,7 @@ import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
-import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, OUTSIDE_PROJECT, preprocessEmbeds, type EmbedResolver, type LineOrigin } from '../embed-preprocess';
+import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, openWorkbooks, OUTSIDE_PROJECT, preprocessEmbeds, type EmbedResolver, type LineOrigin } from '../embed-preprocess';
 import { createEmbedFileCache, unsavedSection } from '../embed-file-cache';
 import { SectionFiles } from '../section-files';
 import { ADD_TO_WORKSPACE, inPapers, projectFiles } from '../project-files';
@@ -1171,15 +1171,16 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const docDir = path.dirname(docPath);
 	const shown = inPapers({ project }, ...papersOf(doc)).project;
 	// The bytes this check may read, as the preview's embeds may (see
-	// MAX_DOCUMENT_EMBED_INPUT), and each workbook read once: a directive is
-	// a line, and each would read its file again
+	// MAX_DOCUMENT_EMBED_INPUT), counted as there. Each workbook is read once
+	// here, but one the preview would read again counts again
+	const open = openWorkbooks();
 	const input = { left: MAX_DOCUMENT_EMBED_INPUT, read: new Set<string>() };
 	// What the check uses of each: its sheets' names and its named ranges,
-	// or why it couldn't be read
-	const workbooks = new Map<string, WorkbookNames | Error>();
+	// or why it couldn't be read, and what reading it was charged
+	const workbooks = new Map<string, { names: WorkbookNames | Error; input: number }>();
 	let names = workbookNamesOf.get(doc);
 	if (!names) workbookNamesOf.set(doc, names = new Map());
-	const rdsFiles = new Map<string, ReturnType<typeof rdsTables>>();
+	const rdsFiles = new Map<string, { bytes: number; table: ReturnType<typeof rdsTables> }>();
 
 	for (const { directive, line, source, startCol } of documentEmbeds(text)) {
 		const range = Range.create(line, startCol, line, startCol + source.length);
@@ -1218,46 +1219,53 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 				// larger (see MAX_EMBED_FILE_BYTES)
 				const readable = stat.size <= MAX_EMBED_FILE_BYTES;
 
-				// For XLSX, validate sheet and range params
-				if (readable && ext === '.xlsx' && (directive.sheet || directive.range)) {
+				// For XLSX, validate sheet and range params. One with neither
+				// counts all the same
+				if (readable && ext === '.xlsx') {
 					try {
 						const { readWorkbook, workbookNames, sheetIndex } = require('../xlsx-parser') as typeof import('../xlsx-parser');
 						let book = workbooks.get(absPath);
-						if (!book) {
+						if (book && open.get(absPath)) {
+							if (!input.left) throw new Error(TOO_MUCH_EMBED_INPUT);
+						} else {
 							const now = versionOf(stat);
-							const kept = keptOf(documents.all().map(open => workbookNamesOf.get(open)), absPath, now);
+							const kept = book ? undefined : keptOf(documents.all().map(open => workbookNamesOf.get(open)), absPath, now);
+							if (kept) names.set(absPath, book = kept);
 							// Unless too little is left to read it, which is then said
-							if (kept && kept.input <= input.left) {
-								input.left -= kept.input;
-								names.set(absPath, kept);
-								book = kept.names;
-							} else try {
+							if (book && book.input <= input.left) input.left -= book.input;
+							else {
 								const { left } = input;
-								// Read no more than is left, as the file can grow after its stat
-								const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
-								// Its sheets' names and the names it defines, which is all
-								// it's checked by, with none of its cells read
-								book = workbookNames(readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), input));
-								if (now !== undefined) names.set(absPath, { version: now, names: book, input: left - input.left });
-							} catch (e) {
-								book = e instanceof Error ? e : new Error(String(e));
+								let read: WorkbookNames | Error;
+								try {
+									// Read no more than is left, as the file can grow after its stat
+									const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+									// Its sheets' names and the names it defines, which is all
+									// it's checked by, with none of its cells read
+									read = workbookNames(readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), input));
+									if (now !== undefined) names.set(absPath, { version: now, names: read, input: left - input.left });
+								} catch (e) {
+									read = e instanceof Error ? e : new Error(String(e));
+								}
+								book = { names: read, input: left - input.left };
 							}
 							workbooks.set(absPath, book);
+							if (!(book.names instanceof Error)) open.set(absPath, { bytes: book.input });
 						}
-						if (book instanceof Error) throw book;
+						const found = book.names;
+						if (found instanceof Error) throw found;
 
 						if (directive.sheet) {
 							const idx = sheetIndex(directive.sheet);
 							if (idx !== undefined) {
-								if (idx > book.sheetCount) {
+								if (idx > found.sheetCount) {
 									diagnostics.push({
 										severity: DiagnosticSeverity.Error,
 										range,
-										message: 'Sheet index ' + idx + ' out of range (workbook has ' + book.sheetCount + ' sheets)',
+										message: 'Sheet index ' + idx + ' out of range (workbook has ' + found.sheetCount + ' sheets)',
 										source: 'manuscript-markdown',
 									});
 								}
-							} else if (!book.hasSheet(directive.sheet)) {
+							} else if (!found.hasSheet(directive.sheet)) {
 								diagnostics.push({
 									severity: DiagnosticSeverity.Error,
 									range,
@@ -1268,7 +1276,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						}
 
 						if (directive.range && !/^[A-Z]+\d+:[A-Z]+\d+$/i.test(directive.range.replace(/\$/g, ''))) {
-							if (!book.rangeRef(directive.range, directive.sheet)) {
+							if (!found.rangeRef(directive.range, directive.sheet)) {
 								diagnostics.push({
 									severity: DiagnosticSeverity.Error,
 									range,
@@ -1304,13 +1312,16 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 					if (json && !('message' in json)) {
 						try {
 							const file = 'file' in json ? json.file : absPath;
-							let table = rdsFiles.get(file);
-							if (!table) {
+							let read = rdsFiles.get(file);
+							if (!read) {
 								const data = 'data' in json ? json.data : readRegularFileSync(json.file, Math.min(MAX_EMBED_FILE_BYTES, input.left));
-								input.left -= data.byteLength;
-								rdsFiles.set(file, table = rdsTables(data));
+								rdsFiles.set(file, read = { bytes: data.byteLength, table: rdsTables(data) });
 							}
-							table(directive);
+							// For each table, as the preview's
+							if (read.bytes > input.left) throw new Error(TOO_MUCH_EMBED_INPUT);
+							input.left -= read.bytes;
+							if (!open.get(file)) open.set(file, { bytes: read.bytes });
+							read.table(directive);
 						} catch (e) {
 							// Too large for what's left, or removed since: not checked
 							if (!(e as NodeJS.ErrnoException).code) message = e instanceof Error ? e.message : String(e);
