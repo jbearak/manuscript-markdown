@@ -90,6 +90,55 @@ test('reads a section again when its time, its size or what it links to changes,
   }
 });
 
+test('gives no text from before a change it saw, when told of another file or overtaken by another look', async () => {
+  const names = [at('r/a.md'), at('r/b.md')];
+  const read = (files: SectionFiles, isStale = () => false) => files.read(disk => names.map(name => {
+    disk.identity(name);
+    return new TextDecoder().decode(disk.readFile(name) ?? new Uint8Array());
+  }).join(), isStale);
+  /** Holds what the next look at `name` found, until it's let go */
+  const { stat } = fs.promises, spy = spyOn(fs.promises, 'stat');
+  const held = new Map<string, Promise<void>>();
+  spy.mockImplementation((async (path: string) => {
+    const wait = held.get(path);
+    held.delete(path);
+    try { return await stat(path); } finally { await wait; }
+  }) as never);
+  const hold = (name: string) => {
+    const { promise, resolve: letGo } = Promise.withResolvers<void>();
+    held.set(name, promise);
+    return letGo;
+  };
+  try {
+    write('r/a.md', 'one');
+    write('r/b.md', 'two');
+    const files = new SectionFiles();
+    expect(await read(files)).toBe('one,two');
+    write('r/a.md', 'three');
+    const letGo = hold(names[0]), reading = read(files);
+    await Bun.sleep(5);
+    files.changed(names[1]);
+    letGo();
+    expect(await reading).toBe('three,two');
+
+    // A look that found no file ends after a later one found it
+    unlinkSync(names[0]);
+    let isStale = false;
+    const letFirst = hold(names[0]), first = read(files, () => isStale);
+    await Bun.sleep(5);
+    isStale = true;
+    write('r/a.md', 'back');
+    const letSecond = hold(names[1]), second = read(files);
+    await Bun.sleep(5);
+    letFirst();
+    expect(await first).toBeUndefined();
+    letSecond();
+    expect(await second).toBe('back,two');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test('looks at no file the paper may not show, and reads none that leads elsewhere', async () => {
   write('outside.md', 'Outside');
   write('q/secret.txt', 'Secret');

@@ -108,8 +108,11 @@ export class SectionFiles {
 		const stamp = stat && [stat.mtimeMs, stat.ctimeMs, stat.size].join(' ');
 		// One that couldn't be read may be now
 		if (kept && kept.data !== null && kept.stamp === stamp) return;
-		// Nor kept where it changed since, which its time may not show
 		const file: SectionFile = stat ? { stamp, size: stat.size, target: await fileIdentityAsync(path) } : { stamp, size: 0, target: undefined, data: null };
-		if (this.changes === changes) this.kept.set(path, file);
+		// Nor kept where one changed since, which its time may not show, or
+		// another look was quicker. What was here goes too, as it may be from
+		// before a change this look saw, and the file is asked for again.
+		if (this.changes === changes && this.kept.get(path) === kept) this.kept.set(path, file);
+		else this.kept.delete(path);
 	}
 }

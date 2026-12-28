@@ -1432,6 +1432,26 @@ describe('WordCountController', () => {
       }
     });
 
+    it('watches a section whose folder leaves the workspace before looking at it again', async () => {
+      const { start } = open({ 'a.md': 'Two words.' });
+      const { controller, watch, changeFolders, idle } = start();
+      const { stat } = fs.promises, looked = spyOn(fs.promises, 'stat');
+      try {
+        await idle();
+        expect(watch).not.toHaveBeenCalled();
+        require('vscode').workspace.getWorkspaceFolder = () => undefined;
+        let watched: number | undefined;
+        looked.mockImplementation(((path: string) => { watched ??= watch.mock.calls.length; return stat(path); }) as never);
+        changeFolders();
+        await Bun.sleep(550);
+        await idle();
+        expect(watched).toBe(1);
+      } finally {
+        looked.mockRestore();
+        controller.dispose();
+      }
+    });
+
     it('keeps the last count while a section just added is read, marked as it was counted', async () => {
       const { including, write, hold, reads, until, start } = open({ 'a.md': 'Two {--old--} words.' });
       write('b.md', 'One.');

@@ -275,6 +275,8 @@ export class WordCountController {
     if (sections.reading === version) return;
     sections.reading = version;
     const { project, openMarkdown } = this.host;
+    // Those whose folder has left the workspace too, before they're looked at
+    this.watchSections(sections.targets);
     try {
       const read = await sections.files.read(disk => {
         // Only paths the reader allows, including files missing for now.
