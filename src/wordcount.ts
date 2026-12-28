@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { dirname, resolve } from 'path';
 import { unsavedSection } from './embed-file-cache';
-import { HAS_EMBED, preprocessEmbedsTracked } from './embed-preprocess';
+import { HAS_EMBED, MARKDOWN_FILE_RE, preprocessEmbedsTracked } from './embed-preprocess';
 import { isMarkdownLanguageId } from './markdown-language';
 import type { ProjectFiles } from './project-files';
 import { SectionFiles } from './section-files';
@@ -59,15 +59,20 @@ interface Sections {
   files: SectionFiles;
   /** Where each path the paper reads leads, both of which are watched */
   targets: Map<string, string>;
+  /** Whether one of them wasn't there, so nobody knows where it leads: any
+   *  file that changes can be it, come back */
+  isMissing: boolean;
   /** While they're read: for which version of the document, and the files
    *  that changed meanwhile */
   reading?: { version: number; changed: Set<string> };
 }
 
-/** The paths in `targets` that name `file` or what it leads to */
-function pathsTo(file: string, targets: ReadonlyMap<string, string>): string[] {
+/** The paths of the sections that name `file` or what it leads to, or
+ *  undefined where it's none of them */
+function pathsTo(file: string, { targets, isMissing }: Pick<Sections, 'targets' | 'isMissing'>): string[] | undefined {
   const target = targets.get(file) ?? file;
-  return [...targets].filter(([path, to]) => path === file || to === target).map(([path]) => path);
+  const paths = [...targets].filter(([path, to]) => path === file || to === target).map(([path]) => path);
+  return paths.length || isMissing && MARKDOWN_FILE_RE.test(file) ? paths : undefined;
 }
 
 /**
@@ -220,12 +225,11 @@ export class WordCountController {
    *  again after an edit too, which can be saved by the time it's closed. */
   sectionChanged(file: string): void {
     if (!this.sections) return;
-    const { files, targets, reading } = this.sections;
     // Also one that isn't known yet to be a section
-    reading?.changed.add(file);
-    const paths = pathsTo(file, targets);
-    if (!paths.length) return;
-    for (const path of paths) files.changed(path);
+    this.sections.reading?.changed.add(file);
+    const paths = pathsTo(file, this.sections);
+    if (!paths) return;
+    for (const path of paths) this.sections.files.changed(path);
     if (this.documentCount) this.documentCount.version = undefined;
     this.scheduleUpdate();
   }
@@ -280,7 +284,7 @@ export class WordCountController {
    *  telling of it */
   private async countPaper(document: vscode.TextDocument): Promise<void> {
     const { version } = document;
-    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map() };
+    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map(), isMissing: false };
     if (sections.reading?.version === version) return;
     const reading = sections.reading = { version, changed: new Set<string>() };
     const { project, openMarkdown } = this.host;
@@ -291,12 +295,14 @@ export class WordCountController {
       const read = await sections.files.read(disk => {
         // Only paths the reader allows, including files missing for now.
         const targets = new Map<string, string>();
+        let isMissing = false;
         const paper = preprocessEmbedsTracked(document.getText(), {
           project,
           resolveRelative: (base, path) => resolve(dirname(base), path),
           identity: disk.identity,
           readFile: (file, limit, resolved) => {
             const real = resolved && vscode.Uri.file(resolved).fsPath;
+            isMissing ||= !real;
             // Keep watching a deleted target for recreation, but never read
             // its old path in place of the missing file.
             targets.set(file, real ?? sections.targets.get(file) ?? file);
@@ -305,11 +311,12 @@ export class WordCountController {
         }, fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
         // Before a file is read, so a change after that is told of
         this.watchSections(new Map([...sections.targets, ...targets]));
-        return { paper, targets };
+        return { paper, targets, isMissing };
       }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version);
       if (!read) return;
       this.watchSections(read.targets);
-      if ([...reading.changed].some(file => pathsTo(file, read.targets).length)) {
+      sections.isMissing = read.isMissing;
+      if ([...reading.changed].some(file => pathsTo(file, read))) {
         this.scheduleUpdate();
         return;
       }

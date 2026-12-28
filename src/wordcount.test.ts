@@ -1461,6 +1461,28 @@ describe('WordCountController', () => {
       }
     });
 
+    it.skipIf(process.platform === 'win32')('counts a linked section once its file is back, missing as it was looked at', async () => {
+      for (const isReading of [false, true]) {
+        const { at, write, hold, reads, until, start } = open({ 'a.md': 'Two words.' });
+        symlinkSync(at('far.md'), at('link.md'));
+        const letGo = isReading ? hold() : () => {};
+        const { controller, item, idle } = start(['link.md', 'a.md']);
+        try {
+          if (isReading) await until(() => reads().includes('a.md'));
+          else await idle();
+          write('far.md', 'Back again now.');
+          controller.sectionChanged(at('far.md'));
+          letGo();
+          await idle();
+          await Bun.sleep(550);
+          await idle();
+          expect(item.text).toBe('$(book) 5 words');
+        } finally {
+          controller.dispose();
+        }
+      }
+    });
+
     it('counts a file made while a look that didn\'t find it goes on', async () => {
       const { at, including, write, start } = open({ 'a.md': 'Two words.', 'b.md': 'One.' });
       const { controller, item, edit, idle } = start();
