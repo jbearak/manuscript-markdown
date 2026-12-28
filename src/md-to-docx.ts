@@ -1,6 +1,6 @@
 import { useNativeDeflate } from './native-deflate';
 import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
-import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
+import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, keepingRendered, type CitationTextBudget, type ExportedCitations } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -543,10 +543,17 @@ export interface MdToDocxOptions {
   /** Stop, throwing, at any value's warning, as frontmatter
    *  `value-strict: true` does (the CLI's --strict) */
   strictValues?: boolean;
+  /** What the export writes, by default the .docx. For a PDF, the .docx is
+   *  only laid out, so it isn't compressed, and has no copy of the .bib file.
+   *  For a web page, which takes this export's warnings and `citations`,
+   *  there is none: `docx` is empty. */
+  format?: 'docx' | 'pdf' | 'html';
 }
 
 export interface MdToDocxResult {
   docx: Uint8Array;
+  /** For a web page (see `format`), its citations, where a style shows them */
+  citations?: ExportedCitations;
   warnings: string[];
   /** Those of `warnings` about values, which the CLI gives with where each
    *  is (see locatedValueWarnings) */
@@ -5248,6 +5255,7 @@ export async function convertMdToDocx(
   source: string,
   options?: MdToDocxOptions
 ): Promise<MdToDocxResult> {
+  const format = options?.format ?? 'docx';
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
   const normalized = normalizeNewlines(source);
@@ -5716,8 +5724,10 @@ export async function convertMdToDocx(
 
   // Register only cited keys with citeproc so citation numbers reflect
   // document order (not bib-file order) for numeric styles.
-  if (citeprocEngine && state.citedKeys.size > 0) {
-    citeprocEngine.updateItems([...state.citedKeys]);
+  const registered = [...state.citedKeys];
+  if (citeprocEngine && registered.length > 0) {
+    if (format === 'html') citeprocEngine = keepingRendered(citeprocEngine);
+    citeprocEngine.updateItems(registered);
     if (citeprocEngine.registrationRefused) {
       state.warnings.push('The CSL style would expand the cited entries past the citation text limit. Export completed without CSL citation formatting.');
       citeprocEngine = undefined;
@@ -6268,7 +6278,7 @@ export async function convertMdToDocx(
     pushAll(customProps, bibKeyOrderProps(bibEntries));
     // The bibliography's text only where it's one: the frontmatter can name
     // any file, whose text would go to whoever gets the .docx
-    pushAll(customProps, bibDataProps(bibEntries && bibEntries.size > 0 ? options?.bibtex : undefined));
+    pushAll(customProps, bibDataProps(format === 'docx' && bibEntries && bibEntries.size > 0 ? options?.bibtex : undefined));
     pushAll(customProps, bibliographyPathProps(frontmatter));
     // The template's properties its copied headers' and footers' fields show,
     // after export's own, which keep their pids
@@ -6413,8 +6423,10 @@ export async function convertMdToDocx(
   }
   // DEFLATE compression prevents Word from marking the file as modified on open.
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
-  const docx = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  return { docx, warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
+  const docx = format === 'html' ? new Uint8Array()
+    : await zip.generateAsync({ type: 'uint8array', compression: format === 'pdf' ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } });
+  const citations = format === 'html' && bibEntries && citeprocEngine && registered.length > 0 ? { entries: bibEntries, engine: citeprocEngine, registered } : undefined;
+  return { docx, ...(citations ? { citations } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
 /** The error export throws under value-strict (see strictValues) */

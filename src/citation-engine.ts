@@ -644,6 +644,41 @@ function buildEngine(
   }
 }
 
+/** A paper's citations as Word export had them, which the page HTML export
+ *  makes after it shows too: the .bib file's entries, and the engine, with the
+ *  keys registered with it, in their order */
+export interface ExportedCitations {
+  entries: Map<string, BibtexEntry>;
+  engine: CiteprocEngine;
+  registered: string[];
+}
+
+/** `engine`, keeping what it renders, until other items are registered, for
+ *  a second document that shows the same citations */
+export function keepingRendered(engine: CiteprocEngine): CiteprocEngine {
+  const clusters = new Map<string, string>();
+  let bibliography: ReturnType<CiteprocEngine['makeBibliography']> | undefined;
+  return {
+    citation_sort: engine.citation_sort,
+    get registrationRefused() { return engine.registrationRefused; },
+    updateItems(ids) {
+      clusters.clear();
+      bibliography = undefined;
+      return engine.updateItems(ids);
+    },
+    makeBibliography() {
+      return bibliography ??= engine.makeBibliography();
+    },
+    makeCitationCluster(items) {
+      // Whether it's sorted too (see renderCitationText)
+      const key = JSON.stringify([items, engine.citation_sort?.tokens.length]);
+      let html = clusters.get(key);
+      if (html === undefined) clusters.set(key, html = engine.makeCitationCluster(items));
+      return html;
+    },
+  };
+}
+
 /**
  * Use a citeproc engine to render a citation cluster for the given keys/locators.
  * Returns the formatted citation text, or undefined if rendering fails.

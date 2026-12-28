@@ -19,7 +19,7 @@ import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
   bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
-  type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
+  type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine, type ExportedCitations,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
 import { parseFrontmatter } from '../frontmatter';
@@ -70,6 +70,9 @@ export interface PreviewCitationOptions {
   /** Reads the .bib file of the document at `docPath`; by default, as
    *  export finds it (see readBibliographyFile) */
   readBibliography?: (docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined) => PreviewBibliographyFile | undefined;
+  /** For HTML export, what Word export, which ran first, made of the same
+   *  .bib file and style (see ExportedCitations) */
+  exported?: ExportedCitations;
 }
 
 /** A document's citations as the preview shows them */
@@ -179,6 +182,12 @@ interface EngineRendered {
 const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
 const MAX_FIELDS = 10_000;
 
+function newRendered(keys: string): EngineRendered {
+  // An engine survives edits. Limit the text of fields edited away
+  // too, as a few long fields can outweigh thousands of short ones.
+  return { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) };
+}
+
 // How many times export's pre-scan has read a document, for tests
 let prescans = 0;
 export function previewCitationPrescans(): number {
@@ -265,7 +274,10 @@ export function previewCitations(
   if (bracket < 0 || source.indexOf('@', bracket) < 0) return none(noteLines);
   const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
-  const { entries, keyLines } = file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
+  const { exported } = options;
+  // Without each key's line, which only a popup shows
+  const { entries, keyLines } = exported ? { entries: exported.entries, keyLines: new Map<string, number>() }
+    : file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
   // As export: a style only where there's a .bib file, APA where the
   // frontmatter names none and it has entries
   const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
@@ -292,6 +304,11 @@ export function previewCitations(
   const makeEngine = (): CiteprocEngine | undefined => {
     if (engineMade) return engine;
     engineMade = true;
+    if (exported) {
+      // Registered already, unless its keys here are others
+      renderedCache.set(exported.engine, newRendered(JSON.stringify(exported.registered)));
+      return engine = exported.engine;
+    }
     if (!file || !styleName) return undefined;
     const sourceDir = docPath ? dirname(docPath) : undefined;
     const lookup = { sourceDir, cslCacheDir: options.cslCacheDir };
@@ -313,9 +330,7 @@ export function previewCitations(
       const keys = registered ??= JSON.stringify(scan().citedKeys);
       if (renderedCache.get(made)?.keys !== keys) {
         made.updateItems(scan().citedKeys);
-        // An engine survives edits. Limit the text of fields edited away
-        // too, as a few long fields can outweigh thousands of short ones.
-        renderedCache.set(made, { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) });
+        renderedCache.set(made, newRendered(keys));
       }
     }
     return made;
