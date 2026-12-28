@@ -33,6 +33,7 @@
 
 import {
   bareDoi,
+  bareUrl,
   bibtexFieldAsPlainText,
   bibtexNamePartAsPlainText,
   parseBibtexWithRaw,
@@ -400,9 +401,9 @@ function validDoi(value: string | undefined): string | undefined {
   return doi !== undefined && /^10\.\d+(?:\.\d+)*\/\S+$/.test(doi) ? doi : undefined;
 }
 
-/** An identifier or URL as written, with TeX's escaped punctuation read
- *  (and a \url{} around it, though an entry whose matched identifiers
- *  hold TeX is left alone before this is reached; see MATCHED_IDENTIFIERS). */
+/** An identifier as written, with TeX's escaped punctuation read (and a
+ *  \url{} around it, though an entry whose matched identifiers hold TeX is
+ *  left alone before this is reached; see MATCHED_IDENTIFIERS). */
 function readVerbatim(raw: string): string {
   const unwrapped = /^\\url\{(.*)\}$/s.exec(raw.trim())?.[1] ?? raw.trim();
   return unwrapped.replace(/\\([_&%#$~])/g, '$1').trim();
@@ -429,8 +430,8 @@ function readText(entry: BibtexEntry, name: string): Read | undefined {
     return pmid === undefined ? { problem: 'unreadable-pmid' } : { value: pmid };
   }
   if (name === 'url' || name === 'isbn' || name === 'issn' || name === 'doi') {
-    // A DOI as the matcher reads it, or push would refuse what it matched
-    const value = (name === 'doi' ? bareDoi(raw) : undefined) ?? readVerbatim(raw);
+    // A DOI and a URL as the matcher reads them, or push would refuse what it matched
+    const value = name === 'url' ? bareUrl(raw) : (name === 'doi' ? bareDoi(raw) : undefined) ?? readVerbatim(raw);
     if (value === '') return undefined;
     if (/[\\{}]/.test(value)) return { problem: 'tex' };
     if (name === 'doi' && validDoi(value) === undefined) return { problem: 'unreadable-doi' };
@@ -1500,9 +1501,9 @@ const WHOLE_WORK_TYPES: ReadonlySet<string> = new Set([
 ]);
 const COMPONENT_ITEM_TYPES: ReadonlySet<string> = new Set(['bookSection', 'conferencePaper', 'encyclopediaArticle', 'dictionaryEntry']);
 
-/** Identifier fields the link planner matches on.  Written with TeX it
- *  doesn't read, as \url{…}, the planner and push would read different
- *  values, so the entry is left alone. */
+/** Identifier fields the link planner matches on.  An entry that writes one
+ *  with a TeX command, as \url{…}, is left alone: the planner doesn't read
+ *  every command, so it and push could read different values. */
 const MATCHED_IDENTIFIERS: ReadonlyArray<string> = ['doi', 'isbn', 'pmid', 'url'];
 
 /** The Zotero item type an entry type stands for, where an ISBN is

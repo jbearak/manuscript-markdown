@@ -836,13 +836,14 @@ function unescapeBibtexPunctuation(s: string): string {
   return s.replace(/\\([&%$#_{}\\])/g, '$1');
 }
 
-// An escape, a tilde's with the empty group that can end it, or an escape in
-// a group of its own
-const VERBATIM_ESCAPES = /\\~(?:\{\})?|\\[^]|\{(\\[&%$#_])\}/g;
+// An escape, a tilde's or a caret's with the empty group that can end it, or
+// one of these, or a tilde or caret alone, in a group of its own
+const VERBATIM_ESCAPES = /\{\\?([~^])(?:\{\})?\}|\\([~^])(?:\{\})?|\\[^]|\{(\\[&%$#_])\}/g;
 
 /** A field value as the user typed it, reduced to comparable form: wrapping
  *  braces removed and BibTeX punctuation escapes undone (`10.1/a\_b`), as is
- *  a tilde's, `\~` or `\~{}`, and the group Mendeley puts around one, `{\_}`.
+ *  a tilde's or a caret's, `\~` or `\~{}`, and the group Mendeley puts around
+ *  one, as `{\_}` or `{~}`.
  *
  *  Values reach this from the lexical walk with their delimiters stripped but
  *  nothing else done to them, so any number of brace pairs may remain:
@@ -858,7 +859,7 @@ const VERBATIM_ESCAPES = /\\~(?:\{\})?|\\[^]|\{(\\[&%$#_])\}/g;
 export function plainFieldValue(value: string | undefined): string {
   if (value === undefined) return '';
   const plain = stripWrappingBraces(value.trim())
-    .replace(VERBATIM_ESCAPES, (escape: string, grouped?: string) => grouped ?? (escape.startsWith('\\~') ? '~' : escape));
+    .replace(VERBATIM_ESCAPES, (escape: string, alone?: string, char?: string, grouped?: string) => alone ?? char ?? grouped ?? escape);
   return stripWrappingBraces(unescapeBibtexPunctuation(plain).trim());
 }
 
@@ -881,6 +882,17 @@ export function bareDoi(value: string | undefined): string | undefined {
   // Every DOI is `10.<registrant>/<suffix>`.  Requiring that shape keeps a
   // stray note or URL in the field from being taken for one.
   return doi.startsWith('10.') && doi.includes('/') && !/\s/.test(doi) ? doi : undefined;
+}
+
+/** The URL a `url` field holds, without TeX's escapes, as in DBLP's
+ *  `https://e.org/a\_b`, or the `\url{}` around it.  Braces and
+ *  percent-encoded characters of its own stay. */
+export function bareUrl(value: string | undefined): string {
+  const written = stripWrappingBraces((value ?? '').trim());
+  const argument = /^\\url\s*(\{[^]*\})$/.exec(written)?.[1];
+  const url = argument && stripOuterBraces(argument);
+  // As written where its braces don't go around the rest, as with two \url's
+  return plainFieldValue(url === undefined || url === argument ? written : url);
 }
 
 /** Escape semantic text for BibTeX while keeping literal tilde and circumflex

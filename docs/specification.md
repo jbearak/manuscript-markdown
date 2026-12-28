@@ -1324,6 +1324,8 @@ Math, from a `$` to the next, or from a pair of them to the next pair, keeps its
 
 A `doi` that holds a link, as `https://doi.org/10.1000/a_b` or `http://dx.doi.org/10.1000/a_b`, starts with `doi:`, or escapes its punctuation, as `10.1000/a\_b` or Mendeley's `10.1000/a{\_}b`, is the DOI `10.1000/a_b` to citeproc and in Word's citation data, since a style puts `https://doi.org/` or `doi:` before it. A link's query and fragment, as `?utm_source=x` and `#page=2`, aren't part of its DOI. The hover links to `https://doi.org/10.1000/a_b` for each of them, and the `.bib` file keeps the field as written.
 
+A `url` in `\url{}`, or that escapes its punctuation, as `https://e.org/a\_b` or Mendeley's `https://e.org/a{\_}b` and `https://e.org/{~}b`, is that URL alone to citeproc, in Word's citation data and in the hover's link too.
+
 TeX's ligatures, outside math and a `\url`'s argument, read as the characters LaTeX prints: `---` is an em dash, `--` an en dash, as in `pages = {1--10}`, two backticks are `“` and two apostrophes `”`. An empty group keeps them apart, so `-{}-` is two hyphens, and DOCX import and a `.bib` file written back put one between two hyphens, backticks or apostrophes, as `-{}-`, so a value reads back as it was.
 
 An author's or editor's names keep their ties, empty groups, dashes, quotes, `\~{}`, `\^{}` and `\url` as written, and are written back without those empty groups, for now: BibTeX splits a name's words at a tie once it has split the names, so a name needs them read once it's split, and the `.bib` file written back as it was read.

@@ -440,6 +440,11 @@ describe('matching tiers', () => {
     expect(d.target.key).toBe('AAAAAAAA');
   });
 
+  it.each(['https://example.com/a{\\_}b', '\\url{https://example.com/a_b}'])('links on the URL of %s', written => {
+    const plan = createZoteroLinkPlan('@online{k1,\n  url = {' + written + '}\n}\n', [item('ABCD1234', { url: 'https://example.com/a_b' })]);
+    expect(decisionWithOutcome(plan.decisions, 'k1', 'update')).toMatchObject({ tier: 'url', target: { key: 'ABCD1234' } });
+  });
+
   it('links on one unique normalized URL', () => {
     const bib =
       '@online{k1,\n  url = {HTTPS://Example.COM/reports/a\\_b}\n}\n';

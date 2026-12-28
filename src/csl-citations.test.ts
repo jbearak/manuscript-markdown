@@ -442,6 +442,36 @@ describe('a DOI, however the .bib file writes it', () => {
   });
 });
 
+describe('a URL, however the .bib file writes it', () => {
+  const bibliography = (url: string) => '@book{a, author = {Smith, Ann}, title = {Births}, publisher = {Springer}, year = {2001}, url = {' + url + '}}\n';
+
+  test.each([
+    ['https://e.org/a\\_b?c=1\\&d=50\\%25\\#e', 'https://e.org/a_b?c=1&d=50%25#e'],
+    ['https://e.org/a{\\_}b', 'https://e.org/a_b'],
+    ['\\url{https://e.org/a_b}', 'https://e.org/a_b'],
+    ['{\\url{https://e.org/a\\_b}}', 'https://e.org/a_b'],
+    ['https://e.org/\\~{}a/\\~b/{~}c/{\\~{}}d', 'https://e.org/~a/~b/~c/~d'],
+    ['\\url{https://e.org/\\^GSPC/\\^{}a/{\\^}b}', 'https://e.org/^GSPC/^a/^b'],
+    // As written: a URL's own braces and percent signs, and two \url commands
+    ['https://e.org/a_b?id={23}&c=%7B', 'https://e.org/a_b?id={23}&c=%7B'],
+    ['\\url{https://e.org/a} \\url{https://e.org/b}', '\\url{https://e.org/a} \\url{https://e.org/b}'],
+  ])('%s is shown, and kept in Word, as %s', async (written, url) => {
+    const entries = parseBibtex(bibliography(written));
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a']);
+    expect(renderBibliography(engine)!.entries[0].replace(/<[^>]+>/g, '').trim()).toEndWith(' ' + url.replace(/&/g, '&#38;'));
+    expect(buildItemData(entries.get('a')!).URL).toBe(url);
+  });
+
+  test('import writes the URL alone where the Word document has no .bib file stored', async () => {
+    const { docx } = await convertMdToDocx('---\ncsl: apa\n---\n\nText [@a].\n', { bibtex: bibliography('\\url{https://e.org/a\\_b}') });
+    expect((await convertDocx(docx)).bibtex).toContain('url = {\\url{https://e.org/a\\_b}}');
+    const zip = await JSZip.loadAsync(docx);
+    zip.remove('docProps/custom.xml');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).bibtex).toContain('url = {https://e.org/a_b}');
+  });
+});
+
 describe('generateCitation with citeproc', () => {
   test('uses citeproc-rendered text in field code', () => {
     const entries = parseBibtex(SAMPLE_BIBTEX);
