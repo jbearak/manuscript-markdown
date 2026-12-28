@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
+import { bibtexEntryWith, bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { parseAuthors } from './md-to-docx-citations';
 
@@ -2625,6 +2625,66 @@ describe('repeated fields', () => {
   it('reports a repeated field for each entry that has one', () => {
     const { ranges } = parseBibtexWithRaw('@article{a, title = {A}}\n@book{b, note = {x}, note = {y}}\n@misc{c, Note = 1, note = 2}');
     expect(ranges.map(range => range.repeatedFields)).toEqual([undefined, ['note'], ['note']]);
+  });
+});
+
+describe('decoding only what is read', () => {
+  /** How many times `method` of `proto` is called in `run` */
+  const callsIn = (proto: object, method: string, run: () => void): number => {
+    const own = Object.getOwnPropertyDescriptor(proto, method)!;
+    let calls = 0;
+    Object.defineProperty(proto, method, { ...own, value(this: unknown, ...args: unknown[]) {
+      calls++;
+      return (own.value as (...args: unknown[]) => unknown).apply(this, args);
+    } });
+    try {
+      run();
+    } finally {
+      Object.defineProperty(proto, method, own);
+    }
+    return calls;
+  };
+  const text = '@article{k,\n  title = {{RNA} -- a \\"Uber view},\n  author = {M{\\"u}ller, A and {Org}},\n  abstract = {' + 'Plain text of an abstract, as most are. '.repeat(500)
+    + '},\n  year = 2020,\n  Year = 2021,\n  doi = {10.1/a_b},\n  zotero-key = {ABCD1234}\n}';
+
+  it('decodes the fields asked for alone, as the whole entry has them', () => {
+    const entry = parseBibtex(text).get('k')!;
+    let some = entry;
+    // Each field decoded is normalized once
+    expect(callsIn(String.prototype, 'normalize', () => { some = bibtexEntryWith(entry, ['title', 'year', 'institution']); })).toBeLessThan(10);
+    expect(callsIn(String.prototype, 'normalize', () => bibtexEntryWith(entry, ['year', 'doi']))).toBe(1);
+    expect([...some.fields.keys()]).toEqual(['title', 'year']);
+    for (const maps of ['fields', 'texFields', 'writtenFields'] as const) {
+      for (const [name, value] of some[maps]!) expect(value).toBe(entry[maps]!.get(name)!);
+    }
+    expect(some.fields.get('year')).toBe('2021');
+    expect({ ...some, fields: 0, texFields: 0, writtenFields: 0 }).toEqual({ type: 'article', key: 'k', fields: 0, texFields: 0, writtenFields: 0, zoteroKey: 'ABCD1234', zoteroUri: undefined } as never);
+    // One the parser didn't read, whole
+    const copy = { ...entry };
+    expect(bibtexEntryWith(copy, ['title'])).toBe(copy);
+  });
+
+  it('copies the plain text of a value whole, not a character at a time', () => {
+    const entry = parseBibtex(text).get('k')!;
+    expect(callsIn(RegExp.prototype, 'test', () => entry.fields)).toBeLessThan(1000);
+    expect(entry.fields.get('abstract')).toBe('Plain text of an abstract, as most are. '.repeat(500).trim());
+  });
+
+  // A command's name, or a group, then plain text and a group, which could
+  // be the command's argument only with nothing but spaces before it
+  it.each([
+    ['\\foo {}', '\\foo {}'], ['\\foo bar{}', '\\foo bar'], ['{a} {}', '{a} {}'], ['{a} b {}c', '{a} b c'], ['a} {\\ss}', undefined], ['\\foo{a}b{\\ss}', '\\foo{a}b\u00DF'], ['\\foo{a} {\\ss}', '\\foo{a} {\u00DF}'],
+  ])('reads a group after the plain text in %s', (value, expected) => {
+    if (expected !== undefined) expect(parseBibtex('@misc{k, title = {x ' + value + ' y}}').get('k')!.fields.get('title')).toBe('x ' + expected + ' y');
+  });
+
+  it('gives a clone and a copy of an entry every field', () => {
+    const read = () => parseBibtex(text).get('k')!;
+    const plain = { ...read() };
+    expect(plain.fields.size).toBe(6);
+    expect(structuredClone(read())).toEqual(plain);
+    expect(structuredClone(read().fields)).toEqual(plain.fields);
+    expect(new Map(read().fields)).toEqual(plain.fields);
   });
 });
 

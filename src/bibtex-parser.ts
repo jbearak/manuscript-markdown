@@ -608,6 +608,11 @@ function unknownCommandEnd(input: string, slash: number): number {
   return input.startsWith('{}', end) ? end + 2 : end;
 }
 
+// A run of characters decodeBibtexText reads as themselves wherever they
+// are, copied whole, as nearly all of an abstract is: any but those its
+// loop looks for, which a new one there must be added to
+const PLAIN_RUN_AT = /[^{\\\-`'~]+/y;
+
 /** Decode standard BibTeX/TeX text accents and text symbols while retaining
  *  every brace that is not proven to belong solely to a recognized accent
  *  expression or text symbol. A tie, ~, is a no-break space, an empty
@@ -635,6 +640,13 @@ function decodeBibtexText(input: string, names = false): string {
   let span = 0;
 
   while (index < input.length) {
+    PLAIN_RUN_AT.lastIndex = index;
+    const plain = PLAIN_RUN_AT.exec(input);
+    if (plain) {
+      emit(plain[0]);
+      index += plain[0].length;
+      continue;
+    }
     while (span < spans.length && spans[span][1] <= index) span++;
     const asWritten = span < spans.length && spans[span][0] <= index;
 
@@ -783,6 +795,8 @@ class ArgumentContext {
   private name = false;
 
   add(text: string): void {
+    // Only a backslash or a } changes a value that ends in none of these
+    if (!this.open && !this.slash && !this.name && !/[\\}]/.test(text)) return;
     for (let i = 0; i < text.length; i++) {
       const char = text[i];
       if (char === ' ' || char === '\t') {
@@ -1648,25 +1662,46 @@ export function parseBibtexWithRaw(input: string): ParsedBibtexWithRaw {
   return scanBibtex(input);
 }
 
-/** An entry of the fields `written`, by their lowercase names, each decoded
- *  when one of the entry's is first read: decoding takes most of the time a
- *  .bib file does, and a paper cites a few of the thousands of entries a
- *  reference manager may write to one. */
-function parsedEntry(type: string, key: string, written: Map<string, BibtexFieldRange>): BibtexEntry {
-  let decoded: Required<Pick<BibtexEntry, 'fields' | 'texFields' | 'writtenFields'>> | undefined;
-  const decode = () => {
-    if (decoded) return decoded;
-    decoded = { fields: new Map(), texFields: new Map(), writtenFields: new Map() };
-    for (const [name, field] of written) {
-      const { text, tex } = decodeBibtexFieldValue(name, field.value, field.braced);
-      decoded.fields.set(name, text);
-      if (tex !== undefined) decoded.texFields.set(name, tex);
-      decoded.writtenFields.set(name, field.parts[0]);
-    }
-    written.clear();
-    return decoded;
-  };
-  return {
+/** An entry body's fields by their lowercase names, each the last value of
+ *  one given more than once, and the names of those (see
+ *  BibtexSourceRange.repeatedFields) */
+function fieldsByName(body: string): { fields: Map<string, BibtexFieldRange>; repeated: Set<string> } {
+  const fields = new Map<string, BibtexFieldRange>();
+  const repeated = new Set<string>();
+  for (const field of readBibtexFieldRanges(body)) {
+    const name = field.name.toLowerCase();
+    if (fields.has(name)) repeated.add(name);
+    fields.set(name, field);
+  }
+  return { fields, repeated };
+}
+
+/** The `names` an entry's body gives, or all of its fields, decoded */
+function decodedFields(body: string, names?: readonly string[]): Required<Pick<BibtexEntry, 'fields' | 'texFields' | 'writtenFields'>> {
+  const decoded = { fields: new Map<string, string>(), texFields: new Map<string, string>(), writtenFields: new Map<string, string>() };
+  const { fields } = fieldsByName(body);
+  for (const name of names ?? fields.keys()) {
+    const field = fields.get(name);
+    if (!field) continue;
+    const { text, tex } = decodeBibtexFieldValue(name, field.value, field.braced);
+    decoded.fields.set(name, text);
+    if (tex !== undefined) decoded.texFields.set(name, tex);
+    decoded.writtenFields.set(name, field.parts[0]);
+  }
+  return decoded;
+}
+
+/** The body of each entry the parser read, for bibtexEntryWith. Not a
+ *  property of the entry, which a copy of it would have, or a clone refuse */
+const entryBodies = new WeakMap<BibtexEntry, string>();
+
+/** An entry of a body, whose fields are decoded when one is first read:
+ *  decoding takes most of the time a .bib file does, and a paper cites a few
+ *  of the thousands of entries a reference manager may write to one. */
+function parsedEntry(type: string, key: string, body: string, written: Map<string, BibtexFieldRange>): BibtexEntry {
+  let decoded: ReturnType<typeof decodedFields> | undefined;
+  const decode = () => decoded ??= decodedFields(body);
+  const entry: BibtexEntry = {
     type,
     key,
     get fields() { return decode().fields; },
@@ -1676,6 +1711,17 @@ function parsedEntry(type: string, key: string, written: Map<string, BibtexField
     zoteroKey: written.get('zotero-key')?.value,
     zoteroUri: written.get('zotero-uri')?.value,
   };
+  entryBodies.set(entry, body);
+  return entry;
+}
+
+/** `entry` with only its fields of these `names`, in lower case, read
+ *  without decoding the rest, for a caller that reads a few fields of every
+ *  entry, as an outline reads their authors but not their abstracts; or
+ *  `entry` itself, where the parser didn't read it, as a copy of one. */
+export function bibtexEntryWith(entry: BibtexEntry, names: readonly string[]): BibtexEntry {
+  const body = entryBodies.get(entry);
+  return body === undefined ? entry : { type: entry.type, key: entry.key, ...decodedFields(body, names), zoteroKey: entry.zoteroKey, zoteroUri: entry.zoteroUri };
 }
 
 /** The scan itself.  Separate from `parseBibtexWithRaw` only so the construct
@@ -1808,17 +1854,10 @@ function scanBibtex(input: string): ScannedBibtex {
 
     // Parsed entry
     try {
-      // The last value of a field given more than once is the one read (see
-      // BibtexSourceRange.repeatedFields)
-      const written = new Map<string, BibtexFieldRange>();
-      const repeated = new Set<string>();
-      for (const field of readBibtexFieldRanges(input.slice(startPos, endPos))) {
-        const lowerField = field.name.toLowerCase();
-        if (written.has(lowerField)) repeated.add(lowerField);
-        written.set(lowerField, field);
-      }
+      const body = input.slice(startPos, endPos);
+      const { fields, repeated } = fieldsByName(body);
       if (repeated.size > 0) range.repeatedFields = Array.from(repeated);
-      parsed.set(key, parsedEntry(type.toLowerCase(), key, written));
+      parsed.set(key, parsedEntry(type.toLowerCase(), key, body, fields));
     } catch {
       // Skip malformed entries — raw text is still preserved
     }

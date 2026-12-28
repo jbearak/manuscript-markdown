@@ -41,7 +41,7 @@ import {
 	WorkspaceSymbolParams,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { BibtexEntry, BibtexSourceRange, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
+import { BibtexEntry, BibtexSourceRange, bibtexEntryWith, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
 import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
@@ -1966,9 +1966,11 @@ const entryDetails = new WeakMap<BibtexEntry, string>();
 function getEntryDetail(entry: BibtexEntry): string | undefined {
 	const cached = entryDetails.get(entry);
 	if (cached !== undefined) return cached;
-	const names = entry.fields.get('author') && joinAuthorNames(parseBibAuthorNames(entry));
-	const displayName = names || bibtexFieldAsPlainText(entry, 'institution');
-	const year = entry.fields.get('year');
+	// An outline shows every entry's, so not their abstracts read too
+	const credit = bibtexEntryWith(entry, ['author', 'institution', 'year']);
+	const names = credit.fields.get('author') && joinAuthorNames(parseBibAuthorNames(credit));
+	const displayName = names || bibtexFieldAsPlainText(credit, 'institution');
+	const year = credit.fields.get('year');
 	const detail = displayName && year ? displayName + ' (' + year + ')' : displayName || year;
 	if (detail) entryDetails.set(entry, detail);
 	return detail || undefined;
