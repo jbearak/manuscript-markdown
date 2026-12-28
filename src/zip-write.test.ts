@@ -93,6 +93,15 @@ describe('the archive of an exported document', () => {
     expect(parts.get('word/media/image2.png')!.size).toBeLessThan(110_000);
   });
 
+  test('compresses a picture whose margins are to its sides, in rows that aren\'t compressed', async () => {
+    // Of 9,001 bytes a row, as a photo 3,000 wide saved so has
+    const rows = Buffer.concat(Array.from({ length: 1000 }, (_, i) => Buffer.concat([Buffer.alloc(2251, 255), noise(4500, i + 1), Buffer.alloc(2250, 255)])));
+    const zip = new JSZip();
+    zip.file('image.png', png(rows));
+    const { size } = entries(await writeZip(zip, true)).get('image.png')!;
+    expect(size).toBeLessThan(rows.length * 0.6);
+  });
+
   test('is not compressed for a PDF, which reads it at once', async () => {
     const { result: { docx }, compressed } = await counted(async () => (await paperOf({ 'a.png': plot(3) })).export({ format: 'pdf' }));
     expect(compressed).toBe(0);
@@ -147,6 +156,14 @@ describe('writeZip', () => {
       const read = await JSZip.loadAsync(written, { checkCRC32: true });
       for (const [name, data] of parts) expect(Buffer.from(await read.file(name)!.async('uint8array')).equals(data)).toBe(true);
       expect(await read.file('word/text.xml')!.async('string')).toBe('Résumé 😀');
+    }
+  });
+
+  test('writes an archive whatever the year the computer\'s clock is set to', async () => {
+    for (const date of ['1970-01-01', '1979-12-31T23:59:59', '1980-01-01', '2107-12-31', '2108-01-01']) {
+      const zip = new JSZip();
+      zip.file('a.xml', '<a/>', { date: new Date(date) });
+      expect(await (await JSZip.loadAsync(await writeZip(zip, true))).file('a.xml')!.async('string')).toBe('<a/>');
     }
   });
 

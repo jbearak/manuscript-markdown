@@ -24,17 +24,19 @@ export async function partBytes(file: JSZip.JSZipObject): Promise<Uint8Array> {
 const compressed = (bytes: Uint8Array): Uint8Array => zlib.deflateRawSync(bytes, { level: 6 });
 
 /** How many pieces of a part `shrinks` tries, and the bytes in each */
-const PIECES = 8, PIECE = 2048;
+const PIECES = 16, PIECE = 1024;
 
 /** Whether DEFLATE makes a part at least a twentieth smaller, as it does XML,
  *  an SVG, and some PNGs, up to forty times, which their extension doesn't
  *  say. Told from pieces of it, but for a small part, which compresses in a
  *  millisecond. None is from its very start or end: a plot's margins are
- *  there, which compress however little the rest does */
+ *  there, which compress however little the rest does. Nor are they an even
+ *  step apart, by which all can fall in the same columns of a picture that
+ *  isn't compressed, and miss its margins */
 function shrinks(bytes: Uint8Array): boolean {
   if (bytes.length <= 65536) return true;
   const pieces = Array.from({ length: PIECES }, (_, i) => {
-    const from = Math.floor(bytes.length * (i + 0.5) / PIECES) - PIECE / 2;
+    const from = Math.floor(bytes.length * (0.05 + 0.9 * (i + (0.5 + i * 0.618) % 1) / PIECES));
     return bytes.subarray(from, from + PIECE);
   });
   return compressed(Buffer.concat(pieces)).length < PIECES * PIECE * 0.95;
@@ -66,7 +68,8 @@ export async function writeZip(zip: JSZip, compress: boolean): Promise<Uint8Arra
     header.writeUInt16LE(name.length === file.name.length ? 0 : 0x800, 2);
     header.writeUInt16LE(compress ? 8 : 0, 4);
     header.writeUInt16LE(date.getUTCHours() << 11 | date.getUTCMinutes() << 5 | date.getUTCSeconds() >> 1, 6);
-    header.writeUInt16LE(date.getUTCFullYear() - 1980 << 9 | date.getUTCMonth() + 1 << 5 | date.getUTCDate(), 8);
+    // A year from 1980 to 2107, or cut to one, as a computer's clock can be wrong
+    header.writeUInt16LE((date.getUTCFullYear() - 1980 << 9 | date.getUTCMonth() + 1 << 5 | date.getUTCDate()) & 0xffff, 8);
     header.writeUInt32LE(crc32(bytes), 10);
     header.writeUInt32LE(data.length, 14);
     header.writeUInt32LE(bytes.length, 18);
