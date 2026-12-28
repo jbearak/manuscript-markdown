@@ -1249,7 +1249,10 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 				// Why it can't be read, as the preview shows, or that the
 				// table isn't in the file
 				if (ext === '.rds') {
-					const json = rdsJsonOf(rdsEmbeds.resolver, absPath, 'tables', directive.sheet);
+					// Itself charged the first time, as the preview's is
+					const known = rdsFiles.has(absPath);
+					const json = rdsJsonOf(rdsEmbeds.resolver, absPath, 'tables', directive.sheet, known ? undefined : input.left);
+					if (json && 'size' in json && !known) input.left -= json.size!;
 					let message = json && 'message' in json ? json.message : undefined;
 					if (json && !('message' in json)) {
 						try {

@@ -1170,15 +1170,16 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   let file = absolutePath;
   let json: RdsJson | undefined;
   if (ext === '.rds') {
-    json = rdsJsonOf(resolver, absolutePath, 'tables', directive.sheet);
+    // The file itself is charged the first time it's read
+    const known = workbooks.get(absolutePath) !== undefined;
+    json = rdsJsonOf(resolver, absolutePath, 'tables', directive.sheet, known ? undefined : input.left);
+    if (json && 'size' in json && !known) budget.input = input.left -= json.size!;
     if (!json) return embedError(directive, 'file not found');
     if ('message' in json) return json.pending ? { error: json.message } : embedError(directive, json.message);
     if ('file' in json) file = json.file;
   }
   const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
   const cached = kept && kept.bytes <= input.left ? kept : undefined;
-  // The .rds file itself, the first time it's read
-  if (json && 'data' in json && !kept) input.left -= json.size;
   let data: Uint8Array | CachedWorkbook | null;
   try {
     data = cached ?? (json && 'data' in json ? json.data : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined));

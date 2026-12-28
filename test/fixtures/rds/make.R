@@ -50,3 +50,14 @@ saveRDS(list(offset = data.frame(t = at(0, "+05:30")), ist = data.frame(t = at(0
 wide <- 1:300000000
 dim(wide) <- c(1, length(wide))
 saveRDS(list(wide = wide, none = matrix(numeric(), 0, 3e8), cell = data.frame(x = I(list(1:300000000))), cars = cars), "vast.rds")
+many <- factor(rep(1L, 20000), labels = strrep("a", 1000000))
+wide <- data.frame(id = 1L)
+wide[[strrep("a", 1000000)]] <- matrix(0L, 1, 90000)
+ones <- 1L
+dim(ones) <- rep(1L, 100000)
+saveRDS(data.frame(x = factor(rep(strrep("a", 100000), 90000))), "vast_level.rds")
+saveRDS(table(seq_along(many), many), "vast_names.rds")
+saveRDS(wide, "vast_columns.rds")
+saveRDS(ones, "vast_dims.rds")
+saveRDS(as.numeric(1:7900000), "vast_numbers.rds")
+saveRDS(list(a = data.frame(a = 1), b = raw(1)), "beside_raw.rds")

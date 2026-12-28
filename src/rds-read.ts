@@ -27,16 +27,20 @@ const isSlow = (file: Uint8Array): boolean => file[0] === 0x42 && file[1] === 0x
 export class NeedsR extends Error {}
 
 /** The most values written out, in all, of vectors that a file holds as a few
- *  numbers however long they are, as 1:n */
-const MAX_WRITTEN_OUT = 8_000_000;
+ *  numbers however long they are, as 1:n, and in cells of several */
+const MAX_WRITTEN_OUT = 2_000_000;
 let writtenOut = 0;
-/** The length of `value`, counted where it's written out */
+function writeOut(count: number): void {
+  if (writtenOut + count > MAX_WRITTEN_OUT) throw new Error('it holds more than can be shown');
+  writtenOut += count;
+}
+/** The length of `value`, counted where it's written out, a number with
+ *  decimals as several, as its text takes that much longer to make */
 function lengthOf(value: RVector): number {
   const length = vectorLength(value);
-  if (value.type === 'sequence' || value.type === 'numberText') {
-    if (writtenOut + length > MAX_WRITTEN_OUT) throw new Error('it holds more than can be shown');
-    writtenOut += length;
-  }
+  const numbers = value.type === 'numberText' ? value.numbers : value;
+  if (numbers.type === 'sequence') writeOut(numbers.of === 'double' ? 5 * length : length);
+  else if (value.type === 'numberText') writeOut(5 * length);
   return length;
 }
 
@@ -51,10 +55,14 @@ function numbers(value: RValue | undefined): number[] {
   if (value?.type !== 'integer' && value?.type !== 'double' && value?.type !== 'sequence') return [];
   return Array.from({ length: lengthOf(value) }, (_, i) => numberAt(value, i));
 }
+/** The most dimensions of an array, whose JSON has as many lists in lists */
+const MAX_DIMENSIONS = 32;
 /** Its dimensions, or none, whose product is its length */
 function dims(value: RValue): number[] {
   if (value.type !== 'list' && !isVector(value)) return [];
-  const sizes = numbers(attribute(value, 'dim'));
+  const own = attribute(value, 'dim');
+  if (own && isNumbers(own) && vectorLength(own) > MAX_DIMENSIONS) throw new Error('it holds an array of more than ' + MAX_DIMENSIONS + ' dimensions');
+  const sizes = numbers(own);
   const length = value.type === 'list' ? value.length : vectorLength(value);
   if (sizes.length && !(sizes.every(size => size >= 0) && sizes.reduce((product, size) => product * size, 1) === length)) throw new Error('it is damaged or incomplete');
   return sizes;
@@ -201,6 +209,8 @@ function textOf(value: RVector): (string | null)[] | undefined {
     const levels = texts(attribute(value, 'levels')) ?? [];
     return numbers(value).map(code => levels[code - 1] ?? null);
   }
+  // Which R formats one by one, in a way of its own
+  if (inherits(value, 'AsIs') && inherits(value, 'Date', 'POSIXct', 'difftime')) throw new NeedsR();
   if (inherits(value, 'Date')) return present(value, all => all.map(dateText), true);
   if (inherits(value, 'POSIXct')) return timeTexts(value);
   if (inherits(value, 'difftime')) return differenceTexts(value);
@@ -235,7 +245,6 @@ function unique<T extends string | null>(keys: T[]): (T | string)[] {
 }
 
 const array = (items: string[]): string => '[' + items.join(',') + ']';
-const object = (names: (string | null)[], items: string[]): string => '{' + keysOf(names).map((key, i) => JSON.stringify(key) + ':' + items[i]).join(',') + '}';
 
 class ValuesWriter {
   /** How many values were written, and how many objects left out */
@@ -251,6 +260,11 @@ class ValuesWriter {
     if (this.bytes > this.maxBytes) throw this.tooLarge();
   }
 
+  /** Refuses `count` more, as take(), which counts them later */
+  private check(count: number): void {
+    if (this.bytes + count > this.maxBytes) throw this.tooLarge();
+  }
+
   tooLarge(): Error {
     return new Error('its values are more than the ' + this.maxBytes / 1_048_576 + ' MB a values file can be, as JSON. Save only what the text needs');
   }
@@ -259,20 +273,33 @@ class ValuesWriter {
    *  no thought of the others, as those of a named one are */
   private cells(value: RVector, apart = false): string[] {
     this.take(2 * vectorLength(value));
-    const text = apart && isNumbers(value) && inherits(value, 'POSIXct') ? timeTexts(value, true) : textOf(value);
+    // Each at least "0 days" or 2024-01-01, all of which are made at once
+    if (isNumbers(value) && inherits(value, 'Date', 'POSIXct', 'difftime')) this.check(7 * numbers(value).filter(Number.isFinite).length);
+    const text = apart && isNumbers(value) && inherits(value, 'POSIXct') && !inherits(value, 'AsIs') ? timeTexts(value, true) : textOf(value);
     let cells: string[];
-    if (text) cells = text.map(one => one === null ? 'null' : JSON.stringify(one));
-    else if (value.type === 'logical') cells = Array.from(value.values, one => one === NA_INTEGER ? 'null' : one ? 'true' : 'false');
+    // Counted one by one, as many can be one long text, a factor's level
+    if (text) {
+      return text.map(one => {
+        const cell = one === null ? 'null' : JSON.stringify(one);
+        this.take(Buffer.byteLength(cell) - 1);
+        return cell;
+      });
+    }
+    if (value.type === 'logical') cells = Array.from(value.values, one => one === NA_INTEGER ? 'null' : one ? 'true' : 'false');
     else {
       const [double, missing] = [isDouble(value as RNumbers), missingIn(value as RNumbers)];
       if (inherits(value, 'integer64')) {
-        if (value.type !== 'double') throw new NeedsR();
+        if (value.type !== 'double' || inherits(value, 'AsIs')) throw new NeedsR();
         cells = Array.from(value.values, (_, i) => integer64(value.values, i) ?? 'null');
       } else {
-        cells = numbers(value).map((one, i) => missing(i) ? 'null' : Number.isFinite(one) ? double ? formatG(one, 15) : String(one) : one > 0 ? '"Inf"' : '"-Inf"');
+        return numbers(value).map((one, i) => {
+          const cell = missing(i) ? 'null' : Number.isFinite(one) ? double ? formatG(one, 15) : String(one) : one > 0 ? '"Inf"' : '"-Inf"';
+          this.take(cell.length - 1);
+          return cell;
+        });
       }
     }
-    this.take(cells.reduce((sum, cell) => sum + Buffer.byteLength(cell), 0) - cells.length);
+    this.take(cells.reduce((sum, cell) => sum + cell.length, 0) - cells.length);
     return cells;
   }
 
@@ -282,10 +309,28 @@ class ValuesWriter {
     return array(Array.from({ length: size }, (_, i) => rest.length ? this.nested(cells, rest, offset + i * step, step * size) : cells[offset + i * step]));
   }
 
-  /** A table()'s counts by their categories, a dimension at a time */
-  private counts(cells: string[], sizes: number[], names: (string | null)[][], offset = 0, step = 1): string {
+  /** Names as JSON's keys, and their bytes */
+  private keys(names: (string | null)[]): { keys: string[]; bytes: number } {
+    let bytes = 0;
+    return { keys: keysOf(names).map(name => {
+      const key = JSON.stringify(name) + ':';
+      bytes += Buffer.byteLength(key);
+      // Once here, as they're written at least that often
+      if (bytes > this.maxBytes) throw this.tooLarge();
+      return key;
+    }), bytes };
+  }
+
+  private object({ keys, bytes }: { keys: string[]; bytes: number }, items: string[]): string {
+    this.take(bytes);
+    return '{' + keys.map((key, i) => key + items[i]).join(',') + '}';
+  }
+
+  /** A table()'s counts by their categories, a dimension at a time, whose
+   *  names are written again in each category of the ones before */
+  private counts(cells: string[], sizes: number[], names: { keys: string[]; bytes: number }[], offset = 0, step = 1): string {
     const [size, ...rest] = sizes;
-    return object(names[0].map(name => name ?? 'NA'), Array.from({ length: size }, (_, i) => rest.length ? this.counts(cells, rest, names.slice(1), offset + i * step, step * size) : cells[offset + i * step]));
+    return this.object(names[0], Array.from({ length: size }, (_, i) => rest.length ? this.counts(cells, rest, names.slice(1), offset + i * step, step * size) : cells[offset + i * step]));
   }
 
   private vector(value: RVector): string {
@@ -296,7 +341,7 @@ class ValuesWriter {
     }
     const names = texts(attribute(value, 'names'));
     // R counts a missing name as one
-    if (names?.some(name => name !== '')) return object(names, this.cells(value, true));
+    if (names?.some(name => name !== '')) return this.object(this.keys(names), this.cells(value, true));
     const cells = this.cells(value);
     // As R's script writes one that's infinite, which is a list there
     return cells.length === 1 && !(isNumeric(value) && /^"-?Inf"$/.test(cells[0])) ? cells[0] : array(cells);
@@ -313,7 +358,7 @@ class ValuesWriter {
       if (column.type === 'list' && !inherits(column, 'POSIXlt')) return column.values.map(item => this.plain(item));
       if (!isVector(column)) throw new NeedsR();
       const [rows, ...rest] = dims(column);
-      if (rest.length && inherits(column, 'integer64', 'Date', 'POSIXct')) throw new NeedsR();
+      if (rest.length && (rest.includes(0) || inherits(column, 'integer64', 'Date', 'POSIXct'))) throw new NeedsR();
       const cells = this.cells(column);
       if (rows === undefined || !rest.length) return cells;
       return Array.from({ length: rows }, (_, i) => this.nested(cells, rest, i, rows));
@@ -330,8 +375,8 @@ class ValuesWriter {
         columns.push(cells);
       } else columns[at] = cells;
     }
-    const keys = keysOf(names).map(key => JSON.stringify(key) + ':');
-    this.take(count * keys.reduce((sum, key) => sum + key.length, 0));
+    const { keys, bytes } = this.keys(names);
+    this.take(count * bytes);
     return Array.from({ length: count }, (_, i) => '{' + keys.map((key, k) => key + columns[k][i]).join(',') + '}');
   }
 
@@ -352,7 +397,7 @@ class ValuesWriter {
       const names = dimnames(value).map(texts);
       if (inherits(value, 'table') && sizes.length && names.length && names.every(name => name !== undefined)) {
         if (sizes.includes(0)) throw new NeedsR();
-        return this.counts(this.cells(value), sizes, names as (string | null)[][]);
+        return this.counts(this.cells(value), sizes, names.map(one => this.keys(one!.map(name => name ?? 'NA'))));
       }
       return this.vector(value);
     }
@@ -363,7 +408,7 @@ class ValuesWriter {
 
   private items(values: readonly RValue[], names: (string | null)[] | undefined): string {
     const items = values.map(item => this.plain(item));
-    return names ? object(names, items) : array(items);
+    return names ? this.object(this.keys(names), items) : array(items);
   }
 }
 
@@ -449,6 +494,7 @@ function itemsOf(list: RList, name: string): RdsColumn {
   return { name, type: 'text', values: items.map(item => {
     const vector = item as RVector | undefined;
     if (!vector) return null;
+    if (vectorLength(vector) > 1) writeOut(5 * vectorLength(vector));
     // A time in a list is written otherwise than one in a column
     if (hasOwnText(vector) || inherits(vector, 'POSIXct')) throw new NeedsR();
     const written = isNumeric(vector) && !inherits(vector, 'integer64') ? short(vector) : columnOf(vector, name).values;
@@ -552,18 +598,26 @@ function tableOf(value: RList | RVector, maxCells: number): { header: boolean; r
  *  place in the file's own list, from 1 */
 function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
   const found: string[] = [];
-  let bytes = 0;
+  let bytes = '{"tables":[]}'.length;
+  const take = (more: number) => {
+    bytes += more;
+    if (bytes > maxBytes) throw new Error('its tables are more than the ' + maxBytes / 1_048_576 + ' MB they can be, as JSON. Save only those the paper shows');
+  };
   const add = (at: (string | number)[], place: number, numbered: boolean, make: () => ReturnType<typeof tableOf>, other = false) => {
     let made: object;
     try {
       made = make();
     } catch (error) {
+      if (error instanceof RangeError) throw error;
       made = error instanceof NeedsR ? { needsR: true } : { error: (error as Error).message };
     }
     const table = { name: at.join('.'), ...(at.length < 2 ? { place } : {}), ...(numbered ? { numbered: true } : {}), ...(other ? { other: true } : {}), ...made } as RdsTable;
+    // Before it's written, as many cells can be one long text, a factor's level
+    let cells = 0;
+    if ('columns' in table) for (const { name, values, labels } of table.columns) for (const texts of [[name], values, labels ?? []]) for (const text of texts) cells += text?.length ?? 0;
+    if (bytes + cells > maxBytes) take(cells);
     const json = JSON.stringify(table);
-    bytes += Buffer.byteLength(json);
-    if (bytes > maxBytes) throw new Error('its tables are more than the ' + maxBytes / 1_048_576 + ' MB they can be, as JSON. Save only those the paper shows');
+    take(Buffer.byteLength(json) + (found.length ? 1 : 0));
     found.push(json);
   };
   const walk = (one: RValue, at: (string | number)[], place: number, numbered = false): void => {
@@ -573,7 +627,7 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
     } else if ((one.type === 'list' && !inherits(one, 'gt_tbl') || one.type === 'pairlist') && (!classesOf(one).length || inherits(one, 'list', 'by'))) {
       const names = one.type === 'list' ? namesOf(one) : one.tags;
       one.values.forEach((item, i) => walk(item, [...at, names?.[i] || i + 1], i + 1, numbered || !names?.[i]));
-    } else if (isVector(one) || one.type === 'null' || one.type === 'symbol' || one.type === 'other' && ['function', 'environment', 'language', 'pointer'].includes(one.kind)) {
+    } else if (isVector(one) || one.type === 'null' || one.type === 'symbol' || one.type === 'other' && (['function', 'language', 'pointer'].includes(one.kind) || one.kind === 'environment' && !classesOf(one).length)) {
       add(at, place, numbered, () => { throw cannot('It isn\'t a data frame, a matrix or a model.'); }, true);
     } else {
       add(at, place, numbered, () => {
@@ -603,5 +657,10 @@ export function readRds(file: Uint8Array, part: 'values' | 'tables', { maxBytes,
   // Text in an encoding R may know
   if (read.unknownEncoding !== undefined) throw new NeedsR();
   const [{ value }] = read.objects;
-  return part === 'values' ? valuesOf(value, maxBytes) : tablesOf(value, maxBytes, maxCells);
+  try {
+    return part === 'values' ? valuesOf(value, maxBytes) : tablesOf(value, maxBytes, maxCells);
+  } catch (error) {
+    if (error instanceof RangeError) throw new Error('its lists are nested too deeply', { cause: error });
+    throw error;
+  }
 }

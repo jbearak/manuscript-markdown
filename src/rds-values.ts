@@ -14,7 +14,7 @@
 import { statSync } from 'fs';
 import { basename } from 'path';
 import type { EmbedResolver } from './embed-preprocess';
-import { MAX_EMBED_CELLS } from './html-table-parser';
+import { MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT } from './html-table-parser';
 import { tableNeedsR } from './rds-tables';
 
 /** Whether R may run: only where the user has said so, or gave the command
@@ -41,9 +41,10 @@ export const RDS_COMMAND = 'Choose Whether R Reads .rds Files';
 export type RdsPart = 'values' | 'tables';
 export interface RdsFile { path: string; part: RdsPart }
 
-/** An .rds file as JSON, read here from a file of `size` bytes, or in the
- *  file `file`, which R wrote, or why there's none, or none yet (`pending`) */
-export type RdsJson = { data: Uint8Array; size: number } | { file: string } | { message: string; pending?: true };
+/** An .rds file as JSON, read here, or in the file `file`, which R wrote, or
+ *  why there's none, or none yet (`pending`). What's read here has the .rds
+ *  file's own bytes in `size`, for what bounds a document's reads. */
+export type RdsJson = { data: Uint8Array; size: number } | { file: string } | { message: string; pending?: true; size?: number };
 
 /** The language server asks the extension to read an .rds file (RdsFile) */
 export const RDS_WANTED_NOTIFICATION = 'manuscriptMarkdown/rdsWanted';
@@ -85,7 +86,7 @@ function readHere(bytes: Uint8Array, path: string, part: RdsPart): RdsJson | 'ne
     read = { data: Buffer.from(readRds(bytes, part, { maxBytes: MAX_RDS_JSON_BYTES, maxCells: MAX_EMBED_CELLS })), size: bytes.byteLength };
   } catch (error) {
     const { message } = error as Error;
-    read = error instanceof NeedsR ? 'needs R' : { message: part === 'tables' ? message : 'Values file ' + basename(path) + ' wasn\'t read: ' + message + '.' };
+    read = error instanceof NeedsR ? 'needs R' : { message: part === 'tables' ? message : 'Values file ' + basename(path) + ' wasn\'t read: ' + message + '.', size: bytes.byteLength };
   }
   return parts[part] = read;
 }
@@ -93,14 +94,15 @@ function readHere(bytes: Uint8Array, path: string, part: RdsPart): RdsJson | 'ne
 /** The JSON of the .rds file at `path`, or why there's none: read here, or
  *  where it holds what only R can read, or is too large, what `rdsJson`
  *  gives, which R wrote. An embed's `sheet` names its table, as R isn't
- *  needed for a model it doesn't show. Undefined where the file isn't
- *  there. */
-export function rdsJsonOf(resolver: Pick<EmbedResolver, 'readFile' | 'rdsJson'>, path: string, part: RdsPart = 'values', sheet?: string): RdsJson | undefined {
+ *  needed for a model it doesn't show, and `left` is what its document may
+ *  still read. Undefined where the file isn't there. */
+export function rdsJsonOf(resolver: Pick<EmbedResolver, 'readFile' | 'rdsJson'>, path: string, part: RdsPart = 'values', sheet?: string, left = Infinity): RdsJson | undefined {
   let bytes: Uint8Array | null | undefined;
   try {
-    bytes = resolver.readFile(path, MAX_RDS_BYTES);
+    bytes = resolver.readFile(path, Math.min(MAX_RDS_BYTES, left));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EFBIG') throw error;
+    if (left < MAX_RDS_BYTES) return { message: TOO_MUCH_EMBED_INPUT };
   }
   if (bytes === null) return undefined;
   const read = bytes ? readHere(bytes, path, part) : 'needs R';
