@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><!-- Source of tracked-change-views.png, a screenshot of this page at 1200 CSS px wide and 2x. The text is the README's tracked-change example, and the editor and preview colors are those of VS Code's Light Modern theme. --><style>
+*{box-sizing:border-box;margin:0}body{width:1200px;font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;color:#3b3b3b}
+.stage{background:#dfe8cf;padding:32px;height:560px;position:relative}
+.win{position:absolute;background:#fff;border-radius:10px;box-shadow:0 6px 22px #3b4a2540,0 0 0 1px #0000001a;overflow:hidden}
+.bar{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;font-size:19px;font-weight:600;background:#ececec;color:#444}.bar span{font-weight:400;font-size:16px;opacity:.8}
+.word .bar{background:#e6edf8;color:#24477f}
+.editor{left:32px;top:32px;width:584px;height:290px}.preview{left:584px;top:62px;width:584px;height:260px}.word{left:130px;top:300px;width:940px;height:228px}
+.md{padding:22px 52px 22px 24px;font:19px/1.6 "Fira Code",Menlo,monospace;font-variant-ligatures:none}
+.h{color:#800000;font-weight:700}.p{color:#895503}.new{color:#587c0c}.md del{color:#ad0707}.q{background:#ebebeb}.q b{color:#000080}.q em{font-style:italic}.r{color:#800000}
+.pv{padding:22px 32px;font-size:23px;line-height:1.5}h1{font-size:33px;line-height:1.2}.pv h1{padding-bottom:10px;margin-bottom:16px;border-bottom:1px solid #ccc}
+.pv del{color:#c00;background:#cc00002b}.pv ins{color:#080;background:#0088001f;text-underline-offset:3px}
+.tip{position:absolute;left:276px;top:178px;background:#f8f8f8;border:1px solid #c8c8c8;border-radius:5px;box-shadow:0 2px 8px #0003;padding:8px 14px;font-size:18px;line-height:1.4}
+.in{display:grid;grid-template-columns:1fr 270px;height:180px}.page{padding:30px 40px;font-size:24px;line-height:1.5;color:#111}.page h1{margin-bottom:14px;font-size:31px}
+.page del,.page ins{color:#b3261e}.page ins{text-underline-offset:3px}.a{background:#ece2f7}aside{background:#f3f4f6;padding:78px 18px 0}
+.note{background:#fff;border:1px solid #d9d2e6;border-left:4px solid #7b4ab0;border-radius:6px;padding:11px 14px;font-size:18px;line-height:1.35}
+</style><div class=stage>
+<div class="win editor"><div class=bar>paper.md <span>Editor</span></div><div class=md><span class=h># Results</span><br><br>We counted <span class=p>{~~</span><del>18</del><span class=p>~&gt;</span><span class=new>24</span><span class=p>~~}</span> visits to the <span class=q><b><span class=r>{==</span>south garden<span class=r>==}</span></b><span class=r>{&gt;&gt;</span><em>Check the site name.</em><span class=r>&lt;&lt;}</span></span></div></div>
+<div class="win preview"><div class=bar>paper.md <span>Preview</span></div><div class=pv><h1>Results</h1>We counted <del>18</del><ins>24</ins> visits to the <span class=q>south garden</span></div><div class=tip>Check the site name.</div></div>
+<div class="win word"><div class=bar>paper.docx <span>Word</span></div><div class=in><div class=page><h1>Results</h1>We counted <del>18</del><ins>24</ins> visits to the <span class=a>south garden</span></div><aside><div class=note>Check the site name.</div></aside></div></div>
+</div>
