@@ -22,12 +22,12 @@ export interface SectionWords {
  *  added or deleted as a heading. */
 const AROUND_HEADING_RE = /^( {0,3})((?:\{(?:\+\+|--|==))+)(#{1,6} )/gm;
 
-/** A heading's text in Markdown as written: with its changes accepted, or as
- *  it was where that leaves none, as its words still count */
+/** A heading's text in Markdown as written: with its changes accepted, or its
+ *  deleted text where that leaves none, as its words still count */
 function writtenHeading(content: string): string {
-  // An opener whose change runs on past the heading is left
-  const text = acceptedText(content).replace(/^(?:\{(?:\+\+|--|==))+/, '');
-  return text.trim() ? text : content;
+  // An opener or closer of a change that runs on past the heading is left
+  const accepted = (text: string) => acceptedText(text).replace(/^(?:\{(?:\+\+|--|==))+|(?:(?:\+\+|--|==)\})+$/g, '');
+  return [accepted(content), accepted(content.replace(/\{--/g, '{++').replace(/--\}/g, '++}'))].find(text => text.trim()) ?? content;
 }
 
 /** The headings of `text`, with changes `accepted` or as written, each with

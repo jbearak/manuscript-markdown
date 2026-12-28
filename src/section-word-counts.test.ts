@@ -46,9 +46,10 @@ describe('sectionWordCounts', () => {
   });
 
   test('names a heading as written without its changes\' authors, comments or neighbors', () => {
-    const named = (written: string) => countSections(countedText(written, false), false).sections.map(section => section.heading);
+    const named = (written: string) => countSections(countedText(written, false), false).sections.flatMap(section => section.heading ?? []);
     for (const written of [
       '{++### New++}{@A}', '{++### ++}{++**New**++}', '{==## New==} {>>note<<}', '{++## ++}{++**N**ew++}', ' {++## New++}', '{--{++## New++}\n\ntext--}',
+      '{++text\n\n## New++}', '{--text\n\n## New--}', '{--## New--}{>>why<<}', '{--## New--}{@A} {>>why<<}', '## {--**New**--} {>>why<<}',
     ]) expect(named(written)).toEqual(['New']);
   });
 
