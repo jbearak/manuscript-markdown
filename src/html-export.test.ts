@@ -326,10 +326,23 @@ describe('a page made after Word export', () => {
     const source = '---\ncsl: chicago-author-date\n---\n\n![Map [@c]](absent.png){#fig-x}\n\n[@b] [@a]\n';
     const { citations } = await convertMdToDocx(source, { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
     expect(citations!.engine.registered).toEqual(['b', 'a']);
-    // Of a text of its own, so not with an engine an earlier test's page kept
-    const { document } = page(source, { bibtex: bibtex + '\n', citations });
+    const { document } = page(source, { bibtex, citations });
     expect([...document.querySelectorAll('.manuscript-markdown-citation')].map(citation => citation.textContent)).toEqual(['(Smith and Lee 2001c)', '(Smith and Lee 2001b)', '(Smith and Lee 2001a)']);
     expect([...document.querySelectorAll('.manuscript-markdown-bibliography-entry')].map(entry => entry.getAttribute('data-citekeys'))).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('a page made after Word export, in APA', () => {
+  // The bibliography has another Smith, an editor, whose name citeproc tells
+  // the author's from in a citation made after it, as a page makes them, and
+  // Word export doesn't
+  const bibtex = '@article{smith, author = {Smith, Ann}, title = {Cities}, journal = {J}, year = {2001}}\n'
+    + '@incollection{lee, author = {Lee, Carol}, title = {Births}, booktitle = {A handbook}, editor = {Smith, Robert}, publisher = {P}, year = {2004}}\n';
+  it.each(['', '\n![Map, after [@smith, p. 4]](absent.png){#fig-map}\n'])('names authors as one made alone%#', async caption => {
+    const source = '---\ncsl: apa\n---\n\nBirths fell [@smith], as elsewhere [@lee].\n' + caption;
+    const { citations } = await convertMdToDocx(source, { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
+    expect(citations!.engine.registered).toEqual(['smith', 'lee']);
+    expect(page(source, { bibtex, citations }).html).toBe(page(source, { bibtex }).html);
   });
 });
 

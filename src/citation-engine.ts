@@ -659,7 +659,9 @@ export interface ExportedCitations {
 
 /** `engine`, keeping what it renders while the same keys are registered, as
  *  Word export registers them again before the bibliography, for a page that
- *  shows the same citations */
+ *  shows the same citations. It makes the bibliography first, as a page does:
+ *  a citation made after it can have an author's initials, as in APA, to tell
+ *  them from an editor of that name in it. */
 export function keepingRendered(engine: CiteprocEngine): KeepingEngine {
   const clusters = new Map<string, string>();
   let bibliography: ReturnType<CiteprocEngine['makeBibliography']> | undefined;
@@ -673,7 +675,12 @@ export function keepingRendered(engine: CiteprocEngine): KeepingEngine {
       registered = [...ids];
       clusters.clear();
       bibliography = undefined;
-      return engine.updateItems(ids);
+      engine.updateItems(ids);
+      try {
+        bibliography = engine.makeBibliography();
+      } catch {
+        // Thrown again to whoever asks for it (see bibliographyShown)
+      }
     },
     makeBibliography() {
       return bibliography ??= engine.makeBibliography();
