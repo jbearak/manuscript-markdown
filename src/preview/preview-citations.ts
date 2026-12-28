@@ -15,6 +15,7 @@ import { LruCache } from '../lru-cache';
 import { isForeignNetworkPath } from '../network-path';
 import { readRegularFileSync } from '../regular-file';
 import { dirname, relative, sep } from 'path';
+import { isDeepStrictEqual } from 'util';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
@@ -161,26 +162,55 @@ function readCached(path: string): string | undefined {
   }
 }
 
-// The last .bib texts read, with their entries and each key's line
-const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> }>();
-// The engines made, by the .bib text, the style and the locale. Each render
-// registers its keys with one already made, which shows what a new one would
-// (see CiteprocEngine), and keeps what it rendered where they're the same.
-const engineCache = new Map<string, { engine?: CiteprocEngine }>();
+// The entries of the last .bib files read, and each key's line, by the
+// file's path, so a file read again has its old text's entries let go of
+const parsedCache = new LruCache<string, { text: string; entries: Map<string, BibtexEntry>; keyLines: Map<string, number> }>(CACHE_SIZE);
 
-// What each engine last rendered, for the keys registered with it, in their
+/** An engine, kept from one render of a document to the next: one that
+ *  registers the same keys shows what the last did, and one that registers
+ *  others what a new engine would (see CiteprocEngine). A reference manager
+ *  writes a .bib file whole when any entry in it changes, so an engine
+ *  outlives the file's text: it's kept while each entry it has read is the
+ *  same in the file's new text. */
+interface KeptEngine {
+  engine: CiteprocEngine;
+  /** All it has read of the .bib file: the entry of each key the document has
+   *  cited. The engine must read entries from here alone, or it could show
+   *  what the file no longer says. They're copies, as an entry's text is a
+   *  part of its file's, all of which would stay in memory with it. */
+  entries: Map<string, BibtexEntry>;
+  /** The file's entries, as last read, that these are the same as. Held
+   *  weakly, and not by a WeakRef, which keeps what it's made of until the
+   *  code running ends. */
+  sameIn: WeakSet<Map<string, BibtexEntry>>;
+  rendered: EngineRendered;
+}
+// The last engines used, by the document, the style and the locale. By the
+// document, so that of two papers that share a .bib file, each of whose
+// previews renders when it changes, neither registers its keys in place of
+// the other's.
+const engineCache = new LruCache<string, KeptEngine>(CACHE_SIZE);
+
+// What an engine last rendered, for the keys registered with it, in their
 // order (a numeric style numbers by it, and the set decides what citeproc
 // disambiguates): the bibliography and each citation's field, by what the
 // citation holds. An edit that changes no citation renders none again; one
 // that cites a new key renders all of them, as any may now read differently.
 // A popup's links, which look for files, are made on every render.
 interface EngineRendered {
-  keys: string;
+  /** The keys registered, none before the first render's */
+  keys?: string;
   bibliography?: Array<{ keys: string[]; html: string }>;
   fields: LruCache<string, { field: CitationShown; chars: number }>;
 }
-const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
 const MAX_FIELDS = 10_000;
+
+/** Nothing rendered yet, for `keys`. An engine survives edits, so this limits
+ *  the text of fields edited away too, as a few long fields can outweigh
+ *  thousands of short ones. */
+function nothingRendered(keys?: string): EngineRendered {
+  return { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) };
+}
 
 // How many times export's pre-scan has read a document, for tests
 let prescans = 0;
@@ -188,31 +218,19 @@ export function previewCitationPrescans(): number {
   return prescans;
 }
 
-/** What tells one citation's field from another's */
-function clusterKey(cluster: CitationCluster): string {
-  return JSON.stringify([cluster.keys, cluster.modifiers, !!cluster.afterSpace]);
+/** What tells one citation's field from another's, its missing keys too: a
+ *  .bib file may gain or lose the entry of one export doesn't register, whose
+ *  coming or going changes no key registered */
+function clusterKey(cluster: CitationCluster, entries: Map<string, BibtexEntry>): string {
+  return JSON.stringify([cluster.keys, cluster.modifiers, !!cluster.afterSpace, cluster.keys?.filter(key => !entries.has(key))]);
 }
 
-function remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
-  const cached = cache.get(key);
-  if (cached !== undefined) {
-    // Last used last
-    cache.delete(key);
-    cache.set(key, cached);
-    return cached;
-  }
-  const made = make();
-  cache.set(key, made);
-  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
-  return made;
+/** How many .bib files' texts and entries, and engines, the preview keeps, for tests */
+export function previewCitationCacheSizes(): { files: number; parsed: number; engines: number } {
+  return { files: fileCache.size, parsed: parsedCache.size, engines: engineCache.size };
 }
 
-/** How many .bib texts and engines the preview keeps, for tests */
-export function previewCitationCacheSizes(): { files: number; engines: number } {
-  return { files: fileCache.size, engines: engineCache.size };
-}
-
-/** Forget what was read and made, as when a .bib or .csl file changes */
+/** Forget what was read and made */
 export function clearPreviewCitationCaches(): void {
   fileCache.clear();
   parsedCache.clear();
@@ -220,22 +238,63 @@ export function clearPreviewCitationCaches(): void {
   forgetStyleFiles();
 }
 
-function parsedBibliography(text: string): { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> } {
-  return remember(parsedCache, text, () => {
-    const { parsed, ranges } = parseBibtexWithRaw(text);
-    const keyLines = new Map<string, number>();
-    let line = 1;
-    let at = 0;
-    // The ranges are in the text's order, so each line count goes on from the last
-    for (const range of [...ranges].sort((a, b) => a.keyStart - b.keyStart)) {
-      for (; at < range.keyStart; at++) {
-        if (text[at] === '\n' || (text[at] === '\r' && text[at + 1] !== '\n')) line++;
-      }
-      // The last, whose entry the parser keeps
-      keyLines.set(range.key, line);
+/** Forget what was read of the file at `path`, a .bib or .csl file that was
+ *  changed, made or deleted. An engine checks what it has read of a .bib
+ *  file itself (see KeptEngine), but of a .csl file only its time and size,
+ *  which a change can leave as they were. */
+export function previewCitationFileChanged(path: string): void {
+  if (!/\.bib$/i.test(path)) return clearPreviewCitationCaches();
+  fileCache.clear();
+  parsedCache.clear();
+}
+
+function parsedBibliography({ path, text }: PreviewBibliographyFile): { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> } {
+  const cached = parsedCache.get(path);
+  if (cached?.text === text) return cached;
+  const { parsed, ranges } = parseBibtexWithRaw(text);
+  const keyLines = new Map<string, number>();
+  let line = 1;
+  let at = 0;
+  // The ranges are in the text's order, so each line count goes on from the last
+  for (const range of [...ranges].sort((a, b) => a.keyStart - b.keyStart)) {
+    for (; at < range.keyStart; at++) {
+      if (text[at] === '\n' || (text[at] === '\r' && text[at + 1] !== '\n')) line++;
     }
-    return { entries: parsed, keyLines };
-  });
+    // The last, whose entry the parser keeps
+    keyLines.set(range.key, line);
+  }
+  const made = { text, entries: parsed, keyLines };
+  parsedCache.set(path, made);
+  return made;
+}
+
+/** The engine kept by `key`, where each entry it has read is the same in
+ *  `entries`, the .bib file's, as text, as TeX and as written, or else one
+ *  `make` makes of the entries it's given. None where it makes none, as of a
+ *  style not found, which the next render looks for again. */
+function keptEngine(key: string, entries: Map<string, BibtexEntry>, make: (read: Map<string, BibtexEntry>) => CiteprocEngine | undefined): KeptEngine | undefined {
+  const kept = engineCache.get(key);
+  if (kept?.sameIn.has(entries)) return kept;
+  const sameIn = new WeakSet([entries]);
+  if (kept && [...kept.entries].every(([key, entry]) => isDeepStrictEqual(entry, entries.get(key)))) {
+    kept.sameIn = sameIn;
+    return kept;
+  }
+  engineCache.delete(key);
+  const read = new Map<string, BibtexEntry>();
+  const engine = make(read);
+  if (!engine) return undefined;
+  const made = { engine, entries: read, sameIn, rendered: nothingRendered() };
+  engineCache.set(key, made);
+  return made;
+}
+
+/** Give `kept` the entries of `keys`, before its engine is asked for one */
+function readEntries(kept: KeptEngine, keys: string[], entries: Map<string, BibtexEntry>): void {
+  for (const key of keys) {
+    const entry = kept.entries.has(key) ? undefined : entries.get(key);
+    if (entry) kept.entries.set(key, structuredClone(entry));
+  }
 }
 
 /** `path` as an href from `fromDir`: each segment URI-encoded, joined by / */
@@ -270,7 +329,7 @@ export function previewCitations(
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
   // Without each key's line, which only a popup shows
   const { entries, keyLines } = file && options.entries ? { entries: options.entries, keyLines: new Map<string, number>() }
-    : file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
+    : file ? parsedBibliography(file) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
   // As export: a style only where there's a .bib file, APA where the
   // frontmatter names none and it has entries
   const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
@@ -292,46 +351,38 @@ export function previewCitations(
   // The engine, which reads the style, made when a citation of an entry first
   // needs it: a document that cites none, as one whose only @ is an email
   // address's, makes none
-  let engine: CiteprocEngine | undefined;
-  let engineMade = false;
-  const makeEngine = (): CiteprocEngine | undefined => {
-    if (engineMade) return engine;
-    engineMade = true;
-    if (!file || !styleName) return undefined;
-    const sourceDir = docPath ? dirname(docPath) : undefined;
-    const lookup = { sourceDir, cslCacheDir: options.cslCacheDir };
+  let engineKey: string | undefined;
+  let noEngine = !file || !styleName;
+  // Looked for again at each citation, as another render, of a .bib file
+  // changed since, may have put another in its place
+  const documentEngine = (): KeptEngine | undefined => {
+    if (noEngine) return undefined;
+    const lookup = { sourceDir: docPath ? dirname(docPath) : undefined, cslCacheDir: options.cslCacheDir };
     // With the style file's revision, as one outside the workspace, which
     // the extension doesn't watch, may change
-    const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? '', citationStyleRevision(styleName, lookup)].join('\0');
-    engine = remember(engineCache, key,
-      () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, lookup, []).engine })).engine;
-    // A style not found is looked for again on the next render, as it may be there by then
-    if (!engine) engineCache.delete(key);
-    return engine;
+    engineKey ??= [docPath ?? '', styleName, metadata.locale ?? '', options.cslCacheDir ?? '', citationStyleRevision(styleName!, lookup)].join('\0');
+    const kept = keptEngine(engineKey, entries, read => createCitationEngineLocal(read, styleName!, metadata.locale, lookup, []).engine);
+    noEngine = !kept;
+    return kept;
   };
-  // The engine with this document's keys registered: again where it, which
-  // may be one made before, or another document's, last had other keys
+  // The engine with this document's keys registered: again where the render
+  // before had other keys
   let registered: string | undefined;
-  const registeredEngine = (): CiteprocEngine | undefined => {
-    const made = makeEngine();
-    if (made) {
-      const keys = registered ??= JSON.stringify(scan().citedKeys);
-      if (renderedCache.get(made)?.keys !== keys) {
-        made.updateItems(scan().citedKeys);
-        // An engine survives edits. Limit the text of fields edited away
-        // too, as a few long fields can outweigh thousands of short ones.
-        renderedCache.set(made, { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) });
-      }
+  const registeredEngine = (): KeptEngine | undefined => {
+    const kept = documentEngine();
+    if (kept && kept.rendered.keys !== (registered ??= JSON.stringify(scan().citedKeys))) {
+      readEntries(kept, scan().citedKeys, entries);
+      kept.engine.updateItems(scan().citedKeys);
+      kept.rendered = nothingRendered(registered);
     }
-    return made;
+    return kept;
   };
   let shown: { bibliography: Array<{ keys: string[]; html: string }>; entryHtml: Map<string, string> } | undefined;
   const bibliographyMade = () => {
     if (shown) return shown;
-    const bibliographyEngine = scan().citedKeys.length > 0 ? registeredEngine() : undefined;
-    const rendered = bibliographyEngine && renderedCache.get(bibliographyEngine);
-    const bibliography = rendered
-      ? rendered.bibliography ??= bibliographyShown(bibliographyEngine) ?? []
+    const kept = scan().citedKeys.length > 0 ? registeredEngine() : undefined;
+    const bibliography = kept
+      ? kept.rendered.bibliography ??= bibliographyShown(kept.engine) ?? []
       : [];
     const entryHtml = new Map<string, string>();
     for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
@@ -339,20 +390,23 @@ export function previewCitations(
   };
   const clusterShown = (cluster: CitationCluster): CitationShown => {
     // The engine only for an entry the .bib file has, as it is made on first use
-    const clusterEngine = cluster.keys?.some(key => entries.has(key)) ? registeredEngine() : undefined;
-    const rendered = clusterEngine && renderedCache.get(clusterEngine);
-    if (!rendered) return citationShown(cluster, entries, clusterEngine);
-    const key = clusterKey(cluster);
+    const kept = cluster.keys?.some(key => entries.has(key)) ? registeredEngine() : undefined;
+    if (!kept) return citationShown(cluster, entries);
+    const { rendered } = kept;
+    const key = clusterKey(cluster, entries);
     const cached = rendered.fields.get(key);
     if (cached) return cached.field;
-    const field = citationShown(cluster, entries, clusterEngine);
+    // Its entries too, as export may not have registered them. And the field
+    // keeps the entries it's given in memory, so not the file's.
+    readEntries(kept, cluster.keys!, entries);
+    const field = citationShown(cluster, kept.entries, kept.engine);
     const chars = key.length + (field.fieldHtml?.length ?? 0) + (field.missingText?.length ?? 0);
     if (chars <= MAX_DOCUMENT_CITATION_TEXT) rendered.fields.set(key, { field, chars });
     return field;
   };
   return {
     entries,
-    get engine() { return registeredEngine(); },
+    get engine() { return registeredEngine()?.engine; },
     bibPath: file?.path,
     bibHref: file && docPath ? fileHref(dirname(docPath), file.path, options.bibliographyActions) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
