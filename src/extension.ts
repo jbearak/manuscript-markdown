@@ -19,11 +19,11 @@ import { getRevealLabel } from './lsp/citekey-language';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
-import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
+import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
-import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, SCRIPT_GLOB } from './values';
+import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
 import { paperRdsFiles } from './value-sections';
 import { createRdsReader, rdsAccessOf, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsFile, type RdsRead } from './rds-values';
 import * as fs from 'fs';
@@ -1414,9 +1414,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 	// The documents previews show, by their paths: many a folder has a README.md
 	const papers = new NamedFiles();
-	// Whether nothing has rendered since a refresh was asked for, which VS Code
-	// can drop (see NamedFiles): what the change names isn't known then, so any asks again
-	let unrendered = false;
+	const keepsRefresh = previewKeepsRefresh(vscode.version);
 	// VS Code already refreshes a preview when its own open document changes.
 	// Refresh the previews when any other file they may show does, but for no
 	// more, as each refresh renders and loads every preview whole, and an
@@ -1424,21 +1422,29 @@ export function activate(context: vscode.ExtensionContext) {
 	// that a preview names, as a file of one kind may be named as another: a
 	// .bib file by a from=, or a .md file that a .bib file links to.
 	const fileChanged = (uri: vscode.Uri, how: 'changed' | 'created' | 'deleted') => {
-		const file = uri.fsPath, markdown = MARKDOWN_FILE_RE.test(file);
+		const file = uri.fsPath, byName = NAMED_BY_NAME_RE.test(file);
+		// Its own preview's, unless it's a section too, which one saved as
+		// index.md isn't for including another
+		const open = how === 'changed' && MARKDOWN_FILE_RE.test(file) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === file);
+		const wasRead = embedFiles.invalidate(file);
 		wordCountController.sectionChanged(file, true);
 		// Export keeps the styles it downloaded, whichever a preview shows
 		if (CITATION_FILE_RE.test(file)) forgetStyleFiles();
-		// An open document may be a section too, but one saved as index.md isn't
-		// for including another
-		const open = how === 'changed' && markdown && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === file);
-		const shown = namedFiles.like(file, open || !NAMED_BY_NAME_RE.test(file));
-		if (!unrendered && !shown.length && !namedFiles.full && (open || !papers.like(file, true).length
-			// Nor has a preview restored without its document rendered it
-			&& !(how === 'created' && markdown && previewTabNames(uri.path)))) return;
-		for (const path of [file, ...shown]) embedFiles.invalidate(path);
-		// Kept for the time and size of each file, which a change can leave as they were
-		if (shown.length && [file, ...shown].some(path => CITATION_FILE_RE.test(path))) clearPreviewCitationCaches();
-		unrendered = true;
+		const shown = keepsRefresh ? namedFiles.like(file, open || !byName) : [];
+		const asks = keepsRefresh
+			? shown.length > 0 || namedFiles.full || !open && papers.like(file, true).length > 0
+				// A preview restored without its document has rendered none
+				|| how === 'created' && previewTabNames(uri.path)
+			// VS Code may drop this one, and what the change names would be missed,
+			// so any table, text or .bib file asks, whether a preview shows it or not
+			: wasRead || readsDependency(file) || byName && !open;
+		if (!asks) return;
+		for (const path of shown) {
+			// The render names it again, wherever it leads by then
+			namedFiles.forget(path);
+			embedFiles.invalidate(path);
+		}
+		if ([file, ...shown].some(path => CITATION_FILE_RE.test(path))) clearPreviewCitationCaches();
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	for (const watcher of [
@@ -1488,7 +1494,6 @@ export function activate(context: vscode.ExtensionContext) {
 			// Of documents with the same text, the one the preview latched onto.
 			// An explicit markdown.showPreview can render either language.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
-				unrendered = false;
 				// The one being rendered is open, if no longer in an editor
 				for (const { uri } of vscode.workspace.textDocuments) if (MARKDOWN_FILE_RE.test(uri.fsPath)) papers.add(uri.fsPath, uri.fsPath);
 				const active = vscode.window.activeTextEditor?.document;

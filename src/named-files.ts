@@ -9,16 +9,13 @@
 // costs a render where comparing paths could miss a change. Where a name is
 // common to many files that nothing shows, as README.md and results.json
 // are, only one that a link leads to is compared so (see `byPath`).
-import { lstatSync, readlinkSync, realpathSync, type Stats } from 'fs';
-import { basename, dirname, isAbsolute, join, sep } from 'path';
+import { lstatSync, readlinkSync, realpathSync } from 'fs';
+import { basename, dirname, isAbsolute, join, normalize, sep } from 'path';
 import { isForeignNetworkPath } from './network-path';
 
 /** One spelling for all that a disk that ignores case, or a letter's
  *  Unicode form, takes for the same */
 const folded = (path: string): string => path.normalize('NFD').toLowerCase().toUpperCase();
-
-/** What parts a path's folders */
-const SEPARATOR = sep === '/' ? /\// : /[\\/]/;
 
 interface Known {
   /** The path, folded */
@@ -29,19 +26,14 @@ interface Known {
   names: Set<string>;
   /** Whether a link leads there, so a change may come under another path */
   linked: boolean;
-  /** What tells a file with hard links, whose other names can't be known, from others */
-  id?: string;
-}
-
-/** What a file's hard links share, where it has more than one */
-function hardLinkId(stat: Stats): string | undefined {
-  return stat.isFile() && stat.nlink > 1 ? stat.dev + ':' + stat.ino : undefined;
+  /** What a file with hard links, whose other names can't be known, shares with them, else '' */
+  id: string;
 }
 
 function look(file: string): Known {
-  const path = folded(file), names = new Set(path.split(SEPARATOR));
-  const leadsTo = (to: string) => folded(to).split(SEPARATOR).forEach(name => names.add(name));
-  let id: string | undefined, linked = true;
+  const path = folded(file), names = new Set(path.split(sep));
+  const leadsTo = (to: string) => folded(normalize(to)).split(sep).forEach(name => names.add(name));
+  let id = '', linked = true;
   try {
     const real = join(realpathSync.native(dirname(file)), basename(file));
     linked = folded(real) !== path;
@@ -49,7 +41,7 @@ function look(file: string): Known {
     // As many links as systems follow
     for (let at = file, links = 0; links <= 40 && !isForeignNetworkPath(at, file); links++) {
       const stat = lstatSync(at);
-      id = hardLinkId(stat);
+      if (stat.isFile() && stat.nlink > 1) id = stat.dev + ':' + stat.ino;
       if (!stat.isSymbolicLink()) break;
       linked = true;
       const target = readlinkSync(at);
@@ -61,11 +53,7 @@ function look(file: string): Known {
   return { path, names, linked, id };
 }
 
-/** The files documents name, there or not, each kept for the session. One no
- *  longer named costs a render when a file of its name changes. Forgetting
- *  one as it changes, for the render that follows to name again, would miss
- *  every later change where none does: to 1.144, VS Code drops a refresh asked
- *  for while it waits to look at a saved document, which then hasn't changed. */
+/** The files documents name, there or not */
 export class NamedFiles {
   // What's known of each once a change asks, so a render looks at no disk for it
   private readonly files = new Map<string, Known | undefined>();
@@ -82,27 +70,28 @@ export class NamedFiles {
     else this.full = true;
   }
 
-  /** The file at `path` was read again or changed, so may lead elsewhere than it did */
+  /** The file at `path` was read again, so may lead elsewhere than it did */
   lookAgain(path: string): void {
     if (this.files.has(path)) this.files.set(path, undefined);
+  }
+
+  /** No longer name the file at `path`, until a document does again */
+  forget(path: string): void {
+    this.files.delete(path);
   }
 
   /** Those that a change to the file or folder at `changed` may be to; with
    *  `byPath`, none of its name elsewhere, unless a link leads there */
   like(changed: string, byPath = false): string[] {
     const path = folded(changed), name = folded(basename(changed));
-    let id: string | undefined | null = null;
-    const changedId = () => {
-      if (id === null) try { id = hardLinkId(lstatSync(changed)); } catch { id = undefined; }
-      return id;
-    };
+    // Looked at only for a file with hard links
+    let id: string | undefined;
     return [...this.files.keys()].filter(file => {
       let known = this.files.get(file);
       if (!known) this.files.set(file, known = look(file));
-      const itself = known.path === path || known.path.startsWith(path + sep);
-      if (!itself && !((known.linked || !byPath) && known.names.has(name)) && !(known.id && known.id === changedId())) return false;
-      if (itself || known.linked) this.lookAgain(file);
-      return true;
+      return known.path === path || known.path.startsWith(path + sep)
+        || (known.linked || !byPath) && known.names.has(name)
+        || known.id !== '' && known.id === (id ??= look(changed).id);
     });
   }
 }

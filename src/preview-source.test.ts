@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
+import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
 
 describe('isMarkdownPreviewViewType', () => {
   it('accepts the preview viewType with or without VS Code\'s prefix', () => {
@@ -66,5 +66,12 @@ describe('pollFor', () => {
 
   it('gives undefined once the time is up', async () => {
     expect(await pollFor(async () => undefined, 20, 5)).toBeUndefined();
+  });
+});
+
+describe('previewKeepsRefresh', () => {
+  it('is so from VS Code 1.145, and of no version that can\'t be read', () => {
+    for (const version of ['1.145.0', '1.151.1', '1.146.0-insider', '1.200.3', '2.0.0']) expect(previewKeepsRefresh(version), version).toBe(true);
+    for (const version of ['1.144.2', '1.103.2', '1.99.3', '0.200.0', '', 'x', '1']) expect(previewKeepsRefresh(version), version).toBe(false);
   });
 });
