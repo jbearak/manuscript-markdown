@@ -32,10 +32,11 @@ import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from '
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
 import { splitCriticMarkupInMath } from './critic-math';
+import { BIB_DATA_PREFIX, cutBibData } from './stored-bib-data';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
-import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
+import { BibtexReader, escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
@@ -3114,10 +3115,23 @@ const customPropsByZip = new WeakMap<JSZip, Promise<XmlNode[] | null>>();
 function readCustomPropsXml(zip: JSZip): Promise<XmlNode[] | null> {
   let parsed = customPropsByZip.get(zip);
   if (!parsed) {
-    parsed = readZipXml(zip, 'docProps/custom.xml');
+    parsed = parseCustomProps(zip);
     customPropsByZip.set(zip, parsed);
   }
   return parsed;
+}
+
+async function parseCustomProps(zip: JSZip): Promise<XmlNode[] | null> {
+  const path = 'docProps/custom.xml';
+  const text = await readZipText(zip, path);
+  if (text === undefined) return null;
+  const cut = cutBibData(text);
+  if (!cut) return partNodes(zip, path, text);
+  // As one chunk in place of thousands, which every reader would walk
+  return [...await partNodes(zip, path, cut.rest), {
+    property: [{ 'vt:lpwstr': [{ '#text': cut.bibtex }] }],
+    ':@': { '@_name': BIB_DATA_PREFIX + '1' },
+  }];
 }
 
 // Export has to name an author even for plain CriticMarkup. Remove only
@@ -3146,7 +3160,11 @@ async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> 
 
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const text = await readZipText(zip, path);
-  if (text === undefined) { return null; }
+  return text === undefined ? null : partNodes(zip, path, text);
+}
+
+/** The nodes of the part at `path`, whose text is `text` */
+async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNode[]> {
   // Each reference to a character, as &#x25CF; for a bullet, which other
   // tools than Word write, read as that character, and an attribute's white
   // space as XML reads it (see xmlParser), and each equation's tracked
@@ -5717,7 +5735,7 @@ export async function extractBibKeyOrder(data: Uint8Array | JSZip): Promise<stri
 
 /** Layer 1: read full .bib text from chunked MANUSCRIPT_BIB_DATA_* custom props. */
 export async function extractBibData(data: Uint8Array | JSZip): Promise<string | null> {
-  const text = await extractChunkedCustomProp(data, 'MANUSCRIPT_BIB_DATA_');
+  const text = await extractChunkedCustomProp(data, BIB_DATA_PREFIX);
   if (!text) return null;
   return text.trim().length > 0 ? text : null;
 }
@@ -23617,11 +23635,13 @@ async function convertDocxWith(
   // The inputs extractDocumentContent reads the body with, which export's
   // read-back of its own document reads with too
   const { zoteroCitations, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
-  const storedEntries = storedBibData ? parseBibtex(storedBibData) : undefined;
+  const bibtexReader = new BibtexReader();
+  const storedEntries = storedBibData ? bibtexReader.parse(storedBibData) : undefined;
   const storedKeys = new Set(storedEntries?.keys() ?? []);
   const storedKeyByUri = new Map<string, string>();
   for (const [key, entry] of storedEntries ?? []) {
-    const uri = entry.fields.get('zotero-uri');
+    // Not from `fields`, which decodes every field of each entry
+    const uri = entry.zoteroUri;
     if (uri && !storedKeyByUri.has(uri)) storedKeyByUri.set(uri, key);
   }
   const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
@@ -23940,7 +23960,7 @@ async function convertDocxWith(
     citationKeys: new Set([
       ...keyMap.values(),
       ...storedKeys,
-      ...options?.existingBibtex ? parseBibtex(options.existingBibtex).keys() : [],
+      ...options?.existingBibtex ? bibtexReader.parse(options.existingBibtex).keys() : [],
     ]),
     alwaysUseCommentIds: options?.alwaysUseCommentIds,
     pipeTableMaxLineWidth: resolvedPipeTableMaxLineWidth,
@@ -24204,7 +24224,7 @@ async function convertDocxWith(
   // Post-processing: merge with on-disk .bib — preserves all existing entries/fields.
   // Length check is a fast-path skip; mergeBibtex handles whitespace-only gracefully.
   if (options?.existingBibtex && options.existingBibtex.length > 0) {
-    bibtex = mergeBibtex(options.existingBibtex, bibtex);
+    bibtex = mergeBibtex(options.existingBibtex, bibtex, bibtexReader);
   }
 
   // Extract image binaries from the ZIP

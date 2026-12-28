@@ -2,6 +2,7 @@
 // Call the server's handlers directly so an edit can land at a specific await.
 import { test, expect, mock, afterAll, spyOn } from 'bun:test';
 import * as engine from '../src/citation-engine';
+import * as parser from '../src/bibtex-parser';
 import * as orientation from '../src/orientation-scan';
 import * as tables from '../src/table-number-format';
 import * as crossrefs from '../src/lsp/crossref-language';
@@ -274,10 +275,10 @@ test('large completion lists narrow to keys past the first page, including unsav
 });
 
 test('narrow completions reuse both open bibliographies without rescanning their keys', async () => {
-	const parse = citekeys.parseBibDataFromText;
+	const dataOf = citekeys.bibDataOf;
 	let reads = 0;
-	const spy = spyOn(citekeys, 'parseBibDataFromText').mockImplementation((path, text) => {
-		const data = parse(path, text);
+	const spy = spyOn(citekeys, 'bibDataOf').mockImplementation((...read) => {
+		const data = dataOf(...read);
 		for (const [key, entry] of data.entries) {
 			Object.defineProperty(entry, 'key', { get() { reads++; return key; } });
 		}
@@ -306,6 +307,68 @@ test('narrow completions reuse both open bibliographies without rescanning their
 	}
 });
 
+test('an edit to an open bibliography is read once for its checks and every request, and only the entry it changes', async () => {
+	const uri = pathToFileURL(join(directory, 'edited.bib')).href;
+	const textDocument = { uri };
+	let text = Array.from({ length: 200 }, (_, i) => '@book{key' + i + ',\n  title = {{Title}},\n  author = {Doe, J' + i + '},\n  year = 2020,\n  abstract = {Text}\n}\n').join('');
+	const whole = spyOn(parser, 'parseBibtexWithRaw');
+	const read = spyOn(parser, 'rereadBibtex');
+	const names = spyOn(engine, 'entryNames');
+	// Once for each field decoded, and for each name an entry shows
+	const decoded = spyOn(String.prototype, 'normalize');
+	const outline = () => handlers.onDocumentSymbol({ textDocument });
+	const checked = async () => { while (server._validationTimers.has(uri)) await Bun.sleep(10); };
+	let version = 1;
+	/** Replaces `find` with `put`, each as one change of a didChange */
+	const change = async (...edits: Array<[string, string]>) => {
+		const contentChanges = edits.map(([find, put]) => {
+			const from = TextDocument.create(uri, 'bibtex', 0, text);
+			const at = text.indexOf(find);
+			text = text.slice(0, at) + put + text.slice(at + find.length);
+			return { range: { start: from.positionAt(at), end: from.positionAt(at + find.length) }, text: put };
+		});
+		whole.mockClear();
+		read.mockClear();
+		names.mockClear();
+		decoded.mockClear();
+		handlers.onDidChangeTextDocument({ textDocument: { uri, version: ++version }, contentChanges });
+		handlers.change({ document: { uri, languageId: 'bibtex', version } });
+		return outline();
+	};
+	const lastKeyWarnings = () => sent.findLast(event => event.uri === uri)!.diagnostics.map(d => [d.message.slice(0, 30), d.range]);
+	try {
+		handlers.onDidOpenTextDocument({ textDocument: { uri, version: 1, languageId: 'bibtex', text } });
+		expect(await outline()).toHaveLength(200);
+		expect(whole).not.toHaveBeenCalled();
+		expect(read).toHaveBeenCalledTimes(1);
+		for (const [edits, details] of [
+			[[['J100}', 'Jane}']], 1],
+			[[['key7,', 'key;7,'], ['key9,', 'key9,\n  title = {Again},']], 3],
+			[[['@book{key50,', '@book{open,\n  title = {\n@book{key50,']], 1],
+			[[['title = {\n', 'title = {}}\n']], 1],
+		] as Array<[Array<[string, string]>, number]>) {
+			const after = await change(...edits);
+			await checked();
+			expect(whole).not.toHaveBeenCalled();
+			expect(read).toHaveBeenCalledTimes(1);
+			expect(names.mock.calls.length).toBeLessThanOrEqual(details);
+			// Its author and year, not its title or abstract
+			expect(decoded.mock.calls.length).toBeLessThanOrEqual(2 * details);
+			// And as a document opened with that text shows
+			const fresh = { uri: pathToFileURL(join(directory, 'fresh' + version + '.bib')).href };
+			handlers.onDidOpenTextDocument({ textDocument: { ...fresh, version: 1, languageId: 'bibtex', text } });
+			expect(after).toEqual(await handlers.onDocumentSymbol({ textDocument: fresh }));
+			expect(lastKeyWarnings()).toEqual(sent.findLast(event => event.uri === fresh.uri)!.diagnostics.map(d => [d.message.slice(0, 30), d.range]));
+			handlers.onDidCloseTextDocument({ textDocument: fresh });
+		}
+		expect(lastKeyWarnings().map(([message]) => message)).toEqual(['Citation key "key;7" can\'t be ', 'Entry "key9" gives the field "']);
+	} finally {
+		for (const spy of [whole, read, names, decoded]) spy.mockRestore();
+		handlers.onDidCloseTextDocument({ textDocument });
+		handlers.onShutdown();
+	}
+});
+
 test('the outline reuses completion details until the bibliography changes', async () => {
 	const file = 'details.bib';
 	const path = join(directory, file);
@@ -323,6 +386,23 @@ test('the outline reuses completion details until the bibliography changes', asy
 		expect(names).toHaveBeenCalledTimes(2);
 	} finally {
 		names.mockRestore();
+	}
+});
+
+test('the outline looks once for the credit of an entry that has none', async () => {
+	const textDocument = { uri: pathToFileURL(join(directory, 'no-credit.bib')).href };
+	const looks = spyOn(parser, 'bibtexEntryWith');
+	try {
+		handlers.onDidOpenTextDocument({ textDocument: { ...textDocument, version: 1, languageId: 'bibtex', text: '@misc{key, title={One}}\n'.repeat(20) + '@misc{other, title={Two}}' } });
+		for (let i = 0; i < 2; i++) {
+			const outline = await handlers.onDocumentSymbol({ textDocument });
+			expect(outline.map((s: lsp.DocumentSymbol) => s.detail)).toEqual(Array(21).fill(undefined));
+		}
+		// The repeated key's last entry, and the other
+		expect(looks).toHaveBeenCalledTimes(2);
+	} finally {
+		looks.mockRestore();
+		handlers.onDidCloseTextDocument({ textDocument });
 	}
 });
 
@@ -694,6 +774,42 @@ test('a paper is checked again where a section changed as it was read, not where
 		looks.mockRestore();
 	} finally {
 		clock.mockRestore();
+		paper.close();
+	}
+});
+
+test('checks asked for while a slow drive is read add one read more, not one each', async () => {
+	const paper = await openPaper('backlog', ['a.md', 'b.md'], '@tbl-a');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('a'));
+	writeFileSync(at('b.md'), 'B\n');
+	const b = paper.open('b.md', 'B\n');
+	const { stat } = promises;
+	let answer = () => {};
+	const waiting = new Promise<void>(resolve => { answer = resolve; });
+	const slow = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+		await waiting;
+		return stat(path);
+	}) as never);
+	// Not those of the check of each include, whose file it looks for too
+	const { SectionFiles } = await import('../src/section-files');
+	const looks = spyOn(SectionFiles.prototype as unknown as { look(path: string): Promise<void> }, 'look');
+	try {
+		const checks = [paper.check()];
+		// As someone types in a section, stopping now and then
+		for (let n = 0; n < 6; n++) {
+			TextDocument.update(b, [{ text: b.getText() + 'x' }], b.version + 1);
+			handlers.change({ document: b });
+			checks.push(paper.check());
+			await Bun.sleep(2);
+		}
+		answer();
+		await Promise.all(checks);
+		expect(looks.mock.calls.filter(([path]) => path === at('a.md'))).toHaveLength(2);
+		expect(paper.unknown()).toEqual([]);
+	} finally {
+		slow.mockRestore();
+		looks.mockRestore();
 		paper.close();
 	}
 });

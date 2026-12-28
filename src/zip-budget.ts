@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import * as zlib from 'zlib';
+import { stopInflating, useNativeDeflate } from './native-deflate';
 import { releaseBytes } from './release-bytes';
 
 /** How many bytes an archive's parts may inflate to: `total` for all of
@@ -41,8 +42,11 @@ interface InternalStream {
   pause(): InternalStream;
 }
 
+const tooLarge = (file: JSZip.JSZipObject) => new Error('"' + file.name + '" is too large once decompressed');
+
 /** Inflates `file` and drops what it gets, rejecting as soon as it passes
- *  `limit` bytes; resolves with how many it got */
+ *  `limit` bytes; resolves with how many it got. It gets at most 64 MB at a
+ *  time, whatever size the archive declares (see native-deflate.ts) */
 function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
   return new Promise((resolve, reject) => {
     let size = 0, done = false;
@@ -54,13 +58,25 @@ function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
         if (size > limit) {
           done = true;
           stream.pause();
-          reject(new Error('"' + file.name + '" is too large once decompressed'));
+          stopInflating();
+          reject(tooLarge(file));
         }
       })
       .on('error', e => { if (!done) { done = true; reject(e); } })
       .on('end', () => { if (!done) { done = true; resolve(size); } })
       .resume();
   });
+}
+
+/** Has `file.async` run `count` before its first read, and each read wait
+ *  for it, or reject where it does */
+function countWhenRead(file: JSZip.JSZipObject, count: () => Promise<void>): void {
+  const read = file.async.bind(file);
+  let counted: Promise<void> | undefined;
+  file.async = async (type, onUpdate) => {
+    await (counted ??= count());
+    return read(type, onUpdate);
+  };
 }
 
 /** The most parts an archive loadZipWithinBudget loads may have. JSZip
@@ -88,17 +104,30 @@ function centralHeadersPast(data: Uint8Array, max: number): boolean {
  * memory once read whole. The sizes an archive declares can lie, so this
  * counts the bytes inflation gives. Reads after this inflate the same bytes
  * again, so they stay within the budget.
+ *
+ * With `binaryWhenRead`, a part not read as text (see readsAsText), as a
+ * picture, is inflated and counted so when its `async` first reads it, which
+ * rejects past the budget, and not at all where nothing does. For a caller
+ * that reads few of them or none, by `async` alone.
  */
-export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = DEFAULT_ZIP_BUDGET): Promise<JSZip> {
+export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = DEFAULT_ZIP_BUDGET, { binaryWhenRead = false } = {}): Promise<JSZip> {
   if (centralHeadersPast(data, MAX_ZIP_ENTRIES)) {
     throw new Error('The document has more than ' + MAX_ZIP_ENTRIES + ' parts');
   }
+  useNativeDeflate();
   const zip = await JSZip.loadAsync(data);
   let left = budget.total, textLeft = budget.text, text = 0, compressed = 0;
   for (const file of Object.values(zip.files)) {
     if (file.dir) continue;
     if (!readsAsText(file.name)) {
-      left -= await inflatedSize(file, left);
+      const count = async () => {
+        const size = await inflatedSize(file, left);
+        // Others may have been counted in the meantime
+        left -= size;
+        if (left < 0) throw tooLarge(file);
+      };
+      if (binaryWhenRead) countWhenRead(file, count);
+      else await count();
       continue;
     }
     const size = await inflatedSize(file, Math.min(left, textLeft));

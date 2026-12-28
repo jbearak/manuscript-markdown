@@ -9,7 +9,7 @@
 import { bareDoi, bareUrl, BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
 import { cslDownloadName, isCslAvailable, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
-import { isAbsolute, join } from 'path';
+import { isAbsolute, join, resolve } from 'path';
 import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
 import { isForeignNetworkPath } from './network-path';
@@ -645,7 +645,10 @@ function buildEngine(
   // `others` as a name, as it always has.
   const etAl = !/\bet-al-use-last\s*=\s*["']true["']/.test(styleXml);
   // Each entry's data, by its key, made when it's first asked for, as a
-  // paper cites few of the entries a .bib file may have
+  // paper cites few of the entries a .bib file may have. No entry is read but
+  // those of the keys registered and cited: the preview gives an engine no
+  // others, and keeps it while they're the same (see KeptEngine in
+  // preview/preview-citations.ts)
   const items = new Map<string, CiteprocItemData>();
   const itemOf = (key: string): CiteprocItemData | undefined => {
     const known = items.get(key);
@@ -1068,6 +1071,15 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
   const hint = name ? ` Use "csl: ${name}" to skip the check for a file beside the manuscript.` : '';
   warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).` + hint);
   return styleName;
+}
+
+/** The .csl files createCitationEngineLocal may read `styleName` from,
+ *  there or not */
+export function citationStyleFiles(styleName: string, lookup: CitationStyleLookup): string[] {
+  return [
+    ...(lookup.sourceDir ? [resolve(lookup.sourceDir, styleName)] : []),
+    ...(lookup.cslCacheDir ? [resolveCslCachePath(lookup.cslCacheDir, styleName)] : []),
+  ];
 }
 
 /** The revision of the .csl files createCitationEngineLocal would read

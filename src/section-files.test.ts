@@ -33,7 +33,7 @@ async function assembled(files: SectionFiles, name: string, text: string) {
   return { paper, runs };
 }
 
-test('puts a paper together as blocking reads do, once where nothing changed', async () => {
+test('puts a paper together as blocking reads do, with one run to say what it has where nothing changed', async () => {
   write('p/a.md', '---\ntitle: A\n---\nA\n\n{{< include n/b.md >}}\n');
   write('p/n/b.md', 'B\n\n{{< include ../a.md >}}\n\n{{< include c.md >}}\n');
   write('p/n/c.md', 'C\n');
@@ -46,7 +46,7 @@ test('puts a paper together as blocking reads do, once where nothing changed', a
   const first = await assembled(files, 'p/book.md', text);
   expect(first.paper).toContain('circular');
   const { runs } = await assembled(files, 'p/book.md', 'More\n\n' + text.replace('{{< include folder.md >}}\n', ''));
-  expect(runs).toBe(1);
+  expect(runs).toBe(2);
   // A section that's new to the paper, and one it no longer has
   write('p/d.md', 'D\n');
   expect((await assembled(files, 'p/book.md', '{{< include d.md >}}\n')).runs).toBe(3);
@@ -134,6 +134,65 @@ test('reads a section that had just changed again, as its time may not show the 
   } finally {
     drive.mockRestore();
     opened.mockRestore();
+  }
+});
+
+test('looks at a section once, whatever other files change meanwhile, and again where it did', async () => {
+  const files = new SectionFiles();
+  write('r/s.md', 'one');
+  symlinkSync('s.md', at('r/link.md'));
+  const { stat } = fs.promises;
+  let meanwhile: () => void;
+  const looks = spyOn(fs.promises, 'stat').mockImplementation((async (path: string) => {
+    const found = await stat(path);
+    meanwhile();
+    return found;
+  }) as never);
+  const read = () => files.read(disk => {
+    disk.identity(at('r/link.md'));
+    return new TextDecoder().decode(disk.readFile(at('r/link.md')) ?? new Uint8Array());
+  }, () => true, () => false);
+  try {
+    meanwhile = () => files.changed(at('r/letter.md'));
+    expect(await read()).toBe('one');
+    expect(looks).toHaveBeenCalledTimes(1);
+    // Told of the file the link leads to
+    meanwhile = () => {
+      meanwhile = () => {};
+      write('r/s.md', 'two');
+      files.changed(fs.realpathSync.native(at('r/s.md')));
+    };
+    expect(await read()).toBe('two');
+    expect(looks).toHaveBeenCalledTimes(3);
+    // One that's made as it's found missing
+    unlinkSync(at('r/link.md'));
+    looks.mockImplementationOnce((async (path: string) => {
+      const missing = stat(path);
+      await missing.catch(() => {});
+      write('r/link.md', 'three');
+      files.changed(path);
+      return missing;
+    }) as never);
+    expect(await read()).toBe('three');
+  } finally {
+    looks.mockRestore();
+  }
+});
+
+test('looks no more at a section taken out of the paper, or out of another section, whose drive may be gone', async () => {
+  write('g/drive/s.md', 'S\n');
+  write('g/a.md', 'A\n\n{{< include drive/s.md >}}\n');
+  write('g/b.md', 'B\n');
+  const files = new SectionFiles(), [a, b] = ['{{< include a.md >}}\n', '{{< include b.md >}}\n'];
+  const { stat } = fs.promises;
+  for (const [text, without] of [[a, () => { write('g/a.md', 'A alone\n'); files.changed(at('g/a.md')); return a; }], ['{{< include drive/s.md >}}\n', () => b]] as const) {
+    expect((await assembled(files, 'g/book.md', text)).paper).toContain('S');
+    const gone = spyOn(fs.promises, 'stat').mockImplementation(((path: string) => path.includes('drive') ? new Promise(() => {}) : stat(path)) as never);
+    try {
+      expect((await assembled(files, 'g/book.md', without())).paper).not.toContain('S');
+    } finally {
+      gone.mockRestore();
+    }
   }
 });
 
