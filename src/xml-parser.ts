@@ -98,6 +98,10 @@ export function hasNonXmlCharacter(text: string): boolean {
 /** Text without the characters XML doesn't allow (see
  *  hasNonXmlCharacter), and how many it had */
 export function withoutNonXmlCharacters(text: string): { text: string; removed: number } {
+  // Most texts, which can be tens of megabytes, have none, nor a surrogate,
+  // by a test of each UTF-16 unit, in a third of the time
+  // eslint-disable-next-line no-control-regex
+  if (!/[\0-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/.test(text)) return { text, removed: 0 };
   let kept = '', from = 0, removed = 0;
   // Joined some at a time, as a string made of millions of others keeps each
   const pieces: string[] = [];
