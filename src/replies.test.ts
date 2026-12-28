@@ -169,6 +169,29 @@ describe('groupCommentThreads', () => {
 });
 
 describe('Comment reply threads: MD→DOCX', () => {
+  test('gives each comment and reply one valid durableId, the same in both parts', async () => {
+    const { docx } = await convertMdToDocx([
+      '{==one==}{>>alice (2024-01-15T10:30): First<<}{>>bob (2024-01-15T11:00): Reply<<}',
+      '{==two==}{>>alice (2024-01-15T10:30): Second<<}',
+      '{==three==}{>>alice (2024-01-15T10:30): Third<<}',
+    ].join('\n\n'));
+    const zip = await JSZip.loadAsync(docx);
+    const part = (name: string) => zip.file('word/' + name)!.async('string');
+    const durableIds = (xml: string) => [...xml.matchAll(/:durableId="([^"]*)"/g)].map(m => m[1]);
+
+    expect(await part('commentsExtended.xml')).toContain('w15:paraIdParent');
+    const ids = durableIds(await part('commentsIds.xml'));
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(4);
+    for (const id of ids) {
+      expect(id).toMatch(/^[0-9A-F]{8}$/);
+      // MS-DOCX 2.8.3.1: greater than 0 and less than 0x7FFFFFFF
+      expect(parseInt(id, 16)).toBeGreaterThan(0);
+      expect(parseInt(id, 16)).toBeLessThan(0x7FFFFFFF);
+    }
+    expect(durableIds(await part('commentsExtensible.xml'))).toEqual(ids);
+  });
+
   test('parses nested reply syntax and generates separate comments', async () => {
     const md = `This is {#1}some text{/1}
 
