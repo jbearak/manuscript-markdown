@@ -16,6 +16,7 @@ import { mermaidRenderer } from './mermaid/load';
 import { convertMdToHtml } from './html-export';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
+import { attachmentChecks } from './preview/attachment-checks';
 import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
@@ -1457,6 +1458,7 @@ export function activate(context: vscode.ExtensionContext) {
 				cslCacheDir,
 				workspaceRoot: () => workspaceRootPath(),
 				bibliographyActions: previewBibliographyActions(context.extension.id),
+				attachmentThere: attachmentChecks(() => void vscode.commands.executeCommand('markdown.preview.refresh')),
 			};
 
 			// Set initial document path from active editor
@@ -2051,7 +2053,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	// A PDF is the .docx Export to Word writes, laid out as pages. PDF export
 	// loads here, not at startup, for those who never export one: in the
 	// bundle it's out/pdf.js (see esbuild.mjs).
-	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx) : undefined;
+	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx, result.latePictures) : undefined;
 	// A web page is what the preview shows, made after the .docx, whose export
 	// downloads the CSL style, and whose warnings are the page's too
 	const page = format === 'html' ? convertMdToHtml(input.markdown, {

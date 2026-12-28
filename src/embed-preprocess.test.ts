@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, spyOn } from 'bun:test';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -1263,4 +1263,149 @@ it('keeps indentation, repeated spaces and tabs in embedded data, including afte
   const { convertDocx } = await import('./converter');
   const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
   expect(back.markdown.trim()).toBe(markdown.replace('Before', 'Edited'));
+});
+
+describe('a table shown again', () => {
+  // The preview renders the paper at each pause in typing, and read and
+  // formatted each table again, inflating each workbook, though none changed
+  const workbook = (rows: unknown[][], sheet = 'Data') => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), sheet);
+    return new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true }));
+  };
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const { writeDta } = require('@jbearak/dta-parser') as typeof import('@jbearak/dta-parser');
+  /** The resolver of `files`, whose arrays it gives again, and how often it's read */
+  const reader = (files: Record<string, Uint8Array>) => {
+    const asked = { reads: 0 };
+    const resolver: EmbedResolver = {
+      resolveRelative: (_base, rel) => '/docs/' + rel,
+      readFile: path => { asked.reads++; return files[path.slice('/docs/'.length)] ?? null; },
+    };
+    return { asked, resolver };
+  };
+  const formats = {
+    'a.csv': () => encode('h,n\nEast,1\n'),
+    'a.tsv': () => encode('h\tn\nEast\t1\n'),
+    'a.md': () => encode('| h | n |\n|---|---|\n| East | [k] |\n\n[k]: https://example.org/\n'),
+    'a.xlsx': () => workbook([['h', 'n'], ['East', 1]]),
+    'a.dta': () => writeDta({ variables: [{ name: 'region', type: 'str5', values: ['East'] }] }),
+  };
+  const embed = (name: string, options = '') => '<!-- embed: ' + name + (name.endsWith('.md') ? ' tables-only=true' : '') + options + ' -->';
+
+  it.each(Object.keys(formats) as (keyof typeof formats)[])('is not read again from the same bytes of %s, and is charged the same', name => {
+    const data = formats[name]();
+    const { resolver } = reader({ [name]: data });
+    const render = () => {
+      const cellBudget = { left: 1000, input: 1_000_000, text: 10_000 };
+      return { ...preprocessEmbedsTracked(embed(name) + '\n\n' + embed(name), resolver, '/docs/paper.md', 0, { cellBudget }), cellBudget };
+    };
+    const first = render();
+    expect(first.output.split('East')).toHaveLength(3);
+    // Which no reader could read a table from
+    data.fill(0);
+    expect(render()).toEqual(first);
+    // A changed file's bytes are another array
+    expect(preprocessEmbeds(embed(name), reader({ [name]: new Uint8Array(data) }).resolver, '/docs/paper.md')).not.toContain('East');
+  });
+
+  it.each(Object.keys(formats) as (keyof typeof formats)[])('is refused where the document has less left than %s took', name => {
+    const { resolver } = reader({ [name]: formats[name]() });
+    const all = { left: 1000, input: 1_000_000, text: 10_000 };
+    preprocessEmbeds(embed(name), resolver, '/docs/paper.md', { cellBudget: all });
+    const took = { input: 1_000_000 - all.input, text: 10_000 - all.text };
+    const refused = (cellBudget: { left: number; input: number; text: number }) => /would (?:read|write|hold) more than/.exec(preprocessEmbeds(embed(name), resolver, '/docs/paper.md', { cellBudget }))?.[0];
+    expect(refused({ left: 1000, ...took })).toBeUndefined();
+    expect(refused({ left: 1000, input: took.input - 1, text: took.text })).toBe('would read more than');
+    expect(refused({ left: 1000, input: took.input, text: took.text - 1 })).toBe('would write more than');
+    expect(refused({ left: 1, ...took })).toBe('would hold more than');
+  });
+
+  it('is charged the same of an .rds file, whose own bytes are charged once', () => {
+    const { resolver } = reader({ 'a.rds': new Uint8Array(readFileSync(join(import.meta.dir, '../test/fixtures/rds/by.rds'))) });
+    const render = () => {
+      const cellBudget = { left: 1000, input: 1_000_000, text: 10_000 };
+      return { output: preprocessEmbeds(embed('a.rds', ' sheet=1') + '\n\n' + embed('a.rds', ' sheet=2'), resolver, '/docs/paper.md', { cellBudget }), cellBudget };
+    };
+    const first = render();
+    expect(first.output.split('<table')).toHaveLength(3);
+    expect(first.cellBudget.input).toBeLessThan(1_000_000);
+    expect(render()).toEqual(first);
+  });
+
+  it('opens a large workbook once for ten ranges, then not until its bytes change', async () => {
+    const parser = await import('./xlsx-parser');
+    const open = spyOn(parser, 'openXlsx');
+    try {
+      // More than the 4 MiB inflated that was once the most a pass shared
+      const rows = Array.from({ length: 1200 }, (_, r) => ['row ' + r, ...Array.from({ length: 4 }, (_, c) => (r + '.' + c + ' ').repeat(200))]);
+      const files = { 'big.xlsx': workbook(rows) };
+      expect(checkZipWithinBudgetSync(files['big.xlsx'], 128 * 1_048_576)).toBeGreaterThan(4 * 1_048_576);
+      const { asked, resolver } = reader(files);
+      const range = (k: number) => '<!-- embed: big.xlsx range=A' + (k + 1) + ':A' + (k + 1) + ' headers=0 -->';
+      const ten = Array.from({ length: 10 }, (_, k) => range(k)).join('\n\n');
+      const first = preprocessEmbeds(ten, resolver, '/docs/paper.md');
+      expect([open.mock.calls.length, asked.reads]).toEqual([1, 1]);
+      expect(preprocessEmbeds('Edited.\n\n' + ten, resolver, '/docs/paper.md')).toBe('Edited.\n\n' + first);
+      expect([open.mock.calls.length, asked.reads]).toEqual([1, 2]);
+      // One more, of the bytes the pass read for the others
+      expect(preprocessEmbeds(ten + '\n\n' + range(10), resolver, '/docs/paper.md')).toContain('row 10');
+      expect([open.mock.calls.length, asked.reads]).toEqual([2, 3]);
+      files['big.xlsx'] = workbook([['new']]);
+      expect(preprocessEmbeds(range(0), resolver, '/docs/paper.md')).toContain('new');
+      expect(open).toHaveBeenCalledTimes(3);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('is another for each option, format and size limit that changes it', () => {
+    const book = XLSX.utils.book_new();
+    for (const name of ['East', 'West']) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[name + 1], [name + 2]]), name);
+    const data = new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+    const both = encode('a,b\tc\n');
+    const { resolver } = reader({ 'b.xlsx': data, 'x.csv': both, 'x.tsv': both, 'a.dta': formats['a.dta']() });
+    const show = (directive: string, maxDtaFileSize?: number) => preprocessEmbeds('<!-- embed: ' + directive + ' -->', resolver, '/docs/paper.md', { maxDtaFileSize });
+    for (let again = 0; again < 2; again++) {
+      expect(show('b.xlsx')).toContain('East1');
+      expect(show('b.xlsx sheet=West')).toContain('West1');
+      expect(show('b.xlsx range=A2:A2')).not.toContain('East1');
+      expect(show('b.xlsx headers=0')).not.toContain('<th');
+      expect(show('x.csv')).toContain('b\tc</th>');
+      expect(show('x.tsv')).toContain('>a,b</th>');
+      expect(show('a.dta')).toContain('East');
+      expect(show('a.dta', 1)).toContain('exceeds maximum');
+    }
+  });
+
+  it('keeps why there is none, but not for a document with less left', async () => {
+    const parser = await import('./xlsx-parser');
+    const open = spyOn(parser, 'openXlsx');
+    try {
+      const { resolver } = reader({ 'a.xlsx': workbook([['h']]), 'breaks.dta': writeDta({ variables: [{ name: 'h', type: 'strL', values: ['a\n'.repeat(100_001)] }] }) });
+      const show = (directive: string, cellBudget?: { left: number; input?: number; text?: number }) => preprocessEmbeds('<!-- embed: ' + directive + ' -->', resolver, '/docs/paper.md', { cellBudget });
+      const error = show('a.xlsx sheet=Dtaa');
+      expect(error).toContain('Sheet &quot;Dtaa&quot; not found');
+      expect(show('a.xlsx sheet=Dtaa')).toBe(error);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(show('a.xlsx sheet=Dtaa', { left: 1000, input: 100 })).toContain('would read more than');
+      // A .dta file's text is counted before its line breaks
+      expect(show('breaks.dta')).toContain('too many line breaks');
+      expect(show('breaks.dta', { left: 1000, text: 10 })).toContain('would write more than');
+      expect(show('breaks.dta')).toContain('too many line breaks');
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('is asked for of the project each time, for the paper that shows it', () => {
+    const { resolver } = reader({ 'a.csv': formats['a.csv']() });
+    let allowed = true;
+    const asked: string[] = [];
+    resolver.project = { hint: '', has: (path, paper) => { asked.push(path + ' in ' + paper); return allowed; } };
+    expect(preprocessEmbeds(embed('a.csv'), resolver, '/docs/paper.md')).toContain('East');
+    allowed = false;
+    expect(preprocessEmbeds(embed('a.csv'), resolver, '/other/paper.md')).toContain('it is outside the project');
+    expect(asked).toEqual(['/docs/a.csv in /docs/paper.md', '/docs/a.csv in /other/paper.md']);
+  });
 });

@@ -63,6 +63,9 @@ export interface PreviewCitationOptions {
   popups?: boolean;
   /** The .bib file's commands each popup offers; none where omitted */
   bibliographyActions?: PreviewBibliographyActions;
+  /** Whether an entry's attached file is there, for its popup; by default,
+   *  asked of the disk, which the render waits for (see attachment-checks.ts) */
+  attachmentThere?: (path: string) => boolean;
   /** Where downloaded CSL styles are kept, which export looks in too */
   cslCacheDir?: string;
   /** The workspace folder a `bibliography:` path may be relative to */
@@ -89,6 +92,8 @@ export interface PreviewCitations {
   popups: boolean;
   /** The .bib file's commands each popup offers */
   actions?: PreviewBibliographyActions;
+  /** Whether an entry's attached file is there (see PreviewCitationOptions) */
+  attachmentThere?: (path: string) => boolean;
   /** Each key's line in the .bib file, from 1 */
   keyLines: Map<string, number>;
   /** Each registered key's bibliography entry, as HTML (see bibliographyShown) */
@@ -358,6 +363,7 @@ export function previewCitations(
     docDir: docPath ? dirname(docPath) : undefined,
     popups: options.popups !== false,
     actions: options.bibliographyActions,
+    attachmentThere: options.attachmentThere,
     keyLines,
     get entryHtml() { return bibliographyMade().entryHtml; },
     get bibliography() { return bibliographyMade().bibliography; },
@@ -417,7 +423,7 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
     // Not looked for on another machine, which looking would connect to
     if (isForeignNetworkPath(absPath, citations.bibPath)) return name + 'on another machine';
     // Neither link would work for a file that isn't there
-    if (!existsSync(absPath)) return name + 'not found';
+    if (!(citations.attachmentThere ?? existsSync)(absPath)) return name + 'not found';
     lastOpenable = index;
     return name
       + linkSpan('manuscript-markdown-citation-link', fileHref(citations.docDir!, absPath, citations.actions), 'Open ' + absPath, 'Open file')
