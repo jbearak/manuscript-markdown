@@ -3,9 +3,12 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFile
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as XLSX from '@e965/xlsx';
+import fc from 'fast-check';
+import JSZip from 'jszip';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 import { extractHtmlTables } from './html-table-parser';
+import { openXlsx } from './xlsx-parser';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -1026,21 +1029,102 @@ describe('the cells a document embeds', () => {
     }
   });
 
-  it('counts a workbook\'s bytes as it inflates, at each range of one', () => {
-    // A range of one cell charged one cell, so a document could read a
-    // workbook that takes a second to inflate thousands of times
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: 2000 }, (_, r) => ['x'.repeat(50) + r])), 'S');
-    const book = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }));
-    const xlsx: EmbedResolver = { readFile: () => book, resolveRelative: (_base, rel) => '/docs/' + rel };
-    const ranges = (n: number) => Array.from({ length: n }, () => '<!-- embed: a.xlsx range=A1:A1 headers=0 -->').join('\n\n') + '\n';
-    // Room for two ranges including a cache hit, and many times the
-    // compressed size. A third range still has to fit inflated.
-    const inflated = checkZipWithinBudgetSync(book, 128 * 1_048_576);
-    expect(inflated).toBeGreaterThan(4 * book.byteLength);
-    const out = preprocessEmbeds(ranges(4), xlsx, '/docs/paper.md', { cellBudget: { left: 1000, input: 2.5 * inflated } });
-    expect(tables(out)).toBe(2);
-    expect(out.match(/embeds would read more than 128 MB/g)?.length).toBe(2);
+  describe('of workbooks', () => {
+    const range = (name: string, k = 1) => '<!-- embed: ' + name + ' range=A' + k + ':A' + k + ' headers=0 -->';
+    const encode = (made: XLSX.WorkBook) => new Uint8Array(XLSX.write(made, { type: 'array', bookType: 'xlsx', compression: true }));
+    const small = () => {
+      const made = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet(Array.from({ length: 20 }, (_, r) => ['cell ' + r])), 'S');
+      return encode(made);
+    };
+    // A small file that inflates to more than `megabytes`
+    const padded = async (megabytes: number) => {
+      const zip = await JSZip.loadAsync(small());
+      zip.file('xl/media/pad.bin', new Uint8Array(megabytes * 2 ** 20));
+      return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    };
+    /** Which of `directives` show a table, as t, or run out of bytes to read, as -.
+     *  Each name's bytes are its own, as they'd be from a disk. */
+    const shown = (directives: string[], book: Uint8Array, input?: number) => {
+      const files = new Map<string, Uint8Array>();
+      const xlsx: EmbedResolver = {
+        readFile: path => files.get(path) ?? files.set(path, book.slice()).get(path)!,
+        resolveRelative: (_base, rel) => '/docs/' + rel,
+      };
+      const render = () => preprocessEmbeds(directives.join('\n\n'), xlsx, '/docs/paper.md', { cellBudget: { left: 200_000, input } });
+      const out = render();
+      // And the next time, from the tables kept
+      expect(render()).toBe(out);
+      return (out.match(/<table|would read more than 128 MB/g) ?? []).map(found => found === '<table' ? 't' : '-').join('');
+    };
+
+    it('counts one once, however many ranges of it', async () => {
+      // 40 MB, of which a paper can read three
+      expect(shown(Array.from({ length: 10 }, (_, k) => range('a.xlsx', k + 1)), await padded(40))).toBe('tttttttttt');
+    });
+
+    it('counts each of many files, and a file by another path', async () => {
+      expect(shown(['a', 'b', './a', 'c', 'a'].map(name => range(name + '.xlsx')), await padded(40))).toBe('ttt--');
+    });
+
+    it('counts one again that\'s read again', async () => {
+      // As it's too large to keep, or others took its place: too many, or too large
+      expect(shown([range('a.xlsx'), range('a.xlsx', 2)], await padded(70))).toBe('t-');
+      const book = small(), size = checkZipWithinBudgetSync(book, 2 ** 20);
+      const names = Array.from({ length: 9 }, (_, k) => k + '.xlsx');
+      const twice = (n: number) => [...names.slice(0, n), names[0]].map((name, k) => range(name, k + 1));
+      expect(shown(twice(8), book, 8 * size + 2000)).toBe('t'.repeat(9));
+      expect(shown(twice(9), book, 9 * size + 2000)).toBe('t'.repeat(9) + '-');
+      expect(shown(['a', 'b', 'a'].map((name, k) => range(name + '.xlsx', k + 1)), await padded(40), 100 * 2 ** 20)).toBe('tt-');
+    });
+
+    it('counts what a range takes, so many of one workbook can\'t take long', () => {
+      const made = XLSX.utils.book_new();
+      const sheet = XLSX.utils.aoa_to_sheet(Array.from({ length: 2000 }, (_, r) => ['x'.repeat(50) + r]));
+      // Each a cell shown, of 1000 looked at
+      sheet['!merges'] = [XLSX.utils.decode_range('A1:A1000')];
+      XLSX.utils.book_append_sheet(made, sheet, 'S');
+      const book = encode(made), size = checkZipWithinBudgetSync(book, 2 ** 20);
+      expect(size).toBeGreaterThan(32_000);
+      expect(shown(Array.from({ length: 6 }, (_, k) => '<!-- embed: a.xlsx range=A1:A' + (1000 - k) + ' -->'), book, size + 3 * 31_000)).toBe('tttt--');
+    });
+
+    it('charges the same whether or not its tables were kept', () => {
+      const book = small(), size = checkZipWithinBudgetSync(book, 2 ** 20);
+      fc.assert(fc.property(fc.array(fc.tuple(fc.integer({ min: 0, max: 10 }), fc.integer({ min: 1, max: 25 }), fc.constantFrom('', ' sheet=None')), { maxLength: 40 }), fc.integer({ min: 0, max: 14 * size }), (embeds, input) => {
+        // Bytes of each file that an earlier paper showed some of
+        const files = new Map<string, Uint8Array>();
+        const xlsx: EmbedResolver = { readFile: path => files.get(path) ?? files.set(path, book.slice()).get(path)!, resolveRelative: (_base, rel) => '/docs/' + rel };
+        const directives = embeds.map(([name, k, sheet]) => range(name + '.xlsx', k).replace(' headers', sheet + ' headers'));
+        const render = (some: string[], cellBudget?: { left: number; input: number }) => preprocessEmbeds(some.join('\n\n'), xlsx, '/docs/paper.md', { cellBudget });
+        const fresh = { left: 1000, input }, kept = { left: 1000, input };
+        const first = render(directives, fresh);
+        files.clear();
+        render(directives.filter((_, k) => k % 3).reverse());
+        expect(render(directives, kept)).toBe(first);
+        expect(kept).toEqual(fresh);
+      }), { numRuns: 60 });
+    });
+
+    it('reads a sheet once that can\'t be read', async () => {
+      const made = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['a']]), 'S');
+      const workbooks = await import('./xlsx-workbook'), { openXlsx } = await import('./xlsx-parser');
+      const { openWorkbook } = workbooks;
+      let reads = 0;
+      const open = spyOn(workbooks, 'openWorkbook').mockImplementation((...given) => {
+        const book = openWorkbook(...given)!;
+        book.sheets[0].cells = () => { reads++; throw new Error('broken'); };
+        return book;
+      });
+      try {
+        const table = openXlsx(encode(made));
+        for (const cells of ['A1:A1', 'A1:B2']) expect(() => table({ range: cells })).toThrow('broken');
+        expect(reads).toBe(1);
+      } finally {
+        open.mockRestore();
+      }
+    });
   });
 
   it('refuses a cell of more line breaks than the cell limit, before splitting it', () => {
@@ -1331,6 +1415,16 @@ describe('a table shown again', () => {
     expect(first.output.split('<table')).toHaveLength(3);
     expect(first.cellBudget.input).toBeLessThan(1_000_000);
     expect(render()).toEqual(first);
+  });
+
+  it('counts a range\'s formatting too, so many of a workbook in long formatted text stop as soon as its reads would', async () => {
+    // Each cell shows a string of 400 letters, in bold and italic in turn
+    const runs = '<r><rPr><b/></rPr><t>A</t></r><r><rPr><i/></rPr><t>B</t></r>'.repeat(200);
+    const zip = await JSZip.loadAsync(XLSX.write({ SheetNames: ['Data'], Sheets: { Data: XLSX.utils.aoa_to_sheet(Array.from({ length: 200 }, () => ['shared'])) } }, { type: 'buffer', bookType: 'xlsx', bookSST: true }));
+    zip.file('xl/sharedStrings.xml', (await zip.file('xl/sharedStrings.xml')!.async('string')).replace('<t>shared</t>', runs));
+    const table = openXlsx(await zip.generateAsync({ type: 'uint8array' })), work = { done: 0 };
+    table({}, work);
+    expect(work.done).toBeGreaterThan(200 * 399 * 32);
   });
 
   it('opens a large workbook once for ten ranges, then not until its bytes change', async () => {

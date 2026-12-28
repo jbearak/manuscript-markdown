@@ -209,7 +209,7 @@ export function parseXlsx(data: Uint8Array, options?: XlsxParseOptions): HtmlTab
 
 /** An embedded workbook's sheet: its cells, those that show nothing too,
  *  and its merged ones */
-interface EmbedSheet extends ValueSheetIndex { merges: CellRange[] }
+interface EmbedSheet extends ValueSheetIndex { merges: CellRange[]; used?: CellRange }
 
 /** Read the workbook once, and a sheet's cells once, the first time a
  * directive names it. Each directive still chooses its own sheet,
@@ -219,20 +219,31 @@ export function openXlsx(data: Uint8Array, input?: { left: number }) {
   const index = workbookNames(book);
   const { formats, styles } = bookFormats(book);
   const store = new SheetStore(formats, book.strings, book);
-  const read = new Map<number, EmbedSheet>();
+  const read = new Map<number, EmbedSheet | { failed: unknown }>();
   const sheetAt = (i: number) => {
     let sheet = read.get(i);
     if (!sheet) {
       const { name, cells } = book.sheets[i];
-      const own = readCells(store, cells(), styles, Infinity);
-      const merges = own.merges();
-      own.release();
-      read.set(i, sheet = { ...store.sheet(name, Infinity), merges });
+      try {
+        const own = readCells(store, cells(), styles, Infinity);
+        const merges = own.merges();
+        own.release();
+        sheet = { ...store.sheet(name, Infinity), merges };
+      } catch (failed) {
+        // Not read again for each range of it
+        sheet = { failed };
+      }
+      read.set(i, sheet);
     }
+    if ('failed' in sheet) throw sheet.failed;
     return sheet;
   };
-  return (options?: Omit<XlsxParseOptions, 'input'>) => workbookTable(index, sheetAt, book.runs, options);
+  return (options?: Omit<XlsxParseOptions, 'input'>, work?: { done: number }) => workbookTable(index, sheetAt, book.runs, options, work);
 }
+
+/** What a cell of a range takes to show, as bytes of a workbook take to read:
+ *  about as many as a cell is written in */
+const CELL_WORK = 32;
 
 /** What a cell's run beyond its first counts as, in characters, toward
  *  MAX_DOCUMENT_EMBED_TEXT: a string of many short runs, in many cells, is
@@ -259,7 +270,7 @@ function styledRuns(text: string, font: number, runs?: number[]): HtmlTableRun[]
   return styled;
 }
 
-function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: number) => EmbedSheet, stringRuns: Map<number, number[]>, options?: XlsxParseOptions): HtmlTableMeta {
+function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: number) => EmbedSheet, stringRuns: Map<number, number[]>, options?: XlsxParseOptions, work = { done: 0 }): HtmlTableMeta {
   const headerCount = options?.headers ?? 1;
   if (!index.sheetCount) throw new Error('The workbook has no sheets');
   // A named range may be on another sheet than the one it's looked up from
@@ -267,7 +278,7 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
   const named = options?.range ? resolveRange(index, options.range, options.sheet) : undefined;
   if (named?.sheet !== undefined) at = named.sheet;
   const sheet = sheetAt(at);
-  const range = named?.range ?? usedRange(sheet);
+  const range = named?.range ?? (sheet.used ??= usedRange(sheet));
 
   // The range comes from the manuscript or the workbook, and each position
   // in it, blank or not, becomes a table cell; so a range like A1:XFD1048576
@@ -279,6 +290,8 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
   if (!(inSheet && cellCount <= MAX_XLSX_CELLS)) {
     throw new Error('Range ' + (named?.written ?? rangeText(range)) + ' is too large to embed (limit ' + MAX_XLSX_CELLS + ' cells)');
   }
+
+  work.done += cellCount * CELL_WORK + sheet.merges.length;
 
   // Cells by their place in the sheet: those "covered" by a merge (not its
   // top-left one), and each merge by its top-left one
@@ -324,11 +337,13 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
       const cellAt = mergeInfo?.clippedStart ? -1 : rowCellAt(sheet, rowAt, c);
       const cell = cellAt < 0 ? undefined : cellObject(sheet.cells, cellAt);
       const text = cell?.w ?? '';
+      const before = written;
       written += text.length;
       const styled = cell && options?.textFormatting !== false;
       // Not where its format adds text to a string's own
       const own = styled && cell.t === 's' && text === cell.v ? stringRuns.get(sheet.cells.values[cellAt]) : undefined;
       if (own) written += (own.length / 2 - 1) * RUN_TEXT;
+      work.done += written - before;
       if (written > MAX_DOCUMENT_EMBED_TEXT) throw new Error(TOO_MUCH_EMBED_TEXT);
       const runs = styledRuns(text, styled ? sheet.cells.fonts![cellAt] : 0, own);
       const tableCell: HtmlTableCell = { runs };

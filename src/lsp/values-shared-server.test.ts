@@ -6,7 +6,12 @@ import { join } from 'path';
 import { pathToFileURL } from 'url';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
+import MarkdownIt from 'markdown-it';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-languageserver/node';
+import { createEmbedFileCache } from '../embed-file-cache';
+import { convertMdToHtml } from '../html-export';
+import { convertMdToDocx } from '../md-to-docx';
+import { manuscriptMarkdownPlugin } from '../preview/manuscript-markdown-plugin';
 
 // The files the language server reads for values and embedded workbooks, and
 // how often it opens and parses each, which a preload logs, however many
@@ -16,6 +21,7 @@ import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type
 const dir = mkdtempSync(join(tmpdir(), 'values-shared-')), log = join(dir, 'log.txt');
 const uriOf = (name: string) => pathToFileURL(join(dir, name)).href;
 const problems = new Map<string, string[]>();
+const lines = new Map<string, number[]>();
 let server: ChildProcess;
 let connection: MessageConnection;
 
@@ -32,7 +38,7 @@ fs.promises.stat = async (file, ...rest) => coarse(file, await stat(file, ...res
 TextDecoder.prototype.decode = function (...bytes) { const text = decode.apply(this, bytes); if (text.startsWith('{"results"')) note('parse'); return text; };`);
   server = spawn(process.execPath, ['--preload', preload, join(import.meta.dir, 'server.ts'), '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
   connection = createMessageConnection(new StreamMessageReader(server.stdout!), new StreamMessageWriter(server.stdin!));
-  connection.onNotification('textDocument/publishDiagnostics', (params: { uri: string; diagnostics: { message: string }[] }) => { problems.set(params.uri, params.diagnostics.map(d => d.message)); });
+  connection.onNotification('textDocument/publishDiagnostics', (params: { uri: string; diagnostics: { message: string; range: { start: { line: number } } }[] }) => { lines.set(params.uri, params.diagnostics.map(d => d.range.start.line)); problems.set(params.uri, params.diagnostics.map(d => d.message)); });
   connection.listen();
   await connection.sendRequest('initialize', { processId: null, rootUri: null, capabilities: {} });
   await connection.sendNotification('initialized', {});
@@ -250,4 +256,31 @@ test('charges a workbook whose names it kept to what a document may read, as one
   problems.delete(uriOf('g.md'));
   await change('g.md', text + '\nMore still.\n');
   expect(await settled()).toEqual([tooMuch]);
+}, 60_000);
+
+test('says which workbooks aren\'t read, as the preview, Word export and HTML export show', async () => {
+  const made = XLSX.utils.book_new();
+  for (const name of ['Results', 'More']) XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['a', 1]]), name);
+  const zip = await JSZip.loadAsync(XLSX.write(made, { type: 'buffer', bookType: 'xlsx' }));
+  zip.file('xl/media/pad.bin', new Uint8Array(30 * 2 ** 20));
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  for (const name of ['p', 'q', 'r']) writeFileSync(join(dir, name + '.xlsx'), bytes);
+  // 30 MB each, and two kept at a time: p, q, r and q again are 120 MB, so nothing's left for p, or what's after it
+  const text = ['p', 'p', 'q sheet=Results', 'p sheet=More', 'r', 'p', 'r sheet=More', 'q sheet=More', 'p sheet=Results', 'q']
+    .map(embed => '<!-- embed: ' + embed.replace(/^./, '$&.xlsx') + ' -->\n').join('\n');
+  const file = join(dir, 'i.md'), embedResolver = createEmbedFileCache().resolver;
+  // Each embed is on every other line
+  const refused = (shown: string) => (shown.match(/<table|<w:tbl>|would read more than 128 MB/g) ?? []).flatMap((found, k) => /^</.test(found) ? [] : [2 * k]);
+  const md = new MarkdownIt({ html: true });
+  md.use(manuscriptMarkdownPlugin);
+  Object.assign(md, { manuscriptEmbedResolver: embedResolver });
+  const preview = refused(md.render(text, { currentDocument: { fsPath: file } }));
+  expect(preview).toEqual([16, 18]);
+  const { docx } = await convertMdToDocx(text, { documentPath: file, embedResolver });
+  expect(refused(await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string'))).toEqual(preview);
+  expect(refused((await convertMdToHtml(text, { documentPath: file, embedResolver })).html)).toEqual(preview);
+  await open('i.md', text);
+  await until(() => !!problems.get(uriOf('i.md'))?.length);
+  expect(new Set(problems.get(uriOf('i.md')))).toEqual(new Set(['Not checked: the document\u2019s embeds would read more than 128 MB']));
+  expect(lines.get(uriOf('i.md'))).toEqual(preview);
 }, 60_000);

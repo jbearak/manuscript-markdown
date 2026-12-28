@@ -30,7 +30,8 @@ export function embedLineBreaks() {
 }
 
 /** Most bytes all of a document's embeds may read, each time one is read
- *  again: a workbook's as it inflates. A table's cells are bounded, but a
+ *  again: a workbook's as it inflates, once while it's kept open for its next
+ *  range (see openWorkbooks), which counts what that range takes. A table's cells are bounded, but a
  *  directive is a line, so one can repeat a file that costs seconds to read
  *  and gives few cells (a range of one), or none (an error), thousands of
  *  times. Twice the largest embed file (MAX_EMBED_FILE_BYTES) */
