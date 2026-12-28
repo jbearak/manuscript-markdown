@@ -16,13 +16,14 @@
 // Nothing is drawn until every page is known, so a page number field can
 // count them.
 
-import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFFont, type PDFImage, type PDFName, type PDFPage, type PDFPageDrawTextOptions, type PDFRef } from 'pdf-lib';
+import { concatTransformationMatrix, drawObject, PDFDocument, popGraphicsState, pushGraphicsState, rgb, type PDFFont, type PDFName, type PDFPage, type PDFPageDrawTextOptions, type PDFRef } from 'pdf-lib';
 import { maxOf, pushAll } from '../arrays';
 import { formatNumber, type TabStop, type Block, type DocModel, type Inline, type Paragraph, type ParaProps, type RGB, type RunProps, type Section, type Table, type Border } from './docx-model';
 import { FontSet, isCjk, type Face, type FaceStyle } from './fonts';
 import { MathSetter, type MathBox } from './math';
 import { noteNumberText } from '../note-number-text';
 import { checkPngSize, gifPixels, gifToPng, MAX_DOCUMENT_IMAGE_PIXELS, type ImageFormat } from './images';
+import { embedPngData } from './png';
 import { compileSvg, documentSvgAllowance, type CompiledSvg } from './svg';
 
 // --- Drawing ---
@@ -145,13 +146,13 @@ export class Layout {
   private faces = new Map<string, Face>();
   // Each image embedded, or undefined for one that couldn't be, which is
   // charged and decoded once however often the document shows it
-  private images = new Map<Uint8Array, PDFImage | undefined>();
+  private images = new Map<Uint8Array, PDFRef | undefined>();
   private imagePixelsLeft = MAX_DOCUMENT_IMAGE_PIXELS;
   private svgs = new Map<Uint8Array, CompiledSvg | undefined>();
   /** What the document's SVGs may draw in all (see SvgAllowance) */
   private svgAllowance = documentSvgAllowance();
   /** How each image is drawn: an embedded raster, or an SVG's form at the image's size */
-  private drawn = new Map<ImageInline, { image: PDFImage } | { form: PDFRef }>();
+  private drawn = new Map<ImageInline, { image: PDFRef } | { form: PDFRef }>();
   private math!: MathSetter;
   private noteNumbers = new Map<string, string>();
   /** Footnotes reached only from notes, by the body reference they go with */
@@ -245,21 +246,24 @@ export class Layout {
     this.numberNotes();
   }
 
-  private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFImage | undefined> {
+  private async embed(data: Uint8Array, format: ImageFormat): Promise<PDFRef | undefined> {
     if (!this.images.has(data)) {
       try {
         // Within the pixels left of the document's (see MAX_DOCUMENT_IMAGE_PIXELS)
         const pixels = format === 'png' ? checkPngSize(data) : format === 'gif' ? gifPixels(data) : 0;
         if (pixels > this.imagePixelsLeft) throw new Error('Images too large');
         this.imagePixelsLeft -= pixels;
-        const image = format === 'png' ? await this.doc.embedPng(data)
-          : format === 'jpg' ? await this.doc.embedJpg(data)
-            : format === 'gif' ? await this.doc.embedPng(gifToPng(data)) : undefined;
-        // Written into the PDF now, which frees its decoded pixels, as
-        // pdf-lib holds them until it saves: ten 7000 × 7000 PNGs, within
-        // the pixels allowed, held 3.7 GB
-        await image?.embed();
-        this.images.set(data, image);
+        const png = format === 'png' ? data : format === 'gif' ? gifToPng(data) : undefined;
+        let ref = png && embedPngData(this.doc.context, png);
+        if (!ref) {
+          const image = png ? await this.doc.embedPng(png) : format === 'jpg' ? await this.doc.embedJpg(data) : undefined;
+          // Written into the PDF now, which frees its decoded pixels, as
+          // pdf-lib holds them until it saves: ten 7000 × 7000 PNGs, within
+          // the pixels allowed, held 3.7 GB
+          await image?.embed();
+          ref = image?.ref;
+        }
+        this.images.set(data, ref);
       } catch {
         // drawn as a placeholder box, each time it's shown
         this.images.set(data, undefined);
@@ -490,10 +494,11 @@ export class Layout {
           width, ascent: height, descent: 0, breakAfter: true, space: false, object: true,
           draw(ctx, x, baseline) {
             const y = ctx.pageHeight - baseline;
-            if (drawn && 'image' in drawn) ctx.page.drawImage(drawn.image, { x, y, width, height });
-            else if (drawn) {
-              const name = ctx.page.node.newXObject('SVG', drawn.form);
-              ctx.page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, 1, x, y), drawObject(name), popGraphicsState());
+            if (drawn) {
+              // An image is one unit wide and tall, a form its own size
+              const [name, w, h] = 'image' in drawn ? [ctx.page.node.newXObject('Image', drawn.image), width, height] as const
+                : [ctx.page.node.newXObject('SVG', drawn.form), 1, 1] as const;
+              ctx.page.pushOperators(pushGraphicsState(), concatTransformationMatrix(w, 0, 0, h, x, y), drawObject(name), popGraphicsState());
             } else ctx.page.drawRectangle({ x, y, width, height, borderColor: rgb(0.7, 0.7, 0.7), borderWidth: 0.5 });
           },
         });
@@ -1797,6 +1802,7 @@ export async function renderPdf(model: DocModel, fonts?: (doc: PDFDocument) => F
     }
   });
 
-  const pdf = await doc.save();
+  // pdf-lib otherwise waits for a timer after every 50 objects it writes
+  const pdf = await doc.save({ objectsPerTick: Infinity });
   return { pdf, warnings: [...fontSet.warnings, ...layout.warnings, ...layout.missingWarning()] };
 }

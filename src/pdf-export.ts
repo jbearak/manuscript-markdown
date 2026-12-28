@@ -9,6 +9,7 @@
 // A bundle of its own, out/pdf.js, which export requires the first time a
 // PDF is asked for (see `lazy` in esbuild.mjs): import it only that way.
 
+import { useNativeDeflate } from './native-deflate';
 import { readDocx } from './pdf/docx-model';
 import { renderPdf } from './pdf/layout';
 
@@ -20,5 +21,6 @@ export interface PdfResult {
 
 /** The PDF of `docx`, laid out as Word lays it out */
 export async function convertDocxToPdf(docx: Uint8Array): Promise<PdfResult> {
+  useNativeDeflate();
   return renderPdf(await readDocx(docx));
 }

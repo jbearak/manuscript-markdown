@@ -370,14 +370,12 @@ describe('PDF export edge cases', () => {
 
   // pdf-lib holds a PNG's decoded pixels until it saves, unless the image
   // is embedded: ten 7000 × 7000 PNGs, within the pixels allowed, held 2.6 GB
-  it('embeds each PNG once decoded, so its pixels are not held until the PDF is saved', async () => {
+  it('embeds each PNG pdf-lib decodes at once, so its pixels are not held until the PDF is saved', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'pdf-png-'));
     try {
-      const gif = new Uint8Array(64);
-      const writer = new GifWriter(gif, 1, 1, { palette: [0x000000, 0xffffff] });
-      writer.addFrame(0, 0, 1, 1, [1]);
-      writeFileSync(path.join(dir, 'a.gif'), gif.subarray(0, writer.end()));
-      const { docx } = await convertMdToDocx('![a](a.gif){width=10px height=10px}\n', { sourceDir: dir });
+      // Of 16 bits a sample, which pdf-lib decodes (see src/pdf/png.ts)
+      writeFileSync(path.join(dir, 'a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAAAAABq7kcWAAAAC0lEQVR4nGNoYAAAAQMAgT5MxZMAAAAASUVORK5CYII=', 'base64'));
+      const { docx } = await convertMdToDocx('![a](a.png){width=10px height=10px}\n', { sourceDir: dir });
       const events: string[] = [];
       const embed = PDFImage.prototype.embed, save = PDFDocument.prototype.save;
       PDFImage.prototype.embed = function (this: PDFImage) { events.push('embed'); return embed.call(this); };
@@ -1404,6 +1402,10 @@ describe('fonts', () => {
     const mac = table([[1, 0, 0, 1, 'Caf?']]);
     mac[mac.length - 1] = 0x8e;
     expect(nameStrings(mac).get(1)).toBe('Café');
+    // A name cut short in one language leaves the font its others
+    const cut = table([[3, 1, 0x0409, 1, 'Windows'], [3, 1, 0x040c, 1, 'Fenêtres']]);
+    cut.writeUInt16BE(15, 6 + 12 + 8);
+    expect(nameStrings(cut).get(1)).toBe('Windows');
   });
 
   it('looks in the folders fonts install to', () => {
@@ -1511,6 +1513,32 @@ describe('CJK text', () => {
         expect(used).toEqual([file]);
         expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
       }
+    });
+  });
+
+  // Word on a Mac can name a font as macOS does, by the name its Mac record gives in Chinese
+  it("prefers the East Asian font the docx names by a name in a Mac encoding", async () => {
+    const font = cjkStandIn('LiberationSerif-Regular.ttf', chinese);
+    const directory = Array.from({ length: font.readUInt16BE(4) }, (_, i) => 12 + 16 * i);
+    const names = font.readUInt32BE(directory.find(r => font.toString('latin1', r, r + 4) === 'name')! + 8);
+    // Its Mac family name (platform 1, name ID 1) made 华文宋体 in Simplified Chinese (encoding 25), as STSong has it
+    const record = Array.from({ length: font.readUInt16BE(names + 2) }, (_, i) => names + 6 + 12 * i).find(r => font.readUInt16BE(r) === 1 && font.readUInt16BE(r + 6) === 1)!;
+    const name = Buffer.from('bbaacec4cbceccE5', 'hex');
+    name.copy(font, names + font.readUInt16BE(names + 4) + font.readUInt16BE(record + 10));
+    font.writeUInt16BE(25, record + 2);
+    font.writeUInt16BE(33, record + 4);
+    font.writeUInt16BE(name.length, record + 8);
+    await withFonts(async dir => {
+      writeFileSync(path.join(dir, 'a.ttf'), cjkStandIn('Carlito-Regular.ttf', chinese));
+      writeFileSync(path.join(dir, 'b.ttf'), font);
+      const fonts = new FontSet(await PDFDocument.create(), undefined, [dir]);
+      expect((await fonts.systemFallbackFaces([...chinese], '华文宋体')).map(f => path.basename(f.key))).toEqual(['b.ttf#0']);
+      expect((await fonts.systemFallbackFaces([...chinese])).map(f => path.basename(f.key))).toEqual(['a.ttf#0']);
+      // Nor does an empty name match a docx that names none
+      font.writeUInt16BE(0, record + 8);
+      writeFileSync(path.join(dir, 'b.ttf'), font);
+      const again = new FontSet(await PDFDocument.create(), undefined, [dir]);
+      expect((await again.systemFallbackFaces([...chinese])).map(f => path.basename(f.key))).toEqual(['a.ttf#0']);
     });
   });
 
