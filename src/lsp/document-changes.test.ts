@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
 import { spawn } from 'child_process';
 import fc from 'fast-check';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
@@ -13,6 +13,7 @@ const library = TextDocument.update;
 /** The changes each call gave the library, each of which has it make the whole text again */
 const given = spyOn(TextDocument, 'update');
 afterEach(() => { given.mockClear(); });
+afterAll(() => { given.mockRestore(); });
 
 const create = (text: string) => TextDocument.create('file:///a.bib', 'bibtex', 1, text);
 const insertion = (line: number, character: number, text: string): TextDocumentContentChangeEvent => ({ range: { start: { line, character }, end: { line, character } }, rangeLength: 0, text });
