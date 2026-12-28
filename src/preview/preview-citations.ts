@@ -164,9 +164,10 @@ function readCached(path: string): string | undefined {
 // The last .bib texts read, with their entries and each key's line
 const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> }>();
 // The engines made, by the .bib text, the style, the locale and the keys
-// registered, in their order, which a numeric style numbers by. Never given
-// other keys, as citeproc would tell works of a year apart by those it had
-// first, where Word export, whose engine is new, tells them by title.
+// registered, in their order, which a numeric style numbers by. None is given
+// other keys later: citeproc would letter works of a year (2001a) by those it
+// had first, where Word export, whose engine is new, letters them in the
+// bibliography's order.
 const engineCache = new Map<string, KeptEngine>();
 
 // An engine and what it has rendered: the bibliography, and each citation's
