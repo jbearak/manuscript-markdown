@@ -94,12 +94,13 @@ describe('the archive of an exported document', () => {
   });
 
   test('compresses a picture whose margins are to its sides, in rows that aren\'t compressed', async () => {
-    // Of 9,001 bytes a row, as a photo 3,000 wide saved so has
-    const rows = Buffer.concat(Array.from({ length: 1000 }, (_, i) => Buffer.concat([Buffer.alloc(2251, 255), noise(4500, i + 1), Buffer.alloc(2250, 255)])));
-    const zip = new JSZip();
-    zip.file('image.png', png(rows));
-    const { size } = entries(await writeZip(zip, true)).get('image.png')!;
-    expect(size).toBeLessThan(rows.length * 0.6);
+    // Rows with which samples at a regular step, or at the golden ratio's, all fell between the margins
+    for (const rows of [1000, 1900]) {
+      const picture = Buffer.concat(Array.from({ length: rows }, (_, i) => Buffer.concat([Buffer.alloc(2251, 255), noise(4500, i + 1), Buffer.alloc(2250, 255)])));
+      const zip = new JSZip();
+      zip.file('image.png', png(picture));
+      expect(entries(await writeZip(zip, true)).get('image.png')!.size).toBeLessThan(picture.length * 0.6);
+    }
   });
 
   test('is not compressed for a PDF, which reads it at once', async () => {
