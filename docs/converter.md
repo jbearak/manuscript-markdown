@@ -338,7 +338,9 @@ Text and formatting are compared as Word shows them, so what Markdown writes its
 
 For documents without local numbering, import takes the eligible series with the most captions for each kind. Figures and tables share `title-delim`, so where the figures' delimiter isn't the tables', the kind with fewer captions stays text, the tables on a tie. Figures and tables of one title, as `Fig.` and `Fig`, are both read, as export numbers them apart (see [Table Captions](specification.md#table-captions)).
 
-The rest stay text, as Word last showed them, so a caption with a tracked change, a comment, a field other than its number or a readable Zotero citation, a note or a line break, an equation in its label, a chapter's number, as `Figure 2-1`, a title formatted apart from the text, as APA's bold `Figure 1`, a paragraph between it and its image or table, or a field of its identifier in a table or a note, keeps all its identifier's captions as text.
+The rest stay text, as Word last showed them, so a caption with a tracked change, a field other than its number or a readable Zotero citation, a note or a line break, an equation in its label, a chapter's number, as `Figure 2-1`, a title formatted apart from the text, as APA's bold `Figure 1`, a paragraph between it and its image or table, or a field of its identifier in a table or a note, keeps all its identifier's captions as text.
+
+A comment on a caption comes back in its text by ID, as `![Rates {#1}by{/1} region](map.png){#fig-map}`, with the comment's text in a paragraph after the figure or table. Export puts it back on the same words. Markdown has no place for one on the caption's label or on the picture, so it comes back at the start of the caption's text.
 
 ### Round-Trip Behavior
 

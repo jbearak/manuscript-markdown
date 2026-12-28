@@ -252,19 +252,19 @@ describe('exporting a figure', () => {
   });
 
   it('writes as its Markdown each part of a caption Word\'s caption can\'t hold, and warns', async () => {
-    const { body, warnings } = await exported('![A *b* [@key, p. 3] {>>@me | note<<} {++ins++} {--del--} {~~old~>new~~} {==hl==}{>>c<<} [^n] {#1}r{/1}{#1>>body<<} x\\\ny](map.png){#fig-x}\n\n[^n]: Note.\n');
+    const { body, warnings } = await exported('![A *b* [@key, p. 3] {++ins++} {--del--} {~~old~>new~~} {==hl==} [^n] x\\\ny](map.png){#fig-x}\n\n[^n]: Note.\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
-    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] {&gt;&gt;@me | note&lt;&lt;} {++ins++} {--del--} {~~old~&gt;new~~} {==hl==}{&gt;&gt;c&lt;&lt;} [^n] {#1}r{/1}{#1&gt;&gt;body&lt;&lt;} x y');
+    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A b [@key, p. 3] {++ins++} {--del--} {~~old~&gt;new~~} {==hl==} [^n] x y');
     // Its formatting, where it has some, stays
     expect(captionParagraph).toContain('<w:r><w:rPr><w:i/></w:rPr><w:t>b</w:t></w:r>');
-    expect(warnings).toContain('The caption of figure {#fig-x} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+    expect(warnings).toContain('The caption of figure {#fig-x} has a cross-reference, a note, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   });
 
-  it('writes a comment\'s replies and an equation\'s CriticMarkup in a caption as their Markdown', async () => {
-    const { body } = await exported('![A $x{++y++}$ $p{==q==}$ {>>@me (2024-01-02 10:00) | parent {>>@you | reply<<} {>>second<<}<<} {#1>>body<<}{>>r2<<}](map.png){#fig-a}\n');
+  it('writes an equation\'s CriticMarkup in a caption as its Markdown', async () => {
+    const { body } = await exported('![A $x{++y++}$ $p{==q==}$](map.png){#fig-a}\n');
     const captionParagraph = paragraphs(body).find(p => p.includes('Caption'))!;
     expect(captionParagraph).not.toContain('<w:ins ');
-    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A $x{++y++}$ $p{==q==}$ {&gt;&gt;@me (2024-01-02 10:00) | parent {&gt;&gt;@you | reply&lt;&lt;} {&gt;&gt;second&lt;&lt;}&lt;&lt;} {#1&gt;&gt;body&lt;&lt;}{&gt;&gt;r2&lt;&lt;}');
+    expect(captionParagraph.replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>|<[^>]+>/g, '')).toBe('Figure 1: A $x{++y++}$ $p{==q==}$');
   });
 
   it('adds no Caption style to a document with no figure, and keeps where its figures\' captions go', async () => {
@@ -356,7 +356,6 @@ describe('importing Word\'s captions', () => {
     ['an unrelated field after the number', picture() + captionOf(seqField(1).replace('SEQ Figure', 'PAGE')), {}],
     ['an unreadable Zotero field', picture() + captionOf(seqField(1).replace('SEQ Figure \\* ARABIC', 'ADDIN ZOTERO_ITEM CSL_CITATION {}')), {}],
     ['a tracked change', picture() + captionOf('<w:ins w:id="5" w:author="A" w:date="2024-01-01T00:00:00Z"><w:r><w:t>New</w:t></w:r></w:ins>'), {}],
-    ['a comment', picture() + captionOf('<w:commentRangeStart w:id="1"/><w:r><w:t>Commented</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>'), {}],
     ['a line break', picture() + captionOf('<w:r><w:t>A</w:t><w:br/><w:t>B</w:t></w:r>'), {}],
     ['a chapter\'s number', picture() + '<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t xml:space="preserve">Figure </w:t></w:r><w:fldSimple w:instr=" STYLEREF 1 \\s "><w:r><w:t>2</w:t></w:r></w:fldSimple><w:r><w:t>-</w:t></w:r>' + seqField(1) + '<w:r><w:t xml:space="preserve">: Chapter</w:t></w:r></w:p>', {}],
     ['a label in bold', picture() + caption(1, 'Bold label', { labelRPr: '<w:b/>' }), {}],

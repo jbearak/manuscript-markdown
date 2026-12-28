@@ -1570,7 +1570,15 @@ Put the [citation](#citations) inside the caption brackets. The first closing br
 
 The image description defaults to the caption text with citations omitted. Use `fig-alt` to supply a separate description.
 
-Cross-references, notes, comments, tracked changes, line breaks, images and equations containing CriticMarkup still trigger a warning. Word gets their Markdown as text, with a space for a line break.
+A comment in a caption is a comment in Word. As the caption is one line, a comment of more than one goes by [its ID](#comment-body-with-id), with its text in a paragraph after the figure:
+
+```markdown
+![Annual {#1}visits{/1}](chart.svg){#fig-trend}
+
+{#1>>@Ana | All visits, or first visits only?<<}
+```
+
+Cross-references, notes, tracked changes, line breaks, images and equations containing CriticMarkup trigger a warning. Word gets their Markdown as text, with a space for a line break.
 
 An image with a label that isn't alone in its paragraph, or is in a list, a quote, a table, a note, a link, a style block or a tracked change, gets no caption, with a warning. A `{#fig-…}` or `{#tbl-…}` that labels nothing, as in a sentence, starts no comment range (see [ID Format](#id-format)): export writes nothing for it, with a warning, and the preview shows nothing.
 
