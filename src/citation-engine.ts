@@ -101,12 +101,25 @@ interface MetName {
   items: string[];
   ikey: Record<string, { count: number; items: string[]; skey: Record<string, { items: string[] }> }>;
 }
-type MetNames = Record<string, MetName>;
 
-/** The engine with what we reach into: the names it has met, by which it
- *  tells people of one family name apart */
+type MetPerson = CiteprocName & { 'non-dropping-particle'?: string };
+
+/** The names citeproc has met (CSL.Registry.NameReg), by which it tells
+ *  people of one family name apart, and each item's */
+interface NameRegister {
+  namereg: Record<string, MetName>;
+  nameind: Record<string, unknown>;
+  nameindpkeys: Record<string, unknown>;
+  addname(itemId: string, name: MetPerson, position: number): void;
+}
+
 interface CiteprocEngineInternals extends CiteprocEngine {
-  registry: { namereg: { namereg: MetNames } };
+  registry: { namereg: NameRegister };
+  /** What turns a bracket in brackets square, in a style of notes, by those open */
+  output: { checkNestedBrace?: object };
+  /** Whether a work has the authors of the one before it in its citation,
+   *  which some styles put another delimiter between */
+  tmp: { use_cite_group_delimiter?: boolean };
 }
 
 interface CiteprocSystem {
@@ -123,6 +136,7 @@ interface CslNode {
 
 interface CiteprocNamespace extends CiteprocMacros {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngineInternals;
+  checkNestedBrace: new (engine: CiteprocEngineInternals) => object;
   parseXml(xml: string): CslNode;
   XmlJSON: { prototype: { getNodesByName: NodesByName } };
 }
@@ -565,26 +579,47 @@ export function styleMacroExpansion(styleXml: string): number {
   }
 }
 
-/** `names`, to add names to and leave it as it is: each name's record is
- *  copied when it's first looked up */
-function namesToAddTo(names: MetNames): MetNames {
-  const copyEach = <T>(records: Record<string, T>, copy: (record: T) => T): Record<string, T> =>
-    Object.fromEntries(Object.entries(records).map(([key, record]) => [key, copy(record)]));
-  return new Proxy(Object.create(null) as MetNames, {
-    get(added, name: string) {
-      if (!(name in added) && Object.hasOwn(names, name)) {
-        const { count, items, ikey } = names[name];
-        added[name] = {
-          count, items: [...items],
-          ikey: copyEach(ikey, initials => ({
-            ...initials, items: [...initials.items],
-            skey: copyEach(initials.skey, given => ({ items: [...given.items] })),
-          })),
-        };
-      }
-      return added[name];
-    },
-  });
+/** Runs what it's given, which shows a citation or the bibliography, and
+ *  leaves `register` with the names it had. citeproc adds those it prints,
+ *  and tells later ones' from them, so a citation made after the
+ *  bibliography, as in a note in Word, could have an author's initials for
+ *  an editor only the bibliography names. */
+function keepingNames(register: NameRegister): <T>(show: () => T) => T {
+  const { addname } = register;
+  // The names registering adds, nearly all that's shown later, which adding
+  // again changes nothing. citeproc may add only an item's first name.
+  const added = new Set<string>();
+  const key = (itemId: string, name: MetPerson, position: number) =>
+    [itemId, position === 0, name.family, name.given, name['non-dropping-particle']].join('\0');
+  register.addname = (itemId, name, position) => {
+    added.add(key(itemId, name, position));
+    addname.call(register, itemId, name, position);
+  };
+  const adding = register.addname;
+  return show => {
+    const { namereg } = register;
+    // Any other name goes in a copy of its family name's record
+    const shown: NameRegister['namereg'] = Object.create(namereg);
+    const copying: NameRegister = {
+      ...register, nameind: {}, nameindpkeys: {},
+      namereg: new Proxy(shown, {
+        get(_, family: string) {
+          if (!Object.hasOwn(shown, family) && Object.hasOwn(namereg, family)) shown[family] = structuredClone(namereg[family]);
+          return shown[family];
+        },
+      }),
+    };
+    register.namereg = shown;
+    register.addname = (itemId, name, position) => {
+      if (!added.has(key(itemId, name, position))) addname.call(copying, itemId, name, position);
+    };
+    try {
+      return show();
+    } finally {
+      register.namereg = namereg;
+      register.addname = adding;
+    }
+  };
 }
 
 function buildEngine(
@@ -634,27 +669,38 @@ function buildEngine(
   };
 
   try {
-    const newEngine = (style: CslNode) => new citeproc.Engine(sys, style, locale || 'en-US');
-    let engine = newEngine(style);
+    const newEngine = (style: CslNode) => {
+      const engine = new citeproc.Engine(sys, style, locale || 'en-US');
+      return { engine, showing: keepingNames(engine.registry.namereg) };
+    };
+    // One given no keys yet, nor stopped at anything
+    let unused: ReturnType<typeof newEngine> | undefined = newEngine(style);
+    const registeredEngine = (ids: Iterable<string>) => {
+      const made = unused ?? newEngine(parsedStyle(citeproc, styleXml));
+      unused = undefined;
+      made.engine.updateItems([...ids]);
+      return made;
+    };
+    let current = unused;
     // The keys registered, none before the first
     let registered: Set<string> | undefined;
-    let used = false;
-    const numbersItems = costs.citation.uses.has('citation-number');
-    // citeproc adds the names a citation or the bibliography prints to those
-    // it tells later ones' from, so a citation made after the bibliography,
-    // as in a note in Word, could have an author's initials for an editor
-    // only the bibliography names. Registering adds each name a registered
-    // item's citation prints, so what else is met is forgotten.
-    const leavingNames = <T>(show: () => T): T => {
-      const register = engine.registry.namereg;
-      const met = register.namereg;
-      register.namereg = namesToAddTo(met);
+    const show = <T>(make: (engine: CiteprocEngine) => T): T => {
+      const { engine, showing } = current;
+      // Both are left by the citation before: citeproc doesn't count the
+      // bibliography's brackets from its start, nor clear the delimiter for
+      // works with no author
+      engine.output.checkNestedBrace = new citeproc.checkNestedBrace(engine);
+      engine.tmp.use_cite_group_delimiter = undefined;
       try {
-        return show();
-      } finally {
-        register.namereg = met;
+        return showing(() => make(engine));
+      } catch (error) {
+        // The engine keeps part of what it was making, and would show it next
+        unused = undefined;
+        current = registeredEngine(registered ?? []);
+        throw error;
       }
     };
+    const numbersItems = costs.citation.uses.has('citation-number');
     // updateItems builds disambiguation strings and sort keys for the
     // entire set, and makeBibliography returns every entry at once. Check
     // before either, and separately before a cluster repeats one item.
@@ -669,7 +715,7 @@ function buildEngine(
       return known;
     };
     return {
-      get citation_sort() { return engine.citation_sort; },
+      get citation_sort() { return current.engine.citation_sort; },
       updateItems(ids) {
         let citations = 0, bibliography = 0;
         this.registrationRefused = false;
@@ -688,14 +734,11 @@ function buildEngine(
         // Other keys go to a new engine, as one that had some before tells
         // works of a year apart by those it had first, not by title, and
         // now and then throws
-        if (used) engine = newEngine(parsedStyle(citeproc, styleXml));
-        used = true;
-        registered = undefined;
-        engine.updateItems([...ids]);
+        current = registeredEngine(ids);
         registered = new Set(ids);
       },
       makeBibliography() {
-        return this.registrationRefused ? false : leavingNames(() => engine.makeBibliography());
+        return this.registrationRefused ? false : show(engine => engine.makeBibliography());
       },
       makeCitationCluster(cluster) {
         if (this.registrationRefused) return '';
@@ -708,7 +751,7 @@ function buildEngine(
           length += (item.locator?.length ?? 0) * (costs.citation.uses.get('locator') ?? 0);
           if (length > MAX_DOCUMENT_CITATION_TEXT) return '';
         }
-        return leavingNames(() => engine.makeCitationCluster(cluster));
+        return show(engine => engine.makeCitationCluster(cluster));
       },
     };
   } catch {

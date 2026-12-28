@@ -1679,6 +1679,66 @@ describe('what an engine shows', () => {
     expect(renderBibliography(engine)!.entries).toEqual(renderBibliography(engineOf('chicago-author-date', ['c', 'b']))!.entries);
   });
 
+  // citeproc throws at a given name that's also a property of every object
+  test('is the same after one it could not make', () => {
+    const entries = parseBibtex(`@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}
+@incollection{editor, author = {Jones, Joe}, editor = {Jones, constructor}, title = {Births}, booktitle = {A handbook}, year = {2000}}
+@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}`);
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a', 'editor']);
+    expect(renderBibliography(engine)).toBeUndefined();
+    expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+    engine.updateItems(['a']);
+    expect(() => engine.updateItems(['author'])).toThrow();
+    expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+    expect(renderBibliography(engine)!.entries).toHaveLength(1);
+  });
+
+  const engineOfXml = (attributes: string, body: string, entries: ReturnType<typeof parseBibtex>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-'));
+    try {
+      writeFileSync(join(dir, 'style.csl'), '<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" ' + attributes + '><info><title>T</title><id>t</id><updated>2020-01-01T00:00:00+00:00</updated></info>' + body + '</style>');
+      const engine = createCiteprocEngine(entries, join(dir, 'style.csl'))!;
+      engine.updateItems([...entries.keys()]);
+      return engine;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('is the same after a citation that leaves a bracket open', () => {
+    const engine = engineOfXml('class="note"', '<citation><layout><group prefix="("><text variable="title"/></group></layout></citation>'
+      + '<bibliography><layout><group prefix="(" suffix=")"><text variable="title"/><group prefix=" (" suffix=")"><text variable="publisher"/></group></group></layout></bibliography>', parseBibtex('@book{d, title = {Deaths}, publisher = {P}}'));
+    const before = renderBibliography(engine)!.entries;
+    expect(before.join('')).toContain('(Deaths [P])');
+    expect(renderCitationText(engine, ['d'])).toBe('(Deaths');
+    expect(renderBibliography(engine)!.entries).toEqual(before);
+  });
+
+  test('is the same after a citation of two works by one author', () => {
+    const engine = engineOfXml('class="in-text"', '<citation collapse="year" cite-group-delimiter=", "><layout delimiter="; "><group delimiter=" "><names variable="author"><name form="short"/><substitute><text variable="title"/></substitute></names>'
+      + '<date variable="issued"><date-part name="year"/></date></group></layout></citation>', parseBibtex('@book{a, author = {Smith, Ann}, title = {T}, year = {2001}}\n@book{b, author = {Smith, Ann}, title = {U}, year = {2002}}\n'
+      + '@misc{map, title = {Map}, year = {2003}}\n@misc{census, title = {Census}, year = {2004}}'));
+    expect(renderCitationText(engine, ['map', 'census'])).toBe('Map 2003; Census 2004');
+    expect(renderCitationText(engine, ['a', 'b'])).toBe('Smith 2001, 2002');
+    expect(renderCitationText(engine, ['map', 'census'])).toBe('Map 2003; Census 2004');
+  });
+
+  // It copied the names of every Smith for each, and kept the copies
+  test('copies no names for a citation of a work registered', () => {
+    const engine = engineOf('apa', ['a', 'b', 'c', 'bob']);
+    const copies = spyOn(globalThis, 'structuredClone');
+    try {
+      for (const key of ['a', 'b', 'c', 'bob']) renderCitationText(engine, [key], [{ locator: 'p. 4' }]);
+      expect(copies).not.toHaveBeenCalled();
+      // As the bibliography's editor does, whose name the author has
+      renderBibliography(engineOf('apa', ['a', 'lee']));
+      expect(copies).toHaveBeenCalledTimes(1);
+    } finally {
+      copies.mockRestore();
+    }
+  });
+
   test('is the same in a note as in the text, in Word', async () => {
     const { docx } = await convertMdToDocx('---\ncsl: apa\n---\n\nBirths fell [@a], as elsewhere [@lee].[^1]\n\n[^1]: Again [@a].\n', {
       bibtex: '@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@incollection{lee, author = {Lee, Carol}, title = {Births}, booktitle = {A handbook}, editor = {Smith, Robert}, publisher = {P}, year = {2004}}\n',
