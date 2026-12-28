@@ -11,7 +11,7 @@
  */
 import type { StateBlock } from './state-block';
 import { HTML_BLOCK_NAMES, HTML_OPEN_CLOSE_TAG_RE } from './html';
-import { isSpace, normalizeReference } from './text';
+import { isSpace, normalizeReference, trimSpaces } from './text';
 import { type LinkTitle, parseLinkDestination, parseLinkTitle } from './link-parts';
 import { isCitationLabel } from '../link-definitions';
 
@@ -86,15 +86,73 @@ const fence: RuleBlock = (state, startLine, endLine, silent) => {
   return true;
 };
 
+type LineFields = Pick<StateBlock, 'bMarks' | 'tShift' | 'sCount' | 'bsCount'>;
+
+/** The lines a quote had left, [start, end), as its blocks would have read
+ *  them */
+interface LinesLeft {
+  start: number;
+  end: number;
+  fields: LineFields;
+  /** The state's lineMax in the quote, and what the quotes in it left */
+  lineMax: number;
+  inside: QuotesIn;
+  /** What the quote was read with, on which its lines depend: the last line
+   *  it could have, and the indent of the list item it's in */
+  endLine: number;
+  blkIndent: number;
+}
+/** What the last quote in a quote, or in the text, left, if it left any */
+interface QuotesIn { left?: LinesLeft }
+const quotesIn = new WeakMap<StateBlock, QuotesIn>();
+/** Fewer than so many are as soon found again */
+const MIN_LINES_LEFT = 32;
+
+/**
+ * A quote. Which lines it may hold is found first, up to one that starts
+ * another block or follows a blank one, with any that has no marker, as one
+ * may go on the quote's paragraph. But where its blocks end in no paragraph,
+ * as HTML or a heading, the quote ends before such a line, and the next
+ * quote after that has the same lines, so finding them again took time in
+ * the square of the text's length. So they're kept for that one, as copies
+ * of the state's fields for them, which take the fields' place.
+ */
 const blockquote: RuleBlock = (state, startLine, endLine, silent) => {
   const { src } = state;
   if (src.charCodeAt(textStart(state, startLine)) !== 0x3E /* > */ || isIndentedCode(state, startLine)) return false;
   if (silent) return true;
 
+  const { parentType, lineMax, blkIndent } = state;
+  const around = quotesIn.get(state) ?? {};
+  state.parentType = 'blockquote';
+  /** Read the quote's blocks, on lines up to `end` */
+  const readBlocks = (end: number, inside: QuotesIn) => {
+    quotesIn.set(state, inside);
+    state.blkIndent = 0;
+    const open = state.push('blockquote_open', 'blockquote', 1);
+    open.markup = '>';
+    open.map = [startLine, 0];
+    state.md.block.tokenize(state, startLine, end);
+    state.push('blockquote_close', 'blockquote', -1).markup = '>';
+    open.map[1] = state.line;
+    state.lineMax = lineMax;
+    state.parentType = parentType;
+    state.blkIndent = blkIndent;
+    quotesIn.set(state, around);
+  };
+
+  const { left } = around;
+  if (left && startLine >= left.start && startLine < left.end && left.endLine === endLine && left.blkIndent === blkIndent) {
+    const { bMarks, tShift, sCount, bsCount } = state;
+    Object.assign(state, left.fields);
+    state.lineMax = left.lineMax;
+    readBlocks(left.end, left.inside);
+    Object.assign(state, { bMarks, tShift, sCount, bsCount });
+    return true;
+  }
+
   // Each line's fields, put back after its blocks are read
   const saved: Array<[bMarks: number, tShift: number, sCount: number, bsCount: number]> = [];
-  const { parentType, lineMax, blkIndent } = state;
-  state.parentType = 'blockquote';
   let line = startLine;
   let lastLineEmpty = false;
   for (; line < endLine; line++) {
@@ -153,16 +211,17 @@ const blockquote: RuleBlock = (state, startLine, endLine, silent) => {
     state.sCount[line] = -1;
   }
 
-  state.blkIndent = 0;
-  const open = state.push('blockquote_open', 'blockquote', 1);
-  open.markup = '>';
-  open.map = [startLine, 0];
-  state.md.block.tokenize(state, startLine, line);
-  state.push('blockquote_close', 'blockquote', -1).markup = '>';
-  open.map[1] = state.line;
-  state.lineMax = lineMax;
-  state.parentType = parentType;
-  state.blkIndent = blkIndent;
+  const { lineMax: lineMaxInside } = state;
+  const inside: QuotesIn = {};
+  readBlocks(line, inside);
+  if (line - state.line >= MIN_LINES_LEFT) {
+    const fields: LineFields = { bMarks: [], tShift: [], sCount: [], bsCount: [] };
+    // And those after them, up to one with text, as a blank one is looked past
+    let last = line;
+    while (last < lineMax && state.isEmpty(last)) last++;
+    for (const name of ['bMarks', 'tShift', 'sCount', 'bsCount'] as const) for (let at = state.line; at <= last; at++) fields[name][at] = state[name][at];
+    around.left = { start: state.line, end: line, fields, lineMax: lineMaxInside, inside, endLine, blkIndent };
+  }
   saved.forEach((fields, k) => {
     [state.bMarks[startLine + k], state.tShift[startLine + k], state.sCount[startLine + k], state.bsCount[startLine + k]] = fields;
   });
@@ -446,7 +505,7 @@ const heading: RuleBlock = (state, startLine, _endLine, silent) => {
   const closing = state.skipCharsBack(end, 0x23, markerEnd);
   if (closing > markerEnd && isSpace(src.charCodeAt(closing - 1))) end = closing;
   state.line = startLine + 1;
-  pushHeading(state, startLine, state.line, level, src.slice(markerEnd, end).trim(), '#'.repeat(level));
+  pushHeading(state, startLine, state.line, level, trimSpaces(src.slice(markerEnd, end)), '#'.repeat(level));
   return true;
 };
 
@@ -480,7 +539,7 @@ const lheading: RuleBlock = (state, startLine, endLine) => {
   });
   if (!marker) return false;
   state.line = line + 1;
-  pushHeading(state, startLine, line, marker === 0x3D ? 1 : 2, state.getLines(startLine, line, state.blkIndent, false).trim(), String.fromCharCode(marker));
+  pushHeading(state, startLine, line, marker === 0x3D ? 1 : 2, trimSpaces(state.getLines(startLine, line, state.blkIndent, false)), String.fromCharCode(marker));
   return true;
 };
 
@@ -488,7 +547,7 @@ const paragraph: RuleBlock = (state, startLine, endLine) => {
   const line = paragraphEnd(state, startLine, endLine);
   state.line = line;
   state.push('paragraph_open', 'p', 1).map = [startLine, line];
-  pushInline(state, state.getLines(startLine, line, state.blkIndent, false).trim(), [startLine, line]);
+  pushInline(state, trimSpaces(state.getLines(startLine, line, state.blkIndent, false)), [startLine, line]);
   state.push('paragraph_close', 'p', -1);
   return true;
 };
@@ -587,7 +646,7 @@ const table: RuleBlock = (state, startLine, endLine, silent) => {
   return true;
 };
 
-export { blockquote, htmlBlock, paragraph, reference };
+export { blockquote, heading, htmlBlock, lheading, paragraph, reference };
 
 /** Each rule, in the order they're tried, with the blocks its own ends */
 export const BLOCK_RULES: Array<[name: string, read: RuleBlock, alt?: string[]]> = [

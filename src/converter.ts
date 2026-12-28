@@ -27,7 +27,7 @@ import { MAX_STYLE_CHAIN, replaceXmlElements, universalMeasure, XML_TAG_ATTRIBUT
 import { withoutNonXmlCharacters, xmlBuilder, xmlParser } from './xml-parser';
 import { normalizeNewlines } from './newlines';
 import { HTML_BLOCK_NAMES, HTML_OPEN_CLOSE_TAG_RE, htmlTagEnd } from './markdown/html';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from './markdown/text';
+import { characterBefore, isPunctuation, isWhiteSpace } from './markdown/text';
 import { computeCodeRegions, computeMarkdownRegions, isInsideCodeRegion } from './code-regions';
 import { footnoteRefAt, PAGE_BREAK, valueSpanAt } from './inline-syntax';
 import { valueFieldPayload, type ValueFieldPayload } from './values';
@@ -1262,9 +1262,9 @@ function hostsIn(markdown: string, text: string, own: RunFormatting, limit: numb
   // letter, or open before punctuation after one, is a tag, where it's
   // marked, outside emphasis, which keeps it as it is, as in
   // <i>~~https://~~</i>
-  const tag = (inner: string, outer: string) => flankClass(inner.charCodeAt(0)) === FLANK_PUNCT
-    && flankClass(outer.charCodeAt(0)) === FLANK_OTHER;
-  if (markdown.startsWith('~~') && !own.italic && !own.bold && tag(text.slice(-1), markdown.slice(2))) return [];
+  const tag = (inner: number | undefined, outer: number | undefined) => flankClass(inner) === FLANK_PUNCT
+    && flankClass(outer) === FLANK_OTHER;
+  if (markdown.startsWith('~~') && !own.italic && !own.bold && tag(codeBefore(text, text.length), markdown.codePointAt(2))) return [];
   const ends: string[] = [];
   let host = '';
   for (let i = 0; i < markdown.length && host.length < limit; i++) {
@@ -1275,7 +1275,7 @@ function hostsIn(markdown: string, text: string, own: RunFormatting, limit: numb
       // can't close
       let inner = i + 1;
       while (markdown[inner] === '~') inner++;
-      if (tag(markdown[inner] ?? ' ', i >= 3 ? markdown[i - 3] : text.slice(-1))) return [...ends, host.slice(0, -2) + ' '];
+      if (tag(markdown.codePointAt(inner), i >= 3 ? codeBefore(markdown, i - 2) : codeBefore(text, text.length))) return [...ends, host.slice(0, -2) + ' '];
       ends.push(host.slice(0, -2) + ' ');
     } else if (c.charCodeAt(0) > 6) {
       host += c;
@@ -4560,14 +4560,16 @@ const FLANK_SPACE = 0;
 const FLANK_PUNCT = 1;
 const FLANK_OTHER = 2;
 
-/** How markdown-it reads a character next to a delimiter of emphasis:
- *  whitespace, punctuation or other, by UTF-16 code unit, as it does. A
- *  text's edge reads as whitespace, as a line's does, and a mark as
- *  punctuation, as its delimiter or tag does. */
-function flankClass(code: number): number {
-  if (Number.isNaN(code) || isWhiteSpace(code)) return FLANK_SPACE;
-  return code <= 6 || isMdAsciiPunct(code) || isPunctChar(String.fromCharCode(code)) ? FLANK_PUNCT : FLANK_OTHER;
+/** How the parser reads a character next to a delimiter of emphasis:
+ *  whitespace, punctuation, as an emoji is too, or other. A text's edge
+ *  reads as whitespace, as a line's does, and a mark as punctuation, as its
+ *  delimiter or tag does. */
+function flankClass(code: number | undefined): number {
+  if (code === undefined || isWhiteSpace(code)) return FLANK_SPACE;
+  return code <= 6 || isPunctuation(code) ? FLANK_PUNCT : FLANK_OTHER;
 }
+/** The character of `text` that ends before `at` */
+const codeBefore = (text: string, at: number): number | undefined => text.codePointAt(characterBefore(text, at));
 
 /**
  * `markdown` with its marked delimiters (markedFormatting) written as
@@ -4643,10 +4645,10 @@ function resolveEmphasis(markdown: string, track?: { positions: number[]; resolv
       const afterAt = close + 1 + delimiter.length;
       let afterRun = afterAt;
       while (markdown[afterRun] === marker) afterRun++;
-      const beforeCode = writtenEnds.get(start) ?? markdown.charCodeAt(start - 1);
+      const beforeCode = writtenEnds.get(start) ?? codeBefore(markdown, start);
       const before = flankClass(beforeCode);
-      const after = flankClass(markdown.charCodeAt(afterAt));
-      const inner = [flankClass(markdown.charCodeAt(first)), flankClass(markdown.charCodeAt(last))];
+      const after = flankClass(markdown.codePointAt(afterAt));
+      const inner = [flankClass(markdown.codePointAt(first)), flankClass(codeBefore(markdown, last + 1))];
       const canOpen = inner[0] !== FLANK_SPACE && !(inner[0] === FLANK_PUNCT && before === FLANK_OTHER);
       const canClose = inner[1] !== FLANK_SPACE && !(inner[1] === FLANK_PUNCT && after === FLANK_OTHER);
       // One of its kind before it, unless escaped, or after it, unless that

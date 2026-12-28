@@ -56,10 +56,11 @@ export function decodeHtmlAttribute(value: string): string {
 	return decodeHTMLAttribute(withBoundedNumbers(value));
 }
 
-// The whitespace besides spaces and tabs that markdown-it trims from a
-// paragraph's ends, as JavaScript's trim does: a no-break space, U+3000 as
-// a Japanese paragraph starts with, and others, but not line ends, which a
-// paragraph's text in Word doesn't hold
+// The whitespace besides spaces and tabs that JavaScript's trim takes from a
+// text's ends, as the parser reads a table's cell, and as an older
+// markdown-it reads a paragraph: a no-break space, U+3000 as a Japanese
+// paragraph starts with, and others, but not line ends, which a paragraph's
+// text in Word doesn't hold
 const TRIMMED_SPACE = '\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 const TRIMMED_RE = new RegExp('[' + TRIMMED_SPACE + ']', 'g');
 const EDGE_START_RE = new RegExp('^[ \\t' + TRIMMED_SPACE + ']+');
@@ -70,8 +71,8 @@ const NOT_EDGE_RE = new RegExp('[^ \\t' + TRIMMED_SPACE + ']');
  * A paragraph's text with the whitespace at its edges that Markdown would
  * lose written as character references. Markdown drops spaces and tabs at
  * the start of a paragraph, or reads four spaces or a tab there as indented
- * code, and markdown-it trims other whitespace at either end too, as a
- * no-break space or U+3000. At the end, only that other whitespace counts,
+ * code, and some parsers trim other whitespace at either end too, as a
+ * no-break space or U+3000 (see TRIMMED_SPACE). At the end, only that other whitespace counts,
  * since Word shows no spaces or tabs there. A paragraph of spaces and tabs
  * alone is an empty one to Markdown, and import makes it one (see
  * dropBlankParagraphText in converter.ts), so whitespace alone that starts

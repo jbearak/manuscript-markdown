@@ -14,6 +14,7 @@
  */
 
 import { CRITIC_BREAK_RE, CRITIC_BREAK_SENTINEL, endsAtCriticBreak } from './critic-breaks';
+import { characterBefore, isHighSurrogate, isLowSurrogate } from './text';
 
 export interface BareLink {
   /** Its scheme, in lower case, as `https:`, or `mailto:` for an email address */
@@ -49,10 +50,6 @@ function kindAt(text: string, at: number): Kind {
 }
 
 const isSpaceAt = (text: string, at: number) => kindAt(text, at) === Kind.Space;
-const isHighSurrogate = (code: number) => code >= 0xD800 && code <= 0xDBFF;
-const isLowSurrogate = (code: number) => code >= 0xDC00 && code <= 0xDFFF;
-/** Where the character that ends before `at` starts */
-const before = (text: string, at: number) => at > 1 && isLowSurrogate(text.charCodeAt(at - 1)) && isHighSurrogate(text.charCodeAt(at - 2)) ? at - 2 : at - 1;
 
 /** Whether an address can end before `at`: at the text's end, a space or
  *  punctuation, but not where a host would go on, as before a hyphen, a dot
@@ -240,7 +237,7 @@ class Search {
     for (let found = schemes.exec(text); found; found = schemes.exec(text)) {
       const { index } = found;
       if (index !== start) {
-        const previous = before(text, index);
+        const previous = characterBefore(text, index);
         if (previous < from || text[previous] === '_' || kindAt(text, previous) === Kind.Letter) {
           schemes.lastIndex = index + 1;
           continue;

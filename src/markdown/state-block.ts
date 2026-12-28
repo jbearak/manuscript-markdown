@@ -7,16 +7,18 @@ import { isSpace } from './text';
  *  far. Its fields are markdown-it's, whose rules VS Code's preview runs
  *  beside ours (see index.ts). */
 export class StateBlock {
-  /** For each line, where it begins, past a quote's marker, and ends */
-  readonly bMarks: number[] = [];
+  /** For each line, where it begins, past a quote's marker, and ends. Those
+   *  but eMarks may be others for a quote's lines (see blockquote in
+   *  block-rules.ts). */
+  bMarks: number[] = [];
   readonly eMarks: number[] = [];
   /** How many spaces and tabs start it, from bMarks */
-  readonly tShift: number[] = [];
+  tShift: number[] = [];
   /** Its indent, in columns, with a tab to the next multiple of 4, or less
    *  than 0 for a line that goes on a quote's paragraph without its marker */
-  readonly sCount: number[] = [];
+  sCount: number[] = [];
   /** The columns before bMarks, for its tabs, or 0 outside a quote */
-  readonly bsCount: number[] = [];
+  bsCount: number[] = [];
   /** The indent the block's lines need, a list item's */
   blkIndent = 0;
   /** The line to read, which a rule moves past what it read */

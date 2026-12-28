@@ -291,6 +291,10 @@ describe('computeMarkdownRegions with inline HTML', () => {
 		expect(inlineHtml('a <!--> x --> <!---> y -->')).toEqual(['<!-->', '<!--->']);
 	});
 
+	test('finds inline HTML in a paragraph with a no-break space around it, which is its text', () => {
+		expect(inlineHtml('a\n<b>c</b>\u00a0\n\n\u00a0\n<i>d</i>\u3000')).toEqual(['<b>', '</b>', '<i>', '</i>']);
+	});
+
 	test('leaves out escaped HTML, a comment that doesn\'t end, and what isn\'t a comment or a tag', () => {
 		expect(inlineHtml('a \\<!-- x --> \\\\<!-- y --> <!-- open <?pi ?> <!DOCTYPE x> <![CDATA[ x ]]>')).toEqual(['<!-- y -->']);
 	});

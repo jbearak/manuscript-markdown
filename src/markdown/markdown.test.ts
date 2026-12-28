@@ -63,10 +63,20 @@ test('reads blocks as markdown-it\'s own rules do, but for a link\'s definition'
   const host = hostMarkdownIt({ html: true });
   host.block.ruler.at('reference', reference);
   const blocks = (md: Markdown, given: string) => md.parse(given, {}).map(({ type, map, content }) => ({ type, map, content }));
-  // It takes a no-break space for a space between a tag's attributes
+  // It takes a no-break space for a space between a tag's attributes, and
+  // for one at a paragraph's end
   fc.assert(fc.property(text.map(given => given.replaceAll('\u00a0', ' ')), given => {
     expect(blocks(html, given)).toEqual(blocks(host, given));
   }), { numRuns: 8_000 });
+  // Quotes whose lines were found for one before (see blockquote)
+  const quoted = fc.tuple(joined(['> ', '> ', '>> ', '>', '- ', '1.   ', '  ', '    ', '\t'], 3), fc.constantFrom('a', 'b', '', '# h', '---', '===', '```', '<p>', '<b>', '-->', '<!--', '| a |', '|---|', '[r]: /u', '    c')).map(parts => parts.join(''));
+  const repeated = fc.tuple(fc.array(quoted, { minLength: 1, maxLength: 4 }), fc.integer({ min: 10, max: 60 }), fc.array(quoted, { maxLength: 6 }));
+  fc.assert(fc.property(repeated, ([lines, times, end]) => {
+    const given = [...Array.from({ length: times }, () => lines).flat(), ...end].join('\n');
+    expect(blocks(html, given)).toEqual(blocks(host, given));
+  }), { numRuns: 3_000 });
+  // The last with blank lines after them, and in a list item, then after it
+  for (const given of ['> # a\nb\n'.repeat(40) + '>\n\n\n> c', '- > <p>\na\n' + '  > <p>\nb\n'.repeat(40) + '  > <p>\n> c']) expect(blocks(html, given)).toEqual(blocks(host, given));
 }, 60_000);
 
 test('the preview\'s plugin renders this project\'s documents the same on markdown-it and on ours', () => {
@@ -89,6 +99,11 @@ describe('where markdown-it 14.1 reads otherwise', () => {
     ['a URL before a backslash that ends its line', 'https://e.org/a\\\nb', '<p><a href="https://e.org/a">https://e.org/a</a><br>\nb</p>'],
     ['a definition\'s empty title with text after it', '[a]: /u\n"" b\n\n[a]', '<p>&quot;&quot; b</p>\n<p><a href="/u">a</a></p>'],
     ['a citation before a colon', '[@smith2020]: text', '<p>[@smith2020]: text</p>'],
+    ['emphasis before an emoji', 'a _v_😀', '<p>a <em>v</em>😀</p>'],
+    ['asterisks around an emoji between letters', 'a**😀**b', '<p>a**😀**b</p>'],
+    ['a paragraph\'s no-break spaces', '\u00a0a\u00a0', '<p>\u00a0a\u00a0</p>'],
+    ['a heading\'s', '# a\u00a0', '<h1>a\u00a0</h1>'],
+    ['an underlined heading\'s', 'a\u00a0\n---', '<h2>a\u00a0</h2>'],
   ])('reads %s', (_name, markdown, rendered) => {
     expect(linked.render(markdown).trimEnd()).toBe(rendered);
     expect(hostMarkdownIt({ html: true, linkify: true }).use(readAsExport).render(markdown).trimEnd()).toBe(rendered);
@@ -122,10 +137,16 @@ test.each<[string, (n: number) => string, number?]>([
   expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, size)).toBeLessThan(GROWTH_LIMIT);
 }, 60_000);
 
-// markdown-it's own rule for an HTML block takes twice as long with each more
-test.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdownIt({ html: true }).use(readAsExport)]])('%s reads a tag whose attributes no-break spaces part in time linear in the text', (_name, md) => {
-  expect(growthOverSixteenfold(n => { const given = '<a ' + 'x=a\u00a0b '.repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
-}, 60_000);
+describe.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdownIt({ html: true }).use(readAsExport)]])('%s', (_name, md) => {
+  test.each<[string, (n: number) => string, number?]>([
+    // Which markdown-it takes twice as long to read with each more
+    ['a tag whose attributes no-break spaces part', n => '<a ' + 'x=a\u00a0b '.repeat(n)],
+    ['quotes that end in HTML before a line that goes on none', n => '> a\n>>>> <p>b</p>\n'.repeat(n), 250],
+    ['quotes that end in a heading before text', n => 'a\n> # b\n'.repeat(n), 250],
+  ])('reads %s in time linear in the text', (_what, repeat, size = 1_000) => {
+    expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, size)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+});
 
 describe('a URL no link can have', () => {
   const md = new Markdown({ linkify: true });

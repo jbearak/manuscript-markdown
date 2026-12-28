@@ -13,6 +13,7 @@
 
 import { documentCodeRegions, noteLinks, readDocumentParts } from './notes-as-text';
 import { Markdown, type StateInline, type Token } from '../markdown';
+import { trimSpacesEnd } from '../markdown/text';
 import { deLazifyBlockquotesWithLines } from '../block-preprocess';
 import { computeLineStarts, computeMarkdownRegions, isInsideCodeRegion, mergeRegions, type CodeRegion } from '../code-regions';
 import { withoutIncludes } from '../embed-preprocess';
@@ -300,8 +301,8 @@ class SourceFinder {
 		if (line === undefined || this.parse.lineStarts[line] === undefined) return null;
 		const start = this.parse.lineStarts[line];
 		let documentLine = this.text.slice(start, this.lineEnd(line));
-		// markdown-it trims the text's end
-		if (k === lines.starts.length - 1) documentLine = documentLine.trimEnd();
+		// The parser trims the text's end
+		if (k === lines.starts.length - 1) documentLine = trimSpacesEnd(documentLine);
 		if (!documentLine.endsWith(lineText)) return null;
 		return start + documentLine.length - lineText.length - lines.starts[k];
 	}
