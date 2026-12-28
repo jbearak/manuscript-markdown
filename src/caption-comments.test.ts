@@ -97,6 +97,58 @@ describe('a comment on a caption', () => {
     expect(warnings.some(warning => warning.includes('{#1>>...<<} has no matching range'))).toBe(true);
   });
 
+  test('of a figure Word gets no picture for stays on the text beside it', async () => {
+    const { docx } = await convertMdToDocx('Text {#1}w{/1}\n\n![{#1}A b{/1}](none.png){#fig-1}\n\n{#1>>@Bo | Check<<}\n', { sourceDir: dir });
+    expect(shown(await bodyOf(docx))[0]).toBe('Text «w»');
+    expect(await (await JSZip.loadAsync(docx)).file('word/comments.xml')!.async('string')).toContain('Check');
+  });
+
+  test('from a cell through the caption below its table is one range', async () => {
+    const markdown = '---\ntbl-cap-location: bottom\n---\n\n| a | b |\n| --- | --- |\n| c | {#1}d{/1} |\n\n: {#1}A table{/1} {#tbl-c}\n\n{#1>>@Bo | Check<<}\n';
+    const docx = await exported(markdown);
+    expect(shown(await bodyOf(docx)).slice(3, 5)).toEqual(['«d', 'Table 1: A table»']);
+    expect((await convertDocx(docx)).markdown).toBe(markdown);
+  });
+
+  test('leaves the alt text the caption\'s, with neither the comment nor its marks', async () => {
+    for (const [caption, alt, back] of [
+      ['Has {==own==}{>>@Me | note<<} words', 'Has own words', 'Has {#1}own{/1} words'],
+      ['Of {==**all** {{< var x.estimate >}}==}{>>@Me | note<<}{>>@Bo | reply<<}.', 'Of all 45.8.', 'Of {#1}**all** {{< var x.estimate >}}{/1}.'],
+    ]) {
+      const docx = await exported(FRONT + '![' + caption + '](p.png){#fig-1 width=1 height=1}\n');
+      expect(/ descr="([^"]*)"/.exec(await bodyOf(docx))![1]).toBe(alt);
+      expect((await convertDocx(docx)).markdown).toContain('![' + back + '](p.png){#fig-1 width=1 height=1}\n');
+    }
+  });
+
+  test('into code after it adds no paragraph after the code', async () => {
+    const docx = await commented(await exported('![Rates by region.](p.png){#fig-a width=1 height=1}\n\n```\ncode\n```\n\nEnd.\n'), around(run('Rates by region.'), /<w:t>code<\/w:t><\/w:r>/));
+    const { markdown, warnings } = await convertDocx(docx);
+    expect(markdown).toContain('```\ncode\n```\n\nEnd.');
+    expect(warnings).toEqual([]);
+  });
+
+  test('beside a picture with no caption stays there', async () => {
+    for (const plain of ['![Map](p.png){width=1 height=1}{>>@Al | Crop<<}', '{>>@Al | Near<<}![Map](p.png){width=1 height=1}', '{==![Map](p.png){width=1 height=1}==}{>>@Al | On<<}']) {
+      for (const markdown of [plain + '\n\n![Trend](p.png){#fig-t width=1 height=1}\n', '![Trend](p.png){#fig-t width=1 height=1}\n\n' + plain + '\n']) {
+        expect((await convertDocx(await exported(markdown))).markdown).toBe(markdown);
+      }
+    }
+  });
+
+  // Which side a caption's picture is on, in a paper of Word's own, which
+  // doesn't say, as it was with no comment on the picture that takes none
+  test('on a picture with no caption leaves each caption with its own', async () => {
+    const zip = await JSZip.loadAsync(await commented(await exported('![Trend](p.png){#fig-t width=1 height=1}\n\n![Map](p.png){width=1 height=1}\n'), xml => {
+      const at = xml.lastIndexOf('<w:r><w:drawing>');
+      return xml.slice(0, at) + START + xml.slice(at).replace(PICTURE, picture => picture + END);
+    }));
+    zip.remove('docProps/custom.xml');
+    const { markdown } = await convertDocx(await zip.generateAsync({ type: 'uint8array' }));
+    expect(markdown).toContain('![Trend](p.png){#fig-t');
+    expect(markdown).toContain('{==![Map](p.png)');
+  });
+
   test('on any stretch of the paper keeps the captions and Word\'s text', async () => {
     const docx = await exported(FRONT + paper());
     const xml = await bodyOf(docx);

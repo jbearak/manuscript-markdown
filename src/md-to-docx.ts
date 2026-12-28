@@ -723,6 +723,7 @@ export interface DocxGenState {
   valueProblems?: string[]; // those of a value that shows its shortcode or may show the wrong text, which value-strict stops at
   valueTextLeft?: number; // how many more characters values' fields may write (see MAX_VALUE_FIELD_TEXT)
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
+  hasDrawing?: (image: MdRun) => boolean; // whether Word gets a picture for the image, and so its caption
   captionedImages: Set<MdRun>; // the images of figures, which take a caption, and of no others (see figureImageOf)
   uncaptionedLabels: Set<string>; // the labels of images that aren't figures, each of which has had its warning
   firstLineIndentTwips?: number;   // undefined = no indent mode
@@ -3642,9 +3643,10 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
     prescanRuns(run.newRuns);
   };
   const captions = new Map(captionsIn(tokens, state));
+  const captionBelow = state.captions?.tblCapLocation === 'bottom';
   for (const token of tokens) {
     prescanRuns(token.runs);
-    prescanRuns(captions.get(token)?.runs);
+    if (!captionBelow) prescanRuns(captions.get(token)?.runs);
     // Also scan runs inside table cells
     if (token.rows) {
       for (const row of token.rows) {
@@ -3653,6 +3655,7 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
         }
       }
     }
+    if (captionBelow) prescanRuns(captions.get(token)?.runs);
   }
   // Word takes a comment's ID in one range, so an ID with more than one, as
   // import writes a comment that reaches into a table in a range of each
@@ -3686,8 +3689,9 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   for (const token of tokens) {
     collectMarkers(token.runs, token);
     const caption = captions.get(token);
-    if (caption) collectMarkers(caption.runs, caption);
+    if (caption && !captionBelow) collectMarkers(caption.runs, caption);
     for (const row of token.rows ?? []) for (const cell of row.cells) collectMarkers(cell.runs, cell);
+    if (caption && captionBelow) collectMarkers(caption.runs, caption);
   }
   let unwritten = false;
   // The ends of the ranges that end with a paragraph or cell, which go at
@@ -3734,16 +3738,19 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   }
 }
 
-/** The text of each caption Word gets, by its table or its image's paragraph */
-function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles' | 'inNoteBody'>): Generator<[MdToken, { runs: MdRun[] }]> {
+/** The text of each caption Word gets, by its table or its image's
+ *  paragraph, but not a figure's with no comment in it */
+function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles' | 'inNoteBody' | 'hasDrawing'>): Generator<[MdToken, { runs: MdRun[] }]> {
   let activeCustomStyle: string | undefined;
   for (const token of tokens) {
     // As generateDocumentXml reads them, where an undeclared style is none
     if (token.customStyleOpen && state.customStyles?.[token.customStyleOpen]) activeCustomStyle = token.customStyleOpen;
     if (token.customStyleClose) activeCustomStyle = undefined;
-    const figure = figureImageOf(token, { activeCustomStyle, inNoteBody: state.inNoteBody })?.figure;
+    const image = figureImageOf(token, { activeCustomStyle, inNoteBody: state.inNoteBody });
+    const figure = image?.figure;
     if (token.tableCaption) yield [token, token.tableCaption];
-    else if (figure) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
+    // Reading a picture gives it its name in the file, so only to tell whether a comment is written
+    else if (figure?.captionRuns.some(run => run.type.includes('comment') || run.innerRuns) && state.hasDrawing?.(image!) !== false) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
   }
 }
 
@@ -4771,8 +4778,6 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
         ? captionXml('figure', figureImage.figure!.attributes, figureImage.figure!.captionRuns, state, options, bibEntries, citeprocEngine) : '';
       if (caption && state.captions.figCapLocation === 'bottom') paragraphXml = withKeepNext(paragraphXml);
       if (readParaId) paragraphXml = withParaId(paragraphXml, readParaId, state);
-      // Its comments have no range where Word gets no image, nor caption
-      if (figureImage && !caption) for (const run of figureImage.figure!.captionRuns) if (run.type === 'comment_range_start') state.commentIdMap.delete(run.commentId ?? '');
       // Track body paragraph index for indent override round-trip. Import
       // counts the paragraphs that show something, by countsForIndent as
       // here; one whose only image couldn't be read has no run, so it
@@ -5742,10 +5747,11 @@ export async function convertMdToDocx(
 
   // Pre-scan the note references and the citations that become fields, in
   // the order generateRuns reaches them (see prescanCitations)
+  state.hasDrawing = image => !!image.diagram || typeof imageMedia(image.imageSrc ?? '', state, options) !== 'string';
   const prescan = prescanCitations(tokens, footnoteDefs, bibEntries, {
     tblCapLocation: captions.tblCapLocation,
     styles: frontmatter.styles,
-    hasDrawing: image => !!image.diagram || typeof imageMedia(image.imageSrc ?? '', state, options) !== 'string',
+    hasDrawing: state.hasDrawing,
   });
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
   // An undefined reference must not take an ID or advance the numbering.

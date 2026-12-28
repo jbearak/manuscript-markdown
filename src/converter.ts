@@ -3165,30 +3165,54 @@ async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> 
   }
 }
 
-/** `nodes` with each w:fldSimple, as Word saves a field whose characters have
- *  no formatting of their own, as the complex field it stands for, so one
- *  reader reads both. Its characters take the first run's properties, as
- *  Word shows nothing of a field whose result is all hidden. */
-function withComplexFields(nodes: XmlNode[], deleted = false): XmlNode[] {
+/** `nodes` with each w:fldSimple import knows the field of, as Word saves
+ *  one whose characters have no formatting of their own, as the complex field
+ *  it stands for, so one reader reads both. Its characters take the first
+ *  run's properties, as Word shows nothing of a field whose result is all
+ *  hidden. Another stays, for its text, or a HYPERLINK's its link, and so
+ *  does one in a field that import reads whole, as a citation's, or in an
+ *  instruction: the characters of a field in it would end the outer one's.
+ *  `open` holds the complex fields the walk is in. */
+function withComplexFields(nodes: XmlNode[], known: (instruction: string) => boolean, deleted = false, open: { instruction: string; read: boolean; whole: boolean }[] = []): XmlNode[] {
   const out: XmlNode[] = [];
   for (const node of nodes) {
+    const instruction = node['w:fldSimple'] === undefined ? undefined : getAttr(node, 'instr');
+    const expanded = instruction !== undefined && known(instruction) && open.every(field => field.read && !field.whole);
+    if (expanded) open.push({ instruction, read: true, whole: true });
     for (const key of Object.keys(node)) {
-      if (key !== ':@' && Array.isArray(node[key])) node[key] = withComplexFields(asXmlNodes(node[key]), deleted || key === 'w:del');
+      if (key === ':@' || !Array.isArray(node[key])) continue;
+      const field = open[open.length - 1];
+      if (key === 'w:fldChar') {
+        const type = getAttr(node, 'fldCharType');
+        if (type === 'begin') open.push({ instruction: '', read: false, whole: false });
+        else if (type === 'end') open.pop();
+        else if (field) Object.assign(field, { read: true, whole: known(field.instruction) || /ZOTERO_|NOTEREF/.test(field.instruction) });
+      } else if (field && (key === 'w:instrText' || key === 'w:delInstrText')) field.instruction += nodeText(asXmlNodes(node[key]));
+      else node[key] = withComplexFields(asXmlNodes(node[key]), known, deleted || key === 'w:del', open);
     }
-    if (node['w:fldSimple'] === undefined) {
+    if (!expanded) {
       out.push(node);
       continue;
     }
+    open.pop();
     const children = asXmlNodes(node['w:fldSimple']);
     const props = asXmlNodes(children.find(child => child['w:r'])?.['w:r']).filter(child => child['w:rPr']);
     const run = (child: XmlNode): XmlNode => ({ 'w:r': [...props, child] });
     const character = (type: string, held: XmlNode[] = []) => run({ 'w:fldChar': held, ':@': { '@_w:fldCharType': type } });
     out.push(character('begin', children.filter(child => child['w:fldData'])),
-      run({ [deleted ? 'w:delInstrText' : 'w:instrText']: [{ '#text': getAttr(node, 'instr') }] }), character('separate'));
+      run({ [deleted ? 'w:delInstrText' : 'w:instrText']: [{ '#text': instruction }] }), character('separate'));
     pushAll(out, children.filter(child => !child['w:fldData']));
     out.push(character('end'));
   }
   return out;
+}
+
+/** Whether import reads a field of an instruction for more than its text:
+ *  a value, a citation, the bibliography, a caption's number, or a reference
+ *  to a caption or, by `crossRefMap`, to a note */
+function isKnownField(instruction: string, crossRefMap: Map<string, string> | undefined): boolean {
+  return /^\s*(?:ADDIN\s+ZOTERO_(?:ITEM|BIBL)\b|SEQ\s)/i.test(instruction) || valueFieldPayload(instruction) !== undefined
+    || refFieldOf(instruction) !== undefined || /^\s*NOTEREF\s/.test(instruction) && noterefTarget(instruction, crossRefMap) !== undefined;
 }
 
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
@@ -3209,7 +3233,8 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const named = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
-  const nodes = bodyOrNotes && (renamed || text.includes('<w:fldSimple')) ? withComplexFields(named) : named;
+  const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
+  const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
   // Only where credits are written: otherwise the name shows nowhere, and
   // clearing it on some revisions but not others, as when a tool renumbers
   // them, would keep their changes from joining as they did before
@@ -7576,11 +7601,13 @@ function parseNoteBody(
           }
 
         // --- Hyperlinks ---
-        } else if (key === 'w:hyperlink' && context) {
+        } else if ((key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) && context) {
+          // A w:hyperlink, or a HYPERLINK field Word wrote whole, whose runs are its result
           const rId = node?.[':@']?.['@_r:id'] ?? getAttr(node, 'id');
           const prevHref = currentHref;
           const prevLink = currentLink;
-          currentHref = hyperlinkTarget(context.relationshipMap.get(rId), getAttr(node, 'anchor'));
+          currentHref = key === 'w:fldSimple' ? hyperlinkFieldTarget(getAttr(node, 'instr'))
+            : hyperlinkTarget(context.relationshipMap.get(rId), getAttr(node, 'anchor'));
           currentLink = ++linkCount;
           if (Array.isArray(node[key])) { walkNoteBody(node[key], currentFormatting, target, inTableCell, currentRevision); }
           currentHref = prevHref;
@@ -8858,14 +8885,14 @@ type TableLevel = 'table' | 'row' | 'cell' | 'paragraph';
 // (see tableRunsSetting), by the level of what they hold: the table's rows,
 // a row's cells, a cell's paragraphs, a custom XML element's or a content
 // control's at any level, and a paragraph's runs in a link, a tracked
-// change, a smart tag or a direction's override, which
+// change, a smart tag, a simple field or a direction's override, which
 // show their runs as they are
 const TABLE_CONTENT: Record<TableLevel, Record<string, TableLevel>> = {
   table: { 'w:tr': 'row', 'w:customXml': 'table', 'w:sdt': 'table', 'w:sdtContent': 'table' },
   row: { 'w:tc': 'cell', 'w:customXml': 'row', 'w:sdt': 'row', 'w:sdtContent': 'row' },
   cell: { 'w:p': 'paragraph', 'w:customXml': 'cell', 'w:sdt': 'cell', 'w:sdtContent': 'cell' },
   paragraph: Object.fromEntries(['w:hyperlink', 'w:ins', 'w:del', 'w:moveFrom', 'w:moveTo', 'w:smartTag', 'w:customXml', 'w:sdt', 'w:sdtContent',
-    'w:dir', 'w:bdo'].map(tag => [tag, 'paragraph'])),
+    'w:fldSimple', 'w:dir', 'w:bdo'].map(tag => [tag, 'paragraph'])),
 };
 
 /** Whether any of `nodes` is a run, or holds one */
@@ -9750,11 +9777,13 @@ export async function extractDocumentContent(
             target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
-        } else if (key === 'w:hyperlink') {
+        } else if (key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) {
+          // A w:hyperlink, or a HYPERLINK field Word wrote whole, whose runs are its result
           const rId = node?.[':@']?.['@_r:id'] ?? getAttr(node, 'id');
           const prevHref = currentHref;
           const prevLink = currentLink;
-          currentHref = hyperlinkTarget(relationshipMap.get(rId), getAttr(node, 'anchor'));
+          currentHref = key === 'w:fldSimple' ? hyperlinkFieldTarget(getAttr(node, 'instr'))
+            : hyperlinkTarget(relationshipMap.get(rId), getAttr(node, 'anchor'));
           currentLink = ++linkCount;
           if (Array.isArray(node[key])) { walk(node[key], currentFormatting, target, inTableCell, currentRevision); }
           currentHref = prevHref;
@@ -10362,7 +10391,7 @@ const NOT_IN_CAPTIONS = new Set([
   'w:moveFrom', 'w:moveTo', 'w:moveFromRangeStart', 'w:moveToRangeStart',
   'w:rPrChange', 'w:pPrChange', 'w:footnoteReference',
   'w:endnoteReference', 'w:br', 'w:cr', 'w:drawing', 'w:pict', 'w:object', 'w:sym', 'mc:AlternateContent', 'w:sectPr',
-  'w:numPr', 'w:ruby', 'w:fldData',
+  'w:numPr', 'w:ruby', 'w:fldData', 'w:fldSimple',
 ]);
 
 /**
@@ -10756,6 +10785,11 @@ function tableCaptionLine(caption: string, label: string, number?: string): stri
   return ':' + (caption ? ' ' + caption : '') + ' {#' + label + (number ? ' ' + numberAttribute(number) : '') + '}';
 }
 
+/** The comments the caption of `item`, a figure's image or a table, holds */
+function captionComments(item: ContentItem): readonly string[] {
+  return (item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined)?.comments ?? [];
+}
+
 /** A table's Markdown, `table`, with its caption right after it, where it
  *  has one, and then the bodies of its cells' comments, `bodies`, each after
  *  a blank line, as a line right after the table could read as part of it */
@@ -10854,7 +10888,8 @@ function readCaptions(
 } {
   if (!captionParagraphs || captionParagraphs.size === 0) return {};
   // A comment on nothing beside a picture goes on the picture, which is
-  // then alone in its paragraph
+  // then alone in its paragraph, until the end where no caption takes it
+  const beside = new Map<ContentItem, { items: ContentItem[]; commentIds: Set<string> }>();
   const edge = (item: ContentItem | undefined) => item === undefined || isStructuralBoundaryItem(item);
   for (let k = 0; k < content.length; k++) {
     const image = content[k];
@@ -10863,8 +10898,9 @@ function readCaptions(
     while (isCommentPoint(content[from - 1])) from--;
     while (isCommentPoint(content[to])) to++;
     if (to - from === 1 || !edge(content[from - 1]) || !edge(content[to])) continue;
-    image.commentIds = new Set(content.slice(from, to).flatMap(item => 'commentIds' in item ? [...item.commentIds ?? []] : []));
-    content.splice(from, to - from, image);
+    const items = content.splice(from, to - from, image);
+    beside.set(image, { items, commentIds: image.commentIds });
+    image.commentIds = new Set(items.flatMap(item => 'commentIds' in item ? [...item.commentIds ?? []] : []));
     k = from;
   }
   const storedSeparator = stored.delim !== undefined ? captionSeparator(stored.delim, true) : undefined;
@@ -11034,21 +11070,27 @@ function readCaptions(
       }
       if (local) continue;
     }
-    const place = (kind: Kind): CaptionLocation | undefined => {
-      const below = candidates.every(candidate => candidate[kind].bottom !== undefined);
-      const above = candidates.every(candidate => candidate[kind].top !== undefined);
-      return below && above ? stored[kind === 'figure' ? 'figureLocation' : 'tableLocation'] : below ? 'bottom' : above ? 'top' : undefined;
+    const choose = (commented: boolean): { kind: Kind; location: CaptionLocation } | undefined => {
+      const takes = (at: number | undefined) => at !== undefined && (commented || !(content[at] as { commentIds?: Set<string> }).commentIds?.size);
+      const place = (kind: Kind): CaptionLocation | undefined => {
+        const below = candidates.every(candidate => takes(candidate[kind].bottom));
+        const above = candidates.every(candidate => takes(candidate[kind].top));
+        return below && above ? stored[kind === 'figure' ? 'figureLocation' : 'tableLocation'] : below ? 'bottom' : above ? 'top' : undefined;
+      };
+      const places = { figure: place('figure'), table: place('table') };
+      // One that would go with pictures and with tables alike, as a caption
+      // below a picture and above a table, goes with those its title names,
+      // as `Figure` or what else the frontmatter gave figures, but not those
+      // of a title both have
+      const kind: Kind | undefined = places.figure && places.table
+        ? title === titles.figure && title !== titles.table ? 'figure' : title === titles.table && title !== titles.figure ? 'table' : undefined
+        : places.figure ? 'figure' : places.table ? 'table' : undefined;
+      return kind && { kind, location: places[kind]! };
     };
-    const places = { figure: place('figure'), table: place('table') };
-    // One that would go with pictures and with tables alike, as a caption
-    // below a picture and above a table, goes with those its title names,
-    // as `Figure` or what else the frontmatter gave figures, but not those
-    // of a title both have
-    const kind: Kind | undefined = places.figure && places.table
-      ? title === titles.figure && title !== titles.table ? 'figure' : title === titles.table && title !== titles.figure ? 'table' : undefined
-      : places.figure ? 'figure' : places.table ? 'table' : undefined;
-    if (!kind || (chosen[kind]?.candidates.length ?? 0) >= candidates.length) continue;
-    chosen[kind] = { candidates, location: places[kind]!, delim: [...delims][0] };
+    // Where a picture with a comment makes that uncertain, by the others
+    const place = choose(true) ?? choose(false);
+    if (!place || (chosen[place.kind]?.candidates.length ?? 0) >= candidates.length) continue;
+    chosen[place.kind] = { candidates, location: place.location, delim: [...delims][0] };
   }
   for (const kind of ['figure', 'table'] as const) {
     const group = numbered[kind];
@@ -11225,6 +11267,13 @@ function readCaptions(
   for (const candidate of removed) {
     const [from, count] = removal(candidate);
     content.splice(from, count);
+  }
+  if ([...beside.keys()].some(item => item.type === 'image' && !item.figure)) {
+    for (const item of content.splice(0)) {
+      const was = item.type === 'image' && !item.figure ? beside.get(item) : undefined;
+      if (was) (item as { commentIds: Set<string> }).commentIds = was.commentIds;
+      pushAll(content, was?.items ?? [item]);
+    }
   }
   const readOf = (kind: Kind): CaptionsRead | undefined => {
     const seriesRead = chosen[kind];
@@ -16442,7 +16491,7 @@ function renderTableOrFallback(
 
 const PARAGRAPH_CONTENT_ELEMENTS = new Set([
   'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', ...Object.keys(RUN_CHARACTERS), 'w:br', 'w:cr',
-  'w:footnoteReference', 'w:endnoteReference', 'w:fldChar',
+  'w:footnoteReference', 'w:endnoteReference', 'w:fldChar', 'w:fldSimple',
 ]);
 const PARAGRAPH_TEXT_ELEMENTS = new Set(['w:t', 'w:delText', 'w:instrText']);
 
@@ -16670,6 +16719,7 @@ function commentsOnlyInCode(content: ContentItem[]): Set<string> {
   let inCodeBlock = false;
   const visit = (items: ContentItem[], inTable: boolean) => {
     for (const item of items) {
+      for (const id of captionComments(item)) outside.add(id);
       if (item.type === 'para') inCodeBlock = !inTable && !!item.isCodeBlock;
       else if (item.type === 'table') {
         // A table ends a block before it, so its cells' text, which has no
@@ -19269,7 +19319,7 @@ function buildMarkdownOnce(
         if (!('commentIds' in item) || !item.commentIds?.has(id)) anchorEnds.delete(id);
       }
       // A caption's are written in it already, in ID syntax
-      for (const id of (item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined)?.comments ?? []) {
+      for (const id of captionComments(item)) {
         commentsInOrder.add(id);
         forceIdCommentIds.add(id);
       }
@@ -19680,7 +19730,7 @@ function buildMarkdownOnce(
 
   /** Writes the bodies of a caption's comments, in a paragraph after it,
    *  which export writes nothing for */
-  function pushCaptionComments(ids: readonly string[] = []): void {
+  function pushCaptionComments(ids: readonly string[]): void {
     const bodies: string[] = [];
     for (const id of ids) {
       const comment = comments.get(id);
@@ -21076,7 +21126,7 @@ function buildMarkdownOnce(
         pushWithHoistedPrefix(output, tableResult.directivePrefix, tableResult.body, documentStartCommentGap);
       }
       if (tableResult.after) output.push('\n\n' + tableResult.after);
-      pushCaptionComments(item.caption?.comments);
+      pushCaptionComments(captionComments(item));
       lastTableJoin = item.caption ? undefined : tableResult.join;
       tableIndex++;
       endListContext();
@@ -21555,7 +21605,7 @@ function buildMarkdownOnce(
     if (check && forms?.used && (paragraphStart > 0 && !output[paragraphStart - 1].endsWith('\n')
         || !readsAsWord(output.slice(paragraphStart).join(''), items))) fallback.add(formsKey);
     alertMarkerLineEnd = undefined;
-    if (item.type === 'image') pushCaptionComments(item.figure?.comments);
+    pushCaptionComments(captionComments(item));
     i = rendered.nextIndex;
   }
   // Trailing empty revised heading: serialize its deferred marker.

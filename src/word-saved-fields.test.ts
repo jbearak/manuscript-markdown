@@ -1,6 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { convertDocx } from './converter';
 import type { EmbedResolver } from './embed-preprocess';
 import { convertMdToDocx } from './md-to-docx';
@@ -11,14 +14,17 @@ import { valueFieldsOfDocx } from './value-staleness';
 // w:fldSimple, which holds its result's runs. Import reads both alike.
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-const FILES: Record<string, Uint8Array> = { '/doc/p.png': PNG, '/doc/v.csv': new TextEncoder().encode('key,estimate\nx,45.8\ny,1200\n') };
-const embedResolver: EmbedResolver = { readFile: path => FILES[path] ?? null, resolveRelative: (base, relative) => base.slice(0, base.lastIndexOf('/') + 1) + relative };
+const dir = mkdtempSync(join(tmpdir(), 'word-saved-fields-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+writeFileSync(join(dir, 'p.png'), PNG);
+const VALUES = new TextEncoder().encode('key,estimate\nx,45.8\ny,1200\n');
+const embedResolver: EmbedResolver = { readFile: path => path.endsWith('v.csv') ? VALUES : null, resolveRelative: (_base, relative) => join(dir, relative) };
 const BIB = '@article{a, title={T}, author={Doe, J}, year={2020}, zotero-key={ABCD1234}, zotero-uri={http://zotero.org/users/1/items/ABCD1234}}\n';
 const FRONT = '---\nvalues: v.csv\n---\n\n';
 const FIGURE = '![A caption with {{< var x.estimate >}}% [@a].](p.png){#fig-a}\n';
 const PARTS = ['word/document.xml', 'word/footnotes.xml'];
 
-const exported = async (body: string) => (await convertMdToDocx(FRONT + body, { bibtex: BIB, documentPath: '/doc/paper.md', sourceDir: '/doc', embedResolver })).docx;
+const exported = async (body: string) => (await convertMdToDocx(FRONT + body, { bibtex: BIB, documentPath: join(dir, 'paper.md'), sourceDir: dir, embedResolver })).docx;
 
 /** The .docx with `edit` made to its body and its notes */
 async function edited(docx: Uint8Array, edit: (xml: string) => string): Promise<Uint8Array> {
@@ -55,6 +61,9 @@ const run = (text: string, rPr?: string) => holding('<w:t xml:space="preserve">'
 const complex = (instruction: string, result: string, rPr: string) => holding('<w:fldChar w:fldCharType="begin"/>', rPr) + holding('<w:instrText xml:space="preserve">' + instruction + '</w:instrText>', rPr)
   + holding('<w:fldChar w:fldCharType="separate"/>', rPr) + run(result.slice(0, 1), rPr) + run(result.slice(1), rPr) + holding('<w:fldChar w:fldCharType="end"/>', rPr);
 
+const complexOf = (instruction: string, runs: string) => holding('<w:fldChar w:fldCharType="begin"/>') + holding('<w:instrText xml:space="preserve">' + instruction + '</w:instrText>')
+  + holding('<w:fldChar w:fldCharType="separate"/>') + runs + holding('<w:fldChar w:fldCharType="end"/>');
+
 describe('fields Word saved as w:fldSimple', () => {
   test.each([
     ['in the body', 'It was {{< var x.estimate >}}% (@fig-a).\n\n' + FIGURE],
@@ -87,6 +96,36 @@ describe('fields Word saved as w:fldSimple', () => {
     expect((await convertDocx(word)).markdown).toContain('It was %.');
   });
 
+  const whole = (instruction: string, runs: string) => '<w:fldSimple w:instr="' + instruction.replace(/"/g, '&quot;') + '">' + runs + '</w:fldSimple>';
+  const importOf = async (runs: string) => {
+    const docx = await edited(await exported('Text here.\n\n' + FIGURE + '\n[@a]\n'), xml => xml.replace(run('Text here.').replace(' xml:space="preserve"', ''), () => run('See ') + runs + run(' here.')));
+    return (await convertDocx(docx)).markdown;
+  };
+  const citation = async () => /<w:instrText[^>]*>( ADDIN ZOTERO_ITEM[^<]*)</.exec(await (await JSZip.loadAsync(await exported('[@a]\n'))).file('word/document.xml')!.async('string'))![1];
+
+  // A field in one that import reads whole is part of its result
+  const LINK = whole(' HYPERLINK "https://e.com/" ', run('2020'));
+  test.each<[string, (instruction: string, result: string) => string]>([
+    ['its characters', (instruction, result) => complexOf(instruction, result)],
+    ['one element', whole],
+  ])('one in another\'s result doesn\'t end it, the outer one with %s', async (_name, outer) => {
+    const value = ' ADDIN MANUSCRIPT_VALUE {"src":"{{&lt; var x.estimate &gt;}}","shown":"45.8"} ';
+    expect(await importOf(outer(await citation(), run('(Doe, ') + LINK + run(')')))).toContain('See [@a] here.');
+    expect(await importOf(outer(await citation(), run('(Doe, ') + whole(' PAGEREF x ', run('2020')) + run(')')))).toContain('See [@a] here.');
+    expect(await importOf(outer(' ADDIN ZOTERO_BIBL {"uncited":[]} CSL_BIBLIOGRAPHY ', run('Doe, ') + LINK))).not.toContain('2020](https');
+    expect(await importOf(outer(value, run('45') + whole(' QUOTE ".8" ', run('.8'))))).toContain('See {{< var x.estimate >}} here.');
+    expect(await importOf(outer(value, run('4') + whole(value, run('5.8'))))).toContain('See {{< var x.estimate >}} here.');
+    expect(await importOf(outer(' REF fig_a \\h ', run('Figure ') + whole(' SEQ Figure \\* ARABIC ', run('1'))))).toContain('See Figure 1 here.');
+    expect(await importOf(outer(' REF fig_a \\h ', run('Figure ') + whole(' QUOTE "1" ', run('1'))))).toContain('See @fig-a here.');
+    // But one in a link is read
+    expect(await importOf(outer(' HYPERLINK "https://e.com/" ', run('of ') + whole(value, run('45.8'))))).toContain('See [of {{< var x.estimate >}}](https://e.com/) here.');
+  });
+
+  test.each([' NOTEREF _Ref1 \\f \\h ', ' PAGEREF _Ref1 \\h ', ' STYLEREF 1 \\s ', ' DATE \\@ "d" ', ' FORMTEXT ', ' REF fig_a \\p ', ' = 1 + 1 ', ' ADDIN ZOTERO_ITEM CSL_CITATION {bad ', ' ADDIN MANUSCRIPT_VALUE {bad ', ''])(
+    'one import can\'t read, as%p, leaves its text', async instruction => {
+      expect(await importOf(whole(instruction, run('one')) + run(' and two'))).toContain('See one and two here.');
+    });
+
   // What import knows, in what a coauthor's edits put it in
   const piece = fc.constantFrom('{{< var x.estimate >}}', '{{< var y.estimate digits=1 >}}', '@fig-a', '[@fig-a]', '[@a]', '@a', 'word', '**bold**', '$x^2$');
   const inline = fc.array(fc.tuple(piece, fc.constantFrom('$', '{++$++}', '{--$--}', '{==$==}{>>Note<<}', '**$**', '{#c}$', '[$](https://e.com/)')), { minLength: 1, maxLength: 5 })
@@ -94,7 +133,7 @@ describe('fields Word saved as w:fldSimple', () => {
   const block = fc.oneof(inline, inline.map(text => '- ' + text), inline.map(text => '| h |\n| --- |\n| ' + text + ' |'),
     inline.map(text => 'Noted.[^n]\n\n[^n]: ' + text), fc.constant(FIGURE.trim()), fc.constant('![Plain](p.png){#fig-b}'));
   const wordField = fc.record({
-    instruction: fc.constantFrom(' HYPERLINK "https://e.com/x" ', ' PAGEREF fig_a \\h ', ' SEQ Figure \\* ARABIC ', ' REF fig_a \\h ', ' NOTEREF _Ref1 \\h ', ' QUOTE "x" ',
+    instruction: fc.constantFrom(' HYPERLINK "https://e.com/x" ', ' PAGEREF fig_a \\h ', ' SEQ Figure \\* ARABIC ', ' REF fig_a \\h ', ' QUOTE "x" ',
       ' ADDIN ZOTERO_BIBL {"uncited":[]} CSL_BIBLIOGRAPHY ', ' ADDIN MANUSCRIPT_VALUE {"src":"{{&lt; var x.estimate &gt;}}","shown":"45.8"} '),
     result: fc.constantFrom('45.8', 'Figure 1', '2'),
     rPr: fc.constantFrom('', '<w:noProof/>', '<w:b/>', '<w:highlight w:val="yellow"/>', '<w:vanish/>'),
