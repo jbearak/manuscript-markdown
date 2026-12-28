@@ -10,7 +10,7 @@ import { markdownSectionsOf, sourceId, type EmbedResolver } from './embed-prepro
 import { committedText } from './git-times';
 import { importIntoPaper, readPaperFile, writePaperFile, type IntoPaper } from './import-into-paper';
 import { markdownFileOutput } from './markdown-embed-import';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx, type MdToDocxOptions } from './md-to-docx';
 import { rgbaToPng } from './pdf/images';
 import { projectFiles } from './project-files';
 
@@ -30,8 +30,8 @@ function paperOf(files: Record<string, string>) {
     readFile: file => { const text = texts.get(file); return text !== undefined ? new TextEncoder().encode(text) : existsSync(file) ? readFileSync(file) : null; },
   });
   const bibtex = () => existsSync(at('refs.bib')) ? read('refs.bib') : undefined;
-  const toWord = async (paper: string, texts: ReadonlyMap<string, string> = new Map(), bib = bibtex(), strictValues?: 'never') =>
-    (await convertMdToDocx(paper, { documentPath: at('paper.md'), sourceDir: dir, embedResolver: resolver(texts), bibtex: bib, strictValues })).docx;
+  const toWord = async (paper: string, texts: ReadonlyMap<string, string> = new Map(), bib = bibtex(), other: Partial<MdToDocxOptions> = {}) =>
+    (await convertMdToDocx(paper, { documentPath: at('paper.md'), sourceDir: dir, embedResolver: resolver(texts), bibtex: bib, ...other })).docx;
   const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=A', '-c', 'user.email=a@example.org', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
   return {
     at, read, write, toWord,
@@ -43,7 +43,7 @@ function paperOf(files: Record<string, string>) {
       const output = markdownFileOutput(at('paper.md'));
       const into = await importIntoPaper(docx, {
         path: at('paper.md'), read: readPaperFile, committed: id => committedText(dir, id), available: output.available,
-        toWord: (text, texts, bib) => toWord(text, texts, bib, 'never'),
+        toWord: (text, texts, bib, pictures) => toWord(text, texts, bib, { pictures, strictValues: 'never' }),
         fromWord: (data, credits, keepsPicture) => convertDocx(data, undefined, {
           markdownFileAvailable: output.available, keepSectionNames: true, trackedChangeAttribution: credits, existingBibtex: bibtex(),
           pictures: keeps => output.pictures(projectFiles(() => [dir], ''), keeps), keepsPicture,
@@ -154,9 +154,13 @@ describe('importing a Word file into the paper it was exported from', () => {
     paper.write('intro.md', newer);
     const into = await paper.import(docx);
     expect([...into!.changed.keys()]).toEqual([]);
-    expect(into!.warnings.join()).toContain('intro.imported.md');
+    const why = 'intro.md has changed since it was exported' + (isCommitted ? ', in the same places' : '');
+    expect(into!.warnings).toEqual([why + ', so it was kept as it is. The coauthor\'s version is in intro.imported.md.']);
     expect(paper.texts()).toEqual({ ...FILES, 'intro.md': newer });
     expect(paper.read('intro.imported.md')).toContain('We counted them three times.');
+    // The same copy, not another
+    const again = await paper.import(docx);
+    expect([again!.warnings, again!.created.size]).toEqual([into!.warnings, 0]);
   });
 
   test.each([
@@ -216,6 +220,24 @@ describe('importing a Word file into the paper it was exported from', () => {
     expect(paper.read('paper.md')).toBe('Alpha.\n\nMine.\n\nBeta two.\n\nA new paragraph.\n\n```r\nx <- 1\n```\n\nDelta three.\n');
   });
 
+  test('takes a coauthor\'s later copy whose note is in already', async () => {
+    const was = 'One.\n\nTwo.\n\nThree.\n', first = 'One.[^1]\n\nTwo.\n\nThree.\n\n[^1]: Which one?\n';
+    const paper = paperOf({ 'paper.md': was });
+    paper.commit();
+    await paper.import(await exportedAs(paper, first, was));
+    expect(paper.read('paper.md')).toBe(first);
+    const into = await paper.import(await exportedAs(paper, first.replace('Three', 'Four'), was));
+    expect(into!.warnings).toEqual([]);
+    expect(paper.read('paper.md')).toBe(first.replace('Three', 'Four'));
+  });
+
+  test('says why it keeps a file with names in it whose text at export is nowhere', async () => {
+    const paper = paperOf({ 'paper.md': 'One.[^n]\n\nTwo.\n\n[^n]: See.\n' });
+    const docx = await edited(await paper.word(), word('Two', 'Six'));
+    paper.write('paper.md', 'Mine.[^n]\n\nTwo.\n\n[^n]: See.\n');
+    expect((await paper.import(docx))!.warnings).toEqual(['paper.md has changed since it was exported, so it was kept as it is. The coauthor\'s version is in paper.imported.md.']);
+  });
+
   test('changes a paper whose values stop its export', async () => {
     const text = '---\nvalues: v.json\nvalue-strict: true\n---\n\nBees count {{< var est >}}. Two.\n';
     const paper = paperOf({ 'paper.md': text, 'v.json': '{"est": 3}' });
@@ -225,18 +247,52 @@ describe('importing a Word file into the paper it was exported from', () => {
     expect(paper.read('paper.md')).toBe(text.replace('Two', 'Six'));
   });
 
-  test.each([['the author has made anew since', true], ['the coauthor replaced', false]])('takes the picture there is where it\'s one %s', async (_who, isMine) => {
-    const png = (color: number) => rgbaToPng(2, 2, new Uint8Array(16).fill(color));
+  // Each picture is a square of its own shade
+  const png = (color: number, side = 2) => rgbaToPng(side, side, new Uint8Array(4 * side * side).fill(color));
+  test.each([
+    ['of another size', png(2, 9)], ['of the same size', png(2)],
+  ])('keeps a picture the author has made anew since, %s', async (_size, newer) => {
     const text = 'One bee.\n\n![Fig](fig.png){#fig-a}\n';
     const paper = paperOf({ 'paper.md': text });
     writeFileSync(paper.at('fig.png'), png(1));
-    const zip = await JSZip.loadAsync(await edited(await paper.word(), word('One bee', 'A bee')));
-    if (isMine) writeFileSync(paper.at('fig.png'), png(2));
-    else zip.file(Object.keys(zip.files).find(name => name.startsWith('word/media/'))!, png(3));
-    const into = await paper.import(await zip.generateAsync({ type: 'uint8array' }));
-    expect(paper.read('paper.md').replace(/ (?:width|height)=\d+/g, '')).toBe(text.replace('One bee', 'A bee').replace('fig.png', isMine ? 'fig.png' : 'paper/fig.png'));
-    expect(existsSync(paper.at('paper/fig.png'))).toBe(!isMine);
-    expect(into!.result.warnings.length).toBe(isMine ? 0 : 1);
+    const word1 = await paper.word(), word2 = await edited(word1, word('One bee', 'A bee'));
+    writeFileSync(paper.at('fig.png'), newer);
+    for (const [docx, now] of [[word1, text], [word2, text.replace('One bee', 'A bee')]] as const) {
+      const into = await paper.import(docx);
+      expect(paper.read('paper.md')).toBe(now);
+      expect([readFileSync(paper.at('fig.png')).equals(newer), existsSync(paper.at('paper')), into!.result.warnings, into!.warnings]).toEqual([true, false, [], []]);
+    }
+  });
+
+  test('takes the pictures the coauthor replaced, or put in each other\'s place', async () => {
+    const text = '![One](a.png){#fig-a}\n\n![Two](b.png){#fig-b}\n';
+    for (const swapped of [false, true]) {
+      const paper = paperOf({ 'paper.md': text });
+      writeFileSync(paper.at('a.png'), png(1));
+      writeFileSync(paper.at('b.png'), png(2));
+      const zip = await JSZip.loadAsync(await paper.word());
+      const media = Object.keys(zip.files).filter(name => /^word\/media\/./.test(name)).sort();
+      zip.file(media[0], swapped ? png(2) : png(3));
+      if (swapped) zip.file(media[1], png(1));
+      const into = await paper.import(await zip.generateAsync({ type: 'uint8array' }));
+      expect(paper.read('paper.md')).toContain('![One](paper/a.png)');
+      expect(paper.read('paper.md').includes('![Two](paper/b.png)')).toBe(swapped);
+      expect(into!.result.warnings.length).toBe(swapped ? 2 : 1);
+      expect(readFileSync(paper.at('paper/a.png')).equals(swapped ? png(2) : png(3))).toBe(true);
+    }
+  });
+
+  test('keeps a file apart where the coauthor refers to a note the author has deleted', async () => {
+    const was = 'First.[^n]\n\nSecond.\n\nThird.\n\n[^n]: Counts are estimates.\n', now = 'First.\n\nSecond.\n\nThird.\n';
+    const paper = paperOf({ 'paper.md': was });
+    paper.commit();
+    const theirs = was.replace('First.[^n]', 'First.').replace('Third.', 'Third.[^n]');
+    const docx = await exportedAs(paper, theirs, was);
+    paper.write('paper.md', now);
+    const into = await paper.import(docx);
+    expect(paper.read('paper.md')).toBe(now);
+    expect(Object.fromEntries(into!.created)).toEqual({ 'paper.imported.md': theirs });
+    expect(into!.warnings.join()).toContain('no longer in the paper');
   });
 
   test('writes a section again that the author has deleted, and says so', async () => {
@@ -340,6 +396,18 @@ describe('importing a Word file into the paper it was exported from', () => {
     const into = await paper.import(docx);
     expect(paper.texts()).toEqual({ 'paper.md': text + '\n', 'refs.bib': mine + added });
     expect(into!.works === undefined).toBe(!added);
+  });
+
+  test('adds a work cited in a note that another file refers to', async () => {
+    const was = 'One.[^n]\n\n<!-- include: a.md -->\n', note = 'Two.\n\n[^n]: See this.\n', added = '@book{b2020, title = {B}, year = {2020}}\n';
+    const paper = paperOf({ 'paper.md': was, 'a.md': note.replace('this', 'this [@b2020]'), 'refs.bib': added });
+    const zip = await JSZip.loadAsync(await paper.word());
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    zip.file('docProps/custom.xml', custom.replace(sourceId(paper.read('a.md')), sourceId(note)));
+    paper.write('a.md', note);
+    paper.write('refs.bib', '% mine\n');
+    await paper.import(await zip.generateAsync({ type: 'uint8array' }));
+    expect(paper.texts()).toEqual({ 'paper.md': was, 'a.md': note.replace('this', 'this [@b2020]'), 'refs.bib': '% mine\n\n' + added });
   });
 
   test('says it can\'t tell for a file from an older version', async () => {

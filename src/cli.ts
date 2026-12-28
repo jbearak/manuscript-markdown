@@ -10,6 +10,7 @@ import { isForeignNetworkPath } from './network-path';
 import { projectFiles, workingFolder } from './project-files';
 import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
 import { committedLater } from './git-times';
+import type { KeepsPicture } from './imported-pictures';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
@@ -677,7 +678,7 @@ async function runDocxToMd(options: CliOptions) {
   // copied, verbatim, into the folder the .docx came in
   const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
   const sections = markdownFileOutput(mdPath);
-  const convert = (docx: Uint8Array, intoPaper?: { credits: boolean; keepsPicture: (path: string) => boolean; bibtex?: string }) => convertDocx(docx, options.citationKeyFormat, {
+  const convert = (docx: Uint8Array, intoPaper?: { credits: boolean; keepsPicture: KeepsPicture; bibtex?: string }) => convertDocx(docx, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
     keepSectionNames: !!intoPaper,
     pictures: keeps => sections.pictures(cliProject(options.roots), keeps),
@@ -702,11 +703,11 @@ async function runDocxToMd(options: CliOptions) {
     path: paperPath,
     read: readPaperFile,
     committed: id => committedText(folder, id),
-    toWord: async (paper, texts, bibtex) => {
+    toWord: async (paper, texts, bibtex, pictures) => {
       const { convertMdToDocx } = await import('./md-to-docx');
       const files = await valuesResolver(options, paper, paperPath, true);
       const { docx } = await convertMdToDocx(paper, {
-        ...paperBibliography(options, paper, paperPath), bibtex, strictValues: 'never',
+        ...paperBibliography(options, paper, paperPath), bibtex, pictures, strictValues: 'never',
         cslCacheDir: options.cslCacheDir, sourceDir: folder, documentPath: paperPath,
         embedResolver: { ...files, readFile: (file, ...limits) => { const text = texts.get(file); return text === undefined ? files.readFile(file, ...limits) : new TextEncoder().encode(text); } },
       });
@@ -741,7 +742,7 @@ async function runDocxToMd(options: CliOptions) {
       writeOutputFile(paperBib, bibtex);
       console.log(paperBib);
     }
-    if (!changed.size && !created.size && works === undefined) console.error('Import found nothing in ' + path.basename(options.inputPath) + ' to change in the paper.');
+    if (!changed.size && !created.size && works === undefined && !into.warnings.length) console.error('Import found nothing in ' + path.basename(options.inputPath) + ' to change in the paper.');
     for (const warning of [...into.warnings, ...result.warnings]) console.error(`Warning: ${warning}`);
     const { warning } = await staleWarning(options, data, readPaperFile(paperPath) ?? result.markdown, mdPath, path.basename(options.inputPath));
     if (warning) console.error(`Warning: ${warning}`);

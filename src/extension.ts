@@ -23,7 +23,8 @@ import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { mergeBibtex } from './bibtex-parser';
-import { convertMdToDocx } from './md-to-docx';
+import type { KeepsPicture } from './imported-pictures';
+import { convertMdToDocx, type MdToDocxOptions } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
 import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
 import { paperRdsFiles } from './value-sections';
@@ -887,7 +888,7 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 				let mdUri = existingMdUri;
 				let sections = markdownFileOutput(mdUri.fsPath);
-				const convert = (bibtex: string | undefined, docx: Uint8Array = data, paper?: { credits: boolean; keepsPicture: (path: string) => boolean }) => convertDocx(docx, format, {
+				const convert = (bibtex: string | undefined, docx: Uint8Array = data, paper?: { credits: boolean; keepsPicture: KeepsPicture }) => convertDocx(docx, format, {
 					markdownFileAvailable: sections.available,
 					keepSectionNames: !!paper,
 					pictures: keeps => sections.pictures(project, keeps),
@@ -906,7 +907,7 @@ export function activate(context: vscode.ExtensionContext) {
 					path: existingMdUri.fsPath,
 					read: file => vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.fsPath === file) ? undefined : readPaperFile(file),
 					committed: id => committedText(path.dirname(existingMdUri.fsPath), id),
-					toWord: (paper, texts, bibtex) => paperToWord(existingMdUri.fsPath, paper, texts, bibtex),
+					toWord: (paper, texts, bibtex, pictures) => paperToWord(existingMdUri.fsPath, paper, texts, { bibtex, pictures }),
 					fromWord: (docx, credits, keepsPicture) => convert(existingBibtex, docx, { credits, keepsPicture }),
 					sections: async paper => markdownSectionsOf(paper, existingMdUri.fsPath, embedResolver).sections.map(section => section.text),
 					bibtex: existingBibtex,
@@ -918,7 +919,8 @@ export function activate(context: vscode.ExtensionContext) {
 				if (into && !into.changed.size && !into.created.size && into.works === undefined) {
 					const doc = await vscode.workspace.openTextDocument(existingMdUri);
 					await vscode.window.showTextDocument(doc);
-					vscode.window.showInformationMessage('Import found nothing in "' + path.basename(uri.fsPath) + '" to change in the paper.');
+					if (into.warnings.length) vscode.window.showWarningMessage(into.warnings.join(' '));
+					else vscode.window.showInformationMessage('Import found nothing in "' + path.basename(uri.fsPath) + '" to change in the paper.');
 					return;
 				}
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
@@ -1971,10 +1973,10 @@ async function exportBibliography(markdown: string, basePath: string): Promise<P
 /** Exports the paper at `file`, whose text is `markdown`, with `texts` in
  *  place of its sections', to tell what a coauthor changed (see
  *  import-into-paper.ts). So nothing is asked or downloaded for it. */
-async function paperToWord(file: string, markdown: string, texts: ReadonlyMap<string, string>, bibtex: string): Promise<Uint8Array> {
+async function paperToWord(file: string, markdown: string, texts: ReadonlyMap<string, string>, other: Pick<MdToDocxOptions, 'bibtex' | 'pictures'>): Promise<Uint8Array> {
 	await rdsFilesRead(markdown, file, true);
 	const { docx } = await convertMdToDocx(markdown, {
-		...await exportBibliography(markdown, getOutputBasePath(file)), bibtex, strictValues: 'never',
+		...await exportBibliography(markdown, getOutputBasePath(file)), ...other, strictValues: 'never',
 		cslCacheDir, sourceDir: path.dirname(file), documentPath: file,
 		maxDtaFileSize: vscode.workspace.getConfiguration('manuscriptMarkdown').get<number>('embedDtaMaxFileSize', 10_485_760),
 		embedResolver: { ...embedResolver, readFile: (at, ...limits) => { const text = texts.get(at); return text === undefined ? embedResolver.readFile(at, ...limits) : new TextEncoder().encode(text); } },

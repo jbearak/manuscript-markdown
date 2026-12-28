@@ -549,6 +549,8 @@ export interface MdToDocxOptions {
    *  `value-strict: true` does (the CLI's --strict), or never, even with
    *  that, for an export no one sees */
   strictValues?: boolean | 'never';
+  /** The pictures to use in place of the files' at these absolute paths */
+  pictures?: ReadonlyMap<string, Uint8Array>;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
    *  only laid out, so it isn't compressed, and lacks its `latePictures`. For
    *  a web page, which takes this export's warnings and `entries`, there is
@@ -647,6 +649,7 @@ export interface DocxGenState {
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
   imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
+  pictures?: Map<string, string>; // the media path of each file's picture, by its path in the text
   latePictures?: Map<string, () => Uint8Array>; // see MdToDocxResult; undefined where Word opens the .docx, which then holds them all
   imageBytesLeft: number; // of MAX_DOCUMENT_IMAGE_BYTES, which the image files read take
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
@@ -2202,7 +2205,7 @@ function imageMedia(src: string, state: DocxGenState, options: MdToDocxOptions |
   if (failed !== undefined) return failed;
   // All within the document's MAX_DOCUMENT_IMAGE_BYTES: a document can name
   // one large file by many paths, as symlinks, each read and held
-  const fileData = readImageFile(src, absPath, state.imageBytesLeft);
+  const fileData = options?.pictures?.get(absPath) ?? readImageFile(src, absPath, state.imageBytesLeft);
   if (typeof fileData === 'string') {
     state.imageFailures.set(absPath, fileData);
     return fileData;
@@ -2251,6 +2254,7 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
     return generateUnembeddedImageRun(run, state, deleted);
   }
   const { absPath, mediaPath, ext } = media;
+  (state.pictures ??= new Map()).set(src, mediaPath);
   // Check deduplication: same file + same syntax reuses the same rId
   const dedupeKey = absPath + '\0' + syntax;
   const imgRelMap = state.inNoteBody ? state.noteImageRelationships : state.imageRelationships;
@@ -6275,7 +6279,7 @@ export async function convertMdToDocx(
     }
     pushAll(customProps, embedDirectiveProps(state.embedDirectiveMap));
     customProps.push({ name: 'MANUSCRIPT_SOURCE_1', value: sourceId(normalized) });
-    if (format === 'docx') pushAll(customProps, chunkCustomProps('MANUSCRIPT_PICTURES_', [...new Set([...state.imageBinaries.values()].map(pictureId))].join(' ')));
+    if (format === 'docx') pushAll(customProps, chunkCustomProps('MANUSCRIPT_PICTURES_', [...state.pictures ?? []].map(([src, media]) => pictureId(src, state.imageBinaries.get(media)!)).join(' ')));
     if (manuscript) {
       // Word contains only referenced notes. An unused definition has
       // neither boundaries to restore nor a claim on a new Word note.

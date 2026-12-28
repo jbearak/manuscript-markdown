@@ -21,6 +21,7 @@ import { BibtexReader } from './bibtex-parser';
 import type { ConvertResult } from './converter';
 import { MARKDOWN_FILE_RE, sourceId } from './embed-preprocess';
 import { frontmatterRange } from './frontmatter';
+import type { KeepsPicture } from './imported-pictures';
 import type { MarkdownFileAvailable } from './markdown-embed-import';
 import { citationKeysAsExported } from './md-to-docx';
 import { blocksIn, extractFootnoteDefinitions } from './md-to-docx-parse';
@@ -37,13 +38,13 @@ export interface PaperHost {
   /** The text with this ID (see sourceId) in the paper's repository, if any */
   committed(id: string): string | undefined;
   /** Export the paper, whose text is `paper`, with those of `sections` by
-   *  their absolute paths in place of its files', and `bibtex` of its .bib
-   *  file's, whatever problems its values have */
-  toWord(paper: string, sections: ReadonlyMap<string, string>, bibtex: string): Promise<Uint8Array>;
+   *  their absolute paths in place of its files', `pictures` too, and
+   *  `bibtex` in place of its .bib file's, whatever problems its values have */
+  toWord(paper: string, sections: ReadonlyMap<string, string>, bibtex: string, pictures: ReadonlyMap<string, Uint8Array>): Promise<Uint8Array>;
   /** Import `docx`, each section by the name it has, with the author and time
    *  of each tracked change if `credits`, and the author's own pictures (see
    *  convertDocx's keepsPicture) */
-  fromWord(docx: Uint8Array, credits: boolean, keepsPicture: (path: string) => boolean): Promise<ConvertResult>;
+  fromWord(docx: Uint8Array, credits: boolean, keepsPicture: KeepsPicture): Promise<ConvertResult>;
   /** The texts of the files the paper, whose text is `paper`, includes now */
   sections(paper: string): Promise<string[]>;
   /** The text of the .bib file the paper cites from, if any */
@@ -80,10 +81,17 @@ function withOurDates(theirs: string, untouched: string): string {
   return lines.join('\n');
 }
 
-/** What `texts` name, each of which a paper may have only once: a comment's
- *  ID, a note's label, or a figure's, a table's or an equation's */
-const namesIn = (texts: Iterable<string>) => new Set([...texts].flatMap(text =>
-  [...text.matchAll(/\{#([\w-]+)>>|^(\[\^[\w-]+\]):|\{#((?:fig|tbl|eq)-[\w-]+)/gm)].map(match => match[1] ?? match[2] ?? match[3])));
+/** What `texts` define, each of which a paper may have only once: a comment's
+ *  ID, a note's label, or a figure's, a table's or an equation's. With each,
+ *  what it's defined as: its comment, or its line. */
+const namesIn = (texts: Iterable<string>) => new Map([...texts].flatMap(text =>
+  [...text.matchAll(/\{#([\w-]+)>>|^(\[\^[\w-]+\]):|\{#((?:fig|tbl|eq)-[\w-]+)/gm)].map(match => {
+    const end = text.indexOf('\n', match.index), line = text.slice(match.index, end < 0 ? undefined : end);
+    return [match[1] ?? match[2] ?? match[3], match[3] ? text.slice(text.lastIndexOf('\n', match.index) + 1, match.index) + line : match[1] ? line.split('<<}', 1)[0] : line] as const;
+  })));
+
+/** Those of the same that `text` refers to */
+const namesUsedIn = (text: string) => new Set([...text.matchAll(/\{#([\w-]+)\}|(\[\^[\w-]+\])(?!:)|@((?:fig|tbl|eq)-[\w-]*\w)/g)].map(match => match[1] ?? match[2] ?? match[3]));
 
 const withoutFrontmatter = (text: string): [string, string] => {
   const start = frontmatterRange(text)?.bodyStart ?? 0;
@@ -182,7 +190,14 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   const paper = host.read(host.path);
   if (paper === undefined) return undefined;
   const current = [paper, ...await host.sections(paper)];
-  const keepsPicture = (path: string) => current.some(text => [path, encodeURI(path)].some(written => text.includes(posix.basename(written))));
+  // The pictures of the .docx that aren't their files' now, for the exports to
+  // compare with it, as import gives each picture's size
+  const pictures = new Map<string, Uint8Array>();
+  const keepsPicture: KeepsPicture = (path, data) => {
+    if (!current.some(text => [path, encodeURI(path)].some(written => text.includes(posix.basename(written))))) return false;
+    pictures.set(resolve(folder, path), data);
+    return true;
+  };
   let result = await host.fromWord(docx, false, keepsPicture);
   const { sources } = result;
   const textsOf = (imported: ConvertResult) => new Map([[name, imported.markdown], ...imported.markdownFiles ?? []]);
@@ -200,7 +215,7 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   const imported = async (texts: ReadonlyMap<string, string>, credits: boolean) => {
     const sections = new Map([...texts].filter(([file]) => file !== name).map(([file, text]) => [absolute(file), text]));
     // With the works each side has, as one that's missing reads otherwise
-    const exported = await host.toWord(texts.get(name)!, sections, result.bibtex).catch(error => {
+    const exported = await host.toWord(texts.get(name)!, sections, result.bibtex, pictures).catch(error => {
       throw new Error('Import can\'t tell what the coauthor changed, as ' + name + ' can\'t be exported now. ' + (error instanceof Error ? error.message : error), { cause: error });
     });
     return host.fromWord(exported, credits, keepsPicture);
@@ -241,24 +256,26 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
 
   const into: IntoPaper = {
     result, changed: new Map(), created: new Map(), warnings: [],
-    works: worksAdded(host.bibtex ?? '', result.bibtex, theirs.values(), untouched.values()),
+    works: worksAdded(host.bibtex ?? '', result.bibtex, [...theirs.values()], [...untouched.values()]),
   };
   const taken = new Set([...theirs.keys()].map(file => file.toLowerCase()));
   const copy = (file: string, text: string) => {
     let copied = file;
-    for (let k = 1; taken.has(copied.toLowerCase()) || copied === file || host.available(copied) !== true; k++) {
+    // Not again where it's there, as from the last time this was imported
+    for (let k = 1; taken.has(copied.toLowerCase()) || copied === file || host.available(copied) !== true && host.read(absolute(copied)) !== text; k++) {
       if (k > 1000) throw new Error('Cannot find a name for a copy of ' + file + '.');
       copied = file.replace(MARKDOWN_FILE_RE, extension => '.imported' + (k > 1 ? '-' + k : '') + extension.toLowerCase());
     }
     taken.add(copied.toLowerCase());
-    into.created.set(copied, text);
+    if (host.available(copied) === true) into.created.set(copied, text);
     return copied;
   };
-  // What the author named since, which would mean the coauthor's of that name
+  // What the author named since, which would mean the coauthor's of that name,
+  // but where it's the coauthor's, from a copy imported before
   const before = namesIn(then.values()), since = namesIn([...current, ...now.values()]);
   for (const file of edited) {
     const mine = now.get(file), was = then.get(file), isMerged = was !== undefined && !ways.has(file);
-    const text = isMerged ? merged.get(file)! : theirs.get(file)!, isNamedTwice = [...namesIn([text])].some(id => since.has(id) && !before.has(id));
+    const text = isMerged ? merged.get(file)! : theirs.get(file)!, isNamedTwice = [...namesIn([text])].some(([id, as]) => since.has(id) && !before.has(id) && since.get(id) !== as);
     if (mine === undefined) {
       // A second copy of one the paper has twice, or one no longer there
       if (host.available(file) === true) {
@@ -271,11 +288,26 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
     if (both?.join('\n') === mine) continue; // in it already
     if (both && !isNamedTwice && !isAddedTwice(both, mine.split('\n'), text.split('\n'))) into.changed.set(file, { from: mine, to: both.join('\n') });
     else {
-      const why = isNamedTwice ? 'A comment, note or label new in the paper has the same name as one new in ' + file
-        : was === undefined ? file + ' has changed since it was exported'
+      const why = was === undefined ? file + ' has changed since it was exported'
+        : isNamedTwice ? 'A comment, note or label new in the paper has the same name as one new in ' + file
         : !isMerged ? 'Import can\'t put the coauthor\'s changes in ' + file + ' without changing more of it'
         : file + ' has changed since it was exported, in the same places';
       into.warnings.push(why + ', so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
+    }
+  }
+  // Nor may the coauthor's text refer to a note, a figure or the like that the
+  // author has deleted since
+  const defined = namesIn(theirs.values());
+  for (let isSound = false; !isSound;) {
+    isSound = true;
+    const replaced = new Set([...into.changed.values()].map(({ from }) => from));
+    const still = namesIn([...into.changed.values()].map(({ to }) => to).concat(current.filter(text => !replaced.has(text)), [...into.created].flatMap(([file, text]) => theirs.has(file) ? text : [])));
+    for (const [file, { from, to }] of into.changed) {
+      const already = namesUsedIn(from);
+      if ([...namesUsedIn(to)].every(id => already.has(id) || !defined.has(id) || still.has(id))) continue;
+      isSound = false;
+      into.changed.delete(file);
+      into.warnings.push('The coauthor refers in ' + file + ' to a comment, note or label that\'s no longer in the paper, so it was kept as it is. The coauthor\'s version is in ' + copy(file, theirs.get(file)!) + '.');
     }
   }
   return into;
@@ -285,10 +317,11 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
  *  `untouched` don't and `bibtex`, the paper's own, lacks, with the macros
  *  declared there. The rest of `imported` is as the paper was exported, so
  *  what the author has changed or deleted since stays so. */
-function worksAdded(bibtex: string, imported: string, theirs: Iterable<string>, untouched: Iterable<string>): string | undefined {
+function worksAdded(bibtex: string, imported: string, theirs: readonly string[], untouched: readonly string[]): string | undefined {
   const reader = new BibtexReader(), has = reader.parse(bibtex), works = reader.parse(imported);
   if ([...works.keys()].every(key => has.has(key))) return undefined;
-  const citedIn = (texts: Iterable<string>) => new Set([...texts].flatMap(text => citationKeysAsExported(text, works).citedKeys));
+  // In each, and in all as one, as a note may be defined in another file
+  const citedIn = (texts: readonly string[]) => new Set([...texts, [...texts].join('\n\n')].flatMap(text => citationKeysAsExported(text, works).citedKeys));
   const before = citedIn(untouched), cited = citedIn(theirs);
   const { ranges, strings } = reader.scan(imported);
   const added = ranges.filter(({ key }) => cited.has(key) && !before.has(key) && !has.has(key));

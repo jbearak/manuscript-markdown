@@ -27,14 +27,14 @@ export interface PlacedPicture {
  *  however many names it has. */
 export type PlacePicture = (name: string, media: string, data: Uint8Array) => PlacedPicture;
 
-/** Which picture this is, for import to tell whether the .docx still has the
- *  one export put in it. Word's file lists these. */
-export function pictureId(data: Uint8Array): string {
-  return createHash('sha1').update(data).digest('hex').slice(0, 16);
+/** Which picture is at a path, for import to tell whether the .docx still has
+ *  the one export put there. Word's file lists these. */
+export function pictureId(path: string, data: Uint8Array): string {
+  return createHash('sha1').update(posix.normalize(path.replace(/\\/g, '/')) + '\0').update(data).digest('hex').slice(0, 16);
 }
 
-/** Whether the Markdown names the author's file at `path`, though it isn't
- *  `data`, the picture the document gives that name */
+/** Whether the Markdown names the author's file at `path`, where there's one,
+ *  though it isn't `data`, the picture the document gives that name */
 export type KeepsPicture = (path: string, data: Uint8Array) => boolean;
 
 /** Whether nothing is at a path in the output folder (true), something is
@@ -129,7 +129,8 @@ function placePictures(parent: string, free: PathFree, inProject: (file: string)
       if (holder === media) return { path: saved.get(media)! };
       const state = holder === undefined ? there(path, media, data) : 'differs';
       if (state === 'same' && hasImageSignature(data)) return { path: written };
-      if (state === 'differs' && holder === undefined && keeps?.(path, data)) return { path: written };
+      const isAuthors = holder === undefined && (state === 'differs' || state === 'missing') && keeps?.(path, data);
+      if (isAuthors && state === 'differs') return { path: written };
       // Where it was, in the paper's folder. Not in a folder named as a
       // file is, which import may be about to write.
       if (state === 'missing' && !saved.has(media) && !isAbsolute(path) && !path.startsWith('../') && extensionOf(path) === extension

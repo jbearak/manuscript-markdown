@@ -23650,10 +23650,10 @@ type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean;
   /** The files import puts the pictures in (see imported-pictures.ts). Then
    *  the result's images are the ones to write. */
   pictures?: (keeps?: KeepsPicture) => ImportedPictures;
-  /** Whether the author's own text names the picture at this path. Where it
-   *  does, and the document has the one export put in it, the file's may be
-   *  newer, as after a run of the analysis, and stays. */
-  keepsPicture?: (path: string) => boolean;
+  /** Whether the author's own text names the picture at this path, where the
+   *  file differs from `data`, the one export put there, which the document
+   *  still has. Then it's newer, as after a run of the analysis, and stays. */
+  keepsPicture?: KeepsPicture;
   /** Write each tracked change's author and time after it, {@Name (date)} */
   trackedChangeAttribution?: boolean };
 
@@ -23673,7 +23673,7 @@ async function convertDocxWith(
   const zip = await loadZip(data);
   const { keepsPicture } = options ?? {};
   const exportedPictures = new Set(keepsPicture && (await extractChunkedCustomProp(zip, 'MANUSCRIPT_PICTURES_'))?.split(' '));
-  const pictures = options?.pictures?.(keepsPicture && ((path, data) => exportedPictures.has(pictureId(data)) && keepsPicture(path)));
+  const pictures = options?.pictures?.(keepsPicture && ((path, data) => exportedPictures.has(pictureId(path, data)) && keepsPicture(path, data)));
   const storedHtmlWarnings: string[] = [];
   // Credits are written in the paper's timezone, which an equation's
   // change needs as the document is read
