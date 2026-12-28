@@ -4,6 +4,7 @@
 import { describe, test, expect } from 'bun:test';
 import {
 	computeCodeRegions,
+	computeLineStarts,
 	computeMarkdownRegions,
 	isInsideCodeRegion,
 	overlapsCodeRegion,
@@ -16,6 +17,12 @@ import { fastestRun } from './test-timing';
 // ---------------------------------------------------------------------------
 // Task 3.2: Unit tests for computeCodeRegions() and isInsideCodeRegion()
 // ---------------------------------------------------------------------------
+
+test('computeLineStarts finds a line after each \\n, \\r and \\r\\n', () => {
+	expect(computeLineStarts('')).toEqual([0]);
+	expect(computeLineStarts('a\nb\n\nc\u2028d\n')).toEqual([0, 2, 4, 5, 9]);
+	expect(computeLineStarts('\r\na\rb\n\r\r\n')).toEqual([0, 2, 4, 6, 7, 9]);
+});
 
 describe('computeCodeRegions', () => {
 	test('inline code: `code` returns region covering backticks and content', () => {
