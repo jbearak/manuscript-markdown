@@ -2099,6 +2099,11 @@ function bodyTextSize(scene: Scene): number {
   return size;
 }
 
+/** What draws a diagram's PNG when it's called. Made here, as one made in
+ *  diagramRunXml would keep all it can see: every picture of the paper, for
+ *  as long as the PDF is laid out. */
+const pngDrawer = (scene: Scene, scale: number) => () => mermaidRenderer().sceneToPng(scene, scale);
+
 /** A diagram's run: its picture, as Word keeps an SVG, a PNG of it in the
  *  blip and the SVG in the blip's asvg:svgBlip, which Word 2016 and later
  *  draw, and others the PNG. The size its fig-width and fig-height give
@@ -2133,7 +2138,7 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     if (sized) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
     else if (small) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page' + small + '.');
   }
-  const drawPng = () => mermaidRenderer().sceneToPng(scene, 2 * scale);
+  const drawPng = pngDrawer(scene, 2 * scale);
   let png: Uint8Array | undefined;
   try {
     // One left for later still has its part, empty, so that the parts after
