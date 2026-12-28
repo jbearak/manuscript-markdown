@@ -6,7 +6,7 @@ import { MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import type { ProjectFiles } from './project-files';
 import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
-import { committedTime } from './git-times';
+import { committedLater } from './git-times';
 
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
@@ -126,7 +126,7 @@ export function createEmbedFileCache({
 		modifiedTime(absolutePath: string): number | undefined {
 			try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
 		},
-		committedTime,
+		committedLater,
 		...(rdsJson ? {
 			// Read, so a change to the .rds file itself refreshes the preview
 			rdsJson(absolutePath: string, part?: RdsPart): RdsJson | undefined {

@@ -1,6 +1,7 @@
 import { parseCsv, csvToHtmlTableMeta } from './csv-parser';
 import { embedLineBreaks, embedWhitespaceStyle, MAX_DOCUMENT_EMBED_INPUT, MAX_DOCUMENT_EMBED_TEXT, MAX_EMBED_CELLS, TOO_MUCH_EMBED_INPUT, TOO_MUCH_EMBED_TEXT, htmlPieceAt, htmlTableEnd, marksIn, withoutMarks, type HtmlTableCell, type HtmlTableMeta, type HtmlTableRun } from './html-table-parser';
 import { isForeignNetworkPath } from './network-path';
+import type { DatedFile } from './git-times';
 import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import { Markdown, type Token } from './markdown';
@@ -100,9 +101,11 @@ export interface EmbedResolver {
   /** When the file was last changed, in milliseconds, or undefined where
    *  it can't be found, for a values file's from= (see values.ts) */
   modifiedTime?(absolutePath: string): number | undefined;
-  /** When git last committed the file, in milliseconds, where it's tracked
-   *  and unchanged since, its time `modified` (see git-times.ts) */
-  committedTime?(absolutePath: string, modified: number): number | undefined;
+  /** For each pair of files, whether git committed the second after the
+   *  first, where both are tracked and unchanged since, else undefined (see
+   *  git-times.ts). Given all of a paper's at once, as each run of git keeps
+   *  the editor waiting */
+  committedLater?(pairs: readonly (readonly [DatedFile, DatedFile])[]): (boolean | undefined)[];
   /** The values, or the tables, of an .rds file that only R can read, as
    *  JSON, which R writes, or why there's none; undefined where the file
    *  isn't there. Without this, R is off. Asked by rdsJsonOf (see
