@@ -1322,6 +1322,8 @@ Outside an author's or editor's names, a tie, `~`, is a no-break space, so `a~b`
 
 Math, from a `$` to the next, or from a pair of them to the next pair, keeps its ties, empty groups, `\url`, `\~{}` and `\^{}`, as math isn't read yet; a `$` that ends no math, as in `$5`, is text, and `\$` is a dollar sign. The `url`, `doi`, `isbn`, `issn` and `file` fields are read as written.
 
+A `doi` that holds a link, as `https://doi.org/10.1000/a_b` or `http://dx.doi.org/10.1000/a_b`, starts with `doi:`, or escapes its punctuation, as `10.1000/a\_b` or Mendeley's `10.1000/a{\_}b`, is the DOI `10.1000/a_b` to citeproc, in Word's citation data and in the hover's link, since a style puts `https://doi.org/` or `doi:` before it. The `.bib` file keeps it as written.
+
 TeX's ligatures, outside math and a `\url`'s argument, read as the characters LaTeX prints: `---` is an em dash, `--` an en dash, as in `pages = {1--10}`, two backticks are `“` and two apostrophes `”`. An empty group keeps them apart, so `-{}-` is two hyphens, and DOCX import and a `.bib` file written back put one between two hyphens, backticks or apostrophes, as `-{}-`, so a value reads back as it was.
 
 An author's or editor's names keep their ties, empty groups, dashes, quotes, `\~{}`, `\^{}` and `\url` as written, and are written back without those empty groups, for now: BibTeX splits a name's words at a tie once it has split the names, so a name needs them read once it's split, and the `.bib` file written back as it was read.

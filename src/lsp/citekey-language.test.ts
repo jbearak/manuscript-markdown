@@ -823,6 +823,14 @@ describe('buildBibFieldLink', () => {
 		expect(result!.invalid).toBe(true);
 	});
 
+	test.each(['https://doi.org/10.1234/a_B', 'http://dx.doi.org/10.1234/a_B', 'doi:10.1234/a_B', '10.1234/a\\_B', '10.1234/a{\\_}B'])('links the DOI of %s', written => {
+		expect(buildBibFieldLink('doi', written)).toMatchObject({ url: 'https://doi.org/10.1234/a_B', label: 'Access via DOI' });
+	});
+
+	test('returns invalid for a link that holds no DOI', () => {
+		expect(buildBibFieldLink('doi', 'https://doi.org/')?.label).toBe('Invalid DOI: https://doi.org/');
+	});
+
 	test('returns invalid for malformed DOI', () => {
 		const result = buildBibFieldLink('doi', 'not-a-doi');
 		expect(result).toBeDefined();

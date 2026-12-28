@@ -5,7 +5,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
+import { bareDoi, BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, linkTextEnd, readCitationItems } from '../citation-syntax';
 import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
 import { commentEnds } from '../markdown/html';
@@ -678,11 +678,13 @@ export function buildBibFieldLink(fieldName: string, rawValue: string): BibField
 	if (!value) return undefined;
 
 	switch (name) {
-		case 'doi':
-			if (!VALID_DOI_RE.test(value)) {
+		case 'doi': {
+			const doi = bareDoi(value) ?? value;
+			if (!VALID_DOI_RE.test(doi)) {
 				return { fieldName: name, value, label: `Invalid DOI: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
-			return { fieldName: name, value, url: 'https://doi.org/' + value.replace(/[()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via DOI' };
+			return { fieldName: name, value, url: 'https://doi.org/' + doi.replace(/[()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via DOI' };
+		}
 		case 'isbn':
 			if (!VALID_ISBN_RE.test(value)) {
 				return { fieldName: name, value, label: `Invalid ISBN: ${escapeMarkdownLinks(value)}`, invalid: true };

@@ -837,6 +837,46 @@ export function unescapeBibtexPunctuation(s: string): string {
   return s.replace(/\\([&%$#_{}\\])/g, '$1');
 }
 
+/** A field value as the user typed it, reduced to comparable form: wrapping
+ *  braces removed and BibTeX punctuation escapes undone (`10.1/a\_b`).
+ *
+ *  Values reach this from the lexical walk with their delimiters stripped but
+ *  nothing else done to them, so any number of brace pairs may remain:
+ *  `pmid = {{{12345678}}}` arrives as `{{12345678}}`, and a single strip would
+ *  leave a brace on each side of an otherwise exact identifier.
+ *
+ *  The order is: strip wrappers, unescape exactly once, then strip any
+ *  wrapper the unescaping newly exposed (`{\{12345678\}}`).  Unescaping never
+ *  runs twice: it would read the output of the first pass as more input —
+ *  `\\\_` is a literal backslash followed by an escaped underscore, and a
+ *  second pass over the resulting `\_` would eat the backslash that belongs
+ *  to the value. */
+export function plainFieldValue(value: string | undefined): string {
+  if (value === undefined) return '';
+  const plain = stripWrappingBraces(value.trim());
+  return stripWrappingBraces(unescapeBibtexPunctuation(plain).trim());
+}
+
+/** DOI URL prefixes Zotero, CrossRef and publishers all emit. */
+const DOI_URL_PREFIX_RE = /^https?:\/\/(?:dx\.)?doi\.org\//i;
+const DOI_SCHEME_PREFIX_RE = /^doi:\s*/i;
+
+/** The DOI a `doi` field holds, in the case it's written in, without the
+ *  link or `doi:` that publishers' exports put before it, or TeX's escapes,
+ *  as in DBLP's `10.1007/978-3\_4` and Mendeley's `10.1007/978-3{\_}4`.
+ *  Undefined if the field holds none.  A percent-encoded character stays so,
+ *  as a link to the DOI has it (see encodeDoisOnce in citation-engine.ts). */
+export function bareDoi(value: string | undefined): string | undefined {
+  // The group around an escape comes off first; an escaped brace opens none
+  const doi = plainFieldValue(value?.replace(/\\[^]|\{(\\[&%$#_])\}/g, (written: string, escape?: string) => escape ?? written))
+    .replace(DOI_SCHEME_PREFIX_RE, '')
+    .replace(DOI_URL_PREFIX_RE, '')
+    .trim();
+  // Every DOI is `10.<registrant>/<suffix>`.  Requiring that shape keeps a
+  // stray note or URL in the field from being taken for one.
+  return doi.startsWith('10.') && doi.includes('/') && !/\s/.test(doi) ? doi : undefined;
+}
+
 /** Escape semantic text for BibTeX while keeping literal tilde and circumflex
  *  distinct from their accent-command spellings, and, but not in `names`,
  *  which the parser reads as main did, with an empty group after each

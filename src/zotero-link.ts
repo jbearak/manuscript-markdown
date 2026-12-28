@@ -39,7 +39,8 @@ import {
   formatBibtexFieldLine,
   detectEntryEol,
   detectBibtexEol,
-  unescapeBibtexPunctuation,
+  bareDoi,
+  plainFieldValue,
   stripWrappingBraces,
   tiesAsSpaces,
   type BibtexSourceRange,
@@ -295,30 +296,6 @@ export interface ZoteroLinkPlan {
 // Identifier normalization
 // ---------------------------------------------------------------------------
 
-/** DOI URL prefixes Zotero, CrossRef and publishers all emit. */
-const DOI_URL_PREFIX_RE = /^https?:\/\/(?:dx\.)?doi\.org\//i;
-const DOI_SCHEME_PREFIX_RE = /^doi:\s*/i;
-
-/** A field value as the user typed it, reduced to comparable form: wrapping
- *  braces removed and BibTeX punctuation escapes undone (`10.1/a\_b`).
- *
- *  Values reach this from the lexical walk with their delimiters stripped but
- *  nothing else done to them, so any number of brace pairs may remain:
- *  `pmid = {{{12345678}}}` arrives as `{{12345678}}`, and a single strip would
- *  leave a brace on each side of an otherwise exact identifier.
- *
- *  The order is: strip wrappers, unescape exactly once, then strip any
- *  wrapper the unescaping newly exposed (`{\{12345678\}}`).  Unescaping never
- *  runs twice: it would read the output of the first pass as more input —
- *  `\\\_` is a literal backslash followed by an escaped underscore, and a
- *  second pass over the resulting `\_` would eat the backslash that belongs
- *  to the value. */
-function plainFieldValue(value: string | undefined): string {
-  if (value === undefined) return '';
-  const plain = stripWrappingBraces(value.trim());
-  return stripWrappingBraces(unescapeBibtexPunctuation(plain).trim());
-}
-
 /** A DOI reduced to its bare lowercase form, or undefined if the value is not
  *  DOI-shaped.
  *
@@ -329,14 +306,7 @@ function plainFieldValue(value: string | undefined): string {
  *  a legal DOI and guessing which final period is prose would trade exactness
  *  for recall. */
 export function normalizeDoi(value: string | undefined): string | undefined {
-  let doi = plainFieldValue(value);
-  if (!doi) return undefined;
-  doi = doi.replace(DOI_SCHEME_PREFIX_RE, '').replace(DOI_URL_PREFIX_RE, '');
-  doi = doi.trim().toLowerCase();
-  // Every DOI is `10.<registrant>/<suffix>`.  Requiring that shape keeps a
-  // stray note or URL in the field from becoming a match key.
-  if (!doi.startsWith('10.') || !doi.includes('/') || /\s/.test(doi)) return undefined;
-  return doi;
+  return bareDoi(value)?.toLowerCase();
 }
 
 /** True if `compact` has the length and alphabet of an ISBN, check digit

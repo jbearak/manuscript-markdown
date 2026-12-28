@@ -306,6 +306,10 @@ describe('field value normalization', () => {
 
   it('undoes BibTeX punctuation escapes', () => {
     expect(normalizeDoi('10.1000/a\\_b')).toBe('10.1000/a_b');
+    // As Mendeley writes it, in a group of its own
+    expect(normalizeDoi('10.1000/a{\\_}b')).toBe('10.1000/a_b');
+    // A group that an escaped brace opens is none
+    expect(normalizeDoi('10.1000/a\\{\\_}b')).toBe('10.1000/a{_}b');
   });
 
   it('unescapes once, not to a fixed point', () => {

@@ -401,6 +401,41 @@ describe('what citeproc 2.5.0 would get wrong', () => {
   });
 });
 
+describe('a DOI, however the .bib file writes it', () => {
+  const bibliography = (doi: string) => '@book{a, author = {Smith, Ann}, title = {Births}, publisher = {Springer}, year = {2001}, doi = {' + doi + '}}\n';
+
+  test.each([
+    ['https://doi.org/10.1000/Abc_d', '10.1000/Abc_d'],
+    ['http://dx.doi.org/10.1000/Abc_d', '10.1000/Abc_d'],
+    ['doi:10.1000/Abc_d', '10.1000/Abc_d'],
+    ['DOI: https://doi.org/10.1000/Abc_d', '10.1000/Abc_d'],
+    ['{10.1000/Abc_d}', '10.1000/Abc_d'],
+    // DBLP's and Mendeley's exports
+    ['10.1007/978-3\\_4', '10.1007/978-3_4'],
+    ['10.1007/978-3{\\_}4', '10.1007/978-3_4'],
+    ['https://doi.org/10.1007/978-3\\_4', '10.1007/978-3_4'],
+    // No DOI, so as written
+    ['n/a', 'n/a'],
+    ['https://example.org/10.1000/a', 'https://example.org/10.1000/a'],
+  ])('%s is shown, and kept in Word, as %s', async (written, doi) => {
+    const entries = parseBibtex(bibliography(written));
+    for (const [style, before] of [['apa', 'https://doi.org/'], ['american-medical-association', 'doi:']]) {
+      const engine = createCiteprocEngine(entries, style)!;
+      engine.updateItems(['a']);
+      expect(renderBibliography(engine)!.entries[0].replace(/<[^>]+>/g, '').trim()).toEndWith(' ' + before + doi);
+    }
+    expect(buildItemData(entries.get('a')!).DOI).toBe(doi);
+  });
+
+  test('a .bib file that import writes from a Word document has the DOI alone', async () => {
+    const { docx } = await convertMdToDocx('---\ncsl: apa\n---\n\nText [@a].\n', { bibtex: bibliography('https://doi.org/10.1007/978-3\\_4') });
+    expect((await convertDocx(docx)).bibtex).toContain('doi = {https://doi.org/10.1007/978-3\\_4}');
+    const zip = await JSZip.loadAsync(docx);
+    zip.remove('docProps/custom.xml');
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).bibtex).toContain('doi = {10.1007/978-3_4}');
+  });
+});
+
 describe('generateCitation with citeproc', () => {
   test('uses citeproc-rendered text in field code', () => {
     const entries = parseBibtex(SAMPLE_BIBTEX);
