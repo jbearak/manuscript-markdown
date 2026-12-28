@@ -58,6 +58,7 @@ describe('the .bib file stored in custom properties', () => {
     ['a prefix of its own', part(property('MANUSCRIPT_BIB_DATA_1', 'a').replace(/vt:/g, 'v:'), ROOT.replace('xmlns:vt', 'xmlns:v')), 'a'],
     ['attributes in another order', part('<property name="MANUSCRIPT_BIB_DATA_1" pid="2" fmtid="' + FMTID + '"><vt:lpwstr>a</vt:lpwstr></property>'), 'a'],
     ['a reference in a name', part(property('MANUSCRIPT_BIB&#95;DATA_1', 'a') + property('MANUSCRIPT_BIB_DATA_2', 'b')), 'ab'],
+    ['a reference to no character in a name', part(property('MANUSCRIPT_BIB_DATA_1', 'a') + property('MANUSCRIPT_BIB&#0;_DATA_2', 'b')), 'ab'],
     ['a list of values', part('<property fmtid="' + FMTID + '" pid="2" name="L"><vt:vector size="1" baseType="lpwstr"><vt:lpwstr>x</vt:lpwstr></vt:vector></property>' + property('MANUSCRIPT_BIB_DATA_1', 'a')), 'a'],
     ['a chunk with no number', part(property('MANUSCRIPT_BIB_DATA_x', 'no') + property('MANUSCRIPT_BIB_DATA_1', 'a')), 'a'],
     ['a chunk of another type', part(property('MANUSCRIPT_BIB_DATA_2', 'no').replace(/lpwstr/g, 'lpstr') + property('MANUSCRIPT_BIB_DATA_1', 'a')), 'a'],
@@ -69,7 +70,7 @@ describe('the .bib file stored in custom properties', () => {
 
   test('reads the same as the parser reads it from any part', async () => {
     const value = fc.array(fc.constantFrom('a', ' ', '\n', '\r\n', '&amp;', '&#13;', '&#xD83D;', '&bad;', '&', '>', '"', '\'', '𝛼', '\ud83d', '\u0001', ']]>', '<vt:lpwstr>', '</property>'), { maxLength: 4 }).map(v => v.join(''));
-    const name = fc.constantFrom('MANUSCRIPT_BIB_DATA_1', 'MANUSCRIPT_BIB_DATA_2', 'MANUSCRIPT_BIB_DATA_03', 'MANUSCRIPT_BIB_DATA_', 'MANUSCRIPT_BIB_DATA_1x', 'MANUSCRIPT_BIB&#x5F;DATA_4', 'manuscript_bib_data_1', 'MANUSCRIPT_BIB_KEY_ORDER_1', 'MANUSCRIPT_BIBLIOGRAPHY_PATH', 'Other &lt;', '');
+    const name = fc.constantFrom('MANUSCRIPT_BIB_DATA_1', 'MANUSCRIPT_BIB_DATA_2', 'MANUSCRIPT_BIB_DATA_03', 'MANUSCRIPT_BIB_DATA_', 'MANUSCRIPT_BIB_DATA_1x', 'MANUSCRIPT_BIB&#x5F;DATA_4', 'MANUSCRIPT_BIB&#0;_DATA_6', 'manuscript_bib_data_1', 'MANUSCRIPT_BIB_KEY_ORDER_1', 'MANUSCRIPT_BIBLIOGRAPHY_PATH', 'Other &lt;', '');
     const usual = fc.tuple(name, fc.array(fc.constantFrom('b', '&lt;', '\n', '𝛼', '&#10;'), { maxLength: 4 })).map(([n, v]) => property(n, v.join('')));
     const odd = fc.oneof(
       fc.tuple(name, value).map(([n, v]) => property(n, v)),

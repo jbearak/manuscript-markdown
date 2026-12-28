@@ -126,6 +126,20 @@ describe('what JSZip inflates', () => {
     }
   });
 
+  // As a picture of 48 MB otherwise took half as much memory again to import
+  test('comes in small pieces from a file of over 16 MB', () => {
+    const inflate = spyOn(zlib, 'inflateRawSync');
+    try {
+      // Stored, not compressed
+      const [within, past] = [16 * MB - 16_384, 16 * MB].map(size => inflated(native(), new Uint8Array(zlib.deflateRawSync(new Uint8Array(size), { level: 0 }))));
+      expect([within.read.length, within.largest]).toEqual([16 * MB - 16_384, 16 * MB - 16_384]);
+      expect([past.read.length, past.largest]).toEqual([16 * MB, 16_384]);
+      expect(inflate.mock.calls.length).toBe(1);
+    } finally {
+      inflate.mockRestore();
+    }
+  });
+
   test('past 64 MB, is inflated no further than its reader\'s limit', async () => {
     const zip = new JSZip();
     zip.file('a.xml', new Uint8Array(160 * MB), { createFolders: false });

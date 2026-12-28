@@ -33,8 +33,9 @@ export function cutBibData(xml: string): { rest: string; bibtex: string } | unde
     const property = PROPERTY.exec(xml);
     if (!property) break;
     const [read, attributes, type, value] = property;
-    // As the parser reads its name, which can have a reference in it
-    if (xmlAttributeValue(attributes).includes(BIB_DATA_PREFIX)) {
+    // As the parser reads its name, which can have a reference in it, and
+    // which drops one to a character XML has no place for
+    if (xmlAttributeValue(attributes, true).includes(BIB_DATA_PREFIX)) {
       const index = CHUNK.exec(attributes)?.[1];
       if (index === undefined || type !== 'vt:lpwstr') return undefined;
       chunks.push({ index: parseInt(index, 10), value: xmlTextValue(value, true) });

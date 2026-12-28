@@ -31,6 +31,10 @@ interface Inflate {
 /** The most bytes NativeInflate inflates a file to: as many as the text of
  *  a .docx may hold in all (see DEFAULT_ZIP_BUDGET) */
 const MOST_INFLATED = 64 * 1024 * 1024;
+/** And from: zlib is given a file whole, so what it takes and what it gives
+ *  are in memory at once, which is much for a large picture. The largest
+ *  .bib file a document can hold compresses to some 14 MB. */
+const MOST_DEFLATED = 16 * 1024 * 1024;
 
 let stopped = false;
 /** Inflates no more of the file whose bytes the caller, JSZip's listener to
@@ -41,10 +45,11 @@ export function stopInflating(): void {
 }
 
 /** Pako's Inflate for JSZip, but that a file is inflated at once by zlib,
- *  where it's whole and inflates to at most MOST_INFLATED bytes. Any other is
- *  left to pako: it gives a larger one in small pieces, so its reader can stop
- *  at a limit (see stopInflating), however much more the file inflates to,
- *  and a broken one as far as it goes, for JSZip to say what's wrong. */
+ *  where it's whole, of at most MOST_DEFLATED bytes, and inflates to at most
+ *  MOST_INFLATED. Any other is left to pako: it gives a larger one in small
+ *  pieces, so its reader can stop at a limit (see stopInflating), however much
+ *  more the file inflates to, and a broken one as far as it goes, for JSZip to
+ *  say what's wrong. */
 function nativeInflate(PakoInflate: new (options: object) => Inflate) {
   return class NativeInflate implements Inflate {
     onData: (data: Uint8Array) => void = () => {};
@@ -61,7 +66,7 @@ function nativeInflate(PakoInflate: new (options: object) => Inflate) {
       }
       if (piece.length) this.pieces.push(piece as Uint8Array);
       this.size += piece.length;
-      if (this.size <= MOST_INFLATED) {
+      if (this.size <= MOST_DEFLATED) {
         if (!last) return;
         const inflated = this.inflated();
         if (inflated) {
