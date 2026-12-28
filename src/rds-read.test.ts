@@ -87,6 +87,7 @@ describe('an .rds file read without R', () => {
   test('writes a long run of times, or of numbers', () => {
     expect((JSON.parse(readRds(bytes('many_numbers.rds'), 'values', limits)) as number[]).at(-1)).toBe(500_000);
     expect((JSON.parse(readRds(bytes('many_times.rds'), 'values', limits)) as string[]).at(-1)).toBe('1970-01-09 02:26:40');
+    expect((JSON.parse(readRds(bytes('many_missing.rds'), 'values', limits)) as unknown[]).slice(-2)).toEqual([null, '1970-01-01']);
   });
 
   for (const [what, name] of [['', 'beside_raw.rds'], [' that need R', 'model_raw.rds']]) test('reads no more files' + what + ' than a document may', () => {

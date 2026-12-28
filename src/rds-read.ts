@@ -279,10 +279,11 @@ class ValuesWriter {
     // All of these are made at once: each at least "0 days", or "2024-01-01",
     // or with the time of day, where one has seconds
     if (isNumbers(value) && inherits(value, 'Date', 'POSIXct', 'difftime')) {
+      const missing = missingIn(value);
       let count = 0, seconds = false;
       for (let i = 0; i < vectorLength(value); i++) {
         const one = numberAt(value, i);
-        if (!Number.isFinite(one)) continue;
+        if (missing(i) || !Number.isFinite(one)) continue;
         count++;
         if (one % 60 !== 0) seconds = true;
       }
@@ -520,9 +521,9 @@ function itemsOf(list: RList, name: string): RdsColumn {
     if (written.length === 1 && (written[0] === null || isNumeric(vector) && written[0] === 'NA')) return null;
     // As many can be one long text, a factor's level
     const length = written.reduce((sum, text) => sum + 2 + (text?.length ?? 2), 0);
+    if (length > cellText || length > allCellText) throw new Error('it holds more than can be shown');
     cellText -= length;
     allCellText -= length;
-    if (cellText < 0 || allCellText < 0) throw new Error('it holds more than can be shown');
     return written.map(text => text ?? 'NA').join(', ');
   }) };
 }
