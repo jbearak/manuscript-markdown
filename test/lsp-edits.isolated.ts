@@ -792,7 +792,7 @@ test('checks asked for while a slow drive is read add one read more, not one eac
 		return stat(path);
 	}) as never);
 	// Not those of the check of each include, whose file it looks for too
-	const { SectionFiles } = await import('../src/lsp/section-files');
+	const { SectionFiles } = await import('../src/section-files');
 	const looks = spyOn(SectionFiles.prototype as unknown as { look(path: string): Promise<void> }, 'look');
 	try {
 		const checks = [paper.check()];

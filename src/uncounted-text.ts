@@ -93,11 +93,18 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
     if (inNote) env.references = noteLinks(env.references, documentLinks);
     else documentLinks = env.references;
     const starts = computeLineStarts(source), parsedStarts = computeLineStarts(blocks.output);
+    // The first line end from `lineFrom` on, kept as one line can hold many parts
+    let lineFrom = 0, lineEnd = -1;
     // Each line on its own, as a note's definition can be between two
     const leaveOut = (start: number, end: number) => {
       for (let at = start; at < end;) {
-        const lineEnd = source.indexOf('\n', at);
-        const next = lineEnd < 0 ? end : Math.min(end, lineEnd + 1);
+        if (at < lineFrom || at > lineEnd) {
+          lineFrom = at;
+          const found = source.indexOf('\n', at);
+          // None, not the text's end, which an offset can be past
+          lineEnd = found < 0 ? Infinity : found;
+        }
+        const next = Math.min(end, lineEnd + 1);
         regions.push({ start: offset(at), end: offset(next - 1) + 1 });
         at = next;
       }

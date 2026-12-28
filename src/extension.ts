@@ -160,7 +160,7 @@ function followedByPreview(doc: vscode.TextDocument | undefined): doc is vscode.
 const project = projectFiles(() => localFolders(vscode.workspace.workspaceFolders), ADD_TO_WORKSPACE);
 
 // Embed resolver for reading external files referenced by embed directives.
-// Shared by preview, word count and md-to-docx conversion.
+// Shared by preview and md-to-docx conversion.
 // The files previews show are named in one set: tables, sections, values
 // files and what their from= names, and the .bib and .csl files of
 // citations (see named-files.ts, and fileChanged)
@@ -172,9 +172,10 @@ const SHOWN_KINDS = ['csv', 'tsv', 'xlsx', '[mM][dD]', '[qQ][mM][dD]', 'dta', 'j
 const NAMED_BY_NAME_RE = /\.(?:csv|tsv|xlsx|dta|q?md|bib|csl)$/i;
 const CITATION_FILE_RE = /\.(?:bib|csl)$/i;
 
+const openMarkdown = (file: string) => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText();
 const embedFiles = createEmbedFileCache({
 	named: namedFiles,
-	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
+	openMarkdown,
 	rdsJson: (file, part) => rdsReader.json(file, part),
 	project,
 });
@@ -1109,7 +1110,7 @@ export function activate(context: vscode.ExtensionContext) {
 	);
 
 	// Create and register word count controller
-	const wordCountController = new WordCountController(embedFiles);
+	const wordCountController = new WordCountController({ project, openMarkdown, forget: embedFiles.forget });
 	context.subscriptions.push(wordCountController);
 
 	// --- Highlight decorations ---

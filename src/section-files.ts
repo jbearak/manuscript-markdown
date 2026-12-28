@@ -1,8 +1,9 @@
-// The files an open paper includes, for the language server, which puts the
-// paper together again after each pause in typing. That reads files without a
-// wait (see preprocessEmbeds), so on a slow drive, as a network's or one kept
-// in the cloud, each look at each section stopped every answer for a second
-// or more. Here the disk is asked beforehand, without stopping the server.
+// The files an open paper includes, for the language server and the status
+// bar's word count, which put the paper together again after each pause in
+// typing. That reads files without a wait (see preprocessEmbeds), so on a slow
+// drive, as a network's or one kept in the cloud, each look at each section
+// stopped every answer of the server, or every extension, for a second or
+// more. Here the disk is asked beforehand, without stopping either.
 // Each check looks at each file again, and a file's bytes are read again
 // unless that shows it's the same.
 //
@@ -11,8 +12,8 @@
 // file is read only once where it leads is known to be allowed.
 
 import { promises as fsp } from 'fs';
-import { fileIdentityAsync, MAX_EMBED_FILE_BYTES, type EmbedResolver } from '../embed-preprocess';
-import { readRegularFile } from '../regular-file';
+import { fileIdentityAsync, MAX_EMBED_FILE_BYTES, type EmbedResolver } from './embed-preprocess';
+import { readRegularFile } from './regular-file';
 
 interface SectionFile {
 	/** Where it leads, its times and its size, or undefined where it isn't
