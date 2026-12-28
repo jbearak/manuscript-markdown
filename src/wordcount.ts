@@ -59,11 +59,15 @@ interface Sections {
   files: SectionFiles;
   /** Where each path the paper reads leads, both of which are watched */
   targets: Map<string, string>;
-  /** The version of the document they're being read for, if they are */
-  reading?: number;
-  /** The last read, which the next waits for, so that no look of it that
-   *  ends late takes the place of a newer one */
-  read: Promise<unknown>;
+  /** While they're read: for which version of the document, and the files
+   *  that changed meanwhile */
+  reading?: { version: number; changed: Set<string> };
+}
+
+/** The paths in `targets` that name `file` or what it leads to */
+function pathsTo(file: string, targets: ReadonlyMap<string, string>): string[] {
+  const target = targets.get(file) ?? file;
+  return [...targets].filter(([path, to]) => path === file || to === target).map(([path]) => path);
 }
 
 /**
@@ -216,11 +220,12 @@ export class WordCountController {
    *  again after an edit too, which can be saved by the time it's closed. */
   sectionChanged(file: string): void {
     if (!this.sections) return;
-    const { files, targets } = this.sections;
-    const target = targets.get(file) ?? file;
-    const paths = [...targets].filter(([path, to]) => path === file || to === target);
+    const { files, targets, reading } = this.sections;
+    // Also one that isn't known yet to be a section
+    reading?.changed.add(file);
+    const paths = pathsTo(file, targets);
     if (!paths.length) return;
-    for (const [path] of paths) files.changed(path);
+    for (const path of paths) files.changed(path);
     if (this.documentCount) this.documentCount.version = undefined;
     this.scheduleUpdate();
   }
@@ -270,19 +275,20 @@ export class WordCountController {
   }
 
   /** Count the assembled paper in either mode, once its sections are read, or
-   *  not if it's edited meanwhile: the next count looks at each again, as one
-   *  can have changed since it was looked at with no watcher telling of it */
+   *  not if it or one of them changes meanwhile: the next count looks at each
+   *  again, as another can have changed since it was looked at with no watcher
+   *  telling of it */
   private async countPaper(document: vscode.TextDocument): Promise<void> {
     const { version } = document;
-    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map(), read: Promise.resolve() };
-    if (sections.reading === version) return;
-    sections.reading = version;
+    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map() };
+    if (sections.reading?.version === version) return;
+    const reading = sections.reading = { version, changed: new Set<string>() };
     const { project, openMarkdown } = this.host;
     const { fsPath } = document.uri;
     // Those whose folder has left the workspace too, before they're looked at
     this.watchSections(sections.targets);
     try {
-      const reading = sections.read.catch(() => undefined).then(() => sections.files.read(disk => {
+      const read = await sections.files.read(disk => {
         // Only paths the reader allows, including files missing for now.
         const targets = new Map<string, string>();
         const paper = preprocessEmbedsTracked(document.getText(), {
@@ -300,16 +306,18 @@ export class WordCountController {
         // Before a file is read, so a change after that is told of
         this.watchSections(new Map([...sections.targets, ...targets]));
         return { paper, targets };
-      }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version));
-      sections.read = reading;
-      const read = await reading;
+      }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version);
       if (!read) return;
       this.watchSections(read.targets);
+      if ([...reading.changed].some(file => pathsTo(file, read.targets).length)) {
+        this.scheduleUpdate();
+        return;
+      }
       // Keep each generated fence or HTML closer for parsing the next file,
       // but don't count it.
       this.countText(document, read.paper.output, read.paper.addedBlockEnds);
     } finally {
-      if (sections.reading === version) sections.reading = undefined;
+      if (sections.reading === reading) sections.reading = undefined;
     }
     this.updateWordCount();
   }

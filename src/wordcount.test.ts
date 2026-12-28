@@ -1,4 +1,4 @@
-import { afterAll, describe, it, expect, mock, spyOn } from 'bun:test';
+import { afterAll, beforeAll, describe, it, expect, mock, spyOn } from 'bun:test';
 import * as fs from 'fs';
 import * as fc from 'fast-check';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
@@ -803,8 +803,12 @@ describe('WordCountController', () => {
   const made: string[] = [];
   // Each file whose text is read
   const opened = spyOn(fs.promises, 'open');
+  // Ten seconds on, as a section that just changed is read again each time
+  const { now } = Date, clock = spyOn(Date, 'now');
+  beforeAll(() => { clock.mockImplementation(() => now() + 10_000); });
   afterAll(() => {
     opened.mockRestore();
+    clock.mockRestore();
     for (const folder of made) rmSync(folder, { recursive: true, force: true });
   });
   /** `files` in a folder of their own, by their names there */
@@ -1241,8 +1245,8 @@ describe('WordCountController', () => {
       };
       const vscode = require('vscode');
       const including = (names: string[]) => names.map(name => '<!-- include: ' + name + ' -->').join('\n');
-      const start = () => {
-        const paper = setup({ text: including(Object.keys(files)), folder, openMarkdown: file => drafts.get(file) });
+      const start = (names = Object.keys(files)) => {
+        const paper = setup({ text: including(names), folder, openMarkdown: file => drafts.get(file) });
         const show = (editor?: unknown) => { vscode.window.activeTextEditor = editor; paper.refresh(); };
         const edit = (text: string) => { paper.document.text = text; paper.document.version++; paper.refresh(); };
         return { ...paper, show, edit };
@@ -1303,6 +1307,8 @@ describe('WordCountController', () => {
         unlinkSync(at('b.md'));
         controller.sectionChanged(at('b.md'));
         letGo();
+        await idle();
+        await Bun.sleep(550);
         await idle();
         expect(item.text).toBe('$(book) 5 words');
       } finally {
@@ -1429,6 +1435,29 @@ describe('WordCountController', () => {
         expect(item.text).toBe('$(book) 7 words');
       } finally {
         controller.dispose();
+      }
+    });
+
+    it('counts no section as it was before with another as it is after', async () => {
+      // One the paper names, and one that only a section does, which isn't
+      // known yet when it changes
+      for (const names of [['a.md', 'n.md'], ['a.md', 'b.md']]) {
+        const { at, write, hold, reads, until, start } = open({ 'a.md': 'Two words.', 'b.md': '<!-- include: n.md -->', 'n.md': 'One.' });
+        const letGo = hold();
+        const { controller, item, idle } = start(names);
+        try {
+          await until(() => reads().length === 2);
+          write('a.md', 'Now three words.');
+          write('n.md', 'One more.');
+          controller.sectionChanged(at('n.md'));
+          letGo();
+          await idle();
+          await Bun.sleep(550);
+          await idle();
+          expect(item.text).toBe('$(book) 5 words');
+        } finally {
+          controller.dispose();
+        }
       }
     });
 
