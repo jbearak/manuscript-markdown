@@ -4,6 +4,7 @@ import { isForeignNetworkPath } from './network-path';
 import type { ProjectFiles } from './project-files';
 import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTableEnd, gridPaddingOutgrowsContent, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, type GridTableData } from './grid-table-preprocess';
 import { Markdown, type Token } from './markdown';
+import { trimSpacesEnd } from './markdown/text';
 import { createHash } from 'crypto';
 import { realpathSync } from 'fs';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
@@ -654,7 +655,7 @@ function sectionProse(text: string, indent: string): Array<{ from: number; to: n
     const last = after - 1;
     // An ATX heading can end with closing hashes outside its inline text.
     const from = starts[first] + left;
-    const to = first === last ? from + token.content.length : starts[last] + original[last].trimEnd().length;
+    const to = first === last ? from + token.content.length : starts[last] + trimSpacesEnd(original[last]).length;
     parts.push({ from, to });
   }
   return parts;

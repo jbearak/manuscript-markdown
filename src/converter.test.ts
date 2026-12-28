@@ -2760,8 +2760,8 @@ describe('Loose lists', () => {
   test.each([
     ['spaces', ' ', '- a\n\n- b\n'],
     ['a tab', '\t', '- a\n\n- b\n'],
-    ['a no-break space', ' ', '- a\n- b\n'],
-    ['an ideographic space', '　', '- a\n- b\n'],
+    ['a no-break space', ' ', '- a &nbsp;\n- b\n'],
+    ['an ideographic space', '　', '- a &#12288;\n- b\n'],
   ])('reads a line of %s between items as Markdown does', async (_name, line, expected) => {
     // A line of whitespace but spaces and tabs isn't blank, but goes on in
     // the item's paragraph, which leaves the list tight
@@ -6356,6 +6356,8 @@ describe('Emphasis between runs', () => {
 
   test.each([
     ['bold starting with punctuation after a letter', [run('a'), run('.b', { bold: true })], 'a<b>.b</b>'],
+    ['bold starting with an emoji after a letter', [run('a'), run('😀b', { bold: true })], 'a<b>😀b</b>'],
+    ['italic ending with an emoji before a letter', [run('a😀', { italic: true }), run('b')], '<i>a😀</i>b'],
     ['italic ending with punctuation before a letter', [run('a.', { italic: true }), run('b')], '<i>a.</i>b'],
     ['bold italic ending with punctuation before a digit', [run('--', { bold: true, italic: true }), run('1a')], '<b>*--*</b>1a'],
     ['italic before bold', [run('a', { italic: true }), run('b', { bold: true })], '*a*<b>b</b>'],
@@ -6370,6 +6372,7 @@ describe('Emphasis between runs', () => {
 
   test.each([
     ['bold after a letter', [run('a'), run('b', { bold: true })], 'a**b**'],
+    ['italic between emoji', [run('😀'), run('a', { italic: true }), run('😀')], '😀*a*😀'],
     ['bold ending with punctuation before a space', [run('Note:', { bold: true }), run(' text')], '**Note:** text'],
     ['bold italic after a letter', [run('a'), run('b', { bold: true, italic: true })], 'a***b***'],
     ['strikethrough before bold strikethrough', [run('a', { strikethrough: true }), run('b', { bold: true, strikethrough: true })], '~~a~~**~~b~~**'],

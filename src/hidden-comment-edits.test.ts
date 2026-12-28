@@ -188,6 +188,16 @@ describe('a hidden comment', () => {
     expect((await imported(paragraph(before + hidden('<!-- one\n\n- two -->')))).markdown).toBe('First.\n\n' + markdown + '<!-- one\n\n- two -->\n\nLast.\n');
   });
 
+  test('beside a Word comment of quoted lines of HTML is read in time linear in them', async () => {
+    const zip = await JSZip.loadAsync((await convertMdToDocx('Some {==text==}{>>COMMENT<<} here <!-- a\nb --> more.\n')).docx);
+    const xml = await zip.file('word/comments.xml')!.async('string');
+    zip.file('word/comments.xml', xml.replace('COMMENT', () => lines('> a\n>>>><p\n'.repeat(1_600))));
+    const file = await zip.generateAsync({ type: 'uint8array' });
+    const start = performance.now();
+    expect((await convertDocx(file)).markdown).toContain('>>>><p\n> a\n');
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
+
   test('is found in time linear in the hidden text before it', async () => {
     const start = performance.now();
     expect((await imported(paragraph(shown('Text') + hidden('<!-- c -->', '<w:t>' + '\u200B'.repeat(300_000) + 'x</w:t>')))).markdown).toContain('Text<!-- c -->\n');

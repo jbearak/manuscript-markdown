@@ -8,6 +8,7 @@ import {
 	isInsideCodeRegion,
 	overlapsCodeRegion,
 } from './code-regions';
+import { deLazifyBlockquotesWithLines } from './block-preprocess';
 import { extractAllDecorationRanges } from './highlight-colors';
 import { navigationMatches } from './navigation-matches';
 import { fastestRun } from './test-timing';
@@ -291,6 +292,10 @@ describe('computeMarkdownRegions with inline HTML', () => {
 		expect(inlineHtml('a <!--> x --> <!---> y -->')).toEqual(['<!-->', '<!--->']);
 	});
 
+	test('finds inline HTML in a paragraph with a no-break space around it, which is its text', () => {
+		expect(inlineHtml('a\n<b>c</b>\u00a0\n\n\u00a0\n<i>d</i>\u3000')).toEqual(['<b>', '</b>', '<i>', '</i>']);
+	});
+
 	test('leaves out escaped HTML, a comment that doesn\'t end, and what isn\'t a comment or a tag', () => {
 		expect(inlineHtml('a \\<!-- x --> \\\\<!-- y --> <!-- open <?pi ?> <!DOCTYPE x> <![CDATA[ x ]]>')).toEqual(['<!-- y -->']);
 	});
@@ -517,4 +522,15 @@ describe('overlapsCodeRegion', () => {
 		}
 		expect(performance.now() - t0).toBeLessThan(1000);
 	});
+});
+
+test('export reads the text after a quote the same after any number of lines before it', () => {
+	// The definition's title goes on past the quote, whose lines are kept
+	// from a quote before where that had many left (see blockquote)
+	const after = (lines: number) => deLazifyBlockquotesWithLines('1. > # h\n' + '   a\n'.repeat(lines) + '   > [b]: /u\n"title\ncontinued"\n<span>\n> c\nd\n').output.split('   a\n').pop();
+	expect(after(40)).toBe(after(4));
+});
+
+test('export keeps a definition with no address in a quote apart from the code after it', () => {
+	expect(deLazifyBlockquotesWithLines('>> quote\ntext\n> [note]:\n    <!-- c -->\n').output).toBe('>> quote\n\ntext\n> [note]:\n\n    <!-- c -->\n');
 });

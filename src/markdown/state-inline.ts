@@ -1,6 +1,6 @@
 import type { Markdown } from './index';
 import { Token } from './token';
-import { isMdAsciiPunct, isPunctChar, isWhiteSpace } from './text';
+import { characterBefore, isPunctuation, isWhiteSpace } from './text';
 
 /** A run's * or _, or two of its ~, which may start or end emphasis */
 export interface Delimiter {
@@ -79,9 +79,8 @@ export class StateInline {
     let end = start;
     while (end < posMax && src.charCodeAt(end) === marker) end++;
     // The text's start and end count as spaces
-    const before = start > 0 ? src.charCodeAt(start - 1) : 0x20;
-    const after = end < posMax ? src.charCodeAt(end) : 0x20;
-    const isPunctuation = (code: number) => isMdAsciiPunct(code) || isPunctChar(String.fromCharCode(code));
+    const before = start > 0 ? src.codePointAt(characterBefore(src, start))! : 0x20;
+    const after = end < posMax ? src.codePointAt(end)! : 0x20;
     const punctuationBefore = isPunctuation(before);
     const punctuationAfter = isPunctuation(after);
     const spaceBefore = isWhiteSpace(before);

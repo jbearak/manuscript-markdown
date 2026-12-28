@@ -8,6 +8,7 @@ import { Markdown, type Token } from './markdown';
 import { blockquote, paragraph } from './markdown/block-rules';
 import { parseGfmAlertMarker } from './gfm';
 import { commentEnds, HTML_OPEN_CLOSE_TAG_RE } from './markdown/html';
+import { isSpace } from './markdown/text';
 import { normalizeNewlines } from './newlines';
 
 export interface CodeRegion {
@@ -571,8 +572,8 @@ export function inlineLines(token: Token, text: string, lineStarts: number[]): A
 		if (start === undefined) return null;
 		let end = lineStarts[token.map![0] + k + 1] ?? text.length;
 		while (end > start && (text.charCodeAt(end - 1) === 0x0A || text.charCodeAt(end - 1) === 0x0D)) end--;
-		// markdown-it trims the text, at the end of its last line too
-		if (k === contentLines.length - 1) while (end > start && /\s/.test(text[end - 1])) end--;
+		// The parser trims the text, at the end of its last line too
+		if (k === contentLines.length - 1) while (end > start && isSpace(text.charCodeAt(end - 1))) end--;
 		const line = contentLines[k];
 		if (end - start < line.length || !text.startsWith(line, end - line.length)) return null;
 		lines.push({ content, source: end - line.length });

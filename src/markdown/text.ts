@@ -20,11 +20,37 @@ export function isMdAsciiPunct(code: number): boolean {
 
 const PUNCTUATION_RE = /[\p{P}\p{S}]/u;
 
-/** Unicode's punctuation or a symbol, as CommonMark §2.1 has it. `ch` is one
- *  code unit, so not a symbol past U+FFFF, as an emoji. */
-export function isPunctChar(ch: string): boolean {
-  return PUNCTUATION_RE.test(ch);
+/** Unicode's punctuation or a symbol, as an emoji, by CommonMark §2.1 */
+export function isPunctuation(code: number): boolean {
+  return code < 0x80 ? isMdAsciiPunct(code) : PUNCTUATION_RE.test(String.fromCodePoint(code));
 }
+
+/** Where the character that ends before `at` in `text` starts, two back for
+ *  one past U+FFFF, as an emoji */
+export function characterBefore(text: string, at: number): number {
+  return at > 1 && isLowSurrogate(text.charCodeAt(at - 1)) && isHighSurrogate(text.charCodeAt(at - 2)) ? at - 2 : at - 1;
+}
+
+export const isHighSurrogate = (code: number) => code >= 0xD800 && code <= 0xDBFF;
+export const isLowSurrogate = (code: number) => code >= 0xDC00 && code <= 0xDFFF;
+
+/** `text` without the spaces, tabs and line ends around it, but with any
+ *  other whitespace, as a no-break space, which is a paragraph's text
+ *  (CommonMark §4.8) */
+export function trimSpaces(text: string): string {
+  let start = 0;
+  while (start < text.length && isTrimmed(text.charCodeAt(start))) start++;
+  return trimSpacesEnd(text.slice(start));
+}
+
+/** The same, at its end alone */
+export function trimSpacesEnd(text: string): string {
+  let end = text.length;
+  while (end > 0 && isTrimmed(text.charCodeAt(end - 1))) end--;
+  return text.slice(0, end);
+}
+
+const isTrimmed = (code: number) => isSpace(code) || code === 0x0A || code === 0x0D;
 
 /** Whether a character reference can give `code`: a character, but no
  *  control but a tab or a line end, which would be U+FFFD */
