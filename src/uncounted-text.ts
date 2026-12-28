@@ -101,7 +101,8 @@ export function uncountedRegions(text: string, metadata: () => Frontmatter | und
         if (at < lineFrom || at > lineEnd) {
           lineFrom = at;
           const found = source.indexOf('\n', at);
-          lineEnd = found < 0 ? source.length : found;
+          // None, not the text's end, which an offset can be past
+          lineEnd = found < 0 ? Infinity : found;
         }
         const next = Math.min(end, lineEnd + 1);
         regions.push({ start: offset(at), end: offset(next - 1) + 1 });
