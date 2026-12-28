@@ -35,15 +35,15 @@ const AT_ONCE = 3;
 /** One open paper's */
 export class SectionFiles {
 	private readonly kept = new Map<string, SectionFile>();
-	/** How many changes it was told of */
-	private changes = 0;
+	/** The files each look under way was told changed meanwhile */
+	private readonly looks = new Set<Set<string>>();
 	/** The last read, done or not */
 	private last: Promise<unknown> = Promise.resolve();
 
 	/** The file at `path`, or that one here links to, changed: read it again,
 	 *  even with the same time and size, as some drives keep only seconds */
 	changed(path: string): void {
-		this.changes++;
+		for (const told of this.looks) told.add(path);
 		for (const [at, file] of this.kept) if (at === path || file.target === path) this.kept.delete(at);
 	}
 
@@ -54,12 +54,17 @@ export class SectionFiles {
 	 * caller's `await` gives it. The caller takes it to hold until it's next
 	 * told of a change, so one told of during a wait counts: its file is no
 	 * longer here, and is asked for again. `mayLook` is asked before each
-	 * look at a file, as what the paper may show can change too. Starts once
-	 * the read before it has ended, whose answer could come after this one's.
+	 * look at a file, as what the paper may show can change too. Starts, and
+	 * calls `onStart`, once the read before it has ended, whose answer could
+	 * come after this one's.
 	 */
-	read<T>(assemble: (files: SectionReader) => T, mayLook: (path: string) => boolean, isStale: () => boolean): Promise<T | undefined> {
-		const result = this.last.then(() => this.readNow(assemble, mayLook, isStale));
-		this.last = result.catch(() => {});
+	read<T>(assemble: (files: SectionReader) => T, mayLook: (path: string) => boolean, isStale: () => boolean, onStart = () => {}): Promise<T | undefined> {
+		const result = this.last.then(() => {
+			onStart();
+			return this.readNow(assemble, mayLook, isStale);
+		});
+		// The caller takes it first, so the next can be told it's not needed
+		this.last = result.catch(() => {}).then(() => new Promise(resolve => setImmediate(resolve)));
 		return result;
 	}
 
@@ -110,17 +115,19 @@ export class SectionFiles {
 	/** Keeps what the disk says of the file at `path`, with its bytes only
 	 *  where that's the same as before */
 	private async look(path: string): Promise<void> {
-		const { changes } = this;
 		const kept = this.kept.get(path), now = Date.now();
+		const told = new Set<string>();
+		this.looks.add(told);
 		const stat = await fsp.stat(path).catch(() => undefined);
 		// Each time, as a folder on the way can be a link made to lead elsewhere
 		const target = stat && await fileIdentityAsync(path);
+		this.looks.delete(told);
 		// The time of its status too, as a copy can keep a file's time. None
 		// where it just changed, as a drive can keep times to 2 s, so another
 		// change could show the same: its bytes are for this read alone.
 		const stamp = stat && now - Math.max(stat.mtimeMs, stat.ctimeMs) > 3000 ? [target, stat.mtimeMs, stat.ctimeMs, stat.size].join('\n') : undefined;
-		// Told of a change meanwhile, maybe to this one: it's asked for again
-		if (this.changes !== changes) this.kept.delete(path);
+		// Changed meanwhile: it's asked for again
+		if (told.has(path) || target !== undefined && told.has(target)) this.kept.delete(path);
 		else if (!kept?.data || !stamp || kept.stamp !== stamp) this.kept.set(path, { stamp, size: stat?.size ?? 0, target, data: stat ? undefined : null });
 	}
 

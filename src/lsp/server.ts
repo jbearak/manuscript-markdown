@@ -1632,7 +1632,6 @@ async function readPaper(doc: TextDocument, text: string, checked: () => boolean
 	let sections = sectionFiles.get(doc);
 	if (!sections) sectionFiles.set(doc, sections = new SectionFiles());
 	const changed = new Set<string>();
-	changedMeanwhile.add(changed);
 	return sections.read(disk => {
 		const files = new Set<string>();
 		const unsaved = (path: string) => {
@@ -1647,7 +1646,9 @@ async function readPaper(doc: TextDocument, text: string, checked: () => boolean
 			readFile: (at, maxBytes, target) => unsavedSection(unsaved, at, maxBytes, target) ?? disk.readFile(at, maxBytes),
 		}, file, { markdownOnly: true, origins });
 		return { files, assembled, origins, again: [...changed].some(at => files.has(at)) };
-	}, at => at === file || project.has(at, file), () => changedSince(doc, version) || checked()).finally(() => changedMeanwhile.delete(changed));
+	}, at => at === file || project.has(at, file), () => changedSince(doc, version) || checked(),
+	// Not while it waits for the last, or each would be followed by another
+	() => changedMeanwhile.add(changed)).finally(() => changedMeanwhile.delete(changed));
 }
 
 /** The open papers in the order they were opened, not that their checks

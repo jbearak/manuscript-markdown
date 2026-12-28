@@ -698,6 +698,42 @@ test('a paper is checked again where a section changed as it was read, not where
 	}
 });
 
+test('checks asked for while a slow drive is read add one read more, not one each', async () => {
+	const paper = await openPaper('backlog', ['a.md', 'b.md'], '@tbl-a');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('a'));
+	writeFileSync(at('b.md'), 'B\n');
+	const b = paper.open('b.md', 'B\n');
+	const { stat } = promises;
+	let answer = () => {};
+	const waiting = new Promise<void>(resolve => { answer = resolve; });
+	const slow = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+		await waiting;
+		return stat(path);
+	}) as never);
+	// Not those of the check of each include, whose file it looks for too
+	const { SectionFiles } = await import('../src/lsp/section-files');
+	const looks = spyOn(SectionFiles.prototype as unknown as { look(path: string): Promise<void> }, 'look');
+	try {
+		const checks = [paper.check()];
+		// As someone types in a section, stopping now and then
+		for (let n = 0; n < 6; n++) {
+			TextDocument.update(b, [{ text: b.getText() + 'x' }], b.version + 1);
+			handlers.change({ document: b });
+			checks.push(paper.check());
+			await Bun.sleep(2);
+		}
+		answer();
+		await Promise.all(checks);
+		expect(looks.mock.calls.filter(([path]) => path === at('a.md'))).toHaveLength(2);
+		expect(paper.unknown()).toEqual([]);
+	} finally {
+		slow.mockRestore();
+		looks.mockRestore();
+		paper.close();
+	}
+});
+
 test('a section in a folder no longer in the workspace is looked at no more', async () => {
 	const extra = directory + '-extra', section = join(extra, 's.md');
 	const names = ['a.md', 'b.md', 'c.md'];

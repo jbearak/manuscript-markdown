@@ -137,6 +137,38 @@ test('reads a section that had just changed again, as its time may not show the 
   }
 });
 
+test('looks at a section once, whatever other files change meanwhile, and again where it did', async () => {
+  const files = new SectionFiles();
+  write('r/s.md', 'one');
+  symlinkSync('s.md', at('r/link.md'));
+  const { stat } = fs.promises;
+  let meanwhile: () => void;
+  const looks = spyOn(fs.promises, 'stat').mockImplementation((async (path: string) => {
+    const found = await stat(path);
+    meanwhile();
+    return found;
+  }) as never);
+  const read = () => files.read(disk => {
+    disk.identity(at('r/link.md'));
+    return new TextDecoder().decode(disk.readFile(at('r/link.md')) ?? new Uint8Array());
+  }, () => true, () => false);
+  try {
+    meanwhile = () => files.changed(at('r/letter.md'));
+    expect(await read()).toBe('one');
+    expect(looks).toHaveBeenCalledTimes(1);
+    // Told of the file the link leads to
+    meanwhile = () => {
+      meanwhile = () => {};
+      write('r/s.md', 'two');
+      files.changed(fs.realpathSync.native(at('r/s.md')));
+    };
+    expect(await read()).toBe('two');
+    expect(looks).toHaveBeenCalledTimes(3);
+  } finally {
+    looks.mockRestore();
+  }
+});
+
 test('gives the answers of two reads in the order they were asked for', async () => {
   const files = new SectionFiles();
   const path = at('slow.md');
