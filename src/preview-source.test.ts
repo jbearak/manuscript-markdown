@@ -71,7 +71,7 @@ describe('pollFor', () => {
 
 describe('previewKeepsRefresh', () => {
   it('is so from VS Code 1.145, and of no version that can\'t be read', () => {
-    for (const version of ['1.145.0', '1.151.1', '1.146.0-insider', '1.200.3', '2.0.0']) expect(previewKeepsRefresh(version), version).toBe(true);
-    for (const version of ['1.144.2', '1.103.2', '1.99.3', '0.200.0', '', 'x', '1']) expect(previewKeepsRefresh(version), version).toBe(false);
+    for (const version of ['1.145.0', '1.151.1', '1.146.0-insider', '1.200.3']) expect(previewKeepsRefresh(version), version).toBe(true);
+    for (const version of ['1.144.2', '1.103.2', '1.99.3', '0.200.0', '', 'x', '1', '2.3.21']) expect(previewKeepsRefresh(version), version).toBe(false);
   });
 });

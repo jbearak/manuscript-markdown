@@ -53,10 +53,14 @@ function look(file: string): Known {
   return { path, names, linked, id };
 }
 
-/** The files documents name, there or not */
+/** The files documents name, there or not, each kept for the session. One no
+ *  longer named costs a render when a file of its name changes, where a name
+ *  forgotten too early would miss each later change to its file. */
 export class NamedFiles {
   // What's known of each once a change asks, so a render looks at no disk for it
   private readonly files = new Map<string, Known | undefined>();
+  // Those that changed since a document last named them
+  private readonly changes = new Set<string>();
   /** Whether there were more than are kept, so any change may be to one */
   full = false;
 
@@ -65,7 +69,9 @@ export class NamedFiles {
   /** The document at `namedBy` names the file at `path` */
   add(path: string, namedBy: string): void {
     // One on another machine isn't read, and looking at it would connect to it
-    if (this.files.has(path) || isForeignNetworkPath(path, namedBy)) return;
+    if (isForeignNetworkPath(path, namedBy)) return;
+    if (this.changes.delete(path)) this.lookAgain(path);
+    if (this.files.has(path)) return;
     if (this.files.size < this.max) this.files.set(path, undefined);
     else this.full = true;
   }
@@ -75,9 +81,10 @@ export class NamedFiles {
     if (this.files.has(path)) this.files.set(path, undefined);
   }
 
-  /** No longer name the file at `path`, until a document does again */
-  forget(path: string): void {
-    this.files.delete(path);
+  /** The file at `path` changed, so may lead elsewhere once a document names
+   *  it again: it's looked at once then, however often it's written till then */
+  changed(path: string): void {
+    this.changes.add(path);
   }
 
   /** Those that a change to the file or folder at `changed` may be to; with

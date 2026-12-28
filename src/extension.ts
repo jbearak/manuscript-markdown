@@ -1440,8 +1440,7 @@ export function activate(context: vscode.ExtensionContext) {
 			: wasRead || readsDependency(file) || byName && !open;
 		if (!asks) return;
 		for (const path of shown) {
-			// The render names it again, wherever it leads by then
-			namedFiles.forget(path);
+			namedFiles.changed(path);
 			embedFiles.invalidate(path);
 		}
 		if ([file, ...shown].some(path => CITATION_FILE_RE.test(path))) clearPreviewCitationCaches();
@@ -1494,8 +1493,12 @@ export function activate(context: vscode.ExtensionContext) {
 			// Of documents with the same text, the one the preview latched onto.
 			// An explicit markdown.showPreview can render either language.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
-				// The one being rendered is open, if no longer in an editor
-				for (const { uri } of vscode.workspace.textDocuments) if (MARKDOWN_FILE_RE.test(uri.fsPath)) papers.add(uri.fsPath, uri.fsPath);
+				// The one being rendered is open, if no longer in an editor. It may be
+				// a link that leads elsewhere now, as its text is read again.
+				for (const { uri } of vscode.workspace.textDocuments) if (MARKDOWN_FILE_RE.test(uri.fsPath)) {
+					papers.add(uri.fsPath, uri.fsPath);
+					papers.lookAgain(uri.fsPath);
+				}
 				const active = vscode.window.activeTextEditor?.document;
 				const docs = [...(active ? [active] : []), ...vscode.workspace.textDocuments]
 					.filter(doc => isMarkdownLanguageId(doc.languageId))

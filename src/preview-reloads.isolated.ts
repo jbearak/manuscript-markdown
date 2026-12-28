@@ -243,6 +243,20 @@ describe('renders again for a change to', () => {
     expect(html[at('paper.md')]).not.toContain('Doe');
   });
 
+  test('a file only an earlier render named, as one of the same text can be taken for its document', () => {
+    for (const name of ['one', 'two']) {
+      write(name + '.md', 'As [@a] says.\n');
+      write(name + '.bib', '@misc{a, title = {Of ' + name + '}, author = {Doe, Jane}}');
+    }
+    md.manuscriptDocumentPath = at('two.md');
+    expect(preview('two.md', 'one.md')).toContain('Of two');
+    for (const [latched, title] of [['one', 'Second'], ['two', 'Third']]) {
+      md.manuscriptDocumentPath = at(latched + '.md');
+      change('two.bib', '@misc{a, title = {' + title + '}, author = {Doe, Jane}}');
+    }
+    expect(html[at('two.md')]).toContain('Third');
+  });
+
   test('a file of any of several previews', () => {
     for (const name of ['a', 'b', 'c']) {
       write(name + '/t-' + name + '.csv', 'h\nfirst\n');
@@ -494,6 +508,22 @@ describe.skipIf(process.platform === 'win32')('renders again for a change throug
     expect(change('a.csv', 'h\na table\n', 'created')).toContain('a table');
   });
 
+  test('to a paper whose link leads elsewhere since, once its document is closed', () => {
+    for (const n of [1, 2]) write('v' + n + '.md', 'Version ' + n + '.\n');
+    symlinkSync('v1.md', at('paper.md'));
+    expect(preview('paper.md')).toContain('Version 1');
+    // Which has its links looked at
+    change('v3.md', '');
+    closeDocuments();
+    unlinkSync(at('paper.md'));
+    symlinkSync('v2.md', at('paper.md'));
+    for (const how of ['deleted', 'created'] as const) fire(how, 'paper.md');
+    settle();
+    expect(html[at('paper.md')]).toContain('Version 2');
+    closeDocuments();
+    expect(change('v2.md', 'Version 2, edited.\n')).toContain('edited');
+  });
+
   test('to a paper in a linked folder, and to a linked .bib file', () => {
     write('shared/linked.md', 'As [@a] says.\n');
     write('shared/all.bib', '@misc{a, title = {First}, author = {Doe, Jane}}');
@@ -542,8 +572,7 @@ describe('renders none again for', () => {
     paper();
     const before = renders;
     for (let n = 0; n < 1000; n++) fire('changed', 'r/' + 'abc'[n % 3] + '.csv');
-    // Nor is each looked for on the disk again until then
-    expect(settle()).toBe(of === BEFORE ? 1000 : 3);
+    expect(settle()).toBe(1000);
     expect(renders - before).toBe(1);
     expect(change('r/b.csv', 'h\nlast\n')).toContain('last');
   });
