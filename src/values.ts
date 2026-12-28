@@ -31,6 +31,7 @@ import { normalizeNewlines } from './newlines';
 import { embedOptionStart, MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import { isRds, needsR, rdsJsonOf } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
+import type { DatedFile } from './git-times';
 import { inPapers } from './project-files';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
@@ -516,15 +517,6 @@ export function readsDependency(path: string): boolean {
   return false;
 }
 
-/** Where git committed both the values file `file`, its time `written`,
- *  and its script `script`, its time `changed`, unchanged since, whether
- *  the script's commit is the later; else undefined, and their times decide */
-function committedLater(resolver: EmbedResolver, file: string, written: number, script: string, changed: number): boolean | undefined {
-  const fileCommit = resolver.committedTime?.(file, written);
-  const scriptCommit = fileCommit === undefined ? undefined : resolver.committedTime?.(script, changed);
-  return fileCommit !== undefined && scriptCommit !== undefined ? scriptCommit > fileCommit : undefined;
-}
-
 /** Each document's from= files, as its last read found them, so a change
  *  to one refreshes its preview though another read since */
 const readDependencies = new Map<string, string[]>();
@@ -675,6 +667,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     set.values.set(key, field.value);
     set.sources.set(key, source);
   };
+  // Each file older than one its from= names, with its warning and that
+  // warning's places, as git is asked about them all at once, after the last
+  const older: OlderFile[] = [];
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
@@ -771,15 +766,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         set.dependencies.push(dependency);
         const changed = resolver.modifiedTime(dependency);
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
-        // Both committed unchanged, as a fresh clone's, whose file times are
-        // the checkout's: their commits' order decides
-        // Commits only clear what the times say: a rerun that writes the same
-        // bytes commits nothing, so a commit order alone could warn forever
-        else if (written !== undefined && changed > written && !set.stale.has(absolute) && committedLater(resolver, absolute, written, dependency, changed) !== false) {
-          const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
-          set.stale.set(absolute, message);
-          issue(message);
-        }
+        else if (written !== undefined && changed > written) older.push({
+          files: [{ path: absolute, modified: written }, { path: dependency, modified: changed }],
+          line: file.line,
+          message: file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.',
+          issueAt: set.issues.length,
+          warningAt: set.warnings.length,
+        });
       }
     }
     if (!!file.lo !== !!file.hi) {
@@ -1123,7 +1116,32 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (read.cells) cellFiles.push({ cells: read.cells, prefix, file: absolute, path: file.path, digits });
   }
   for (const add of later) add();
+  if (older.length) warnStale(set, older, resolver.committedLater?.(older.map(({ files }) => files)));
   return set;
+}
+
+/** A values file older than one its from= names, in that order, each with its
+ *  time, with its warning and where among a set's others it goes */
+interface OlderFile { files: [DatedFile, DatedFile]; line: number; message: string; issueAt: number; warningAt: number }
+
+/**
+ * Puts into `set` the warning of each file of `older`, a file's first alone,
+ * but those `later` has as false: git committed both unchanged, as in a fresh
+ * clone, whose file times are the checkout's, and the values file last.
+ * Commits only clear what the times say: a rerun that writes the same bytes
+ * commits nothing, so a commit order alone could warn forever.
+ */
+function warnStale(set: ValueSet, older: OlderFile[], later: (boolean | undefined)[] | undefined): void {
+  const stale = older.filter(({ files: [{ path }], message }, i) => {
+    if (later?.[i] === false || set.stale.has(path)) return false;
+    set.stale.set(path, message);
+    return true;
+  });
+  // The last first, so each one's place is still where it was
+  for (const { line, message, issueAt, warningAt } of stale.reverse()) {
+    set.issues.splice(issueAt, 0, { line, message });
+    set.warnings.splice(warningAt, 0, message);
+  }
 }
 
 const DECIMAL_MARKS: Record<string, string> = { point: '.', comma: ',', midpoint: '\u00b7' };
