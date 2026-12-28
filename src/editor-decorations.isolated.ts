@@ -102,4 +102,13 @@ test('typing sends only the colors that VS Code does not have in place', async (
   expect([first.sent, beside.sent, due.size]).toEqual([0, all, 1]);
   fire('onDidChangeTextDocument', { document: other, contentChanges: [{ rangeOffset: 2, rangeLength: 0, text: 'a' }] });
   expect([first.sent, due.size]).toEqual([all, 1]);
+  // Not the same paper in another editor, which nothing would color again after the next edit
+  await pause(first, beside);
+  show(first);
+  await pause(first, beside);
+  type(document.text.indexOf('++}'), 'a');
+  show(second);
+  second.sent = 0;
+  type(document.text.indexOf('++}'), 'a');
+  expect([first.sent, due.size]).toEqual([0, 1]);
 });

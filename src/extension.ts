@@ -1255,8 +1255,11 @@ export function activate(context: vscode.ExtensionContext) {
 	function scheduleHighlightDecorationsUpdate(editor: vscode.TextEditor) {
 		if (highlightDecorationUpdateTimer) {
 			clearTimeout(highlightDecorationUpdateTimer);
-			// It was for another editor, just left, whose last edit would otherwise stay uncolored
-			if (highlightDecorationUpdateEditor && highlightDecorationUpdateEditor !== editor) updateHighlightDecorations(highlightDecorationUpdateEditor, true);
+			// It was for another paper, just left, whose last edit would otherwise stay
+			// uncolored. Not for this one in another editor, which would keep the
+			// colors of this edit though the next takes them away
+			const left = highlightDecorationUpdateEditor;
+			if (left && left.document !== editor.document) updateHighlightDecorations(left, true);
 		}
 		highlightDecorationUpdateEditor = editor;
 		highlightDecorationUpdateTimer = setTimeout(() => {
