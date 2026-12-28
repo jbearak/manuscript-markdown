@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import * as zlib from 'zlib';
+import { stopInflating, useNativeDeflate } from './native-deflate';
 import { releaseBytes } from './release-bytes';
 
 /** How many bytes an archive's parts may inflate to: `total` for all of
@@ -44,7 +45,8 @@ interface InternalStream {
 const tooLarge = (file: JSZip.JSZipObject) => new Error('"' + file.name + '" is too large once decompressed');
 
 /** Inflates `file` and drops what it gets, rejecting as soon as it passes
- *  `limit` bytes; resolves with how many it got */
+ *  `limit` bytes; resolves with how many it got. It gets at most 64 MB at a
+ *  time, whatever size the archive declares (see native-deflate.ts) */
 function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
   return new Promise((resolve, reject) => {
     let size = 0, done = false;
@@ -56,6 +58,7 @@ function inflatedSize(file: JSZip.JSZipObject, limit: number): Promise<number> {
         if (size > limit) {
           done = true;
           stream.pause();
+          stopInflating();
           reject(tooLarge(file));
         }
       })
@@ -111,6 +114,7 @@ export async function loadZipWithinBudget(data: Uint8Array, budget: ZipBudget = 
   if (centralHeadersPast(data, MAX_ZIP_ENTRIES)) {
     throw new Error('The document has more than ' + MAX_ZIP_ENTRIES + ' parts');
   }
+  useNativeDeflate();
   const zip = await JSZip.loadAsync(data);
   let left = budget.total, textLeft = budget.text, text = 0, compressed = 0;
   for (const file of Object.values(zip.files)) {

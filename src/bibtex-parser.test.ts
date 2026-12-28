@@ -3,6 +3,7 @@ import { heapStats } from 'bun:jsc';
 import { bibtexEntryWith, type BibtexReading, rereadBibtex, bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { parseAuthors } from './md-to-docx-citations';
+import { stringCalls } from './test-helpers';
 
 describe('BibTeX Parser', () => {
   it('parses basic entry', () => {
@@ -1288,6 +1289,19 @@ describe('mergeBibtex', () => {
     expect(mergeBibtex(existing, book('B', 'New'))).toBe(book('A', 'Keep') + '\n\n' + book('B', 'New'));
     // Where the produced file gives no B, the file keeps its comment
     expect(mergeBibtex(existing, book('C', 'New'))).toBe(existing + '\n' + book('C', 'New') + '\n\n');
+  });
+
+  // Import merges a whole reference library of tens of thousands of entries,
+  // and decoding them took three quarters of its time
+  it('decodes no field, of entries that are the same or that differ', async () => {
+    const existing = '@article{a,\n  title = {Caf\\\'e},\n  note = {N\\~a}\n}\n\n@book{b,\n  Title = {{B\\"u}},\n  FILE = {b.pdf},\n  year = 2020\n}\n';
+    const produced = '@article{a,\n  title = {Caf\\\'e},\n  note = {N\\~a}\n}\n\n@book{b,\n  title = {New \\\'E}\n}';
+    let merged = '';
+    // The last step of decoding a value
+    const decoded = await stringCalls('normalize', () => true, () => { merged = mergeBibtex(existing, produced); });
+    expect(merged).toBe('@article{a,\n  title = {Caf\\\'e},\n  note = {N\\~a}\n}\n\n@book{b,\n  title = {New \\\'E},\n  FILE = {b.pdf},\n  year = 2020\n}\n');
+    expect(decoded).toBe(0);
+    expect(await stringCalls('normalize', () => true, () => parseBibtex(existing).get('a')!.fields)).toBeGreaterThan(0);
   });
 
   it('keeps a commented-out entry whose key the produced file does not give', () => {
