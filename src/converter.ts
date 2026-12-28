@@ -347,6 +347,8 @@ let knownCitationKeys: ReadonlySet<string> = new Set();
 // valuePlaceholder), whose braces nothing escapes, each with the text its
 // field showed, which an HTML cell, which holds no value, gets
 let knownValuePlaceholders: ReadonlyMap<string, string> = new Map();
+/** Those buildMarkdown wrote as their numbers, in an HTML table */
+const valuesInHtml = new Set<string>();
 
 // Whether export notes the missing citation data of a citation here, which
 // it doesn't for one in a note, whose text, as [@a], stays a citation
@@ -3158,6 +3160,32 @@ async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> 
   }
 }
 
+/** `nodes` with each w:fldSimple, as Word saves a field whose characters have
+ *  no formatting of their own, as the complex field it stands for, so one
+ *  reader reads both. Its characters take the first run's properties, as
+ *  Word shows nothing of a field whose result is all hidden. */
+function withComplexFields(nodes: XmlNode[], deleted = false): XmlNode[] {
+  const out: XmlNode[] = [];
+  for (const node of nodes) {
+    for (const key of Object.keys(node)) {
+      if (key !== ':@' && Array.isArray(node[key])) node[key] = withComplexFields(asXmlNodes(node[key]), deleted || key === 'w:del');
+    }
+    if (node['w:fldSimple'] === undefined) {
+      out.push(node);
+      continue;
+    }
+    const children = asXmlNodes(node['w:fldSimple']);
+    const props = asXmlNodes(children.find(child => child['w:r'])?.['w:r']).filter(child => child['w:rPr']);
+    const run = (child: XmlNode): XmlNode => ({ 'w:r': [...props, child] });
+    const character = (type: string, held: XmlNode[] = []) => run({ 'w:fldChar': held, ':@': { '@_w:fldCharType': type } });
+    out.push(character('begin', children.filter(child => child['w:fldData'])),
+      run({ [deleted ? 'w:delInstrText' : 'w:instrText']: [{ '#text': getAttr(node, 'instr') }] }), character('separate'));
+    pushAll(out, children.filter(child => !child['w:fldData']));
+    out.push(character('end'));
+  }
+  return out;
+}
+
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const text = await readZipText(zip, path);
   return text === undefined ? null : partNodes(zip, path, text);
@@ -3174,8 +3202,9 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   // its namespace to another (see canonicalPrefixes)
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
-  const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  const named = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
+  const nodes = bodyOrNotes && (renamed || text.includes('<w:fldSimple')) ? withComplexFields(named) : named;
   // Only where credits are written: otherwise the name shows nowhere, and
   // clearing it on some revisions but not others, as when a tool renumbers
   // them, would keep their changes from joining as they did before
@@ -7523,13 +7552,11 @@ function parseNoteBody(
           }
 
         // --- Hyperlinks ---
-        } else if ((key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) && context) {
-          // A w:hyperlink, or a HYPERLINK field Word wrote whole, whose runs are its result
+        } else if (key === 'w:hyperlink' && context) {
           const rId = node?.[':@']?.['@_r:id'] ?? getAttr(node, 'id');
           const prevHref = currentHref;
           const prevLink = currentLink;
-          currentHref = key === 'w:fldSimple' ? hyperlinkFieldTarget(getAttr(node, 'instr'))
-            : hyperlinkTarget(context.relationshipMap.get(rId), getAttr(node, 'anchor'));
+          currentHref = hyperlinkTarget(context.relationshipMap.get(rId), getAttr(node, 'anchor'));
           currentLink = ++linkCount;
           if (Array.isArray(node[key])) { walkNoteBody(node[key], currentFormatting, target, inTableCell, currentRevision); }
           currentHref = prevHref;
@@ -8807,14 +8834,14 @@ type TableLevel = 'table' | 'row' | 'cell' | 'paragraph';
 // (see tableRunsSetting), by the level of what they hold: the table's rows,
 // a row's cells, a cell's paragraphs, a custom XML element's or a content
 // control's at any level, and a paragraph's runs in a link, a tracked
-// change, a smart tag, a simple field or a direction's override, which
+// change, a smart tag or a direction's override, which
 // show their runs as they are
 const TABLE_CONTENT: Record<TableLevel, Record<string, TableLevel>> = {
   table: { 'w:tr': 'row', 'w:customXml': 'table', 'w:sdt': 'table', 'w:sdtContent': 'table' },
   row: { 'w:tc': 'cell', 'w:customXml': 'row', 'w:sdt': 'row', 'w:sdtContent': 'row' },
   cell: { 'w:p': 'paragraph', 'w:customXml': 'cell', 'w:sdt': 'cell', 'w:sdtContent': 'cell' },
   paragraph: Object.fromEntries(['w:hyperlink', 'w:ins', 'w:del', 'w:moveFrom', 'w:moveTo', 'w:smartTag', 'w:customXml', 'w:sdt', 'w:sdtContent',
-    'w:fldSimple', 'w:dir', 'w:bdo'].map(tag => [tag, 'paragraph'])),
+    'w:dir', 'w:bdo'].map(tag => [tag, 'paragraph'])),
 };
 
 /** Whether any of `nodes` is a run, or holds one */
@@ -9699,13 +9726,11 @@ export async function extractDocumentContent(
             target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
-        } else if (key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) {
-          // A w:hyperlink, or a HYPERLINK field Word wrote whole, whose runs are its result
+        } else if (key === 'w:hyperlink') {
           const rId = node?.[':@']?.['@_r:id'] ?? getAttr(node, 'id');
           const prevHref = currentHref;
           const prevLink = currentLink;
-          currentHref = key === 'w:fldSimple' ? hyperlinkFieldTarget(getAttr(node, 'instr'))
-            : hyperlinkTarget(relationshipMap.get(rId), getAttr(node, 'anchor'));
+          currentHref = hyperlinkTarget(relationshipMap.get(rId), getAttr(node, 'anchor'));
           currentLink = ++linkCount;
           if (Array.isArray(node[key])) { walk(node[key], currentFormatting, target, inTableCell, currentRevision); }
           currentHref = prevHref;
@@ -10388,12 +10413,6 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         if (phase === 'instruction' && !tracked) instruction += nodeText(children);
         else if (phase === 'fieldInstruction') fieldInstruction += nodeText(children);
         else return false;
-      } else if (key === 'w:fldSimple') {
-        if (phase !== 'before' || tracked) return false;
-        instruction = getAttr(node, 'instr');
-        phase = 'result';
-        if (!visit(children)) return false;
-        phase = 'after';
       } else if (key === 'w:bookmarkStart') {
         bookmarks.push(getAttr(node, 'name'));
       } else if (key === 'm:oMath' || key === 'm:oMathPara') {
@@ -10629,7 +10648,7 @@ function exportedAlt(caption: readonly ContentItem[]): string | undefined {
 /** Whether a paragraph's nodes hold a SEQ field, as a caption's number is */
 function holdsSeqField(nodes: XmlNode[]): boolean {
   return nodes.some(node => Object.keys(node).some(key => key === 'w:instrText' ? /^\s*SEQ\s/i.test(nodeText(asXmlNodes(node[key])))
-    : key === 'w:fldSimple' && /^\s*SEQ\s/i.test(getAttr(node, 'instr')) || key !== ':@' && key !== '#text' && holdsSeqField(asXmlNodes(node[key]))));
+    : key !== ':@' && key !== '#text' && holdsSeqField(asXmlNodes(node[key]))));
 }
 
 /** The numbers alt text `alt` has of the values in a caption's items, each
@@ -11353,16 +11372,19 @@ function resolveCrossRefs(content: ContentItem[], targets: ReadonlyMap<string, C
 }
 
 /** Marks the text items from `start` of `target`, a value's field's
- *  result, as its, for resolveValueFields. Not where an item of it isn't
- *  text, as an equation, which leaves it text. */
+ *  result, as its, for resolveValueFields. Where an item of it isn't text,
+ *  as an equation, with no shortcode, which leaves it text. */
 function markValueResult(target: ContentItem[], start: number, payload: ValueFieldPayload, hidden = false): void {
   // A result with nothing left, its text deleted untracked, as an empty
   // text item of it, which resolveValueFields reads as the value deleted.
   // Not one Word hides (see HIDDEN_TEXT), whose text is there but not shown.
   if (start === target.length && hidden) return;
   if (start === target.length) target.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set() });
-  for (let k = start; k < target.length; k++) if (target[k].type !== 'text') return;
-  for (let k = start; k < target.length; k++) (target[k] as TextItem).value = payload;
+  const value = target.slice(start).every(item => item.type === 'text') ? payload : { ...payload, src: '' };
+  for (let k = start; k < target.length; k++) {
+    const item = target[k];
+    if (item.type === 'text') item.value = value;
+  }
 }
 
 // A value's shortcode until restoreValueFields writes it back: its first
@@ -11437,9 +11459,10 @@ function restoreValueFields(markdown: string, written: ReadonlyMap<string, { src
  * Its items' formatting, link and comments must be alike, or a shortcode
  * that isn't one valueSpanAt reads, or it stays text, as an unlinked
  * field's, with a warning. Adds each placeholder it writes to `written`,
- * with its shortcode and the text its field showed.
+ * with its shortcode and the text its field showed, and each value that
+ * stays text with no warning of its own to `asText`.
  */
-function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>): void {
+function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>, asText?: Set<ValueFieldPayload>): void {
   let resolved: ContentItem[] | undefined;
   // Not in a code block, whose text is code, or the title, which the
   // frontmatter holds, as cross-references aren't (see resolveCrossRefs)
@@ -11448,14 +11471,16 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
     const item = content[start];
     if (item.type === 'para') paragraph = item;
     if (item.type === 'table') {
-      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written);
+      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written, asText);
     }
     let end = start + 1;
     const plain = !(paragraph?.type === 'para' && (paragraph.isTitle || paragraph.isCodeBlock));
     const payload = item.type === 'text' && plain ? item.value : undefined;
     if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
     const group = content.slice(start, end) as TextItem[];
+    const warned = warnings.length;
     const replaced = payload && valueItems(group, payload, warnings, written);
+    if (!replaced && item.type === 'text' && item.value && item.value !== PAGE_BREAK_ALONE && warnings.length === warned) asText?.add(item.value);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
       pushAll(resolved!, replaced);
@@ -14917,8 +14942,12 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
         // A value as the text its field showed, as export reads no value in
         // an HTML cell (see valuePlaceholder), whichever way the cell's
         // paragraph is written
-        const resultPara = withCrossRefResults(cellPara).map(item => item.type === 'text' && knownValuePlaceholders.has(item.text)
-          ? { ...item, text: knownValuePlaceholders.get(item.text)! } : item);
+        const resultPara = withCrossRefResults(cellPara).map(item => {
+          const shown = item.type === 'text' ? knownValuePlaceholders.get(item.text) : undefined;
+          if (item.type !== 'text' || shown === undefined) return item;
+          valuesInHtml.add(item.text);
+          return { ...item, text: shown };
+        });
         const para = row.revision ? resultPara.map(item => 'revision' in item && item.revision === row.revision ? { ...item, revision: undefined } : item) : resultPara;
         // Export makes a header cell bold, as for a pipe table
         const runs = rawLineEndsAsBreaks(para);
@@ -16339,7 +16368,7 @@ function renderTableOrFallback(
 
 const PARAGRAPH_CONTENT_ELEMENTS = new Set([
   'w:drawing', 'w:pict', 'w:object', 'm:oMath', 'm:oMathPara', 'w:sym', ...Object.keys(RUN_CHARACTERS), 'w:br', 'w:cr',
-  'w:footnoteReference', 'w:endnoteReference', 'w:fldChar', 'w:fldSimple',
+  'w:footnoteReference', 'w:endnoteReference', 'w:fldChar',
 ]);
 const PARAGRAPH_TEXT_ELEMENTS = new Set(['w:t', 'w:delText', 'w:instrText']);
 
@@ -18988,6 +19017,7 @@ function buildMarkdownOnce(
   ]);
   knownCrossRefLabels = options?.crossRefLabels ?? new Set();
   knownValuePlaceholders = options?.valuePlaceholders ?? new Map();
+  valuesInHtml.clear();
   const marks = () => {
     if (!breakMarks) trackedBreakStart = (breakMarks = trackedBreakMarks([content, [...comments.values()], options])).start;
     return breakMarks;
@@ -23759,7 +23789,8 @@ async function convertDocxWith(
   // through a placeholder of its own (see valuePlaceholderKey)
   const valueWarnings: string[] = [...captionsRead.valueWarnings ?? [], ...altTextWarnings];
   const valuesWritten = new Map<string, { src: string; shown: string }>();
-  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
+  const valuesAsText = new Set<ValueFieldPayload>();
+  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten, valuesAsText);
   const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
   for (const note of [...footnotes.values(), ...endnotes.values()]) chargeLinkTargets(note.content, linkTargetBudget);
 
@@ -24011,6 +24042,7 @@ async function convertDocxWith(
   const fieldWarnings: string[] = [];
   oneCommentEach(docContent);
   for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
+  let htmlValues = 0;
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     fieldWarnings.length = 0;
@@ -24019,10 +24051,15 @@ async function convertDocxWith(
       if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
       return written;
     });
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }, fieldWarnings), crossRefPlaceholders), valuesWritten);
+    const written = buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }, fieldWarnings);
+    htmlValues = valuesInHtml.size;
+    return restoreValueFields(restoreCrossRefs(written, crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
   let markdown = restored?.markdown ?? render();
+  const asText = valuesAsText.size + htmlValues;
+  if (asText > 0) valueWarnings.push(asText === 1 ? '1 value came back from Word as text, not as a shortcode, so the next analysis won\'t change it.'
+    : asText + ' values came back from Word as text, not as shortcodes, so the next analysis won\'t change them.');
 
   // Prepend YAML frontmatter if title or Zotero prefs were found
   const fm: Frontmatter = {};
