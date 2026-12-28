@@ -86,7 +86,8 @@ const fence: RuleBlock = (state, startLine, endLine, silent) => {
   return true;
 };
 
-type LineFields = Pick<StateBlock, 'bMarks' | 'tShift' | 'sCount' | 'bsCount'>;
+const LINE_FIELDS = ['bMarks', 'tShift', 'sCount', 'bsCount'] as const;
+type LineFields = Pick<StateBlock, typeof LINE_FIELDS[number]>;
 
 /** The lines a quote had left, [start, end), as its blocks would have read
  *  them */
@@ -97,10 +98,9 @@ interface LinesLeft {
   /** The state's lineMax in the quote, and what the quotes in it left */
   lineMax: number;
   inside: QuotesIn;
-  /** What the quote was read with, on which its lines depend: the last line
-   *  it could have, and the indent of the list item it's in */
-  endLine: number;
-  blkIndent: number;
+  /** What the quote was read with, on which its lines depend (see
+   *  readWith) */
+  with: unknown[];
 }
 /** What the last quote in a quote, or in the text, left, if it left any */
 interface QuotesIn { left?: LinesLeft }
@@ -141,13 +141,19 @@ const blockquote: RuleBlock = (state, startLine, endLine, silent) => {
     quotesIn.set(state, around);
   };
 
+  // The last line it could have, and the indents of the list items it's in,
+  // with markdown-it's for a definition list, which an extension may read
+  const readWith = [endLine, blkIndent, state.listIndent, (state as { ddIndent?: number }).ddIndent];
   // Not where the last quote didn't read the line from this marker, as where a
   // rule another extension adds to the preview moved the line's start, as
   // past a note's label
   const { left } = around;
-  if (left && startLine >= left.start && startLine < left.end && left.endLine === endLine && left.blkIndent === blkIndent
+  if (left && startLine >= left.start && startLine < left.end && left.with.every((value, k) => value === readWith[k])
     && left.fields.bMarks[startLine] > textStart(state, startLine)) {
     const { bMarks, tShift, sCount, bsCount } = state;
+    // A line that isn't among them reads as the state has it, as a definition
+    // or another extension's rule may look past the quote's
+    for (const name of LINE_FIELDS) Object.setPrototypeOf(left.fields[name], state[name]);
     Object.assign(state, left.fields);
     state.lineMax = left.lineMax;
     readBlocks(left.end, left.inside);
@@ -220,11 +226,9 @@ const blockquote: RuleBlock = (state, startLine, endLine, silent) => {
   readBlocks(line, inside);
   if (line - state.line >= MIN_LINES_LEFT) {
     const fields: LineFields = { bMarks: [], tShift: [], sCount: [], bsCount: [] };
-    // And those after them, up to one with text, as a blank one is looked past
-    let last = line;
-    while (last < lineMax && state.isEmpty(last)) last++;
-    for (const name of ['bMarks', 'tShift', 'sCount', 'bsCount'] as const) for (let at = state.line; at <= last; at++) fields[name][at] = state[name][at];
-    around.left = { start: state.line, end: line, fields, lineMax: lineMaxInside, inside, endLine, blkIndent };
+    // And the one that ended them, whose indent may be another (see above)
+    for (const name of LINE_FIELDS) for (let at = state.line; at <= line; at++) fields[name][at] = state[name][at];
+    around.left = { start: state.line, end: line, fields, lineMax: lineMaxInside, inside, with: readWith };
   }
   saved.forEach((fields, k) => {
     [state.bMarks[startLine + k], state.tShift[startLine + k], state.sCount[startLine + k], state.bsCount[startLine + k]] = fields;
@@ -368,7 +372,7 @@ const list: RuleBlock = (state, startLine, endLine, silent) => {
 /** A link's definition, `[label]: address "title"`, which shows nothing. Its
  *  label, address and title may each go on over lines, which it reads one at a
  *  time, in place, as putting them together would copy them all for each. */
-const reference: RuleBlock = (state, startLine, endLine, silent) => {
+const reference: RuleBlock = (state, startLine, _endLine, silent) => {
   const { src } = state;
   let pos = textStart(state, startLine);
   if (src.charCodeAt(pos) !== 0x5B /* [ */ || isIndentedCode(state, startLine)) return false;
@@ -380,11 +384,11 @@ const reference: RuleBlock = (state, startLine, endLine, silent) => {
   /** Go on to the next line, or false where it isn't the paragraph's */
   const nextLine = (): boolean => {
     const next = line + 1;
-    if (next >= endLine || state.isEmpty(next)) return false;
+    if (next >= state.lineMax || state.isEmpty(next)) return false;
     if (!isIndentedCode(state, next) && state.sCount[next] >= 0) {
       const { parentType } = state;
       state.parentType = 'reference';
-      const ends = endsAt(state, 'reference', next, endLine);
+      const ends = endsAt(state, 'reference', next, state.lineMax);
       state.parentType = parentType;
       if (ends) return false;
     }

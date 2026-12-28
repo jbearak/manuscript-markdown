@@ -8,10 +8,10 @@ import {
 	isInsideCodeRegion,
 	overlapsCodeRegion,
 } from './code-regions';
+import { deLazifyBlockquotesWithLines } from './block-preprocess';
 import { extractAllDecorationRanges } from './highlight-colors';
 import { navigationMatches } from './navigation-matches';
 import { fastestRun } from './test-timing';
-import { deLazifyBlockquotesWithLines } from './block-preprocess';
 
 // ---------------------------------------------------------------------------
 // Task 3.2: Unit tests for computeCodeRegions() and isInsideCodeRegion()
@@ -524,7 +524,9 @@ describe('overlapsCodeRegion', () => {
 	});
 });
 
-test('export\'s quotes end a definition in them, which takes no address from the line after', () => {
-	// So the <span> starts HTML, which holds the lines after it as they are
-	expect(deLazifyBlockquotesWithLines('> [b]:\n<span>\n> x\n"t"\n').output).toBe('> [b]:\n\n<span>\n> x\n"t"\n');
+test('export reads the text after a quote the same after any number of lines before it', () => {
+	// The definition's title goes on past the quote, whose lines are kept
+	// from a quote before where that had many left (see blockquote)
+	const after = (lines: number) => deLazifyBlockquotesWithLines('1. > # h\n' + '   a\n'.repeat(lines) + '   > [b]: /u\n"title\ncontinued"\n<span>\n> c\nd\n').output.split('   a\n').pop();
+	expect(after(40)).toBe(after(4));
 });
