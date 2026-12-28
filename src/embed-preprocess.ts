@@ -91,9 +91,13 @@ export interface EmbedResolver {
    *  whose code is EFBIG, as readRegularFileSync's, for a file larger than
    *  `maxBytes`, which it doesn't read. For a Markdown section, `target`
    *  is its real path for watching edits and finding unsaved text. Nested
-   *  paths still use `absolutePath`. */
+   *  paths still use `absolutePath`. An array given again is taken to hold
+   *  what it did (see keptTables), so a changed file's is another. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
+  /** As fileIdentity, for a table's file, but with no look at the disk while
+   *  readFile gives the file's bytes without one */
+  tableIdentity?(absolutePath: string): string | undefined;
   /** The files a paper may show (see project-files.ts), any where not given,
    *  as in tests. Checked by who asks for a file, with the paper it's for. */
   project?: ProjectFiles;
@@ -589,10 +593,13 @@ function embedsInBody(markdown: string, noteLabels?: Map<number, string>): Docum
   return embeds.sort((a, b) => a.line - b.line);
 }
 
-/** An .xlsx workbook, or an .rds file's tables */
+/** An .xlsx workbook, or an .rds file's tables, that a pass has read */
 interface CachedWorkbook {
-  table: (directive: EmbedDirective) => HtmlTableMeta;
+  data: Uint8Array;
+  /** What each directive that names it is charged */
   bytes: number;
+  /** Its tables, once one is asked for that isn't in keptTables */
+  table?: (directive: EmbedDirective) => HtmlTableMeta;
 }
 
 /** A Markdown file, or Quarto's, whose code chunks show as code */
@@ -882,7 +889,8 @@ function changesAroundTables(lines: string[], tables: EmbeddedTables[], boundari
   return isLeft;
 }
 
-function fileIdentity(path: string): string | undefined {
+/** Where the links on `path` lead, or undefined where no file is there */
+export function fileIdentity(path: string): string | undefined {
   let target: string | undefined;
   try {
     // Native realpath gives the spelling on disk, but can turn a mapped
@@ -922,11 +930,12 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
   // Only this synchronous pass shares workbooks. A new preview or export
   // reads fresh files. A workbook's cells take about as much as its bytes,
-  // so keep at most 4 MiB of input here, even across many small ranges.
+  // so keep at most half of what a document may read here: a larger one
+  // can't be read twice.
   const context: EmbedContext = {
     resolver, budget, maxDtaFileSize: options?.maxDtaFileSize, paper: documentPath,
     rdsRead: new Set(), active: new Set(), markdownCount: 0,
-    workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
+    workbooks: new LruCache(8, book => book.bytes, MAX_DOCUMENT_EMBED_INPUT / 2),
   };
 
   const parentNotes: string[] = [];
@@ -1146,7 +1155,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Nor through a symlink to a file of another format: the folder a
   // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
   // text reads as a table of one column, shown and exported
-  const target = fileIdentity(absolutePath);
+  const target = !full && resolver.tableIdentity ? resolver.tableIdentity(absolutePath) : fileIdentity(absolutePath);
   if (target && isForeignNetworkPath(target, documentPath)) {
     return embedError(directive, 'it is on another machine');
   }
@@ -1181,9 +1190,9 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   }
   const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
   const cached = kept && kept.bytes <= input.left ? kept : undefined;
-  let data: Uint8Array | CachedWorkbook | null;
+  let data: Uint8Array | null;
   try {
-    data = cached ?? (json && 'data' in json ? json.data : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined));
+    data = cached?.data ?? (json && 'data' in json ? json.data : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');
@@ -1192,58 +1201,148 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   if (!data) return embedError(directive, 'file not found');
 
   try {
-    if ('table' in data) {
-      input.left -= data.bytes;
-      return { html: renderHtmlTable(data.table(directive), text) };
+    if (identity === undefined) {
+      const html = tableHtml(data, file, ext, directive, { input, text, workbooks, maxDtaFileSize });
+      return MARKDOWN_FILE_RE.test(ext) ? { html, absolutePath } : { html };
     }
-    if (ext !== '.xlsx') {
-      if (data.byteLength > input.left) throw new Error(TOO_MUCH_EMBED_INPUT);
-      input.left -= data.byteLength;
-    }
-    switch (ext) {
-      case '.csv':
-        return { html: resolveDelimited(data, ',', directive, text) };
-      case '.tsv':
-        return { html: resolveDelimited(data, '\t', directive, text) };
-      case '.xlsx': {
-        const before = input.left;
-        const table = xlsxParser().openXlsx(data, input);
-        workbooks.set(absolutePath, { table, bytes: before - input.left });
-        return { html: renderHtmlTable(table(directive), text) };
-      }
-      case '.rds': {
-        const table = rdsTables(data);
-        workbooks.set(file, { table, bytes: data.byteLength });
-        return { html: renderHtmlTable(table(directive), text) };
-      }
-      case '.md':
-      case '.qmd': {
-        const markdown = normalizeNewlines(new TextDecoder().decode(data));
-        const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
-        const body = markdown.slice(bodyStart);
-        if (identity === undefined) return { html: resolveMdTables(body, text), absolutePath };
-        if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
-        // Each line needs a source map entry. Count before splitting so
-        // even a file of just newlines fits the same document budget.
-        const breaks = lineCount(body) - 1;
-        if (breaks > budget.left) throw new Error(TOO_MANY_CELLS);
-        budget.left -= breaks;
-        text.left -= body.length;
-        const end = closingBlockAtEnd(body);
-        const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
-        return { markdown: section, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
-      }
-      case '.dta':
-        return { html: dtaParser().parseDta(data, directive, maxDtaFileSize, text) };
-      default:
-        return { error: 'Error: unsupported embed format: ' + ext };
-    }
+    chargeInput(data, input);
+    const markdown = normalizeNewlines(new TextDecoder().decode(data));
+    const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
+    const body = markdown.slice(bodyStart);
+    if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+    // Each line needs a source map entry. Count before splitting so
+    // even a file of just newlines fits the same document budget.
+    const breaks = lineCount(body) - 1;
+    if (breaks > budget.left) throw new Error(TOO_MANY_CELLS);
+    budget.left -= breaks;
+    text.left -= body.length;
+    const end = closingBlockAtEnd(body);
+    const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
+    return { markdown: section, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);
   } finally {
     budget.input = input.left;
     budget.text = text.left;
+  }
+}
+
+function chargeInput(data: Uint8Array, input: { left: number }): void {
+  if (data.byteLength > input.left) throw new Error(TOO_MUCH_EMBED_INPUT);
+  input.left -= data.byteLength;
+}
+
+/** What a directive showed of a file's bytes, its HTML or why there's none,
+ *  and what it was charged. It shows and is charged the same again only
+ *  where the document has `needs` left, as what's left can be the error. */
+interface KeptTable {
+  html?: string;
+  error?: string;
+  charge: { input: number; text: number };
+  needs: { input: number; text: number };
+  size: number;
+}
+
+/** The most characters keptTables keeps, of one byte each, or two in a table
+ *  that holds any past U+00FF: 32 or 64 MB */
+const MAX_KEPT_TABLE_TEXT = 32_000_000;
+
+// The tables shown, so the preview, which renders the paper at each pause in
+// typing, reads and formats again only those whose file or directive changed.
+// By the file's bytes, not its path or time: whoever reads the file (see
+// embed-file-cache.ts) decides alone when it changed, and gives the same bytes
+// until then. So the key must hold all else that a table's HTML comes from.
+const keptTables = new LruCache<string, KeptTable>(5000, ({ size }) => size, MAX_KEPT_TABLE_TEXT);
+const bytesIds = new WeakMap<Uint8Array, number>();
+let nextBytesId = 0;
+
+function tableKey(data: Uint8Array, ext: string, { sheet, range, headers, textFormatting }: EmbedDirective, maxDtaFileSize?: number): string {
+  let id = bytesIds.get(data);
+  if (id === undefined) bytesIds.set(data, id = nextBytesId++);
+  // headers as text, as JSON has none for one too large for a number
+  return JSON.stringify([id, ext, sheet, range, String(headers), textFormatting, ext === '.dta' ? maxDtaFileSize : undefined]);
+}
+
+interface TableContext {
+  input: { left: number };
+  text: { left: number };
+  workbooks: EmbedContext['workbooks'];
+  maxDtaFileSize?: number;
+}
+
+/** The HTML of what `directive` shows of `data`, the bytes of the file
+ *  `file`, charged as if read again though it's kept. Throws why there's
+ *  none. */
+function tableHtml(data: Uint8Array, file: string, ext: string, directive: EmbedDirective, context: TableContext): string {
+  const { input, text, workbooks } = context;
+  const key = tableKey(data, ext, directive, context.maxDtaFileSize);
+  const kept = keptTables.get(key);
+  if (kept && kept.needs.input <= input.left && kept.needs.text <= text.left) {
+    // For the pass's next range of it, so all are of the same bytes
+    if ((ext === '.xlsx' || ext === '.rds') && !workbooks.get(file)) workbooks.set(file, { data, bytes: kept.charge.input });
+    input.left -= kept.charge.input;
+    text.left -= kept.charge.text;
+    if (kept.html === undefined) throw new Error(kept.error);
+    return kept.html;
+  }
+  const before = { input: input.left, text: text.left };
+  const keep = (shown: { html: string } | { error: string }): void => {
+    const charge = { input: before.input - input.left, text: before.text - text.left };
+    // A copy, as a string cut from the paper's or a file's text would keep
+    // all of that in memory
+    const copy = (' ' + ('html' in shown ? shown.html : shown.error)).slice(1);
+    const size = key.length + copy.length;
+    if (size > MAX_KEPT_TABLE_TEXT) return;
+    keptTables.set(key, 'html' in shown ? { html: copy, charge, needs: charge, size } : { error: copy, charge, needs: before, size });
+  };
+  try {
+    const html = readTable(data, file, ext, directive, context);
+    keep({ html });
+    return html;
+  } catch (e) {
+    // Only what's wrong with the file or the directive, as a sheet that isn't
+    // there: not what this document has left, nor this computer, as its
+    // memory, whose errors have a class or a code
+    if (e instanceof Error && e.constructor === Error && !('code' in e) && input.left > 0
+      && e.message !== TOO_MUCH_EMBED_INPUT && e.message !== TOO_MUCH_EMBED_TEXT) keep({ error: e.message });
+    throw e;
+  }
+}
+
+function readTable(data: Uint8Array, file: string, ext: string, directive: EmbedDirective, { input, text, workbooks, maxDtaFileSize }: TableContext): string {
+  const book = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
+  // One that needs more than is left is opened again, for its error and charge
+  if (book?.table && book.data === data && book.bytes <= input.left) {
+    input.left -= book.bytes;
+    return renderHtmlTable(book.table(directive), text);
+  }
+  if (ext !== '.xlsx') chargeInput(data, input);
+  switch (ext) {
+    case '.csv':
+      return resolveDelimited(data, ',', directive, text);
+    case '.tsv':
+      return resolveDelimited(data, '\t', directive, text);
+    case '.xlsx': {
+      const before = input.left;
+      const table = xlsxParser().openXlsx(data, input);
+      workbooks.set(file, { data, table, bytes: before - input.left });
+      return renderHtmlTable(table(directive), text);
+    }
+    case '.rds': {
+      const table = rdsTables(data);
+      workbooks.set(file, { data, table, bytes: data.byteLength });
+      return renderHtmlTable(table(directive), text);
+    }
+    case '.md':
+    case '.qmd': {
+      const markdown = normalizeNewlines(new TextDecoder().decode(data));
+      return resolveMdTables(markdown.slice(frontmatterRange(markdown)?.bodyStart ?? 0), text);
+    }
+    case '.dta':
+      return dtaParser().parseDta(data, directive, maxDtaFileSize, text);
+    default:
+      throw new Error('unsupported embed format: ' + ext);
   }
 }
 

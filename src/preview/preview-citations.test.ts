@@ -1,5 +1,6 @@
 import { describe, test, expect, spyOn } from 'bun:test';
 import { heapStats } from 'bun:jsc';
+import fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
@@ -7,7 +8,8 @@ import { citationHtml, citationPopups, clearPreviewCitationCaches, MAX_DOCUMENT_
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { convertMdToDocx } from '../md-to-docx';
+import { citationKeysAsExported, convertMdToDocx, prescanCitations, preprocessGridTables } from '../md-to-docx';
+import { extractFootnoteDefinitions, parseMd } from '../md-to-docx-parse';
 import { convertDocx } from '../converter';
 import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
@@ -1143,5 +1145,42 @@ describe('A style that starts each citation with a space', () => {
     const markdown = '---\ncsl: american-physics-society\n---\n\nA law [@smith2020].\n';
     const { docx } = await convertMdToDocx(markdown, { bibtex: BIB });
     expect((await convertDocx(docx)).markdown).toContain('A law [@smith2020].');
+  });
+});
+
+describe('the keys the preview takes from export\'s pre-scan', () => {
+  const entries = parseBibtex(['a1', 'b2', 'c3', 'd4'].map(key => '@book{' + key + ', title = {' + key + '}, year = {2020}}').join('\n'));
+  // The whole paper parsed, its HTML tables' cells too, with nothing passed over
+  const inFull = (source: string): string[] => {
+    const { cleaned, definitions } = extractFootnoteDefinitions(source);
+    for (const [label, note] of definitions) definitions.set(label, preprocessGridTables(note));
+    return prescanCitations(parseMd(preprocessGridTables(cleaned)), definitions, entries).citedKeys;
+  };
+  const keys = (source: string): string[] => citationKeysAsExported(source, entries).citedKeys;
+
+  test('are the keys it finds with the whole paper read, however it\'s written', () => {
+    const piece = fc.constantFrom('[@a1]', '[see @b2, p. 3; @c3]', '[-@d4]', '[', ']', '@a1', ' @b2', '[^n]', '[^m]', '\n\n[^n]: a note [@b2]\n', '\n[^m]: ', '\n\n    more\n', '\n', '\n\n', ' ', 'text', '{++', '++}', '{--', '--}', '{>>', '<<}', '{==', '==}',
+      '> ', '- ', '`', '$', '\\', '<!-- ', ' -->', '\n\n<table><tr><td>[^n] [@a1]</td></tr></table>\n\n', '\n\n<table><tr><td>a [@c3]</td></tr></table>\n\n: Caption [@d4] {#tbl-a}\n\n', '\n\n+---+---+\n| [ | ] |\n| @a1] | b |\n+---+---+\n\n',
+      '\n\n| a |\n|---|\n| [@b2] |\n\n', '![c [@c3]](a.png){#fig-a}', '[x]: u\n', '&#91;', '<b>', '</b>');
+    let cited = 0;
+    fc.assert(fc.property(fc.array(piece, { maxLength: 14 }), pieces => {
+      const source = pieces.join('');
+      const full = inFull(source);
+      if (full.length > 0) cited++;
+      expect(keys(source)).toEqual(full);
+    }), { numRuns: 1500 });
+    expect(cited).toBeGreaterThan(100);
+  });
+
+  test('are found where the text between a citation\'s brackets isn\'t the source\'s', () => {
+    // A note taken out of a change, a grid table's cell, and a caption's escape
+    expect(keys('{==[see\n\n[^n]: a note\n\n@a1]==}\n')).toEqual(['a1']);
+    expect(keys('+---+---+\n| [ | ] |\n| @a1] | b |\n+---+---+\n')).toEqual(['a1']);
+    expect(keys('```mermaid\n%%| label: fig-f\n%%| fig-cap: "\\x5b@a1]"\nflowchart TD\n  a --> b\n```\n')).toEqual(['a1']);
+  });
+
+  test('are found in the notes an HTML table\'s cells refer to', () => {
+    const table = (cell: string) => '<table><tr><td>' + cell + '</td></tr></table>\n\n';
+    expect(keys('[@b2]\n\n' + table('x[^n]') + table('y') + ': Caption [@c3] {#tbl-a}\n\n[^n]: [@a1]\n')).toEqual(['b2', 'a1', 'c3']);
   });
 });

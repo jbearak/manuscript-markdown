@@ -1360,6 +1360,18 @@ function isRangeEnclosed(start: number, end: number, ranges: SourceRange[]): boo
 	return false;
 }
 
+/** Whether anything may give a table of `markdown` a format: the document,
+ *  a directive or a table's own attribute. Where nothing does,
+ *  formatTableNumbers writes `markdown` as it is, but reads all its tables
+ *  to do so. Ask of the whole document, as a note with a directive reads
+ *  the link definitions formatTableNumbers finds in the body. A name
+ *  parseDirective or parseHtmlTableFormat reads belongs here too. */
+export function mayFormatTables(markdown: string, documentFormat: TableNumberFormat): boolean {
+	// With u, as toLowerCase reads the Kelvin sign as a k too
+	return documentFormat.digits !== undefined || documentFormat.decimalMark !== undefined || documentFormat.digitGrouping !== undefined
+		|| /(?:table|data)-(?:digits|decimal-mark|digit-grouping)/iu.test(markdown);
+}
+
 /** Apply document and per-table numeric formatting without modifying any embedded source file. */
 export function formatTableNumbers(markdown: string, documentFormat: TableNumberFormat = {},
 	scanStats?: TableNumberFormatScanStats, documentDefinitions?: Record<string, unknown>): TableNumberFormatResult {

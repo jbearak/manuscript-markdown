@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { applyTableNumberSourceEdits, formatTableNumbers, validateTableNumberFormat } from './table-number-format';
+import fc from 'fast-check';
+import { applyTableNumberSourceEdits, formatTableNumbers, mayFormatTables, validateTableNumberFormat } from './table-number-format';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, gridTableSourceAt, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { fastestRun } from './test-timing';
 import { parseFrontmatter, serializeFrontmatter } from './frontmatter';
@@ -1155,4 +1156,36 @@ test('keeps dates in ranges and parentheses in the preview and through Word', as
     expect(html).toContain(date);
     expect(back.markdown).toContain(date);
   }
+});
+
+describe('whether anything may format a table (mayFormatTables)', () => {
+  test('is so of the document\'s settings, a directive and a table\'s own attribute, however they\'re written', () => {
+    const table = '<table>\n<tr><td>1234.5678</td></tr>\n</table>\n';
+    const cell = (markdown: string, format = {}) => formatTableNumbers(markdown, format).output.match(/<td>(.*)<\/td>/)![1];
+    for (const format of [{ digits: 0 }, { decimalMark: 'comma' as const }, { digitGrouping: 'space' as const }]) {
+      expect(cell(table, format)).not.toBe('1234.5678');
+      expect(mayFormatTables(table, format)).toBe(true);
+    }
+    const directives = ['<!-- table-digits: 1 -->', '<!--TABLE-Digits:1-->', '<!-- table-decimal-mark: comma -->', '  <!-- table-digit-grouping: comma -->'].map(line => line + '\n' + table);
+    // The Kelvin sign, which an attribute's name reads as a k
+    const attributes = ['data-digits="1"', "DATA-DIGITS = '1'", 'data-decimal-mark=comma', 'data-digit-grouping="space"', 'data-decimal-mar\u212a="comma"'].map(attr => table.replace('<table', '<table ' + attr));
+    for (const markdown of [...directives, ...attributes]) {
+      expect([markdown, cell(markdown)]).not.toEqual([markdown, '1234.5678']);
+      expect([markdown, mayFormatTables(markdown, {})]).toEqual([markdown, true]);
+    }
+    expect(mayFormatTables(table + '\n| a |\n|---|\n| 1.25 |\n', {})).toBe(false);
+  });
+
+  test('and where nothing does, formatting writes the text as it is', () => {
+    const piece = fc.constantFrom('<table>', '</table>', '<tr>', '<td>', '</td>', '</tr>', '<td data-mm-kind="number" data-mm-raw="1.25">', '1234.5678', '| 1.25 | b |', '|---|---|', '\n', '\n\n', '<!--', '-->', '```\n',
+      '    ', '> ', '- ', '$', '`', '[12]', '[12]: https://example.org', '<!-- table-font-size: 9 -->', '<!-- table-digits: 1 -->', '<table data-digits="1">', '+---+---+', '| 1.5 | c |', '&nbsp;', '<pre>', '</pre>');
+    let unformatted = 0;
+    fc.assert(fc.property(fc.array(piece, { maxLength: 25 }), pieces => {
+      const markdown = preprocessGridTables(pieces.join(''));
+      if (mayFormatTables(markdown, {})) return;
+      unformatted++;
+      expect(formatTableNumbers(markdown, {}).output).toBe(markdown);
+    }), { numRuns: 500 });
+    expect(unformatted).toBeGreaterThan(50);
+  });
 });
