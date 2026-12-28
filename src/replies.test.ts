@@ -186,6 +186,14 @@ describe('comment dates', () => {
     expect((await convertDocx(await savedByWord())).markdown).toBe(md);
   });
 
+  test('are read whatever prefixes the parts bind their namespaces to', async () => {
+    const zip = await JSZip.loadAsync(await savedByWord());
+    for (const [name, prefix, other] of [['commentsIds', 'w16cid', 'ns0'], ['commentsExtensible', 'w16cex', 'cex']]) {
+      zip.file('word/' + name + '.xml', (await zip.file('word/' + name + '.xml')!.async('string')).replaceAll(prefix, other));
+    }
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(md);
+  });
+
   test('come from w:date where Word keeps no UTC time, or none that reads', async () => {
     const shifted = md.replace('10:30', '05:30').replace('11:00', '06:00');
     expect((await convertDocx(await savedByWord(xml => xml.replace(/ w16cex:dateUtc="2024-01-15[^"]*"/g, '')))).markdown).toBe(shifted);
