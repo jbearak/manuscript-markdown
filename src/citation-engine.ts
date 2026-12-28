@@ -700,10 +700,13 @@ function buildEngine(
         throw error;
       }
     };
-    // Works not registered that citeproc can't show: any, in a style that
-    // numbers works, as they have no number, and those it threw at
+    // Citations of works not registered that citeproc throws at: any, in a
+    // style that numbers works, as they have no number, and those it has
+    // thrown at. Not each work in one, as another citation can show it.
     const numbersItems = costs.citation.uses.has('citation-number');
     const threwAt = new Set<string>();
+    const kind = (cluster: CiteprocCitationItem[]) => JSON.stringify(cluster.map(item =>
+      [item.id, item.label, !!item.locator, !!item.prefix, !!item.suffix, !!item['suppress-author']]));
     // updateItems builds disambiguation strings and sort keys for the
     // entire set, and makeBibliography returns every entry at once. Check
     // before either, and separately before a cluster repeats one item.
@@ -743,8 +746,8 @@ function buildEngine(
       },
       makeCitationCluster(cluster) {
         if (this.registrationRefused) return '';
-        const unregistered = cluster.map(item => String(item.id)).filter(id => !registered?.has(id));
-        if (unregistered.some(id => numbersItems || threwAt.has(id))) return '';
+        const unregistered = cluster.some(item => !registered?.has(String(item.id)));
+        if (unregistered && (numbersItems || threwAt.has(kind(cluster)))) return '';
         let length = 0;
         for (const item of cluster) {
           length += measure(String(item.id))?.citation ?? 0;
@@ -754,7 +757,7 @@ function buildEngine(
         try {
           return show(engine => engine.makeCitationCluster(cluster));
         } catch (error) {
-          for (const id of unregistered) threwAt.add(id);
+          if (unregistered) threwAt.add(kind(cluster));
           throw error;
         }
       },

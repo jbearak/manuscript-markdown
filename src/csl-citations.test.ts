@@ -1706,6 +1706,14 @@ describe('what an engine shows', () => {
     expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
   });
 
+  test('is the same for a work not registered after a citation of it with one it could not make', () => {
+    const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{lee, author = {Lee, Carol}, title = {Births}, year = {2002}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a']);
+    expect(renderCitationText(engine, ['lee', 'author'])).toBeUndefined();
+    expect(renderCitationText(engine, ['lee'])).toBe('(Lee, 2002)');
+  });
+
   test('takes no new engine for each citation it could not make of one work', () => {
     const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
     const engine = createCiteprocEngine(entries, 'apa')!;
