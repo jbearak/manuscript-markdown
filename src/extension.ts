@@ -859,7 +859,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// A regular file, as the .md beside a .docx can be a FIFO or
 				// /dev/zero, whose read never ends
 				if (await regularFileExists(existingMdUri.fsPath)) {
-					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity);
+					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity).replace(/^\uFEFF/, '');
 					const { metadata } = parseFrontmatter(existingMarkdown);
 					if (metadata.bibliography) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
@@ -2172,9 +2172,9 @@ export function deactivate(): Thenable<void> | undefined {
 /** The text of a .bib or .md a document names, or that sits beside it: a
  *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
  *  takes some 40 times its size, and import must not write over entries it
- *  never read */
+ *  never read. With its byte order mark, which import writes back */
 function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
-	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+	return new TextDecoder('utf-8', { ignoreBOM: true }).decode(readRegularFileSync(fsPath, maxBytes));
 }
 
 async function regularFileExists(fsPath: string): Promise<boolean> {

@@ -20453,6 +20453,23 @@ describe('convertDocx existingBibtex (post-processing merge)', () => {
     expect(result.bibtex).toContain('davis2021');
   });
 
+  test('keeps the text of a .bib file edited since the export, and its repeated entries', async () => {
+    const bib = '@comment{mine}\nA line of notes\n\n@article{smith2020,\n\tauthor = "Smith, Alice", title = {Effects},\n\tyear = 2020 }\n\n@book{dup1, title = {First}}\n@book{dup1, title = {Second}}\n';
+    const { docx } = await convertMdToDocx('Text [@smith2020].', { bibtex: bib });
+    const existingBibtex = '\uFEFF' + bib.replace(/\n/g, '\r\n') + '\r\n@misc{later, title = {Added since}}\r\n';
+    const result = await convertDocx(docx, 'authorYearTitle', { existingBibtex });
+    expect(result.bibtex).toBe(existingBibtex);
+    expect(result.warnings).toEqual([]);
+  });
+
+  test('warns that it changes no entry of a .bib file with one that has no end', async () => {
+    const { docx } = await convertMdToDocx('Text [@smith2020].', { bibtex: EXISTING_BIB });
+    const existingBibtex = '% mine\n@misc{open, title = {Open}\n';
+    const result = await convertDocx(docx, 'authorYearTitle', { existingBibtex });
+    expect(result.bibtex).toBe(EXISTING_BIB + '\n\n' + existingBibtex);
+    expect(result.warnings.join()).toContain('braces or quotes');
+  });
+
   // Which read the text five times, and decoded every field of every entry,
   // each twice, in 6 s for a library of 20,000 entries
   test('reads a library once, and decodes no more of a long one than of a short one', async () => {
