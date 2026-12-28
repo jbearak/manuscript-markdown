@@ -5995,7 +5995,9 @@ export async function convertMdToDocx(
   // Word gets the comments' part where it gets a comment, which a range
   // whose ID has no body doesn't give it (see prescanCommentIds)
   state.hasComments = state.comments.length > 0;
-  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId || c.resolved);
+  // One with a date has it in UTC there, as by w:date Word means the
+  // writer's local time
+  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId || c.resolved || c.date);
   const hasThreadedComments = hasCommentsExtended;
   const hasCommentsIds = hasThreadedComments;
   const hasCommentsExtensible = hasThreadedComments;
