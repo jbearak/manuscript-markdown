@@ -471,7 +471,7 @@ function fileResolver(roots: readonly string[]): import('./embed-preprocess').Em
         const stat = isRds ? fs.statSync(absolutePath) : undefined;
         const stamp = stat ? stat.size + ':' + stat.mtimeMs : '';
         const kept = rdsFiles.get(absolutePath);
-        if (stat && kept?.stamp === stamp) return kept.bytes;
+        if (stat && kept?.stamp === stamp && stat.size <= (maxBytes ?? Infinity)) return kept.bytes;
         // The bytes read, not a copy of them, as a large file's are held twice
         const read = readRegularFileSync(absolutePath, maxBytes);
         const bytes = new Uint8Array(read.buffer, read.byteOffset, read.byteLength);
