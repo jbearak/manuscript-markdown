@@ -873,7 +873,7 @@ describe('WordCountController', () => {
     return {
       controller, item, document, editor, at, write, reads, watch, unwatch, updates,
       /** The sections read, and the paper counted with them */
-      idle: async () => { do await Bun.sleep(1); while (controller.sections?.isReading); },
+      idle: async () => { do await Bun.sleep(1); while (controller.sections?.reading !== undefined); },
       changeFile: (fsPath: string) => changed({ fsPath }), toggle: () => toggle!(), refresh: () => editorListener!(), changeFolders: () => foldersListener!(),
     };
   }
@@ -901,7 +901,7 @@ describe('WordCountController', () => {
       await idle();
       expect(item.text).toBe('$(book) 10 words (accepted)');
       write('parts/observations.md', 'We counted five bees and two butterflies.');
-      controller.sectionChanged(at('parts/observations.md'), true);
+      controller.sectionChanged(at('parts/observations.md'));
       await Bun.sleep(550);
       await idle();
       expect(item.text).toBe('$(book) 13 words (accepted)');
@@ -1045,7 +1045,7 @@ describe('WordCountController', () => {
       await idle();
       expect(item.text).toBe('$(book) 1 words');
       writeFileSync(lower, 'Two words.');
-      controller.sectionChanged(lower, true);
+      controller.sectionChanged(lower);
       refresh();
       await idle();
       expect(item.text).toBe(wordCountText(same ? 2 : 1, false));
@@ -1115,7 +1115,7 @@ describe('WordCountController', () => {
       await idle();
       expect(item.text).toBe('$(book) 4 words');
       write('missing.md', 'Three.');
-      controller.sectionChanged(at('missing.md'), true);
+      controller.sectionChanged(at('missing.md'));
       refresh();
       await idle();
       expect(item.text).toBe('$(book) 5 words');
@@ -1299,9 +1299,9 @@ describe('WordCountController', () => {
       try {
         await until(() => reads().length === 2);
         write('a.md', 'Now it has five words.');
-        controller.sectionChanged(at('a.md'), true);
+        controller.sectionChanged(at('a.md'));
         unlinkSync(at('b.md'));
-        controller.sectionChanged(at('b.md'), true);
+        controller.sectionChanged(at('b.md'));
         letGo();
         await idle();
         expect(item.text).toBe('$(book) 5 words');
@@ -1407,6 +1407,26 @@ describe('WordCountController', () => {
         await idle();
         expect(item.text).toBe('$(book) 4 words');
         expect(reads()).toEqual(['a.md', 'a.md']);
+      } finally {
+        controller.dispose();
+      }
+    });
+
+    it('finds a change no watcher told of to a section already looked at when the paper is edited', async () => {
+      const { including, write, hold, reads, until, start } = open({ 'a.md': 'Two words.', 'b.md': 'One.' });
+      const { controller, item, edit, idle } = start();
+      try {
+        await idle();
+        write('b.md', 'One more.');
+        const letGo = hold();
+        edit(including(['a.md', 'b.md']) + '\n\nFirst.');
+        // a.md is looked at by now, and unchanged
+        await until(() => reads().length === 3);
+        write('a.md', 'Now three words.');
+        edit(including(['a.md', 'b.md']) + '\n\nFirst edit.');
+        letGo();
+        await idle();
+        expect(item.text).toBe('$(book) 7 words');
       } finally {
         controller.dispose();
       }

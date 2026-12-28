@@ -59,7 +59,8 @@ interface Sections {
   files: SectionFiles;
   /** Where each path the paper reads leads, both of which are watched */
   targets: Map<string, string>;
-  isReading: boolean;
+  /** The version of the document they're being read for, if they are */
+  reading?: number;
 }
 
 /**
@@ -208,14 +209,15 @@ export class WordCountController {
   }
 
   /** An edit, a discarded draft or a file change can change the paper's
-   *  count without changing the parent document's version. */
-  sectionChanged(file: string, onDisk = false): void {
+   *  count without changing the parent document's version. The file is read
+   *  again after an edit too, which can be saved by the time it's closed. */
+  sectionChanged(file: string): void {
     if (!this.sections) return;
     const { files, targets } = this.sections;
     const target = targets.get(file) ?? file;
     const paths = [...targets].filter(([path, to]) => path === file || to === target);
     if (!paths.length) return;
-    if (onDisk) for (const [path] of paths) files.changed(path);
+    for (const [path] of paths) files.changed(path);
     if (this.documentCount) this.documentCount.version = undefined;
     this.scheduleUpdate();
   }
@@ -240,7 +242,7 @@ export class WordCountController {
     for (const folder of folders) {
       if (this.sectionWatchers.has(folder) || vscode.workspace.getWorkspaceFolder(vscode.Uri.file(folder))) continue;
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '*.[mM][dD]'));
-      const changed = (uri: vscode.Uri) => this.sectionChanged(uri.fsPath, true);
+      const changed = (uri: vscode.Uri) => this.sectionChanged(uri.fsPath);
       watcher.onDidCreate(changed);
       watcher.onDidChange(changed);
       watcher.onDidDelete(changed);
@@ -264,12 +266,14 @@ export class WordCountController {
     return this.countText(document, text);
   }
 
-  /** Count the assembled paper in either mode, as it is once its sections are
-   *  read, so a change meanwhile needs no count of its own */
+  /** Count the assembled paper in either mode, once its sections are read, or
+   *  not if it's edited meanwhile: the next count looks at each again, as one
+   *  can have changed since it was looked at with no watcher telling of it */
   private async countPaper(document: vscode.TextDocument): Promise<void> {
-    const sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map(), isReading: false };
-    if (sections.isReading) return;
-    sections.isReading = true;
+    const { version } = document;
+    const sections: Sections = this.sections ??= { document, files: new SectionFiles(), targets: new Map() };
+    if (sections.reading === version) return;
+    sections.reading = version;
     const { project, openMarkdown } = this.host;
     try {
       const read = await sections.files.read(disk => {
@@ -290,14 +294,14 @@ export class WordCountController {
         // Before a file is read, so a change after that is told of
         this.watchSections(new Map([...sections.targets, ...targets]));
         return { paper, targets };
-      }, () => this.sections !== sections);
+      }, () => this.sections !== sections || document.version !== version);
       if (!read) return;
       this.watchSections(read.targets);
       // Keep each generated fence or HTML closer for parsing the next file,
       // but don't count it.
       this.countText(document, read.paper.output, read.paper.addedBlockEnds);
     } finally {
-      sections.isReading = false;
+      if (sections.reading === version) sections.reading = undefined;
     }
     this.updateWordCount();
   }
