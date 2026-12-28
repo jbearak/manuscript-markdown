@@ -125,6 +125,7 @@ const indexOfRun = (whole: readonly string[], part: readonly string[]) =>
 /** A clash of words: theirs, with what mine adds around the ones they changed,
  *  as quotes, or mine, with what they add around the ones I changed */
 const eitherSide: Clash = (was, here, there) => {
+  if (!was.length) return [...here, ...there];
   let at = indexOfRun(here, was);
   if (at >= 0) return [...here.slice(0, at), ...there, ...here.slice(at + was.length)];
   at = indexOfRun(there, was);

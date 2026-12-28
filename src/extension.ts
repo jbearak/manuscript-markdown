@@ -1974,7 +1974,7 @@ async function exportBibliography(markdown: string, basePath: string): Promise<P
 async function paperToWord(file: string, markdown: string, texts: ReadonlyMap<string, string>, bibtex: string): Promise<Uint8Array> {
 	await rdsFilesRead(markdown, file, true);
 	const { docx } = await convertMdToDocx(markdown, {
-		...await exportBibliography(markdown, getOutputBasePath(file)), bibtex, strictValues: false,
+		...await exportBibliography(markdown, getOutputBasePath(file)), bibtex, strictValues: 'never',
 		cslCacheDir, sourceDir: path.dirname(file), documentPath: file,
 		maxDtaFileSize: vscode.workspace.getConfiguration('manuscriptMarkdown').get<number>('embedDtaMaxFileSize', 10_485_760),
 		embedResolver: { ...embedResolver, readFile: (at, ...limits) => { const text = texts.get(at); return text === undefined ? embedResolver.readFile(at, ...limits) : new TextEncoder().encode(text); } },

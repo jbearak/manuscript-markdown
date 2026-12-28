@@ -706,7 +706,7 @@ async function runDocxToMd(options: CliOptions) {
       const { convertMdToDocx } = await import('./md-to-docx');
       const files = await valuesResolver(options, paper, paperPath, true);
       const { docx } = await convertMdToDocx(paper, {
-        ...paperBibliography(options, paper, paperPath), bibtex, strictValues: false,
+        ...paperBibliography(options, paper, paperPath), bibtex, strictValues: 'never',
         cslCacheDir: options.cslCacheDir, sourceDir: folder, documentPath: paperPath,
         embedResolver: { ...files, readFile: (file, ...limits) => { const text = texts.get(file); return text === undefined ? files.readFile(file, ...limits) : new TextEncoder().encode(text); } },
       });

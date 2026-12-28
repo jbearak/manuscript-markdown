@@ -23,8 +23,8 @@ import { MARKDOWN_FILE_RE, sourceId } from './embed-preprocess';
 import { frontmatterRange } from './frontmatter';
 import type { MarkdownFileAvailable } from './markdown-embed-import';
 import { citationKeysAsExported } from './md-to-docx';
-import { extractFootnoteDefinitions } from './md-to-docx-parse';
-import { isAddedTwice, matchLines, mergeLines, theirLines, theirWords, type Clash } from './merge-lines';
+import { blocksIn, extractFootnoteDefinitions } from './md-to-docx-parse';
+import { isAddedTwice, matchLines, mergeLines, theirLines, theirWords } from './merge-lines';
 import { normalizeNewlines } from './newlines';
 
 export interface PaperHost {
@@ -91,48 +91,76 @@ const withoutFrontmatter = (text: string): [string, string] => {
   return [text.slice(0, text.length - body.length), body];
 };
 
-/** The lines of `text` without its notes' definitions, and the lines of each
- *  by its label, with the blank one before it. In its place, where `places`
- *  has a character for it, is a line of that. */
-function withoutNotes(text: string, places?: (label: string) => string): { lines: string[]; notes: Map<string, string[]> } {
-  const all = text.split('\n'), lines: string[] = [], notes = new Map<string, string[]>();
+/** A definition taken out of a text's lines: a note's, with the blank line
+ *  before it, or, with no label, a link's */
+interface Definition { label?: string; lines: string[] }
+
+/** The lines of `text`, and among them its notes' definitions, and its
+ *  links' if `links` */
+function withDefinitions(text: string, links = false): (string | Definition)[] {
+  const all = text.split('\n'), parts: (string | Definition)[] = [], seen = new Set<string>();
   let at = 0;
   extractFootnoteDefinitions(text, (label, body, line) => {
-    if (notes.has(label)) return;
+    if (seen.has(label)) return;
+    seen.add(label);
     const start = line > at && !all[line - 1] ? line - 1 : line, end = line + body.split('\n').length;
-    for (const kept of all.slice(at, start)) lines.push(kept);
-    if (places) lines.push(places(label));
-    notes.set(label, all.slice(start, end));
+    for (; at < start; at++) parts.push(all[at]);
+    parts.push({ label, lines: all.slice(start, end) });
     at = end;
   });
-  for (const kept of all.slice(at)) lines.push(kept);
-  return { lines, notes };
+  for (; at < all.length; at++) parts.push(all[at]);
+  if (links && /^ {0,3}\[/m.test(text)) {
+    // A link's definition shows nothing, so no block has its lines
+    const lines = parts.flatMap((part, i) => typeof part === 'string' ? i : []), shown = new Set<number>();
+    for (const { level, map } of blocksIn(lines.map(i => parts[i]).join('\n'))) {
+      if (level === 0 && map) for (let k = map[0]; k < map[1]; k++) shown.add(k);
+    }
+    lines.forEach((i, k) => { if (!shown.has(k) && (parts[i] as string).trim()) parts[i] = { lines: [parts[i] as string] }; });
+  }
+  return parts;
 }
+
+// A character for each definition, from a plane no script or font uses
+const FIRST_PLACE = 0x100000;
+
+/** How the author's text takes the coauthor's changes, which import writes
+ *  its own way, as it does a list or a wrapped line, the way that keeps most
+ *  of the text first: word by word, or where that doesn't read as the
+ *  coauthor's does, line by line */
+const MERGES = [theirWords, theirLines].map(clash => (was: readonly string[], mine: readonly string[], theirs: readonly string[]) => mergeLines(was, mine, theirs, clash)!);
+MERGES.unshift((was, mine, theirs) => [...theirWords(was, mine, theirs)!]);
+type Merge = (typeof MERGES)[number];
 
 /** `mine`, the author's text, with what `theirs` changed of `untouched`, both
  *  as import writes them, which puts the notes' definitions after the text,
- *  wherever the author has them. So each is merged with the one of its label
- *  and goes back to its place, and one new in `theirs`, or whose place is in
- *  what the coauthor deleted, goes last. */
-function withChanges(untouched: string, mine: string, theirs: string, clash: Clash): string {
-  const places: string[] = [];
-  const was = withoutNotes(untouched), there = withoutNotes(theirs), here = withoutNotes(mine, label => {
-    places.push(label);
-    return String.fromCodePoint(0xF0000 + places.length - 1);
+ *  wherever the author has them, and writes no link's. So those are merged
+ *  apart, each note's with the one of its label, and go back to their
+ *  places. One new in `theirs`, or whose place is in what the coauthor
+ *  deleted, goes last. */
+function withChanges(untouched: string, mine: string, theirs: string, merge: Merge): string {
+  const places: Definition[] = [];
+  const here = withDefinitions(mine, true).map(part => typeof part === 'string' ? part : String.fromCodePoint(FIRST_PLACE + places.push(part) - 1));
+  const [was, there] = [untouched, theirs].map(text => {
+    const lines: string[] = [], notes = new Map<string, Definition>();
+    for (const part of withDefinitions(text)) if (typeof part === 'string') lines.push(part); else notes.set(part.label!, part);
+    return { lines, notes };
   });
-  const lines: string[] = [], left = new Set([...here.notes.keys(), ...there.notes.keys()]);
-  const note = (label: string) => {
-    const own = here.notes.get(label), before = was.notes.get(label), after = there.notes.get(label);
-    left.delete(label);
-    // One the coauthor deleted, with its references
-    return own && before ? after ? mergeLines(before, own, after, clash)! : [] : own ?? after ?? [];
+  const left = new Set(places);
+  const linesOf = (own: Definition): readonly string[] => {
+    left.delete(own);
+    if (own.label === undefined) return own.lines;
+    const before = was.notes.get(own.label), after = there.notes.get(own.label);
+    there.notes.delete(own.label);
+    // One the coauthor deleted, with its references, goes
+    return !before ? own.lines : after ? merge(before.lines, own.lines, after.lines) : [];
   };
-  for (const line of mergeLines(was.lines, here.lines, there.lines, clash)!) {
-    const label = places[(line.codePointAt(0) ?? 0) - 0xF0000];
-    if (label !== undefined && line.length === 2) for (const own of note(label)) lines.push(own);
-    else lines.push(line);
+  const lines: string[] = [];
+  for (const line of merge(was.lines, here, there.lines)) {
+    const text = line.replace(/[\u{100000}-\u{10FFFD}]/gu, '');
+    if (text || !line) lines.push(text);
+    if (text !== line) for (const place of line) for (const own of places[place.codePointAt(0)! - FIRST_PLACE] ? linesOf(places[place.codePointAt(0)! - FIRST_PLACE]) : []) lines.push(own);
   }
-  const last = [...left].map(note).filter(own => own.length);
+  const last = [...[...left].map(linesOf), ...[...there.notes.values()].map(note => note.lines)].filter(own => own.length);
   if (last.length) {
     while (lines.length && !lines[lines.length - 1]) lines.pop();
     for (const own of last) {
@@ -201,11 +229,11 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   // read there as they do in the coauthor's file, for the lines: import
   // writes a list or a comment its own way
   let left = edited.filter(file => then.has(file));
-  for (const clash of [theirWords, theirLines]) {
+  for (const merge of MERGES) {
     if (!left.length) break;
     for (const file of left) {
       const [head, body] = file === name ? ['', then.get(file)!] : withoutFrontmatter(then.get(file)!);
-      merged.set(file, head + withChanges(untouched.get(file)!, body, theirs.get(file)!, clash));
+      merged.set(file, head + withChanges(untouched.get(file)!, body, theirs.get(file)!, merge));
     }
     const check = textsOf(await imported(new Map([...base, ...merged]), credits));
     left = left.filter(file => check.get(file) !== theirs.get(file));

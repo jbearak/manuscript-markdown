@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
 import { forgetStyleFiles, loadStyle } from './csl-loader';
+import { sourceId } from './embed-preprocess';
 import { MAX_DOCX_BYTES } from './zip-budget';
 import {
   main,
@@ -666,6 +667,43 @@ test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside th
   }
 }, 60000);
 
+test('Word import adds the works a coauthor cited to the .bib file the paper names, and to no other', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-works-'));
+  const { error } = console;
+  const warnings: string[] = [];
+  try {
+    const paper = path.join(dir, 'paper.md'), refs = path.join(dir, 'refs.bib'), word = path.join(dir, 'returned.docx');
+    // With a byte order mark, which export doesn't take for text
+    const was = '---\nbibliography: refs.bib\n---\n\nOne [@a2020].\n', now = was.replace('One [@a2020]', 'Two [@a2020; @c2020]');
+    const bib = '% mine\n@book{a2020,\n  title = {A}\n}\n', added = '@book{c2020,\n  title = {C}\n}\n';
+    fs.writeFileSync(refs, bib + '\n' + added);
+    fs.writeFileSync(paper, now);
+    await runCli([paper, '--output', word]);
+    const zip = await JSZip.loadAsync(fs.readFileSync(word));
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    zip.file('docProps/custom.xml', custom.replace(sourceId(now), sourceId(was)));
+    fs.writeFileSync(word, await zip.generateAsync({ type: 'uint8array' }));
+
+    console.error = message => { warnings.push(message); };
+    for (const isLink of [false, true]) {
+      fs.writeFileSync(paper, '\uFEFF' + was);
+      fs.rmSync(refs);
+      const real = isLink ? path.join(dir, 'library.bib') : refs;
+      fs.writeFileSync(real, bib);
+      if (isLink) fs.symlinkSync(real, refs);
+      expect(await runCli([word, '--output', paper, '--force'])).toEqual(isLink ? [paper] : [paper, refs]);
+      expect(fs.readFileSync(paper, 'utf8')).toBe('\uFEFF' + now);
+      expect(fs.readFileSync(real, 'utf8')).toBe(isLink ? bib : bib + '\n' + added);
+      expect(fs.lstatSync(refs).isSymbolicLink()).toBe(isLink);
+      expect(fs.existsSync(path.join(dir, 'paper.bib'))).toBe(false);
+      expect(warnings.some(warning => warning.includes('refs.bib is a link') && warning.includes(added.trim()))).toBe(isLink);
+    }
+  } finally {
+    console.error = error;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Word import puts edits in the paper\'s own files, or beside them where it can\'t tell what changed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sections-'));
   const { error } = console;
@@ -702,7 +740,7 @@ test('Word import puts edits in the paper\'s own files, or beside them where it 
     expect([paper, path.join(parts, 'intro text.md')].map(file => fs.readFileSync(file, 'utf8'))).toEqual(before);
     expect(fs.existsSync(path.join(dir, 'results.imported.md'))).toBe(false);
     expect(await runCli([word, '--force'])).toEqual([]);
-    expect(warnings.join('\n')).toContain('Nothing was changed.');
+    expect(warnings.join('\n')).toContain('Import found nothing in paper.docx to change in the paper.');
 
     // From a version that didn't record what it exported
     fs.writeFileSync(path.join(parts, 'methods.md'), 'Original.\n');

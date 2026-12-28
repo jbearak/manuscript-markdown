@@ -546,9 +546,9 @@ export interface MdToDocxOptions {
   /** Maximum .dta file size in bytes (default 10 MB). */
   maxDtaFileSize?: number;
   /** Stop, throwing, at any value's warning, as frontmatter
-   *  `value-strict: true` does (the CLI's --strict), or, where false, not
-   *  even with that */
-  strictValues?: boolean;
+   *  `value-strict: true` does (the CLI's --strict), or never, even with
+   *  that, for an export no one sees */
+  strictValues?: boolean | 'never';
   /** What the export writes, by default the .docx. For a PDF, the .docx is
    *  only laid out, so it isn't compressed, and lacks its `latePictures`. For
    *  a web page, which takes this export's warnings and `entries`, there is
@@ -6460,7 +6460,7 @@ export async function convertMdToDocx(
   }
   // Nothing written where a value has a warning under value-strict: the
   // files' own and each use's, as the editor shows them
-  if (options?.strictValues ?? values.strict) {
+  if (options?.strictValues !== 'never' && (options?.strictValues || values.strict)) {
     const problems = [...new Set([...values.warnings, ...(state.valueProblems ?? [])])];
     if (problems.length) throw new ValueStrictError(problems);
   }

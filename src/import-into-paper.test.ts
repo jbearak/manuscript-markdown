@@ -30,7 +30,7 @@ function paperOf(files: Record<string, string>) {
     readFile: file => { const text = texts.get(file); return text !== undefined ? new TextEncoder().encode(text) : existsSync(file) ? readFileSync(file) : null; },
   });
   const bibtex = () => existsSync(at('refs.bib')) ? read('refs.bib') : undefined;
-  const toWord = async (paper: string, texts: ReadonlyMap<string, string> = new Map(), bib = bibtex(), strictValues?: boolean) =>
+  const toWord = async (paper: string, texts: ReadonlyMap<string, string> = new Map(), bib = bibtex(), strictValues?: 'never') =>
     (await convertMdToDocx(paper, { documentPath: at('paper.md'), sourceDir: dir, embedResolver: resolver(texts), bibtex: bib, strictValues })).docx;
   const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=A', '-c', 'user.email=a@example.org', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
   return {
@@ -43,7 +43,7 @@ function paperOf(files: Record<string, string>) {
       const output = markdownFileOutput(at('paper.md'));
       const into = await importIntoPaper(docx, {
         path: at('paper.md'), read: readPaperFile, committed: id => committedText(dir, id), available: output.available,
-        toWord: (text, texts, bib) => toWord(text, texts, bib, false),
+        toWord: (text, texts, bib) => toWord(text, texts, bib, 'never'),
         fromWord: (data, credits, keepsPicture) => convertDocx(data, undefined, {
           markdownFileAvailable: output.available, keepSectionNames: true, trackedChangeAttribution: credits, existingBibtex: bibtex(),
           pictures: keeps => output.pictures(projectFiles(() => [dir], ''), keeps), keepsPicture,
