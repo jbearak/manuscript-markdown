@@ -150,6 +150,10 @@ test('a section leaves out its figures and tables, and the block a file left ope
   expect(sections.map(({ heading, words }) => [heading, words])).toEqual([['One', 5], ['Table', 2], ['Two', 5]]);
 });
 
+test('counts a last line with an equation the parser reads as longer', () => {
+  expect(countWords('\\begin{align}a\\end{align} ![x](y)')).toBe(countWords('\\begin{align}a\\end{align} ![x](y)\n'));
+});
+
 test('counts text of many images and unclosed brackets in time that grows with it', () => {
   for (const part of ['![a](b){', '![a](b) ', '![', '![a](b){#fig-x {{< ', '> ![a\n', '<!-- a --> ', '<!-- a', '<p>\n<p ', '<p>\n<p "\'', '<p>\n<!-- a --> <p ', '<!-- a -->\n\n', '![a](b)\n\n', '![a](b)\n']) {
     expect(growthOverSixteenfold(size => fastestRun(() => countWords(part.repeat(size))), 500)).toBeLessThan(GROWTH_LIMIT);
