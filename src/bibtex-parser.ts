@@ -2494,75 +2494,90 @@ export function spliceFieldsIntoEntry(
   return before + cleaned.join(',' + eol) + eol + closer;
 }
 
-/** Whether two fields of a name read the same, however each is written, as
- *  in quotes or braces, or with an accent as TeX or as its letter */
-function sameFieldValue(name: string, a: BibtexFieldRange, b: BibtexFieldRange): boolean {
+/** Whether two fields of a name say the same: the same text as written, but
+ *  for the delimiters around it and runs of white space. Two that read the
+ *  same may not, as {NASA} and {{NASA}}, or a tie and \textasciitilde{} in a
+ *  name. Where import wrote `b` from a citation's data (`generated`), which
+ *  has none of that to tell, as it puts every title in {{}} and an accent as
+ *  its letter, whether they read the same is all there is to compare. */
+function sameFieldValue(name: string, a: BibtexFieldRange, b: BibtexFieldRange, generated: boolean): boolean {
   if (a.parts.join('#') === b.parts.join('#')) return true;
-  // The parser's value holds only a macro's name and a concatenation's first
-  // part, and a pubstate is read as it's written (see BibtexEntry.writtenFields)
-  const asWritten = (field: BibtexFieldRange) => field.parts.length > 1 || !/^[{"0-9]/.test(field.parts[0]);
-  if (name === 'pubstate' || asWritten(a) || asWritten(b)) return false;
+  // A macro's name isn't its text, nor a concatenation its first part
+  const isText = (field: BibtexFieldRange) => field.parts.length === 1 && /^[{"0-9]/.test(field.parts[0]);
+  if (!isText(a) || !isText(b)) return false;
+  // The parser takes a group around the whole value off in braces alone
+  if (a.braced === b.braced || !/^\s*\{/.test(a.value)) {
+    const [x, y] = [a, b].map(field => VERBATIM_BIBTEX_FIELDS.has(name) ? field.value : collapseBibtexWhitespace(name, field.value));
+    if (x === y) return true;
+  }
+  // A pubstate is read as it's written (see BibtexEntry.writtenFields)
+  if (!generated || name === 'pubstate' || AUTHOR_FIELDS.has(name) && b.value.includes('\\textasciitilde')) return false;
   const [x, y] = [a, b].map(field => decodeBibtexFieldValue(name, field.value, field.braced));
   return x.text === y.text && x.tex === y.tex;
 }
 
-/** Whether BibTeX would read an entry added after `text`, which follows a
- *  .bib file's last entry, as part of `text`. It has no % comments, so
- *  `% @book{` with no closer opens an entry there, and an @ that ends the
- *  text starts a type, to which white space is no end. */
-function leavesBibtexOpen(text: string): boolean {
-  if (text.trimEnd().endsWith('@')) return true;
-  // Whether what `opener` opens just before `from` is still open at the
-  // text's end, by its delimiters, which BibTeX counts in quotes too
-  const staysOpen = (from: number, opener: '{' | '('): boolean => {
-    let depth = opener === '{' ? 1 : 0;
-    // In a quoted value of an entry ( opens, whose ) is text there. One
-    // that runs to the text's end, or a brace still open there, keeps the
-    // entry open; otherwise a ) in a quote counts as a closer, where the
-    // line mergeBibtex adds serves BibTeX
-    let quoted = false, closedInQuote = false;
-    for (let i = from; i < text.length; i++) {
-      const c = text[i];
-      if (c === '"' && opener === '(' && depth === 0) quoted = !quoted;
-      else if (c === '{') depth++;
-      else if (c === '}') {
-        // One that closes it, or one too many, which BibTeX reports, and
-        // reads on for the next @
-        if (--depth <= 0 && (opener === '{' || depth < 0)) return false;
-      } else if (c === ')' && opener === '(' && depth === 0) {
-        if (!quoted) return false;
-        closedInQuote = true;
-      }
-    }
-    return quoted || depth > 0 || !closedInQuote;
-  };
+/** Where `text`, what follows a .bib file's last entry, opens something that
+ *  BibTeX would read an entry added after it as part of, or -1. It has no %
+ *  comments, so `% @book{` with no closer opens an entry there, and an @ that
+ *  ends the text starts a type, to which white space is no end. */
+function bibtexLeftOpenAt(text: string): number {
+  // For each { and (, whether an entry it opens is still open at the text's
+  // end, by its delimiters, which BibTeX counts in quotes too, read from the
+  // end, so each character once. In parens, a ) in a quoted value is text;
+  // but one in a quote that ends counts as a closer where no other closes
+  // the entry, where the line mergeBibtex adds serves BibTeX. So the four
+  // are whether an entry in parens is open read on from here: not in a
+  // quote, the same after a ) in one, and both in a quote.
+  const open = new Uint8Array(text.length);
+  let paren = [true, false, true, true];
+  const outer: boolean[][] = [];
+  for (let i = text.length - 1; i >= 0; i--) {
+    const c = text[i];
+    if (c === '}') {
+      outer.push(paren);
+      // The group's }, one too many for an entry in it, which BibTeX
+      // reports, and reads on for the next @
+      paren = [false, false, false, false];
+    } else if (c === '{') {
+      open[i] = outer.length > 0 ? 0 : 1;
+      paren = outer.pop() ?? [true, true, true, true];
+    } else if (c === '(') open[i] = paren[0] ? 1 : 0;
+    else if (c === ')') paren = [false, false, paren[3], paren[3]];
+    else if (c === '"') paren = [paren[2], paren[3], paren[0], paren[1]];
+  }
   for (let at = text.indexOf('@'); at !== -1;) {
     const header = readEntryHeader(text, at);
     // BibTeX reads on past an @comment for the next @, so it opens nothing
-    if ('type' in header && header.type.toLowerCase() !== 'comment' && staysOpen(header.end, header.opener)) return true;
+    if ('type' in header && header.type.toLowerCase() !== 'comment' && open[header.end - 1]) return at;
     at = text.indexOf('@', 'type' in header ? header.end : header.resume);
   }
-  return false;
+  const trimmed = text.trimEnd();
+  return trimmed.endsWith('@') ? trimmed.length - 1 : -1;
 }
 
 /** Merge a produced .bib (from conversion) into an existing one (from disk),
  *  whose every byte stays but those of an entry the merge changes:
  *  - An entry in both stays as written where each field the produced one
- *    has reads the same in it. Otherwise the produced text takes its place,
+ *    has says the same in it (see sameFieldValue). Otherwise the produced text takes its place,
  *    with the fields only the existing one has spliced in.
  *  - Of entries that share a key, the parser reads the last, so the merge
  *    changes only that one.
- *  - Produced-only entries go at the end, or right after the last entry where
- *    BibTeX would read them as part of the text after it (see
- *    leavesBibtexOpen).
+ *  - Produced-only entries go at the end, or where BibTeX would read them as
+ *    part of the text there (see bibtexLeftOpenAt), right after the last
+ *    entry or declaration before that text, whose macros they may use.
  *  - Where the scan loses its place, as in an entry with no closer, it can't
  *    tell an entry from a field's text, so none is changed, and
- *    produced-only entries go after the last one before that place.
+ *    produced-only entries go after the last one or declaration before that
+ *    place.
+ *  - A line may follow the last entry, where the merge wrote it, for BibTeX
+ *    to find it.
  *  Citation keys are case-sensitive: `Smith2020` and `smith2020` are treated as
  *  distinct entries, consistent with the case-preserving behavior of parseBibtex.
  *  This is a post-processing step that runs after any restoration layer.
- *  `reader` is the caller's, where it has read either file already. */
-export function mergeBibtex(existing: string, produced: string, reader = new BibtexReader()): string {
+ *  `reader` is the caller's, where it has read either file already.
+ *  `authored` has the keys of the produced entries someone wrote, where
+ *  import wrote the rest from citations' data; without it, all are. */
+export function mergeBibtex(existing: string, produced: string, reader = new BibtexReader(), authored?: ReadonlySet<string>): string {
   if (!existing || existing.trim().length === 0) return produced;
   if (!produced || produced.trim().length === 0 || produced === existing) return existing;
 
@@ -2576,15 +2591,16 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
   const producedResult = reader.scan(produced);
 
   /** The text the merge writes for an entry both files have */
-  const mergedEntry = (existingText: string, producedText: string, sameType: boolean): string => {
+  const mergedEntry = (key: string, existingText: string, producedText: string): string => {
     if (producedText === existingText) return existingText;
-    // Compared as written first: an entry's `fields` would decode every
-    // value of it, and of a whole library's entries
+    // Compared as written: an entry's `fields` would decode every value of
+    // it, and of a whole library's entries
     const existingFields = readEntryFields(existingText);
     const producedFields = readEntryFields(producedText);
-    if (sameType && existingFields && producedFields && [...producedFields].every(([name, field]) => {
+    const generated = authored !== undefined && !authored.has(key);
+    if (existingResult.parsed.get(key)?.type === producedResult.parsed.get(key)?.type && existingFields && producedFields && [...producedFields].every(([name, field]) => {
       const kept = existingFields.get(name);
-      return kept !== undefined && sameFieldValue(name, kept, field);
+      return kept !== undefined && sameFieldValue(name, kept, field, generated);
     })) return existingText;
     const missingFields = [...existingFields ?? []].filter(([name]) => !producedFields?.has(name));
 
@@ -2607,58 +2623,73 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
   let out = '';
   // The existing file is in `out` to here
   let at = 0;
+  // The last entry the merge changed, where it is in the existing file
+  let replaced: { start: number; text: string } | undefined;
   if (existingResult.rangesTrusted) {
     const lastStarts = new Map(existingResult.ranges.map(range => [range.key, range.start]));
     for (const { key, start, end } of existingResult.ranges) {
       const producedText = producedResult.raw.get(key);
       if (producedText === undefined || lastStarts.get(key) !== start) continue;
       const existingText = existing.slice(start, end);
-      const text = mergedEntry(existingText, producedText, existingResult.parsed.get(key)?.type === producedResult.parsed.get(key)?.type);
+      const text = mergedEntry(key, existingText, producedText);
       if (text === existingText) continue;
       out += existing.slice(at, start) + text;
       at = end;
+      replaced = { start, text };
     }
   }
 
   const added = [...producedResult.raw].filter(([key]) => !existingResult.raw.has(key)).map(([, text]) => text);
-  if (added.length === 0) return out + existing.slice(at);
-
-  // A blank line in the existing file's line ends: a lone CR in a file with
-  // no line feed, whose lines end so, as classic Mac OS wrote them, and which
+  // The existing file's line end: a lone CR in a file with no line feed,
+  // whose lines end so, as classic Mac OS wrote them, and which
   // detectBibtexEol, whose callers write LF or CRLF, reads as LF
-  const eol = existing.includes('\r') && !existing.includes('\n') ? '\r' : detectBibtexEol(existing);
-  const blank = eol + eol;
-  const lastEntry = existingResult.ranges.filter(range => range.trusted).pop();
-  // With no entry, the file's start, after its byte order mark
-  const lastEnd = lastEntry?.end ?? (existing.startsWith('\uFEFF') ? 1 : 0);
-  // The text after it, without its declarations, which BibTeX reads whole,
-  // so an @ in one opens nothing
-  let tail = '', tailAt = lastEnd;
-  for (const { start, end } of existingResult.strings) {
-    if (start < lastEnd) continue;
-    tail += existing.slice(tailAt, start);
-    tailAt = end;
-  }
-  tail += existing.slice(tailAt);
-
-  if (!existingResult.rangesTrusted || leavesBibtexOpen(tail)) {
-    const rest = existing.slice(lastEnd);
-    return out + existing.slice(at, lastEnd) + (lastEntry ? blank : '') + added.join(blank) + (/^[\r\n]/.test(rest) ? '' : blank) + rest;
-  }
-
-  // Before the file's own ending
-  out += existing.slice(at);
-  const body = out.trimEnd();
-  let ending = out.slice(body.length);
+  const existingEol = () => existing.includes('\r') && !existing.includes('\n') ? '\r' : detectBibtexEol(existing);
+  // The existing file's text between two places, with commas, which open
+  // nothing, in place of its declarations, which BibTeX reads whole
+  const undeclared = (from: number, to: number): string => {
+    let text = '';
+    for (const { start, end } of existingResult.strings) {
+      if (start < from || end > to) continue;
+      text += existing.slice(from + text.length, start) + ','.repeat(end - start);
+    }
+    return text + existing.slice(from + text.length, to);
+  };
   // BibTeX reads an @ in a % comment, so text before an entry such as
   // `% alice@example.test` or `% see @foo(k)` leaves it expecting a { or a
   // ( or a key's , where the entry's @ is. It reports that, and reads on
   // from that @, but not where that @ is on the file's last line: it stops
   // at the end of the file instead, and the entry is lost. So a line follows
-  // the entry. BibTeX ends a line at a CR and again at an LF, so in a CRLF
-  // file the empty one between them is that line.
-  if (added.length === 1 && tail.includes('@')) {
-    while (!/[\r\n][^]/.test(added[0] + ending)) ending += eol;
+  // the last entry, where the merge wrote it, `text` with `rest` after it,
+  // and the text `before` it has an @. BibTeX ends a line at a CR and again
+  // at an LF, so in a CRLF file the empty one between them is that line.
+  const lineAfter = (before: string, text: string, rest: string): string => {
+    let line = '';
+    if (before.includes('@')) while (!/[\r\n][^]/.test(text + rest + line)) line += existingEol();
+    return line;
+  };
+  const ranges = existingResult.ranges;
+  const rest = existing.slice(at);
+  if (added.length === 0) {
+    return out + rest + (replaced && replaced.start === ranges[ranges.length - 1].start
+      ? lineAfter(undeclared(ranges.length > 1 ? ranges[ranges.length - 2].end : 0, replaced.start), replaced.text, rest) : '');
   }
-  return body + blank + added.join(blank) + ending;
+
+  const blank = existingEol().repeat(2);
+  const lastEntry = ranges.filter(range => range.trusted).pop()?.end ?? 0;
+  const tail = undeclared(lastEntry, existing.length);
+  const open = existingResult.rangesTrusted ? bibtexLeftOpenAt(tail) : existing.length;
+  if (open !== -1) {
+    // At the file's start, after its byte order mark, where it has neither
+    const declared = existingResult.strings.filter(({ end }) => end <= lastEntry + open).pop()?.end ?? 0;
+    const sound = Math.max(lastEntry, declared);
+    const to = sound || (existing.startsWith('\uFEFF') ? 1 : 0);
+    const after = existing.slice(to);
+    return out + existing.slice(at, to) + (sound ? blank : '') + added.join(blank) + (/^[\r\n]/.test(after) ? '' : blank) + after;
+  }
+
+  // Before the file's own ending
+  out += rest;
+  const body = out.trimEnd();
+  const ending = out.slice(body.length);
+  return body + blank + added.join(blank) + ending + (added.length === 1 ? lineAfter(tail, added[0], ending) : '');
 }

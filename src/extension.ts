@@ -990,6 +990,14 @@ export function activate(context: vscode.ExtensionContext) {
 						if (isLink) await sections.reserveLinkTarget(target.fsPath);
 					}
 				}
+				// Merged into the file that's written, where the .docx names
+				// another than the one read
+				const mergesAnother = Boolean(result.bibtex) && await regularFileExists(bibUri.fsPath)
+					&& (existingBibPath === undefined || await canonicalPath(existingBibPath) !== await canonicalPath(bibUri.fsPath));
+				if (mergesAnother) {
+					existingBibPath = bibUri.fsPath;
+					existingBibtex = readDocumentFile(existingBibPath);
+				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
 				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
@@ -999,7 +1007,7 @@ export function activate(context: vscode.ExtensionContext) {
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
-				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
+				} else if (mergesAnother || mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
 					result = await convert(existingBibtex);
 				}
 

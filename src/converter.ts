@@ -24229,7 +24229,7 @@ async function convertDocxWith(
     if (bibtex && bibtex !== options.existingBibtex && !bibtexReader.scan(options.existingBibtex).rangesTrusted) {
       bibWarnings.push('The braces or quotes of an entry in the .bib file don\'t pair, so import can\'t tell where each entry ends. It added the references the file lacked and changed nothing else in it.');
     }
-    bibtex = mergeBibtex(options.existingBibtex, bibtex, bibtexReader);
+    bibtex = mergeBibtex(options.existingBibtex, bibtex, bibtexReader, storedKeys);
   }
 
   // Extract image binaries from the ZIP

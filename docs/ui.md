@@ -264,7 +264,7 @@ Buttons: **Replace** · **New Name** · **Cancel**
 
 Choosing **New Name** opens a save-as dialog. A [shared bibliography path](guides/review.md#shared-bibliographies) can still point to an existing file. Check the destination before replacing it.
 
-**Replace** merges into an existing `.bib` file and keeps your comments, notes and other entries [as they are](cli.md#options).
+**Replace** merges into the `.bib` file it writes to, also one only the Word file names, and keeps your comments, notes and other entries [as they are](cli.md#options).
 
 Once complete, the Markdown file opens in the editor. If a `.bib` file was generated, it opens in a side-by-side tab.
 

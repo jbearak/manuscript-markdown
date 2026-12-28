@@ -993,20 +993,31 @@ describe('mergeBibtex', () => {
     ['in another order, case, indentation and delimiters', '@Article(k,\n\tYEAR = "2020",\n\tTitle="A  Title" , author = {Smith, J},\n)'],
     ['with a field the produced one lacks', '@article{k, author = {Smith, J}, title = {A Title}, year = 2020, file = {a.pdf}}'],
     ['in the other entry\'s text, twice', '@article{k, title = {Old}, author = {Smith, J}, title = {A Title}, year = {2020}}'],
-  ])('keeps an entry that reads the same written %s', (_name, existing) => {
-    expect(mergeBibtex(existing, '@article{k,\n  author = {Smith, J},\n  title = {{A Title}},\n  year = {2020}\n}')).toBe(existing);
+  ])('keeps an entry that says the same written %s', (_name, existing) => {
+    expect(mergeBibtex(existing, '@article{k,\n  author = {Smith, J},\n  title = {A Title},\n  year = {2020}\n}')).toBe(existing);
   });
 
+  // Of two entries someone wrote, and of one import wrote from a citation's
+  // data, whose title it always puts in {{}} and whose accents are letters
   it.each([
-    ['an accent, as TeX or its letter', 'title = {Caf{\\\'e} \\& bar}', 'title = {Café \\& bar}', true],
-    ['a macro and its name', 'month = jan', 'month = {jan}', false],
-    ['a concatenation and its first part', 'note = "a" # b', 'note = "a"', false],
-    ['a pubstate in a group of its own', 'pubstate = {{inpress}}', 'pubstate = {inpress}', false],
-    ['an escaped brace and a group', 'title = {a \\{b\\} c}', 'title = {a {b} c}', false],
-    ['another type', 'title = {T}', 'title = {T}', false, '@book'],
-  ])('compares two entries by what they say: %s', (_name, old, now, same, type = '@article') => {
+    ['delimiters and white space', 'title = "A  B"', 'title = {A\nB}', true, true],
+    ['an accent as TeX or its letter', 'title = {Caf{\\\'e}}', 'title = {Café}', false, true],
+    ['a group around the whole of it', 'title = {NASA}', 'title = {{NASA}}', false, true],
+    ['such a group in quotes', 'title = "{NASA}"', 'title = {{NASA}}', false, false],
+    ['a tie and a tilde in a name', 'author = {Alice~Jones}', 'author = {Alice\\textasciitilde{}Jones}', false, false],
+    ['an unescaped ampersand', 'title = {A & B}', 'title = {A \\& B}', false, true],
+    ['a macro and its name', 'month = jan', 'month = {jan}', false, false],
+    ['a concatenation and its first part', 'note = "a" # b', 'note = "a"', false, false],
+    ['a pubstate in a group of its own', 'pubstate = {{inpress}}', 'pubstate = {inpress}', false, false],
+    ['an escaped brace and a group', 'title = {a \\{b\\} c}', 'title = {a {b} c}', false, false],
+    ['a line end in a note', 'note = {a\nb}', 'note = {a b}', false, false],
+    ['a space in a path', 'file = {a  b}', 'file = {a b}', false, false],
+    ['the same fields of another type', 'title = {T}', 'title = {T}', false, false, '@book'],
+  ])('compares two entries by what they say: %s', (_name, old, now, same, sameGenerated, type = '@article') => {
     const existing = '@article{k, ' + old + '}', produced = type + '{k,\n  ' + now + '\n}';
     expect(mergeBibtex(existing, produced)).toBe(same ? existing : produced);
+    expect(mergeBibtex(existing, produced, undefined, new Set(['k']))).toBe(same ? existing : produced);
+    expect(mergeBibtex(existing, produced, undefined, new Set())).toBe(sameGenerated ? existing : produced);
   });
 
   // Which wrote the file's entries and declarations alone, with one blank
@@ -1225,10 +1236,17 @@ describe('mergeBibtex', () => {
     }
   });
 
-  it('adds no line to a file whose last entry it replaces', () => {
+  it('puts a line after the last entry it replaces with a one-line entry after text with an @', () => {
     const existing = book('A', 'Keep') + '\n% contact alice@example.test\n@book{B,\n  title = {Old},\n}\n';
     expect(mergeBibtex(existing, book('A', 'Keep') + '\n' + book('B', 'New')))
-      .toBe(book('A', 'Keep') + '\n% contact alice@example.test\n' + book('B', 'New') + '\n');
+      .toBe(book('A', 'Keep') + '\n% contact alice@example.test\n' + book('B', 'New') + '\n\n');
+    // A file the merge leaves as it was stays so
+    const same = book('A', 'Keep') + '\n% contact alice@example.test\n' + book('B', 'Old') + '\n';
+    expect(mergeBibtex(same, book('B', 'Old'))).toBe(same);
+    // BibTeX reads an @string or @preamble declaration whole, so an @ in one
+    // leaves it expecting nothing
+    const declared = '@string{pub = "a@b"}\n@preamble{"@"}\n@book{B,\n  title = {Old},\n}';
+    expect(mergeBibtex(declared, book('B', 'New'))).toBe('@string{pub = "a@b"}\n@preamble{"@"}\n' + book('B', 'New'));
   });
 
   it('adds no line after an added entry that is not on the last line, or after text with no @', () => {
@@ -1242,18 +1260,54 @@ describe('mergeBibtex', () => {
     expect(mergeBibtex(declared, book('B', 'New'))).toBe(declared + '\n' + book('B', 'New') + '\n');
   });
 
+  // An @ in an entry's value there opens nothing that stays open
+  it('adds an entry, and a line, after a commented-out entry with an @ in its value', () => {
+    const existing = book('A', 'Keep') + '\n% @misc{X, note={@book(}}' + book('B', 'Old') + '\n';
+    expect(mergeBibtex(existing, book('C', 'New'))).toBe(existing + '\n' + book('C', 'New') + '\n\n');
+  });
+
+  it.each([
+    ['one with a line at its end', '\n', '\n\n'],
+    ['one with none', '', '\n\n'],
+    ['a CRLF one', '\r\n', '\r\n'],
+  ])('puts a line after a one-line entry that replaces the last after an @, in %s', (_name, end, after) => {
+    const eol = end || '\n', start = '% ask alice@x.org' + eol;
+    expect(mergeBibtex(start + ['@book{B,', '  title = {Old}', '}'].join(eol) + end, '@book{B, title = {New}}')).toBe(start + '@book{B, title = {New}}' + after);
+  });
+
+  // Which put it before the @string whose macro it uses, so BibTeX dropped
+  // the field's text
+  it.each([
+    ['before an entry that has no end', '@string{jj = {J}}\n', '@book{open, title = {x}\n'],
+    ['before an @ at the end', '@book{A, title = {A}}\n@string{jj = {J}}', '\n% me @\n'],
+    ['with a @preamble after it', '@string{jj = {J}}\n@preamble{"x"}', '\n% @book{\n'],
+    ['and another after an entry left open', '@string{jj = {J}}', '\n% @book{\n@string{k = {K}}\n'],
+  ])('adds an entry after a declaration %s', (_name, before, after) => {
+    const added = '@article{n, title = {N}, journal = jj}';
+    const merged = mergeBibtex(before + after, added);
+    expect(merged.replace(/\s+/g, ' ')).toBe((before + ' ' + added + ' ' + after).replace(/\s+/g, ' '));
+    expect(merged.startsWith(before.trimEnd() + '\n\n' + added + '\n')).toBe(true);
+  });
+
+  it('reads nested openers after the last entry in linear time', () => {
+    const time = (opener: string) => (n: number) => {
+      const text = '@misc{old}\n% ' + opener.repeat(n) + (opener.endsWith('{') ? '}' : ')').repeat(n);
+      return fastestRun(() => mergeBibtex(text, '@misc{new, title = {t}}'));
+    };
+    for (const opener of ['@a{', '@a(']) expect(growthOverSixteenfold(time(opener), 1000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
+
   // Import merges a whole reference library of tens of thousands of entries,
   // and decoding them took three quarters of its time
-  it('decodes only the fields two entries write otherwise', async () => {
+  it('decodes no field, of entries that are the same or that differ', async () => {
     const existing = '@article{a,\n  title = {Caf\\\'e},\n  note = {N\\~a}\n}\n\n@book{b,\n  Title = {{B\\"u}},\n  FILE = {b.pdf},\n  year = 2020\n}\n';
     const produced = '@article{a,\n  title = {Caf\\\'e},\n  note = {N\\~a}\n}\n\n@book{b,\n  title = {New \\\'E}\n}';
     let merged = '';
     // The last step of decoding a value
     const decoded = await stringCalls('normalize', () => true, () => { merged = mergeBibtex(existing, produced); });
     expect(merged).toBe('@article{a,\n  title = {Caf\\\'e},\n  note = {N\\~a}\n}\n\n@book{b,\n  title = {New \\\'E},\n  FILE = {b.pdf},\n  year = 2020\n}\n');
-    // The two titles of b
-    expect(decoded).toBe(await stringCalls('normalize', () => true, () => parseBibtex('@misc{t, title = {{B\\"u}}, booktitle = {New \\\'E}}').get('t')!.fields));
-    expect(decoded).toBeGreaterThan(0);
+    expect(decoded).toBe(0);
+    expect(await stringCalls('normalize', () => true, () => parseBibtex(existing).get('a')!.fields)).toBeGreaterThan(0);
   });
 
   it('keeps a commented-out entry whose key the produced file does not give', () => {
