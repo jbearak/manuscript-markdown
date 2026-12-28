@@ -85,7 +85,7 @@ describe('generateCitation', () => {
       { family: 'Müller', given: 'Jane' },
     ]);
     expect(csl.citationItems[0].itemData.title).toBe('Über Café research');
-    expect(csl.citationItems[0].itemData.DOI).toBe(String.raw`10.1000/M{\"u}ller\_id`);
+    expect(csl.citationItems[0].itemData.DOI).toBe(String.raw`10.1000/M{\"u}ller_id`);
     expect(csl.citationItems[0].uris[0]).toBe(String.raw`http://zotero.org/groups/1/items/AB\_CD#frag`);
     expect(csl.properties.plainCitation).toBe('(Müller 2024)');
   });

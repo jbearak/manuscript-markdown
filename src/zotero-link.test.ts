@@ -51,6 +51,12 @@ describe('normalizeDoi', () => {
     expect(normalizeDoi('10.1000/a b')).toBeUndefined();
   });
 
+  it("drops a link's query and fragment, but not the # that ends a SICI", () => {
+    for (const end of ['?x=1', '#p', '?x=1#p', '#']) expect(normalizeDoi('https://doi.org/10.1000/abc' + end)).toBe('10.1000/abc');
+    for (const end of ['', '?x=1', '#p']) expect(normalizeDoi('https://doi.org/10.1000/3.0.CO;2-#' + end)).toBe('10.1000/3.0.co;2-#');
+    expect(normalizeDoi('10.1000/abc#p?x')).toBe('10.1000/abc#p?x');
+  });
+
   it('keeps trailing punctuation, which is legal in a DOI', () => {
     expect(normalizeDoi('10.1000/abc.')).toBe('10.1000/abc.');
   });
@@ -306,6 +312,10 @@ describe('field value normalization', () => {
 
   it('undoes BibTeX punctuation escapes', () => {
     expect(normalizeDoi('10.1000/a\\_b')).toBe('10.1000/a_b');
+    // As Mendeley writes it, in a group of its own
+    expect(normalizeDoi('10.1000/a{\\_}b')).toBe('10.1000/a_b');
+    // A group that an escaped brace opens is none
+    expect(normalizeDoi('10.1000/a\\{\\_}b')).toBe('10.1000/a{_}b');
   });
 
   it('unescapes once, not to a fixed point', () => {

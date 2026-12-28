@@ -831,10 +831,56 @@ function decodeBibtexFieldValue(
 }
 
 /** Undo the punctuation escapes BibTeX requires — `\&`, `\%`, `\$`, `\#`,
- *  `\_`, `\{`, `\}`, `\\`.  Exported for callers comparing a verbatim field's
- *  stored bytes (`doi`, `isbn`) against a plain identifier. */
-export function unescapeBibtexPunctuation(s: string): string {
+ *  `\_`, `\{`, `\}`, `\\`. */
+function unescapeBibtexPunctuation(s: string): string {
   return s.replace(/\\([&%$#_{}\\])/g, '$1');
+}
+
+// An escape, a tilde's with the empty group that can end it, or an escape in
+// a group of its own
+const VERBATIM_ESCAPES = /\\~(?:\{\})?|\\[^]|\{(\\[&%$#_])\}/g;
+
+/** A field value as the user typed it, reduced to comparable form: wrapping
+ *  braces removed and BibTeX punctuation escapes undone (`10.1/a\_b`), as is
+ *  a tilde's, `\~` or `\~{}`, and the group Mendeley puts around one, `{\_}`.
+ *
+ *  Values reach this from the lexical walk with their delimiters stripped but
+ *  nothing else done to them, so any number of brace pairs may remain:
+ *  `pmid = {{{12345678}}}` arrives as `{{12345678}}`, and a single strip would
+ *  leave a brace on each side of an otherwise exact identifier.
+ *
+ *  The order is: strip wrappers, unescape exactly once, then strip any
+ *  wrapper the unescaping newly exposed (`{\{12345678\}}`).  Unescaping never
+ *  runs twice: it would read the output of the first pass as more input —
+ *  `\\\_` is a literal backslash followed by an escaped underscore, and a
+ *  second pass over the resulting `\_` would eat the backslash that belongs
+ *  to the value. */
+export function plainFieldValue(value: string | undefined): string {
+  if (value === undefined) return '';
+  const plain = stripWrappingBraces(value.trim())
+    .replace(VERBATIM_ESCAPES, (escape: string, grouped?: string) => grouped ?? (escape.startsWith('\\~') ? '~' : escape));
+  return stripWrappingBraces(unescapeBibtexPunctuation(plain).trim());
+}
+
+/** A link to a DOI, as Zotero, CrossRef and publishers all emit.  Its query
+ *  and fragment aren't the DOI's, but a # that ends a SICI, the check
+ *  character of old Wiley DOIs, is: CrossRef links to `…3.0.CO;2-#`. */
+const DOI_LINK_RE = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*?(?:;2-#)?)(?:[?#]\S*)?$/i;
+const DOI_SCHEME_PREFIX_RE = /^doi:\s*/i;
+
+/** The DOI a `doi` field holds, in the case it's written in, without the
+ *  link or `doi:` that publishers' exports put before it, or TeX's escapes,
+ *  as in DBLP's `10.1007/978-3\_4` and Mendeley's `10.1007/978-3{\_}4`.
+ *  Undefined if the field holds none.  A percent-encoded character stays so,
+ *  as a link to the DOI has it (see encodeDoisOnce in citation-engine.ts). */
+export function bareDoi(value: string | undefined): string | undefined {
+  const doi = plainFieldValue(value)
+    .replace(DOI_SCHEME_PREFIX_RE, '')
+    .replace(DOI_LINK_RE, '$1')
+    .trim();
+  // Every DOI is `10.<registrant>/<suffix>`.  Requiring that shape keeps a
+  // stray note or URL in the field from being taken for one.
+  return doi.startsWith('10.') && doi.includes('/') && !/\s/.test(doi) ? doi : undefined;
 }
 
 /** Escape semantic text for BibTeX while keeping literal tilde and circumflex

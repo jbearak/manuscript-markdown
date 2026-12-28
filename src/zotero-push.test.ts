@@ -310,6 +310,29 @@ describe('createZoteroPushPlan', () => {
     expect(p.actions[0]).toMatchObject({ kind: 'skip', reason: 'unreadable-identifier', detail: 'url' });
   });
 
+  it.each(['10.1007/978-3\\_4', '10.1007/978-3{\\_}4', '{10.1007/978-3{\\_}4}', 'https://doi.org/10.1007/978-3{\\_}4'])('reads the DOI %s as the matcher does', doi => {
+    const report = item('BOOK0001', { itemType: 'report', title: 'Old title', DOI: '10.1007/978-3_4', ISBN: '9780306406157' });
+    for (const isbn of ['', ', isbn = {9780306406157}']) {
+      const p = plan('@techreport{k, title = {New title}, doi = {' + doi + '}' + isbn + '}', [report]);
+      expect(p.actions[0]).toMatchObject({ kind: 'update', itemKey: 'BOOK0001', changes: [{ field: 'title' }] });
+    }
+    const created = plan('@techreport{k, title = {New title}, doi = {' + doi + '}}', []).actions[0];
+    expect(created.kind === 'create' && created.data.DOI).toBe('10.1007/978-3_4');
+  });
+
+  it('reads an escaped tilde in a DOI', () => {
+    const other = item('OTHER001', { itemType: 'report', title: 'Other', DOI: '10.1000/a~b' });
+    expect(plan('@techreport{k, title = {New}, doi = {10.1000/a\\~b}}', [other]).actions[0]).toMatchObject({ kind: 'update', itemKey: 'OTHER001' });
+    const own = item('OWN00001', { itemType: 'report', title: 'Old', DOI: '10.1000/other', citationKey: 'k' });
+    expect(plan('@techreport{k, title = {New}, doi = {10.1000/a\\~b}}', [own]).actions[0]).toMatchObject({ kind: 'skip', reason: 'identity-disagreement' });
+  });
+
+  it('leaves alone an entry whose two DOIs differ by a group', () => {
+    const items = ['10.1000/a{_}b', '10.1000/a_b'].map((DOI, i) => item('ITEM000' + i, { itemType: 'report', title: 'Old', DOI }));
+    const p = plan('@techreport{k, title = {New}, doi = {10.1000/a{_}b}, doi = {10.1000/a{\\_}b}}', items);
+    expect(p.actions[0]).toMatchObject({ kind: 'skip', reason: 'conflict', detail: 'duplicate-field' });
+  });
+
   it("reads escaped punctuation in an ISSN but won't write braces", () => {
     const withIssn = { ...FLATO, ISSN: '0070-3370' };
     expect(plan(FLATO_BIB.replace('keywords', 'issn = {0070-3370},\n  keywords'), [withIssn as ZoteroItemJson]).changed).toBe(false);
@@ -404,9 +427,9 @@ describe('createZoteroPushPlan', () => {
     expect(plan(bib, []).actions[0]).toMatchObject({ kind: 'skip', reason: 'unreadable-identifier', detail: 'pmid' });
   });
 
-  it("counts only the DOIs it would write in collisions", () => {
+  it('tells that two entries have one DOI, one of them in braces', () => {
     const bib = '@article{a2000,\n  title = {A},\n  doi = {{10.1234/a}}\n}\n\n@article{b2000,\n  title = {B},\n  doi = {10.1234/a}\n}\n';
-    expect(plan(bib, []).actions.map(a => a.kind)).toEqual(['create', 'create']);
+    expect(plan(bib, []).actions.map(a => a.kind === 'skip' ? a.reason : a.kind)).toEqual(['duplicate-doi', 'duplicate-doi']);
   });
 
   it("won't give an item a PMID it doesn't have, or another item's", () => {

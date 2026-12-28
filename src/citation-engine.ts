@@ -6,7 +6,7 @@
 // preview in HTML (preview/manuscript-markdown-plugin.ts); neither decides
 // what a citation shows on its own. Keep it free of vscode and of OOXML.
 
-import { BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
+import { bareDoi, BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
 import { cslDownloadName, isCslAvailable, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
@@ -1259,7 +1259,8 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   if (pages) itemData.page = pages;
 
   const doi = entry.fields.get('doi');
-  if (doi) itemData.DOI = doi;
+  // A style puts https://doi.org/ or doi: before it
+  if (doi) itemData.DOI = bareDoi(doi) ?? doi;
 
   // Editor (parsed like authors, supports institutional editors)
   const editor = entry.fields.get('editor');

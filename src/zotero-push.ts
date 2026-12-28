@@ -32,6 +32,7 @@
  *  Pure: no vscode import, no IO.  Same inputs, same plan. */
 
 import {
+  bareDoi,
   bibtexFieldAsPlainText,
   bibtexNamePartAsPlainText,
   parseBibtexWithRaw,
@@ -428,7 +429,8 @@ function readText(entry: BibtexEntry, name: string): Read | undefined {
     return pmid === undefined ? { problem: 'unreadable-pmid' } : { value: pmid };
   }
   if (name === 'url' || name === 'isbn' || name === 'issn' || name === 'doi') {
-    const value = readVerbatim(raw);
+    // A DOI as the matcher reads it, or push would refuse what it matched
+    const value = (name === 'doi' ? bareDoi(raw) : undefined) ?? readVerbatim(raw);
     if (value === '') return undefined;
     if (/[\\{}]/.test(value)) return { problem: 'tex' };
     if (name === 'doi' && validDoi(value) === undefined) return { problem: 'unreadable-doi' };
