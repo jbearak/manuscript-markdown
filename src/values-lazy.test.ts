@@ -2,8 +2,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeo
 import { MISSING, writeDta } from '@jbearak/dta-parser';
 import * as XLSX from '@e965/xlsx';
 import JSZip from 'jszip';
+import { resolve } from 'path';
 import { lazyValueTable, valueTable } from './dta-parser';
 import { formatNumber, formatSections } from './excel-number-format';
+import type { ProjectFiles } from './project-files';
 import { cellObject, valueCell, valueWorkbook } from './xlsx-parser';
 import { parseCsv, scanCsv } from './csv-parser';
 import { flattenDta, flattenJson, flattenTable, flattenWorkbook, flattenYaml, hasPlaces, keyName, onEagerRead, readTablesEagerly, readValues, resolveValue, setRecentTermCells, setWorkbookValues, type EagerReason, type FlatValues, type ValueSet } from './values';
@@ -414,6 +416,102 @@ describe('a document\'s values read again', () => {
     const missing = '---\nvalues: [m.csv, gone.csv]\n---\n';
     const once = readValues(missing, '/p/memo.md', resolver);
     expect(readValues(missing, '/p/memo.md', resolver)).toBe(once);
+  });
+});
+
+describe('the values of documents open together', () => {
+  // As the language server reads them: a file's bytes the same array while
+  // it's unchanged, a reader for each document, and the sets read before
+  const world = (texts: Record<string, string>, { times = {}, project }: { times?: Record<string, number>; project?: ProjectFiles } = {}) => {
+    const bytes: Record<string, Uint8Array> = {}, open: ValueSet[] = [];
+    let commits = 0;
+    const write = (file: string, text: string) => { bytes['/p/' + file] = new TextEncoder().encode(text); };
+    for (const file in texts) write(file, texts[file]);
+    const read = (file: string, markdown: string) => {
+      const set = readValues(markdown, '/p/' + file, {
+        resolveRelative: (from, to) => resolve(from, '..', to), readFile: file => bytes[file] ?? null, modifiedTime: file => times[file.slice(3)],
+        committedTime: () => { commits++; return undefined; }, project,
+      }, true, open);
+      open.push(set);
+      return set;
+    };
+    return { read, write, times, commits: () => commits };
+  };
+  const naming = (paper: string) => '---\nvalues: ' + paper + '\n---\n';
+
+  test('are one paper\'s set for its sections, under each one\'s own warnings, till one of its files changes', () => {
+    const { read, write } = world({ 'a.md': naming('m.json'), 'b.md': naming('[m.json, n.json]'), 'm.json': '{"age": 1}', 'n.json': '{"sex": 2}' });
+    const paper = read('a.md', naming('m.json')), one = read('s1.md', naming('a.md')), other = read('t1.md', naming('b.md'));
+    // Read between them, one of another paper with the same file
+    const two = read('s2.md', '---\nvalues: a.md\nvalue-digits: 1\n---\n');
+    expect(one.values).toBe(paper.values);
+    expect(two.values).toBe(paper.values);
+    expect(other.values).not.toBe(paper.values);
+    expect(read('t2.md', naming('b.md')).values).toBe(other.values);
+    expect(one.warnings).toEqual([]);
+    expect(two.warnings).toEqual(['value-digits is ignored here, as a.md gives the settings. Set it there.']);
+    write('m.json', '{"age": 3}');
+    const after = read('s1.md', naming('a.md'));
+    expect(after.values.get('age')).toEqual({ kind: 'number', text: '3' });
+    expect(one.values.get('age')).toEqual({ kind: 'number', text: '1' });
+    expect(read('s2.md', naming('a.md')).values).toBe(after.values);
+    // The paper's own settings too
+    write('a.md', naming('m.json digits=2'));
+    expect(read('s1.md', naming('a.md')).values).not.toBe(after.values);
+  });
+
+  test('are each document\'s own where one may not show a file the other may', () => {
+    const { read } = world({ 'a.md': naming('m.json'), 'm.json': '{"age": 1}' }, { project: { hint: 'Add it.', has: (path, paper) => !path.endsWith('m.json') || paper === '/p/s1.md' } });
+    expect(read('s1.md', naming('a.md')).values.has('age')).toBe(true);
+    const kept = read('s2.md', naming('a.md'));
+    expect(kept.values.has('age')).toBe(false);
+    expect(kept.warnings).toEqual(['In a.md: Values file m.json is outside the project, so it wasn\'t read. Add it.']);
+  });
+
+  test('are each document\'s own where git says which of a file and its script is later, as a commit changes no time', () => {
+    const paper = naming('m.json from=run.R');
+    const { read, times, commits } = world({ 'a.md': paper, 'm.json': '{"age": 1}' }, { times: { 'm.json': 2, 'run.R': 1 } });
+    const one = read('s1.md', naming('a.md'));
+    expect(read('s2.md', naming('a.md')).values).toBe(one.values);
+    expect(commits()).toBe(0);
+    times['run.R'] = 3;
+    const stale = read('s1.md', naming('a.md'));
+    expect([...stale.stale.keys()]).toEqual(['/p/m.json']);
+    expect(read('s2.md', naming('a.md')).values).not.toBe(stale.values);
+    expect(commits()).toBe(2);
+  });
+
+  test('are held by their documents alone, not as the last read', () => {
+    const bytes = new TextEncoder().encode('{"age": 1}'), text = naming('m.json');
+    const resolver = { resolveRelative: (from: string, to: string) => resolve(from, '..', to), readFile: () => bytes };
+    const set = readValues(text, '/p/a.md', resolver, true, []);
+    expect(readValues(text, '/p/a.md', resolver, true, [set])).toBe(set);
+    expect(readValues(text, '/p/a.md', resolver)).not.toBe(set);
+  });
+
+  test('are read of a file listed under several prefixes as of so many files, each with a tree of its own', () => {
+    // Whose tree holds what a key given twice was last found to give, which
+    // one tree compared with itself lost, and threw
+    const text = '{"a.b": 2, "b": 1, "a.b": {"c": 3, "c": 1}}';
+    const markdown = (files: string[]) => naming('[' + ['b', '', 'b.a', 'a.b'].map((prefix, i) => files[i] + (prefix && ' prefix=' + prefix)).join(', ') + ']');
+    const names = ['m0.json', 'm1.json', 'm2.json', 'm3.json'];
+    const one = world({ 'm.json': text }).read('a.md', markdown(names.map(() => 'm.json')));
+    const apart = world(Object.fromEntries(names.map(name => [name, text]))).read('a.md', markdown(names));
+    expect([...one.values]).toEqual([...apart.values]);
+    expect([...one.conflicts.keys()]).toEqual([...apart.conflicts.keys()]);
+    expect(one.conflicts.size).toBeGreaterThan(0);
+  });
+
+  test('look for a missing key among one list of a paper\'s keys', () => {
+    const { read } = world({ 'a.md': naming('m.json'), 'm.json': JSON.stringify(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['key' + i, i]))) });
+    let listed = 0;
+    for (let i = 0; i < 5; i++) {
+      const set = read('s' + i + '.md', naming('a.md')), keys = set.values.keys;
+      set.values.keys = function () { listed++; return keys.call(this); };
+      expect(resolveValue(set, 'kei12', {}).warnings[0]).toContain('Did you mean');
+      set.values.keys = keys;
+    }
+    expect(listed).toBe(1);
   });
 });
 

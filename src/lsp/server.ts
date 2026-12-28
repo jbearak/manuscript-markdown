@@ -1,10 +1,10 @@
-import { existsSync, promises as fsp, statSync } from 'fs';
+import { existsSync, promises as fsp, statSync, type Stats } from 'fs';
 import * as path from 'path';
 import { extractFootnoteDefinitions } from '../md-to-docx-parse';
 import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
-import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, OUTSIDE_PROJECT, preprocessEmbeds, type LineOrigin } from '../embed-preprocess';
+import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, OUTSIDE_PROJECT, preprocessEmbeds, type EmbedResolver, type LineOrigin } from '../embed-preprocess';
 import { createEmbedFileCache } from '../embed-file-cache';
 import { ADD_TO_WORKSPACE, inPapers, projectFiles } from '../project-files';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
@@ -1122,6 +1122,25 @@ function validateTableNumbers(doc: TextDocument): Diagnostic[] {
 	return diagnostics;
 }
 
+/** A file's version, by which what was read of it is kept: its size and
+ *  times, of which its change time tells one written with an older one's time */
+const versionOf = ({ size, mtimeMs, ctimeMs, ino }: Stats): string => [size, mtimeMs, ctimeMs, ino].join(' ');
+
+/** What the open documents keep of the file at `file`, by each one's files,
+ *  where it's of the version there now */
+function keptOf<T extends { version: string }>(files: Iterable<Map<string, T> | undefined>, file: string, version: string): T | undefined {
+	for (const kept of files) {
+		const known = kept?.get(file);
+		if (known?.version === version) return known;
+	}
+}
+
+type WorkbookNames = ReturnType<typeof import('../xlsx-parser').workbookNames>;
+/** The names of each workbook a document embeds, by its path, and what
+ *  reading it was charged, as each pause in typing checks its embeds: let
+ *  go with the document, as valueSets' files are */
+const workbookNamesOf = new WeakMap<TextDocument, Map<string, { version: string; names: WorkbookNames; input: number }>>();
+
 async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const version = doc.version;
 	const text = doc.getText();
@@ -1136,8 +1155,9 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	const input = { left: MAX_DOCUMENT_EMBED_INPUT, read: new Set<string>() };
 	// What the check uses of each: its sheets' names and its named ranges,
 	// or why it couldn't be read
-	type WorkbookNames = ReturnType<typeof import('../xlsx-parser').workbookNames> | Error;
-	const workbooks = new Map<string, WorkbookNames>();
+	const workbooks = new Map<string, WorkbookNames | Error>();
+	let names = workbookNamesOf.get(doc);
+	if (!names) workbookNamesOf.set(doc, names = new Map());
 	const rdsFiles = new Map<string, ReturnType<typeof rdsTables>>();
 
 	for (const { directive, line, source, startCol } of documentEmbeds(text)) {
@@ -1183,12 +1203,21 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 						const { readWorkbook, workbookNames, sheetIndex } = require('../xlsx-parser') as typeof import('../xlsx-parser');
 						let book = workbooks.get(absPath);
 						if (!book) {
-							try {
+							const now = versionOf(stat);
+							const kept = keptOf(documents.all().map(open => workbookNamesOf.get(open)), absPath, now);
+							// Unless too little is left to read it, which is then said
+							if (kept && kept.input <= input.left) {
+								input.left -= kept.input;
+								names.set(absPath, kept);
+								book = kept.names;
+							} else try {
+								const { left } = input;
 								// Read no more than is left, as the file can grow after its stat
 								const data = readRegularFileSync(absPath, Math.min(MAX_EMBED_FILE_BYTES, input.left));
 								// Its sheets' names and the names it defines, which is all
 								// it's checked by, with none of its cells read
 								book = workbookNames(readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), input));
+								names.set(absPath, { version: now, names: book, input: left - input.left });
 							} catch (e) {
 								book = e instanceof Error ? e : new Error(String(e));
 							}
@@ -1307,6 +1336,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 	}
 
 	if (changedSince(doc, version)) return;
+	for (const file of names.keys()) if (!workbooks.has(file)) names.delete(file);
 	embedDiagnostics.set(doc.uri, diagnostics);
 	publishDiagnostics(doc.uri);
 }
@@ -1408,14 +1438,34 @@ function validateBibKeys(doc: TextDocument): void {
 // change the client's watcher reports, or one to a file it doesn't watch,
 // as one outside the workspace, which its time of change shows. Each read
 // is of the files as they are on disk now, through a reader of its own,
-// as a shared one keeps a file's bytes for a time without checking.
+// as a shared one keeps a file's bytes for a time without checking; but
+// one an open document's set was read from, and that hasn't changed since,
+// gives its bytes again (see readValuesFile), by which what's made of them
+// is shared too, as a paper's sections would each keep its results
+// otherwise. All that's shared is held by valueSets alone, so it goes with
+// the last document that uses it.
 /** The documents showing a stale value, each with its next check (see
  *  valuesFor), cancelled when it closes or the server stops */
 const staleRecheck = new Map<string, ReturnType<typeof setTimeout>>();
 /** Each such document's next wait, from 30 s, doubled to 5 min while the
  *  warning stays, as a large file is read again each time */
 const staleWait = new Map<string, number>();
-const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[]; at: number }>();
+const valueSets = new Map<string, { frontmatter: string; looks: boolean; set: ValueSet; changed: number[]; at: number; files: ReadFiles }>();
+/** The files a set was read from, by their paths, each as it was then */
+type ReadFiles = Map<string, { version: string; bytes: Uint8Array }>;
+
+/** Reads a values file for a set, noting it in `files`: by `readFile`, or as
+ *  an open document's set has it. Not Markdown, whose text may be an editor's. */
+function readValuesFile(readFile: EmbedResolver['readFile'], files: ReadFiles, file: string, maxBytes = Infinity, target?: string): Uint8Array | null {
+	let version: string | undefined;
+	// Before it's read, so one that changes as it's read is read again
+	if (!MARKDOWN_FILE_RE.test(file)) try { version = versionOf(statSync(file)); } catch { /* as readFile finds */ }
+	const kept = version && keptOf([files, ...[...valueSets.values()].map(entry => entry.files)], file, version);
+	// One larger than this read may be is refused by readFile
+	const bytes = kept && kept.bytes.byteLength <= maxBytes ? kept.bytes : readFile(file, maxBytes, target);
+	if (version && bytes) files.set(file, { version, bytes });
+	return bytes;
+}
 
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
@@ -1501,7 +1551,9 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: bo
 	const ownerText = owner === doc ? text : owner.getText();
 	const ownerPath = uriToFsPath(owner.uri) ?? undefined;
 	const range = frontmatterRange(ownerText);
-	const resolver = inPapers(createEmbedFileCache({ rdsJson, project, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() }).resolver, ...papersOf(owner));
+	const reader = createEmbedFileCache({ rdsJson, project, openMarkdown: file => documents.get(fsPathToUri(file))?.getText() }).resolver;
+	const files: ReadFiles = new Map();
+	const resolver = inPapers({ ...reader, readFile: (...file: Parameters<typeof reader.readFile>) => readValuesFile(reader.readFile, files, ...file) }, ...papersOf(owner));
 	// With the frontmatter of the paper it names, if any, whose unsaved
 	// edits count
 	const naming = ownerPath ? paperOf(ownerText, ownerPath, resolver) : undefined;
@@ -1525,8 +1577,8 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: bo
 			return { set: cached.set, listed: !discovering || cached.set.files.length > 0, own: owner === doc };
 		}
 	}
-	const set = readValues(ownerText, ownerPath, ownerPath ? resolver : undefined, looks || usesVar(ownerText));
-	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now() });
+	const set = readValues(ownerText, ownerPath, ownerPath ? resolver : undefined, looks || usesVar(ownerText), [...valueSets.values()].map(entry => entry.set));
+	valueSets.set(cacheKey, { frontmatter, looks, set, changed: changeTimes([...set.files, ...set.dependencies], ownerPath), at: Date.now(), files });
 	recheckStale(doc.uri, set);
 	return { set, listed: !discovering || set.files.length > 0, own: owner === doc };
 }
@@ -1537,6 +1589,8 @@ function valuesFileChanged(file: string | null | undefined, addedOrDeleted: bool
 	if (!file) return;
 	// Or one a document embeds
 	let dropped = rdsEmbeds.invalidate(file);
+	// Whatever its times say, as a drive can keep them to the second
+	for (const doc of documents.all()) workbookNamesOf.get(doc)?.delete(file);
 	for (const [owner, entry] of valueSets) {
 		// One made or deleted may be one a document couldn't find, or can no more
 		if (!addedOrDeleted && !entry.set.files.includes(file) && !entry.set.dependencies.includes(file)) continue;
