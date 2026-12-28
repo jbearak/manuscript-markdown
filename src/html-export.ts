@@ -14,10 +14,13 @@
 //   VS Code's preview has KaTeX of its own.
 // - It runs no script: a Content-Security-Policy refuses any that raw HTML in
 //   the Markdown brings, which can come from someone else's Word file.
+//   So the way back from a figure, a table or a note is links and CSS alone (see
+//   returnLinks).
 
-import { Markdown, type StateBlock, type StateCore, type StateInline, type Token } from './markdown';
+import { Markdown, Token, type StateBlock, type StateCore, type StateInline } from './markdown';
 import { basename, dirname, extname, posix, resolve, win32 } from 'path';
 import { getDefaultColorScheme } from './alert-colors';
+import { crossRefLabel } from './citation-syntax';
 import { restoreCriticLineBreaks } from './critic-markup';
 import { splitCriticMarkupInMath } from './critic-math';
 import type { EmbedResolver } from './embed-preprocess';
@@ -393,6 +396,65 @@ function headingId(inline: Token, taken: Set<string>): string {
   return id;
 }
 
+/** Gives each link to a figure, a table or a note a place of its own to go to
+ *  there, with a link back to that one, which the page's CSS shows only while
+ *  that place is where the page is (`:target`), so that a reader gets back to
+ *  the one they followed, of any number, without a script. `ids` are those
+ *  the page has. */
+function returnLinks(tokens: Token[], ids: Set<string>): void {
+  const unique = (id: string) => {
+    while (ids.has(id)) id += '-';
+    ids.add(id);
+    return id;
+  };
+  // The links back at each figure's or table's label, whose first its links go to
+  const captioned = new Map<string, { inline: Token; places: Token[] }>();
+  const notes = new Map<string, { references: string[]; places: Token[] }>();
+  tokens.forEach((token, i) => {
+    const label = token.type === 'paragraph_open' ? token.attrGet('id') : undefined;
+    if (label && !captioned.has(label)) captioned.set(label, { inline: tokens[i + 1], places: [] });
+    if (token.type === 'manuscript_footnote_open') notes.set(token.meta.label, { references: [], places: [] });
+  });
+  // A place for the link `reference`, whose ID is there already for a note's
+  const placeFor = (places: Token[], label: string, reference?: string): { id: string; reference: string } => {
+    const n = places.length + 1;
+    const place = new Token('html_return', '', 0);
+    place.meta = { id: unique(label + '-from-' + n), reference: reference ?? unique(label + '-ref-' + n) };
+    places.push(place);
+    return place.meta;
+  };
+  for (const { children } of tokens) {
+    for (const child of children ?? []) {
+      if (child.type === 'footnote_ref') {
+        const note = child.meta?.number === undefined ? undefined : notes.get(child.meta.label);
+        if (!note) continue;
+        note.references.push(child.meta.id);
+        // One in a link's text is no link
+        if (!child.meta.inLink) child.meta = { ...child.meta, place: placeFor(note.places, 'mm-fn-' + child.meta.label, child.meta.id).id };
+        continue;
+      }
+      const href = child.type === 'link_open' ? child.attrGet('href') : undefined;
+      const label = href?.startsWith('#') ? href.slice(1)
+        : child.type === 'manuscript_cross_reference' && child.meta?.shown !== undefined ? crossRefLabel(child.meta.key) : undefined;
+      const target = label === undefined ? undefined : captioned.get(label);
+      if (!target) continue;
+      const { id, reference } = placeFor(target.places, label!);
+      if (href) {
+        child.attrSet('href', '#' + id);
+        child.attrSet('id', reference);
+      } else child.meta = { ...child.meta, id: reference, place: id };
+    }
+  }
+  for (const { inline, places } of captioned.values()) if (places.length) inline.children = [...places, ...inline.children!];
+  for (const token of tokens) {
+    if (token.type !== 'manuscript_footnote_open' && token.type !== 'manuscript_footnote_close') continue;
+    const { references, places } = notes.get(token.meta.label)!;
+    // Without those in comments, which the page hasn't
+    if (references.length) token.meta = { ...token.meta, references };
+    if (token.type === 'manuscript_footnote_close') token.children = places;
+  }
+}
+
 /** The preview's tokens as the page has them, the last of the core rules */
 function pageRule(state: StateCore): void {
   const kept: Token[] = [];
@@ -416,6 +478,7 @@ function pageRule(state: StateCore): void {
     }
     kept.push(token);
   }
+  returnLinks(kept, ids);
   state.tokens = kept;
 }
 
@@ -465,6 +528,25 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
   rules.manuscript_value = (tokens, idx, ...rest) => {
     const { shown } = tokens[idx].meta;
     return shown === undefined ? valueHtml(tokens, idx, ...rest) : escapeHtmlText(shown);
+  };
+  const crossReferenceHtml = rules.manuscript_cross_reference!;
+  rules.manuscript_cross_reference = (tokens, idx, ...rest) => {
+    const { id, place, shown } = tokens[idx].meta ?? {};
+    return id === undefined ? crossReferenceHtml(tokens, idx, ...rest)
+      : '<a id="' + escapeHtmlText(id) + '" href="#' + escapeHtmlText(place) + '" class="manuscript-markdown-cross-reference">' + escapeHtmlText(shown) + '</a>';
+  };
+  // Hidden by its attribute too, for a reader that drops the page's CSS
+  const returnHtml = (tokens: Token[], idx: number) => '<span class="return" id="' + escapeHtmlText(tokens[idx].meta.id) + '"><a hidden href="#' + escapeHtmlText(tokens[idx].meta.reference)
+    + '" title="Back to where you were in the text">\u21A9\uFE0E Back</a></span>';
+  rules.html_return = returnHtml;
+  // A \u21A9 for each of its references, where the preview's script has a choice of them
+  rules.manuscript_footnote_close = (tokens, idx) => {
+    const { children, meta } = tokens[idx];
+    const { references } = meta as { references: string[] };
+    return '</div>' + children!.map((_, k) => returnHtml(children!, k)).join('') + '<span class="backrefs">' + references.map((id, k) => {
+      const title = references.length > 1 ? 'Back to reference ' + (k + 1) : 'Back to its reference';
+      return '<a class="manuscript-markdown-footnote-backref" href="#' + escapeHtmlText(id) + '" title="' + title + '" aria-label="' + title + '">\u21A9\uFE0E' + (k ? '<sup>' + (k + 1) + '</sup>' : '') + '</a>';
+    }).join(' ') + '</span></div>\n';
   };
   rules.manuscript_page_break = () => '<span class="page-break"></span>';
   rules.table_open = (tokens, idx, renderOptions, _env, self) => '<div class="table">' + self.renderToken(tokens, idx, renderOptions);

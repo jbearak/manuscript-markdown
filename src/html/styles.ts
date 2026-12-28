@@ -66,10 +66,21 @@ ${Object.entries(HIGHLIGHTS).map(([name, color]) => '.manuscript-markdown-highli
 .manuscript-markdown-footnotes-rule { width: 33%; margin: 0 0 1em; }
 .manuscript-markdown-footnote { display: flex; gap: 0.5em; margin-top: 0.4em; }
 .manuscript-markdown-footnote-backref { flex: none; min-width: 1.5em; text-align: right; }
-.manuscript-markdown-footnote-backref-arrow { align-self: flex-end; min-width: 0; margin-bottom: 1em; }
+.backrefs { align-self: flex-end; max-width: 30%; margin-bottom: 1em; }
+.backrefs a { min-width: 0; }
+.backrefs sup { line-height: 0; }
 .manuscript-markdown-footnote-body { flex: 1; min-width: 0; }
 .manuscript-markdown-footnote-body > :first-child { margin-top: 0; }
 :target { scroll-margin-top: 1em; background: #fff6d6; }
+/* Where a link to a figure, a table or a note goes: its top, or its
+   caption's, which is marked as if the page were at it, with a link back in the window's corner,
+   in reach however long the table is */
+figure, .manuscript-markdown-table-caption, .manuscript-markdown-footnote { position: relative; }
+.return { position: absolute; top: 0; left: 0; }
+:has(> .return:target) { background: #fff6d6; }
+.return:target > a { display: block; position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 1; padding: 0.4em 0.9em; font: 1rem/1.4 ${FONT_STACKS['sans-serif']}; text-decoration: none; background: #fff; border: 1px solid var(--rule); border-radius: 2em; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
+/* Back in the text, with what's before it in view */
+a[href]:target, .manuscript-markdown-footnote-ref:target { scroll-margin-top: 40vh; }
 .page-break { display: block; break-after: page; }
 .manuscript-mermaid { margin: 1.2em 0; overflow-x: auto; }
 .manuscript-mermaid svg { height: auto; }
@@ -92,6 +103,7 @@ math { font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", math; 
 @media print {
   @page { margin: 1in; }
   main { max-width: none; padding: 0; }
+  .return:target > a { display: none; }
   body { font-size: 11pt; }
   figure, .equation, tr { break-inside: avoid; }
   h1, h2, h3, h4, h5, h6 { break-after: avoid; }

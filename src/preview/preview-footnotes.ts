@@ -266,9 +266,10 @@ function renderReference(token: Token): string {
     return '<span class="mm-missing-value" title="' + escapeHtml('No note is defined as ' + written) + '">' + escapeHtml(written) + '</span>';
   }
   // In a link's text, no link in it, which would end that one; the
-  // script still shows and goes to the note from it
+  // script still shows and goes to the note from it. HTML export's goes to
+  // a place of its own in the note (see returnLinks in html-export.ts).
   const number = escapeHtml(meta.number);
-  const inner = meta.inLink ? number : '<a href="#' + noteId(meta.label) + '">' + number + '</a>';
+  const inner = meta.inLink ? number : '<a href="#' + (meta.place ?? noteId(meta.label)) + '">' + number + '</a>';
   return '<sup class="manuscript-markdown-footnote-ref" id="' + meta.id + '" data-footnote="' + noteId(meta.label) + '">' + inner + '</sup>';
 }
 
