@@ -1,7 +1,7 @@
 // Export to Markdown, as the extension runs it, over a .bib file the .docx
 // names but no .md beside it does.
 import { afterAll, expect, mock, test } from 'bun:test';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -43,23 +43,40 @@ mock.module('vscode', () => {
 
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
-// Which wrote over it, as only the .bib named as the .docx is was read
-test.each([['and no paper.bib', undefined], ['and a paper.bib', '@misc{other, title = {Other}}\n']])('merges into the .bib file the document names, with no paper.md %s', async (_name, beside) => {
+const docxOf = async (bibtex: string) => {
   const { activate } = await import('./extension');
   const { convertMdToDocx } = await import('./md-to-docx');
   if (commands.size === 0) {
     activate({ subscriptions: [], globalStorageUri: file(at('storage')), workspaceState: { get() {} }, extension: { id: 'x.y' }, asAbsolutePath: (path: string) => path } as never);
   }
-  const cited = '@misc{cited, title = {Cited}}\n';
-  const { docx } = await convertMdToDocx('---\nbibliography: refs.bib\n---\n\nText [@cited].\n', { bibtex: cited });
+  const { docx } = await convertMdToDocx('---\nbibliography: refs.bib\n---\n\nText [@cited].\n', { bibtex });
+  for (const name of ['paper.md', 'paper.bib', 'refs.bib']) rmSync(at(name), { force: true });
   writeFileSync(at('paper.docx'), docx);
-  rmSync(at('paper.md'), { force: true });
+};
+const run = () => commands.get('manuscript-markdown.convertDocx')!(file(at('paper.docx')));
+
+// Which wrote over it, as only the .bib named as the .docx is was read
+test.each([['and no paper.bib', undefined], ['and a paper.bib', '@misc{other, title = {Other}}\n']])('merges into the .bib file the document names, with no paper.md %s', async (_name, beside) => {
+  const cited = '@string{jj = "My Journal"}\n@article{cited, title = {Cited}, journal = jj}\n';
+  await docxOf(cited);
   if (beside) writeFileSync(at('paper.bib'), beside);
   // With a byte order mark, which stays
   const refs = '\uFEFF% mine\n@misc{mine, title = {Mine}}\n';
   writeFileSync(at('refs.bib'), refs);
-  await commands.get('manuscript-markdown.convertDocx')!(file(at('paper.docx')));
+  await run();
   expect(errors).toEqual([]);
   expect(readFileSync(at('refs.bib'), 'utf8')).toBe(refs + '\n' + cited);
   if (beside) expect(readFileSync(at('paper.bib'), 'utf8')).toBe(beside);
+});
+
+// Which wrote it again with U+FFFD for each letter it couldn't read
+test.each([['it names', 'refs.bib'], ['named as it is', 'paper.bib']])('stops before it writes anything over a .bib file that isn\'t UTF-8, %s', async (_name, name) => {
+  await docxOf('@misc{cited, title = {Cited}}\n');
+  const bytes = Buffer.from('% Bibliothèque\n@misc{mine, title = {Mine}}\n', 'latin1');
+  writeFileSync(at(name), bytes);
+  errors.length = 0;
+  await run();
+  expect(errors.join()).toContain(at(name) + ' is not UTF-8');
+  expect(readFileSync(at(name)).equals(bytes)).toBe(true);
+  expect(existsSync(at('paper.md'))).toBe(false);
 });

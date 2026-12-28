@@ -644,7 +644,7 @@ describe('BibTeX merge into a file someone edits', () => {
    *  runs of white space, or a macro's name or a concatenation as such */
   const said = (raw: string) => new Map(readAsFields(raw).map(({ name, value, written }) => [name.toLowerCase(),
     !/^[{"0-9]/.test(written) || written.includes('jan # ') ? 'as is ' + written
-      : (/^"\s*\{/.test(written) ? 'quoted ' : '') + (name.toLowerCase() === 'doi' ? value : name.toLowerCase() === 'note' ? value.replace(/\r\n?/g, '\n').replace(/ +/g, ' ') : value.replace(/\s+/g, ' ')).trim()]));
+      : (name.toLowerCase() === 'doi' ? value.replace(/\r\n?/g, '\n') : name.toLowerCase() === 'note' ? value.replace(/\r\n?/g, '\n').replace(/ +/g, ' ') : value.replace(/\s+/g, ' ')).trim()]));
   const readAsFields = (raw: string) => {
     const body = raw.slice(raw.indexOf(',') + 1, -1);
     return readBibtexFields(body).map(field => ({ ...field, written: extractRawField(raw, field.name)!.trim().replace(/^[^=]*= /, '').slice(0, -1) }));
@@ -690,8 +690,15 @@ describe('BibTeX merge into a file someone edits', () => {
           return true;
         }
 
+        /** Whether the file's entry says all the document's does */
+        const says = (readKey: string) => {
+          if (!before.raw.has(readKey) || !given.raw.has(readKey)) return false;
+          const own = said(before.raw.get(readKey)!);
+          return before.parsed.get(readKey)!.type === given.parsed.get(readKey)!.type && [...said(given.raw.get(readKey)!)].every(([field, value]) => own.get(field) === value);
+        };
+
         for (const readKey of new Set([...before.parsed.keys(), ...given.parsed.keys()])) {
-          const own = before.parsed.get(readKey), theirs = given.parsed.get(readKey);
+          const own = before.parsed.get(readKey), theirs = says(readKey) ? undefined : given.parsed.get(readKey);
           const expected = own && theirs ? { ...theirs, fields: new Map([...own.fields, ...theirs.fields]), texFields: new Map([...own.texFields!, ...theirs.texFields!]) } : (theirs ?? own)!;
           const read = after.parsed.get(readKey);
           if (!read || JSON.stringify(shown(read)) !== JSON.stringify(shown(expected))) fail(readKey + ' reads otherwise');
@@ -706,8 +713,7 @@ describe('BibTeX merge into a file someone edits', () => {
           at = range.end;
           const written = existing.slice(range.start, range.end);
           const theirs = lasts.get(range.key) === range ? given.raw.get(range.key) : undefined;
-          const own = said(written);
-          const same = theirs === undefined || before.parsed.get(range.key)!.type === given.parsed.get(range.key)!.type && [...said(theirs)].every(([field, value]) => own.get(field) === value);
+          const same = theirs === undefined || says(range.key);
           if (!same) changed++;
           else if (theirs !== undefined) kept++;
           expected += same ? written : after.raw.get(range.key)!;
@@ -734,4 +740,54 @@ describe('BibTeX merge into a file someone edits', () => {
     // Of each kind, many
     expect(Math.min(changed, addedTo, kept, open)).toBeGreaterThan(100);
   }, 60000);
+
+  /**
+   * With @string declarations in both files, which declare the same names,
+   * again and by each other, and use some neither declares: each entry's
+   * value, as BibTeX reads it, is the document's where it's new or written
+   * otherwise there, and as it was where it isn't.
+   */
+  it('changes the value of no macro in any entry', () => {
+    const name = fc.constantFrom('p', 'q', 'r', 'Q', 'jan');
+    const value = fc.array(fc.oneof(name, fc.constantFrom('"x"', '{y}', '"x"', '2020')), { minLength: 1, maxLength: 3 }).map(parts => parts.join(' # '));
+    const file = fc.array(fc.oneof(
+      fc.tuple(name, value).map(([n, v]) => '@string{' + n + ' = ' + v + '}\n'),
+      fc.tuple(fc.constantFrom('a', 'b', 'c', 'd'), value).map(([k, v]) => '@misc{' + k + ', note = ' + v + '}\n'),
+    ), { maxLength: 7 }).map(lines => lines.join(''));
+    /** Each entry's value, the last of its key, with a name none declared as <name>, and as it's written */
+    const read = (text: string) => {
+      const macros = new Map<string, string>(), entries = new Map<string, { value: string; written: string }>();
+      for (const [, macro, declared, key, note] of text.matchAll(/@string\{(\w+) = ([^@]*)\}\s*|@misc\{(\w+), note = ([^@]*)\}\s*/g)) {
+        const value = (declared ?? note).split(' # ').map(part => /^["{]/.test(part) ? part.slice(1, -1) : /^\d/.test(part) ? part : macros.get(part.toLowerCase()) ?? '<' + part.toLowerCase() + '>').join('');
+        if (macro) macros.set(macro.toLowerCase(), value);
+        else entries.set(key, { value, written: note });
+      }
+      return { entries, macros };
+    };
+    let brought = 0, writtenOut = 0;
+    fc.assert(
+      fc.property(file, file, (existing, produced) => {
+        if (!existing || !produced) return true;
+        const merged = mergeBibtex(existing, produced);
+        const [before, given, after] = [existing, produced, merged].map(read);
+        let left = false;
+        for (const key of new Set([...before.entries.keys(), ...given.entries.keys()])) {
+          const own = before.entries.get(key), theirs = given.entries.get(key);
+          const expected = !theirs || own?.written === theirs.written ? own! : theirs;
+          // A name the document leaves to the style, and the file declares
+          if (expected === theirs && [...before.macros.keys()].some(macro => theirs.value.includes('<' + macro + '>'))) {
+            left = true;
+            continue;
+          }
+          if (after.entries.get(key)?.value !== expected.value) throw new Error(JSON.stringify([existing, produced, merged]) + ': ' + key + ' is ' + after.entries.get(key)?.value + ', not ' + expected.value);
+          if (expected === theirs && after.entries.get(key)!.written !== theirs.written) writtenOut++;
+        }
+        if (merged.split('@string').length > existing.split('@string').length) brought++;
+        if (!left && mergeBibtex(merged, produced) !== merged) throw new Error(JSON.stringify([existing, produced, merged]) + ' merged again otherwise');
+        return true;
+      }),
+      { numRuns: 5000 }
+    );
+    expect(Math.min(brought, writtenOut)).toBeGreaterThan(50);
+  });
 });

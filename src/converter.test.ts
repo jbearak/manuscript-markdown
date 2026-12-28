@@ -20462,6 +20462,12 @@ describe('convertDocx existingBibtex (post-processing merge)', () => {
     expect(result.warnings).toEqual([]);
   });
 
+  test('brings an entry back to a .bib file with the @string it uses', async () => {
+    const { docx } = await convertMdToDocx('Text [@a].', { bibtex: '@string{jj = "My Journal"}\n\n@article{a, title = {A}, journal = jj}\n' });
+    const result = await convertDocx(docx, 'authorYearTitle', { existingBibtex: '@misc{mine, title = {Mine}}\n' });
+    expect(result.bibtex).toBe('@misc{mine, title = {Mine}}\n\n@string{jj = "My Journal"}\n@article{a, title = {A}, journal = jj}\n');
+  });
+
   test('warns that it changes no entry of a .bib file with one that has no end', async () => {
     const { docx } = await convertMdToDocx('Text [@smith2020].', { bibtex: EXISTING_BIB });
     const existingBibtex = '% mine\n@misc{open, title = {Open}\n';

@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { readRegularFileSync } from './regular-file';
 import { MAX_DOCX_BYTES } from './zip-budget';
-import { MAX_BIBLIOGRAPHY_BYTES } from './bibliography-paths';
+import { MAX_BIBLIOGRAPHY_BYTES, bibliographyTextToMerge } from './bibliography-paths';
 import { parseFrontmatter, normalizeBibPath, normalizeBlockquoteStyle, normalizeColorScheme, type ColorScheme, type BlockquoteStyle } from './frontmatter';
 import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
@@ -16,7 +16,7 @@ import { committedLater } from './git-times';
  *  Missing is none; a file there that can't be read, or is larger than
  *  MAX_BIBLIOGRAPHY_BYTES, is an error, as
  *  before, so a forced import doesn't write over entries it never read */
-export function readBibIfRegular(p: string): string | undefined {
+export function readBibIfRegular(p: string, textOf = (bytes: Buffer): string => bytes.toString('utf8')): string | undefined {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(p);
@@ -24,7 +24,7 @@ export function readBibIfRegular(p: string): string | undefined {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
     throw err;
   }
-  return stat.isFile() ? readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES).toString('utf8') : undefined;
+  return stat.isFile() ? textOf(readRegularFileSync(p, MAX_BIBLIOGRAPHY_BYTES)) : undefined;
 }
 
 function isSymlinkSync(p: string): boolean {
@@ -670,7 +670,7 @@ async function runDocxToMd(options: CliOptions) {
   // Not through a symlink, which writeOutputFile replaces with a regular
   // file: merged into it, the text of whatever the link leads to would be
   // copied, verbatim, into the folder the .docx came in
-  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath);
+  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
   const sections = markdownFileOutput(mdPath);
   const result = await convertDocx(data, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,

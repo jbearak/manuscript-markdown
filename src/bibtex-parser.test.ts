@@ -1003,7 +1003,11 @@ describe('mergeBibtex', () => {
     ['delimiters and white space', 'title = "A  B"', 'title = {A\nB}', true, true],
     ['an accent as TeX or its letter', 'title = {Caf{\\\'e}}', 'title = {Café}', false, true],
     ['a group around the whole of it', 'title = {NASA}', 'title = {{NASA}}', false, true],
-    ['such a group in quotes', 'title = "{NASA}"', 'title = {{NASA}}', false, false],
+    ['quotes and braces around a group', 'title = "{NASA} missions"', 'title = {{NASA} missions}', true, true],
+    ['quotes and braces around a name in a group', 'author = "{NASA}"', 'author = {{NASA}}', true, true],
+    ['quotes and braces around a group that is the whole of it', 'title = "{NASA}"', 'title = {{NASA}}', true, true],
+    ['the line ends in a path', 'file = {a;\r\n  b}', 'file = {a;\n  b}', true, true],
+    ['the line ends in a concatenation', 'note = "a\r\nb" # c', 'note = "a\nb" # c', true, true],
     ['a tie and a tilde in a name', 'author = {Alice~Jones}', 'author = {Alice\\textasciitilde{}Jones}', false, false],
     ['an unescaped ampersand', 'title = {A & B}', 'title = {A \\& B}', false, true],
     ['a macro and its name', 'month = jan', 'month = {jan}', false, false],
@@ -1018,6 +1022,49 @@ describe('mergeBibtex', () => {
     expect(mergeBibtex(existing, produced)).toBe(same ? existing : produced);
     expect(mergeBibtex(existing, produced, undefined, new Set(['k']))).toBe(same ? existing : produced);
     expect(mergeBibtex(existing, produced, undefined, new Set())).toBe(sameGenerated ? existing : produced);
+  });
+
+  // Which brought an entry without the declarations it uses, so BibTeX
+  // dropped the field's text
+  const jj = '@string{jj = "My Journal"}', article = '@article{n, title = {N}, journal = jj}';
+  it.each([
+    ['one it lacks', '@misc{a, title = {A}}\n', jj + '\n' + article, '@misc{a, title = {A}}\n\n' + jj + '\n' + article + '\n'],
+    ['one it lacks, once for two entries', '@misc{a, title = {A}}', jj + '\n' + article + '\n@misc{o, note = JJ}', '@misc{a, title = {A}}\n\n' + jj + '\n' + article + '\n\n@misc{o, note = JJ}'],
+    ['those it uses in turn, and no other', '@misc{a, title = {A}}', '@string{p = "P"}\n@string{no = "No"}\n@string(jj = p # { J})\n' + article,
+      '@misc{a, title = {A}}\n\n@string{p = "P"}\n@string(jj = p # { J})\n' + article],
+    ['one it declares the same', '@string{JJ = {My  Journal}}\n', jj + '\n' + article, '@string{JJ = {My  Journal}}\n\n' + article + '\n'],
+    ['one it declares otherwise', '@string{jj = "Theirs"}\n@misc{a, note = jj}', jj + '\n' + article,
+      '@string{jj = "Theirs"}\n@misc{a, note = jj}\n\n' + article.replace('jj', '"My Journal"')],
+    ['one a style declares, which it uses', '@misc{a, month = jan}', '@string{jan = "Janvier"}\n@misc{n, month = "1 " # jan # " x"}',
+      '@misc{a, month = jan}\n\n@misc{n, month = "1 " # "Janvier" # " x"}'],
+    ['one that uses one it declares otherwise', '@string{p = "Q"}\n@misc{a, note = p}', '@string{p = "P"}\n@string{jj = p # " J"}\n' + article,
+      '@string{p = "Q"}\n@misc{a, note = p}\n\n@string{jj = "P" # " J"}\n' + article],
+    ['one the document declares twice', '@misc{a, title = {A}}', jj + '\n' + article + '\n@string{jj = "Later"}\n@misc{o, note = jj}',
+      '@misc{a, title = {A}}\n\n' + jj + '\n' + article + '\n\n@misc{o, note = "Later"}'],
+    ['one declared again by its own name', '@misc{a, title = {A}}', '@string{jj = "My"}\n@string{jj = jj # " Journal"}\n' + article,
+      '@misc{a, title = {A}}\n\n@string{jj = "My" # " Journal"}\n' + article],
+    ['one for an entry it changes, in its place', '@misc{b, title = {B}}\n@article{n, title = {Old}, note = {Mine}}\n@misc{a, title = {A}}\n', jj + '\n' + article,
+      '@misc{b, title = {B}}\n' + jj + '\n@article{n, title = {N}, journal = jj,\n  note = {Mine}\n}\n@misc{a, title = {A}}\n'],
+    // The author changed the declaration, not the field
+    ['one for a field of an entry it changes, the same but for the declaration', '@string{jj = "New Name"}\n@article{n, title = {Old}, journal = jj}', jj + '\n' + article,
+      '@string{jj = "New Name"}\n' + article],
+    ['one, for a file whose declarations can\'t all be read', '@misc{open, title = {x}\n', jj + '\n' + article, article.replace('jj', '"My Journal"') + '\n\n@misc{open, title = {x}\n'],
+  ])('gives an entry the declarations it uses: %s', (_name, existing, produced, merged) => {
+    expect(mergeBibtex(existing, produced)).toBe(merged);
+    expect(mergeBibtex(merged, produced)).toBe(merged);
+  });
+
+  it('keeps an entry that writes out a macro of the document\'s', () => {
+    const existing = '@misc{n, note = {My Journal, 3}} % mine\n';
+    expect(mergeBibtex(existing, jj + '\n@misc{n, note = jj # ", 3"}')).toBe(existing);
+    expect(mergeBibtex(existing, '@misc{n, note = jj # ", 3"}')).toBe('@misc{n, note = jj # ", 3"} % mine\n');
+  });
+
+  it('gives an entry a declaration that would be endless as text by its name', () => {
+    const doubled = Array.from({ length: 60 }, (_, k) => '@string{m' + (k + 1) + ' = m' + k + ' # m' + k + '}').join('\n');
+    const produced = '@string{m0 = "x"}\n' + doubled + '\n@misc{n, note = m60}';
+    expect(mergeBibtex('@misc{a, note = {A}}', produced)).toBe('@misc{a, note = {A}}\n\n' + produced);
+    expect(mergeBibtex('@misc{a, note = m60}', produced)).toBe('@misc{a, note = m60}\n\n@misc{n, note = m60}');
   });
 
   // Which wrote the file's entries and declarations alone, with one blank

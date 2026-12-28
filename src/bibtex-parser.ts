@@ -1600,7 +1600,7 @@ export function delimitedBibtexValue(text: string, at: number): string | undefin
 
 /** A field readBibtexFields reads, with where its name starts in the body
  *  (`nameStart`) and the index of its value's last character (`end`), its }
- *  or ", or a bare value's last; and its value as BibTeX reads it, each part
+ *  or ", or a bare value's last, and of its last part's (`last`); and its value as BibTeX reads it, each part
  *  of a concatenation, as "a" # b, as written (`parts`), its braces or
  *  quotes too, of which the parser's value is the first */
 interface BibtexFieldRange {
@@ -1609,6 +1609,7 @@ interface BibtexFieldRange {
   braced: boolean;
   nameStart: number;
   end: number;
+  last: number;
   parts: string[];
 }
 
@@ -1670,7 +1671,7 @@ function readBibtexFieldRanges(body: string): BibtexFieldRange[] {
     }
     // A run that starts with a digit is no name, as BibTeX reads none, but
     // its value is read past all the same, so nothing in it reads as a field
-    if (!/[0-9]/.test(name[0])) fields.push({ name, value, braced: body[start] === '{', nameStart: i, end, parts });
+    if (!/[0-9]/.test(name[0])) fields.push({ name, value, braced: body[start] === '{', nameStart: i, end, last, parts });
     i = last + 1;
     // The rest of the run a number starts, as title in 2020title=x, or .1/a
     // in 10.1/a, which BibTeX reads as an error, and no name in, as no
@@ -2501,19 +2502,187 @@ export function spliceFieldsIntoEntry(
  *  has none of that to tell, as it puts every title in {{}} and an accent as
  *  its letter, whether they read the same is all there is to compare. */
 function sameFieldValue(name: string, a: BibtexFieldRange, b: BibtexFieldRange, generated: boolean): boolean {
-  if (a.parts.join('#') === b.parts.join('#')) return true;
+  // The copy of a .bib file in a .docx has LF for its CRLF
+  const [written, other] = [a, b].map(field => field.parts.join('#').replace(/\r\n?/g, '\n'));
+  if (written === other) return true;
   // A macro's name isn't its text, nor a concatenation its first part
-  const isText = (field: BibtexFieldRange) => field.parts.length === 1 && /^[{"0-9]/.test(field.parts[0]);
+  const isText = (field: BibtexFieldRange) => field.parts.length === 1 && !isBibtexMacro(field.parts[0]);
   if (!isText(a) || !isText(b)) return false;
-  // The parser takes a group around the whole value off in braces alone
-  if (a.braced === b.braced || !/^\s*\{/.test(a.value)) {
-    const [x, y] = [a, b].map(field => VERBATIM_BIBTEX_FIELDS.has(name) ? field.value : collapseBibtexWhitespace(name, field.value));
-    if (x === y) return true;
-  }
+  const [x, y] = [a, b].map(field => VERBATIM_BIBTEX_FIELDS.has(name) ? field.value.replace(/\r\n?/g, '\n') : collapseBibtexWhitespace(name, field.value));
+  if (x === y) return true;
   // A pubstate is read as it's written (see BibtexEntry.writtenFields)
   if (!generated || name === 'pubstate' || AUTHOR_FIELDS.has(name) && b.value.includes('\\textasciitilde')) return false;
-  const [x, y] = [a, b].map(field => decodeBibtexFieldValue(name, field.value, field.braced));
-  return x.text === y.text && x.tex === y.tex;
+  const [read, given] = [a, b].map(field => decodeBibtexFieldValue(name, field.value, field.braced));
+  return read.text === given.text && read.tex === given.tex;
+}
+
+/** Whether a part of a field's value (see BibtexFieldRange) is a macro's name */
+function isBibtexMacro(part: string): boolean {
+  return !/^[{"0-9]/.test(part);
+}
+
+/** A macro an @string declares */
+interface BibtexMacro {
+  name: string;
+  start: number;
+  end: number;
+  parts: string[];
+  /** What each macro in its value is there, which BibTeX reads as it reads
+   *  the declaration */
+  uses: Map<string, BibtexMacro>;
+  /** Its value with no macro in it but those no @string declares; undefined
+   *  for one longer than MAX_MACRO_VALUE */
+  value: string[] | undefined;
+}
+
+// Far more than the 20,000 characters BibTeX reads of a field, as a few
+// declarations that each use the last twice make a value of any length
+const MAX_MACRO_VALUE = 100_000;
+
+/** A value's parts with each macro's in place of its name, but for one no
+ *  @string declares; undefined for a value longer than MAX_MACRO_VALUE */
+function withoutMacros(parts: string[], uses: (name: string) => BibtexMacro | undefined): string[] | undefined {
+  const value: string[] = [];
+  let length = 0;
+  for (const part of parts) {
+    const macro = isBibtexMacro(part) ? uses(part.toLowerCase()) : undefined;
+    for (const read of macro ? macro.value ?? [] : [part]) {
+      length += read.length;
+      value.push(read);
+    }
+    if (macro && !macro.value || length > MAX_MACRO_VALUE) return undefined;
+  }
+  return value;
+}
+
+/** The macros a .bib file's @string declarations give, by name, in lower
+ *  case, as BibTeX compares them, and what one is at a place in the file */
+function bibtexMacros(text: string, declarations: ScannedBibtex['strings']) {
+  const byName = new Map<string, BibtexMacro[]>();
+  const at = (name: string, place: number): BibtexMacro | undefined => {
+    const all = byName.get(name) ?? [];
+    let k = all.length - 1;
+    while (k >= 0 && all[k].end > place) k--;
+    return all[k];
+  };
+  for (const { start, end } of declarations) {
+    const header = readEntryHeader(text, start);
+    if (!('type' in header) || header.type.toLowerCase() !== 'string') continue;
+    const [field] = readBibtexFieldRanges(text.slice(header.end, end - 1));
+    if (!field) continue;
+    const name = field.name.toLowerCase();
+    const uses = new Map<string, BibtexMacro>();
+    for (const part of field.parts) {
+      const used = isBibtexMacro(part) ? at(part.toLowerCase(), start) : undefined;
+      if (used) uses.set(part.toLowerCase(), used);
+    }
+    const value = withoutMacros(field.parts, used => uses.get(used));
+    const macro = { name, start, end, parts: field.parts, uses, value };
+    const all = byName.get(name);
+    if (all) all.push(macro);
+    else byName.set(name, [macro]);
+  }
+  return { byName, at };
+}
+
+/** A value of withoutMacros as text, however its parts are written */
+function macroText(value: string[] | undefined): string | undefined {
+  return value?.map(part => isBibtexMacro(part) ? '\0' + part.toLowerCase() + '\0' : /^[{"]/.test(part) ? part.slice(1, -1) : part).join('').replace(/\s+/g, ' ').trim();
+}
+
+/** Gives each entry the merge takes from `produced` the macros it uses, so
+ *  each means there what it does in `produced`: `carry` gives the text of
+ *  the entry with what goes before it. Where the existing file declares a macro the same,
+ *  its declaration serves; where it has none, the produced one goes before
+ *  the entry. Where neither can, as the existing file declares or uses the
+ *  name otherwise, or can't be read whole, the macro's text takes its place. */
+function bibtexMacroCarrier(existing: string, existingResult: ScannedBibtex, produced: string, producedResult: ScannedBibtex, eol: () => string) {
+  const theirs = bibtexMacros(produced, producedResult.strings);
+  let ownRead: ReturnType<typeof bibtexMacros> | undefined;
+  const own = () => ownRead ??= bibtexMacros(existing, existingResult.strings);
+  const brought = new Map<string, BibtexMacro>();
+  // The names of those of them not written yet
+  const pending = new Set<string>();
+  // The names a declaration brought from `produced` could change: those the
+  // existing file uses, declared or not, as a style declares jan, and those
+  // `produced` uses undeclared
+  let taken: Set<string> | undefined;
+  const namesTaken = (): Set<string> => {
+    const names = new Set<string>();
+    const add = (text: string, result: ScannedBibtex, unless: (name: string, place: number) => boolean) => {
+      for (const { start, end } of [...result.ranges, ...result.strings]) {
+        const raw = text.slice(start, end);
+        const header = readEntryHeader(raw, 0);
+        if (!('type' in header) || header.type.toLowerCase() === 'preamble') continue;
+        const body = header.type.toLowerCase() === 'string' ? header.end : entryBodyStart(raw) ?? raw.length;
+        for (const { parts } of readBibtexFieldRanges(raw.slice(body, -1))) {
+          for (const part of parts) if (isBibtexMacro(part) && !unless(part.toLowerCase(), start)) names.add(part.toLowerCase());
+        }
+      }
+    };
+    add(existing, existingResult, () => false);
+    add(produced, producedResult, (name, place) => theirs.at(name, place) !== undefined);
+    return names;
+  };
+
+  /** `raw`, the entry at `start` in `produced`, to go at `place` in the
+   *  existing file, whose entry's fields it takes the place of are `replaced` */
+  const carry = (raw: string, start: number, place: number, replaced?: Map<string, BibtexFieldRange>): string => {
+    const bodyStart = theirs.byName.size > 0 ? entryBodyStart(raw) : undefined;
+    if (bodyStart === undefined) return raw;
+    const before: string[] = [];
+    /** Whether `macro`'s name can stand for it at `place` */
+    const stands = (macro: BibtexMacro): boolean => {
+      if (pending.has(macro.name)) return false;
+      const there = own().at(macro.name, place) ?? brought.get(macro.name);
+      if (there) return there === macro || macroText(there.value) !== undefined && macroText(there.value) === macroText(macro.value);
+      if (!existingResult.rangesTrusted || own().byName.has(macro.name)) return false;
+      taken ??= namesTaken();
+      return !taken.has(macro.name);
+    };
+    const written = (parts: string[], uses: (name: string) => BibtexMacro | undefined): string[] => parts.flatMap(part => {
+      const macro = isBibtexMacro(part) ? uses(part.toLowerCase()) : undefined;
+      return macro && !stands(macro) ? macro.value ?? part : part;
+    });
+    const bring = (macros: BibtexMacro[]) => {
+      const needed: BibtexMacro[] = [];
+      // Before any is written, as one can use another a later one replaces,
+      // which it then has to write out
+      const need = (macro: BibtexMacro) => {
+        if (own().at(macro.name, place) || brought.has(macro.name) || !stands(macro)) return;
+        brought.set(macro.name, macro);
+        pending.add(macro.name);
+        needed.push(macro);
+      };
+      macros.forEach(need);
+      for (const { uses } of needed) uses.forEach(need);
+      for (const { name, start, end, parts, uses } of needed.sort((a, b) => a.start - b.start)) {
+        const value = written(parts, used => uses.get(used));
+        before.push(value.every((part, k) => part === parts[k]) ? produced.slice(start, end) : '@string{' + name + ' = ' + value.join(' # ') + '}');
+        pending.delete(name);
+      }
+    };
+    let out = '', copied = 0;
+    for (const { name, parts, end, last } of readBibtexFieldRanges(raw.slice(bodyStart, -1))) {
+      const macros = parts.filter(isBibtexMacro).map(part => theirs.at(part.toLowerCase(), start)).filter(macro => macro !== undefined);
+      if (macros.length === 0) continue;
+      // A field the existing entry writes the same is as its file declares it
+      if (replaced?.get(name.toLowerCase())?.parts.join('#') === parts.join('#') && macros.every(macro => own().at(macro.name, place))) continue;
+      const value = written(parts, part => theirs.at(part, start));
+      bring(macros);
+      out += raw.slice(copied, bodyStart + end + 1 - parts[0].length) + (value.every((part, k) => part === parts[k]) ? raw.slice(bodyStart + end + 1 - parts[0].length, bodyStart + last + 1) : value.join(' # '));
+      copied = bodyStart + last + 1;
+    }
+    return before.map(declaration => declaration + eol()).join('') + out + raw.slice(copied);
+  };
+  /** Whether BibTeX reads the same in a field of the existing file, at
+   *  `place`, and one of `produced`, at `start`, where a macro is in either */
+  const readsSame = (field: BibtexFieldRange, place: number, given: BibtexFieldRange, start: number): boolean => {
+    if (![...field.parts, ...given.parts].some(isBibtexMacro)) return false;
+    const text = macroText(withoutMacros(field.parts, name => own().at(name, place)));
+    return text !== undefined && text === macroText(withoutMacros(given.parts, name => theirs.at(name, start)));
+  };
+  return { carry, readsSame };
 }
 
 /** Where `text`, what follows a .bib file's last entry, opens something that
@@ -2571,6 +2740,8 @@ function bibtexLeftOpenAt(text: string): number {
  *    place.
  *  - A line may follow the last entry, where the merge wrote it, for BibTeX
  *    to find it.
+ *  - A produced entry comes with the @string declarations it uses (see
+ *    bibtexMacroCarrier).
  *  Citation keys are case-sensitive: `Smith2020` and `smith2020` are treated as
  *  distinct entries, consistent with the case-preserving behavior of parseBibtex.
  *  This is a post-processing step that runs after any restoration layer.
@@ -2589,9 +2760,15 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
   const producedEol = () => (producedEolCache ??= detectBibtexEol(produced));
   const existingResult = reader.scan(existing);
   const producedResult = reader.scan(produced);
+  // The existing file's line end: a lone CR in a file with no line feed,
+  // whose lines end so, as classic Mac OS wrote them, and which
+  // detectBibtexEol, whose callers write LF or CRLF, reads as LF
+  const existingEol = () => existing.includes('\r') && !existing.includes('\n') ? '\r' : detectBibtexEol(existing);
+  const macros = bibtexMacroCarrier(existing, existingResult, produced, producedResult, existingEol);
+  const producedStarts = new Map(producedResult.ranges.map(range => [range.key, range.start]));
 
   /** The text the merge writes for an entry both files have */
-  const mergedEntry = (key: string, existingText: string, producedText: string): string => {
+  const mergedEntry = (key: string, existingText: string, producedText: string, place: number): string => {
     if (producedText === existingText) return existingText;
     // Compared as written: an entry's `fields` would decode every value of
     // it, and of a whole library's entries
@@ -2600,12 +2777,14 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
     const generated = authored !== undefined && !authored.has(key);
     if (existingResult.parsed.get(key)?.type === producedResult.parsed.get(key)?.type && existingFields && producedFields && [...producedFields].every(([name, field]) => {
       const kept = existingFields.get(name);
-      return kept !== undefined && sameFieldValue(name, kept, field, generated);
+      return kept !== undefined && (sameFieldValue(name, kept, field, generated) || macros.readsSame(kept, place, field, producedStarts.get(key)!));
     })) return existingText;
     const missingFields = [...existingFields ?? []].filter(([name]) => !producedFields?.has(name));
 
+    const taken = macros.carry(producedText, producedStarts.get(key)!, place, existingFields);
+
     // No missing fields → emit produced raw text
-    if (missingFields.length === 0) return producedText;
+    if (missingFields.length === 0) return taken;
 
     // Splice missing fields from existing into produced, each at the
     // produced entry's indentation
@@ -2617,7 +2796,7 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
     // Only a newline at the entry's own level counts — one buried in a field
     // value is payload and says nothing about the entry's layout.
     const entryEol = detectEntryEol(producedText) ?? producedEol();
-    return spliceFieldsIntoEntry(producedText, fieldTexts, entryEol);
+    return spliceFieldsIntoEntry(taken, fieldTexts, entryEol);
   };
 
   let out = '';
@@ -2631,7 +2810,7 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
       const producedText = producedResult.raw.get(key);
       if (producedText === undefined || lastStarts.get(key) !== start) continue;
       const existingText = existing.slice(start, end);
-      const text = mergedEntry(key, existingText, producedText);
+      const text = mergedEntry(key, existingText, producedText, start);
       if (text === existingText) continue;
       out += existing.slice(at, start) + text;
       at = end;
@@ -2639,11 +2818,8 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
     }
   }
 
-  const added = [...producedResult.raw].filter(([key]) => !existingResult.raw.has(key)).map(([, text]) => text);
-  // The existing file's line end: a lone CR in a file with no line feed,
-  // whose lines end so, as classic Mac OS wrote them, and which
-  // detectBibtexEol, whose callers write LF or CRLF, reads as LF
-  const existingEol = () => existing.includes('\r') && !existing.includes('\n') ? '\r' : detectBibtexEol(existing);
+  const addedKeys = [...producedResult.raw.keys()].filter(key => !existingResult.raw.has(key));
+  const addedAt = (place: number) => addedKeys.map(key => macros.carry(producedResult.raw.get(key)!, producedStarts.get(key)!, place));
   // The existing file's text between two places, with commas, which open
   // nothing, in place of its declarations, which BibTeX reads whole
   const undeclared = (from: number, to: number): string => {
@@ -2669,7 +2845,7 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
   };
   const ranges = existingResult.ranges;
   const rest = existing.slice(at);
-  if (added.length === 0) {
+  if (addedKeys.length === 0) {
     return out + rest + (replaced && replaced.start === ranges[ranges.length - 1].start
       ? lineAfter(undeclared(ranges.length > 1 ? ranges[ranges.length - 2].end : 0, replaced.start), replaced.text, rest) : '');
   }
@@ -2684,9 +2860,10 @@ export function mergeBibtex(existing: string, produced: string, reader = new Bib
     const sound = Math.max(lastEntry, declared);
     const to = sound || (existing.startsWith('\uFEFF') ? 1 : 0);
     const after = existing.slice(to);
-    return out + existing.slice(at, to) + (sound ? blank : '') + added.join(blank) + (/^[\r\n]/.test(after) ? '' : blank) + after;
+    return out + existing.slice(at, to) + (sound ? blank : '') + addedAt(to).join(blank) + (/^[\r\n]/.test(after) ? '' : blank) + after;
   }
 
+  const added = addedAt(existing.length);
   // Before the file's own ending
   out += rest;
   const body = out.trimEnd();

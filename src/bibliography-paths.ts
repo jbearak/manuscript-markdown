@@ -10,6 +10,19 @@ import { isForeignNetworkPath } from './network-path';
  *  a library of tens of thousands of entries has */
 export const MAX_BIBLIOGRAPHY_BYTES = 64 * 1_048_576;
 
+/** The text of the .bib file at `path`, of these bytes, which import writes
+ *  again, so it stops before it writes anything where the text can't give
+ *  the bytes back: in another encoding, or UTF-16, which can read as UTF-8
+ *  with a NUL in each character. Its byte order mark is kept. */
+export function bibliographyTextToMerge(bytes: Uint8Array, path: string): string {
+  let text: string | undefined;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch { /* Not UTF-8 */ }
+  if (text === undefined || text.includes('\0')) throw new Error(path + ' is not UTF-8, so import can\'t merge into it without damaging its text. Nothing was written. Save it as UTF-8 and import again.');
+  return text;
+}
+
 export function bibliographyCandidatePaths(
   bibliography: string,
   mdDir: string,

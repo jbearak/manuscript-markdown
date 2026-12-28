@@ -67,6 +67,7 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	bibliographyTextToMerge,
 	mayMergeExistingBibliography,
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
@@ -859,7 +860,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// A regular file, as the .md beside a .docx can be a FIFO or
 				// /dev/zero, whose read never ends
 				if (await regularFileExists(existingMdUri.fsPath)) {
-					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity).replace(/^\uFEFF/, '');
+					const existingMarkdown = readDocumentFile(existingMdUri.fsPath, Infinity);
 					const { metadata } = parseFrontmatter(existingMarkdown);
 					if (metadata.bibliography) {
 						const resolved = await readBibliographyFromFrontmatterPath(metadata.bibliography, path.dirname(existingMdUri.fsPath));
@@ -877,7 +878,7 @@ export function activate(context: vscode.ExtensionContext) {
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
 					if (await regularFileExists(existingBibUri.fsPath)) {
-						existingBibtex = readDocumentFile(existingBibUri.fsPath);
+						existingBibtex = readBibliographyToMerge(existingBibUri.fsPath);
 						existingBibPath = existingBibUri.fsPath;
 					}
 				}
@@ -996,7 +997,7 @@ export function activate(context: vscode.ExtensionContext) {
 					&& (existingBibPath === undefined || await canonicalPath(existingBibPath) !== await canonicalPath(bibUri.fsPath));
 				if (mergesAnother) {
 					existingBibPath = bibUri.fsPath;
-					existingBibtex = readDocumentFile(existingBibPath);
+					existingBibtex = readBibliographyToMerge(existingBibPath);
 				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
@@ -1698,7 +1699,7 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return { path: resolved, text: readDocumentFile(resolved) };
+	return { path: resolved, text: readBibliographyToMerge(resolved) };
 }
 
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a
@@ -2180,9 +2181,14 @@ export function deactivate(): Thenable<void> | undefined {
 /** The text of a .bib or .md a document names, or that sits beside it: a
  *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
  *  takes some 40 times its size, and import must not write over entries it
- *  never read. With its byte order mark, which import writes back */
+ *  never read */
 function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
-	return new TextDecoder('utf-8', { ignoreBOM: true }).decode(readRegularFileSync(fsPath, maxBytes));
+	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+}
+
+/** The text of a .bib file import merges into */
+function readBibliographyToMerge(fsPath: string): string {
+	return bibliographyTextToMerge(readRegularFileSync(fsPath, MAX_BIBLIOGRAPHY_BYTES), fsPath);
 }
 
 async function regularFileExists(fsPath: string): Promise<boolean> {
