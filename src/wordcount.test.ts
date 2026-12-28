@@ -618,7 +618,7 @@ Third line`;
 });
 
 describe('WordCountController Resource Cleanup Tests', () => {
-  const host = { openMarkdown: () => undefined };
+  const host = { openMarkdown: () => undefined, forget: () => {} };
   describe('dispose method', () => {
     it('should have a dispose method that cleans up resources', () => {
       // This test verifies the dispose method exists and follows the expected pattern
@@ -829,7 +829,7 @@ describe('WordCountController', () => {
   function setup(options: {
     acceptChanges?: boolean; workspaceValue?: boolean;
     text?: string; languageId?: string; scheme?: string; files?: Record<string, string>; singleFile?: boolean;
-    folder?: ReturnType<typeof folderOf>; project?: ProjectFiles; openMarkdown?(file: string): string | undefined; workspaceFolder?: string;
+    folder?: ReturnType<typeof folderOf>; project?: ProjectFiles; openMarkdown?(file: string): string | undefined; forget?(file: string): void; workspaceFolder?: string;
   } = {}) {
     const vscode = require('vscode');
     let setting = options.acceptChanges ?? false;
@@ -873,7 +873,7 @@ describe('WordCountController', () => {
     const editor = { document, selections: [{ isEmpty: true, text: '' }] };
     vscode.window.activeTextEditor = editor;
     const { WordCountController } = require('./wordcount');
-    const controller = new WordCountController({ project: options.project, openMarkdown: options.openMarkdown ?? (() => undefined) });
+    const controller = new WordCountController({ project: options.project, openMarkdown: options.openMarkdown ?? (() => undefined), forget: options.forget ?? (() => {}) });
     return {
       controller, item, document, editor, at, write, reads, watch, unwatch, updates,
       /** The sections read, and the paper counted with them */
@@ -999,6 +999,44 @@ describe('WordCountController', () => {
     refresh();
     expect(unwatch).toHaveBeenCalledTimes(1);
     controller.dispose();
+  });
+
+  it.skipIf(process.platform === 'win32')('has the preview read a section outside the workspace again, as only the count watches it', async () => {
+    const folder = folderOf({ 'one.md': 'One.', 'two.md': 'Two.' });
+    const { at } = folder;
+    symlinkSync(at('one.md'), at('link.md'));
+    const forgotten: string[] = [];
+    const taken = () => forgotten.splice(0).sort();
+    const { controller, editor, changeFile, refresh, idle } = setup({
+      text: '<!-- include: link.md -->\n<!-- include: two.md -->', folder, singleFile: true, forget: file => forgotten.push(file),
+    });
+    try {
+      // Changed before it was watched, for all it knows
+      await idle();
+      expect(taken()).toEqual([at('link.md'), at('two.md')]);
+      changeFile(at('one.md'));
+      expect(taken()).toEqual([at('link.md')]);
+      changeFile(at('two.md'));
+      expect(taken()).toEqual([at('two.md')]);
+      changeFile(at('other.md'));
+      expect(taken()).toEqual([]);
+      // One in the workspace is told of by where it is, not by its link
+      controller.sectionChanged(at('one.md'), true);
+      expect(taken()).toEqual([at('link.md')]);
+      // Not an unsaved edit, which the preview takes from the editor
+      controller.sectionChanged(at('one.md'));
+      expect(taken()).toEqual([]);
+      // Or while another file was in front
+      const vscode = require('vscode');
+      vscode.window.activeTextEditor = undefined;
+      refresh();
+      vscode.window.activeTextEditor = editor;
+      refresh();
+      await idle();
+      expect(taken()).toEqual([at('link.md'), at('two.md')]);
+    } finally {
+      controller.dispose();
+    }
   });
 
   const switchCases = process.platform === 'win32' ? ['standalone file'] : ['standalone file', 'workspace symlink'];
@@ -1461,25 +1499,22 @@ describe('WordCountController', () => {
       }
     });
 
-    it.skipIf(process.platform === 'win32')('counts a linked section once its file is back, missing as it was looked at', async () => {
-      for (const isReading of [false, true]) {
-        const { at, write, hold, reads, until, start } = open({ 'a.md': 'Two words.' });
-        symlinkSync(at('far.md'), at('link.md'));
-        const letGo = isReading ? hold() : () => {};
-        const { controller, item, idle } = start(['link.md', 'a.md']);
-        try {
-          if (isReading) await until(() => reads().includes('a.md'));
-          else await idle();
-          write('far.md', 'Back again now.');
-          controller.sectionChanged(at('far.md'));
-          letGo();
-          await idle();
-          await Bun.sleep(550);
-          await idle();
-          expect(item.text).toBe('$(book) 5 words');
-        } finally {
-          controller.dispose();
-        }
+    it('shows the count it was at when a section changed, and counts again, so changes that go on don\'t keep it away', async () => {
+      const { at, write, hold, reads, until, start } = open({ 'a.md': 'One.', 'b.md': 'Two words.' });
+      const letGo = hold();
+      const { controller, item, idle } = start();
+      try {
+        await until(() => reads().length > 0);
+        write('a.md', 'Now it has five words.');
+        controller.sectionChanged(at('a.md'), true);
+        letGo();
+        await idle();
+        expect(item.visible).toBe(true);
+        await Bun.sleep(550);
+        await idle();
+        expect(item.text).toBe('$(book) 7 words');
+      } finally {
+        controller.dispose();
       }
     });
 

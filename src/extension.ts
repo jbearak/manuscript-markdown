@@ -1110,7 +1110,7 @@ export function activate(context: vscode.ExtensionContext) {
 	);
 
 	// Create and register word count controller
-	const wordCountController = new WordCountController({ project, openMarkdown });
+	const wordCountController = new WordCountController({ project, openMarkdown, forget: file => { embedFiles.invalidate(file); } });
 	context.subscriptions.push(wordCountController);
 
 	// --- Highlight decorations ---
@@ -1417,7 +1417,7 @@ export function activate(context: vscode.ExtensionContext) {
 		// index.md isn't for including another
 		const open = how === 'changed' && MARKDOWN_FILE_RE.test(file) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === file);
 		const wasRead = embedFiles.invalidate(file);
-		wordCountController.sectionChanged(file);
+		wordCountController.sectionChanged(file, true);
 		// Export keeps the styles it downloaded, whichever a preview shows
 		if (CITATION_FILE_RE.test(file)) forgetStyleFiles();
 		// Not named, as looking at where one leads could wait on a drive that's gone
