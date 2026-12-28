@@ -264,6 +264,24 @@ describe('the files a preview looks for', () => {
     expect(looks.filter(path => path === other)).toHaveLength(1);
   }));
 
+  test('refresh nothing for one dropped as it was looked for', () => withClock(async at => {
+    let refreshes = 0;
+    let answer = () => {};
+    const [old, other] = names(2);
+    const isThere = attachmentChecks(() => { refreshes++; }, { maxFiles: 1, exists: path => new Promise(resolve => { answer = () => resolve(path === other); }) });
+    at(0);
+    isThere(old);
+    await turn();
+    at(301);
+    expect(isThere(other)).toBe(true);
+    // The first's, then the other's
+    answer();
+    await turn();
+    answer();
+    await turn();
+    expect([refreshes, isThere(other)]).toEqual([0, true]);
+  }));
+
   // Two papers with more files than are kept, each a render's first in turn,
   // on a drive so slow that every file is old by the time all are looked for
   test('refresh once where a render could drop what the last one found', () => withClock(async at => {

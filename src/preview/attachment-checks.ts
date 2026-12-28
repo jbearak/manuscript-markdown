@@ -120,7 +120,8 @@ export function attachmentChecks(changed: () => void, options: AttachmentCheckOp
         if (mayLook(file)) {
           file.due = Date.now() + keptMs;
           const there = await look(path, file.drive);
-          if (there !== undefined && there !== file.there) {
+          // Unless it was dropped meanwhile for another, as no render asks about it
+          if (there !== undefined && there !== file.there && files.get(path) === file) {
             differs = true;
             file.there = there;
           }
