@@ -9,7 +9,7 @@ import * as notes from '../src/lsp/notes-as-text';
 import * as citekeys from '../src/lsp/citekey-language';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as lsp from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -595,6 +595,116 @@ test('a section that changes while its paper is read is checked as it is in the 
 		// Closed, so its text on disk counts
 		paper.editBook();
 		expect(await check(change('stat', at('a.md'), () => chapters.clear()))).toEqual(['@tbl-old', '@tbl-typed']);
+	} finally {
+		paper.close();
+	}
+});
+
+test('a check that a change comes in is right in the end, though nothing else tells of it', async () => {
+	const paper = await openPaper('meanwhile', ['a.md', 'b.md'], '@tbl-old @tbl-new');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('old'));
+	writeFileSync(at('b.md'), 'B\n');
+	const a = { uri: pathToFileURL(at('a.md')).href, languageId: 'markdown', version: 1, text: table('old') };
+	const { stat } = promises;
+	const during = async (then: () => void) => {
+		paper.editBook();
+		// Once a.md's time is known
+		const looks = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+			const result = await stat(path);
+			if (path === at('a.md')) {
+				looks.mockRestore();
+				then();
+			}
+			return result;
+		}) as never);
+		await paper.check();
+		await paper.check();
+		return paper.unknown();
+	};
+	try {
+		await paper.check();
+		expect(paper.unknown()).toEqual(['@tbl-new']);
+		// Saved and closed, in a file opened with no folder, whose changes no
+		// watcher tells of
+		handlers.onDidOpenTextDocument({ textDocument: a });
+		expect(await during(() => {
+			writeFileSync(at('a.md'), table('new'));
+			handlers.onDidCloseTextDocument({ textDocument: a });
+		})).toEqual(['@tbl-old']);
+		// Changed before the check, which is told of another file's change
+		writeFileSync(at('a.md'), table('old') + '\nMore.\n');
+		expect(await during(() => paper.told('b.md'))).toEqual(['@tbl-new']);
+	} finally {
+		paper.close();
+	}
+});
+
+test('a section in a folder no longer in the workspace is looked at no more', async () => {
+	const extra = directory + '-extra', section = join(extra, 's.md');
+	const names = ['a.md', 'b.md', 'c.md'];
+	const paper = await openPaper('own', ['../../' + basename(extra) + '/s.md', ...names]);
+	const { fs, promises, at, table } = paper;
+	fs.mkdirSync(extra);
+	for (const file of [...names.map(at), section]) writeFileSync(file, table('s'));
+	let changed!: Function;
+	Object.assign(connection, { workspace: { onDidChangeWorkspaceFolders: (listener: Function) => { changed = listener; } } });
+	const folder = { uri: pathToFileURL(extra).href, name: 'extra' };
+	handlers.onInitialize({ capabilities: { workspace: { workspaceFolders: true } }, workspaceFolders: [folder] });
+	handlers.onInitialized();
+	const { open } = promises;
+	const opened: string[] = [];
+	const reads = spyOn(promises, 'open').mockImplementation((async (path: string, ...rest: []) => {
+		opened.push(path);
+		const file = await open(path, ...rest);
+		// While the section still waits for its turn, last
+		if (path !== section) changed({ added: [], removed: [folder] });
+		return file;
+	}) as never);
+	const looks = spyOn(promises, 'stat');
+	const outside = () => sent.filter(event => event.uri === uri).at(-1)!.diagnostics.some(d => d.message.includes('outside the project'));
+	try {
+		await paper.check();
+		expect(opened.sort()).toEqual(names.map(at));
+		expect(outside()).toBe(true);
+		reads.mockRestore();
+		changed({ added: [folder], removed: [] });
+		await paper.check();
+		expect(outside()).toBe(false);
+		// One the last check had
+		changed({ added: [], removed: [folder] });
+		looks.mockClear();
+		await paper.check();
+		expect(outside()).toBe(true);
+		expect(looks.mock.calls.map(([path]) => path)).not.toContain(section);
+	} finally {
+		reads.mockRestore();
+		looks.mockRestore();
+		paper.close();
+		rmSync(extra, { recursive: true });
+	}
+});
+
+test('a section of two papers shows the values of the one opened first, whichever is read first', async () => {
+	const paper = await openPaper('two', ['shared.md', 'a.md', 'b.md', 'c.md', 'd.md'], '', '---\nvalues: two/one.json\n---\n\n');
+	const { at } = paper;
+	writeFileSync(at('one.json'), '{"n": 111}');
+	writeFileSync(at('two.json'), '{"n": 222}');
+	for (const name of ['a.md', 'b.md', 'c.md', 'd.md']) writeFileSync(at(name), 'Words\n');
+	const other = paper.open('other.md', '---\nvalues: two.json\n---\n\n{{< include shared.md >}}\n');
+	const shared = paper.open('shared.md', '{{< var n >}}\n');
+	const shown = async () => (await handlers.onHover({ textDocument: { uri: shared.uri }, position: { line: 0, character: 8 } })).contents.value.split('\n')[0];
+	try {
+		// The other has fewer files to read, so it's done first
+		await Promise.all([doc, other, shared].map(server._runValidationPipeline));
+		expect(await shown()).toBe('**111**');
+		TextDocument.update(shared, [{ text: '{{< var n >}} x\n' }], 2);
+		handlers.change({ document: shared });
+		await Promise.all([doc, other, shared].map(server._runValidationPipeline));
+		expect(await shown()).toBe('**111**');
+		paper.editBook();
+		await paper.check();
+		expect(await shown()).toBe('**111**');
 	} finally {
 		paper.close();
 	}
