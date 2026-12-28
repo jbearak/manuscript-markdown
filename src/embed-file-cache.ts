@@ -2,13 +2,21 @@
 // export. Apart from extension.ts so its limits can be tested without VS Code.
 import * as fs from 'fs';
 import * as path from 'path';
-import { MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
+import { fileIdentity, MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import type { ProjectFiles } from './project-files';
 import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedTime } from './git-times';
 
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
+
+interface CachedFile {
+	content: Uint8Array;
+	mtime: number;
+	checkedAt: number;
+	/** Where its links lead (see tableIdentity) */
+	identity?: string;
+}
 
 export interface EmbedFileCache {
 	resolver: EmbedResolver;
@@ -41,7 +49,7 @@ export function createEmbedFileCache({
 	rdsJson?: (absolutePath: string, part?: RdsPart) => RdsJson | undefined;
 	project?: ProjectFiles;
 } = {}): EmbedFileCache {
-	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
+	const cache = new Map<string, CachedFile>();
 	const misses = new Set<string>();
 	// The paths read, in the order last read, at most maxMisses of them, and
 	// whether one was ever dropped, after which any path may be an embed
@@ -53,7 +61,9 @@ export function createEmbedFileCache({
 		if (e) bytes -= e.content.byteLength;
 		return cache.delete(absolutePath);
 	};
-	const keep = (absolutePath: string, entry: { content: Uint8Array; mtime: number; checkedAt: number }): void => {
+	// Whether its content is given without hitting the filesystem
+	const isFresh = (entry: CachedFile | undefined, now: number): entry is CachedFile => !!entry && now - entry.checkedAt < EMBED_STAT_TTL_MS;
+	const keep = (absolutePath: string, entry: CachedFile): void => {
 		uncache(absolutePath);
 		// Not one larger than all of it, as a .dta setting allows
 		if (entry.content.byteLength > maxBytes) return;
@@ -91,8 +101,7 @@ export function createEmbedFileCache({
 			try {
 				const now = Date.now();
 				const cached = cache.get(absolutePath);
-				// Within the TTL window, return cached content without hitting the filesystem.
-				if (cached && (now - cached.checkedAt) < EMBED_STAT_TTL_MS && cached.content.byteLength <= maxFileBytes) {
+				if (isFresh(cached, now) && cached.content.byteLength <= maxFileBytes) {
 					keep(absolutePath, cached);
 					return cached.content;
 				}
@@ -122,6 +131,16 @@ export function createEmbedFileCache({
 		},
 		resolveRelative(basePath: string, relativePath: string): string {
 			return path.resolve(path.dirname(basePath), relativePath);
+		},
+		// On a network drive each look is a wait, at each table of each render.
+		// Kept with the content, by its time, so no link is followed to a file
+		// that wasn't checked: once readFile looks at the disk, so does this.
+		tableIdentity(absolutePath: string): string | undefined {
+			const cached = cache.get(absolutePath);
+			if (isFresh(cached, Date.now()) && cached.identity !== undefined) return cached.identity;
+			const identity = fileIdentity(absolutePath);
+			if (cached) cached.identity = identity;
+			return identity;
 		},
 		modifiedTime(absolutePath: string): number | undefined {
 			try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
