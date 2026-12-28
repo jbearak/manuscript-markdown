@@ -21,7 +21,7 @@ import type { BareLink } from './markdown/link-finder';
 import { parseLinkDestination } from './markdown/link-parts';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, inLinkText, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
-import { commentsEnd, htmlBlockKind, listItemHtmlBlock } from './html-blocks';
+import { commentsEnd, htmlBlockKind, listItemHtmlBlock, tablesWithoutCells } from './html-blocks';
 import { countsForIndent, isCommentsWithIds } from './md-to-docx-custom-props';
 import { holdsLatexComment, trackedEquationLatex } from './md-to-docx-citations';
 import { holdsRawHtmlLineEnd } from './md-to-docx-styles';
@@ -2563,8 +2563,12 @@ function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
  * (see closingFenceAtEnd), is the one the warnings of directives read.
  * `linkDefinitions` are the document's, which a note body parsed on its own
  * resolves its reference links and images with, after its own definitions.
+ * `citesOnly` is for what reads only the citations and note references, as
+ * the preview does of each version of a paper: an HTML table whose cells
+ * can hold neither, as a cell's text is read as no citation, and its notes
+ * are written [^label], then has none.
  */
-export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0): MdToken[] {
+export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0, citesOnly = false): MdToken[] {
   // Each line end as markdown-it reads it, a \r alone too, so the steps
   // before it, and the lines quotes' and comments' spacing reads, split
   // lines where its token maps do (see newlines.ts): the source's, where
@@ -2605,6 +2609,11 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     { documentLinkDefinitions: linkDefinitions, sectionFolderAt };
   const tokens = md.parse(processed, env);
   if (wrapped !== deLazified) markWrappedLatexBlocks(tokens, deLazified, processed.split('\n').length, blocks.containers);
+  if (citesOnly) {
+    for (const token of tokens) {
+      if (token.type === 'html_block' && !token.content.includes('[^')) token.meta = { ...token.meta, withoutCells: true };
+    }
+  }
 
   // Number formatting can widen a table's cells past their padding, so
   // whether a table's columns line up reads its lines from before it,
@@ -3637,7 +3646,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         } else {
           // A table whose rows are all in comments, which nothing of shows,
           // is HTML around a table that shows, as the rest of the block is
-          const allTables = htmlTablesWithNotes(htmlContent);
+          const allTables = token.meta?.withoutCells ? tablesWithoutCells(htmlContent) : htmlTablesWithNotes(htmlContent);
           const htmlTables = allTables.filter(meta => meta.rows.length > 0);
           // A <pre> or the like before the first table, which only its end
           // ends, that goes on past it holds the tables after too, which
