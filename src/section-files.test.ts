@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, expect, spyOn, test, type Mock } from 'bun:test';
 // Not the default export, whose spies a named import never calls
 import * as fs from 'fs';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
@@ -13,6 +13,12 @@ const dir = mkdtempSync(join(tmpdir(), 'section-files-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const at = (name: string) => join(dir, name);
 const write = (name: string, text: string) => { mkdirSync(dirname(at(name)), { recursive: true }); writeFileSync(at(name), text); };
+
+// Ten seconds on, by when a file's time shows any change after a look at it
+const { now } = Date;
+let clock: Mock<typeof Date.now>;
+beforeEach(() => { clock = spyOn(Date, 'now').mockImplementation(() => now() + 10_000); });
+afterEach(() => { clock.mockRestore(); });
 
 /** The paper `text` at `name` as the language server puts it together, and
  *  how many times it did, and as it's put together with blocking reads */
@@ -98,6 +104,65 @@ test('reads a section again when its time, its size or what it links to changes,
     expect(await read()).toBe('changed');
   } finally {
     open.mockRestore();
+  }
+});
+
+test('reads a section that had just changed again, as its time may not show the next change', async () => {
+  clock.mockRestore();
+  const files = new SectionFiles();
+  const path = at('ticks.md');
+  const { stat } = fs.promises;
+  // A drive that keeps times to a second, and two changes within one
+  const second = Math.floor(now() / 1000) * 1000;
+  const drive = spyOn(fs.promises, 'stat').mockImplementation((async (file: string) => Object.assign(await stat(file), { mtimeMs: second, ctimeMs: second })) as never);
+  const opened = spyOn(fs.promises, 'open');
+  const read = () => files.read(disk => {
+    disk.identity(path);
+    return new TextDecoder().decode(disk.readFile(path) ?? new Uint8Array());
+  }, () => true, () => false);
+  try {
+    write('ticks.md', 'old');
+    expect(await read()).toBe('old');
+    write('ticks.md', 'new');
+    expect(await read()).toBe('new');
+    // Once more when its time is well past, and then no more
+    clock = spyOn(Date, 'now').mockImplementation(() => now() + 10_000);
+    for (const reads of [3, 3]) {
+      expect(await read()).toBe('new');
+      expect(opened).toHaveBeenCalledTimes(reads);
+    }
+  } finally {
+    drive.mockRestore();
+    opened.mockRestore();
+  }
+});
+
+test('gives the answers of two reads in the order they were asked for', async () => {
+  const files = new SectionFiles();
+  const path = at('slow.md');
+  const { stat } = fs.promises;
+  let found = () => {};
+  const waiting = new Promise<void>(resolve => { found = resolve; });
+  // Missing as the first looks, which hears of it late
+  const slow = spyOn(fs.promises, 'stat').mockImplementationOnce((async (file: string) => {
+    const missing = stat(file);
+    await missing.catch(() => {});
+    await waiting;
+    return missing;
+  }) as never);
+  const answers: (string | undefined)[] = [];
+  const read = async () => { answers.push(await files.read(disk => disk.identity(path) ? 'there' : 'missing', () => true, () => false)); };
+  try {
+    const reads = [read()];
+    await Bun.sleep(5);
+    write('slow.md', 'S');
+    reads.push(read());
+    await Bun.sleep(20);
+    found();
+    await Promise.all(reads);
+    expect(answers).toEqual(['missing', 'there']);
+  } finally {
+    slow.mockRestore();
   }
 });
 

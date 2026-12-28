@@ -172,6 +172,8 @@ const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data
 // these checks until the document or one of its sections changes.
 const textDiagnostics = new WeakMap<TextDocument, {
 	version: number;
+	/** Whether they're to be checked again all the same (see OpenPaper) */
+	again?: boolean;
 	orientation: Diagnostic[];
 	tableNumbers: Diagnostic[];
 	crossRefs: Diagnostic[];
@@ -272,8 +274,11 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 		if (changedSince(doc, version)) return;
 		await validateFrontmatterDiags(doc);
 		if (changedSince(doc, version)) return;
-		const checked = () => textDiagnostics.get(doc)?.version === version;
-		const paper = checked() ? undefined : await readPaper(doc, text);
+		const checked = () => {
+			const last = textDiagnostics.get(doc);
+			return last?.version === version && !last.again;
+		};
+		const paper = checked() ? undefined : await readPaper(doc, text, checked);
 		if (changedSince(doc, version)) return;
 		// Another check may have finished meanwhile, which counts, as a
 		// change to a section since would have deleted it
@@ -281,11 +286,13 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 			updatePaperLabels(doc, paper);
 			textDiagnostics.set(doc, {
 				version,
+				again: paper?.again,
 				orientation: validateOrientationDirectives(doc),
 				tableNumbers: validateTableNumbers(doc),
 				crossRefs: validateCrossRefs(doc),
 			});
 			publishDiagnostics(doc.uri);
+			if (paper?.again) scheduleValidation(doc.uri);
 		}
 		validateValues(doc);
 		await validateEmbedDirectives(doc);
@@ -1603,13 +1610,19 @@ interface OpenPaper {
 	labels: Set<string>;
 	assembled: string;
 	origins: LineOrigin[];
+	/** Whether one of its files changed as they were read, so that it can have
+	 *  one as it was before with another as it is after */
+	again: boolean;
 }
+/** The Markdown files that changed during each read of a paper under way */
+const changedMeanwhile = new Set<Set<string>>();
 /** What each open paper's sections are read from */
 const sectionFiles = new WeakMap<TextDocument, SectionFiles>();
 
 /** `doc`, whose text is `text`, with its sections in place, each as it is in
- *  the editor or on disk now, or undefined where it has none, or has changed */
-async function readPaper(doc: TextDocument, text: string): Promise<Omit<OpenPaper, 'labels'> | undefined> {
+ *  the editor or on disk now, or undefined where it has none, or has changed,
+ *  or once `checked` */
+async function readPaper(doc: TextDocument, text: string, checked: () => boolean): Promise<Omit<OpenPaper, 'labels'> | undefined> {
 	const file = uriToFsPath(doc.uri);
 	if (!file || !HAS_EMBED.test(text)) {
 		sectionFiles.delete(doc);
@@ -1618,6 +1631,8 @@ async function readPaper(doc: TextDocument, text: string): Promise<Omit<OpenPape
 	const version = doc.version;
 	let sections = sectionFiles.get(doc);
 	if (!sections) sectionFiles.set(doc, sections = new SectionFiles());
+	const changed = new Set<string>();
+	changedMeanwhile.add(changed);
 	return sections.read(disk => {
 		const files = new Set<string>();
 		const unsaved = (path: string) => {
@@ -1631,8 +1646,8 @@ async function readPaper(doc: TextDocument, text: string): Promise<Omit<OpenPape
 			identity: disk.identity,
 			readFile: (at, maxBytes, target) => unsavedSection(unsaved, at, maxBytes, target) ?? disk.readFile(at, maxBytes),
 		}, file, { markdownOnly: true, origins });
-		return { files, assembled, origins };
-	}, at => at === file || project.has(at, file), () => changedSince(doc, version));
+		return { files, assembled, origins, again: [...changed].some(at => files.has(at)) };
+	}, at => at === file || project.has(at, file), () => changedSince(doc, version) || checked()).finally(() => changedMeanwhile.delete(changed));
 }
 
 /** The open papers in the order they were opened, not that their checks
@@ -1658,6 +1673,7 @@ function sectionChanged(uri: string): void {
 	// On disk, or closed, whose text is then the disk's: not an open one's,
 	// which is the editor's
 	if (!documents.get(uri)) for (const doc of documents.all()) sectionFiles.get(doc)?.changed(file);
+	for (const changed of changedMeanwhile) changed.add(file);
 	for (const [parent, paper] of papers) {
 		if (!paper.files.has(file)) continue;
 		textDiagnostics.delete(parent);

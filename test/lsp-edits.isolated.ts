@@ -510,6 +510,9 @@ test('an edit to a paper reads only the sections that changed, and never stops f
 	writeFileSync(at('c.md'), table('c'));
 	symlinkSync('c.md', at('link.md'));
 	const inPaper = (path: unknown) => String(path).startsWith(at(''));
+	// Ten seconds on, as one that just changed is read again
+	const { now } = Date;
+	const clock = spyOn(Date, 'now').mockImplementation(() => now() + 10_000);
 	const spies = {
 		opened: spyOn(promises, 'open'),
 		blocking: [spyOn(fs, 'openSync'), spyOn(fs, 'statSync'), spyOn(fs.realpathSync, 'native')],
@@ -531,7 +534,7 @@ test('an edit to a paper reads only the sections that changed, and never stops f
 		}
 		expect(paper.unknown()).toEqual(['@tbl-b', '@tbl-c']);
 	} finally {
-		for (const spy of [spies.opened, ...spies.blocking]) spy.mockRestore();
+		for (const spy of [clock, spies.opened, ...spies.blocking]) spy.mockRestore();
 		paper.close();
 	}
 });
@@ -636,6 +639,61 @@ test('a check that a change comes in is right in the end, though nothing else te
 		writeFileSync(at('a.md'), table('old') + '\nMore.\n');
 		expect(await during(() => paper.told('b.md'))).toEqual(['@tbl-new']);
 	} finally {
+		paper.close();
+	}
+});
+
+test('a paper is checked again where a section changed as it was read, not where another file did', async () => {
+	const paper = await openPaper('mixed', ['a.md', 'b.md'], '@tbl-old @tbl-new');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('old'));
+	writeFileSync(at('b.md'), 'B\n');
+	const b = paper.open('b.md', 'B\n'), letter = paper.open('letter.md', 'Dear reader\n');
+	const { stat } = promises;
+	const again = () => server._validationTimers.has(uri);
+	// Once the time of a.md, which nothing tells of, is known
+	const during = async (then: () => void) => {
+		handlers.onShutdown();
+		paper.editBook();
+		const looks = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+			const result = await stat(path);
+			if (path === at('a.md')) {
+				looks.mockRestore();
+				then();
+			}
+			return result;
+		}) as never);
+		await paper.check();
+	};
+	const type = (chapter: TextDocument) => {
+		TextDocument.update(chapter, [{ text: chapter.getText() + 'x' }], chapter.version + 1);
+		handlers.change({ document: chapter });
+	};
+	const { now } = Date;
+	const clock = spyOn(Date, 'now').mockImplementation(() => now() + 10_000);
+	try {
+		// The first check, before the server knows the paper's sections
+		await during(() => type(b));
+		expect(again()).toBe(true);
+		await paper.check();
+		expect(paper.unknown()).toEqual(['@tbl-new']);
+		// One that has b.md as it is now, but a.md as it was
+		await during(() => {
+			writeFileSync(at('a.md'), table('new') + '\nMore.\n');
+			type(b);
+		});
+		expect(paper.unknown()).toEqual(['@tbl-new']);
+		expect(again()).toBe(true);
+		await paper.check();
+		expect(paper.unknown()).toEqual(['@tbl-old']);
+		await during(() => type(letter));
+		expect(again()).toBe(false);
+		const looks = spyOn(promises, 'stat');
+		await paper.check();
+		expect(looks.mock.calls.filter(([path]) => path === at('a.md'))).toHaveLength(1);
+		looks.mockRestore();
+	} finally {
+		clock.mockRestore();
 		paper.close();
 	}
 });
