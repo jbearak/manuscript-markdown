@@ -5,7 +5,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { bareDoi, bareUrl, BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
+import { bareDoi, bareUrl, BibtexEntry, BibtexSourceRange, delimitedBibtexValue, type ParsedBibtexWithRaw, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, linkTextEnd, readCitationItems } from '../citation-syntax';
 import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
 import { commentEnds } from '../markdown/html';
@@ -84,7 +84,9 @@ export interface CompletionContextAtOffset {
 export interface ParsedBibData {
 	filePath: string;
 	/** Line offsets for the exact snapshot that supplied the key offsets.
-	 * The server resolves the URI for each request separately. */
+	 * The server resolves the URI for each request separately. An open
+	 * file's are its document's, which an edit changes in place, so read
+	 * them before waiting for anything else. */
 	positions: Pick<TextDocument, 'positionAt' | 'offsetAt'>;
 	entries: Map<string, BibtexEntry>;
 	/** Every delimited entry occurrence, in source order — see
@@ -552,16 +554,22 @@ export function parseBibDataFromText(filePath: string, text: string): ParsedBibD
 	// the parser's ranges (rather than re-scanning for `@type{key,`) keeps them
 	// honest: a `@book{ref1,` inside a note field is not a declaration, and an
 	// entry whose closing brace is missing has no location worth jumping to.
-	const { parsed, ranges } = parseBibtexWithRaw(text);
+	// TextDocument builds its line index lazily, on the first position
+	// request. Keep it with this parse across symbols, hovers and definitions.
+	return bibDataOf(filePath, parseBibtexWithRaw(text), TextDocument.create(fsPathToUri(filePath), 'bibtex', 0, text));
+}
+
+/** The data of a .bib file as the parser read it (see parseBibDataFromText) */
+export function bibDataOf(
+	filePath: string,
+	{ parsed, ranges }: Pick<ParsedBibtexWithRaw, 'parsed' | 'ranges'>,
+	positions: ParsedBibData['positions'],
+): ParsedBibData {
 	const keyOffsets = new Map<string, number>();
 	for (const range of ranges) {
 		// First occurrence wins — that is the declaration a lookup should reach.
 		if (!keyOffsets.has(range.key)) keyOffsets.set(range.key, range.keyStart);
 	}
-
-	// TextDocument builds its line index lazily, on the first position
-	// request. Keep it with this parse across symbols, hovers and definitions.
-	const positions = TextDocument.create(fsPathToUri(filePath), 'bibtex', 0, text);
 	return { filePath, positions, entries: parsed, ranges, keyOffsets };
 }
 

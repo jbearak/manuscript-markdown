@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
-import { bibtexEntryWith, bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
+import { heapStats } from 'bun:jsc';
+import { bibtexEntryWith, type BibtexReading, rereadBibtex, bibtexGroupsAsText, parseBibtex, parseBibtexWithRaw, scanBibtexEntryBody, findDuplicateBibtexKeys, detectBibtexEol, detectEntryEol, serializeBibtex, BIBTEX_TEXT_SYMBOLS, bibtexFieldAsPlainText, stripOuterBraces, stripWrappingBraces, mergeBibtex, extractRawField, spliceFieldsIntoEntry, BibtexEntry } from './bibtex-parser';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import { parseAuthors } from './md-to-docx-citations';
 
@@ -2685,6 +2686,119 @@ describe('decoding only what is read', () => {
     expect(structuredClone(read())).toEqual(plain);
     expect(structuredClone(read().fields)).toEqual(plain.fields);
     expect(new Map(read().fields)).toEqual(plain.fields);
+  });
+});
+
+describe('reading a .bib again after an edit', () => {
+  const entryOf = (k: number) => '@article{key' + k + ',\n  title = {Title ' + k + '},\n  note = "A {quoted} note",\n  year = 2020\n}\n\n';
+  const text = Array.from({ length: 400 }, (_, k) => entryOf(k)).join('');
+  /** The keys of the entries `next` read anew after `last` */
+  const readAnew = (next: BibtexReading, last: BibtexReading) => {
+    const had = new Set(last.parsed.values());
+    return [...next.parsed].filter(([, entry]) => !had.has(entry)).map(([key]) => key);
+  };
+  const same = (read: BibtexReading) => {
+    const whole = parseBibtexWithRaw(read.text);
+    expect(read.ranges).toEqual(whole.ranges);
+    expect([...read.parsed.keys()]).toEqual([...whole.parsed.keys()]);
+    for (const [key, entry] of read.parsed) expect([...entry.fields]).toEqual([...whole.parsed.get(key)!.fields]);
+  };
+  const editing = (from: string, find: string, put: string) => from.replace(find, () => put);
+
+  it('reads the entry the edit is in alone, wherever that is', () => {
+    const last = rereadBibtex(text);
+    for (const k of [0, 200, 399]) {
+      const next = rereadBibtex(editing(text, 'Title ' + k + '}', 'Titles}'), last);
+      expect(readAnew(next, last)).toEqual(['key' + k]);
+      expect(next.parsed.get('key' + k)!.fields.get('title')).toBe('Titles');
+      same(next);
+    }
+  });
+
+  it('reads what is between several edits, and no more', () => {
+    const last = rereadBibtex(text);
+    const next = rereadBibtex(editing(editing(text, 'Title 100}', 'A}'), 'Title 103}', 'B}'), last);
+    expect(readAnew(next, last)).toEqual(['key100', 'key101', 'key102', 'key103']);
+    same(next);
+    // The first of these leaves its entry ending where it did
+    const alike = rereadBibtex(editing(editing(text, 'Title 100}', 'Other 100}'), 'Title 103}', 'Other 103}'), last);
+    expect(alike.parsed.get('key103')!.fields.get('title')).toBe('Other 103');
+    same(alike);
+  });
+
+  it('keeps the other entries while a brace is unclosed, and once it is closed', () => {
+    const last = rereadBibtex(text);
+    const open = rereadBibtex(editing(text, '@article{key200,', '@book{new,\n  title = {\n\n@article{key200,'), last);
+    expect(open.ranges).toHaveLength(400);
+    expect(open.ranges.map(range => range.trusted)).toEqual(open.ranges.map((_, k) => k < 200));
+    expect(readAnew(open, last)).toEqual(['key200']);
+    same(open);
+    const typed = rereadBibtex(editing(open.text, 'title = {\n', 'title = {T\n'), open);
+    expect(readAnew(typed, open)).toEqual(['key200']);
+    const closed = rereadBibtex(editing(typed.text, 'title = {T\n', 'title = {T}\n}\n'), typed);
+    expect(readAnew(closed, typed)).toEqual(['new', 'key200']);
+    expect(closed.ranges.every(range => range.trusted)).toBe(true);
+    same(closed);
+  });
+
+  it('reads again the entries after an unclosed brace, which an edit past them can close', () => {
+    const last = rereadBibtex('@book{new,\n  title = {\n' + text);
+    expect(last.parsed.size).toBe(400);
+    const next = rereadBibtex(editing(last.text, '@article{key200,', '}}\n@article{key200,'), last);
+    expect([...next.parsed.keys()].slice(0, 2)).toEqual(['new', 'key200']);
+    same(next);
+  });
+
+  it('finds an earlier entry of a repeated key once the later one goes', () => {
+    const last = rereadBibtex('@book{a, title = {One}}\n@book{b}\n@book{a, title = {Two}}\n');
+    expect(last.parsed.get('a')!.fields.get('title')).toBe('Two');
+    const next = rereadBibtex('@book{a, title = {One}}\n@book{b}\n@book{c, title = {Two}}\n', last);
+    expect(next.parsed.get('a')!.fields.get('title')).toBe('One');
+    same(next);
+  });
+
+  // As a slice of a string keeps the whole of it, an entry kept over many
+  // edits would each keep the version of the text it was read from
+  it('keeps no version of the text for each edit', () => {
+    const plain = 'plain text '.repeat(200);
+    let version = Array.from({ length: 200 }, (_, k) => '@article{along-citation-key-' + k + ',\n  title = {Title ' + k + '},\n  note = {' + plain + '}\n}\n').join('');
+    const held = () => {
+      Bun.gc(true);
+      const { heapSize, extraMemorySize } = heapStats();
+      return heapSize + extraMemorySize;
+    };
+    let last = rereadBibtex(version);
+    const before = held();
+    for (let k = 0; k < 40; k++) {
+      version = editing(version, 'Title ' + 5 * k + '}', 'Read again}');
+      last = rereadBibtex(version, last);
+    }
+    // The first version, which most entries are still slices of, the last, and little else
+    expect(held() - before).toBeLessThan(10 * version.length);
+    expect(last.ranges).toHaveLength(200);
+  });
+
+  // Those tables, many times the text's size, were built for each character
+  // typed: the ends of quoted values for any text with one, and the others
+  // while an entry didn't end
+  it('builds no table of the whole text for a quote or an unclosed brace', () => {
+    const Real = Int32Array;
+    let length = 0;
+    const lengthOf = (run: () => void) => {
+      length = 0;
+      globalThis.Int32Array = new Proxy(Real, { construct(target, args) { length += Number(args[0]); return Reflect.construct(target, args); } });
+      try {
+        run();
+      } finally {
+        globalThis.Int32Array = Real;
+      }
+      return length;
+    };
+    const last = rereadBibtex(text);
+    expect(lengthOf(() => rereadBibtex(editing(text, 'Title 9}', 'T}'), last))).toBeLessThan(2000);
+    expect(lengthOf(() => rereadBibtex(editing(text, 'Title 9}', '{Title 9}'), last))).toBeLessThan(2000);
+    // And for each field reader's alone in the whole text
+    expect(lengthOf(() => rereadBibtex(text))).toBeLessThan(2.5 * text.length);
   });
 });
 

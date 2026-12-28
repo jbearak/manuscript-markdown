@@ -41,7 +41,7 @@ import {
 	WorkspaceSymbolParams,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { BibtexEntry, BibtexSourceRange, bibtexEntryWith, bibtexFieldAsPlainText, parseBibtexWithRaw } from '../bibtex-parser';
+import { BibtexEntry, BibtexSourceRange, bibtexEntryWith, bibtexFieldAsPlainText, type BibtexReading, rereadBibtex } from '../bibtex-parser';
 import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
@@ -88,6 +88,7 @@ import {
 	resolveFileEntryPath,
 	getCompletionContextAtOffset,
 	invalidateCanonicalCache,
+	bibDataOf,
 	parseBibDataFromText,
 	resolveBibliographyPathAsync,
 	documentCitations,
@@ -228,10 +229,12 @@ interface LocatedBibData extends ParsedBibData {
 
 interface OpenDocBibCache {
 	version: number;
+	reading: BibtexReading;
 	data: LocatedBibData;
 }
 // The same file can have two open paths with independent unsaved edits
 // and identical version numbers. Cache the editor that supplied the text.
+// An earlier version's is what the next one is read from (openBibData).
 const openDocBibCache = new WeakMap<TextDocument, OpenDocBibCache>();
 
 // canonical bib path → set of markdown doc URIs
@@ -1380,7 +1383,7 @@ function invalidateBibCache(uri: string): void {
  *  with a ;, a ] or a backtick (see findUncitableBibKeys), and each whose
  *  entry gives a field more than once (see findRepeatedBibFields) */
 function validateBibKeys(doc: TextDocument): void {
-	const ranges = parseBibtexWithRaw(doc.getText()).ranges;
+	const { ranges } = openBibData(doc);
 	const atKey = (range: BibtexSourceRange, message: string): Diagnostic => ({
 		severity: DiagnosticSeverity.Warning,
 		range: Range.create(doc.positionAt(range.keyStart), doc.positionAt(range.keyEnd)),
@@ -1730,21 +1733,25 @@ async function revalidateMarkdownDocsForBib(changedBibPath: string): Promise<voi
 	}
 }
 
+/** An open .bib's data. Everything that needs it asks here, at each edit
+ *  and again once its checks run, so each version is read once, and after an
+ *  edit only the entries it changed (see rereadBibtex). */
+function openBibData(doc: TextDocument): LocatedBibData {
+	const last = openDocBibCache.get(doc);
+	if (last?.version === doc.version) return last.data;
+	const reading = rereadBibtex(doc.getText(), last?.reading);
+	const data = { ...bibDataOf(uriToFsPath(doc.uri) ?? doc.uri, reading, doc), openUri: doc.uri };
+	openDocBibCache.set(doc, { version: doc.version, reading, data });
+	return data;
+}
+
 async function getBibDataForPath(bibPath: string): Promise<LocatedBibData | undefined> {
 	for (let attempt = 0; attempt < MAX_LOOKUP_ATTEMPTS; attempt++) {
 		const version = openDocumentVersion;
 		const cacheKey = await canonicalizeFsPathAsync(bibPath);
 		const openDoc = await findOpenDocumentForPath(documents, bibPath, openDocuments);
 		if (version !== openDocumentVersion) continue;
-		if (openDoc) {
-			const cached = openDocBibCache.get(openDoc);
-			if (cached && cached.version === openDoc.version) {
-				return cached.data;
-			}
-			const data = { ...parseBibDataFromText(bibPath, openDoc.getText()), openUri: openDoc.uri };
-			openDocBibCache.set(openDoc, { version: openDoc.version, data });
-			return data;
-		}
+		if (openDoc) return openBibData(openDoc);
 
 		try {
 			const stat = await fsp.stat(bibPath);
@@ -1960,7 +1967,8 @@ function getLocationPathKey(uri: string): string {
 }
 
 // Outlines, workspace symbols and completions all show the same credit.
-// An entry belongs to a single immutable parse of its bibliography.
+// An entry never changes, and one an edit leaves alone is the next
+// reading's too (see rereadBibtex), with its credit.
 const entryDetails = new WeakMap<BibtexEntry, string>();
 
 function getEntryDetail(entry: BibtexEntry): string | undefined {

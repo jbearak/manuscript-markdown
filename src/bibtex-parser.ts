@@ -1009,12 +1009,25 @@ export function quotedValueEnds(text: string): Int32Array {
   return ends;
 }
 
+/** The index of the " that ends the quoted value the " at `open` opens, or
+ *  -1, as quotedValueEnds has it, whose table takes the whole text to read */
+function quotedValueEnd(text: string, open: number): number {
+  let depth = 0;
+  let backslashes = 0;
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' && depth === 0 && backslashes % 2 === 0) return i;
+    if (c === '{') depth++;
+    else if (c === '}' && depth > 0) depth--;
+    backslashes = c === '\\' ? backslashes + 1 : 0;
+  }
+  return -1;
+}
+
 /** Find the closing `}` of a BibTeX entry body, handling nested braces and
  *  quoted strings.  `startPos` is the position just after the `@type{key,`
  *  header (i.e. the first character of the field area).
- *  Returns the index of the closing `}`, or -1 if unmatched.  `quoteEnds`
- *  gives where each quoted value in `input` ends (see quotedValueEnds), read
- *  once for all the input's entries.
+ *  Returns the index of the closing `}`, or -1 if unmatched.
  *
  *  It counts `\{`/`\}` escapes as real braces, as BibTeX does, and as
  *  the field reader (readBibtexFields) and extractRawField, which follows
@@ -1024,38 +1037,36 @@ function findEntryEnd(
   input: string,
   startPos: number,
   closer: '}' | ')',
-  quoteEnds: () => Int32Array,
 ): number {
   // Field values are always brace-delimited, whatever encloses the entry, so
-  // brace depth is tracked on its own.  For a paren entry the two are genuinely
-  // independent: a `(` or `)` inside `title = {Analysis (Part I}` is ordinary
-  // text with no obligation to balance, and folding it into one counter both
-  // swallows valid entries and truncates others at the wrong place.
-  let braceDepth = 0;
-  // Only meaningful for a paren entry; a brace entry closes on braceDepth.
+  // a group is read past whole, by its braces alone.  For a paren entry the
+  // two are genuinely independent: a `(` or `)` inside
+  // `title = {Analysis (Part I}` is ordinary text with no obligation to
+  // balance, and folding it into one counter both swallows valid entries and
+  // truncates others at the wrong place.
   let parenDepth = 1;
-  const atTopLevel = () => (closer === ')' ? parenDepth === 1 && braceDepth === 0 : braceDepth === 0);
 
   for (let j = startPos; j < input.length; j++) {
     const char = input[j];
 
-    if (char === '"' && atTopLevel() && !isEscapedAt(input, j)) {
+    if (char === '{') {
+      j = findCommentEnd(input, j + 1);
+      if (j === -1) return -1;
+    } else if (char === '"' && parenDepth === 1 && !isEscapedAt(input, j)) {
       // A quoted value, only at the entry's top level (field values live
       // there).  Inside {…}-delimited values, " is a literal character.  Its
       // braces do not change the entry's own nesting — `title = "a }
       // brace"` must not close the entry (see quotedValueEnds).
-      j = quoteEnds()[j];
+      j = quotedValueEnd(input, j);
       if (j === -1) return -1;
-    } else if (char === '{') {
-      braceDepth++;
-    } else if (char === '}') {
-      if (closer === '}' && braceDepth === 0) return j;
-      if (braceDepth > 0) braceDepth--;
-    } else if (closer === ')' && braceDepth === 0) {
+    } else if (closer === '}') {
+      if (char === '}') return j;
+    } else if (char === '(') {
       // Parens only count outside a braced value, where they really are the
-      // entry's own delimiters.
-      if (char === '(') parenDepth++;
-      else if (char === ')' && --parenDepth === 0) return j;
+      // entry's own delimiters.  A } there closes nothing.
+      parenDepth++;
+    } else if (char === ')' && --parenDepth === 0) {
+      return j;
     }
   }
 
@@ -1066,13 +1077,19 @@ function findEntryEnd(
  *  A comment is arbitrary prose, so an apostrophe or a lone `"` in it is
  *  ordinary text — applying field-value quote semantics here would swallow the
  *  closing delimiter and make a balanced comment look unterminated.
- *  Returns the index of the closing delimiter, or -1 if unmatched. */
+ *  A field value's group ends so too.
+ *  Returns the index of the closing delimiter, or -1 if unmatched.
+ *
+ *  It looks for each delimiter with indexOf, far faster than a loop over the
+ *  characters: while a brace isn't closed yet, each character typed after it
+ *  has the rest of the input searched for its closer. */
 function findCommentEnd(input: string, startPos: number, closer: '}' | ')' = '}'): number {
   const opener = closer === ')' ? '(' : '{';
   let depth = 1;
-  for (let j = startPos; j < input.length; j++) {
-    if (input[j] === opener) depth++;
-    else if (input[j] === closer && --depth === 0) return j;
+  let open = input.indexOf(opener, startPos);
+  for (let close = input.indexOf(closer, startPos); close !== -1; close = input.indexOf(closer, close + 1)) {
+    for (; open !== -1 && open < close; open = input.indexOf(opener, open + 1)) depth++;
+    if (--depth === 0) return close;
   }
   return -1;
 }
@@ -1103,14 +1120,19 @@ export interface BibtexEntryEnds {
   comment(at: number, closer: '}' | ')'): number;
 }
 
+// See readEntryEnds
+const MAX_WASTED_SCANS = 16;
+
 /** Where the entries of `input` end, as findEntryEnd and findCommentEnd
  *  find it, from wherever they start. Each is scanned from its start, which
  *  reads each entry that ends once; but one that doesn't end is read to the
  *  input's end, and recovery then tries the next at each line start, so many
- *  such entries took time in the square of the input's length. After the
- *  first that doesn't end, each end is looked up in tables read for every
- *  index at once (`scanFirst` false: from the start), which take memory in
- *  the input's length, so they're read only then.
+ *  such entries took time in the square of the input's length. So once those
+ *  have read MAX_WASTED_SCANS times the input's length, each end is looked up
+ *  in tables read for every index at once (`scanFirst` false: from the
+ *  start). They take the time of dozens of such scans, and many times the
+ *  input's memory, too much for each character typed in an entry whose brace
+ *  isn't closed yet.
  *
  *  A body's end in a table: at the body's own level, a group goes to the
  *  `}` that pairs with its `{`, every brace counted, as findEntryEnd counts
@@ -1121,16 +1143,21 @@ export interface BibtexEntryEnds {
  *  body from past it ends, so the table is read from the right. A comment's
  *  end is the delimiter that pairs with its opening one. */
 export function readEntryEnds(input: string, scanFirst = true): BibtexEntryEnds {
-  let quoteEnds: Int32Array | undefined;
-  const inputQuoteEnds = () => (quoteEnds ??= quotedValueEnds(input));
   let tables = !scanFirst;
+  // What the scans that came to no end have read
+  let wasted = 0;
+  const scanned = (from: number, end: number): number => {
+    if (end < 0) tables = (wasted += input.length - from) > MAX_WASTED_SCANS * input.length;
+    return end;
+  };
+  let quoteEnds: Int32Array | undefined;
   let braceCloses: Int32Array | undefined;
   let parenCloses: Int32Array | undefined;
   let braceBodyEnds: Int32Array | undefined;
   let parenBodyEnds: Int32Array | undefined;
   const bodyEnds = (parens: boolean): Int32Array => {
     const closes = (braceCloses ??= delimiterCloses(input, '{', '}'));
-    const quotes = inputQuoteEnds();
+    const quotes = (quoteEnds ??= quotedValueEnds(input));
     const n = input.length;
     const ends = new Int32Array(n + 1).fill(-1);
     // In a paren entry, the first ) from each index at its level, where " is
@@ -1156,21 +1183,13 @@ export function readEntryEnds(input: string, scanFirst = true): BibtexEntryEnds 
   };
   return {
     body: (startPos, closer) => {
-      if (!tables) {
-        const end = findEntryEnd(input, startPos, closer, inputQuoteEnds);
-        tables = end < 0;
-        return end;
-      }
+      if (!tables) return scanned(startPos, findEntryEnd(input, startPos, closer));
       return closer === '}'
         ? (braceBodyEnds ??= bodyEnds(false))[startPos]
         : (parenBodyEnds ??= bodyEnds(true))[startPos];
     },
     comment: (at, closer) => {
-      if (!tables) {
-        const end = findCommentEnd(input, at + 1, closer);
-        tables = end < 0;
-        return end;
-      }
+      if (!tables) return scanned(at, findCommentEnd(input, at + 1, closer));
       return closer === '}'
         ? (braceCloses ??= delimiterCloses(input, '{', '}'))[at]
         : (parenCloses ??= delimiterCloses(input, '(', ')'))[at];
@@ -1420,6 +1439,17 @@ interface ScannedBibtex extends ParsedBibtexWithRaw {
    *  those read while the scan is in sync, so none is text in another
    *  construct */
   strings: Array<{ start: number; end: number }>;
+  occurrences: BibtexOccurrence[];
+}
+
+/** One of `ranges`, with its entry, which `parsed` has only the last of a
+ *  repeated key's */
+interface BibtexOccurrence {
+  range: BibtexSourceRange;
+  /** Undefined where its fields couldn't be read */
+  entry: BibtexEntry | undefined;
+  /** How many constructs before it don't end, so 0 where it's trusted */
+  lost: number;
 }
 
 /** Citation keys that occur more than once.  Entries with a duplicated key
@@ -1724,13 +1754,17 @@ export function bibtexEntryWith(entry: BibtexEntry, names: readonly string[]): B
   return body === undefined ? entry : { type: entry.type, key: entry.key, ...decodedFields(body, names), zoteroKey: entry.zoteroKey, zoteroUri: entry.zoteroUri };
 }
 
-/** The scan itself.  Separate from `parseBibtexWithRaw` only so the construct
- *  boundaries stay off the public result — see `ScannedBibtex`. */
-function scanBibtex(input: string): ScannedBibtex {
+/** The scan itself.  Separate from `parseBibtexWithRaw` so the construct
+ *  boundaries stay off the public result — see `ScannedBibtex` — and for
+ *  rereadBibtex, which gives `part`: where to start, at the end of an entry
+ *  no construct before which fails to end, and whether to stop at the end of
+ *  one it read.  What it returns is then only what it read. */
+function scanBibtex(input: string, part?: { from: number; stopAt(end: number): boolean }): ScannedBibtex {
   const parsed = new Map<string, BibtexEntry>();
   const raw = new Map<string, string>();
   const ranges: BibtexSourceRange[] = [];
   const strings: ScannedBibtex['strings'] = [];
+  const occurrences: BibtexOccurrence[] = [];
 
   // Scan sequentially rather than pre-collecting every `@type{key,` match:
   // only a scan that has consumed everything before a given `@` knows whether
@@ -1749,7 +1783,7 @@ function scanBibtex(input: string): ScannedBibtex {
   // Where each entry ends, read once for all of them
   const entryEnds = readEntryEnds(input);
 
-  let pos = 0;
+  let pos = part?.from ?? 0;
   // After a construct we could not delimit, we no longer know whether we are
   // at the top level or inside somebody's field value, so only an `@` that
   // opens a line is trusted to be the next entry.  That recovers `parsed`,
@@ -1760,8 +1794,9 @@ function scanBibtex(input: string): ScannedBibtex {
   const constructEnds: number[] = [];
   // Ranges found after sync is lost are still reported — navigation wants
   // them — but marked untrusted, because a recovered `@book{...}` may really
-  // be sitting inside another entry's field value.
-  let synced = true;
+  // be sitting inside another entry's field value.  So sync is kept while no
+  // construct has failed to end.
+  let lost = 0;
 
   while (pos < input.length) {
     const header = nextHeader(pos);
@@ -1802,12 +1837,12 @@ function scanBibtex(input: string): ScannedBibtex {
         // Unterminated declaration — fall back to line-start recovery.
         pos = afterBrace;
         requireLineStart = true;
-        synced = false;
+        lost++;
       } else {
         pos = close + 1;
         requireLineStart = false;
-        if (synced) constructEnds.push(pos);
-        if (synced && lowerType !== 'comment') strings.push({ start: entryStart, end: close + 1 });
+        if (lost === 0) constructEnds.push(pos);
+        if (lost === 0 && lowerType !== 'comment') strings.push({ start: entryStart, end: close + 1 });
       }
       continue;
     }
@@ -1821,49 +1856,134 @@ function scanBibtex(input: string): ScannedBibtex {
       if (close === -1) {
         pos = afterBrace;
         requireLineStart = true;
-        synced = false;
+        lost++;
       } else {
         pos = close + 1;
         requireLineStart = false;
-        if (synced) constructEnds.push(pos);
+        if (lost === 0) constructEnds.push(pos);
       }
       continue;
     }
 
-    const { key, keyStart, bodyStart: startPos } = keyRead;
+    const { keyStart, bodyStart: startPos } = keyRead;
 
     const endPos = entryEnds.body(startPos, closer);
     if (endPos === -1) {
       pos = startPos;
       requireLineStart = true;
-      synced = false;
+      lost++;
       continue;
     }
     pos = endPos + 1;
     requireLineStart = false;
-    if (synced) constructEnds.push(pos);
+    if (lost === 0) constructEnds.push(pos);
 
-    // Raw entry text (preserves original formatting)
-    raw.set(key, input.slice(entryStart, endPos + 1));
+    // Raw entry text (preserves original formatting), whose slices the
+    // entry's key, type and fields are.  An entry read again after an edit
+    // outlives this version of the text, which V8 would keep whole for a
+    // slice of it, one version for each edit, so its text is a copy.
+    const slice = input.slice(entryStart, endPos + 1);
+    const text = part ? Buffer.from(slice, 'utf16le').toString('utf16le') : slice;
+    const key = text.slice(keyStart - entryStart, keyStart - entryStart + keyRead.key.length);
+    raw.set(key, text);
     const range: BibtexSourceRange = {
       key, start: entryStart, end: endPos + 1,
       keyStart, keyEnd: keyStart + key.length,
-      trusted: synced,
+      trusted: lost === 0,
     };
     ranges.push(range);
 
     // Parsed entry
+    const occurrence: BibtexOccurrence = { range, entry: undefined, lost };
+    occurrences.push(occurrence);
     try {
-      const body = input.slice(startPos, endPos);
+      const body = text.slice(startPos - entryStart, endPos - entryStart);
       const { fields, repeated } = fieldsByName(body);
       if (repeated.size > 0) range.repeatedFields = Array.from(repeated);
-      parsed.set(key, parsedEntry(type.toLowerCase(), key, body, fields));
+      occurrence.entry = parsedEntry(text.slice(header.typeStart - entryStart, header.typeStart - entryStart + type.length).toLowerCase(), key, body, fields);
+      parsed.set(key, occurrence.entry);
     } catch {
       // Skip malformed entries — raw text is still preserved
     }
+    if (part?.stopAt(pos)) break;
   }
 
-  return { parsed, raw, ranges, rangesTrusted: synced, constructEnds, strings };
+  return { parsed, raw, ranges, rangesTrusted: lost === 0, constructEnds, strings, occurrences };
+}
+
+/** A .bib text's entries, as parseBibtexWithRaw reads them, with what
+ *  rereadBibtex goes on from once the text is edited */
+export interface BibtexReading extends Pick<ParsedBibtexWithRaw, 'parsed' | 'ranges'> {
+  text: string;
+  occurrences: readonly BibtexOccurrence[];
+}
+
+/** How many characters `a` and `b` share at their start, or at their end, up
+ *  to `most`, a long piece at a time, which the engine compares far faster
+ *  than a loop does characters */
+function sharedLength(a: string, b: string, most: number, atEnd: boolean): number {
+  let shared = 0;
+  const piece = (text: string, length: number) =>
+    atEnd ? text.slice(text.length - shared - length, text.length - shared) : text.slice(shared, shared + length);
+  for (let length = 1 << 16; length > 0; length >>= 4) {
+    while (shared + length <= most && piece(a, length) === piece(b, length)) shared += length;
+  }
+  return shared;
+}
+
+/** The entries of `text`, as parseBibtexWithRaw reads them, where `last` is
+ *  what was read of it before an edit, or several: only the entries from the
+ *  edit to where the last scan is met again are read, and the rest are the
+ *  same objects as in `last`, with what was made of them.
+ *
+ *  What the scan reads from the end of an entry on depends on nothing before
+ *  it but whether each construct there ends (see BibtexOccurrence.lost). So it
+ *  starts at the last entry that ends before the edit and has no construct
+ *  before it that doesn't end, as the edit can hold the end of one, and it
+ *  stops at the end of one past the edit where the last scan ended one too:
+ *  the text from there on is the same. */
+export function rereadBibtex(text: string, last?: BibtexReading): BibtexReading {
+  let occurrences: readonly BibtexOccurrence[];
+  if (last) {
+    const old = last.occurrences;
+    const most = Math.min(text.length, last.text.length);
+    const before = sharedLength(text, last.text, most, false);
+    const after = sharedLength(text, last.text, most - before, true);
+    const moved = text.length - last.text.length;
+    let kept = 0;
+    while (kept < old.length && old[kept].lost === 0 && old[kept].range.end <= before) kept++;
+    // The first of the old entries after where the scan stops, and the one looked at
+    let rest = old.length;
+    let at = kept;
+    const { occurrences: read } = scanBibtex(text, {
+      from: kept > 0 ? old[kept - 1].range.end : 0,
+      stopAt(end) {
+        if (end < text.length - after) return false;
+        while (at < old.length && old[at].range.end + moved < end) at++;
+        if (at === old.length || old[at].range.end + moved !== end) return false;
+        rest = at + 1;
+        return true;
+      },
+    });
+    // As many more, or fewer, constructs don't end before each of the rest
+    const lost = rest === old.length ? 0 : read[read.length - 1].lost - old[rest - 1].lost;
+    occurrences = [...old.slice(0, kept), ...read, ...old.slice(rest).map(occurrence => {
+      if (moved === 0 && lost === 0) return occurrence;
+      const { range, entry } = occurrence;
+      return {
+        range: {
+          ...range, start: range.start + moved, end: range.end + moved,
+          keyStart: range.keyStart + moved, keyEnd: range.keyEnd + moved, trusted: occurrence.lost + lost === 0,
+        },
+        entry, lost: occurrence.lost + lost,
+      };
+    })];
+  } else {
+    ({ occurrences } = scanBibtex(text));
+  }
+  const parsed = new Map<string, BibtexEntry>();
+  for (const { range, entry } of occurrences) if (entry) parsed.set(range.key, entry);
+  return { text, parsed, ranges: occurrences.map(({ range }) => range), occurrences };
 }
 
 export function parseBibtex(input: string): Map<string, BibtexEntry> {
