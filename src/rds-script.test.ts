@@ -3,6 +3,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { onlyR } from '../test/fixtures/rds/only-r';
 import { createEmbedFileCache } from './embed-file-cache';
 import { createRdsConverter, findRscript } from './rds-convert';
 import { MAX_EMBED_CELLS } from './html-table-parser';
@@ -10,7 +11,8 @@ import { createRdsReader } from './rds-values';
 import { preprocessEmbeds } from './embed-preprocess';
 import { MAX_VALUES_FILE_BYTES, readValues, shownValue, type ValueSet } from './values';
 
-// The script that reads an .rds file, run with this computer's own R, and
+// The script that reads an .rds file that needs R, or any here (see onlyR),
+// run with this computer's own R, and
 // skipped where there's none, or not the packages a test needs, as in CI.
 const rscript = findRscript();
 const r = (code: string, env: Record<string, string> = {}) => spawnSync(rscript!, ['-'], { input: code, encoding: 'utf8', env: { ...process.env, ...env } });
@@ -38,7 +40,7 @@ async function converted(name: string): Promise<ValueSet> {
   const converter = createRdsConverter({ dir: join(dir, 'cache'), maxBytes: MAX_VALUES_FILE_BYTES, maxCells: MAX_EMBED_CELLS });
   const reader = createRdsReader(() => 'on', () => converter);
   await reader.ready(asValues(join(dir, name)));
-  return read(name, createEmbedFileCache({ rdsJson: reader.json }).resolver);
+  return read(name, onlyR(createEmbedFileCache({ rdsJson: reader.json }).resolver));
 }
 const all = (set: ValueSet) => Object.fromEntries([...set.values.keys()].map(key => [key, shownValue(set, key, {}).text]));
 /** The recipe in docs/values.md, of the same object */
@@ -215,7 +217,7 @@ async function embeds(code: string, ...options: string[]): Promise<string[]> {
   const converter = createRdsConverter({ dir: join(dir, 'cache'), maxBytes: MAX_VALUES_FILE_BYTES, maxCells: MAX_EMBED_CELLS });
   const reader = createRdsReader(() => 'on', () => converter);
   await reader.ready([{ path: join(dir, name), part: 'tables' }]);
-  const { resolver } = createEmbedFileCache({ rdsJson: reader.json });
+  const resolver = onlyR(createEmbedFileCache({ rdsJson: reader.json }).resolver);
   return options.map(option => preprocessEmbeds('<!-- embed: ' + name + ' ' + option + ' -->', resolver, join(dir, 'paper.md')));
 }
 /** Its rows, each cell's text between bars, the header's row marked */

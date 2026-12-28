@@ -1,5 +1,6 @@
-// The tables of an embedded .rds file, from the JSON R writes of them (see
-// rds-script.ts, which decides what a table is). This module decides which
+// The tables of an embedded .rds file, from the JSON of them that rds-read.ts
+// writes, or R where it's needed (see rds-script.ts, which decides what a table
+// is). This module decides which
 // one an embed names, and what each cell shows:
 // - A number to 7 significant digits, as R prints one, but with every digit
 //   of its whole part, and never as 1e+05. `table-digits` rounds the number
@@ -10,7 +11,7 @@
 import type { EmbedDirective } from './embed-preprocess';
 import type { HtmlTableCell, HtmlTableMeta, HtmlTableRow } from './html-table-parser';
 
-interface RdsColumn {
+export interface RdsColumn {
   name: string;
   /** A number's text is of 17 significant digits, or NA, NaN, Inf or -Inf */
   type: 'number' | 'text';
@@ -19,7 +20,7 @@ interface RdsColumn {
   labels?: (string | null)[];
 }
 
-type RdsTable = {
+export type RdsTable = {
   /** Its name in its list, or its names joined with dots in lists in it,
    *  and '' where the file is the table */
   name: string;
@@ -29,7 +30,10 @@ type RdsTable = {
   numbered?: true;
   /** Not a table, as a number in a list of tables isn't */
   other?: true;
-} & ({ error: string } | { header: boolean; rows: number; columns: RdsColumn[] });
+} & ({ error: string } | {
+  /** R alone can show it, as a model (see rds-read.ts) */
+  needsR: true;
+} | { header: boolean; rows: number; columns: RdsColumn[] });
 
 const text = (shown: string): HtmlTableCell => ({
   runs: [{ type: 'text', text: shown }],
@@ -79,12 +83,27 @@ function named(tables: RdsTable[], sheet: string | undefined): RdsTable {
   throw new Error('it has no table "' + sheet + '". ' + (names.length ? 'Its tables: ' + names.slice(0, 10).join(', ') + (more > 0 ? ' and ' + more + ' more' : '') : real.length ? 'It holds one table, with no name' : 'It holds none'));
 }
 
+/** Whether the table that `sheet` names is one that R alone can show, in the
+ *  JSON of a file's tables */
+export function tableNeedsR(json: Uint8Array, sheet: string | undefined): boolean {
+  const text = new TextDecoder().decode(json);
+  if (!text.includes('"needsR":true')) return false;
+  try {
+    return 'needsR' in named((JSON.parse(text) as { tables: RdsTable[] }).tables, sheet);
+  } catch {
+    // None has the name, which its reader says
+    return false;
+  }
+}
+
 /** Reads the JSON once; each directive then names its table and its header
  *  rows, which take the place of the columns' names, as a .dta file's do */
 export function rdsTables(json: Uint8Array): (directive: Pick<EmbedDirective, 'sheet' | 'headers'>) => HtmlTableMeta {
   const { tables } = JSON.parse(new TextDecoder().decode(json)) as { tables: RdsTable[] };
   return ({ sheet, headers }) => {
     const table = named(tables, sheet);
+    // Asked of R instead (see rdsJsonOf in rds-values.ts)
+    if ('needsR' in table) throw new Error('only R can read it');
     if ('error' in table) throw new Error((table.name ? 'table "' + table.name + '": ' : '') + table.error);
     const rows: HtmlTableRow[] = [];
     if (headers === undefined && table.header) rows.push({ header: true, cells: table.columns.map(({ name }) => text(name)) });

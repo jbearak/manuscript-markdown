@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'path';
+import { onlyR } from '../test/fixtures/rds/only-r';
 import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import { preprocessEmbedsTracked, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
@@ -13,7 +14,7 @@ const json = Buffer.from(JSON.stringify({ tables: [
   { name: '2024', place: 2, header: true, rows: 1, columns: [column('id', ['9007199254740993'])] },
 ] }));
 const files: Record<string, string | Uint8Array> = { '/r.json': json, '/doc/part.md': 'Text\n\n<!-- embed: sub/nested.rds -->\n' };
-const resolverOf = (rds: (path: string, part?: RdsPart) => RdsJson | undefined = () => ({ file: '/r.json' })): EmbedResolver => ({
+const resolverOf = (rds: (path: string, part?: RdsPart) => RdsJson | undefined = () => ({ file: '/r.json' })): EmbedResolver => onlyR({
   readFile: path => files[path] === undefined ? null : Buffer.from(files[path]),
   resolveRelative: (base, relative) => join(base, '..', relative),
   rdsJson: rds,
@@ -44,8 +45,8 @@ describe('an .rds embed', () => {
 
   test('shows why R didn\'t read it, and that it\'s reading it', () => {
     const off = embed('<!-- embed: a.rds -->', { ...resolverOf(), rdsJson: undefined });
-    expect(off.output).toContain('could not embed a.rds \u2014 only R can read it, and running R is off.');
-    expect(off.output).toContain('write.csv(readRDS(&quot;a.rds&quot;), &quot;a.csv&quot;, row.names = FALSE)');
+    expect(off.output).toContain('could not embed a.rds \u2014 it holds a model, or something else that only R can read, and running R is off.');
+    expect(off.output).toContain('write.csv(broom::tidy(readRDS(&quot;a.rds&quot;), conf.int = TRUE), &quot;a.csv&quot;, row.names = FALSE)');
     expect(off.warnings).toHaveLength(1);
     expect(embed('<!-- embed: a.rds -->', resolverOf(() => ({ message: 'Reading a.rds with R\u2026', pending: true }))).output).toBe('<p><strong>Reading a.rds with R\u2026</strong></p>');
     expect(embed('<!-- embed: a.rds -->', resolverOf(() => undefined)).output).toContain('file not found');

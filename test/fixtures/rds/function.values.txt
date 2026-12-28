@@ -1,0 +1,1 @@
+It holds nothing but functions, environments, calls or formulas, which aren't values.

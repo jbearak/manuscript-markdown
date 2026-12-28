@@ -1,15 +1,16 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-languageserver/node';
 import { RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, type RdsFile } from '../rds-values';
 
-// The language server's side of .rds values files: it runs no R, asks the
-// extension to, and shows what it's told.
+// The language server's side of .rds files: it reads those it can, and for
+// a model it runs no R, asks the extension to, and shows what it's told.
 const dir = mkdtempSync(join(tmpdir(), 'rds-server-'));
+const fixtures = join(import.meta.dir, '../../test/fixtures/rds');
 const model = join(dir, 'model.rds');
 const uri = pathToFileURL(join(dir, 'paper.md')).href;
 let server: ChildProcess;
@@ -20,7 +21,8 @@ const tables = { path: model, part: 'tables' };
 let problems: string[] | undefined;
 
 beforeAll(async () => {
-  writeFileSync(model, 'x');
+  copyFileSync(join(fixtures, 'model.rds'), model);
+  copyFileSync(join(fixtures, 'lists.rds'), join(dir, 'lists.rds'));
   writeFileSync(join(dir, 'kept.json'), '{"wt":{"estimate":-5.25}}');
   server = spawn(process.execPath, [join(import.meta.dir, 'server.ts'), '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
   connection = createMessageConnection(new StreamMessageReader(server.stdout!), new StreamMessageWriter(server.stdin!));
@@ -73,14 +75,29 @@ test('says what R said of an embedded file, and which tables it has', async () =
     expect(problems![0]).toContain(message);
   };
   wanted.length = 0;
-  await embed('<!-- embed: model.rds sheet=second -->\n', 2);
+  await embed('<!-- embed: model.rds -->\n', 2);
   await shown('Reading model.rds with R…');
   expect(new Set(wanted)).toEqual(new Set(['tables ' + model]));
   await connection.sendNotification(RDS_READ_NOTIFICATION, { ...tables, stamp: rdsStamp(model), json: { message: 'it wasn\'t read with R. Why.' } });
   await shown('Could not embed model.rds — it wasn\'t read with R. Why.');
-  writeFileSync(join(dir, 'tables.json'), JSON.stringify({ tables: [{ name: 'first', place: 1, header: true, rows: 1, columns: [{ name: 'a', type: 'number', values: ['1'] }] }] }));
+  writeFileSync(join(dir, 'tables.json'), JSON.stringify({ tables: [{ name: '', place: 1, header: true, rows: 1, columns: [{ name: 'a', type: 'number', values: ['1'] }] }] }));
   await connection.sendNotification(RDS_READ_NOTIFICATION, { ...tables, stamp: rdsStamp(model), json: { file: join(dir, 'tables.json') } });
-  await shown('it has no table "second". Its tables: first');
-  await embed('<!-- embed: model.rds sheet=first -->\n', 3);
   await until(() => problems?.length === 0);
+  // Which is told with no need of R
+  await embed('<!-- embed: model.rds sheet=second -->\n', 3);
+  await shown('it has no table "second". It holds one table, with no name');
+}, 60_000);
+
+test('reads one that holds no model itself, asking nothing, and again once it changes', async () => {
+  const other = join(dir, 'lists.rds');
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: { readRds: 'ask' } });
+  wanted.length = 0;
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 4 }, contentChanges: [{ text: '---\nvalues: lists.rds\n---\n\n{{< var age.estimate >}}\n\n<!-- embed: lists.rds sheet=nothing -->\n' }] });
+  await until(() => problems?.length === 1 && problems[0].includes('it has no table "nothing". Its tables: counts, single, share, grid'));
+  const hover = await connection.sendRequest<{ contents: { value: string } }>('textDocument/hover', document);
+  expect(hover.contents.value).toBe('**41\\.237**\n\n`age.estimate` from lists\\.rds');
+  writeFileSync(other, 'not one');
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(other).href, type: 2 }] });
+  await until(() => !!problems?.includes('Could not embed lists.rds — it is not a file saveRDS() or save() wrote') && problems.includes('Values file lists.rds wasn\'t read: it is not a file saveRDS() or save() wrote.'));
+  expect(wanted).toEqual([]);
 }, 60_000);

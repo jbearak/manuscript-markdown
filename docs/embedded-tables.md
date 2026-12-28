@@ -144,7 +144,7 @@ saveRDS(list(baseline = baseline, outcomes = outcomes), "data/tables.rds")
 <!-- embed: data/tables.rds sheet=2 -->
 ```
 
-Only R can read these files, so the extension runs your own R. It needs R 4.4.0 or later and the `jsonlite` package, and VS Code asks you before it first runs R in a workspace. On the command line, add `--read-rds`. The setup, and what to do if R isn’t found, are the same as for [values from an `.rds` file](values.md#from-an-rds-file).
+You don’t need R installed to embed a data frame, a matrix or a `table()`. A model does need it, as does a column whose package shows it in a way of its own, as `zoo`’s months. For those the extension runs your own R, once you allow it, and on the command line you add `--read-rds`. Its setup is that of [values from a model](values.md#models).
 
 - **Choose a table from a list** with `sheet`, as you would a worksheet: by its name, or by its place in the list, as in R’s `[[2]]`. A name comes first, so `sheet=2020` finds a table named `2020` in a list split by year. For a list within the list, join the names with a dot, as in `sheet=appendix.outcomes`. Omitting `sheet` embeds the first table.
 - **Column names** become the header row. `headers=1` uses the first row of data instead.
@@ -152,7 +152,7 @@ Only R can read these files, so the extension runs your own R. It needs R 4.4.0 
 - **Numbers** show up to 7 significant digits, as R prints them, but every digit before the decimal point is kept. `table-digits` rounds the full number, not the one shown.
 - **Labelled numbers** that `haven` read from Stata or SPSS show their labels. `NA` shows as `NA`, in the editor’s error color in the preview.
 - **Text** shows as you saved it, and the number directives leave it alone. Format numbers in R, or with the directives, but not both.
-- **Models and tests**, as from `lm` or `t.test`, show the table `broom::tidy()` gives, and need the `broom` package.
+- **Models and tests**, as from `lm` or `t.test`, show the table `broom::tidy()` gives, and need R and its `broom` package. A table beside a model in a list doesn’t.
 
 A `gt` table, a `flextable` or a plot can’t be embedded. Save the data frame it’s made from. A table can have up to 100,000 cells.
 
@@ -343,6 +343,6 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | .dta file exceeds size limit | Error | `.dta file exceeds maximum size (<limit>)` |
 | Unsupported .dta format version | Error | `unsupported .dta format` |
 | Table not found (.rds) | Error | `it has no table "<name>"`, with the names it has |
-| R isn’t allowed to run, or can’t read the .rds file | Error | Why, and what to do |
+| The .rds file can’t be read, or its table needs R, which isn’t allowed to run or can’t read it | Error | Why, and what to do |
 | R is still reading the .rds file | Info | `Reading <file> with R…` |
 | The document's embeds exceed 200,000 cells and line breaks in all | Error | `could not embed <path> — the document’s embeds would hold more than 200000 cells and line breaks` |

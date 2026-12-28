@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { onlyR } from '../test/fixtures/rds/only-r';
 import { createEmbedFileCache } from './embed-file-cache';
 import { createRdsConverter, findRscript, type RdsConverterOptions } from './rds-convert';
 import { MAX_EMBED_CELLS } from './html-table-parser';
@@ -9,8 +10,9 @@ import { createRdsReader, rdsAccessOf, rdsStamp, type RdsAccess } from './rds-va
 import { MAX_VALUES_FILE_BYTES, placeInFile, rdsFilesOf, readValues, resolveValue, shownValue } from './values';
 import { valueHoverMarkdown } from './lsp/value-language';
 
-// .rds values files, with a stand-in for Rscript, a shell script, so no test
-// here runs R: rds-script.test.ts runs it, where there is one. It logs its
+// .rds values files that need R (see onlyR), with a stand-in for Rscript, a
+// shell script, so no test here runs R: rds-script.test.ts runs it, where there
+// is one, and rds-read.test.ts reads files without it. It logs its
 // arguments, one a line, then does what `does` says, its last two arguments
 // the file to write and the most bytes.
 const unix = describe.skipIf(process.platform === 'win32');
@@ -48,7 +50,7 @@ function reading(options: Partial<RdsConverterOptions> = {}, access: () => RdsAc
   let made = 0;
   let one: ReturnType<typeof createRdsConverter> | undefined;
   const reader = createRdsReader(access, () => { made++; return one ??= converter(options); });
-  return { reader, resolver: createEmbedFileCache({ rdsJson: reader.json }).resolver, made: () => made, reset: () => one?.reset() };
+  return { reader, resolver: onlyR(createEmbedFileCache({ rdsJson: reader.json }).resolver), made: () => made, reset: () => one?.reset() };
 }
 
 unix('an .rds values file', () => {
@@ -59,10 +61,10 @@ unix('an .rds values file', () => {
     expect(set.warnings).toHaveLength(1);
     expect(set.warnings[0]).toContain('run the command Choose Whether R Reads .rds Files');
     expect(set.warnings[0]).toContain('--read-rds');
-    expect(set.warnings[0]).toContain('jsonlite::write_json(readRDS("model.rds"), "model.json", digits = NA, auto_unbox = TRUE)');
+    expect(set.warnings[0]).toContain('jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)');
     expect(shows(resolver)).toBe(set.warnings[0]);
     // As a resolver that has no reader does
-    expect(readValues('---\nvalues: model.rds\n---\n', paper, createEmbedFileCache().resolver).warnings).toEqual(set.warnings);
+    expect(readValues('---\nvalues: model.rds\n---\n', paper, onlyR(createEmbedFileCache().resolver)).warnings).toEqual(set.warnings);
     expect(await reader.ready(asValues(model))).toBe(true);
     expect(made()).toBe(0);
     expect(runs()).toEqual([]);
@@ -74,7 +76,7 @@ unix('an .rds values file', () => {
     const asked: string[] = [];
     let made = 0;
     const reader = createRdsReader(() => access, () => { made++; return converter(); }, file => asked.push(file));
-    const { resolver } = createEmbedFileCache({ rdsJson: reader.json });
+    const resolver = onlyR(createEmbedFileCache({ rdsJson: reader.json }).resolver);
     expect(shows(resolver)).toContain('VS Code asks before it runs R');
     expect(asked).toEqual([model]);
     shows(resolver, 'n', 'missing.rds');
@@ -404,7 +406,7 @@ describe('an .rds file', () => {
   });
 
   test('is listed for export to wait for, once', () => {
-    const { resolver } = createEmbedFileCache();
+    const resolver = onlyR(createEmbedFileCache().resolver);
     expect(rdsFilesOf('---\nvalues:\n  - a.rds\n  - b.json\n  - a.rds prefix=x\n  - "c d.RDS"\n---\n', paper, resolver)).toEqual([join(dir, 'a.rds'), join(dir, 'c d.RDS')]);
   });
 });

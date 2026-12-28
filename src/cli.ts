@@ -179,7 +179,7 @@ export interface CliOptions {
   licenses?: boolean;
   /** Stop, writing nothing, at any value's warning (see strictValues) */
   strict?: boolean;
-  /** Run R to read .rds values files (see rds-values.ts) */
+  /** Run R to read the .rds files that need it (see rds-values.ts) */
   readRds?: boolean;
   /** Folders whose files a paper may show beside its project's (see
    *  project-files.ts) */
@@ -374,7 +374,7 @@ Options:
   --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/HTML/MD)
   --check <docx>                  List a .docx's values that differ from what the values files give now, each with its sentence (MD)
   --word-count                    Print the number of words, overall and by section, with tracked changes accepted, and convert nothing
-  --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
+  --read-rds                      Read models, and what else only R can, from .rds files by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx, .pdf or .html in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, html, or md with values and includes filled in (default: docx, or pdf or html for an --output so named)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
@@ -457,15 +457,26 @@ function cliProject(roots: readonly string[]) {
   return projectFiles(() => folders, 'To use it, pass --root with a folder it is in.');
 }
 
+/** The .rds files read, each version once, as rds-values.ts keeps what it
+ *  reads of one by its bytes */
+const rdsFiles = new Map<string, { stamp: string; bytes: Uint8Array }>();
+
 /** Files read from disk, relative to the document, for embeds and values */
 function fileResolver(roots: readonly string[]): import('./embed-preprocess').EmbedResolver {
   return {
     project: cliProject(roots),
     readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
       try {
+        const isRds = /\.rds$/i.test(absolutePath);
+        const stat = isRds ? fs.statSync(absolutePath) : undefined;
+        const stamp = stat ? stat.size + ':' + stat.mtimeMs : '';
+        const kept = rdsFiles.get(absolutePath);
+        if (stat && kept?.stamp === stamp && stat.size <= (maxBytes ?? Infinity)) return kept.bytes;
         // The bytes read, not a copy of them, as a large file's are held twice
         const read = readRegularFileSync(absolutePath, maxBytes);
-        return new Uint8Array(read.buffer, read.byteOffset, read.byteLength);
+        const bytes = new Uint8Array(read.buffer, read.byteOffset, read.byteLength);
+        if (stat) rdsFiles.set(absolutePath, { stamp, bytes });
+        return bytes;
       }
       catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
     },
@@ -480,7 +491,7 @@ function fileResolver(roots: readonly string[]): import('./embed-preprocess').Em
 }
 
 /** fileResolver, for the values of `markdown`, at `mdPath`, and with
- *  `embeds` its tables, with the .rds files it lists or embeds read by R, where --read-rds lets it, before it returns */
+ *  `embeds` its tables, with the .rds files it lists or embeds that need R read by it, where --read-rds lets it, before it returns */
 async function valuesResolver(options: CliOptions, markdown: string, mdPath: string, embeds = false): Promise<import('./embed-preprocess').EmbedResolver> {
   const resolver = fileResolver(options.roots);
   if (!options.readRds) return resolver;
