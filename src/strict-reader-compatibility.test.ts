@@ -50,7 +50,11 @@ const BODY = [
 async function partProblems(md: string, notesPart: string): Promise<string[]> {
   const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
   const problems: string[] = zip.file(notesPart) ? [] : ['no ' + notesPart];
-  for (const path of Object.keys(zip.files).filter(path => /\.(xml|rels)$/.test(path))) {
+  // But for the parts Word adds beside comments.xml, by relationships of
+  // Microsoft's own, which a reader of the standard doesn't follow
+  const rels = await zip.file('word/_rels/document.xml.rels')!.async('string');
+  const own = new Set([...rels.matchAll(/<Relationship [^>]*>/g)].filter(([rel]) => / Type="http:\/\/schemas\.microsoft\.com\//.test(rel)).map(([rel]) => 'word/' + / Target="([^"]*)"/.exec(rel)![1]));
+  for (const path of Object.keys(zip.files).filter(path => /\.(xml|rels)$/.test(path) && !own.has(path))) {
     const xml = await zip.file(path)!.async('string');
     problems.push(...documentCompatibilityProblems(xml, STANDARD_NAMESPACES).map(problem => path + ': ' + problem));
   }

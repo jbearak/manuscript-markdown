@@ -168,6 +168,39 @@ describe('groupCommentThreads', () => {
   });
 });
 
+describe('comment dates', () => {
+  const md = '---\ntimezone: -05:00\n---\n\n{==One==}{>>@A (2024-01-15 10:30) | first\n  {>>@B (2024-01-15 11:00) | reply<<}\n<<} and {==two==}{>>@C (2024-01-15 23:45) | second<<}.\n';
+  /** The export of `md` as Word saves it five hours behind UTC, its comments'
+   *  w:date local and durable IDs of its own */
+  async function savedByWord(edit = (extensible: string) => extensible): Promise<Uint8Array> {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
+    const change = async (name: string, to: (xml: string) => string) => zip.file('word/' + name, to(await zip.file('word/' + name)!.async('string')));
+    await change('comments.xml', xml => xml.replace(/w:date="([^"]*)"/g, (_, date: string) => 'w:date="' + new Date(Date.parse(date) - 5 * 3600_000).toISOString().slice(0, 19) + 'Z"'));
+    await change('commentsIds.xml', xml => xml.replace(/durableId="1/g, 'durableId="2b'));
+    await change('commentsExtensible.xml', xml => edit(xml.replace(/durableId="1/g, 'durableId="2B')));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+
+  test('come from the UTC time Word keeps beside its local one, a reply\'s too', async () => {
+    expect((await convertDocx((await convertMdToDocx(md)).docx)).markdown).toBe(md);
+    expect((await convertDocx(await savedByWord())).markdown).toBe(md);
+  });
+
+  test('are read whatever prefixes the parts bind their namespaces to', async () => {
+    const zip = await JSZip.loadAsync(await savedByWord());
+    for (const [name, prefix, other] of [['commentsIds', 'w16cid', 'ns0'], ['commentsExtensible', 'w16cex', 'cex']]) {
+      zip.file('word/' + name + '.xml', (await zip.file('word/' + name + '.xml')!.async('string')).replaceAll(prefix, other));
+    }
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(md);
+  });
+
+  test('come from w:date where Word keeps no UTC time, or none that reads', async () => {
+    const shifted = md.replace('10:30', '05:30').replace('11:00', '06:00');
+    expect((await convertDocx(await savedByWord(xml => xml.replace(/ w16cex:dateUtc="2024-01-15[^"]*"/g, '')))).markdown).toBe(shifted);
+    expect((await convertDocx(await savedByWord(xml => xml.replace(/dateUtc="2024-01-15[^"]*"/g, 'dateUtc="soon"')))).markdown).toBe(shifted);
+  });
+});
+
 describe('Comment reply threads: MD→DOCX', () => {
   test('gives each comment and reply one valid durableId, the same in both parts', async () => {
     const { docx } = await convertMdToDocx([
@@ -288,15 +321,28 @@ describe('Comment reply threads: MD→DOCX', () => {
     expect(docXml).toContain('w:commentReference w:id=\"2\"');
   });
 
-  test('parses markdown without replies (no commentsExtended.xml)', async () => {
+  test('gives a dated comment its time in UTC, though it has no replies', async () => {
+    const md = 'This is {#1}some text{/1}\n\n{#1>>@Alice (2024-01-15T14:30-05:00) | Just a comment<<}';
+    const { docx } = await convertMdToDocx(md);
+    const zip = await JSZip.loadAsync(docx);
+    expect(await zip.file('word/commentsExtensible.xml')!.async('string')).toMatch(/w16cex:dateUtc="2024-01-15T19:30:00(?:\.000)?Z"/);
+    expect(await zip.file('word/commentsExtended.xml')!.async('string')).not.toContain('paraIdParent');
+    // The local time Word writes in w:date once it saves the file
+    const comments = await zip.file('word/comments.xml')!.async('string');
+    zip.file('word/comments.xml', comments.replace(/w:date="[^"]*"/, 'w:date="2024-01-15T14:30:00Z"'));
+    const back = async (data: Uint8Array) => (await convertDocx(data)).markdown;
+    expect(await back(await zip.generateAsync({ type: 'uint8array' }))).toBe(await back(docx));
+  });
+
+  test('parses markdown without replies or dates (no commentsExtended.xml)', async () => {
     const md = `This is {#1}some text{/1}
 
-{#1>>@Alice (2024-01-15T14:30-05:00) | Just a comment<<}`;
+{#1>>@Alice | Just a comment<<}`;
 
     const result = await convertMdToDocx(md);
     const zip = await JSZip.loadAsync(result.docx);
 
-    // No commentsExtended.xml since there are no replies
+    // No commentsExtended.xml since there are no replies or dates
     const extFile = zip.file('word/commentsExtended.xml');
     expect(extFile).toBeNull();
     expect(zip.file('word/commentsIds.xml')).toBeNull();

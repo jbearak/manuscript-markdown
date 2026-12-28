@@ -603,10 +603,22 @@ function embedsInBody(markdown: string, noteLabels?: Map<number, string>): Docum
 /** An .xlsx workbook, or an .rds file's tables, that a pass has read */
 interface CachedWorkbook {
   data: Uint8Array;
-  /** What each directive that names it is charged */
+  /** What reading it is charged, as is each table of an .rds file's JSON */
   bytes: number;
   /** Its tables, once one is asked for that isn't in keptTables */
-  table?: (directive: EmbedDirective) => HtmlTableMeta;
+  table?: (directive: EmbedDirective, work?: { done: number }) => HtmlTableMeta;
+}
+
+/** The workbooks a pass has open. A range of one isn't charged its bytes
+ *  again, but one no longer here is, as it's read again. A workbook's cells
+ *  take about as much memory as its bytes, so it keeps at most half of what a
+ *  document may read, and a larger workbook is read for each of its ranges.
+ *  The language server counts by it too. */
+export function openWorkbooks<T extends { bytes: number }>(): Pick<LruCache<string, T>, 'get' | 'set'> {
+  const most = MAX_DOCUMENT_EMBED_INPUT / 2;
+  const open = new LruCache<string, T>(8, book => book.bytes, most);
+  // One too large to keep would push out all the others
+  return { get: file => open.get(file), set: (file, book) => { if (book.bytes <= most) open.set(file, book); } };
 }
 
 /** A Markdown file, or Quarto's, whose code chunks show as code */
@@ -956,13 +968,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   let folders: SectionFolders | undefined;
   const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
   // Only this synchronous pass shares workbooks. A new preview or export
-  // reads fresh files. A workbook's cells take about as much as its bytes,
-  // so keep at most half of what a document may read here: a larger one
-  // can't be read twice.
+  // reads fresh files.
   const context: EmbedContext = {
     resolver, budget, maxDtaFileSize: options?.maxDtaFileSize, paper: documentPath,
     rdsRead: new Set(), active: new Set(), markdownCount: 0,
-    workbooks: new LruCache(8, book => book.bytes, MAX_DOCUMENT_EMBED_INPUT / 2),
+    workbooks: openWorkbooks(),
   };
 
   const parentNotes: string[] = [];
@@ -1092,7 +1102,7 @@ interface EmbedContext {
   paper: string;
   maxDtaFileSize?: number;
   budget: EmbedBudget;
-  workbooks: LruCache<string, CachedWorkbook>;
+  workbooks: ReturnType<typeof openWorkbooks<CachedWorkbook>>;
   /** The .rds files whose bytes are charged to the budget */
   rdsRead: Set<string>;
   active: Set<string>;
@@ -1202,9 +1212,6 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // the largest .dta, where a setting allows a larger one
   const input = { left: budget.input ?? Math.max(MAX_DOCUMENT_EMBED_INPUT, 2 * (maxDtaFileSize ?? 0)) };
   const text = { left: budget.text ?? MAX_DOCUMENT_EMBED_TEXT };
-  // Each range still pays the full input cost. If it doesn't fit, use
-  // the normal read to distinguish a file too large to read from one
-  // that runs out of space partway through inflation.
   // The JSON of an .rds file's tables is read in its place, R's from its own file
   let file = absolutePath;
   let json: RdsJson | undefined;
@@ -1217,7 +1224,9 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     if ('file' in json) file = json.file;
   }
   const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
-  const cached = kept && kept.bytes <= input.left ? kept : undefined;
+  // If it doesn't fit, use the normal read to distinguish a file too large to
+  // read from one that runs out of space partway through inflation
+  const cached = kept && (ext === '.xlsx' ? input.left > 0 : kept.bytes <= input.left) ? kept : undefined;
   let data: Uint8Array | null;
   try {
     data = cached?.data ?? (json && 'data' in json ? json.data : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined));
@@ -1269,6 +1278,9 @@ interface KeptTable {
   error?: string;
   charge: { input: number; text: number };
   needs: { input: number; text: number };
+  /** Of a workbook that was opened, what a range is charged in place of
+   *  charge.input where the document has the workbook open */
+  range?: number;
   size: number;
 }
 
@@ -1300,32 +1312,41 @@ interface TableContext {
 }
 
 /** The HTML of what `directive` shows of `data`, the bytes of the file
- *  `file`, charged as if read again though it's kept. Throws why there's
- *  none. */
+ *  `file`, charged the same whether or not it's kept. A range of a workbook
+ *  the document has open is charged its own work, so many can't take long,
+ *  but never more than reading the workbook. Throws why there's none. */
 function tableHtml(data: Uint8Array, file: string, ext: string, directive: EmbedDirective, context: TableContext): string {
   const { input, text, workbooks } = context;
   const key = tableKey(data, ext, directive, context.maxDtaFileSize);
   const kept = keptTables.get(key);
-  if (kept && kept.needs.input <= input.left && kept.needs.text <= text.left) {
+  const open = ext === '.xlsx' && input.left > 0 ? workbooks.get(file) : undefined;
+  const chargeRange = (work: number) => { input.left = Math.max(0, input.left - work); };
+  if (kept && (open || kept.needs.input <= input.left) && kept.needs.text <= text.left) {
     // For the pass's next range of it, so all are of the same bytes
-    if ((ext === '.xlsx' || ext === '.rds') && !workbooks.get(file)) workbooks.set(file, { data, bytes: kept.charge.input });
-    input.left -= kept.charge.input;
+    if ((ext === '.rds' || kept.range !== undefined) && !workbooks.get(file)) workbooks.set(file, { data, bytes: kept.charge.input });
+    if (open) chargeRange(kept.range ?? 0);
+    else input.left -= kept.charge.input;
     text.left -= kept.charge.text;
     if (kept.html === undefined) throw new Error(kept.error);
     return kept.html;
   }
   const before = { input: input.left, text: text.left };
+  const work = { done: 0 };
+  const rangeCharge = (bytes: number) => Math.min(bytes, work.done);
   const keep = (shown: { html: string } | { error: string }): void => {
-    const charge = { input: before.input - input.left, text: before.text - text.left };
+    const book = ext === '.xlsx' ? workbooks.get(file) : undefined;
+    const charge = { input: book?.bytes ?? before.input - input.left, text: before.text - text.left };
     // A copy, as a string cut from the paper's or a file's text would keep
     // all of that in memory
     const copy = (' ' + ('html' in shown ? shown.html : shown.error)).slice(1);
     const size = key.length + copy.length;
     if (size > MAX_KEPT_TABLE_TEXT) return;
-    keptTables.set(key, 'html' in shown ? { html: copy, charge, needs: charge, size } : { error: copy, charge, needs: before, size });
+    const range = book && rangeCharge(book.bytes);
+    keptTables.set(key, 'html' in shown ? { html: copy, charge, needs: charge, range, size }
+      : { error: copy, charge, needs: { input: book?.bytes ?? before.input, text: before.text }, range, size });
   };
   try {
-    const html = readTable(data, file, ext, directive, context);
+    const html = readTable(data, file, ext, directive, context, open, work);
     keep({ html });
     return html;
   } catch (e) {
@@ -1335,16 +1356,12 @@ function tableHtml(data: Uint8Array, file: string, ext: string, directive: Embed
     if (e instanceof Error && e.constructor === Error && !('code' in e) && input.left > 0
       && e.message !== TOO_MUCH_EMBED_INPUT && e.message !== TOO_MUCH_EMBED_TEXT) keep({ error: e.message });
     throw e;
+  } finally {
+    if (open) chargeRange(rangeCharge(open.bytes));
   }
 }
 
-function readTable(data: Uint8Array, file: string, ext: string, directive: EmbedDirective, { input, text, workbooks, maxDtaFileSize }: TableContext): string {
-  const book = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
-  // One that needs more than is left is opened again, for its error and charge
-  if (book?.table && book.data === data && book.bytes <= input.left) {
-    input.left -= book.bytes;
-    return renderHtmlTable(book.table(directive), text);
-  }
+function readTable(data: Uint8Array, file: string, ext: string, directive: EmbedDirective, { input, text, workbooks, maxDtaFileSize }: TableContext, open: CachedWorkbook | undefined, work: { done: number }): string {
   if (ext !== '.xlsx') chargeInput(data, input);
   switch (ext) {
     case '.csv':
@@ -1353,12 +1370,15 @@ function readTable(data: Uint8Array, file: string, ext: string, directive: Embed
       return resolveDelimited(data, '\t', directive, text);
     case '.xlsx': {
       const before = input.left;
-      const table = xlsxParser().openXlsx(data, input);
-      workbooks.set(file, { data, table, bytes: before - input.left });
-      return renderHtmlTable(table(directive), text);
+      // Charged already, where only its tables in keptTables were shown
+      const table = open?.table ?? xlsxParser().openXlsx(data, open ? undefined : input);
+      if (open) open.table = table;
+      else workbooks.set(file, { data, table, bytes: before - input.left });
+      return renderHtmlTable(table(directive, work), text);
     }
     case '.rds': {
-      const table = rdsTables(data);
+      const book = workbooks.get(file);
+      const table = book?.data === data && book.table || rdsTables(data);
       workbooks.set(file, { data, table, bytes: data.byteLength });
       return renderHtmlTable(table(directive), text);
     }

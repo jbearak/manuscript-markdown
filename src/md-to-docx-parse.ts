@@ -1351,6 +1351,15 @@ function criticParagraphBreakRule(state: StateInline, silent: boolean): boolean 
   return true;
 }
 
+/** The inline tokens `children` without their comments, and with the text a
+ *  comment is on, as {==text==}, read as its own tokens */
+function withoutComments(children: ManuscriptToken[]): ManuscriptToken[] {
+  const isComment = (child: ManuscriptToken | undefined) => child?.criticType === 'critic_comment';
+  return children.flatMap((child, k) => isComment(child) ? []
+    : child.criticType !== 'critic_highlight' || !isComment(children[k + 1]) ? [child]
+      : withoutComments(getCriticInnerMarkdownIt().parseInline(child.content, {}).flatMap(token => token.children ?? [])));
+}
+
 /** Parse an entire revision payload so formatting delimiters can span protected paragraph breaks. */
 function parseCriticInnerRuns(content: string, references?: Record<string, unknown>, inLinkText?: boolean): MdRun[] {
   if (!content) return [];
@@ -4111,11 +4120,13 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
 
       case 'image': {
         const src = imageFilePath(token.attrGet?.('src') || '');
+        // What a figure's caption shows, which Word has its comments beside
+        const shown = token.meta?.figure ? withoutComments(token.children ?? []) : token.children ?? [];
         // Its text, a soft break a space as in a paragraph and a hard break
         // a line break
-        const altOf = (contentOf: (child: Token) => string) => token.children?.map(child => child.type === 'softbreak' ? ' '
-          : child.type === 'hardbreak' ? '\n' : contentOf(child) || '').join('') || '';
-        const alt = altOf(child => child.content);
+        const altOf = (contentOf: (child: Token) => string, children: Token[] = shown) => children.map(child => child.type === 'softbreak' ? ' '
+          : child.type === 'hardbreak' ? '\n' : contentOf(child) || '').join('');
+        const alt = altOf(child => child.content, token.children ?? []);
         let width: number | undefined;
         let height: number | undefined;
         let attrs: string | undefined;
@@ -4158,7 +4169,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           text: '',
           imageSrc: src,
           // A figure's fig-alt, as Quarto's, where it has one
-          imageAlt: explicitAlt ?? alt,
+          imageAlt: explicitAlt ?? altOf(child => child.content),
           imageWidth: width,
           imageHeight: height,
           imageSyntax: 'md',
@@ -4168,11 +4179,11 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           href: currentHref,
           ...(figure ? { figure: {
             attributes: figure,
-            alt: explicitAlt ?? citedFigureAlt(token.children ?? []),
-            ...(explicitAlt === undefined && token.children?.some(child => (child as ManuscriptToken).value) ? {
-              altWithValues: shown => {
-                const contentOf = (child: ManuscriptToken) => child.value ? shown(child.value) : child.content;
-                return citedFigureAlt(token.children ?? [], contentOf) ?? altOf(contentOf);
+            alt: explicitAlt ?? citedFigureAlt(shown),
+            ...(explicitAlt === undefined && shown.some(child => (child as ManuscriptToken).value) ? {
+              altWithValues: valueText => {
+                const contentOf = (child: ManuscriptToken) => child.value ? valueText(child.value) : child.content;
+                return citedFigureAlt(shown, contentOf) ?? altOf(contentOf);
               },
             } : {}),
             captionRuns: processInlineChildren(textJoined(token.children ?? [])),

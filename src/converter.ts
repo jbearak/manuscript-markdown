@@ -347,6 +347,8 @@ let knownCitationKeys: ReadonlySet<string> = new Set();
 // valuePlaceholder), whose braces nothing escapes, each with the text its
 // field showed, which an HTML cell, which holds no value, gets
 let knownValuePlaceholders: ReadonlyMap<string, string> = new Map();
+/** Those buildMarkdown wrote as their numbers, in an HTML table */
+const valuesInHtml = new Set<string>();
 
 // Whether export notes the missing citation data of a citation here, which
 // it doesn't for one in a note, whose text, as [@a], stays a citation
@@ -1757,6 +1759,8 @@ type TableItem = { type: 'table'; rows: TableRow[]; textSize?: TableTextSize; te
 interface TableCaption extends CaptionLabel {
   /** Its text's Markdown, which goes after the colon */
   caption: string;
+  /** As a FigureCaption's */
+  comments?: readonly string[];
 }
 
 export type ContentItem =
@@ -1842,6 +1846,9 @@ interface FigureCaption extends CaptionLabel {
   caption: string;
   /** The image's alt text, where it isn't the caption's text */
   alt?: string;
+  /** The Word comments whose ranges its text holds, in ID syntax, whose
+   *  bodies go in a paragraph after it, as an image's label holds one line */
+  comments?: readonly string[];
 }
 
 export interface FootnoteBody {
@@ -3161,6 +3168,63 @@ async function clearDefaultAuthors(zip: JSZip, nodes: XmlNode[]): Promise<void> 
   }
 }
 
+/** `nodes` with each w:fldSimple import knows the field of, as Word saves
+ *  one whose characters have no formatting of their own, as the complex field
+ *  it stands for, so one reader reads both. Its characters take the first
+ *  run's properties, as Word shows nothing of a field whose result is all
+ *  hidden. Another stays, for its text, or a HYPERLINK's its link, and so
+ *  does one in a field that import reads whole, as a citation's, or in an
+ *  instruction, and one with a field in its own characters in it: the
+ *  characters of a field in another would end the outer one's.
+ *  `open` holds the complex fields the walk is in. */
+function withComplexFields(nodes: XmlNode[], known: (instruction: string) => boolean, deleted = false, open: { instruction: string; read: boolean; whole: boolean }[] = []): XmlNode[] {
+  const out: XmlNode[] = [];
+  for (const node of nodes) {
+    const instruction = node['w:fldSimple'] === undefined ? undefined : getAttr(node, 'instr');
+    const expanded = instruction !== undefined && known(instruction) && open.every(field => field.read && !field.whole)
+      && findAllDeep(asXmlNodes(node['w:fldSimple']), 'w:fldChar').length === 0;
+    if (expanded) open.push({ instruction, read: true, whole: true });
+    for (const key of Object.keys(node)) {
+      if (key === ':@' || !Array.isArray(node[key])) continue;
+      const field = open[open.length - 1];
+      if (key === 'w:fldChar') {
+        const type = getAttr(node, 'fldCharType');
+        if (type === 'begin') open.push({ instruction: '', read: false, whole: false });
+        else if (type === 'end') open.pop();
+        else if (field) Object.assign(field, { read: true, whole: known(field.instruction) || /ZOTERO_|NOTEREF/.test(field.instruction) });
+      } else if (field && (key === 'w:instrText' || key === 'w:delInstrText')) field.instruction += nodeText(asXmlNodes(node[key]));
+      else node[key] = withComplexFields(asXmlNodes(node[key]), known, deleted || key === 'w:del', open);
+    }
+    if (!expanded) {
+      out.push(node);
+      continue;
+    }
+    open.pop();
+    const children = asXmlNodes(node['w:fldSimple']);
+    const props = asXmlNodes(children.find(child => child['w:r'])?.['w:r']).filter(child => child['w:rPr']);
+    const run = (child: XmlNode): XmlNode => ({ 'w:r': [...props, child] });
+    const character = (type: string, held: XmlNode[] = []) => run({ 'w:fldChar': held, ':@': { '@_w:fldCharType': type } });
+    out.push(character('begin', children.filter(child => child['w:fldData'])),
+      run({ [deleted ? 'w:delInstrText' : 'w:instrText']: [{ '#text': instruction }] }), character('separate'));
+    pushAll(out, children.filter(child => !child['w:fldData']));
+    out.push(character('end'));
+  }
+  return out;
+}
+
+/** Whether import reads a field of an instruction for more than its text:
+ *  a value, a citation, the bibliography, a caption's number, or a reference
+ *  to a caption or, by `crossRefMap`, to a note */
+function isKnownField(instruction: string, crossRefMap: Map<string, string> | undefined): boolean {
+  // A bibliography whose data is damaged keeps its text
+  const data = /^\s*ADDIN\s+ZOTERO_BIBL\b[^{]*(\{[^]*\}|\{)/i.exec(instruction)?.[1];
+  if (data !== undefined) {
+    try { JSON.parse(data); } catch { return false; }
+  }
+  return /^\s*(?:ADDIN\s+ZOTERO_(?:ITEM|BIBL)\b|SEQ\s)/i.test(instruction) || valueFieldPayload(instruction) !== undefined
+    || refFieldOf(instruction) !== undefined || /^\s*NOTEREF\s/.test(instruction) && noterefTarget(instruction, crossRefMap) !== undefined;
+}
+
 async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   const text = await readZipText(zip, path);
   return text === undefined ? null : partNodes(zip, path, text);
@@ -3177,8 +3241,10 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   // its namespace to another (see canonicalPrefixes)
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
-  const nodes = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  const named = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
+  const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
+  const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
   // Only where credits are written: otherwise the name shows nowhere, and
   // clearing it on some revisions but not others, as when a tool renumbers
   // them, would keep their changes from joining as they did before
@@ -4865,17 +4931,35 @@ function commentParagraphMarkDeleted(paragraph: XmlNode): boolean {
   return !!rPr && asXmlNodes(rPr['w:rPr']).some(child => child['w:del'] !== undefined || child['w:moveFrom'] !== undefined);
 }
 
+/** When each comment was written, by its paraId, where the file says so.
+ *  Word's w:date is the writer's local time, though it ends in Z as UTC's
+ *  does, and commentsExtensible.xml has the UTC one, by the durable ID that
+ *  commentsIds.xml gives the paraId. */
+async function commentDatesUtc(zip: JSZip): Promise<Map<string, string>> {
+  const ids = await readZipXml(zip, 'word/commentsIds.xml');
+  const extensible = await readZipXml(zip, 'word/commentsExtensible.xml');
+  const attribute = (node: XmlNode, name: string) => String(node[':@']?.['@_' + name] ?? '');
+  const byDurableId = new Map(findAllDeep(extensible ?? [], 'w16cex:commentExtensible')
+    .map(node => [xmlHexId(attribute(node, 'w16cex:durableId')), attribute(node, 'w16cex:dateUtc').trim()]));
+  const dates = new Map<string, string>();
+  for (const node of findAllDeep(ids ?? [], 'w16cid:commentId')) {
+    const date = byDurableId.get(xmlHexId(attribute(node, 'w16cid:durableId')));
+    if (date && !isNaN(Date.parse(date))) dates.set(xmlHexId(attribute(node, 'w16cid:paraId')), date);
+  }
+  return dates;
+}
+
 export async function extractComments(data: Uint8Array | JSZip): Promise<Map<string, Comment>> {
   const comments = new Map<string, Comment>();
   const zip = data instanceof JSZip ? data : await loadZip(data);
   const parsed = await readZipXml(zip, 'word/comments.xml');
   if (!parsed) { return comments; }
   readLineEnds(parsed);
+  const utcDates = await commentDatesUtc(zip);
 
   for (const node of findAllDeep(parsed, 'w:comment')) {
     const id = xmlNumberId(getAttr(node, 'id'));
     const author = getAttr(node, 'author');
-    const date = getAttr(node, 'date') || '';
     // The comment's paragraphs, with a blank line between them, where
     // export splits them
     const paragraphs = findAllDeep(asXmlNodes(node['w:comment']), 'w:p');
@@ -4897,6 +4981,7 @@ export async function extractComments(data: Uint8Array | JSZip): Promise<Map<str
       const first = pNodes[0]?.[':@']?.['@_w14:paraId'];
       paraId = first === undefined ? undefined : xmlHexId(first);
     }
+    const date = utcDates.get(paraId ?? '') ?? getAttr(node, 'date');
     // The date too, which goes as it is where it's no date (see formatDateSuffix)
     const inertAuthor = inertCommentMarkers(author), inertText = inertCommentMarkers(text), inertDate = inertCommentMarkers(date);
     const markersBroken = inertAuthor !== author || inertText !== text || inertDate !== date;
@@ -10308,15 +10393,15 @@ export async function extractDocumentContent(
 
 // The elements of a caption's paragraph export wouldn't write as Word has
 // them, or import reads as something else than its text: moved text, a
-// comment, a note, a line break, a picture, a symbol or alternate content,
+// note, a line break, a picture, a symbol or alternate content,
 // or a paragraph mark that ends a section or records a change. A tracked
 // insertion or deletion isn't one, but captionParagraphOf takes only a
 // value's.
 const NOT_IN_CAPTIONS = new Set([
   'w:moveFrom', 'w:moveTo', 'w:moveFromRangeStart', 'w:moveToRangeStart',
-  'w:rPrChange', 'w:pPrChange', 'w:commentRangeStart', 'w:commentRangeEnd', 'w:commentReference', 'w:footnoteReference',
+  'w:rPrChange', 'w:pPrChange', 'w:footnoteReference',
   'w:endnoteReference', 'w:br', 'w:cr', 'w:drawing', 'w:pict', 'w:object', 'w:sym', 'mc:AlternateContent', 'w:sectPr',
-  'w:numPr', 'w:ruby', 'w:fldData',
+  'w:numPr', 'w:ruby', 'w:fldData', 'w:fldSimple',
 ]);
 
 /**
@@ -10391,12 +10476,6 @@ function captionParagraphOf(paraChildren: XmlNode[], customCaption = false): Cap
         if (phase === 'instruction' && !tracked) instruction += nodeText(children);
         else if (phase === 'fieldInstruction') fieldInstruction += nodeText(children);
         else return false;
-      } else if (key === 'w:fldSimple') {
-        if (phase !== 'before' || tracked) return false;
-        instruction = getAttr(node, 'instr');
-        phase = 'result';
-        if (!visit(children)) return false;
-        phase = 'after';
       } else if (key === 'w:bookmarkStart') {
         bookmarks.push(getAttr(node, 'name'));
       } else if (key === 'm:oMath' || key === 'm:oMathPara') {
@@ -10501,11 +10580,12 @@ function unmarkedBibliographyStart(content: ContentItem[], hash: string | undefi
 }
 
 /** Whether a figure's caption can go on `item`, a picture alone in its
- *  paragraph: one Word got from Markdown's syntax, in no link, comment or
- *  tracked change */
+ *  paragraph: one Word got from Markdown's syntax, in no link or tracked
+ *  change. A comment on it goes on the caption, as Markdown has a figure's
+ *  picture alone in its paragraph */
 function takesCaption(item: ContentItem | undefined, imageFormatMapping: Map<string, string> | null | undefined): item is ContentItem & { type: 'image' } {
   // A diagram's too, whose fence's options take it (see withFigureOptions)
-  return item?.type === 'image' && !item.href && !item.revision && item.commentIds.size === 0 && item.markdown === undefined
+  return item?.type === 'image' && !item.href && !item.revision && item.markdown === undefined
     && imageFormatMapping?.get(item.rId) !== 'html';
 }
 
@@ -10563,6 +10643,7 @@ function exportedCaptionPieces(run: MdRun, revision?: RevisionInfo['type'], arou
   if (!revision && run.type === 'critic_del') return inner(run.innerRuns, 'deletion');
   if (!revision && run.type === 'critic_add') return inner(run.innerRuns, 'addition');
   if (!revision && run.type === 'critic_sub') return [...inner(run.oldRuns, 'deletion'), ...inner(run.newRuns, 'addition')];
+  if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return [];
   if (!revision && run.type === 'citation') return [{ citation: run.text }];
   if (!revision && run.type === 'math' && !run.display) return [{ latex: run.text }];
   if (run.type !== 'text') return [undefined];
@@ -10591,11 +10672,12 @@ const CAPTION_STAND_IN_RE = /[\u2E28\u2E29\u2E1E]/;
 
 /** A caption's text, each value's field in it as its shortcode or its
  *  change (see resolveValueFields), whose placeholders `written` maps to
- *  their shortcodes, with the warnings of those changed */
-interface CaptionText { items: ContentItem[]; written: Map<string, ValueFieldPayload>; warnings: string[] }
+ *  their shortcodes, with the warnings of those changed, and the ID each
+ *  comment on it has in Markdown, by Word's */
+interface CaptionText { items: ContentItem[]; written: Map<string, ValueFieldPayload>; warnings: string[]; commentIds?: ReadonlyMap<string, string> }
 
-function captionText(caption: readonly ContentItem[]): CaptionText {
-  const text: CaptionText = { items: [...caption], written: new Map(), warnings: [] };
+function captionText(caption: readonly ContentItem[], commentIds?: ReadonlyMap<string, string>): CaptionText {
+  const text: CaptionText = { items: [...caption], written: new Map(), warnings: [], commentIds };
   resolveValueFields(text.items, text.warnings, text.written);
   return text;
 }
@@ -10622,7 +10704,8 @@ function withValuesAsExported(caption: readonly ContentItem[]): ContentItem[] {
  *  captionAlt in md-to-docx.ts); undefined for one with none */
 function exportedAlt(caption: readonly ContentItem[]): string | undefined {
   if (!caption.some(item => item.type === 'text' && item.value)) return undefined;
-  const text = captionText(withValuesAsExported(caption));
+  // Nor has alt text the comments on it
+  const text = captionText(withValuesAsExported(caption).map(item => 'commentIds' in item ? { ...item, commentIds: new Set<string>() } : item));
   const markdown = captionMarkdown(text);
   const shown = new Map([...text.written.values()].map(value => [value.src, value.shown]));
   const run = markdown === undefined ? undefined : figureImageRun(markdown, 'fig-x');
@@ -10632,7 +10715,7 @@ function exportedAlt(caption: readonly ContentItem[]): string | undefined {
 /** Whether a paragraph's nodes hold a SEQ field, as a caption's number is */
 function holdsSeqField(nodes: XmlNode[]): boolean {
   return nodes.some(node => Object.keys(node).some(key => key === 'w:instrText' ? /^\s*SEQ\s/i.test(nodeText(asXmlNodes(node[key])))
-    : key === 'w:fldSimple' && /^\s*SEQ\s/i.test(getAttr(node, 'instr')) || key !== ':@' && key !== '#text' && holdsSeqField(asXmlNodes(node[key]))));
+    : key !== ':@' && key !== '#text' && holdsSeqField(asXmlNodes(node[key]))));
 }
 
 /** The numbers alt text `alt` has of the values in a caption's items, each
@@ -10660,8 +10743,8 @@ function wordsOfCaption(alt: string, caption: readonly ContentItem[]): boolean {
 }
 
 /** Warnings of each picture in `content` whose caption, one of `captions` by
- *  its first item, import kept as a paragraph beside it, as with a comment
- *  on it, and whose alt text has the numbers of the caption's values: they
+ *  its first item, import kept as a paragraph beside it, as with a tracked
+ *  change in it, and whose alt text has the numbers of the caption's values: they
  *  stay numbers, as alt text of no caption's shows no value */
 function valuesLeftInAltText(content: readonly ContentItem[], captions: ReadonlySet<ContentItem>): string[] {
   const warnings: string[] = [];
@@ -10682,15 +10765,16 @@ function valuesLeftInAltText(content: readonly ContentItem[], captions: Readonly
 /** The Markdown of a caption's text on one line, its values' shortcodes
  *  written back, so that what holds it, as a diagram's fence's option,
  *  quotes them as it does the rest */
-function captionLine({ items, written }: CaptionText): string {
+function captionLine({ items, written, commentIds }: CaptionText): string {
   const valuePlaceholders = new Map([...written].map(([placeholder, { shown }]) => [placeholder, shown]));
-  return restoreValueFields(buildMarkdown(items, new Map(), { valuePlaceholders }).replace(/\n+$/, ''), written);
+  const commented = commentIds?.size ? { alwaysUseCommentIds: true, commentIdMapping: new Map(commentIds) } : {};
+  return restoreValueFields(buildMarkdown(items, new Map(), { valuePlaceholders, ...commented }).replace(/\n+$/, ''), written);
 }
 
 /** The Markdown of a caption's text for an image's label, each
  *  [, ] and \ of its text escaped, or undefined where the text holds one
  *  of the characters that stand for them */
-function captionMarkdown({ items, written }: CaptionText): string | undefined {
+function captionMarkdown({ items, written, commentIds }: CaptionText): string | undefined {
   if (items.length === 0) return '';
   if (items.some(item => item.type === 'text' && CAPTION_STAND_IN_RE.test(item.text))) return undefined;
   const marked = items.map(item => {
@@ -10699,7 +10783,7 @@ function captionMarkdown({ items, written }: CaptionText): string | undefined {
     for (const [character, standIn] of CAPTION_STAND_INS) text = text.split(character).join(standIn);
     return { ...item, text };
   });
-  let markdown = captionLine({ items: marked, written, warnings: [] });
+  let markdown = captionLine({ items: marked, written, commentIds, warnings: [] });
   for (const [character, standIn] of CAPTION_STAND_INS) markdown = markdown.split(standIn).join('\\' + character);
   return markdown;
 }
@@ -10709,6 +10793,18 @@ function captionMarkdown({ items, written }: CaptionText): string | undefined {
  *  any, and the label, as `: Rates by region {#tbl-rates}` */
 function tableCaptionLine(caption: string, label: string, number?: string): string {
   return ':' + (caption ? ' ' + caption : '') + ' {#' + label + (number ? ' ' + numberAttribute(number) : '') + '}';
+}
+
+/** The comments the caption of `item`, a figure's image or a table, holds */
+function captionComments(item: ContentItem): readonly string[] {
+  return (item.type === 'image' ? item.figure : item.type === 'table' ? item.caption : undefined)?.comments ?? [];
+}
+
+/** A table's Markdown, `table`, with its caption right after it, where it
+ *  has one, and then the bodies of its cells' comments, `bodies`, each after
+ *  a blank line, as a line right after the table could read as part of it */
+function withTableCaption(table: string, caption: TableCaption | undefined, bodies: string[]): string {
+  return [table, ...(caption ? [tableCaptionLine(caption.caption, caption.label, caption.number)] : []), ...(bodies.length > 0 ? [bodies.join('\n')] : [])].join('\n\n');
 }
 
 function numberAttribute(number: string): string {
@@ -10756,6 +10852,7 @@ interface CaptionsRead {
  * change to review. That change is the one exception to the rule: export
  * writes one in a caption as its Markdown, with a warning, until it's
  * accepted or rejected. Any other tracked change leaves the series as text.
+ * A comment doesn't: its range goes in the caption's Markdown.
  *
  * Where every caption of a series has a picture or a table before it and
  * one after it, either place would pair each with one, so the series
@@ -10793,12 +10890,29 @@ function readCaptions(
   embedTables: ReadonlySet<number>,
   stored: { figureLocation?: CaptionLocation; tableLocation?: CaptionLocation; delim?: string; numbers?: ReadonlyMap<string, StoredCaptionNumber> },
   titles: { figure: string; table: string },
+  storedCommentIds: ReadonlyMap<string, string>,
   tablesInStyleBlocks?: (removed: ReadonlySet<ContentItem>) => ReadonlySet<ContentItem>,
 ): {
-  figure?: CaptionsRead; table?: CaptionsRead; targets?: Map<string, CrossRefTarget>; labels?: Set<string>;
+  commentIds?: Map<string, string>; figure?: CaptionsRead; table?: CaptionsRead; targets?: Map<string, CrossRefTarget>; labels?: Set<string>;
   rebaseCaption?: (item: ContentItem, folder: string) => void; valueWarnings?: string[];
 } {
   if (!captionParagraphs || captionParagraphs.size === 0) return {};
+  // A comment on nothing beside a picture goes on the picture, which is
+  // then alone in its paragraph, until the end where no caption takes it
+  const beside = new Map<ContentItem, { items: ContentItem[]; commentIds: Set<string> }>();
+  const edge = (item: ContentItem | undefined) => item === undefined || isStructuralBoundaryItem(item);
+  for (let k = 0; k < content.length; k++) {
+    const image = content[k];
+    if (image.type !== 'image') continue;
+    let from = k, to = k + 1;
+    while (isCommentPoint(content[from - 1])) from--;
+    while (isCommentPoint(content[to])) to++;
+    if (to - from === 1 || !edge(content[from - 1]) || !edge(content[to])) continue;
+    const items = content.splice(from, to - from, image);
+    beside.set(image, { items, commentIds: image.commentIds });
+    image.commentIds = new Set(items.flatMap(item => 'commentIds' in item ? [...item.commentIds ?? []] : []));
+    k = from;
+  }
   const storedSeparator = stored.delim !== undefined ? captionSeparator(stored.delim, true) : undefined;
   type Kind = 'figure' | 'table';
   interface Candidate {
@@ -10810,6 +10924,7 @@ function readCaptions(
     localKind?: Kind;
     delim?: string; // undefined where it has no text
     caption: ContentItem[]; // its text's items
+    onLabel: Set<string>; // the comments on its label
     // The index of the picture's item, or the table's, before it and after it
     figure: { bottom?: number; top?: number };
     table: { bottom?: number; top?: number };
@@ -10880,17 +10995,20 @@ function readCaptions(
     const storedOne = storedSeparator !== undefined && rest.startsWith(storedSeparator);
     const separator = storedOne ? storedSeparator : captionSeparatorAt(rest);
     const labelEnd = labelText.length + separator.length;
-    // The label's items, as export writes them, in no formatting, link or
-    // comment, and its text's, the rest, the item they share split
+    // The label's items, as export writes them, in no formatting or link,
+    // and its text's, the rest, the item they share split
     const caption: ContentItem[] = [];
+    const onLabel = new Set<string>();
     let at = 0;
     for (const item of items) {
       if (item.type === 'text') {
         const from = at;
         at += item.text.length;
-        if (from < labelEnd && (hasFormatting(item.formatting) || item.href || item.commentIds.size > 0 || item.revision)) return undefined;
-        // Or a value's with no text left, as one a coauthor deleted
-        if (at > labelEnd || item.value) caption.push(from >= labelEnd ? item : { ...item, text: item.text.slice(labelEnd - from) });
+        if (from < labelEnd && (hasFormatting(item.formatting) || item.href || item.revision)) return undefined;
+        if (from < labelEnd) for (const id of item.commentIds) onLabel.add(id);
+        // Or a value's with no text left, as one a coauthor deleted, or a
+        // comment on no text
+        if (at > labelEnd || item.value || from === labelEnd && item.commentIds.size > 0) caption.push(from >= labelEnd ? item : { ...item, text: item.text.slice(labelEnd - from) });
       } else if (at < labelEnd) {
         return undefined;
       } else {
@@ -10904,17 +11022,18 @@ function readCaptions(
       return !!item.value;
     };
     for (const [k, item] of caption.entries()) {
-      if (item.type === 'citation' && item.pandocKeys.length && !item.commentIds.size && !item.revision) {
+      if (item.type === 'citation' && item.pandocKeys.length && !item.revision) {
         citations++;
         continue;
       }
-      if (item.type === 'text' ? item.commentIds.size > 0 || item.revision && !changed(item, k) || item.text.includes('\n')
-        : !(item.type === 'math' && !item.display && item.commentIds.size === 0 && !item.revision && !item.href)) return undefined;
+      if (item.type === 'text' ? item.revision && !changed(item, k) || item.text.includes('\n')
+        : !(item.type === 'math' && !item.display && !item.revision && !item.href)) return undefined;
     }
     if (citations !== paragraph.citations) return undefined;
     const hasText = citations > 0 || caption.some(item => item.type === 'math' || item.type === 'text' && (item.value || isCaptionText(item.text)));
     // With no text, nothing after the number Word shows
     if (!hasText && rest.trim() !== '') return undefined;
+    if (!hasText) for (const item of caption) if ('commentIds' in item) for (const id of item.commentIds ?? []) onLabel.add(id);
     const delim = !hasText ? undefined : storedOne ? stored.delim : delimiterOfSeparator(separator);
     if (hasText && delim === undefined) return undefined;
     // The picture right before it, alone in its paragraph, and the one
@@ -10930,7 +11049,7 @@ function readCaptions(
       && (end + 2 >= content.length || isStructuralBoundaryItem(content[end + 2]))) figure.top = end + 1;
     if (own && adjoins(marker) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
     if (takesTableCaption(content[end])) table.top = end;
-    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.map(captionItem) : [], figure, table };
+    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.map(captionItem) : [], onLabel, figure, table };
   }
 
   // Each series' place by its kind, where all its captions go with pictures,
@@ -10961,21 +11080,27 @@ function readCaptions(
       }
       if (local) continue;
     }
-    const place = (kind: Kind): CaptionLocation | undefined => {
-      const below = candidates.every(candidate => candidate[kind].bottom !== undefined);
-      const above = candidates.every(candidate => candidate[kind].top !== undefined);
-      return below && above ? stored[kind === 'figure' ? 'figureLocation' : 'tableLocation'] : below ? 'bottom' : above ? 'top' : undefined;
+    const choose = (commented: boolean): { kind: Kind; location: CaptionLocation } | undefined => {
+      const takes = (at: number | undefined) => at !== undefined && (commented || !(content[at] as { commentIds?: Set<string> }).commentIds?.size);
+      const place = (kind: Kind): CaptionLocation | undefined => {
+        const below = candidates.every(candidate => takes(candidate[kind].bottom));
+        const above = candidates.every(candidate => takes(candidate[kind].top));
+        return below && above ? stored[kind === 'figure' ? 'figureLocation' : 'tableLocation'] : below ? 'bottom' : above ? 'top' : undefined;
+      };
+      const places = { figure: place('figure'), table: place('table') };
+      // One that would go with pictures and with tables alike, as a caption
+      // below a picture and above a table, goes with those its title names,
+      // as `Figure` or what else the frontmatter gave figures, but not those
+      // of a title both have
+      const kind: Kind | undefined = places.figure && places.table
+        ? title === titles.figure && title !== titles.table ? 'figure' : title === titles.table && title !== titles.figure ? 'table' : undefined
+        : places.figure ? 'figure' : places.table ? 'table' : undefined;
+      return kind && { kind, location: places[kind]! };
     };
-    const places = { figure: place('figure'), table: place('table') };
-    // One that would go with pictures and with tables alike, as a caption
-    // below a picture and above a table, goes with those its title names,
-    // as `Figure` or what else the frontmatter gave figures, but not those
-    // of a title both have
-    const kind: Kind | undefined = places.figure && places.table
-      ? title === titles.figure && title !== titles.table ? 'figure' : title === titles.table && title !== titles.figure ? 'table' : undefined
-      : places.figure ? 'figure' : places.table ? 'table' : undefined;
-    if (!kind || (chosen[kind]?.candidates.length ?? 0) >= candidates.length) continue;
-    chosen[kind] = { candidates, location: places[kind]!, delim: [...delims][0] };
+    // Where a picture with a comment makes that uncertain, by the others
+    const place = choose(true) ?? choose(false);
+    if (!place || (chosen[place.kind]?.candidates.length ?? 0) >= candidates.length) continue;
+    chosen[place.kind] = { candidates, location: place.location, delim: [...delims][0] };
   }
   for (const kind of ['figure', 'table'] as const) {
     const group = numbered[kind];
@@ -11015,15 +11140,37 @@ function readCaptions(
     const exported = captionTextShape(exportedRuns.flatMap(run => exportedCaptionPieces(run)));
     return exported !== undefined && exported === captionTextShape(text.items.map(item => read(item, text.written)));
   };
+  // The Markdown IDs of the comments on the captions, each export's or a
+  // number none of export's is, for the rest of the Markdown to use too
+  const commentIds = new Map<string, string>();
+  const takenIds = new Set(storedCommentIds.values());
+  let nextId = 1;
+  /** The caption's text, its comments in ID syntax: those on its label or
+   *  its picture alone, which Markdown can't hold there, at its start */
+  const commentedText = (candidate: Candidate, image?: ContentItem & { type: 'image' }): CaptionText => {
+    const onText = new Set(candidate.caption.flatMap(item => 'commentIds' in item ? [...item.commentIds ?? []] : []));
+    const atStart = [...new Set([...candidate.onLabel, ...image?.commentIds ?? []])].filter(id => !onText.has(id));
+    const own = new Map<string, string>();
+    for (const id of [...atStart, ...onText]) {
+      let name = commentIds.get(id) ?? storedCommentIds.get(id);
+      if (name === undefined || isCaptionLabelId(name)) {
+        while (takenIds.has(String(nextId))) nextId++;
+        takenIds.add(name = String(nextId));
+      }
+      commentIds.set(id, name);
+      own.set(id, name);
+    }
+    return captionText([...atStart.map((id): ContentItem => ({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set([id]) })), ...candidate.caption], own);
+  };
   const figures: Array<{ candidate: Candidate; image: ContentItem & { type: 'image' }; text: CaptionText; caption: string; readAlt: string }> = [];
   for (const candidate of chosen.figure?.candidates ?? []) {
     const image = content[candidate.figure[chosen.figure!.location]!] as ContentItem & { type: 'image' };
-    const text = captionText(candidate.caption);
+    const text = commentedText(candidate, image);
     // A diagram's caption as its fence's options had it, where Word shows
     // it alike, so its fig-cap stays as written (see withFigureOptions)
     const written = image.diagram && diagramFigure(image.diagram.code).caption;
     const writtenRun = written !== undefined ? figureImageRun(written, 'fig-x') : undefined;
-    if (written !== undefined && writtenRun?.figure && readsBack(writtenRun.figure.captionRuns, text)) {
+    if (written !== undefined && !text.commentIds?.size && writtenRun?.figure && readsBack(writtenRun.figure.captionRuns, text)) {
       figures.push({ candidate, image, text, caption: written, readAlt: '' });
       continue;
     }
@@ -11038,7 +11185,7 @@ function readCaptions(
   }
   const tablesRead: Array<{ candidate: Candidate; table: TableItem; text: CaptionText; caption: string }> = [];
   for (const candidate of chosen.table?.candidates ?? []) {
-    const text = captionText(candidate.caption);
+    const text = commentedText(candidate);
     const caption = captionLine(text);
     const tokens = caption.includes('\n') ? [] : parseMd('|x|\n|-|\n|x|\n\n' + tableCaptionLine(caption, 'tbl-x'));
     const table = tokens.length === 1 && tokens[0].type === 'table' ? tokens[0] : undefined;
@@ -11114,7 +11261,8 @@ function readCaptions(
     // instead of its derived text had an explicit empty fig-alt. A diagram
     // keeps the fig-alt in its fence.
     const supplied = isCaptionText(image.alt) || (imageFormatMapping?.get(image.rId) === 'md' && candidate.caption.some(item => item.type === 'citation'));
-    image.figure = { label: labelOf(candidate, n, 'fig'), caption, number: candidate.number, ...(!image.diagram && supplied && image.alt !== readAlt ? { alt: image.alt } : {}) };
+    image.commentIds = new Set();
+    image.figure = { label: labelOf(candidate, n, 'fig'), caption, comments: [...text.commentIds!.keys()], number: candidate.number, ...(!image.diagram && supplied && image.alt !== readAlt ? { alt: image.alt } : {}) };
     // Alt text of the caption as it was, before a coauthor changed its words
     const { alt, label } = image.figure;
     const shown = alt !== undefined && wordsOfCaption(alt, candidate.caption) ? valuesInAltText(alt, candidate.caption) : undefined;
@@ -11122,13 +11270,20 @@ function readCaptions(
     target(candidate, text, label, image);
   });
   tablesRead.forEach(({ candidate, table: item, text, caption }, n) => {
-    item.caption = { label: labelOf(candidate, n, 'tbl'), caption, number: candidate.number };
+    item.caption = { label: labelOf(candidate, n, 'tbl'), caption, comments: [...text.commentIds!.keys()], number: candidate.number };
     target(candidate, text, item.caption.label, item);
   });
   const removed = [...figures, ...tablesRead].map(({ candidate }) => candidate).sort((a, b) => b.start - a.start);
   for (const candidate of removed) {
     const [from, count] = removal(candidate);
     content.splice(from, count);
+  }
+  if ([...beside.keys()].some(item => item.type === 'image' && !item.figure)) {
+    for (const item of content.splice(0)) {
+      const was = item.type === 'image' && !item.figure ? beside.get(item) : undefined;
+      if (was) (item as { commentIds: Set<string> }).commentIds = was.commentIds;
+      pushAll(content, was?.items ?? [item]);
+    }
   }
   const readOf = (kind: Kind): CaptionsRead | undefined => {
     const seriesRead = chosen[kind];
@@ -11143,7 +11298,7 @@ function readCaptions(
     if (item.type === 'table' && item.caption) item.caption.caption = captionLine(text);
   };
   const valueWarnings = [...figures, ...tablesRead].sort((a, b) => a.candidate.start - b.candidate.start).flatMap(({ text }) => text.warnings);
-  return { figure: readOf('figure'), table: readOf('table'), targets, labels, rebaseCaption, valueWarnings };
+  return { figure: readOf('figure'), table: readOf('table'), targets, labels, rebaseCaption, valueWarnings, commentIds };
 }
 
 /** A REF field, as walk reads one (see refFieldOf): the bookmark it goes
@@ -11356,16 +11511,19 @@ function resolveCrossRefs(content: ContentItem[], targets: ReadonlyMap<string, C
 }
 
 /** Marks the text items from `start` of `target`, a value's field's
- *  result, as its, for resolveValueFields. Not where an item of it isn't
- *  text, as an equation, which leaves it text. */
+ *  result, as its, for resolveValueFields. Where an item of it isn't text,
+ *  as an equation, with no shortcode, which leaves it text. */
 function markValueResult(target: ContentItem[], start: number, payload: ValueFieldPayload, hidden = false): void {
   // A result with nothing left, its text deleted untracked, as an empty
   // text item of it, which resolveValueFields reads as the value deleted.
   // Not one Word hides (see HIDDEN_TEXT), whose text is there but not shown.
   if (start === target.length && hidden) return;
   if (start === target.length) target.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set() });
-  for (let k = start; k < target.length; k++) if (target[k].type !== 'text') return;
-  for (let k = start; k < target.length; k++) (target[k] as TextItem).value = payload;
+  const value = target.slice(start).every(item => item.type === 'text') ? payload : { ...payload, src: '' };
+  for (let k = start; k < target.length; k++) {
+    const item = target[k];
+    if (item.type === 'text') item.value = value;
+  }
 }
 
 // A value's shortcode until restoreValueFields writes it back: its first
@@ -11440,9 +11598,10 @@ function restoreValueFields(markdown: string, written: ReadonlyMap<string, { src
  * Its items' formatting, link and comments must be alike, or a shortcode
  * that isn't one valueSpanAt reads, or it stays text, as an unlinked
  * field's, with a warning. Adds each placeholder it writes to `written`,
- * with its shortcode and the text its field showed.
+ * with its shortcode and the text its field showed, and each value that
+ * stays text with no warning of its own to `asText`.
  */
-function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>): void {
+function resolveValueFields(content: ContentItem[], warnings: string[], written: Map<string, { src: string; shown: string }>, asText?: Set<ValueFieldPayload>): void {
   let resolved: ContentItem[] | undefined;
   // Not in a code block, whose text is code, or the title, which the
   // frontmatter holds, as cross-references aren't (see resolveCrossRefs)
@@ -11451,14 +11610,16 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
     const item = content[start];
     if (item.type === 'para') paragraph = item;
     if (item.type === 'table') {
-      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written);
+      for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written, asText);
     }
     let end = start + 1;
     const plain = !(paragraph?.type === 'para' && (paragraph.isTitle || paragraph.isCodeBlock));
     const payload = item.type === 'text' && plain ? item.value : undefined;
     if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
     const group = content.slice(start, end) as TextItem[];
+    const warned = warnings.length;
     const replaced = payload && valueItems(group, payload, warnings, written);
+    if (!replaced && item.type === 'text' && item.value && item.value !== PAGE_BREAK_ALONE && warnings.length === warned) asText?.add(item.value);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
       pushAll(resolved!, replaced);
@@ -13942,6 +14103,10 @@ function renderInlineRange(
   if (first?.type === 'html_comment' && segmentEnd === startIndex + 1 && isSectionMarker(first)) {
     return { text: first.text, nextIndex: segmentEnd, deferredComments: [] };
   }
+  // Nor on a figure's image, alone in its paragraph
+  if (first?.type === 'image' && first.figure && renderOpts?.openIdComments?.size) {
+    return renderInlineRange(segment, startIndex, comments, opts, { ...renderOpts, openIdComments: undefined });
+  }
   const forceIdCommentIds = renderOpts?.forceIdCommentIds;
   const hasForcedIdCommentInSegment = !!forceIdCommentIds && [...segment.slice(startIndex, segmentEnd)].some(item => (
     (item.type === 'text' || item.type === 'citation' || item.type === 'footnote_ref' || item.type === 'math' || item.type === 'html_comment' || item.type === 'image') &&
@@ -14893,7 +15058,7 @@ function checkedTableHtml(around: readonly string[], table: string | undefined, 
   return { before, after: tail, join };
 }
 
-function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comment>, indent: string = '  ', renderOpts?: RenderOpts, extraAttrs: string = '', around?: readonly string[], warnings?: string[]) {
+function renderHtmlTable(table: Pick<TableItem, 'rows' | 'caption'>, comments: Map<string, Comment>, indent: string = '  ', renderOpts?: RenderOpts, extraAttrs: string = '', around?: readonly string[], warnings?: string[]) {
   const oneLine = around && tableOnOneLine(around[0], around[1]);
   const i1 = indent;  // tr level
   const i2 = indent + indent;  // td/th level
@@ -14920,8 +15085,12 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
         // A value as the text its field showed, as export reads no value in
         // an HTML cell (see valuePlaceholder), whichever way the cell's
         // paragraph is written
-        const resultPara = withCrossRefResults(cellPara).map(item => item.type === 'text' && knownValuePlaceholders.has(item.text)
-          ? { ...item, text: knownValuePlaceholders.get(item.text)! } : item);
+        const resultPara = withCrossRefResults(cellPara).map(item => {
+          const shown = item.type === 'text' ? knownValuePlaceholders.get(item.text) : undefined;
+          if (item.type !== 'text' || shown === undefined) return item;
+          valuesInHtml.add(item.text);
+          return { ...item, text: shown };
+        });
         const para = row.revision ? resultPara.map(item => 'revision' in item && item.revision === row.revision ? { ...item, revision: undefined } : item) : resultPara;
         // Export makes a header cell bold, as for a pipe table
         const runs = rawLineEndsAsBreaks(para);
@@ -15001,7 +15170,7 @@ function renderHtmlTable(table: { rows: TableRow[] }, comments: Map<string, Comm
   else if (oneLine) body = lines.join('\n');
   // Comment bodies go after the table, as in a pipe table: a blank line in
   // one would end the table's HTML
-  if (deferredAll.length > 0) body += '\n\n' + deferredAll.join('\n');
+  body = withTableCaption(body, table.caption, deferredAll);
   return { directivePrefix: '', body, join: !apart && !deferredAll.length && html ? html.join : undefined };
 }
 
@@ -15172,7 +15341,7 @@ export function paddingOutgrowsCells(rows: { cells: unknown[] }[], numCols: numb
  *  A table past it is written unaligned, or as HTML, neither of which pads */
 export const MAX_PADDED_TABLE_CHARS = 64_000_000;
 
-function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {
+function tryRenderPipeTable(table: Pick<TableItem, 'rows' | 'caption'>, maxLineWidth: number, comments: Map<string, Comment>, renderOpts?: RenderOpts, aligned?: boolean): string | null {
   if (maxLineWidth <= 0) return null;
   const rows = table.rows;
   if (rows.length === 0) return null;
@@ -15331,12 +15500,7 @@ function tryRenderPipeTable(table: { rows: TableRow[] }, maxLineWidth: number, c
   }
 
   ranges.commit();
-  let result = lines.join('\n');
-  if (deferredAll.length > 0) {
-    // A line right after the table could read as part of it
-    result += '\n\n' + deferredAll.join('\n');
-  }
-  return result;
+  return withTableCaption(lines.join('\n'), table.caption, deferredAll);
 }
 
 function escapeRegExp(value: string): string {
@@ -15434,7 +15598,7 @@ function cellsTakeNoRanges(table: TableItem, renderOpts: RenderOpts, tableIndex:
 const MAX_GRID_SOURCE_PADDING = 1000;
 
 function tryRenderGridTable(
-  table: { rows: TableRow[] },
+  table: Pick<TableItem, 'rows' | 'caption'>,
   comments: Map<string, Comment>,
   renderOpts?: RenderOpts,
   maxLineWidth?: number,
@@ -15615,12 +15779,7 @@ function tryRenderGridTable(
   if (!lines || !readsBack(lines)) return null;
 
   ranges.commit();
-  let result = lines.join('\n');
-  if (deferredAll.length > 0) {
-    // A line right after the table could read as part of it
-    result += '\n\n' + deferredAll.join('\n');
-  }
-  return result;
+  return withTableCaption(lines.join('\n'), table.caption, deferredAll);
 }
 
 /**
@@ -16197,7 +16356,7 @@ function apartFromTable(html: { before: string; after: string }, warnings?: stri
 }
 
 function renderTableOrFallback(
-  item: { rows: TableRow[]; textSize?: TableTextSize; textFont?: TableTextFont },
+  item: Omit<TableItem, 'type'>,
   comments: Map<string, Comment>,
   options?: { pipeTableMaxLineWidth?: number; gridTableMaxLineWidth?: number; tableIndent?: string; tableHtmlWarnings?: string[] },
   renderOpts?: RenderOpts,
@@ -16570,6 +16729,7 @@ function commentsOnlyInCode(content: ContentItem[]): Set<string> {
   let inCodeBlock = false;
   const visit = (items: ContentItem[], inTable: boolean) => {
     for (const item of items) {
+      for (const id of captionComments(item)) outside.add(id);
       if (item.type === 'para') inCodeBlock = !inTable && !!item.isCodeBlock;
       else if (item.type === 'table') {
         // A table ends a block before it, so its cells' text, which has no
@@ -18991,6 +19151,7 @@ function buildMarkdownOnce(
   ]);
   knownCrossRefLabels = options?.crossRefLabels ?? new Set();
   knownValuePlaceholders = options?.valuePlaceholders ?? new Map();
+  valuesInHtml.clear();
   const marks = () => {
     if (!breakMarks) trackedBreakStart = (breakMarks = trackedBreakMarks([content, [...comments.values()], options])).start;
     return breakMarks;
@@ -19166,6 +19327,11 @@ function buildMarkdownOnce(
     for (const item of items) {
       for (const id of [...anchorEnds.keys()]) {
         if (!('commentIds' in item) || !item.commentIds?.has(id)) anchorEnds.delete(id);
+      }
+      // A caption's are written in it already, in ID syntax
+      for (const id of captionComments(item)) {
+        commentsInOrder.add(id);
+        forceIdCommentIds.add(id);
       }
       if (item.type === 'text' || item.type === 'citation' || item.type === 'footnote_ref' || item.type === 'math' || item.type === 'html_comment' || item.type === 'image') {
         if (item.commentIds) {
@@ -19570,6 +19736,19 @@ function buildMarkdownOnce(
       }
     }
     return { markers, bodies };
+  }
+
+  /** Writes the bodies of a caption's comments, in a paragraph after it,
+   *  which export writes nothing for */
+  function pushCaptionComments(ids: readonly string[]): void {
+    const bodies: string[] = [];
+    for (const id of ids) {
+      const comment = comments.get(id);
+      if (!comment || emittedIdCommentBodies.has(id)) continue;
+      emittedIdCommentBodies.add(id);
+      bodies.push(formatCommentBodyWithId(commentIdRemap.get(id) ?? id, comment, options?.timezone));
+    }
+    if (bodies.length > 0) output.push('\n\n' + bodies.join('\n'));
   }
 
   /** A display equation's block with the ID markers of the comments over
@@ -20957,8 +21136,7 @@ function buildMarkdownOnce(
         pushWithHoistedPrefix(output, tableResult.directivePrefix, tableResult.body, documentStartCommentGap);
       }
       if (tableResult.after) output.push('\n\n' + tableResult.after);
-      // Its caption, after it, which ends its HTML block, if it has one
-      if (item.caption) output.push('\n\n' + tableCaptionLine(item.caption.caption, item.caption.label, item.caption.number));
+      pushCaptionComments(captionComments(item));
       lastTableJoin = item.caption ? undefined : tableResult.join;
       tableIndex++;
       endListContext();
@@ -21437,6 +21615,7 @@ function buildMarkdownOnce(
     if (check && forms?.used && (paragraphStart > 0 && !output[paragraphStart - 1].endsWith('\n')
         || !readsAsWord(output.slice(paragraphStart).join(''), items))) fallback.add(formsKey);
     alertMarkerLineEnd = undefined;
+    pushCaptionComments(captionComments(item));
     i = rendered.nextIndex;
   }
   // Trailing empty revised heading: serialize its deferred marker.
@@ -23704,7 +23883,7 @@ async function convertDocxWith(
       }, {
         figure: storedSettings?.crossref?.figTitle ?? DEFAULT_CAPTION_OPTIONS.figTitle,
         table: storedSettings?.crossref?.tblTitle ?? DEFAULT_CAPTION_OPTIONS.tblTitle,
-      }, docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
+      }, commentIdMapping ?? new Map(), docContent.some(item => item.type === 'para' && item.customStyleName) ? removed => {
         // The tables in a style block at the top level, as the blocks will be
         // written, after the body's structure is read, with `removed` out,
         // of copies of the items, which those steps change
@@ -23767,7 +23946,8 @@ async function convertDocxWith(
   // through a placeholder of its own (see valuePlaceholderKey)
   const valueWarnings: string[] = [...captionsRead.valueWarnings ?? [], ...altTextWarnings];
   const valuesWritten = new Map<string, { src: string; shown: string }>();
-  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten);
+  const valuesAsText = new Set<ValueFieldPayload>();
+  for (const content of [docContent, ...[...footnotes.values(), ...endnotes.values()].map(note => note.content)]) resolveValueFields(content, valueWarnings, valuesWritten, valuesAsText);
   const valuePlaceholders = new Map([...valuesWritten].map(([placeholder, { shown }]) => [placeholder, shown]));
   for (const note of [...footnotes.values(), ...endnotes.values()]) chargeLinkTargets(note.content, linkTargetBudget);
 
@@ -23973,7 +24153,7 @@ async function convertDocxWith(
     alwaysUseCommentIds: options?.alwaysUseCommentIds,
     pipeTableMaxLineWidth: resolvedPipeTableMaxLineWidth,
     gridTableMaxLineWidth: resolvedGridTableMaxLineWidth,
-    commentIdMapping,
+    commentIdMapping: new Map([...commentIdMapping ?? [], ...captionsRead.commentIds ?? []]),
     notes: notesMap.size > 0 ? { map: notesMap, assignedLabels, lostInEmbeds } : undefined,
     codeBlockLangs: codeBlockLangMapping,
     noteCodeBlockStarts,
@@ -24019,6 +24199,7 @@ async function convertDocxWith(
   const fieldWarnings: string[] = [];
   oneCommentEach(docContent);
   for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
+  let htmlValues = 0;
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();
     fieldWarnings.length = 0;
@@ -24027,10 +24208,15 @@ async function convertDocxWith(
       if (written) directives.add(written.slice(written.indexOf('\t') + 1).trim());
       return written;
     });
-    return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }, fieldWarnings), crossRefPlaceholders), valuesWritten);
+    const written = buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }, fieldWarnings);
+    htmlValues = valuesInHtml.size;
+    return restoreValueFields(restoreCrossRefs(written, crossRefPlaceholders), valuesWritten);
   };
   const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption, options?.keepSectionNames);
   let markdown = restored?.markdown ?? render();
+  const asText = valuesAsText.size + htmlValues;
+  if (asText > 0) valueWarnings.push(asText === 1 ? '1 value came back from Word as text, not as a shortcode, so the next analysis won\'t change it.'
+    : asText + ' values came back from Word as text, not as shortcodes, so the next analysis won\'t change them.');
 
   // Prepend YAML frontmatter if title or Zotero prefs were found
   const fm: Frontmatter = {};
