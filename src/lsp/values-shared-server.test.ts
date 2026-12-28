@@ -12,7 +12,7 @@ import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type
 // how often it opens and parses each, which a preload logs, however many
 // documents show them. The preload also gives a file named coarse the times
 // of a drive that keeps only the second it was written in, and puts
-// race/new.yml in the place of race/_variables.yml once that's first read.
+// new.yml in the place of a race folder's _variables.yml once that's first read.
 const dir = mkdtempSync(join(tmpdir(), 'values-shared-')), log = join(dir, 'log.txt');
 const uriOf = (name: string) => pathToFileURL(join(dir, name)).href;
 const problems = new Map<string, string[]>();
@@ -23,9 +23,9 @@ beforeAll(async () => {
   const preload = join(dir, 'preload.cjs');
   writeFileSync(preload, `const fs = require('fs'), { openSync, readSync, statSync, appendFileSync, renameSync } = fs, { stat } = fs.promises, { decode } = TextDecoder.prototype;
 const note = line => appendFileSync(${JSON.stringify(log)}, line + '\\n');
-let racing;
-fs.openSync = function (file, ...rest) { note('open ' + require('path').basename(String(file))); const fd = openSync.call(this, file, ...rest); if (racing === undefined && /race._variables.yml$/.test(file)) racing = { fd, file }; return fd; };
-fs.readSync = function (fd, ...rest) { const n = readSync.call(this, fd, ...rest); if (!n && racing?.fd === fd) { renameSync(racing.file.replace('_variables', 'new'), racing.file); racing = {}; } return n; };
+let racing; const raced = new Set();
+fs.openSync = function (file, ...rest) { note('open ' + require('path').basename(String(file))); const fd = openSync.call(this, file, ...rest); if (/race-\\w+._variables.yml$/.test(file) && !raced.has(file)) { raced.add(file); racing = { fd, file }; } return fd; };
+fs.readSync = function (fd, ...rest) { const n = readSync.call(this, fd, ...rest); if (!n && racing?.fd === fd) { renameSync(racing.file.replace('_variables', 'new'), racing.file); racing = undefined; } return n; };
 const coarse = (file, stat) => { if (stat && /coarse/.test(file)) stat.ctimeMs = stat.mtimeMs = Math.floor(stat.mtimeMs / 1000) * 1000; return stat; };
 fs.statSync = (file, ...rest) => coarse(file, statSync(file, ...rest));
 fs.promises.stat = async (file, ...rest) => coarse(file, await stat(file, ...rest));
@@ -138,16 +138,24 @@ test('reads a file again that may be written in the second it was read in, where
   for (const name of ['c3.md', 'c4.md']) await close(name);
 }, 60_000);
 
-test('reads a file again that was replaced as it was read, for a document opened since', async () => {
-  mkdirSync(join(dir, 'race'));
-  for (const [name, text] of [['_quarto.yml', ''], ['_variables.yml', 'n: 1\n'], ['new.yml', 'n: 22\n']]) writeFileSync(join(dir, 'race', name), text);
+test.each([
+  ['written long before', -2],
+  // So its time doesn't tell it from one written next, but its bytes are the first's
+  ['just written, where a drive keeps no finer time', 2],
+])('reads a file again that was replaced as it was read, %s, for a document opened since', async (_name, ahead) => {
+  const folder = 'race-' + (ahead > 0 ? 'late' : 'early');
+  mkdirSync(join(dir, folder));
+  for (const [name, text] of [['_quarto.yml', ''], ['_variables.yml', 'n: 1\n'], ['new.yml', 'n: 22\n']]) writeFileSync(join(dir, folder, name), text);
+  const time = Math.floor(Date.now() / 60_000 + ahead) * 60;
+  utimesSync(join(dir, folder, '_variables.yml'), time, time);
+  utimesSync(join(dir, folder, 'new.yml'), time + 0.5, time + 0.5);
   // Which looks for _variables.yml, then reads it, by when it's another
   const text = '---\ntitle: T\n---\n\n{{< var n >}}\n';
-  await open('race/first.md', text);
-  expect(await shown('race/first.md')).toBe('**1**');
-  await open('race/next.md', text);
-  expect(await shown('race/next.md')).toBe('**22**');
-  for (const name of ['first', 'next']) await close('race/' + name + '.md');
+  await open(folder + '/first.md', text);
+  expect(await shown(folder + '/first.md')).toBe('**1**');
+  await open(folder + '/next.md', text);
+  expect(await shown(folder + '/next.md')).toBe('**22**');
+  for (const name of ['first', 'next']) await close(folder + '/' + name + '.md');
 }, 60_000);
 
 test('says a file that isn\'t there, or whose folder isn\'t one, couldn\'t be read', async () => {

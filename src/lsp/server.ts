@@ -1466,12 +1466,21 @@ function readValuesFile(readFile: EmbedResolver['readFile'], files: ReadFiles, f
 	if (!MARKDOWN_FILE_RE.test(file)) try { version = versionOf(statSync(file)); } catch { /* as readFile finds */ }
 	const kept = keptOf([files, ...[...valueSets.values()].map(entry => entry.files)], file, version);
 	// One larger than this read may be is refused by readFile
-	const bytes = kept && kept.bytes.byteLength <= maxBytes ? kept.bytes : readFile(file, maxBytes, target);
-	// Under its first version where readFile gives what it read before, as
-	// it does for a second and a half, as the file may be another by now
-	if (version !== undefined && bytes && files.get(file)?.bytes !== bytes) files.set(file, { version, bytes });
+	if (kept && kept.bytes.byteLength <= maxBytes) {
+		files.set(file, kept);
+		return kept.bytes;
+	}
+	const bytes = readFile(file, maxBytes, target);
+	// Not where readFile gives what it read before, as it does for a second
+	// and a half, as the file may be another by now, whose version this is
+	if (bytes && !bytesRead.has(bytes)) {
+		bytesRead.add(bytes);
+		if (version !== undefined) files.set(file, { version, bytes });
+	}
 	return bytes;
 }
+/** What readFile gave of any file, each time it read one */
+const bytesRead = new WeakSet<Uint8Array>();
 
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
