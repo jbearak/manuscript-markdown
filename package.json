@@ -1804,7 +1804,7 @@
     "@jbearak/dta-parser": "^4.0.3",
     "@jbearak/r-data-parser": "https://github.com/jbearak/r-data-parser/releases/download/v1.0.1/jbearak-r-data-parser-1.0.1.tgz",
     "@pdf-lib/fontkit": "1.1.1",
-    "citeproc": "^2.4.63",
+    "citeproc": "2.5.0",
     "entities": "^4.5.0",
     "fast-xml-parser": "^5.5.7",
     "jszip": "^3.10.1",

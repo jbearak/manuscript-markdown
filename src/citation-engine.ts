@@ -12,7 +12,6 @@ import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
-import { shareSortMacros, type CiteprocMacros } from './citeproc-sort-macros';
 import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
@@ -134,38 +133,28 @@ interface CslNode {
   children?: unknown[];
 }
 
-interface CiteprocNamespace extends CiteprocMacros {
+/** An element's test of an item and of its citation, where it's in one */
+type Test = (item: unknown, cite?: { locator?: string }) => boolean;
+
+interface CiteprocNamespace {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngineInternals;
   parseXml(xml: string): CslNode;
-  XmlJSON: { prototype: { getNodesByName: NodesByName } };
+  /** What each attribute of a style's elements does. locator's, as in
+   *  <if locator="page">, adds a test for each of its labels. */
+  Attributes: { '@locator'(this: { tests?: Test[] }, state: unknown, labels: string): void };
 }
 
-/** citeproc's search of a style, or a part of one, for its elements of a
- *  name, and of a `name` attribute */
-type NodesByName = (root: CslNode, name: string, nameAttribute?: string, found?: CslNode[]) => CslNode[];
-
-/**
- * citeproc's search, with a style's macros by name kept from the first
- * search for one. It looks each up at every call of it, going through all
- * of the style, which was over half the time an export with citations took.
- * Once it has looked one up, it replaces only `date` elements in their
- * parents, never a macro or its name.
- */
-export function indexedMacros(search: NodesByName): NodesByName {
-  const macros = new WeakMap<CslNode, Map<unknown, CslNode[]>>();
-  return function (this: unknown, root, name, nameAttribute, found) {
-    if (name !== 'macro' || !nameAttribute || found || !root) return search.call(this, root, name, nameAttribute, found);
-    let byName = macros.get(root);
-    if (!byName) {
-      byName = new Map();
-      for (const macro of search.call(this, root, name)) {
-        const same = byName.get(macro.attrs?.name);
-        if (same) same.push(macro);
-        else byName.set(macro.attrs?.name, [macro]);
-      }
-      macros.set(root, byName);
-    }
-    return [...byName.get(nameAttribute) ?? []];
+/** Has `citeproc` find no locator's label where there's no locator. citeproc
+ *  2.5.0 takes the label for page there, so Chicago's bibliography, which
+ *  writes a volume as 4 before a page and as vol. 4 without one, lost its
+ *  vol. */
+function testOnlyLocatorsGiven(citeproc: CiteprocNamespace): void {
+  const addTests = citeproc.Attributes['@locator'];
+  citeproc.Attributes['@locator'] = function (state, labels) {
+    const before = this.tests ?? [];
+    this.tests = [];
+    addTests.call(this, state, labels);
+    this.tests = [...before, ...this.tests.map((test): Test => (item, cite) => !!cite?.locator && test(item, cite))];
   };
 }
 
@@ -178,9 +167,7 @@ function csl(): CiteprocNamespace | undefined {
   if (CSL === undefined) {
     try {
       CSL = require('citeproc') as CiteprocNamespace;
-      const reader = CSL.XmlJSON.prototype;
-      reader.getNodesByName = indexedMacros(reader.getNodesByName);
-      shareSortMacros(CSL);
+      testOnlyLocatorsGiven(CSL);
     } catch {
       CSL = null;
     }
@@ -1216,6 +1203,12 @@ export function citeprocFieldText(entry: BibtexEntry, field: string, plain = NUM
   return plain ? bibtexGroupsAsText(tex) : bibtexGroupsAsText(tex, '<span class="nocase">', '</span>');
 }
 
+/** `doi` as citeproc takes one: citeproc percent-encodes it in a link, and
+ *  would again where the .bib file has it so, as %253C for its %3C */
+function withoutPercentEncoding(doi: string): string {
+  try { return decodeURIComponent(doi); } catch { return doi; }
+}
+
 export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   const itemData: CiteprocItemData = {
     type: mapBibtexTypeToCSL(entry.type)
@@ -1262,7 +1255,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   if (pages) itemData.page = pages;
 
   const doi = entry.fields.get('doi');
-  if (doi) itemData.DOI = doi;
+  if (doi) itemData.DOI = withoutPercentEncoding(doi);
 
   // Editor (parsed like authors, supports institutional editors)
   const editor = entry.fields.get('editor');

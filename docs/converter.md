@@ -500,7 +500,7 @@ If a companion `.bib` file exists with the same base name, it is automatically l
 
 ### YAML Frontmatter
 
-When the Markdown file includes YAML frontmatter with a `csl` field, the converter uses [citeproc-js](https://github.com/Juris-M/citeproc-js) to format citations and bibliography according to the specified CSL style. This frontmatter is generated automatically when converting from DOCX (if the source document has Zotero preferences), but you can also add or change it manually:
+When the Markdown file includes YAML frontmatter with a `csl` field, the converter uses [citeproc-js](https://github.com/zotero/citeproc-js) to format citations and bibliography according to the specified CSL style. This frontmatter is generated automatically when converting from DOCX (if the source document has Zotero preferences), but you can also add or change it manually:
 
 ```yaml
 ---

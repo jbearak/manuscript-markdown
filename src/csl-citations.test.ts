@@ -372,6 +372,36 @@ describe('renderBibliography', () => {
 // generateCitation with citeproc engine
 // ============================================================================
 
+describe('what citeproc 2.5.0 would get wrong', () => {
+  const text = (html: string | undefined) => html?.replace(/<[^>]+>/g, '').trim();
+  const book = (key: string, fields: string) => '@book{' + key + ', author = {Smith, Ann}, title = {Births}, publisher = {Springer}, year = {2001}, ' + fields + '}\n';
+
+  test('a volume is written as one, but before a page', () => {
+    const engine = createCiteprocEngine(parseBibtex(book('a', 'volume = {4}')), 'chicago-notes-bibliography')!;
+    engine.updateItems(['a']);
+    expect(text(renderCitationText(engine, ['a']))).toBe('Ann Smith, Births, vol. 4 (Springer, 2001).');
+    expect(text(renderCitationText(engine, ['a'], [{ locator: 'p. 5' }]))).toBe('Ann Smith, Births (Springer, 2001), 4:5.');
+    expect(renderBibliography(engine)!.entries.map(text)).toEqual(['Smith, Ann. Births. Vol. 4. Springer, 2001.']);
+  });
+
+  test.each([
+    ['as it is', '10.1002/a:3<1::B>2'],
+    ['percent-encoded', '10.1002/a:3%3C1::B%3E2'],
+  ])('a DOI %s in the .bib file is encoded once in a link, and not elsewhere', (_, doi) => {
+    const shown = (style: string) => {
+      const engine = createCiteprocEngine(parseBibtex(book('a', 'doi = {' + doi + '}')), style)!;
+      engine.updateItems(['a']);
+      return text(renderBibliography(engine)!.entries[0]);
+    };
+    expect(shown('apa')).toEndWith('https://doi.org/10.1002/a:3%3C1::B%3E2');
+    expect(shown('american-medical-association')).toEndWith('doi:10.1002/a:3&#60;1::B&#62;2');
+  });
+
+  test('a DOI with a % that encodes nothing is kept', () => {
+    expect(buildItemData(parseBibtex(book('a', 'doi = {10.1002/a%b}')).get('a')!).DOI).toBe('10.1002/a%b');
+  });
+});
+
 describe('generateCitation with citeproc', () => {
   test('uses citeproc-rendered text in field code', () => {
     const entries = parseBibtex(SAMPLE_BIBTEX);
