@@ -39,15 +39,19 @@ function repository(name: string, commits: MadeCommit[]): string {
 let clock = Date.now();
 const now = spyOn(Date, 'now');
 afterAll(() => now.mockRestore());
-/** What committedLater says of every pair of `files`, all asked at once, and
- *  the runs of git it took */
+/** What committedLater says of every pair of `files`, all asked at once, the
+ *  runs of git it took, and which of them may fetch nothing */
 function askAll(files: string[]) {
   now.mockReturnValue(clock += 11_000);
   const dated = files.map(file => ({ path: file, modified: fs.existsSync(file) ? fs.statSync(file).mtimeMs : 0 }));
   const runs = spyOn(child_process, 'execFileSync');
   try {
     const later = committedLater(dated.flatMap(a => dated.map(b => [a, b] as const)));
-    return { later, runs: runs.mock.calls.map(call => call[1] as string[]) };
+    return {
+      later,
+      runs: runs.mock.calls.map(call => call[1] as string[]),
+      local: runs.mock.calls.filter(call => (call[2] as { env?: NodeJS.ProcessEnv }).env?.GIT_NO_LAZY_FETCH === '1').map(call => call[1] as string[]),
+    };
   } finally {
     runs.mockRestore();
   }
@@ -89,7 +93,23 @@ describe('files asked about at once', () => {
     };
     const { later, runs } = askAll(Object.keys(times).map(file => path.join(dir, file)));
     expect(later).toEqual(expected(Object.values(times)));
-    expect(runs).toHaveLength(3);
+    // The two the merge brought its first side are asked for alone
+    expect(runs.slice(3).map(args => args.at(-1))).toEqual([':(literal)taken', ':(literal)written']);
+  });
+
+  test('are one moment\'s, though another paper with the same script was asked about before', () => {
+    const files = { 'a.csv': '1', 'b.csv': '1', 's.R': '1' };
+    const dir = repository('moved', [{ at: 100, parents: [], files: { 'b.csv': '1', 's.R': '0' } }, { at: 200, parents: [0], files }]);
+    const [a, b, script] = Object.keys(files).map(name => ({ path: path.join(dir, name), modified: 1 }));
+    now.mockReturnValue(clock += 11_000);
+    expect(committedLater([[a, script]])).toEqual([false]);
+    // The script's change is no longer committed, which changes no file's time
+    git(dir, ['reset', '-q', '--soft', 'HEAD~']);
+    expect(committedLater([[b, script]])).toEqual([undefined]);
+    // Each pair is kept as it was, for ten seconds
+    expect(committedLater([[a, script], [b, script]])).toEqual([false, undefined]);
+    now.mockReturnValue(clock += 11_000);
+    expect(committedLater([[a, script], [b, script]])).toEqual([undefined, undefined]);
   });
 
   test('go down the first side of a merge that has the file, though the other has them all', () => {
@@ -110,7 +130,9 @@ describe('files asked about at once', () => {
       seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
       return ((seed ^ (seed >>> 13)) >>> 0) % n;
     };
-    const names = ['a.csv', 'b[1].csv', '*.csv', 'sp ace/q\'uote.R', 'sp ace/été.R', '-dash.R', ':(top)x.R', 'sp ace/new\nline.R'];
+    const names = ['a.csv', 'b[1].csv', '*.csv', 'sp ace/q\'uote.R', 'sp ace/été.R', '-dash.R', ':(top)x.R', 'sp ace/new\nline.R', 'c.csv', 'd.R']
+      // Those Windows can have
+      .filter(name => process.platform !== 'win32' || !/[*:\n]/.test(name));
     for (let round = 1; round <= 4; round++) {
       seed = round;
       const commits: MadeCommit[] = [];
@@ -129,10 +151,7 @@ describe('files asked about at once', () => {
       }
       const dir = repository('random' + round, commits);
       const alone = names.map(name => Number(git(dir, ['log', '-1', '--format=%ct', '--', ':(literal)' + name])));
-      const { later, runs } = askAll(names.map(name => path.join(dir, name)));
-      expect(later).toEqual(expected(alone));
-      // None asked for alone, as every commit is given
-      expect(runs).toHaveLength(3);
+      expect(askAll(names.map(name => path.join(dir, name))).later).toEqual(expected(alone));
     }
   });
 
@@ -168,6 +187,12 @@ describe('files asked about at once', () => {
     write('folder/code/x.R', '2');
     git(path.join(root, 'folder'), ['commit', '-qam', 'c'], undefined, 200);
     expect(askAll(at('folder/code', 'folder/code/x.R', 'folder/m.csv')).later).toEqual(expected([200, 200, 100]));
+    // A submodule has changes where it has a file git doesn't track
+    git(path.join(root, 'folder'), ['submodule', '-q', 'add', dir, 'sub']);
+    git(path.join(root, 'folder'), ['commit', '-qam', 'c'], undefined, 300);
+    expect(askAll(at('folder/sub', 'folder/m.csv')).later).toEqual(expected([300, 100]));
+    write('folder/sub/new.R', '1');
+    expect(askAll(at('folder/sub', 'folder/m.csv')).later).toEqual(expected([undefined, 100]));
   });
 });
 
@@ -203,7 +228,7 @@ describe('the runs of git', () => {
     fs.mkdirSync(loose);
     const names = ['a.csv', 'b.R', 'c.csv', 'd.R'].map(name => path.join(loose, name));
     for (const name of names) fs.writeFileSync(name, '1');
-    expect(askAll(names)).toEqual({ later: expected(Array(4).fill(undefined)), runs: [] });
+    expect(askAll(names)).toMatchObject({ later: expected(Array(4).fill(undefined)), runs: [] });
     git(loose, ['init', '-q', '.']);
     expect(askAll(names).runs).toHaveLength(1);
   });
@@ -230,17 +255,43 @@ describe('the runs of git', () => {
     for (const args of runs) expect(args.join(' ').length).toBeLessThan(20_000);
   });
 
-  test('stop with the first that takes too long, as on a drive that no longer answers', () => {
+  test('stop where there\'s no git, or it no longer answers', () => {
     const dir = repository('dead', [{ at: 100, parents: [], files }]);
-    const run = spyOn(child_process, 'execFileSync').mockImplementation(() => { throw Object.assign(new Error('late'), { code: 'ETIMEDOUT' }); });
-    try {
-      now.mockReturnValue(clock += 11_000);
-      const dated = pairs.map(pair => pair.map(name => ({ path: path.join(dir, name), modified: 1 })) as [{ path: string; modified: number }, { path: string; modified: number }]);
-      expect(committedLater(dated)).toEqual(pairs.map(() => undefined));
-      expect(run.mock.calls).toHaveLength(1);
-      expect(run.mock.calls[0][2]).toMatchObject({ timeout: 3000 });
-    } finally {
-      run.mockRestore();
-    }
+    const dated = pairs.map(pair => pair.map(name => ({ path: path.join(dir, name), modified: 1 })) as [{ path: string; modified: number }, { path: string; modified: number }]);
+    /** What's asked where every run of the command `failing` ends in `code` */
+    const askWith = (failing: string, code: string) => {
+      const run = spyOn(child_process, 'execFileSync').mockImplementation(((command: string, args: string[], options: object) => {
+        if (args.includes(failing)) throw Object.assign(new Error(code), { code });
+        return runGit(command, args, options);
+      }) as typeof runGit);
+      try {
+        now.mockReturnValue(clock += 11_000);
+        const later = committedLater(dated);
+        for (const [, , options] of run.mock.calls) expect(options).toMatchObject({ timeout: 3000 });
+        return { answered: later.filter(answer => answer !== undefined).length, runs: run.mock.calls.map(call => (call[1] as string[]).find(arg => /^(?:ls-files|status|log)$/.test(arg))) };
+      } finally {
+        run.mockRestore();
+      }
+    };
+    expect(askWith('ls-files', 'ENOENT')).toEqual({ answered: 0, runs: ['ls-files'] });
+    // One for many files may take too long where one alone doesn't, so the
+    // first alone is asked for too
+    expect(askWith('ls-files', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'ls-files'] });
+    expect(askWith('status', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'status', 'ls-files', 'status'] });
+    expect(askWith('log', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'status', 'log', 'log'] });
+    expect(askWith('-n6000', 'ETIMEDOUT')).toEqual({ answered: 30, runs: ['ls-files', 'status', ...Array(61).fill('log')] });
+  });
+
+  test('fetch no folders for many files\' commits, in a clone that has only the last\'s', () => {
+    const files = { 'a.csv': '1', 'b.csv': '1', 'a.R': '1', 'b.R': '1' };
+    const from = repository('whole', [{ at: 100, parents: [], files }, { at: 200, parents: [0], files: { ...files, log: '1' } }, { at: 300, parents: [1], files: { ...files, log: '2', 'a.R': '2' } }]);
+    git(from, ['config', 'uploadpack.allowFilter', 'true']);
+    git(from, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+    const dir = path.join(root, 'treeless');
+    git(from, ['clone', '-q', '--filter=tree:0', 'file://' + from, dir]);
+    const { later, local } = askAll(Object.keys(files).map(name => path.join(dir, name)));
+    expect(later).toEqual(expected([100, 100, 300, 100]));
+    // Each file alone may still fetch what it needs
+    expect(local.map(args => args.filter(arg => /^-n?\d/.test(arg)).join())).toEqual(['-n400']);
   });
 });
