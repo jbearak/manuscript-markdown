@@ -457,15 +457,26 @@ function cliProject(roots: readonly string[]) {
   return projectFiles(() => folders, 'To use it, pass --root with a folder it is in.');
 }
 
+/** The .rds files read, each version once, as rds-values.ts keeps what it
+ *  reads of one by its bytes */
+const rdsFiles = new Map<string, { stamp: string; bytes: Uint8Array }>();
+
 /** Files read from disk, relative to the document, for embeds and values */
 function fileResolver(roots: readonly string[]): import('./embed-preprocess').EmbedResolver {
   return {
     project: cliProject(roots),
     readFile(absolutePath: string, maxBytes?: number): Uint8Array | null {
       try {
+        const isRds = /\.rds$/i.test(absolutePath);
+        const stat = isRds ? fs.statSync(absolutePath) : undefined;
+        const stamp = stat ? stat.size + ':' + stat.mtimeMs : '';
+        const kept = rdsFiles.get(absolutePath);
+        if (stat && kept?.stamp === stamp) return kept.bytes;
         // The bytes read, not a copy of them, as a large file's are held twice
         const read = readRegularFileSync(absolutePath, maxBytes);
-        return new Uint8Array(read.buffer, read.byteOffset, read.byteLength);
+        const bytes = new Uint8Array(read.buffer, read.byteOffset, read.byteLength);
+        if (stat) rdsFiles.set(absolutePath, { stamp, bytes });
+        return bytes;
       }
       catch (err) { if ((err as NodeJS.ErrnoException).code === 'EFBIG') throw err; return null; }
     },

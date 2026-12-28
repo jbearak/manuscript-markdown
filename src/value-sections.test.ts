@@ -417,10 +417,11 @@ describe('a section with values files of its own', () => {
 test('R reads the .rds files a section\'s own settings list, or its paper\'s, once each', async () => {
   const { paperRdsFiles } = await import('./value-sections');
   const { createEmbedFileCache } = await import('./embed-file-cache');
+  const { onlyR } = await import('../test/fixtures/rds/only-r');
   write('paper.md', '---\nvalues: [a.rds, m.csv]\n---\n\n<!-- include: parts/s.md -->\n\n<!-- include: parts/t.md -->\n');
   write('parts/s.md', '---\nvalues: [../a.rds, ../b.rds digits=1]\n---\n');
   write('parts/t.md', '---\nvalues: ../paper.md\n---\n');
-  const read = (name: string) => paperRdsFiles({ path: file(name), text: fs.readFileSync(file(name), 'utf8') }, createEmbedFileCache().resolver);
+  const read = (name: string) => paperRdsFiles({ path: file(name), text: fs.readFileSync(file(name), 'utf8') }, onlyR(createEmbedFileCache().resolver));
   expect(read('paper.md')).toEqual([file('a.rds'), file('b.rds')]);
   expect(read('parts/t.md')).toEqual([file('a.rds')]);
 });

@@ -1177,6 +1177,8 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   }
   const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
   const cached = kept && kept.bytes <= input.left ? kept : undefined;
+  // The .rds file itself, the first time it's read
+  if (json && 'data' in json && !kept) input.left -= json.size;
   let data: Uint8Array | CachedWorkbook | null;
   try {
     data = cached ?? (json && 'data' in json ? json.data : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined));

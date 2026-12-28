@@ -41,9 +41,9 @@ export const RDS_COMMAND = 'Choose Whether R Reads .rds Files';
 export type RdsPart = 'values' | 'tables';
 export interface RdsFile { path: string; part: RdsPart }
 
-/** An .rds file as JSON, read here, or in the file `file`, which R wrote, or
- *  why there's none, or none yet (`pending`) */
-export type RdsJson = { data: Uint8Array } | { file: string } | { message: string; pending?: true };
+/** An .rds file as JSON, read here from a file of `size` bytes, or in the
+ *  file `file`, which R wrote, or why there's none, or none yet (`pending`) */
+export type RdsJson = { data: Uint8Array; size: number } | { file: string } | { message: string; pending?: true };
 
 /** The language server asks the extension to read an .rds file (RdsFile) */
 export const RDS_WANTED_NOTIFICATION = 'manuscriptMarkdown/rdsWanted';
@@ -82,7 +82,7 @@ function readHere(bytes: Uint8Array, path: string, part: RdsPart): RdsJson | 'ne
   const { NeedsR, readRds } = require('./rds-read') as typeof import('./rds-read');
   let read: RdsJson | 'needs R';
   try {
-    read = { data: Buffer.from(readRds(bytes, part, { maxBytes: MAX_RDS_JSON_BYTES, maxCells: MAX_EMBED_CELLS })) };
+    read = { data: Buffer.from(readRds(bytes, part, { maxBytes: MAX_RDS_JSON_BYTES, maxCells: MAX_EMBED_CELLS })), size: bytes.byteLength };
   } catch (error) {
     const { message } = error as Error;
     read = error instanceof NeedsR ? 'needs R' : { message: part === 'tables' ? message : 'Values file ' + basename(path) + ' wasn\'t read: ' + message + '.' };

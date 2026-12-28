@@ -31,7 +31,7 @@ const embed = (option: string, name = 'beside.rds') => {
 
 describe('an .rds file read without R', () => {
   test('gives the values R does', () => {
-    for (const name of ['columns', 'lists']) {
+    for (const name of ['columns', 'lists', 'own_ways']) {
       expect(parsed(readRds(bytes(name + '.rds'), 'values', limits))).toEqual(parsed(theirs(name + '.values.json')));
     }
     expect(() => readRds(bytes('function.rds'), 'values', limits)).toThrow('it holds nothing but functions');
@@ -39,12 +39,24 @@ describe('an .rds file read without R', () => {
   });
 
   test('gives the tables R does, but for a model', () => {
-    for (const [name, left] of [['columns', 0], ['lists', 0], ['function', 0], ['beside', 1], ['model', 1]] as const) {
+    for (const [name, left] of [['columns', 0], ['lists', 0], ['own_ways', 0], ['by', 0], ['zones', 2], ['function', 0], ['beside', 1], ['model', 1]] as const) {
       const all = tables(readRds(bytes(name + '.rds'), 'tables', limits), theirs(name + '.tables.json'));
       expect(all.length).toBeGreaterThan(0);
       for (const { ours, theirs, same } of all) if (!same) expect(ours).toEqual(theirs);
       expect(all.filter(({ same }) => same === 'left to R')).toHaveLength(left);
     }
+  });
+
+  test('shows no value or table larger than it may be, whatever its file\'s size, but those beside it', () => {
+    expect(bytes('vast.rds').length).toBeLessThan(1000);
+    expect(() => readRds(bytes('vast.rds'), 'values', limits)).toThrow('its values are more than the 16 MB a values file can be, as JSON');
+    const { tables } = JSON.parse(readRds(bytes('vast.rds'), 'tables', limits)) as { tables: { name: string; error?: string; rows?: number }[] };
+    expect(tables.map(({ name, error, rows }) => [name, error ?? rows])).toEqual([
+      ['wide', 'It has 300,000,000 cells, and an embedded table can have up to 100,000. Save only the rows and columns the paper shows.'],
+      ['none', 'It has 300,000,000 columns, more than a table can show.'],
+      ['cell', 'it holds more than can be shown'],
+      ['cars', 2],
+    ]);
   });
 
   test('shows its values, and its tables, with R never asked for', () => {

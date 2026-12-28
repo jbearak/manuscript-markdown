@@ -17,44 +17,73 @@ import {
 import type { RdsColumn, RdsTable } from './rds-tables';
 
 /** The most a file may hold once decompressed, as it's read while the
- *  editor waits: R reads a larger one, in the background */
+ *  editor waits: R reads a larger one, in the background. Less where it's
+ *  compressed with bzip2 or xz, which take a second for that much. */
 const MAX_BYTES = 64 * 1_048_576;
+const MAX_SLOW_BYTES = 8 * 1_048_576;
+const isSlow = (file: Uint8Array): boolean => file[0] === 0x42 && file[1] === 0x5a || file[0] === 0xfd && file[1] === 0x37;
 
 /** R's to read */
 export class NeedsR extends Error {}
+
+/** The most values written out, in all, of vectors that a file holds as a few
+ *  numbers however long they are, as 1:n */
+const MAX_WRITTEN_OUT = 8_000_000;
+let writtenOut = 0;
+/** The length of `value`, counted where it's written out */
+function lengthOf(value: RVector): number {
+  const length = vectorLength(value);
+  if (value.type === 'sequence' || value.type === 'numberText') {
+    if (writtenOut + length > MAX_WRITTEN_OUT) throw new Error('it holds more than can be shown');
+    writtenOut += length;
+  }
+  return length;
+}
 
 const attribute = (value: RValue, name: string): RValue | undefined => value.attributes?.get(name);
 const inherits = (value: RValue, ...names: string[]): boolean => classesOf(value).some(name => names.includes(name));
 /** The text of an attribute, as names, or undefined where it has none */
 function texts(value: RValue | undefined): (string | null)[] | undefined {
   if (value?.type !== 'character' && value?.type !== 'numberText') return undefined;
-  return Array.from({ length: vectorLength(value) }, (_, i) => textAt(value, i));
+  return Array.from({ length: lengthOf(value) }, (_, i) => textAt(value, i));
 }
 function numbers(value: RValue | undefined): number[] {
   if (value?.type !== 'integer' && value?.type !== 'double' && value?.type !== 'sequence') return [];
-  return Array.from({ length: vectorLength(value) }, (_, i) => numberAt(value, i));
+  return Array.from({ length: lengthOf(value) }, (_, i) => numberAt(value, i));
 }
-const dims = (value: RValue): number[] => numbers(attribute(value, 'dim'));
+/** Its dimensions, or none, whose product is its length */
+function dims(value: RValue): number[] {
+  if (value.type !== 'list' && !isVector(value)) return [];
+  const sizes = numbers(attribute(value, 'dim'));
+  const length = value.type === 'list' ? value.length : vectorLength(value);
+  if (sizes.length && !(sizes.every(size => size >= 0) && sizes.reduce((product, size) => product * size, 1) === length)) throw new Error('it is damaged or incomplete');
+  return sizes;
+}
 const dimnames = (value: RValue): RValue[] => {
   const names = attribute(value, 'dimnames');
   return names?.type === 'list' ? [...names.values] : [];
 };
+/** A list's names, which are its only dimension's where it has one, as
+ *  tapply() and by() give, or undefined */
+const namesOf = (value: RList): (string | null)[] | undefined => texts(dims(value).length === 1 ? dimnames(value)[0] : attribute(value, 'names'));
 const isNumbers = (value: RValue): value is RNumbers => value.type === 'integer' || value.type === 'double' || value.type === 'sequence';
 type DataFrame = RList & { readonly attributes: RAttributes };
 const isDataFrame = (value: RValue): value is DataFrame => value.type === 'list' && inherits(value, 'data.frame') && value.attributes!.has('row.names');
 /** R's is.numeric(), for a vector that isn't text */
 const isNumeric = (value: RValue): value is RNumbers => isNumbers(value) && !inherits(value, 'factor', 'Date', 'POSIXct', 'POSIXt', 'difftime');
 
-/** Whether R's is.na() is true of the number at `i` */
-function missing(value: RNumbers, i: number): boolean {
-  if (inherits(value, 'integer64') && value.type === 'double') return integer64(value.values, i) === null;
-  const number = numberAt(value, i);
-  return value.type === 'integer' ? number === NA_INTEGER : Number.isNaN(number);
+/** Whether R's is.na() is true of the number at each place */
+function missingIn(value: RNumbers): (i: number) => boolean {
+  if (inherits(value, 'integer64') && value.type === 'double') return i => integer64(value.values, i) === null;
+  return value.type === 'integer' ? i => value.values[i] === NA_INTEGER : i => Number.isNaN(numberAt(value, i));
 }
+/** Whether it's R's NA, and not NaN */
+const isNaIn = (value: RNumbers): (i: number) => boolean => value.type === 'double' ? i => isNA(value.values, i) : missingIn(value);
+const isDouble = (value: RNumbers): boolean => (value.type === 'sequence' ? value.of : value.type) === 'double';
 
 /** The digits of bit64's integer at `i`, whose bits are a double's */
 function integer64(values: Float64Array, i: number): string | null {
-  const integer = new BigInt64Array(values.buffer, values.byteOffset, values.length)[i];
+  const integer = new DataView(values.buffer, values.byteOffset).getBigInt64(8 * i, true);
   return integer === -(2n ** 63n) ? null : String(integer);
 }
 
@@ -86,11 +115,15 @@ function formatted(numbers: number[], digits: number, scipen = 0): string[] {
  *  that's infinite, or NaN and not NA, is its name, and none of `write`'s. */
 function present(value: RNumbers, write: (numbers: number[]) => string[], dates = false): (string | null)[] {
   const all = numbers(value);
-  const other = (i: number) => dates && !Number.isFinite(all[i]) && !(value.type === 'double' && isNA(value.values, i));
-  const written = write(all.filter((_, i) => !missing(value, i) && !other(i)));
+  const [missing, isNa] = [missingIn(value), isNaIn(value)];
+  const other = (i: number) => dates && !Number.isFinite(all[i]) && !isNa(i);
+  const written = write(all.filter((_, i) => !missing(i) && !other(i)));
   let next = 0;
-  return all.map((one, i) => other(i) ? formatG(one, 1) : missing(value, i) ? null : written[next++]);
+  return all.map((one, i) => other(i) ? formatG(one, 1) : missing(i) ? null : written[next++]);
 }
+
+/** R's round(), which makes a half even */
+const halfToEven = (value: number): number => Math.abs(value % 1) === 0.5 ? 2 * Math.round(value / 2) : Math.round(value);
 
 const two = (part: number): string => String(part).padStart(2, '0');
 
@@ -103,13 +136,18 @@ function dateText(days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-/** Times' text, in their own zone or the computer's: without a time of day
- *  where none has one, and with whole seconds */
-function timeTexts(value: RNumbers): (string | null)[] {
+/** A zone R and we name alike, as Europe/Paris. R reads another, as CST or
+ *  +05:30, as something else than its name says, or by the computer it's on. */
+const ZONE = /^[A-Z][A-Za-z]+\/[A-Z]/;
+
+/** Times' text, in their own zone or the computer's, with whole seconds:
+ *  without a time of day where none has one, or, `apart`, where it hasn't */
+function timeTexts(value: RNumbers, apart = false): (string | null)[] {
   const zone = texts(attribute(value, 'tzone'))?.[0] || undefined;
   let parts: (seconds: number) => string;
   if (zone === 'UTC' || zone === 'GMT') parts = seconds => dateText(seconds / 86_400) + ' ' + new Date(seconds * 1000).toISOString().slice(11, 19);
   else {
+    if (zone && !ZONE.test(zone)) throw new NeedsR();
     let format: Intl.DateTimeFormat;
     try {
       format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -125,7 +163,10 @@ function timeTexts(value: RNumbers): (string | null)[] {
   }
   return present(value, all => {
     const written = all.map(seconds => parts(Math.floor(seconds)));
-    return written.every(text => text.endsWith(' 00:00:00')) ? written.map(text => text.slice(0, 10)) : written;
+    // Less than a second after midnight is a time of day too
+    const midnight = written.map((text, i) => text.endsWith(' 00:00:00') && Number.isInteger(all[i]));
+    const none = midnight.every(Boolean);
+    return written.map((text, i) => (apart ? midnight[i] : none) ? text.slice(0, 10) : text);
   }, true);
 }
 
@@ -134,10 +175,10 @@ function differenceTexts(value: RNumbers): (string | null)[] {
   if (!inherits(value, 'hms')) {
     const unit = texts(attribute(value, 'units'))?.[0];
     if (!unit) throw new NeedsR();
-    return present(value, all => (value.type === 'double' ? formatted(all, 15) : all.map(String)).map(text => text + ' ' + unit));
+    return present(value, all => (isDouble(value) ? formatted(all, 15) : all.map(String)).map(text => text + ' ' + unit));
   }
   return present(value, all => {
-    const micro = all.map(seconds => Math.round(seconds * 1e6));
+    const micro = all.map(seconds => halfToEven(seconds * 1e6));
     // Less than a millionth of a second, which hms shows in a way of its own
     if (micro.some((ticks, i) => !Number.isSafeInteger(ticks) || ticks % 1e6 === 0 && ticks !== all[i] * 1e6)) throw new NeedsR();
     const fractions = micro.map(ticks => Math.abs(ticks) % 1e6 / 1e6);
@@ -172,22 +213,24 @@ function textOf(value: RVector): (string | null)[] | undefined {
  *  one, and each once */
 const keysOf = (names: (string | null)[]): string[] => unique(names.map((name, i) => name || String(i + 1)));
 
-/** Each name once, as R's make.unique() has them */
-function unique(keys: string[]): string[] {
-  const used = new Set(keys);
+/** Each name once, as R's make.unique() has them, to which a missing one
+ *  is a name too */
+function unique<T extends string | null>(keys: T[]): (T | string)[] {
+  const used = new Set<string | null>(keys);
   if (used.size === keys.length) return keys;
-  const met = new Set<string>();
-  const next = new Map<string, number>();
+  const met = new Set<T>();
+  const next = new Map<T, number>();
   return keys.map(key => {
     if (!met.has(key)) {
       met.add(key);
       return key;
     }
     let count = next.get(key) ?? 1;
-    while (used.has(key + '.' + count)) count++;
+    const name = key ?? 'NA';
+    while (used.has(name + '.' + count)) count++;
     next.set(key, count + 1);
-    used.add(key + '.' + count);
-    return key + '.' + count;
+    used.add(name + '.' + count);
+    return name + '.' + count;
   });
 }
 
@@ -205,26 +248,31 @@ class ValuesWriter {
   /** Refuses more than the JSON may have, before it's made */
   private take(count: number): void {
     this.bytes += count;
-    if (this.bytes > this.maxBytes) throw new Error('its values are more than the ' + this.maxBytes / 1_048_576 + ' MB a values file can be, as JSON. Save only what the text needs');
+    if (this.bytes > this.maxBytes) throw this.tooLarge();
   }
 
-  /** The JSON of each value of a vector */
-  private cells(value: RVector): string[] {
+  tooLarge(): Error {
+    return new Error('its values are more than the ' + this.maxBytes / 1_048_576 + ' MB a values file can be, as JSON. Save only what the text needs');
+  }
+
+  /** The JSON of each value of a vector, `apart` where each is written with
+   *  no thought of the others, as those of a named one are */
+  private cells(value: RVector, apart = false): string[] {
     this.take(2 * vectorLength(value));
-    const text = textOf(value);
+    const text = apart && isNumbers(value) && inherits(value, 'POSIXct') ? timeTexts(value, true) : textOf(value);
     let cells: string[];
     if (text) cells = text.map(one => one === null ? 'null' : JSON.stringify(one));
     else if (value.type === 'logical') cells = Array.from(value.values, one => one === NA_INTEGER ? 'null' : one ? 'true' : 'false');
     else {
-      const { type } = value as RNumbers;
+      const [double, missing] = [isDouble(value as RNumbers), missingIn(value as RNumbers)];
       if (inherits(value, 'integer64')) {
         if (value.type !== 'double') throw new NeedsR();
         cells = Array.from(value.values, (_, i) => integer64(value.values, i) ?? 'null');
       } else {
-        cells = numbers(value).map(one => type === 'integer' && one === NA_INTEGER || Number.isNaN(one) ? 'null' : Number.isFinite(one) ? type === 'double' ? formatG(one, 15) : String(one) : one > 0 ? '"Inf"' : '"-Inf"');
+        cells = numbers(value).map((one, i) => missing(i) ? 'null' : Number.isFinite(one) ? double ? formatG(one, 15) : String(one) : one > 0 ? '"Inf"' : '"-Inf"');
       }
     }
-    this.take(cells.reduce((sum, cell) => sum + cell.length, 0) - cells.length);
+    this.take(cells.reduce((sum, cell) => sum + Buffer.byteLength(cell), 0) - cells.length);
     return cells;
   }
 
@@ -242,39 +290,43 @@ class ValuesWriter {
 
   private vector(value: RVector): string {
     const sizes = dims(value);
-    const cells = this.cells(value);
     if (sizes.length) {
-      if (sizes.includes(0)) throw new NeedsR();
-      return this.nested(cells, sizes);
+      if (sizes.includes(0) || inherits(value, 'integer64', 'Date', 'POSIXct')) throw new NeedsR();
+      return this.nested(this.cells(value), sizes);
     }
     const names = texts(attribute(value, 'names'));
-    if (names?.some(name => name)) return object(names, cells);
+    // R counts a missing name as one
+    if (names?.some(name => name !== '')) return object(names, this.cells(value, true));
+    const cells = this.cells(value);
     // As R's script writes one that's infinite, which is a list there
-    return cells.length === 1 && !/^"-?Inf"$/.test(cells[0]) || !isNumbers(value) && cells.length === 1 ? cells[0] : array(cells);
+    return cells.length === 1 && !(isNumeric(value) && /^"-?Inf"$/.test(cells[0])) ? cells[0] : array(cells);
   }
 
-  /** A data frame's rows, each an object of its columns */
+  /** A data frame's rows, each an object of its columns, or an array where
+   *  they have no names */
   private rows(value: RList): string[] {
     const count = rowCount(value);
-    let names = texts(attribute(value, 'names')) ?? [];
-    if (!value.values.length) throw new NeedsR();
+    let names = texts(attribute(value, 'names'));
+    if (!value.values.length || names && names.length !== value.values.length) throw new NeedsR();
     const columns = value.values.map(column => {
       if (isDataFrame(column)) return this.rows(column);
       if (column.type === 'list' && !inherits(column, 'POSIXlt')) return column.values.map(item => this.plain(item));
       if (!isVector(column)) throw new NeedsR();
-      const cells = this.cells(column);
       const [rows, ...rest] = dims(column);
+      if (rest.length && inherits(column, 'integer64', 'Date', 'POSIXct')) throw new NeedsR();
+      const cells = this.cells(column);
       if (rows === undefined || !rest.length) return cells;
       return Array.from({ length: rows }, (_, i) => this.nested(cells, rest, i, rows));
     });
     if (columns.some(column => column.length !== count)) throw new NeedsR();
+    if (!names) return Array.from({ length: count }, (_, i) => array(columns.map(column => column[i])));
     const rowNames = texts(attribute(value, 'row.names'));
     if (rowNames && !rowNames.every(name => /^\d+$/.test(name ?? 'NA'))) {
       const at = names.indexOf('_row');
       const cells = rowNames.map(name => JSON.stringify(name));
       if (at < 0) {
         // As R names a data frame's columns when one is added
-        names = [...unique(names.map(name => name ?? 'NA')), '_row'];
+        names = [...unique(names), '_row'];
         columns.push(cells);
       } else columns[at] = cells;
     }
@@ -304,8 +356,8 @@ class ValuesWriter {
       }
       return this.vector(value);
     }
-    if (value.type === 'pairlist') return this.items(value.values, value.tags.some(tag => tag) ? value.tags.map(tag => tag ?? '') : undefined);
-    if (value.type === 'list' && (!classesOf(value).length || inherits(value, 'list'))) return this.items(value.values, texts(attribute(value, 'names')));
+    if (value.type === 'pairlist' && !classesOf(value).length) return this.items(value.values, value.tags.some(tag => tag) ? value.tags.map(tag => tag ?? '') : undefined);
+    if (value.type === 'list' && (!classesOf(value).length || inherits(value, 'list'))) return this.items(value.values, namesOf(value));
     throw new NeedsR();
   }
 
@@ -327,6 +379,7 @@ function rowCount(frame: RList): number {
 function valuesOf(value: RValue, maxBytes: number): string {
   const writer = new ValuesWriter(maxBytes);
   const json = writer.plain(value);
+  if (Buffer.byteLength(json) > maxBytes) throw writer.tooLarge();
   if (!writer.kept) throw new Error(writer.left ? 'it holds nothing but functions, environments, calls or formulas, which aren\'t values' : 'it holds no values');
   return json;
 }
@@ -352,7 +405,10 @@ function columnOf(value: RVector, name: string): RdsColumn {
     return { name, type: 'number', values: Array.from(value.values, (_, i) => integer64(value.values, i)) };
   }
   let column: RdsColumn;
-  if (isNumeric(value)) column = { name, type: 'number', values: numbers(value).map((one, i) => missing(value, i) && !(value.type === 'double' && !isNA(value.values, i)) ? 'NA' : formatG(one, 17)) };
+  if (isNumeric(value)) {
+    const isNa = isNaIn(value);
+    column = { name, type: 'number', values: numbers(value).map((one, i) => isNa(i) ? 'NA' : formatG(one, 17)) };
+  }
   else if (value.type === 'logical') column = { name, type: 'text', values: Array.from(value.values, one => one === NA_INTEGER ? null : one ? 'TRUE' : 'FALSE') };
   else column = { name, type: 'text', values: textOf(value)! };
   const known = attribute(value, 'labels');
@@ -361,7 +417,11 @@ function columnOf(value: RVector, name: string): RdsColumn {
     const keys = isNumbers(known) ? numbers(known) : texts(known);
     const own = isNumbers(value) ? numbers(value) : texts(value);
     if (!keys || !own || isNumbers(known) !== isNumbers(value)) throw new NeedsR();
-    const labels = own.map((one, i) => one === null || isNumbers(value) && missing(value, i) ? null : names[(keys as unknown[]).indexOf(one)] ?? null);
+    // The first of two for one value
+    const labelOf = new Map<string | number | null, string | null>();
+    keys.forEach((key, i) => { if (!labelOf.has(key)) labelOf.set(key, names[i] ?? null); });
+    const missing = isNumbers(value) ? missingIn(value) : () => false;
+    const labels = own.map((one, i) => one === null || missing(i) ? null : labelOf.get(one) ?? null);
     if (labels.some(label => label !== null)) column.labels = labels;
   }
   return column;
@@ -369,16 +429,17 @@ function columnOf(value: RVector, name: string): RdsColumn {
 
 /** Numbers in a cell of several, to 7 digits, but never as 1e+05 */
 function short(value: RNumbers): string[] {
+  const [isNa, double] = [isNaIn(value), isDouble(value)];
   return numbers(value).map((one, i) => {
-    if (missing(value, i) && !(value.type === 'double' && !isNA(value.values, i))) return 'NA';
-    if (value.type !== 'double') return String(one);
+    if (isNa(i)) return 'NA';
+    if (!double) return String(one);
     return formatted([one], 7, Math.abs(one) >= 1e-5 && Math.abs(one) < 1e15 ? 100 : 0)[0];
   });
 }
 
 /** A list's items as a column: numbers where each is one, else their text */
 function itemsOf(list: RList, name: string): RdsColumn {
-  const items = list.values.map(item => item.type === 'null' || isVector(item) && !vectorLength(item) ? undefined : item);
+  const items = list.values.map(item => item.type === 'null' || item.type === 'list' && !item.values.length || isVector(item) && !vectorLength(item) ? undefined : item);
   const vectors = items.filter(item => item !== undefined);
   if (vectors.some(item => item.type === 'other' && !['function', 'environment', 'language'].includes(item.kind))) throw new NeedsR();
   if (!vectors.every(isVector)) throw cannot('Its column "' + name + '" holds data frames, lists or other objects, which a table can\'t show.');
@@ -438,23 +499,37 @@ function columnsOf(value: RList | RVector, within?: string): { name: string; val
   return Array.from({ length: count }, (_, j) => ({ name: named(names?.[j], j), value: slice(all, j * rows, rows) }));
 }
 
+/** How many columns columnsOf gives, counted before they're made, as a few
+ *  numbers can be a matrix of any size */
+function columnCount(value: RList | RVector): number {
+  if (isDataFrame(value)) return value.values.reduce((sum, column) => sum + (isDataFrame(column) || isVector(column) && dims(column).length === 2 ? columnCount(column) : 1), 0);
+  return dims(value)[1] ?? 1;
+}
+
 function tableOf(value: RList | RVector, maxCells: number): { header: boolean; rows: number; columns: RdsColumn[] } {
-  let header = true, corner = '', rows: number;
+  let header = true, corner = '';
   let names: (string | null)[] | undefined;
   let columns: { name: string; value: RList | RVector }[];
+  const rows = isDataFrame(value) ? rowCount(value) : dims(value)[0];
+  const check = () => {
+    const total = columnCount(value);
+    const size = rows * (total + (names ? 1 : 0));
+    if (size > maxCells) throw cannot('It has ' + count(size) + ' cells, and an embedded table can have up to ' + count(maxCells) + '. Save only the rows and columns the paper shows.');
+    if (total > maxCells) throw cannot('It has ' + count(total) + ' columns, more than a table can show.');
+  };
   if (isDataFrame(value)) {
-    rows = rowCount(value);
     names = texts(attribute(value, 'row.names'));
     // Not those R numbers itself
     if (names?.every((name, i) => name === String(i + 1))) names = undefined;
+    check();
     columns = columnsOf(value);
   } else {
     if (value.type === 'list' || inherits(value, 'ftable')) throw new NeedsR();
     const all = dimnames(value);
     names = texts(all[0]);
     corner = texts(attribute(attribute(value, 'dimnames') ?? value, 'names'))?.[0] ?? '';
-    const [size, second] = dims(value);
-    rows = size;
+    check();
+    const second = dims(value)[1];
     // A table() of one variable, as as.data.frame() has it
     if (second === undefined) columns = [{ name: 'Freq', value: slice(value, 0, rows) }];
     else {
@@ -463,15 +538,13 @@ function tableOf(value: RList | RVector, maxCells: number): { header: boolean; r
     }
   }
   if (!columns.length) throw cannot('It has no columns.');
-  const size = rows * (columns.length + (names ? 1 : 0));
-  if (size > maxCells) throw cannot('It has ' + count(size) + ' cells, and an embedded table can have up to ' + count(maxCells) + '. Save only the rows and columns the paper shows.');
+  // Damaged, or of a class that isn't what it says
+  if (columns.some(({ value: column }) => (column.type === 'list' ? column.values.length : vectorLength(column)) !== rows)) throw new NeedsR();
   const shown = columns.map(({ name, value: column }) => {
     if (column.type !== 'list') return columnOf(column, name);
     if (hasOwnText(column) || inherits(column, 'POSIXlt')) throw new NeedsR();
     return itemsOf(column, name);
   });
-  // Damaged, or of a class that isn't what it says
-  if (shown.some(column => column.values.length !== rows)) throw new NeedsR();
   return { header, rows, columns: names ? [{ name: corner, type: 'text', values: names }, ...shown] : shown };
 }
 
@@ -489,7 +562,7 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
     }
     const table = { name: at.join('.'), ...(at.length < 2 ? { place } : {}), ...(numbered ? { numbered: true } : {}), ...(other ? { other: true } : {}), ...made } as RdsTable;
     const json = JSON.stringify(table);
-    bytes += json.length;
+    bytes += Buffer.byteLength(json);
     if (bytes > maxBytes) throw new Error('its tables are more than the ' + maxBytes / 1_048_576 + ' MB they can be, as JSON. Save only those the paper shows');
     found.push(json);
   };
@@ -497,8 +570,8 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
     const sizes = dims(one);
     if (isDataFrame(one) || (one.type === 'list' || isVector(one)) && (sizes.length === 2 || inherits(one, 'table') && sizes.length === 1)) {
       add(at, place, numbered, () => tableOf(one as RList | RVector, maxCells));
-    } else if ((one.type === 'list' || one.type === 'pairlist') && !inherits(one, 'gt_tbl') && (!classesOf(one).length || inherits(one, 'list', 'by'))) {
-      const names = one.type === 'list' ? texts(attribute(one, 'names')) : one.tags;
+    } else if ((one.type === 'list' && !inherits(one, 'gt_tbl') || one.type === 'pairlist') && (!classesOf(one).length || inherits(one, 'list', 'by'))) {
+      const names = one.type === 'list' ? namesOf(one) : one.tags;
       one.values.forEach((item, i) => walk(item, [...at, names?.[i] || i + 1], i + 1, numbered || !names?.[i]));
     } else if (isVector(one) || one.type === 'null' || one.type === 'symbol' || one.type === 'other' && ['function', 'environment', 'language', 'pointer'].includes(one.kind)) {
       add(at, place, numbered, () => { throw cannot('It isn\'t a data frame, a matrix or a model.'); }, true);
@@ -517,9 +590,10 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
  *  `file`. Throws NeedsR where R alone can read it, and otherwise why it
  *  can't be read. */
 export function readRds(file: Uint8Array, part: 'values' | 'tables', { maxBytes, maxCells }: { maxBytes: number; maxCells: number }): string {
+  writtenOut = 0;
   let read: ReturnType<typeof readRData>;
   try {
-    read = readRData(file, { maxBytes: MAX_BYTES });
+    read = readRData(file, { maxBytes: isSlow(file) ? MAX_SLOW_BYTES : MAX_BYTES });
   } catch (error) {
     // What R may still read, or has the memory for
     if (error instanceof RDataError && (error.code === 'too-large' || error.code === 'unsupported')) throw new NeedsR();

@@ -74,7 +74,7 @@ Then `{{< var age.estimate >}}` shows the first number. To show a whole table fr
 
 #### Models
 
-A model's numbers come from `broom::tidy()`, so the extension runs your own R for a file that holds one, alone or in a list with other values. It also does for complex numbers, for other packages' objects, and for a file that holds more than 64 MB. Without R, save the numbers instead of the model, as `saveRDS(broom::tidy(model, conf.int = TRUE), "model.rds")`.
+A model's numbers come from `broom::tidy()`, so the extension runs your own R for a file that holds one, alone or in a list with other values. It also does for complex numbers, for other packages' objects, and for a file that holds more than 64 MB, or 8 MB where it's compressed with bzip2 or xz. Without R, save the numbers instead of the model, as `saveRDS(broom::tidy(model, conf.int = TRUE), "model.rds")`.
 
 Opening an `.rds` file in R can run code it holds, so VS Code asks you first, once in each workspace. Allow it only if you trust the files.
 

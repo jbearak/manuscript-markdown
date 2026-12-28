@@ -32,3 +32,21 @@ fit <- lm(mpg ~ wt, data.frame(mpg = c(21, 22.8, 21.4, 18.7), wt = c(2.6, 2.3, 3
 saveRDS(list(cars = cars, fit = fit, n = 5), "beside.rds")
 saveRDS(fit, "model.rds")
 saveRDS(function(x) x, "function.rds")
+
+# What R names, times and counts in ways of its own
+groups <- factor(rep(c(2, 3, 1), each = 2), levels = c(2, 3, 1))
+at <- function(x, tz = "UTC") as.POSIXct(x, origin = "1970-01-01", tz = tz)
+saveRDS(list(
+  missing_name = setNames(c(20, 30), c(NA, "")), twice = setNames(c(1, 2, 3), c("a", "a", "a.1")), unnamed = unname(cars),
+  ranges = tapply(c(10, 11, 20, 21, 30, 31), groups, range),
+  part = data.frame(t = at(c(0.5, 86400.2))), named = setNames(at(c(0, 1)), c("a", "b")), never = as.Date(Inf), word = factor("Inf"),
+  cells = data.frame(x = I(list(list(), 1))), ties = data.frame(h = hms::hms(c(1.1234565, -1.1234565))),
+  steps = as.numeric(1:3), zero = as.difftime(-0, units = "days"), tokyo = at(0, "Asia/Tokyo")
+), "own_ways.rds")
+saveRDS(by(data.frame(y = c(10, 11, 20, 21, 30, 31), groups), groups, identity), "by.rds")
+# Of zones that aren't what their names say, or are another's
+saveRDS(list(offset = data.frame(t = at(0, "+05:30")), ist = data.frame(t = at(0, "IST")), delhi = data.frame(t = at(0, "Asia/Kolkata"))), "zones.rds")
+# In a few bytes, more than fits in memory
+wide <- 1:300000000
+dim(wide) <- c(1, length(wide))
+saveRDS(list(wide = wide, none = matrix(numeric(), 0, 3e8), cell = data.frame(x = I(list(1:300000000))), cars = cars), "vast.rds")
