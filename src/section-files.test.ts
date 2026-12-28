@@ -4,9 +4,9 @@ import * as fs from 'fs';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
-import { createEmbedFileCache } from '../embed-file-cache';
-import { MAX_EMBED_FILE_BYTES, preprocessEmbeds } from '../embed-preprocess';
-import { projectFiles } from '../project-files';
+import { createEmbedFileCache } from './embed-file-cache';
+import { MAX_EMBED_FILE_BYTES, preprocessEmbeds } from './embed-preprocess';
+import { projectFiles } from './project-files';
 import { SectionFiles } from './section-files';
 
 const dir = mkdtempSync(join(tmpdir(), 'section-files-'));

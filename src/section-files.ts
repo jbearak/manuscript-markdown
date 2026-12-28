@@ -1,9 +1,10 @@
-// The files an open paper includes, for the language server, which puts the
-// paper together again after each pause in typing. That reads files without a
-// wait (see preprocessEmbeds), so on a slow drive, as a network's or one kept
-// in the cloud, each look at each section stopped every answer for a second
-// or more. Here the disk is asked beforehand, without stopping the server,
-// and each file's bytes are kept until its time or size changes.
+// The files an open paper includes, for the language server and the status
+// bar's word count, which put the paper together again after each pause in
+// typing. That reads files without a wait (see preprocessEmbeds), so on a slow
+// drive, as a network's or one kept in the cloud, each look at each section
+// stopped every answer of the server, or every extension, for a second or
+// more. Here the disk is asked beforehand, without stopping either, and each
+// file's bytes are kept until its time or size changes.
 //
 // Which files those are only preprocessEmbeds says: it's run with what's here,
 // and again once what it asked for is, until it asks for nothing more. So a
@@ -11,8 +12,8 @@
 // and read only once where it leads is known to be allowed too.
 
 import { promises as fsp } from 'fs';
-import { fileIdentityAsync, MAX_EMBED_FILE_BYTES, type EmbedResolver } from '../embed-preprocess';
-import { readRegularFile } from '../regular-file';
+import { fileIdentityAsync, MAX_EMBED_FILE_BYTES, type EmbedResolver } from './embed-preprocess';
+import { readRegularFile } from './regular-file';
 
 interface SectionFile {
 	/** Its times and size, or undefined where it isn't there */
@@ -61,7 +62,7 @@ export class SectionFiles {
 		for (;;) {
 			const queue = [...wanted];
 			await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-				for (let next = queue.pop(); next; next = queue.pop()) await this.look(...next);
+				for (let next = queue.pop(); next && !isStale(); next = queue.pop()) await this.look(...next);
 			}));
 			if (isStale()) return undefined;
 			for (const path of wanted.keys()) current.add(path);
