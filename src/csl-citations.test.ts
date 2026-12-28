@@ -1744,13 +1744,15 @@ describe('what an engine shows', () => {
     }
   };
 
-  test('is the same after a citation that leaves a bracket open', () => {
+  test('has its brackets as the style writes them after a citation or an entry that leaves one open', () => {
+    // Closed by the text in the group, which citeproc doesn't count
+    const title = '<group prefix="("><text variable="title" suffix=")"/></group>';
     const engine = engineOfXml('class="note"', '<citation><layout><group prefix="("><text variable="title"/></group></layout></citation>'
-      + '<bibliography><layout><group prefix="(" suffix=")"><text variable="title"/><group prefix=" (" suffix=")"><text variable="publisher"/></group></group></layout></bibliography>', parseBibtex('@book{d, title = {Deaths}, publisher = {P}}'));
-    const before = renderBibliography(engine)!.entries;
-    expect(before.join('')).toContain('(Deaths [P])');
+      + '<bibliography><layout>' + title + '<group prefix=" (" suffix=")"><text variable="publisher"/></group></layout></bibliography>', parseBibtex('@book{d, title = {Deaths}, publisher = {P}}\n@book{b, title = {Births}, publisher = {P}}'));
+    const shown = () => renderBibliography(engine)!.entries.map(entry => entry.replace(/<[^>]*>/g, '').trim());
+    expect(shown()).toEqual(['(Deaths) (P)', '(Births) (P)']);
     expect(renderCitationText(engine, ['d'])).toBe('(Deaths');
-    expect(renderBibliography(engine)!.entries).toEqual(before);
+    expect(shown()).toEqual(['(Deaths) (P)', '(Births) (P)']);
   });
 
   test('is the same after a citation of two works by one author', () => {

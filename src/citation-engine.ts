@@ -115,8 +115,8 @@ interface NameRegister {
 
 interface CiteprocEngineInternals extends CiteprocEngine {
   registry: { namereg: NameRegister };
-  /** What turns a bracket in brackets square, in a style of notes, by those open */
-  output: { checkNestedBrace?: object };
+  /** What turns a bracket in brackets square, in a style of notes */
+  output: { checkNestedBrace?: { update(text: string): string } };
   /** Whether a work has the authors of the one before it in its citation,
    *  which some styles put another delimiter between */
   tmp: { use_cite_group_delimiter?: boolean };
@@ -136,7 +136,6 @@ interface CslNode {
 
 interface CiteprocNamespace extends CiteprocMacros {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngineInternals;
-  checkNestedBrace: new (engine: CiteprocEngineInternals) => object;
   parseXml(xml: string): CslNode;
   XmlJSON: { prototype: { getNodesByName: NodesByName } };
 }
@@ -688,11 +687,13 @@ function buildEngine(
     };
     const show = <T>(make: (engine: CiteprocEngine) => T): T => {
       const { engine, showing } = current ?? register(registered ?? []);
-      // Both are left by the citation before: citeproc doesn't count the
-      // bibliography's brackets from its start, nor clear the delimiter for
-      // works with no author
-      engine.output.checkNestedBrace = new citeproc.checkNestedBrace(engine);
+      // citeproc would go on from the last citation in both: in the
+      // delimiter for works with no author, and in the bibliography, in the
+      // brackets it or an entry left open, as [2001) for (2001). So the
+      // bibliography has its brackets as the style writes them. A citation
+      // counts its own.
       engine.tmp.use_cite_group_delimiter = undefined;
+      engine.output.checkNestedBrace = { update: text => text };
       try {
         return showing(() => make(engine));
       } catch (error) {
@@ -738,6 +739,7 @@ function buildEngine(
         if (registered?.size !== ids.length || ![...registered].every((id, i) => id === ids[i])) {
           register(ids);
           registered = new Set(ids);
+          threwAt.clear();
         }
         this.registrationRefused = false;
       },
