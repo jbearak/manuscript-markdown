@@ -38,6 +38,10 @@ function writeOut(count: number): void {
   if (writtenOut + count > MAX_WRITTEN_OUT) throw new Error('it holds more than can be shown');
   writtenOut += count;
 }
+/** The most columns made of all a file's tables, each of which is made though
+ *  its table may then be left to R. Their JSON has room for far fewer. */
+const MAX_COLUMNS = 2_000_000;
+let columnsMade = 0;
 /** The length of `value`, counted where it's written out, a text as several,
  *  as it takes that much longer to make and more to hold */
 function lengthOf(value: RVector): number {
@@ -476,9 +480,11 @@ function columnOf(value: RVector, name: string): RdsColumn {
   }
   else if (value.type === 'logical') column = { name, type: 'text', values: Array.from(value.values, one => one === NA_INTEGER ? null : one ? 'TRUE' : 'FALSE') };
   else column = { name, type: 'text', values: textOf(value)! };
-  const known = attribute(value, 'labels');
+  const known = inherits(value, 'haven_labelled') ? attribute(value, 'labels') : undefined;
+  // Not an environment, whose own names every column could share
+  if (known && !isVector(known)) throw new NeedsR();
   const names = known && texts(attribute(known, 'names'));
-  if (inherits(value, 'haven_labelled') && known && names) {
+  if (known && names) {
     const keys = isNumbers(known) ? numbers(known) : texts(known);
     const own = isNumbers(value) ? numbers(value) : texts(value);
     if (!keys || !own || isNumbers(known) !== isNumbers(value)) throw new NeedsR();
@@ -587,6 +593,7 @@ function tableOf(value: RList | RVector, maxCells: number): { header: boolean; r
     const size = rows * (total + (names ? 1 : 0));
     if (size > maxCells) throw cannot('It has ' + count(size) + ' cells, and an embedded table can have up to ' + count(maxCells) + '. Save only the rows and columns the paper shows.');
     if (total > maxCells) throw cannot('It has ' + count(total) + ' columns, more than a table can show.');
+    if ((columnsMade += total) > MAX_COLUMNS) throw new Error('it holds more than can be shown');
   };
   if (isDataFrame(value)) {
     names = texts(attribute(value, 'row.names'));
@@ -598,7 +605,9 @@ function tableOf(value: RList | RVector, maxCells: number): { header: boolean; r
     if (value.type === 'list' || inherits(value, 'ftable')) throw new NeedsR();
     const all = dimnames(value);
     names = texts(all[0]);
-    corner = texts(attribute(attribute(value, 'dimnames') ?? value, 'names'))?.[0] ?? '';
+    // Not the names of an environment, which every table could share
+    const own = attribute(value, 'dimnames') ?? value;
+    corner = own.type === 'list' || isVector(own) ? texts(attribute(own, 'names'))?.[0] ?? '' : '';
     check();
     const second = dims(value)[1];
     // A table() of one variable, as as.data.frame() has it
@@ -672,7 +681,7 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
  *  `file`. Throws NeedsR where R alone can read it, and otherwise why it
  *  can't be read. */
 export function readRds(file: Uint8Array, part: 'values' | 'tables', { maxBytes, maxCells }: { maxBytes: number; maxCells: number }): string {
-  writtenOut = 0;
+  writtenOut = columnsMade = 0;
   cellText = maxBytes;
   allCellText = 8 * maxBytes;
   let read: ReturnType<typeof readRData>;
