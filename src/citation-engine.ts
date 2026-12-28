@@ -142,6 +142,7 @@ interface CiteprocNamespace {
   /** What each attribute of a style's elements does. locator's, as in
    *  <if locator="page">, adds a test for each of its labels. */
   Attributes: { '@locator'(this: { tests?: Test[] }, state: unknown, labels: string): void };
+  Util: { encodeDoiForUrl(doi: string): string };
 }
 
 /** Has `citeproc` find no locator's label where there's no locator. citeproc
@@ -158,6 +159,13 @@ function testOnlyLocatorsGiven(citeproc: CiteprocNamespace): void {
   };
 }
 
+/** Has `citeproc` percent-encode a DOI in a link once. It would again where
+ *  the .bib file has it so, as %253C for its %3C, which is another DOI. */
+function encodeDoisOnce(citeproc: CiteprocNamespace): void {
+  const encode = citeproc.Util.encodeDoiForUrl;
+  citeproc.Util.encodeDoiForUrl = doi => doi.split(/(%[0-9A-Fa-f]{2})/).map((part, i) => i % 2 ? part : encode(part)).join('');
+}
+
 // citeproc, a CommonJS module exporting the CSL namespace, loaded the first
 // time it's asked for rather than when the extension or language server
 // starts: in the bundles it's out/citeproc.js (see esbuild.mjs). Undefined
@@ -168,6 +176,7 @@ function csl(): CiteprocNamespace | undefined {
     try {
       CSL = require('citeproc') as CiteprocNamespace;
       testOnlyLocatorsGiven(CSL);
+      encodeDoisOnce(CSL);
     } catch {
       CSL = null;
     }
@@ -301,10 +310,11 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
 }
 
 /** The most elements a style may expand to with its macros (see
- *  macroExpansion): citeproc writes each call's macro out in place, so a
- *  macro that calls another twice, which calls another twice, and so on,
- *  took time doubling at each level, hours for a style of a few kilobytes,
- *  and a macro of a thousand elements called a thousand times took 10 s.
+ *  macroExpansion): citeproc runs a macro again at each call, and before
+ *  2.5.0 wrote it out in place in a sort key, so a macro that calls another
+ *  twice, which calls another twice, and so on, took time doubling at each
+ *  level, hours for a style of a few kilobytes, and a macro of a thousand
+ *  elements called a thousand times took 10 s.
  *  The largest bundled style, Chicago's notes and bibliography, expands to
  *  some 5,000 */
 const MAX_MACRO_EXPANSION = 100_000;
@@ -1203,12 +1213,6 @@ export function citeprocFieldText(entry: BibtexEntry, field: string, plain = NUM
   return plain ? bibtexGroupsAsText(tex) : bibtexGroupsAsText(tex, '<span class="nocase">', '</span>');
 }
 
-/** `doi` as citeproc takes one: citeproc percent-encodes it in a link, and
- *  would again where the .bib file has it so, as %253C for its %3C */
-function withoutPercentEncoding(doi: string): string {
-  try { return decodeURIComponent(doi); } catch { return doi; }
-}
-
 export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   const itemData: CiteprocItemData = {
     type: mapBibtexTypeToCSL(entry.type)
@@ -1255,7 +1259,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   if (pages) itemData.page = pages;
 
   const doi = entry.fields.get('doi');
-  if (doi) itemData.DOI = withoutPercentEncoding(doi);
+  if (doi) itemData.DOI = doi;
 
   // Editor (parsed like authors, supports institutional editors)
   const editor = entry.fields.get('editor');

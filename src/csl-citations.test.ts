@@ -385,20 +385,19 @@ describe('what citeproc 2.5.0 would get wrong', () => {
   });
 
   test.each([
-    ['as it is', '10.1002/a:3<1::B>2'],
-    ['percent-encoded', '10.1002/a:3%3C1::B%3E2'],
-  ])('a DOI %s in the .bib file is encoded once in a link, and not elsewhere', (_, doi) => {
+    ['10.1002/a:3<1::B>2', '10.1002/a:3%3C1::B%3E2'],
+    ['10.1002/a:3%3C1::B%3E2', '10.1002/a:3%3C1::B%3E2'],
+    ['10.1002/a%3c1>50%', '10.1002/a%3c1%3E50%25'],
+  ])('the DOI %s is encoded once in a link, and as written elsewhere', (doi, encoded) => {
+    const entries = parseBibtex(book('a', 'doi = {' + doi + '}'));
     const shown = (style: string) => {
-      const engine = createCiteprocEngine(parseBibtex(book('a', 'doi = {' + doi + '}')), style)!;
+      const engine = createCiteprocEngine(entries, style)!;
       engine.updateItems(['a']);
       return text(renderBibliography(engine)!.entries[0]);
     };
-    expect(shown('apa')).toEndWith('https://doi.org/10.1002/a:3%3C1::B%3E2');
-    expect(shown('american-medical-association')).toEndWith('doi:10.1002/a:3&#60;1::B&#62;2');
-  });
-
-  test('a DOI with a % that encodes nothing is kept', () => {
-    expect(buildItemData(parseBibtex(book('a', 'doi = {10.1002/a%b}')).get('a')!).DOI).toBe('10.1002/a%b');
+    expect(shown('apa')).toEndWith('https://doi.org/' + encoded);
+    expect(shown('american-medical-association')).toEndWith('doi:' + doi.replace('<', '&#60;').replace('>', '&#62;'));
+    expect(buildItemData(entries.get('a')!).DOI).toBe(doi);
   });
 });
 
