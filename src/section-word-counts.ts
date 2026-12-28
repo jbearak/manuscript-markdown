@@ -17,16 +17,16 @@ export interface SectionWords {
   words: number;
 }
 
-/** What opens a change around a whole heading, as in {++# New++}, which the
- *  preview and export show as a heading */
-const AROUND_HEADING_RE = /^(?:\{(?:\+\+|--|==))+(?=#{1,6} )/gm;
+/** What opens a change or highlight around a whole heading, as in
+ *  {++# New++}, then the heading's own marker. The preview and export show one
+ *  added or deleted as a heading. */
+const AROUND_HEADING_RE = /^( {0,3})((?:\{(?:\+\+|--|==))+)(#{1,6} )/gm;
 
 /** A heading's text in Markdown as written: with its changes accepted, or as
  *  it was where that leaves none, as its words still count */
 function writtenHeading(content: string): string {
-  // Its opener was dropped (see AROUND_HEADING_RE), so accepting changes
-  // leaves the closer
-  const text = acceptedText(content).replace(/(?:(?:\+\+|--|==)\})+$/, '');
+  // An opener whose change runs on past the heading is left
+  const text = acceptedText(content).replace(/^(?:\{(?:\+\+|--|==))+/, '');
   return text.trim() ? text : content;
 }
 
@@ -34,7 +34,9 @@ function writtenHeading(content: string): string {
  *  the line it starts on, as export finds its blocks, but those in a quote, a
  *  list or a note, which start no section */
 function headingsOf(text: string, accepted: boolean): Array<{ line: number; level: number; heading: string }> {
-  const notes = extractFootnoteDefinitions(accepted ? text : text.replace(AROUND_HEADING_RE, ''));
+  const notes = extractFootnoteDefinitions(accepted ? text
+    // Read as # {++New++}, with each line where it was
+    : text.replace(AROUND_HEADING_RE, '$1$3$2'));
   const blocks = preprocessBlocks(notes.cleaned);
   const lines = throughLines(withEnd(blocks.lines, notes.cleaned.split('\n').length), notes.lines);
   const tokens = blocksIn(blocks.output);
