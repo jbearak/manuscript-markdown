@@ -36,7 +36,7 @@ import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
 import { ADD_TO_WORKSPACE, localFolders, projectFiles } from './project-files';
 import { markdownFileOutput } from './markdown-embed-import';
-import { BUNDLED_STYLE_LABELS } from './csl-loader';
+import { BUNDLED_STYLE_LABELS, DownloadTimeoutError } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
@@ -2050,7 +2050,8 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 				'Skip'
 			);
 			return choice === 'Download';
-		}
+		},
+		styleDownloadHint: (_styleName, error) => error instanceof DownloadTimeoutError ? error.message : '',
 	});
 
 	const docxOutput = await resolveDocxOutputUri({
