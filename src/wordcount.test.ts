@@ -1439,12 +1439,12 @@ describe('WordCountController', () => {
       try {
         await idle();
         unlinkSync(at('a.md'));
-        // Each look at it ends 20 ms after what it found, the first 40 ms
-        let wait = 40;
+        // The first look at it ends after the second, but before that at b.md
+        const waits: Record<string, number[]> = { 'a.md': [40, 0], 'b.md': [0, 80] };
         looked.mockImplementation((async (path: string) => {
-          const found = stat(path).catch(() => undefined);
-          if (path === at('a.md')) { const ms = wait; wait = 20; await found; await Bun.sleep(ms); }
-          return await found ?? Promise.reject(new Error('gone'));
+          const found = await stat(path).catch(() => undefined);
+          await Bun.sleep(waits[basename(path)]?.shift() ?? 0);
+          return found ?? Promise.reject(new Error('gone'));
         }) as never);
         edit(including(['a.md', 'b.md']) + '\n\nFirst.');
         await Bun.sleep(5);
