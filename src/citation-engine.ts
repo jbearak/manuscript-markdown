@@ -9,7 +9,7 @@
 import { bareDoi, bareUrl, BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
 import { cslDownloadName, isCslAvailable, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
-import { isAbsolute, join } from 'path';
+import { isAbsolute, join, resolve } from 'path';
 import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
 import { isForeignNetworkPath } from './network-path';
@@ -1068,6 +1068,15 @@ function resolvedStyleName(styleName: string, lookup: CitationStyleLookup, warni
   const hint = name ? ` Use "csl: ${name}" to skip the check for a file beside the manuscript.` : '';
   warnings.push(`CSL file "${styleName}" not found in source directory (${lookup.sourceDir}).` + hint);
   return styleName;
+}
+
+/** The .csl files createCitationEngineLocal may read `styleName` from,
+ *  there or not */
+export function citationStyleFiles(styleName: string, lookup: CitationStyleLookup): string[] {
+  return [
+    ...(lookup.sourceDir ? [resolve(lookup.sourceDir, styleName)] : []),
+    ...(lookup.cslCacheDir ? [resolveCslCachePath(lookup.cslCacheDir, styleName)] : []),
+  ];
 }
 
 /** The revision of the .csl files createCitationEngineLocal would read

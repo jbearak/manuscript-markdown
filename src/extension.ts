@@ -33,9 +33,10 @@ import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './fron
 import { MARKDOWN_FILE_RE, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
+import { NamedFiles } from './named-files';
 import { ADD_TO_WORKSPACE, localFolders, projectFiles } from './project-files';
 import { markdownFileOutput } from './markdown-embed-import';
-import { BUNDLED_STYLE_LABELS } from './csl-loader';
+import { BUNDLED_STYLE_LABELS, forgetStyleFiles } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
@@ -1401,11 +1402,17 @@ export function activate(context: vscode.ExtensionContext) {
 	// VS Code already refreshes a preview when its own open document
 	// changes. Refresh other previews when a file they include changes.
 	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],[qQ][mM][dD],dta}');
+	// Only one they may show, as each refresh renders and loads every preview
+	// whole, and an analysis or a checkout writes many files
+	// The documents previews show, kept for the session: one that's deleted
+	// isn't rendered until it's back
+	const papers = new NamedFiles();
 	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
-		const embedded = embedFiles.invalidate(uri.fsPath);
 		wordCountController.sectionChanged(uri.fsPath, true);
-		if (changed && !embedded && MARKDOWN_FILE_RE.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
-		void vscode.commands.executeCommand('markdown.preview.refresh');
+		// An open one's own preview VS Code refreshes, so only where it's a
+		// section too, which one saved as index.md isn't for including another
+		const open = changed && MARKDOWN_FILE_RE.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath);
+		if (embedFiles.changed(uri.fsPath, open) || !open && papers.like(uri.fsPath, true).length) void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	embedWatcher.onDidChange(uri => embedFileChanged(uri, true));
 	// A file made or deleted may be an embed no preview could read, or can no more
@@ -1419,7 +1426,7 @@ export function activate(context: vscode.ExtensionContext) {
 	// of date (see readsDependency)
 	const dependencyWatcher = vscode.workspace.createFileSystemWatcher(SCRIPT_GLOB);
 	const dependencyChanged = (uri: vscode.Uri) => {
-		if (readsDependency(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
+		if (readsDependency(uri.fsPath) || embedFiles.changed(uri.fsPath, true)) void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	dependencyWatcher.onDidChange(dependencyChanged);
 	dependencyWatcher.onDidCreate(dependencyChanged);
@@ -1427,7 +1434,7 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(dependencyWatcher);
 	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,tab,[rR][dD][sS]}');
 	const valuesFileChanged = (uri: vscode.Uri) => {
-		if (embedFiles.invalidate(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
+		if (embedFiles.changed(uri.fsPath, true)) void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	valuesFileWatcher.onDidChange(valuesFileChanged);
 	valuesFileWatcher.onDidCreate(valuesFileChanged);
@@ -1437,7 +1444,11 @@ export function activate(context: vscode.ExtensionContext) {
 	// The preview's citations read the .bib file from disk and the CSL
 	// styles in the workspace and the download cache, as export does, so a
 	// change to one shows in the preview
-	const citationFilesChanged = () => {
+	const citationFiles = new NamedFiles();
+	const citationFilesChanged = (uri: vscode.Uri) => {
+		// Export keeps the styles it downloaded, whichever a preview shows
+		forgetStyleFiles();
+		if (!citationFiles.changed(uri.fsPath)) return;
 		clearPreviewCitationCaches();
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
@@ -1469,6 +1480,7 @@ export function activate(context: vscode.ExtensionContext) {
 				cslCacheDir,
 				workspaceRoot: () => workspaceRootPath(),
 				bibliographyActions: previewBibliographyActions(context.extension.id),
+				onFile: (file, docPath) => citationFiles.add(file, docPath),
 			};
 
 			// Set initial document path from active editor
@@ -1484,6 +1496,8 @@ export function activate(context: vscode.ExtensionContext) {
 			// Of documents with the same text, the one the preview latched onto.
 			// An explicit markdown.showPreview can render either language.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
+				// The one being rendered is open, if no longer in an editor
+				for (const { uri } of vscode.workspace.textDocuments) if (MARKDOWN_FILE_RE.test(uri.fsPath)) papers.add(uri.fsPath, uri.fsPath);
 				const active = vscode.window.activeTextEditor?.document;
 				const docs = [...(active ? [active] : []), ...vscode.workspace.textDocuments]
 					.filter(doc => isMarkdownLanguageId(doc.languageId))
