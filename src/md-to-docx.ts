@@ -552,9 +552,8 @@ export interface MdToDocxOptions {
 export interface MdToDocxResult {
   docx: Uint8Array;
   /** The .bib file's entries, for a page made after it to use (see
-   *  HtmlExportOptions). Not its citeproc engine: what one shows can depend on
-   *  what it has shown, as an author's initials do in APA on the names it has
-   *  met, and a page shows other things, in another order. */
+   *  HtmlExportOptions). Not its citeproc engine, as a page can cite works
+   *  this export doesn't, as in the caption of an image it can't draw. */
   entries?: Map<string, BibtexEntry>;
   warnings: string[];
   /** Those of `warnings` about values, which the CLI gives with where each

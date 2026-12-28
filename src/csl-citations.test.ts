@@ -25,6 +25,7 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { styleMacroExpansion } from './citation-engine';
+import * as cslLoader from './csl-loader';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -1630,5 +1631,163 @@ describe('a .bib file with entries the paper doesn\'t cite', () => {
     expect(renderCitationText(engine, ['b'])).toBe('(Smith, 2001)');
     expect(renderBibliography(engine)!.entries).toHaveLength(1);
     expect([...read]).toEqual(['b']);
+  });
+});
+
+describe('what an engine shows', () => {
+  const entries = parseBibtex(['a', 'b', 'c'].map(key => '@book{' + key + ',\n author = {Smith, Ann},\n title = {Title ' + key + '},\n year = {2001}\n}').join('\n') + `
+@incollection{lee, author = {Lee, Carol}, title = {Births}, booktitle = {A handbook}, editor = {Smith, Robert}, publisher = {P}, year = {2004}}
+@book{bob, author = {Smith, Bob}, title = {Deaths}, publisher = {P}, year = {2005}}
+`);
+  const engineOf = (style: string, keys: string[]) => {
+    const engine = createCiteprocEngine(entries, style)!;
+    engine.updateItems(keys);
+    return engine;
+  };
+
+  test('is the same before and after its bibliography, whose editors no citation names', () => {
+    const engine = engineOf('apa', ['a', 'lee']);
+    const bibliography = renderBibliography(engine)!.entries;
+    expect(bibliography.join('')).toContain('R. Smith');
+    expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+    expect(renderBibliography(engine)!.entries).toEqual(bibliography);
+  });
+
+  test('is the same after a citation of an entry it has not registered', () => {
+    const engine = engineOf('apa', ['a']);
+    expect(renderCitationText(engine, ['bob'])).toContain('Smith, 2005');
+    expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+    expect(renderCitationText(engineOf('apa', ['a', 'bob']), ['a'])).toBe('(A. Smith, 2001)');
+  });
+
+  test('is the same in a style that numbers works after one it has not registered, which has no number', () => {
+    const engine = engineOf('ieee', ['a', 'b']);
+    const shown = () => [renderCitationText(engine, ['b']), renderCitationText(engine, ['b'], [{ prefix: 'see' }]), ...renderBibliography(engine)!.entries];
+    const before = shown();
+    expect(before.slice(0, 2)).toEqual(['[2]', 'see [2]']);
+    expect(renderCitationText(engine, ['a', 'c'])).toBe('');
+    expect(shown()).toEqual(before);
+  });
+
+  test('is a new engine\'s where other keys are registered', () => {
+    const engine = engineOf('chicago-author-date', ['b', 'a']);
+    const shown = () => [['a'], ['b'], ['c']].map(keys => renderCitationText(engine, keys));
+    expect(shown()).toEqual(['(Smith 2001a)', '(Smith 2001b)', '(Smith 2001)']);
+    engine.updateItems(['c', 'b', 'a']);
+    expect(shown()).toEqual(['(Smith 2001a)', '(Smith 2001b)', '(Smith 2001c)']);
+    engine.updateItems(['c', 'b']);
+    expect(shown()).toEqual(['(Smith 2001)', '(Smith 2001a)', '(Smith 2001b)']);
+    expect(renderBibliography(engine)!.entries).toEqual(renderBibliography(engineOf('chicago-author-date', ['c', 'b']))!.entries);
+  });
+
+  // citeproc throws at a given name that's also a property of every object
+  test('is the same after one it could not make', () => {
+    const entries = parseBibtex(`@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}
+@incollection{editor, author = {Jones, Joe}, editor = {Jones, constructor}, title = {Births}, booktitle = {A handbook}, year = {2000}}
+@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}`);
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    for (const keys of [undefined, ['a', 'editor'], ['a']]) {
+      if (keys) engine.updateItems(keys);
+      expect(renderBibliography(engine)?.entries.length).toBe(!keys ? 0 : keys.length === 1 ? 1 : undefined);
+      expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+      expect(() => engine.updateItems(['author'])).toThrow();
+      for (let i = 0; i < 2; i++) expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+    }
+  });
+
+  test('is the same after works too long to show, then one it could not register', () => {
+    const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{long, author = {Smith, Ann}, title = {' + 'Z'.repeat(3_000_000) + '}, year = {2001}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a', 'long']);
+    expect(renderCitationText(engine, ['a'])).toBe('');
+    expect(() => engine.updateItems(['author'])).toThrow();
+    expect(renderCitationText(engine, ['a'])).toBe('');
+    engine.updateItems(['a']);
+    expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+  });
+
+  test('is the same for a work not registered after a citation of it with one it could not make', () => {
+    const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{lee, author = {Lee, Carol}, title = {Births}, year = {2002}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a']);
+    expect(renderCitationText(engine, ['lee', 'author'])).toBeUndefined();
+    expect(renderCitationText(engine, ['lee'])).toBe('(Lee, 2002)');
+  });
+
+  test('takes no new engine for each citation it could not make of one work', () => {
+    const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a']);
+    // Which an engine reads as it's made
+    const made = spyOn(cslLoader, 'loadLocale');
+    try {
+      for (let page = 1; page < 9; page++) expect(renderCitationText(engine, ['author'], [{ locator: 'p. ' + page }]) || undefined).toBeUndefined();
+      expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+      const once = made.mock.calls.length;
+      expect(once).toBeGreaterThan(0);
+      createCiteprocEngine(entries, 'apa');
+      expect(made.mock.calls.length).toBe(2 * once);
+    } finally {
+      made.mockRestore();
+    }
+  });
+
+  const engineOfXml = (attributes: string, body: string, entries: ReturnType<typeof parseBibtex>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'csl-'));
+    try {
+      writeFileSync(join(dir, 'style.csl'), '<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" ' + attributes + '><info><title>T</title><id>t</id><updated>2020-01-01T00:00:00+00:00</updated></info>' + body + '</style>');
+      const engine = createCiteprocEngine(entries, join(dir, 'style.csl'))!;
+      engine.updateItems([...entries.keys()]);
+      return engine;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('has its brackets as the style writes them after a citation or an entry that leaves one open', () => {
+    // Closed by the text in the group, which citeproc doesn't count
+    const title = '<group prefix="("><text variable="title" suffix=")"/></group>';
+    const engine = engineOfXml('class="note"', '<citation><layout><group prefix="("><text variable="title"/></group></layout></citation>'
+      + '<bibliography><layout>' + title + '<group prefix=" (" suffix=")"><text variable="publisher"/></group></layout></bibliography>', parseBibtex('@book{d, title = {Deaths}, publisher = {P}}\n@book{b, title = {Births}, publisher = {P}}'));
+    const shown = () => renderBibliography(engine)!.entries.map(entry => entry.replace(/<[^>]*>/g, '').trim());
+    expect(shown()).toEqual(['(Deaths) (P)', '(Births) (P)']);
+    expect(renderCitationText(engine, ['d'])).toBe('(Deaths');
+    expect(shown()).toEqual(['(Deaths) (P)', '(Births) (P)']);
+  });
+
+  test('is the same after a citation of two works by one author', () => {
+    const engine = engineOfXml('class="in-text"', '<citation collapse="year" cite-group-delimiter=", "><layout delimiter="; "><group delimiter=" "><names variable="author"><name form="short"/><substitute><text variable="title"/></substitute></names>'
+      + '<date variable="issued"><date-part name="year"/></date></group></layout></citation>', parseBibtex('@book{a, author = {Smith, Ann}, title = {T}, year = {2001}}\n@book{b, author = {Smith, Ann}, title = {U}, year = {2002}}\n'
+      + '@misc{map, title = {Map}, year = {2003}}\n@misc{census, title = {Census}, year = {2004}}'));
+    expect(renderCitationText(engine, ['map', 'census'])).toBe('Map 2003; Census 2004');
+    expect(renderCitationText(engine, ['a', 'b'])).toBe('Smith 2001, 2002');
+    expect(renderCitationText(engine, ['map', 'census'])).toBe('Map 2003; Census 2004');
+  });
+
+  // It copied the names of every Smith for each, and kept the copies
+  test('copies no names for a citation of a work registered', () => {
+    const engine = engineOf('apa', ['a', 'b', 'c', 'bob']);
+    const copies = spyOn(globalThis, 'structuredClone');
+    try {
+      for (const key of ['a', 'b', 'c', 'bob']) renderCitationText(engine, [key], [{ locator: 'p. 4' }]);
+      expect(copies).not.toHaveBeenCalled();
+      // As the bibliography's editor does, whose name the author has
+      renderBibliography(engineOf('apa', ['a', 'lee']));
+      expect(copies).toHaveBeenCalledTimes(1);
+    } finally {
+      copies.mockRestore();
+    }
+  });
+
+  test('is the same in a note as in the text, in Word', async () => {
+    const { docx } = await convertMdToDocx('---\ncsl: apa\n---\n\nBirths fell [@a], as elsewhere [@lee].[^1]\n\n[^1]: Again [@a].\n', {
+      bibtex: '@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@incollection{lee, author = {Lee, Carol}, title = {Births}, booktitle = {A handbook}, editor = {Smith, Robert}, publisher = {P}, year = {2004}}\n',
+    });
+    const zip = await JSZip.loadAsync(docx);
+    for (const part of ['document', 'footnotes']) {
+      const xml = await zip.file('word/' + part + '.xml')!.async('string');
+      expect(xml).toContain('(Smith, 2001)');
+      expect(xml).not.toContain('(A. Smith, 2001)');
+    }
   });
 });

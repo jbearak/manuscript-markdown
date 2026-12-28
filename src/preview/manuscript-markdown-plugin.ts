@@ -2573,13 +2573,11 @@ function citationsRule(state: StateCore): void {
   const tokens = state.tokens;
   // Each citation's HTML, made when the first is rendered, as citeproc's
   // work is the most of a parse's and a parse for the editor's outline and
-  // folding renders none: the bibliography first, then each citation in
-  // order, as they were made when they were made here
+  // folding renders none
   const clusters: CitationCluster[] = [];
   let htmls: string[] | undefined;
   const html = (at: number) => () => {
     if (!htmls) {
-      void citations.bibliography;
       // As written, where export's pre-scan can't read the document
       // Their popups made with one budget, each key's item once (see
       // MAX_DOCUMENT_POPUP_CHARS)
