@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import { tmpdir } from 'os';
 import { join, relative } from 'path';
 import MarkdownIt from 'markdown-it';
-import { attachmentChecks, type AttachmentCheckOptions } from './attachment-checks';
+import { attachmentChecks, driveOf, type AttachmentCheckOptions } from './attachment-checks';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
 
 /** Once every answer that needn't be waited for has been read */
@@ -21,7 +21,25 @@ function preview(paths: string[], there: Set<string>, options: AttachmentCheckOp
   return page;
 }
 
-const names = (n: number) => Array.from({ length: n }, (_, i) => '/zotero/' + i + '.pdf');
+const names = (n: number, drive = '/Volumes/zotero') => Array.from({ length: n }, (_, i) => drive + '/' + i + '.pdf');
+
+/** Sets what Date.now gives, in seconds, while `run` runs */
+async function withClock(run: (at: (seconds: number) => void) => Promise<void>): Promise<void> {
+  let now = 1_000_000_000;
+  const start = now;
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    await run(seconds => { now = start + seconds * 1000; });
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+/** Waits until `done`, or for as long as a slow machine could take */
+async function until(done: () => boolean): Promise<void> {
+  const deadline = performance.now() + 3_000;
+  while (!done() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 2));
+}
 
 describe('the files a preview looks for', () => {
   test('show as there until looked for, then as found, after one refresh', async () => {
@@ -102,41 +120,135 @@ describe('the files a preview looks for', () => {
     expect(now).toBe(0);
   });
 
-  test('on a drive that stops answering stay as shown, and are left alone until it answers', async () => {
-    const paths = names(10);
-    const answers: Array<(there: boolean) => void> = [];
+  test('on a drive that stops answering stay as shown, while those on another are looked for', () => withClock(async at => {
+    const [gone, slow, unasked] = names(3, '/Volumes/server');
+    const [here, added] = names(2, '/home/me');
+    const there = new Set([slow, unasked, here]);
+    let answer: ((there: boolean) => void) | undefined;
     const looks: string[] = [];
-    // The first isn't there, and the drive goes at the second
-    const page = preview(paths, new Set(), {
+    // The first isn't there, and the server goes at the second
+    const page = preview([gone, slow, here, added, unasked], there, {
       unansweredMs: 5,
-      pauseMs: 0,
-      keptMs: Infinity,
       exists: path => {
         looks.push(path);
-        return looks.length === 2 ? new Promise(resolve => { answers.push(resolve); }) : Promise.resolve(looks.length > 2);
+        return path === slow && !answer ? new Promise(resolve => { answer = resolve; }) : Promise.resolve(there.has(path));
       },
     });
+    const looked = () => looks.splice(0);
+    at(0);
     page.render();
-    while (page.refreshes === 0) await new Promise(resolve => setTimeout(resolve, 5));
+    await until(() => page.refreshes > 0);
     await turn();
-    // What was found is shown without waiting for the drive
-    expect(page.shown.get(paths[0])).toBe(false);
-    for (let i = 0; i < 5; i++) {
-      page.render();
-      await turn();
-    }
-    expect(looks).toEqual(paths.slice(0, 2));
+    expect(looked()).toEqual([gone, slow, here, added]);
+    expect([...page.shown.values()]).toEqual([false, true, true, false, true]);
 
-    // An answer so late says the drive is gone, not the file
-    answers[0](false);
+    // A file added elsewhere shows as soon as with every drive there
+    there.add(added);
+    at(31);
+    page.render();
+    await until(() => page.refreshes > 1);
+    await turn();
+    expect(looked()).toEqual([here, added]);
+    expect(page.shown.get(added)).toBe(true);
+
+    // An answer so late says the server is gone, not the file, and the
+    // server is left alone a while longer
+    answer!(false);
+    await turn();
+    at(62);
+    page.render();
+    await turn();
+    expect(looked()).toEqual([here, added]);
+    expect(page.shown.get(slow)).toBe(true);
+
+    // Then the file it didn't answer for is last
+    at(95);
+    page.render();
+    await turn();
+    expect(looked().filter(path => path.startsWith('/Volumes/'))).toEqual([unasked, gone, slow]);
+    expect(page.refreshes).toBe(2);
+  }));
+
+  test('take two calls at most from drives that don\'t answer, and wait for one of them', () => withClock(async at => {
+    const paths = ['/mnt/a/1.pdf', '/mnt/b/1.pdf', '/mnt/c/1.pdf', '/mnt/a/2.pdf'];
+    const answers: Array<(there: boolean) => void> = [];
+    const looks: string[] = [];
+    const page = preview(paths, new Set(), {
+      unansweredMs: 5,
+      exists: path => {
+        looks.push(path);
+        return new Promise(resolve => { answers.push(resolve); });
+      },
+    });
+    at(0);
+    page.render();
+    await until(() => looks.length > 1);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    at(1000);
+    page.render();
+    await turn();
+    expect(looks).toEqual(paths.slice(0, 2));
+    answers[1](true);
     await turn();
     page.render();
     await turn();
-    expect(page.shown.get(paths[1])).toBe(true);
+    expect(looks).toEqual(paths.slice(0, 3));
+    answers[2](false);
+    for (let i = 0; i < 5; i++) await turn();
     expect(page.refreshes).toBe(1);
-    // The rest have their turn before the one that didn't answer
-    expect(looks.slice(2)).toEqual([...paths.slice(2), paths[1]]);
+    expect([...page.shown.values()]).toEqual([true, true, false, true]);
+  }));
+
+  test('are on a drive by their root on Windows, and by their first two folders elsewhere', () => {
+    expect(driveOf('C:\\Users\\me\\1.pdf', 'win32')).toBe(driveOf('c:/Zotero/2.pdf', 'win32'));
+    expect(driveOf('\\\\Server\\Share\\a\\1.pdf', 'win32')).toBe(driveOf('//server/share/2.pdf', 'win32'));
+    expect(driveOf('\\\\server\\share\\1.pdf', 'win32')).not.toBe(driveOf('\\\\server\\other\\1.pdf', 'win32'));
+    expect(driveOf('/Volumes/share/a/1.pdf', 'darwin')).toBe('/Volumes/share');
+    expect(driveOf('/home/me/Zotero/1.pdf', 'linux')).toBe('/home/me');
   });
+
+  test('of a paper closed a while ago make room for another\'s, and of one in use don\'t', () => withClock(async at => {
+    const looks: string[] = [];
+    let refreshes = 0;
+    const isThere = attachmentChecks(() => { refreshes++; }, { maxFiles: 20, exists: async path => { looks.push(path); return false; } });
+    const old = names(20);
+    const [other] = names(1, '/home/me');
+    at(0);
+    old.forEach(isThere);
+    await turn();
+    expect(refreshes).toBe(1);
+    // One the first paper still shows is kept, so it's found missing once
+    at(200);
+    isThere(old[7]);
+    expect(isThere(other)).toBe(true);
+    await turn();
+    at(301);
+    expect(isThere(other)).toBe(true);
+    await turn();
+    expect(refreshes).toBe(2);
+    expect(isThere(other)).toBe(false);
+    expect(isThere(old[7])).toBe(false);
+    expect(looks.filter(path => path === other)).toHaveLength(1);
+  }));
+
+  // Two papers with more files than are kept, each a render's first in turn,
+  // on a drive so slow that every file is old by the time all are looked for
+  test('refresh once where a render could drop what the last one found', () => withClock(async at => {
+    const papers = [names(15, '/mnt/a'), names(15, '/mnt/b')];
+    let seconds = 0;
+    let refreshes = 0;
+    const render = () => {
+      for (const path of papers.reverse().flat()) isThere(path);
+    };
+    const isThere = attachmentChecks(() => { refreshes++; setImmediate(render); }, {
+      maxFiles: 20,
+      exists: async () => { at(seconds += 60); return false; },
+    });
+    at(0);
+    render();
+    for (let i = 0; i < 20; i++) await turn();
+    expect(refreshes).toBe(1);
+  }));
 
   // The drive answers past the limit, and both come while the page renders:
   // which is read first is up to the event loop
