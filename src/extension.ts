@@ -20,11 +20,11 @@ import { attachmentChecks } from './preview/attachment-checks';
 import { previewCitationFileChanged, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
-import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
+import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
 import { convertDocx, CitationKeyFormat } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { staleWarningFor } from './value-staleness';
-import { MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
+import { FROM_EXTENSIONS, MAX_VALUES_FILE_BYTES, readsDependency, SCRIPT_GLOB } from './values';
 import { paperRdsFiles } from './value-sections';
 import { createRdsReader, rdsAccessOf, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsStamp, readingRds, type RdsAccess, type RdsConverter, type RdsFile, type RdsRead } from './rds-values';
 import * as fs from 'fs';
@@ -34,9 +34,10 @@ import { parseFrontmatter, normalizeColorScheme, type ColorScheme } from './fron
 import { MARKDOWN_FILE_RE, rdsEmbedsOf, type EmbedResolver } from './embed-preprocess';
 import { MAX_EMBED_CELLS } from './html-table-parser';
 import { createEmbedFileCache } from './embed-file-cache';
+import { NamedFiles } from './named-files';
 import { ADD_TO_WORKSPACE, localFolders, projectFiles } from './project-files';
 import { markdownFileOutput } from './markdown-embed-import';
-import { BUNDLED_STYLE_LABELS, DownloadTimeoutError } from './csl-loader';
+import { BUNDLED_STYLE_LABELS, DownloadTimeoutError, forgetStyleFiles } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
@@ -160,7 +161,19 @@ const project = projectFiles(() => localFolders(vscode.workspace.workspaceFolder
 
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by preview, word count and md-to-docx conversion.
+// The files previews show are named in one set: tables, sections, values
+// files and what their from= names, and the .bib and .csl files of
+// citations (see named-files.ts, and fileChanged)
+const namedFiles = new NamedFiles();
+/** The kinds of file a preview shows, or its values are made from, as a glob lists them */
+const SHOWN_KINDS = ['csv', 'tsv', 'xlsx', '[mM][dD]', '[qQ][mM][dD]', 'dta', 'json', 'yaml', 'yml', 'tab', '[rR][dD][sS]', 'bib', 'csl', ...FROM_EXTENSIONS];
+/** Those a change to one of the same name elsewhere counts for. Not JSON, YAML
+ *  or scripts, whose names, as results.json, many folders share. */
+const NAMED_BY_NAME_RE = /\.(?:csv|tsv|xlsx|dta|q?md|bib|csl)$/i;
+const CITATION_FILE_RE = /\.(?:bib|csl)$/i;
+
 const embedFiles = createEmbedFileCache({
+	named: namedFiles,
 	openMarkdown: file => vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.fsPath === file)?.getText(),
 	rdsJson: (file, part) => rdsReader.json(file, part),
 	project,
@@ -1387,56 +1400,52 @@ export function activate(context: vscode.ExtensionContext) {
 		{ dispose: () => { if (sectionRefresh) clearTimeout(sectionRefresh); } },
 	);
 
-	// VS Code already refreshes a preview when its own open document
-	// changes. Refresh other previews when a file they include changes.
-	const embedWatcher = vscode.workspace.createFileSystemWatcher('**/*.{csv,tsv,xlsx,[mM][dD],[qQ][mM][dD],dta}');
-	const embedFileChanged = (uri: vscode.Uri, changed = false) => {
-		const embedded = embedFiles.invalidate(uri.fsPath);
-		wordCountController.sectionChanged(uri.fsPath, true);
-		if (changed && !embedded && MARKDOWN_FILE_RE.test(uri.fsPath) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === uri.fsPath)) return;
-		void vscode.commands.executeCommand('markdown.preview.refresh');
-	};
-	embedWatcher.onDidChange(uri => embedFileChanged(uri, true));
-	// A file made or deleted may be an embed no preview could read, or can no more
-	embedWatcher.onDidCreate(uri => embedFileChanged(uri));
-	embedWatcher.onDidDelete(uri => embedFileChanged(uri));
-	context.subscriptions.push(embedWatcher);
-	// A values file a preview read (see readValues), of a kind no embed is
-	// (CSV and .tsv files are above; a .tab file is TSV only as values): only one it read, as a workspace's
-	// other JSON and YAML files change often
-	// A script a values file's from= names, which may make its values out
-	// of date (see readsDependency)
-	const dependencyWatcher = vscode.workspace.createFileSystemWatcher(SCRIPT_GLOB);
-	const dependencyChanged = (uri: vscode.Uri) => {
-		if (readsDependency(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
-	};
-	dependencyWatcher.onDidChange(dependencyChanged);
-	dependencyWatcher.onDidCreate(dependencyChanged);
-	dependencyWatcher.onDidDelete(dependencyChanged);
-	context.subscriptions.push(dependencyWatcher);
-	const valuesFileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml,tab,[rR][dD][sS]}');
-	const valuesFileChanged = (uri: vscode.Uri) => {
-		if (embedFiles.invalidate(uri.fsPath)) void vscode.commands.executeCommand('markdown.preview.refresh');
-	};
-	valuesFileWatcher.onDidChange(valuesFileChanged);
-	valuesFileWatcher.onDidCreate(valuesFileChanged);
-	valuesFileWatcher.onDidDelete(valuesFileChanged);
-	context.subscriptions.push(valuesFileWatcher);
-
-	// The preview's citations read the .bib file from disk and the CSL
-	// styles in the workspace and the download cache, as export does, so a
-	// change to one shows in the preview
-	const citationFilesChanged = (uri: vscode.Uri) => {
-		previewCitationFileChanged(uri.fsPath);
+	const attachmentThere = attachmentChecks(() => void vscode.commands.executeCommand('markdown.preview.refresh'));
+	// The documents previews show, by their paths: many a folder has a README.md
+	const papers = new NamedFiles();
+	const keepsRefresh = previewKeepsRefresh(vscode.version);
+	// VS Code already refreshes a preview when its own open document changes.
+	// Refresh the previews when any other file they may show does, but for no
+	// more, as each refresh renders and loads every preview whole, and an
+	// analysis or a checkout writes many files. Every watcher asks this, of all
+	// that a preview names, as a file of one kind may be named as another: a
+	// .bib file by a from=, or a .md file that a .bib file links to.
+	const fileChanged = (uri: vscode.Uri, how: 'changed' | 'created' | 'deleted') => {
+		const file = uri.fsPath, byName = NAMED_BY_NAME_RE.test(file);
+		// Its own preview's, unless it's a section too, which one saved as
+		// index.md isn't for including another
+		const open = how === 'changed' && MARKDOWN_FILE_RE.test(file) && vscode.workspace.textDocuments.some(doc => doc.uri.fsPath === file);
+		const wasRead = embedFiles.invalidate(file);
+		wordCountController.sectionChanged(file, true);
+		// Export keeps the styles it downloaded, whichever a preview shows
+		if (CITATION_FILE_RE.test(file)) forgetStyleFiles();
+		// Not named, as looking at where one leads could wait on a drive that's gone
+		const attached = attachmentThere.lookAgain(file);
+		const shown = keepsRefresh ? namedFiles.like(file, open || !byName) : [];
+		const asks = keepsRefresh
+			? shown.length > 0 || attached || namedFiles.full || !open && papers.like(file, true).length > 0
+				// A preview restored without its document has rendered none
+				|| how === 'created' && previewTabNames(uri.path)
+			// VS Code may drop this one, and what the change names would be missed,
+			// so any table, text or .bib file asks, whether a preview shows it or not
+			: wasRead || readsDependency(file) || byName && !open;
+		if (!asks) return;
+		for (const path of shown) {
+			namedFiles.changed(path);
+			embedFiles.invalidate(path);
+		}
+		for (const path of [file, ...shown]) if (CITATION_FILE_RE.test(path)) previewCitationFileChanged(path);
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	for (const watcher of [
-		vscode.workspace.createFileSystemWatcher('**/*.{bib,csl}'),
+		vscode.workspace.createFileSystemWatcher('**/*.{' + SHOWN_KINDS.join(',') + '}'),
+		// The styles downloaded, which the preview looks for as export does
 		vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(cslCacheDir), '*.csl')),
 	]) {
-		watcher.onDidChange(citationFilesChanged);
-		watcher.onDidCreate(citationFilesChanged);
-		watcher.onDidDelete(citationFilesChanged);
+		watcher.onDidChange(uri => fileChanged(uri, 'changed'));
+		// A file made or deleted may be one no preview could read, or can no more
+		watcher.onDidCreate(uri => fileChanged(uri, 'created'));
+		watcher.onDidDelete(uri => fileChanged(uri, 'deleted'));
 		context.subscriptions.push(watcher);
 	}
 
@@ -1458,7 +1467,8 @@ export function activate(context: vscode.ExtensionContext) {
 				cslCacheDir,
 				workspaceRoot: () => workspaceRootPath(),
 				bibliographyActions: previewBibliographyActions(context.extension.id),
-				attachmentThere: attachmentChecks(() => void vscode.commands.executeCommand('markdown.preview.refresh')),
+				onFile: (file, docPath) => namedFiles.add(file, docPath),
+				attachmentThere,
 			};
 
 			// Set initial document path from active editor
@@ -1474,6 +1484,12 @@ export function activate(context: vscode.ExtensionContext) {
 			// Of documents with the same text, the one the preview latched onto.
 			// An explicit markdown.showPreview can render either language.
 			md.manuscriptGetDocumentPath = (src: string): string | undefined => {
+				// The one being rendered is open, if no longer in an editor. It may be
+				// a link that leads elsewhere now, as its text is read again.
+				for (const { uri } of vscode.workspace.textDocuments) if (MARKDOWN_FILE_RE.test(uri.fsPath)) {
+					papers.add(uri.fsPath, uri.fsPath);
+					papers.lookAgain(uri.fsPath);
+				}
 				const active = vscode.window.activeTextEditor?.document;
 				const docs = [...(active ? [active] : []), ...vscode.workspace.textDocuments]
 					.filter(doc => isMarkdownLanguageId(doc.languageId))
@@ -1719,6 +1735,14 @@ async function resolveBibliographyWriteUriForOutput(bibliography: string, mdDir:
 
 function isDynamicPreviewTab(tab: vscode.Tab | undefined): tab is vscode.Tab {
 	return tab?.input instanceof vscode.TabInputWebview && isMarkdownPreviewViewType(tab.input.viewType);
+}
+
+/** Whether the tab of a preview, dynamic or static, visible or not, names the
+ *  file at `uriPath`, as that of one restored before its document is there does */
+function previewTabNames(uriPath: string): boolean {
+	return vscode.window.tabGroups.all.some(g => g.tabs.some(({ input, label }) => previewLabelNamesFile(label, uriPath)
+		&& (input instanceof vscode.TabInputWebview && isMarkdownPreviewViewType(input.viewType)
+			|| input instanceof vscode.TabInputCustom && isStaticPreviewViewType(input.viewType))));
 }
 
 /** Visible dynamic previews: each group's active tab that is one. */

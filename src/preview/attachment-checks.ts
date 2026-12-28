@@ -39,6 +39,14 @@ export function driveOf(path: string, platform: NodeJS.Platform = process.platfo
   return platform === 'win32' ? win32.parse(win32.normalize(path)).root.toLowerCase() : posix.normalize(path).split('/', 3).join('/');
 }
 
+export interface AttachmentThere {
+  (path: string): boolean;
+  /** The file at `path` was made, changed or deleted, so the next render that
+   *  asks about it has it looked for, however lately it was. Gives whether
+   *  any has asked. */
+  lookAgain(path: string): boolean;
+}
+
 interface AttachedFile {
   drive: string;
   /** As last found */
@@ -57,7 +65,7 @@ interface AttachedFile {
  * It must be called for nothing else: it renders again, which asks about the
  * same files, so a call where nothing changed would go on without end.
  */
-export function attachmentChecks(changed: () => void, options: AttachmentCheckOptions = {}): (path: string) => boolean {
+export function attachmentChecks(changed: () => void, options: AttachmentCheckOptions = {}): AttachmentThere {
   const { exists = onDisk, keptMs = KEPT_MS, unansweredMs = UNANSWERED_MS, maxFiles = MAX_FILES } = options;
   const files = new Map<string, AttachedFile>();
   const asked = new Set<string>();
@@ -105,16 +113,19 @@ export function attachmentChecks(changed: () => void, options: AttachmentCheckOp
       // those found before it, or it would keep them from their turn
       for (const path of [...asked].sort((a, b) => files.get(a)!.due - files.get(b)!.due)) {
         const file = files.get(path)!;
+        // First, so that one that changes as it's looked for is asked about
+        // and looked for again
+        asked.delete(path);
         // Its drive, or two others, may have stopped answering since
         if (mayLook(file)) {
+          file.due = Date.now() + keptMs;
           const there = await look(path, file.drive);
-          if (there !== undefined && there !== file.there) {
+          // Unless it was dropped meanwhile for another, as no render asks about it
+          if (there !== undefined && there !== file.there && files.get(path) === file) {
             differs = true;
             file.there = there;
           }
-          file.due = Date.now() + keptMs;
         }
-        asked.delete(path);
       }
     }
     looking = false;
@@ -138,7 +149,7 @@ export function attachmentChecks(changed: () => void, options: AttachmentCheckOp
     dropFrom = oldest + UNUSED_MS;
   };
 
-  return path => {
+  const isThere = (path: string): boolean => {
     const now = Date.now();
     let file = files.get(path);
     if (!file) {
@@ -155,4 +166,10 @@ export function attachmentChecks(changed: () => void, options: AttachmentCheckOp
     }
     return file.there;
   };
+  const lookAgain = (path: string): boolean => {
+    const file = files.get(path);
+    if (file) file.due = 0;
+    return !!file;
+  };
+  return Object.assign(isThere, { lookAgain });
 }

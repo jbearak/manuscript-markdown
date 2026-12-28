@@ -19,7 +19,7 @@ import { isDeepStrictEqual } from 'util';
 import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
-  bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
+  bibliographyShown, citationShown, citationShownWithin, citationStyleFiles, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
   type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
@@ -77,6 +77,11 @@ export interface PreviewCitationOptions {
   /** The entries of the .bib file `readBibliography` gives, for a page with no
    *  popups, where they've been read already */
   entries?: Map<string, BibtexEntry>;
+  /** Given each .bib and .csl file the citations of the document at
+   *  `docPath` may come from, there or not, on each render, so the extension
+   *  can tell which changes to files to render again for. Not the files its
+   *  entries attach, which attachmentThere is asked of. */
+  onFile?: (path: string, docPath: string) => void;
 }
 
 /** A document's citations as the preview shows them */
@@ -124,13 +129,18 @@ export interface PreviewCitations {
   noteLines: Set<number>;
 }
 
-/** The .bib file of the document at `docPath`, as export finds it (see
- *  resolveDocumentBibliography): the frontmatter's candidates, then the
- *  file of the document's name, read from disk */
-export function readBibliographyFile(docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined): PreviewBibliographyFile | undefined {
+/** Where the .bib file of the document at `docPath` may be, as export looks
+ *  for it (see resolveDocumentBibliography): the frontmatter's candidates,
+ *  then the file of the document's name */
+function bibliographyPaths(docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined): string[] {
   const candidates = bibliography ? bibliographyCandidatePaths(bibliography, dirname(docPath), workspaceRoot) : [];
-  candidates.push(getOutputBasePath(docPath) + '.bib');
-  for (const path of candidates) {
+  return [...candidates, getOutputBasePath(docPath) + '.bib'];
+}
+
+/** The .bib file of the document at `docPath`, the first that's there (see
+ *  bibliographyPaths), read from disk */
+export function readBibliographyFile(docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined): PreviewBibliographyFile | undefined {
+  for (const path of bibliographyPaths(docPath, bibliography, workspaceRoot)) {
     // Not one on another machine, whose read would connect to it
     if (isForeignNetworkPath(path, docPath) || !existsSync(path)) continue;
     const text = readCached(path);
@@ -331,6 +341,11 @@ export function previewCitations(
   const bracket = source.indexOf('[');
   if (bracket < 0 || source.indexOf('@', bracket) < 0) return none(noteLines);
   const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
+  if (docPath && options.onFile) {
+    for (const path of bibliographyPaths(docPath, metadata.bibliography, workspaceRoot)) options.onFile(path, docPath);
+    // Not of the style where none is named, which is bundled
+    if (metadata.csl) for (const path of citationStyleFiles(metadata.csl, { sourceDir: dirname(docPath), cslCacheDir: options.cslCacheDir })) options.onFile(path, docPath);
+  }
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
   // Without each key's line, which only a popup shows
   const { entries, keyLines } = file && options.entries ? { entries: options.entries, keyLines: new Map<string, number>() }

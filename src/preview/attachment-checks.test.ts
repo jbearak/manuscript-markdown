@@ -199,6 +199,39 @@ describe('the files a preview looks for', () => {
     expect([...page.shown.values()]).toEqual([true, true, false, true]);
   }));
 
+  test('are looked for again where they change, though that comes as they\'re looked for', () => withClock(async at => {
+    const [path] = names(1);
+    let refreshes = 0, looks = 0, there = false;
+    let answer: () => void = () => {};
+    const isThere = attachmentChecks(() => { refreshes++; }, {
+      exists: () => { const found = there; looks++; return new Promise(resolve => { answer = () => resolve(found); }); },
+    });
+    expect(isThere.lookAgain(path)).toBe(false);
+    at(0);
+    isThere(path);
+    await turn();
+    // Made after the look that finds it missing
+    there = true;
+    expect(isThere.lookAgain(path)).toBe(true);
+    isThere(path);
+    answer();
+    await turn();
+    answer();
+    await turn();
+    expect([looks, isThere(path)]).toEqual([2, true]);
+    // And not once more until it's due
+    await turn();
+    expect(looks).toBe(2);
+    // One whose answer hadn't changed, by a render after
+    isThere.lookAgain(path);
+    isThere(path);
+    await turn();
+    expect(looks).toBe(3);
+    answer();
+    await turn();
+    expect(refreshes).toBeLessThanOrEqual(1);
+  }));
+
   test('are on a drive by their root on Windows, and by their first two folders elsewhere', () => {
     expect(driveOf('C:\\Users\\me\\1.pdf', 'win32')).toBe(driveOf('c:/Zotero/2.pdf', 'win32'));
     expect(driveOf('\\\\Server\\Share\\a\\1.pdf', 'win32')).toBe(driveOf('//server/share/2.pdf', 'win32'));
@@ -229,6 +262,24 @@ describe('the files a preview looks for', () => {
     expect(isThere(other)).toBe(false);
     expect(isThere(old[7])).toBe(false);
     expect(looks.filter(path => path === other)).toHaveLength(1);
+  }));
+
+  test('refresh nothing for one dropped as it was looked for', () => withClock(async at => {
+    let refreshes = 0;
+    let answer = () => {};
+    const [old, other] = names(2);
+    const isThere = attachmentChecks(() => { refreshes++; }, { maxFiles: 1, exists: path => new Promise(resolve => { answer = () => resolve(path === other); }) });
+    at(0);
+    isThere(old);
+    await turn();
+    at(301);
+    expect(isThere(other)).toBe(true);
+    // The first's, then the other's
+    answer();
+    await turn();
+    answer();
+    await turn();
+    expect([refreshes, isThere(other)]).toEqual([0, true]);
   }));
 
   // Two papers with more files than are kept, each a render's first in turn,

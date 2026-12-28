@@ -7,6 +7,7 @@ import type { ProjectFiles } from './project-files';
 import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedLater } from './git-times';
+import type { NamedFiles } from './named-files';
 
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
@@ -42,12 +43,15 @@ export function createEmbedFileCache({
 	openMarkdown,
 	rdsJson,
 	project,
+	named,
 }: {
 	maxBytes?: number;
 	maxMisses?: number;
 	openMarkdown?: (absolutePath: string) => string | undefined;
 	rdsJson?: (absolutePath: string, part?: RdsPart) => RdsJson | undefined;
 	project?: ProjectFiles;
+	/** Given each file a document names */
+	named?: NamedFiles;
 } = {}): EmbedFileCache {
 	const cache = new Map<string, CachedFile>();
 	const misses = new Set<string>();
@@ -115,6 +119,7 @@ export function createEmbedFileCache({
 				}
 				const content = new Uint8Array(readRegularFileSync(absolutePath, maxFileBytes));
 				keep(absolutePath, { content, mtime, checkedAt: now });
+				named?.lookAgain(absolutePath);
 				return content;
 			} catch (err) {
 				// Missed too, so the preview shows it once it's small enough
@@ -129,7 +134,11 @@ export function createEmbedFileCache({
 			}
 		},
 		resolveRelative(basePath: string, relativePath: string): string {
-			return path.resolve(path.dirname(basePath), relativePath);
+			// Every file a document names is resolved here on each render,
+			// before anything decides whether to read it
+			const absolutePath = path.resolve(path.dirname(basePath), relativePath);
+			named?.add(absolutePath, basePath);
+			return absolutePath;
 		},
 		// On a network drive each look is a wait, at each table of each render.
 		// Kept with the content, so no link is followed to a file that wasn't
