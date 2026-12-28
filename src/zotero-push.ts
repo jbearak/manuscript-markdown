@@ -1501,9 +1501,9 @@ const WHOLE_WORK_TYPES: ReadonlySet<string> = new Set([
 ]);
 const COMPONENT_ITEM_TYPES: ReadonlySet<string> = new Set(['bookSection', 'conferencePaper', 'encyclopediaArticle', 'dictionaryEntry']);
 
-/** Identifier fields the link planner matches on.  Written with TeX it
- *  doesn't read, as \url{…}, the planner and push would read different
- *  values, so the entry is left alone. */
+/** Identifier fields the link planner matches on.  An entry that writes one
+ *  with a TeX command, as \url{…}, is left alone: the planner doesn't read
+ *  every command, so it and push could read different values. */
 const MATCHED_IDENTIFIERS: ReadonlyArray<string> = ['doi', 'isbn', 'pmid', 'url'];
 
 /** The Zotero item type an entry type stands for, where an ISBN is

@@ -451,7 +451,8 @@ describe('a URL, however the .bib file writes it', () => {
     ['\\url{https://e.org/a_b}', 'https://e.org/a_b'],
     ['{\\url{https://e.org/a\\_b}}', 'https://e.org/a_b'],
     ['https://e.org/\\~{}a/\\~b/{~}c/{\\~{}}d', 'https://e.org/~a/~b/~c/~d'],
-    // As written: a URL's own braces and percent signs, and two \\url commands
+    ['\\url{https://e.org/\\^GSPC/\\^{}a/{\\^}b}', 'https://e.org/^GSPC/^a/^b'],
+    // As written: a URL's own braces and percent signs, and two \url commands
     ['https://e.org/a_b?id={23}&c=%7B', 'https://e.org/a_b?id={23}&c=%7B'],
     ['\\url{https://e.org/a} \\url{https://e.org/b}', '\\url{https://e.org/a} \\url{https://e.org/b}'],
   ])('%s is shown, and kept in Word, as %s', async (written, url) => {
