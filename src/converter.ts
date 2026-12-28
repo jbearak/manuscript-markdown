@@ -35,7 +35,7 @@ import { splitCriticMarkupInMath } from './critic-math';
 import { criticPayloadRanges, RESOLVED_MARKER } from './critic-markup';
 import { DOCX_DOLLAR_MATH_OPTIONS, findDollarMathAt, groupLoneBackticks, isEscapedAt } from './math-delimiters';
 import { getDisplayWidth as displayWidthOf, GRID_TABLE_PLACEHOLDER_PREFIX, GRID_TABLE_SEPARATOR_RE, readGridTableCells, type TableAlign } from './grid-table-preprocess';
-import { escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
+import { BibtexReader, escapeBibtexText, parseBibtex, parseBibtexWithRaw, mergeBibtex } from './bibtex-parser';
 import { CROSS_REF_AFTER_RE, crossRefLabel, isCitationKeyChar, isCrossRefKey, readCitationItems } from './citation-syntax';
 import { citationLocatorText } from './citation-locator';
 import { bibtexNameParts, buildItemData, citeprocFieldText } from './md-to-docx-citations';
@@ -23617,11 +23617,13 @@ async function convertDocxWith(
   // The inputs extractDocumentContent reads the body with, which export's
   // read-back of its own document reads with too
   const { zoteroCitations, options: contentOptions, blockquotePlaces, comments, footnoteCitations, endnoteCitations, allCitations, storedCustomStyles } = inputs;
-  const storedEntries = storedBibData ? parseBibtex(storedBibData) : undefined;
+  const bibtexReader = new BibtexReader();
+  const storedEntries = storedBibData ? bibtexReader.parse(storedBibData) : undefined;
   const storedKeys = new Set(storedEntries?.keys() ?? []);
   const storedKeyByUri = new Map<string, string>();
   for (const [key, entry] of storedEntries ?? []) {
-    const uri = entry.fields.get('zotero-uri');
+    // Not from `fields`, which decodes every field of each entry
+    const uri = entry.zoteroUri;
     if (uri && !storedKeyByUri.has(uri)) storedKeyByUri.set(uri, key);
   }
   const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
@@ -23940,7 +23942,7 @@ async function convertDocxWith(
     citationKeys: new Set([
       ...keyMap.values(),
       ...storedKeys,
-      ...options?.existingBibtex ? parseBibtex(options.existingBibtex).keys() : [],
+      ...options?.existingBibtex ? bibtexReader.parse(options.existingBibtex).keys() : [],
     ]),
     alwaysUseCommentIds: options?.alwaysUseCommentIds,
     pipeTableMaxLineWidth: resolvedPipeTableMaxLineWidth,
@@ -24204,7 +24206,7 @@ async function convertDocxWith(
   // Post-processing: merge with on-disk .bib — preserves all existing entries/fields.
   // Length check is a fast-path skip; mergeBibtex handles whitespace-only gracefully.
   if (options?.existingBibtex && options.existingBibtex.length > 0) {
-    bibtex = mergeBibtex(options.existingBibtex, bibtex);
+    bibtex = mergeBibtex(options.existingBibtex, bibtex, bibtexReader);
   }
 
   // Extract image binaries from the ZIP

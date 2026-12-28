@@ -1827,6 +1827,27 @@ function scanBibtex(input: string): ScannedBibtex {
   return { parsed, raw, ranges, rangesTrusted: synced, constructEnds, strings };
 }
 
+/** Reads each .bib file's text once, however often it's asked for. Import
+ *  reads the .bib in the .docx and the one beside it for their keys, merges
+ *  the two, and reads the result again, and most often all of them are the
+ *  same text, as long as a whole reference library. It keeps every text it
+ *  reads, and what it read, so each import has one of its own. */
+export class BibtexReader {
+  private readonly scans: Array<{ text: string; scan: ScannedBibtex }> = [];
+
+  /** The entries, as parseBibtex reads them, for callers that only read them */
+  parse(text: string): Map<string, BibtexEntry> {
+    return this.scan(text).parsed;
+  }
+
+  /** For mergeBibtex alone (see ScannedBibtex) */
+  scan(text: string): ScannedBibtex {
+    let read = this.scans.find(earlier => earlier.text === text);
+    if (!read) this.scans.push(read = { text, scan: scanBibtex(text) });
+    return read.scan;
+  }
+}
+
 export function parseBibtex(input: string): Map<string, BibtexEntry> {
   return parseBibtexWithRaw(input).parsed;
 }
@@ -2341,8 +2362,9 @@ export function spliceFieldsIntoEntry(
  *    before it has an @ outside a declaration (see inSkeleton).
  *  Citation keys are case-sensitive: `Smith2020` and `smith2020` are treated as
  *  distinct entries, consistent with the case-preserving behavior of parseBibtex.
- *  This is a post-processing step that runs after any restoration layer. */
-export function mergeBibtex(existing: string, produced: string): string {
+ *  This is a post-processing step that runs after any restoration layer.
+ *  `reader` is the caller's, where it has read either file already. */
+export function mergeBibtex(existing: string, produced: string, reader = new BibtexReader()): string {
   if (!existing || existing.trim().length === 0) return produced;
   if (!produced || produced.trim().length === 0) return existing;
 
@@ -2357,8 +2379,8 @@ export function mergeBibtex(existing: string, produced: string): string {
   // so, as classic Mac OS wrote them, and which detectBibtexEol, whose
   // callers write LF or CRLF, reads as LF
   const existingEol = (): string => (existing.includes('\r') && !existing.includes('\n') ? '\r' : detectBibtexEol(existing));
-  const existingResult = scanBibtex(existing);
-  const producedResult = parseBibtexWithRaw(produced);
+  const existingResult = reader.scan(existing);
+  const producedResult = reader.scan(produced);
   const existingParsed = existingResult.parsed;
   const producedParsed = producedResult.parsed;
   const existingRaw = existingResult.raw;
@@ -2372,47 +2394,26 @@ export function mergeBibtex(existing: string, produced: string): string {
   for (const range of existingResult.ranges) entryStarts.set(range.key, range.start);
 
   /** The text the merge writes for `key`, an entry the existing file has */
-  const mergedEntry = (key: string): string | undefined => {
-    const existingEntry = existingParsed.get(key)!;
-    const producedEntry = producedParsed.get(key);
-    // Only in existing → emit raw text verbatim
-    if (!producedEntry) return existingRaw.get(key);
-
-    // In both — find fields in existing but not in produced
-    const missingFields: string[] = [];
-    for (const fieldName of existingEntry.fields.keys()) {
-      if (!producedEntry.fields.has(fieldName)) {
-        missingFields.push(fieldName);
-      }
-    }
-
+  const mergedEntry = (key: string): string => {
+    const existingText = existingRaw.get(key)!;
     const producedText = producedRaw.get(key);
-    // Defensive fallback: emit existing raw text
-    if (!producedText) return existingRaw.get(key);
+    // Only in existing → emit raw text verbatim
+    if (!producedText || !producedParsed.has(key)) return existingText;
+
+    // In both. The same text has the same fields, and any other's are
+    // compared by name, as written: an entry's `fields` would decode every
+    // value of it, and of a whole library's entries, for the names alone
+    if (producedText === existingText) return producedText;
+    const producedFields = readEntryFields(producedText);
+    const missingFields = [...readEntryFields(existingText) ?? []].filter(([name]) => !producedFields?.has(name));
 
     // No missing fields → emit produced raw text (fields may have been updated)
     if (missingFields.length === 0) return producedText;
 
     // Splice missing fields from existing into produced, each at the
     // produced entry's indentation
-    const existingText = existingRaw.get(key);
-    const fieldTexts: string[] = [];
     const indent = detectBibtexFieldIndent(producedText);
-    const existingFields = existingText === undefined ? undefined : readEntryFields(existingText);
-
-    for (const fName of missingFields) {
-      const field = existingFields?.get(fName.toLowerCase());
-      if (field) {
-        fieldTexts.push(bibtexFieldLine(field, indent));
-        continue;
-      }
-      // Fallback: re-serialize with escapeBibtex + single braces
-      const value = existingEntry.fields.get(fName) ?? '';
-      const escapedValue = VERBATIM_BIBTEX_FIELDS.has(fName)
-        ? value
-        : escapeBibtex(value, AUTHOR_FIELDS.has(fName.toLowerCase()));
-      fieldTexts.push(formatBibtexFieldLine(fName, escapedValue, indent));
-    }
+    const fieldTexts = missingFields.map(([, field]) => bibtexFieldLine(field, indent));
 
     // Keep each entry internally consistent: a mixed-ending file must not
     // have its minority-convention entries rewritten to the majority one.
@@ -2507,7 +2508,7 @@ export function mergeBibtex(existing: string, produced: string): string {
       const eol = existingEol();
       while (!/[\r\n][^]/.test(out.slice(last.start))) out += eol;
     }
-    const read = scanBibtex(out);
+    const read = reader.scan(out);
     const same = read.rangesTrusted
       && read.ranges.length === entries.length && read.ranges.every((range, k) => range.key === entries[k].key && range.start === entries[k].start && range.end === entries[k].end)
       && read.strings.length === strings.length && read.strings.every((string, k) => string.start === strings[k].start && string.end === strings[k].end);

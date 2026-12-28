@@ -159,3 +159,22 @@ export function extractCriticMarkupPatterns(md: string): CriticMarkupMatch[] {
  *  image, as a file of an earlier version has it, or one in which Word joined
  *  the hidden runs beside them (see HIDDEN_START) */
 export const withoutHiddenStarts = (xml: string): string => xml.replace(/<w:r><w:rPr><w:noProof\/><w:vanish\/>(?:(?!<\/w:r>)[^])*<\/w:r>/g, '');
+
+/** How many times `work` calls a method of a string, `method`, with a string
+ *  and arguments `counts` takes, for a test of how often it does something
+ *  to a text that only shows as such calls */
+export async function stringCalls(method: 'indexOf' | 'normalize', counts: (text: string, args: unknown[]) => boolean, work: () => unknown): Promise<number> {
+  const prototype = String.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const original = prototype[method];
+  let calls = 0;
+  prototype[method] = function (this: string, ...args: unknown[]) {
+    if (counts(String(this), args)) calls++;
+    return original.apply(this, args);
+  };
+  try {
+    await work();
+  } finally {
+    prototype[method] = original;
+  }
+  return calls;
+}
