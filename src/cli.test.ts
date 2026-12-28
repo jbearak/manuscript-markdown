@@ -684,6 +684,9 @@ test('Word import adds the works a coauthor cited to the .bib file the paper nam
     zip.file('docProps/custom.xml', custom.replace(sourceId(now), sourceId(was)));
     fs.writeFileSync(word, await zip.generateAsync({ type: 'uint8array' }));
 
+    // One beside the paper that it doesn't name, which stays, and needn't be UTF-8
+    const unused = Buffer.from('% Biblioth\xE8que\n', 'latin1');
+    fs.writeFileSync(path.join(dir, 'paper.bib'), unused);
     console.error = message => { warnings.push(message); };
     for (const isLink of [false, true]) {
       fs.writeFileSync(paper, '\uFEFF' + was);
@@ -695,7 +698,7 @@ test('Word import adds the works a coauthor cited to the .bib file the paper nam
       expect(fs.readFileSync(paper, 'utf8')).toBe('\uFEFF' + now);
       expect(fs.readFileSync(real, 'utf8')).toBe(isLink ? bib : bib + '\n' + added);
       expect(fs.lstatSync(refs).isSymbolicLink()).toBe(isLink);
-      expect(fs.existsSync(path.join(dir, 'paper.bib'))).toBe(false);
+      expect(fs.readFileSync(path.join(dir, 'paper.bib')).equals(unused)).toBe(true);
       expect(warnings.some(warning => warning.includes('refs.bib is a link') && warning.includes(added.trim()))).toBe(isLink);
     }
   } finally {

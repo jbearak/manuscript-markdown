@@ -8,7 +8,7 @@ import { convertDocx } from './converter';
 import { mergeBibtex } from './bibtex-parser';
 import { markdownSectionsOf, sourceId, type EmbedResolver } from './embed-preprocess';
 import { committedText } from './git-times';
-import { importIntoPaper, readPaperFile, writePaperFile, type IntoPaper } from './import-into-paper';
+import { importIntoPaper, readPaperFile, writePaperFiles, type IntoPaper } from './import-into-paper';
 import { markdownFileOutput } from './markdown-embed-import';
 import { convertMdToDocx, type MdToDocxOptions } from './md-to-docx';
 import { rgbaToPng } from './pdf/images';
@@ -48,10 +48,10 @@ function paperOf(files: Record<string, string>) {
           markdownFileAvailable: output.available, keepSectionNames: true, trackedChangeAttribution: credits, existingBibtex: bibtex(),
           pictures: keeps => output.pictures(projectFiles(() => [dir], ''), keeps), keepsPicture,
         }),
-        sections: async text => markdownSectionsOf(text, at('paper.md'), resolver(new Map())).sections.map(section => section.text), bibtex: bibtex(),
+        sections: async text => markdownSectionsOf(text, at('paper.md'), resolver(new Map())).sections, bibtex: bibtex(),
       });
       if (into?.works !== undefined) write('refs.bib', mergeBibtex(bibtex() ?? '', into.works));
-      if (into) await output.write(into.created, into.result.images, () => { for (const [file, texts] of into.changed) writePaperFile(at(file), texts); });
+      if (into) await output.write(into.created, into.result.images, () => writePaperFiles(dir, into.changed));
       return into;
     },
   };
@@ -455,9 +455,54 @@ describe('importing a Word file into the paper it was exported from', () => {
     expect(await paper.import(await zip.generateAsync({ type: 'uint8array' }))).toBeUndefined();
   });
 
-  test('refuses to write over a file that changed as it was imported', () => {
-    const paper = paperOf({ 'paper.md': 'One.\n' });
-    expect(() => writePaperFile(paper.at('paper.md'), { from: 'Other.\n', to: 'Two.\n' })).toThrow('changed while');
-    expect(paper.read('paper.md')).toBe('One.\n');
+  test('writes none of a paper\'s files if one changed as it was imported', () => {
+    const paper = paperOf({ 'paper.md': 'One.\n', 'a.md': 'Two.\n' });
+    expect(() => writePaperFiles(dirname(paper.at('paper.md')), new Map([['paper.md', { from: 'One.\n', to: '1.\n' }], ['a.md', { from: 'Other.\n', to: '2.\n' }]]))).toThrow('a.md changed while');
+    expect(paper.texts()).toEqual({ 'paper.md': 'One.\n', 'a.md': 'Two.\n' });
+  });
+
+  test.each([
+    ['the picture the author names, however it\'s written', 'figs/../out/./fig%201.png', 'out/fig 1.png', true],
+    ['another of the same name', 'out/fig%201.png', 'private/fig 1.png', false],
+  ])('keeps the author\'s newer file for %s', async (_which, written, named, isKept) => {
+    const text = 'One bee.\n\n![Fig](' + written + ')\n';
+    const paper = paperOf({ 'paper.md': text, 'parts/keep.txt': '', 'out/keep.txt': '', 'private/keep.txt': '', 'figs/keep.txt': '' });
+    writeFileSync(paper.at(named), png(1));
+    // Exported as one that names `named`, which the author's text may not
+    const docx = await exportedAs(paper, text.replace(written, encodeURI(named)), text);
+    writeFileSync(paper.at(named), png(2));
+    await paper.import(docx);
+    expect(existsSync(paper.at('paper/fig 1.png'))).toBe(!isKept);
+  });
+
+  test.each([['plot%281%29.png', 'plot(1).png'], ['plot(1).png', 'plot(1).png'], ['gr\u00E1fica%201.png', 'gr\u00E1fica 1.png'], ['<a (b)/c d.png>', 'a (b)/c d.png']])('puts back a missing picture the author names: %s', async (written, named) => {
+    const text = 'One.\n\n![Fig](' + written + '){#fig-a}\n';
+    const paper = paperOf({ 'paper.md': text, 'a (b)/keep.txt': '' });
+    writeFileSync(paper.at(named), png(1));
+    const docx = await paper.word();
+    rmSync(paper.at(named));
+    const into = await paper.import(docx);
+    expect([paper.read('paper.md'), into!.changed.size, into!.created.size]).toEqual([text, 0, 0]);
+    expect(readFileSync(paper.at(named)).equals(png(1))).toBe(true);
+  });
+
+  test.each(['figures/plot.png', 'new-plot.png'])('doesn\'t put back a picture the author has moved to %s', async moved => {
+    const was = 'One.\n\n![Fig](plot.png){#fig-a}\n', now = was.replace('plot.png', moved);
+    const paper = paperOf({ 'paper.md': was, 'figures/keep.txt': '' });
+    paper.commit();
+    writeFileSync(paper.at('plot.png'), png(1));
+    const docx = await edited(await paper.word(), word('One', 'Six'));
+    rmSync(paper.at('plot.png'));
+    writeFileSync(paper.at(moved), png(1));
+    paper.write('paper.md', now);
+    const into = await paper.import(docx);
+    expect([paper.read('paper.md'), existsSync(paper.at('plot.png')), into!.warnings, into!.result.warnings]).toEqual([now.replace('One', 'Six'), false, [], []]);
+  });
+
+  test('changes a date in code that looks like a comment\'s', async () => {
+    const was = 'One.\n\n```text\n{@Bo (2026-05-02 11:00)}\n```\n';
+    const paper = paperOf({ 'paper.md': was });
+    await paper.import(await edited(await paper.word(), word('05-02 11:00', '05-02 12:00')));
+    expect(paper.read('paper.md')).toBe(was.replace('11:00', '12:00'));
   });
 });

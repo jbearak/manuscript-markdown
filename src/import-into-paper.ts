@@ -16,11 +16,12 @@
 // -----------------------------------------------------------
 
 import { lstatSync, readFileSync, writeFileSync } from 'fs';
-import { dirname, posix, resolve } from 'path';
+import { basename, dirname, posix, resolve } from 'path';
 import { BibtexReader } from './bibtex-parser';
+import { computeCodeRegions, isInsideCodeRegion } from './code-regions';
 import type { ConvertResult } from './converter';
 import { criticSpanStarts } from './critic-markup';
-import { MARKDOWN_FILE_RE, sourceId } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, sourceId, type MarkdownSection } from './embed-preprocess';
 import { criticSpanAt } from './inline-syntax';
 import { frontmatterRange } from './frontmatter';
 import type { KeepsPicture } from './imported-pictures';
@@ -47,8 +48,8 @@ export interface PaperHost {
    *  of each tracked change if `credits`, and the author's own pictures (see
    *  convertDocx's keepsPicture) */
   fromWord(docx: Uint8Array, credits: boolean, keepsPicture: KeepsPicture): Promise<ConvertResult>;
-  /** The texts of the files the paper, whose text is `paper`, includes now */
-  sections(paper: string): Promise<string[]>;
+  /** The files the paper, whose text is `paper`, includes now */
+  sections(paper: string): Promise<MarkdownSection[]>;
   /** The text of the .bib file the paper cites from, if any */
   bibtex?: string;
   available: MarkdownFileAvailable;
@@ -78,7 +79,10 @@ const DATES_RE = /((?:>>|\{)@[^\n|{}>]* )\(\d{4}-\d\d-\d\d \d\d:\d\d\)(?= \||\})
  *  move where it was exported in another. No one edits a comment's date. */
 function withOurDates(theirs: string, untouched: string): string {
   const [ours, lines] = [untouched, theirs].map(text => text.split('\n'));
-  const [a, b] = [ours, lines].map(list => list.map(line => line.replace(DATES_RE, '$1()')));
+  const [a, b] = [untouched, theirs].map(text => {
+    const code = computeCodeRegions(text);
+    return text.replace(DATES_RE, (all, who, at) => isInsideCodeRegion(at, code) ? all : who + '()').split('\n');
+  });
   matchLines(a, b).forEach((to, at) => { if (to >= 0) lines[to] = ours[at]; });
   return lines.join('\n');
 }
@@ -94,6 +98,28 @@ const namesIn = (texts: Iterable<string>) => new Map([...texts].flatMap(text =>
 
 /** Those of the same that `text` refers to */
 const namesUsedIn = (text: string) => new Set([...text.matchAll(/\{#([\w-]+)\}|((?!^\[\^[\w-]+\]:)\[\^[\w-]+\])|@([Ff]ig|[Tt]bl|[Ee]q)(-[\w-]*\w)/gm)].map(match => match[1] ?? match[2] ?? match[3].toLowerCase() + match[4]));
+
+/** A file's folder and its text, as written and with its escapes read, as in
+ *  plot%281%29.png, to look for pictures in (see namesPicture) */
+const toSearch = ({ path, text }: MarkdownSection) => ({ folder: dirname(path), texts: [text, text.replace(/\\([!-/:-@[-`{-~])/g, (_, char) => char)
+  .replace(/(?:%[\da-f]{2})+/gi, escaped => { try { return decodeURIComponent(escaped); } catch { return escaped; } })].map(read => read.replace(/\\/g, '/').normalize()) });
+
+/** Whether one of `files` names the picture at `path`, which is absolute: its
+ *  file's name is there, and what comes before it leads to its folder */
+function namesPicture(path: string, files: readonly ReturnType<typeof toSearch>[]): boolean {
+  const name = basename(path).normalize();
+  return files.some(({ folder, texts }) => texts.some(text => {
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+      // From each place it may start at, as a folder's name can have a space
+      const [line] = /[^\n]*$/.exec(text.slice(Math.max(0, at - 1024), at))!;
+      if ([0, ...[...line.matchAll(/[\s()<>"'=]/g)].slice(-50).map(({ index }) => index + 1)].some(start => {
+        const before = line.slice(start);
+        return (!before || before.endsWith('/')) && resolve(folder, before, name).normalize() === path.normalize();
+      })) return true;
+    }
+    return false;
+  }));
+}
 
 const withoutFrontmatter = (text: string): [string, string] => {
   const start = frontmatterRange(text)?.bodyStart ?? 0;
@@ -217,14 +243,13 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   const absolute = (file: string) => file === name ? host.path : resolve(folder, file);
   const paper = host.read(host.path);
   if (paper === undefined) return undefined;
-  const current = [paper, ...await host.sections(paper)];
+  const files = [{ path: host.path, text: paper }, ...await host.sections(paper)], current = files.map(({ text }) => text), searched = files.map(toSearch);
   // The pictures of the .docx that aren't their files' now, for the exports to
   // compare with it, as import gives each picture's size
   const pictures = new Map<string, Uint8Array>();
-  const isNamed = (path: string, texts: readonly string[]) => texts.some(text => [path, encodeURI(path)].some(written => text.includes(posix.basename(written))));
   const keepsPicture: KeepsPicture = (path, data, isThere) => {
     pictures.set(resolve(folder, path), data);
-    return isThere && isNamed(path, current);
+    return isThere && namesPicture(resolve(folder, path), searched);
   };
   let result = await host.fromWord(docx, false, keepsPicture);
   const { sources } = result;
@@ -342,10 +367,9 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   }
   // Without the pictures no file names now, as the author has since renamed or
   // dropped a figure
-  const texts = [...current, ...[...into.changed.values()].map(({ to }) => to), ...into.created.values()];
-  if ([...result.images?.keys() ?? []].some(path => !isNamed(path, texts))) {
-    into.result = await host.fromWord(docx, credits, (path, data, isThere) => keepsPicture(path, data, isThere) || !isNamed(path, texts));
-  }
+  const written = [...searched, ...[...[...into.changed].map(([file, { to }]) => [file, to] as const), ...into.created].map(([file, text]) => toSearch({ path: absolute(file), text }))];
+  const unnamed = [...result.images ?? []].filter(([path]) => !namesPicture(resolve(folder, path), written)).map(([, data]) => Buffer.from(data));
+  if (unnamed.length) into.result = await host.fromWord(docx, credits, (path, data, isThere) => keepsPicture(path, data, isThere) || unnamed.some(picture => picture.equals(data)));
   return into;
 }
 
@@ -392,8 +416,16 @@ export function readPaperFile(file: string): string | undefined {
   }
 }
 
-/** Gives a file the text import has for it, unless it changed since it was read */
-export function writePaperFile(file: string, { from, to }: { from: string; to: string }): void {
-  if (readPaperFile(file) !== from) throw new Error(file + ' changed while the Word document was imported. Import it again.');
-  writeFileSync(file, writtenAs(rawText(file), to));
+/** Gives the paper's files, by their paths from `folder`, the text import has
+ *  for them, or none if one changed since it was read */
+export function writePaperFiles(folder: string, changed: IntoPaper['changed']): void {
+  for (const [file, { from }] of changed) {
+    if (readPaperFile(resolve(folder, file)) !== from) throw new Error(file + ' changed while the Word document was imported. Import it again.');
+  }
+  for (const [file, { to }] of changed) writeFileSync(resolve(folder, file), writtenAs(rawText(resolve(folder, file)), to));
+}
+
+/** What to say where the .bib file is a link, which import doesn't change */
+export function linkedBibliographyWarning(bibliography: string, docx: string, works: string): string {
+  return bibliography + ' is a link, which import doesn\'t change. Add the new works cited in ' + docx + ' to it:\n\n' + works + '\n';
 }

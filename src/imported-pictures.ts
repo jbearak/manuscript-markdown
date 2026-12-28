@@ -2,7 +2,8 @@
 // picture's file, and is untrusted, so its name alone decides nothing: the
 // Markdown, whose files the preview shows and export copies into a .docx
 // that may go back to its sender, names a file only where that file holds
-// the picture already, or import writes it there.
+// the picture already, or import writes it there, or the author's own text
+// names it (see KeepsPicture).
 import { createHash } from 'crypto';
 import { existsSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve } from 'path';

@@ -676,7 +676,7 @@ async function runDocxToMd(options: CliOptions) {
   // Not through a symlink, which writeOutputFile replaces with a regular
   // file: merged into it, the text of whatever the link leads to would be
   // copied, verbatim, into the folder the .docx came in
-  const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
+  const existingBibtex = () => isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
   const sections = markdownFileOutput(mdPath);
   const convert = (docx: Uint8Array, intoPaper?: { credits: boolean; keepsPicture: KeepsPicture; bibtex?: string }) => convertDocx(docx, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
@@ -686,7 +686,7 @@ async function runDocxToMd(options: CliOptions) {
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
     trackedChangeAttribution: options.trackedChangeAttribution || intoPaper?.credits,
-    existingBibtex: intoPaper ? intoPaper.bibtex : existingBibtex,
+    existingBibtex: intoPaper ? intoPaper.bibtex : existingBibtex(),
     ...(options.pipeTableMaxLineWidthExplicit
       ? { pipeTableMaxLineWidth: options.pipeTableMaxLineWidth }
       : { pipeTableMaxLineWidthDefault: options.pipeTableMaxLineWidth }),
@@ -694,7 +694,7 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
-  const { importIntoPaper, readPaperFile, writePaperFile } = await import('./import-into-paper');
+  const { importIntoPaper, linkedBibliographyWarning, readPaperFile, writePaperFiles } = await import('./import-into-paper');
   const { committedText } = await import('./git-times');
   const paperPath = path.resolve(mdPath), folder = path.dirname(paperPath), paperText = readPaperFile(paperPath);
   // The one the paper cites from, which may not be the one beside it
@@ -716,7 +716,7 @@ async function runDocxToMd(options: CliOptions) {
     fromWord: (docx, credits, keepsPicture) => convert(docx, { credits, keepsPicture, bibtex: paperBibtex }),
     sections: async paper => {
       const { markdownSectionsOf } = await import('./embed-preprocess');
-      return markdownSectionsOf(paper, paperPath, await valuesResolver(options, paper, paperPath, true)).sections.map(section => section.text);
+      return markdownSectionsOf(paper, paperPath, await valuesResolver(options, paper, paperPath, true)).sections;
     },
     bibtex: paperBibtex,
     available: sections.available,
@@ -727,16 +727,14 @@ async function runDocxToMd(options: CliOptions) {
     const { result, changed, created, works } = into;
     let bibtex: string | undefined;
     if (works !== undefined) {
-      if (assertWritableOutput(paperBib)?.isSymbolicLink()) into.warnings.push(paperBib + ' is a link, which import doesn\'t change. Add the new works cited in ' + path.basename(options.inputPath) + ' to it:\n\n' + works + '\n');
+      if (assertWritableOutput(paperBib)?.isSymbolicLink()) into.warnings.push(linkedBibliographyWarning(paperBib, path.basename(options.inputPath), works));
       else {
         const { mergeBibtex } = await import('./bibtex-parser');
         const now = readBibIfRegular(paperBib, bytes => bibliographyTextToMerge(bytes, paperBib));
         bibtex = mergeBibtex(now ?? '', works);
       }
     }
-    const written = await sections.write(created, result.images, () => {
-      for (const [file, texts] of changed) writePaperFile(path.resolve(folder, file), texts);
-    });
+    const written = await sections.write(created, result.images, () => writePaperFiles(folder, changed));
     for (const file of [...[...changed.keys()].map(file => path.resolve(folder, file)), ...written]) console.log(file);
     if (bibtex !== undefined) {
       writeOutputFile(paperBib, bibtex);
