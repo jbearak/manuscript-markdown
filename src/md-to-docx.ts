@@ -3542,20 +3542,18 @@ function commentsExtendedXml(comments: CommentEntry[]): string {
   return xml;
 }
 
-function durableIdFromParaId(paraId: string): string {
-  let hash = 2166136261 >>> 0;
-  for (let i = 0; i < paraId.length; i++) {
-    hash ^= paraId.charCodeAt(i);
-    hash = Math.imul(hash, 16777619) >>> 0;
-  }
-  return hash.toString(16).toUpperCase().padStart(8, '0');
+/** A comment's durableId, which must be over 0 and under 0x7FFFFFFF (MS-DOCX
+ *  2.8.3.1). Its paraId is, as nextParaId counts up from 0x10000000, and is
+ *  unique, whereas hashes of two paraIds could collide */
+function durableIdOf(comment: CommentEntry): string {
+  return comment.paraId;
 }
 
 function commentsIdsXml(comments: CommentEntry[]): string {
   let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   xml += '<w16cid:commentsIds xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid">';
   for (const c of comments) {
-    xml += '<w16cid:commentId w16cid:paraId="' + c.paraId + '" w16cid:durableId="' + durableIdFromParaId(c.paraId) + '"/>';
+    xml += '<w16cid:commentId w16cid:paraId="' + c.paraId + '" w16cid:durableId="' + durableIdOf(c) + '"/>';
   }
   xml += '</w16cid:commentsIds>';
   return xml;
@@ -3566,7 +3564,7 @@ function commentsExtensibleXml(comments: CommentEntry[]): string {
   xml += '<w16cex:commentsExtensible xmlns:w16cex="http://schemas.microsoft.com/office/word/2018/wordml/cex">';
   for (const c of comments) {
     const dateUtcAttr = c.date ? ' w16cex:dateUtc="' + escapeXmlAttribute(c.date) + '"' : '';
-    xml += '<w16cex:commentExtensible w16cex:durableId="' + durableIdFromParaId(c.paraId) + '"' + dateUtcAttr + '/>';
+    xml += '<w16cex:commentExtensible w16cex:durableId="' + durableIdOf(c) + '"' + dateUtcAttr + '/>';
   }
   xml += '</w16cex:commentsExtensible>';
   return xml;
