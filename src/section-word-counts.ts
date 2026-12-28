@@ -1,12 +1,12 @@
-// The CLI's --word-count: a paper's words with its changes accepted, as the
-// status bar counts them (see countAcceptedWords in word-tally.ts), overall
-// and under each heading.
+// A paper's words, overall and under each heading, counted as word-tally.ts
+// counts them: for the CLI's --word-count, with its changes accepted, and for
+// the status bar's hover, with them accepted or as written.
 import { preprocessBlocks } from './block-preprocess';
 import { computeLineStarts } from './code-regions';
 import { type EmbedResolver, preprocessEmbedsTracked } from './embed-preprocess';
 import { throughLines, withEnd } from './line-map';
 import { blocksIn, citationTextParser, extractFootnoteDefinitions } from './md-to-docx-parse';
-import { countedText } from './word-tally';
+import { type CountedText, acceptedText, countedText } from './word-tally';
 
 export interface SectionWords {
   /** The heading's text, or undefined for what's before the first */
@@ -17,34 +17,52 @@ export interface SectionWords {
   words: number;
 }
 
-/** The headings of `accepted`, each with the line it starts on, as export
- *  finds its blocks, but those in a quote, a list or a note, which start no
- *  section */
-function headingsOf(accepted: string): Array<{ line: number; level: number; heading: string }> {
-  const notes = extractFootnoteDefinitions(accepted);
+/** What opens a change or highlight around a whole heading, as in
+ *  {++# New++}, then the heading's own marker. The preview and export show one
+ *  added or deleted as a heading. */
+const AROUND_HEADING_RE = /^( {0,3})((?:\{(?:\+\+|--|==))+)(#{1,6} )/gm;
+
+/** A heading's text in Markdown as written: with its changes accepted, or its
+ *  deleted text where that leaves none, as its words still count */
+function writtenHeading(content: string): string {
+  // An opener or closer of a change that runs on past the heading is left, a
+  // closer with its author
+  const accepted = (text: string) => acceptedText(text).replace(/^(?:\{(?:\+\+|--|==))+|(?:(?:\+\+|--|==)\}(?:\{@[^{}]*\})?)+\s*$/g, '');
+  // The markers of a comment's range aren't text
+  const holdsText = (text: string) => text.replace(/\{[#/][^{}]*\}/g, '').trim() !== '';
+  return [accepted(content), accepted(content.replace(/\{--/g, '{++').replace(/--\}/g, '++}'))].find(holdsText) ?? content;
+}
+
+/** The headings of `text`, with changes `accepted` or as written, each with
+ *  the line it starts on, as export finds its blocks, but those in a quote, a
+ *  list or a note, which start no section */
+function headingsOf(text: string, accepted: boolean): Array<{ line: number; level: number; heading: string }> {
+  const notes = extractFootnoteDefinitions(accepted ? text
+    // Read as # {++New++}, with each line where it was
+    : text.replace(AROUND_HEADING_RE, '$1$3$2'));
   const blocks = preprocessBlocks(notes.cleaned);
   const lines = throughLines(withEnd(blocks.lines, notes.cleaned.split('\n').length), notes.lines);
   const tokens = blocksIn(blocks.output);
   return tokens.flatMap((token, i) => {
     if (token.type !== 'heading_open' || token.level !== 0 || !token.map) return [];
-    const inline = citationTextParser().parseInline(tokens[i + 1].content, {})[0].children ?? [];
-    const text = inline.map(child => child.type === 'softbreak' || child.type === 'hardbreak' ? ' '
+    const content = tokens[i + 1].content;
+    const inline = citationTextParser().parseInline(accepted ? content : writtenHeading(content), {})[0].children ?? [];
+    const shown = inline.map(child => child.type === 'softbreak' || child.type === 'hardbreak' ? ' '
       : child.type === 'html_inline' ? '' : child.content).join('');
     // A control character, as a file from someone else can hold, could
     // write over the terminal
-    const heading = text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+    const heading = shown.replace(/[\s\p{Cc}]+/gu, ' ').trim();
     // One whose text was all deleted is no section
     return heading ? [{ line: lines[token.map[0]], level: Number(token.tag.slice(1)), heading }] : [];
   });
 }
 
-export function sectionWordCounts(markdown: string, documentPath: string, resolver: EmbedResolver): { total: number; sections: SectionWords[]; warnings: string[] } {
-  const paper = preprocessEmbedsTracked(markdown, resolver, documentPath, 0, { wordCount: 'accepted' });
-  const { text: accepted, words: wordsIn } = countedText(paper.output, true, paper.addedBlockEnds);
-  const starts = computeLineStarts(accepted);
-  const headings = headingsOf(accepted).map(heading => ({ ...heading, from: starts[heading.line] }));
+/** The words of `counted`, a text with its changes `accepted` or as written */
+export function countSections({ text, words: wordsIn }: CountedText, accepted: boolean): { total: number; sections: SectionWords[] } {
+  const starts = computeLineStarts(text);
+  const headings = headingsOf(text, accepted).map(heading => ({ ...heading, from: starts[heading.line] }));
   const sections: SectionWords[] = [];
-  const before = wordsIn(0, headings[0]?.from ?? accepted.length);
+  const before = wordsIn(0, headings[0]?.from ?? text.length);
   let total = before;
   if (before && headings.length) sections.push({ depth: 0, words: before });
   const open: Array<{ level: number; section: SectionWords }> = [];
@@ -53,11 +71,16 @@ export function sectionWordCounts(markdown: string, documentPath: string, resolv
     const section = { heading, depth: open.length, words: 0 };
     sections.push(section);
     open.push({ level, section });
-    const words = wordsIn(from, headings[i + 1]?.from ?? accepted.length);
+    const words = wordsIn(from, headings[i + 1]?.from ?? text.length);
     total += words;
     for (const { section } of open) section.words += words;
   });
-  return { total, sections, warnings: paper.warnings };
+  return { total, sections };
+}
+
+export function sectionWordCounts(markdown: string, documentPath: string, resolver: EmbedResolver): { total: number; sections: SectionWords[]; warnings: string[] } {
+  const paper = preprocessEmbedsTracked(markdown, resolver, documentPath, 0, { wordCount: 'accepted' });
+  return { ...countSections(countedText(paper.output, true, paper.addedBlockEnds), true), warnings: paper.warnings };
 }
 
 /** The counts as lines of text, each a number and its section, indented under

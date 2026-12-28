@@ -3,7 +3,8 @@ import { dirname } from 'path';
 import type { EmbedFileCache } from './embed-file-cache';
 import { HAS_EMBED, preprocessEmbedsTracked } from './embed-preprocess';
 import { isMarkdownLanguageId } from './markdown-language';
-import { countAcceptedWords, countWords } from './word-tally';
+import { countSections, wordCountLines } from './section-word-counts';
+import { countAcceptedWords, countWords, countedText } from './word-tally';
 
 export { countAcceptedWords, countWords };
 
@@ -39,6 +40,17 @@ export function wordCountText(words: number, acceptChanges: boolean): string {
   return '$(book) ' + words + (acceptChanges ? ' words (accepted)' : ' words');
 }
 
+/** What a hover over the status bar item shows: what it counts, then, for a
+ *  document with `sections`, the words in each, as lines of the CLI's
+ *  --word-count */
+function wordCountTooltip(acceptChanges: boolean, sections?: string[]): string | vscode.MarkdownString {
+  const about = acceptChanges
+    ? 'Words with every change accepted and comments left out. Click to count the text as written.'
+    : 'Words as written. Click to count them with every change accepted.';
+  // A code block shows a heading's text as it is, and keeps the indents
+  return sections ? new vscode.MarkdownString(about).appendCodeblock(sections.join('\n'), 'text') : about;
+}
+
 // Watch both the path as written and the file it names. Several directives
 // can reach the same target under different keys in the shared file cache.
 type Sections = Map<string, { target: string; paths: Set<string> }>;
@@ -66,6 +78,7 @@ export class WordCountController {
     version: number | undefined;
     acceptChanges: boolean;
     words: number;
+    tooltip: string | vscode.MarkdownString;
     sections?: Sections;
   } | undefined;
   private static readonly DEBOUNCE_MS = 500;
@@ -179,8 +192,8 @@ export class WordCountController {
     return isTextDocument(document);
   }
 
-  private count(text: string, addedBlockEnds?: number[]): number {
-    return this.acceptChanges ? countAcceptedWords(text, addedBlockEnds) : countWords(text, addedBlockEnds);
+  private count(text: string): number {
+    return this.acceptChanges ? countAcceptedWords(text) : countWords(text);
   }
 
   /** An edit, a discarded draft or a file change can change the paper's
@@ -220,10 +233,10 @@ export class WordCountController {
 
   /** Count the assembled paper in either mode. Selections still count
    *  just the text selected in the editor. */
-  private countDocument(document: vscode.TextDocument): number {
+  private countDocument(document: vscode.TextDocument): { words: number; tooltip: string | vscode.MarkdownString } {
     const kept = this.documentCount;
     if (kept && kept.document === document && kept.version === document.version && kept.acceptChanges === this.acceptChanges) {
-      return kept.words;
+      return kept;
     }
     let text = document.getText();
     let addedBlockEnds: number[] | undefined;
@@ -261,9 +274,12 @@ export class WordCountController {
       addedBlockEnds = paper.addedBlockEnds;
     }
     this.watchSections(sections);
-    const words = this.count(text, addedBlockEnds);
-    this.documentCount = { document, version: document.version, acceptChanges: this.acceptChanges, words, sections };
-    return words;
+    const counted = countedText(text, this.acceptChanges, addedBlockEnds);
+    const words = counted.words();
+    const bySection = isMarkdownLanguageId(document.languageId) ? countSections(counted, this.acceptChanges).sections : [];
+    const tooltip = wordCountTooltip(this.acceptChanges, bySection.length ? wordCountLines({ total: words, sections: bySection }) : undefined);
+    this.documentCount = { document, version: document.version, acceptChanges: this.acceptChanges, words, tooltip, sections };
+    return this.documentCount;
   }
 
   /**
@@ -296,14 +312,15 @@ export class WordCountController {
 
     // Use the entire document when no text is selected, else each selection
     // on its own, as a table is one only from the start of a line
-    const wordCount = selections.every(selection => selection.isEmpty)
+    const { words, tooltip } = selections.every(selection => selection.isEmpty)
       ? this.countDocument(editor.document)
-      : selections.reduce((words, selection) => words + this.count(editor.document.getText(selection)), 0);
+      : {
+          words: selections.reduce((words, selection) => words + this.count(editor.document.getText(selection)), 0),
+          tooltip: wordCountTooltip(this.acceptChanges),
+        };
 
-    this.statusBarItem.text = wordCountText(wordCount, this.acceptChanges);
-    this.statusBarItem.tooltip = this.acceptChanges
-      ? 'Words with every change accepted and comments left out. Click to count the text as written.'
-      : 'Words as written. Click to count them with every change accepted.';
+    this.statusBarItem.text = wordCountText(words, this.acceptChanges);
+    this.statusBarItem.tooltip = tooltip;
 
     // Show status bar item
     this.statusBarItem.show();
