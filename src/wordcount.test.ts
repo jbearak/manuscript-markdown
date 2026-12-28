@@ -1006,8 +1006,8 @@ describe('WordCountController', () => {
     const { at } = folder;
     symlinkSync(at('one.md'), at('link.md'));
     const forgotten: string[] = [];
-    const taken = () => forgotten.splice(0).sort();
-    const { controller, editor, changeFile, refresh, idle } = setup({
+    const taken = () => [...new Set(forgotten.splice(0))].sort();
+    const { controller, document, editor, changeFile, refresh, idle } = setup({
       text: '<!-- include: link.md -->\n<!-- include: two.md -->', folder, singleFile: true, forget: file => forgotten.push(file),
     });
     try {
@@ -1026,6 +1026,13 @@ describe('WordCountController', () => {
       // Not an unsaved edit, which the preview takes from the editor
       controller.sectionChanged(at('one.md'));
       expect(taken()).toEqual([]);
+      // Changed as it wasn't in the paper, though its folder was watched
+      const { text } = document;
+      const edit = (to: string) => { document.text = to; document.version++; refresh(); return idle(); };
+      await edit('<!-- include: link.md -->');
+      changeFile(at('two.md'));
+      await edit(text);
+      expect(taken()).toEqual([at('two.md')]);
       // Or while another file was in front
       const vscode = require('vscode');
       vscode.window.activeTextEditor = undefined;

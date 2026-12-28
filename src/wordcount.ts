@@ -255,6 +255,7 @@ export class WordCountController {
    *  single file, or a section outside the workspace. Watch just those
    *  folders, non-recursively, for as long as the count needs them. */
   private watchSections(targets = new Map<string, string>()): void {
+    const known = this.sections?.targets;
     if (this.sections) this.sections.targets = targets;
     if (!targets.size && !this.sectionWatchers.size) return;
     const folders = new Set([...targets].flat().map(file => dirname(file)));
@@ -263,7 +264,6 @@ export class WordCountController {
       watcher.dispose();
       this.sectionWatchers.delete(folder);
     }
-    const unwatched = new Set<string>();
     for (const folder of folders) {
       if (this.sectionWatchers.has(folder) || vscode.workspace.getWorkspaceFolder(vscode.Uri.file(folder))) continue;
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '*.[mM][dD]'));
@@ -272,10 +272,12 @@ export class WordCountController {
       watcher.onDidChange(changed);
       watcher.onDidDelete(changed);
       this.sectionWatchers.set(folder, watcher);
-      unwatched.add(folder);
     }
-    // Nothing told of a change before now
-    for (const [path, target] of targets) if (unwatched.has(dirname(path)) || unwatched.has(dirname(target))) this.host.forget(path);
+    // Nothing told of a change to one new here, but where the workspace's
+    // watcher sees it by this path
+    for (const [path, target] of targets) {
+      if (known?.get(path) !== target && (path !== target || !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path)))) this.host.forget(path);
+    }
   }
 
   /** The document's count, or its last one while its sections are read, if
