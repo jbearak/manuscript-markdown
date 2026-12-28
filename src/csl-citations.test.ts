@@ -25,6 +25,7 @@ import { convertMdToDocx } from './md-to-docx';
 import { convertDocx } from './converter';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { styleMacroExpansion } from './citation-engine';
+import * as cslLoader from './csl-loader';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -1685,13 +1686,42 @@ describe('what an engine shows', () => {
 @incollection{editor, author = {Jones, Joe}, editor = {Jones, constructor}, title = {Births}, booktitle = {A handbook}, year = {2000}}
 @book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}`);
     const engine = createCiteprocEngine(entries, 'apa')!;
-    engine.updateItems(['a', 'editor']);
-    expect(renderBibliography(engine)).toBeUndefined();
-    expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
-    engine.updateItems(['a']);
+    for (const keys of [undefined, ['a', 'editor'], ['a']]) {
+      if (keys) engine.updateItems(keys);
+      expect(renderBibliography(engine)?.entries.length).toBe(!keys ? 0 : keys.length === 1 ? 1 : undefined);
+      expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+      expect(() => engine.updateItems(['author'])).toThrow();
+      for (let i = 0; i < 2; i++) expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+    }
+  });
+
+  test('is the same after works too long to show, then one it could not register', () => {
+    const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{long, author = {Smith, Ann}, title = {' + 'Z'.repeat(3_000_000) + '}, year = {2001}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a', 'long']);
+    expect(renderCitationText(engine, ['a'])).toBe('');
     expect(() => engine.updateItems(['author'])).toThrow();
+    expect(renderCitationText(engine, ['a'])).toBe('');
+    engine.updateItems(['a']);
     expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
-    expect(renderBibliography(engine)!.entries).toHaveLength(1);
+  });
+
+  test('takes no new engine for each citation it could not make of one work', () => {
+    const entries = parseBibtex('@book{a, author = {Smith, Ann}, title = {Cities}, year = {2001}}\n@book{author, author = {Jones, constructor}, title = {Deaths}, year = {2003}}');
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    engine.updateItems(['a']);
+    // Which an engine reads as it's made
+    const made = spyOn(cslLoader, 'loadLocale');
+    try {
+      for (let page = 1; page < 9; page++) expect(renderCitationText(engine, ['author'], [{ locator: 'p. ' + page }]) || undefined).toBeUndefined();
+      expect(renderCitationText(engine, ['a'])).toBe('(Smith, 2001)');
+      const once = made.mock.calls.length;
+      expect(once).toBeGreaterThan(0);
+      createCiteprocEngine(entries, 'apa');
+      expect(made.mock.calls.length).toBe(2 * once);
+    } finally {
+      made.mockRestore();
+    }
   });
 
   const engineOfXml = (attributes: string, body: string, entries: ReturnType<typeof parseBibtex>) => {

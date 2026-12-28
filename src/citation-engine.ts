@@ -673,19 +673,21 @@ function buildEngine(
       const engine = new citeproc.Engine(sys, style, locale || 'en-US');
       return { engine, showing: keepingNames(engine.registry.namereg) };
     };
-    // One given no keys yet, nor stopped at anything
-    let unused: ReturnType<typeof newEngine> | undefined = newEngine(style);
-    const registeredEngine = (ids: Iterable<string>) => {
-      const made = unused ?? newEngine(parsedStyle(citeproc, styleXml));
-      unused = undefined;
-      made.engine.updateItems([...ids]);
-      return made;
-    };
-    let current = unused;
-    // The keys registered, none before the first
+    // The keys registered, none before the first, and the engine they're
+    // registered with. One that threw is dropped, as it would show part of
+    // what it was making next, and another is made once one is needed.
     let registered: Set<string> | undefined;
+    let current: ReturnType<typeof newEngine> | undefined = newEngine(style);
+    const register = (ids: Iterable<string>) => {
+      // One that had keys before tells works of a year apart by those it had
+      // first, not by title, and now and then throws
+      const made = !registered && current || newEngine(parsedStyle(citeproc, styleXml));
+      if (made === current) current = undefined;
+      made.engine.updateItems([...ids]);
+      return current = made;
+    };
     const show = <T>(make: (engine: CiteprocEngine) => T): T => {
-      const { engine, showing } = current;
+      const { engine, showing } = current ?? register(registered ?? []);
       // Both are left by the citation before: citeproc doesn't count the
       // bibliography's brackets from its start, nor clear the delimiter for
       // works with no author
@@ -694,13 +696,14 @@ function buildEngine(
       try {
         return showing(() => make(engine));
       } catch (error) {
-        // The engine keeps part of what it was making, and would show it next
-        unused = undefined;
-        current = registeredEngine(registered ?? []);
+        current = undefined;
         throw error;
       }
     };
+    // Works not registered that citeproc can't show: any, in a style that
+    // numbers works, as they have no number, and those it threw at
     const numbersItems = costs.citation.uses.has('citation-number');
+    const threwAt = new Set<string>();
     // updateItems builds disambiguation strings and sort keys for the
     // entire set, and makeBibliography returns every entry at once. Check
     // before either, and separately before a cluster repeats one item.
@@ -715,10 +718,9 @@ function buildEngine(
       return known;
     };
     return {
-      get citation_sort() { return current.engine.citation_sort; },
+      get citation_sort() { return (current ?? register(registered ?? [])).engine.citation_sort; },
       updateItems(ids) {
         let citations = 0, bibliography = 0;
-        this.registrationRefused = false;
         for (const id of ids) {
           const length = measure(id);
           if (!length) continue;
@@ -729,29 +731,32 @@ function buildEngine(
             return;
           }
         }
-        // As Word export registers its keys again before the bibliography
-        if (registered?.size === ids.length && [...registered].every((id, i) => id === ids[i])) return;
-        // Other keys go to a new engine, as one that had some before tells
-        // works of a year apart by those it had first, not by title, and
-        // now and then throws
-        current = registeredEngine(ids);
-        registered = new Set(ids);
+        // Word export registers the same keys again before the bibliography
+        if (registered?.size !== ids.length || ![...registered].every((id, i) => id === ids[i])) {
+          register(ids);
+          registered = new Set(ids);
+        }
+        this.registrationRefused = false;
       },
       makeBibliography() {
         return this.registrationRefused ? false : show(engine => engine.makeBibliography());
       },
       makeCitationCluster(cluster) {
         if (this.registrationRefused) return '';
-        // An item not registered has no number: citeproc throws at one, and
-        // then shows nothing after it right
-        if (numbersItems && cluster.some(item => !registered?.has(String(item.id)))) return '';
+        const unregistered = cluster.map(item => String(item.id)).filter(id => !registered?.has(id));
+        if (unregistered.some(id => numbersItems || threwAt.has(id))) return '';
         let length = 0;
         for (const item of cluster) {
           length += measure(String(item.id))?.citation ?? 0;
           length += (item.locator?.length ?? 0) * (costs.citation.uses.get('locator') ?? 0);
           if (length > MAX_DOCUMENT_CITATION_TEXT) return '';
         }
-        return show(engine => engine.makeCitationCluster(cluster));
+        try {
+          return show(engine => engine.makeCitationCluster(cluster));
+        } catch (error) {
+          for (const id of unregistered) threwAt.add(id);
+          throw error;
+        }
       },
     };
   } catch {
