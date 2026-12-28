@@ -543,10 +543,19 @@ export interface MdToDocxOptions {
   /** Stop, throwing, at any value's warning, as frontmatter
    *  `value-strict: true` does (the CLI's --strict) */
   strictValues?: boolean;
+  /** What the export writes, by default the .docx. For a PDF, the .docx is
+   *  only laid out, so it isn't compressed. For a web page, which takes this
+   *  export's warnings and `entries`, there is none: `docx` is empty. */
+  format?: 'docx' | 'pdf' | 'html';
 }
 
 export interface MdToDocxResult {
   docx: Uint8Array;
+  /** The .bib file's entries, for a page made after it to use (see
+   *  HtmlExportOptions). Not its citeproc engine: what one shows can depend on
+   *  what it has shown, as an author's initials do in APA on the names it has
+   *  met, and a page shows other things, in another order. */
+  entries?: Map<string, BibtexEntry>;
   warnings: string[];
   /** Those of `warnings` about values, which the CLI gives with where each
    *  is (see locatedValueWarnings) */
@@ -5248,6 +5257,7 @@ export async function convertMdToDocx(
   source: string,
   options?: MdToDocxOptions
 ): Promise<MdToDocxResult> {
+  const format = options?.format ?? 'docx';
   // Each line end as markdown-it reads it, \r\n or a \r alone as well as \n,
   // as \n, so each step before it splits lines where it does
   const normalized = normalizeNewlines(source);
@@ -6413,8 +6423,9 @@ export async function convertMdToDocx(
   }
   // DEFLATE compression prevents Word from marking the file as modified on open.
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
-  const docx = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  return { docx, warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
+  const docx = format === 'html' ? new Uint8Array()
+    : await zip.generateAsync({ type: 'uint8array', compression: format === 'pdf' ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } });
+  return { docx, ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
 /** The error export throws under value-strict (see strictValues) */

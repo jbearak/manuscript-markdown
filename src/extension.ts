@@ -2039,6 +2039,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		documentPath: input.sourceUri.fsPath,
 		embedResolver,
 		maxDtaFileSize,
+		format,
 		onStyleNotFound: async (styleName: string) => {
 			const choice = await vscode.window.showWarningMessage(
 				`CSL style "${styleName}" is not bundled. Download it from the CSL repository? Without it, citations will use plain-text fallback formatting.`,
@@ -2067,6 +2068,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	const page = format === 'html' ? convertMdToHtml(input.markdown, {
 		documentPath: input.sourceUri.fsPath,
 		bibtex: input.bibtex,
+		entries: result.entries,
 		cslCacheDir,
 		colors,
 		embedResolver,

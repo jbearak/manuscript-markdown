@@ -12,6 +12,7 @@ import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
+import { shareSortMacros, type CiteprocMacros } from './citeproc-sort-macros';
 import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
@@ -102,7 +103,7 @@ interface CslNode {
   children?: unknown[];
 }
 
-interface CiteprocNamespace {
+interface CiteprocNamespace extends CiteprocMacros {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngine;
   parseXml(xml: string): CslNode;
   XmlJSON: { prototype: { getNodesByName: NodesByName } };
@@ -148,6 +149,7 @@ function csl(): CiteprocNamespace | undefined {
       CSL = require('citeproc') as CiteprocNamespace;
       const reader = CSL.XmlJSON.prototype;
       reader.getNodesByName = indexedMacros(reader.getNodesByName);
+      shareSortMacros(CSL);
     } catch {
       CSL = null;
     }
@@ -571,19 +573,24 @@ function buildEngine(
   // (Doe et al., 2020) is right. So such a style, as APA, still takes
   // `others` as a name, as it always has.
   const etAl = !/\bet-al-use-last\s*=\s*["']true["']/.test(styleXml);
-  // Build CSL-JSON item map keyed by citation key
+  // Each entry's data, by its key, made when it's first asked for, as a
+  // paper cites few of the entries a .bib file may have
   const items = new Map<string, CiteprocItemData>();
-  for (const [key, entry] of entries) {
-    const itemData = withNamesAsRead(etAl ? withOthersAsEtAl(buildItemData(entry)) : buildItemData(entry));
-    itemData.id = key;
-    items.set(key, itemData);
-  }
+  const itemOf = (key: string): CiteprocItemData | undefined => {
+    const known = items.get(key);
+    const entry = known ? undefined : entries.get(key);
+    if (!entry) return known;
+    const item = withNamesAsRead(etAl ? withOthersAsEtAl(buildItemData(entry)) : buildItemData(entry));
+    item.id = key;
+    items.set(key, item);
+    return item;
+  };
 
   const sys = {
     retrieveLocale: (lang: string) => {
       try { return loadLocale(lang); } catch { return ''; }
     },
-    retrieveItem: (id: string) => items.get(id),
+    retrieveItem: itemOf,
   };
 
   try {
@@ -595,7 +602,7 @@ function buildEngine(
     const measure = (id: string) => {
       let known = lengths.get(id);
       if (known) return known;
-      const item = items.get(id);
+      const item = itemOf(id);
       if (!item) return undefined;
       known = { citation: itemText(costs.citation, item, costs), bibliography: itemText(costs.bibliography, item, costs) };
       lengths.set(id, known);

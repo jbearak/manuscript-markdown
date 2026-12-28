@@ -6,8 +6,10 @@ import { parseHTML } from 'linkedom';
 import { main } from './cli';
 import { convertMdToHtml, type HtmlExportOptions } from './html-export';
 import { ommlToMathml } from './html/mathml';
+import { convertMdToDocx } from './md-to-docx';
 import { generateMathXml } from './md-to-docx-citations';
 import { parseMd } from './md-to-docx-parse';
+import { clearPreviewCitationCaches } from './preview/preview-citations';
 import { projectFiles } from './project-files';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
@@ -293,6 +295,26 @@ describe('MathML', () => {
       for (const element of document.querySelectorAll(tag)) expect(element.children.length, element.outerHTML).toBe(count);
       if (!['msup', 'msub'].includes(tag)) expect(document.querySelector(tag), tag).not.toBeNull();
     }
+  });
+});
+
+describe('a page made after Word export', () => {
+  const entry = (key: string, fields: string) => '@book{' + key + ',\n title = {Title ' + key + '},\n year = {2001},\n publisher = {P},\n ' + fields + '\n}\n';
+  const bibtex = entry('a', 'author = {Smith, Ann}') + entry('b', 'author = {Smith, Ann}') + entry('c', 'author = {Lee, Bo}, editor = {Smith, Robert}') + entry('d', 'author = {Smith, Carol}');
+  const text = '[@b; @a, p. 3] and [see @a] and [@b; @a, p. 3], [@gone] and [@c].[^n]\n\n![Map [@d]](absent.png){#fig-x}\n\n> | a |\n> |---|\n> | [@d] |\n\n[^n]: A note [-@a].\n';
+
+  // One that numbers citations, and two that tell works of a year, and
+  // authors of a surname, apart
+  it.each(['ieee', 'apa', 'chicago-author-date'])('is as one made alone in %s, from the entries it read', async csl => {
+    const markdown = '---\ncsl: ' + csl + '\n---\n\n' + text;
+    const { docx, entries } = await convertMdToDocx(markdown, { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
+    expect(docx).toHaveLength(0);
+    expect([...entries!.keys()]).toEqual(['a', 'b', 'c', 'd']);
+    clearPreviewCitationCaches();
+    const after = page(markdown, { bibtex, entries });
+    expect(after.document.querySelectorAll('.manuscript-markdown-bibliography-entry')).toHaveLength(4);
+    clearPreviewCitationCaches();
+    expect(after.html).toBe(page(markdown, { bibtex }).html);
   });
 });
 

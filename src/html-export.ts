@@ -18,6 +18,7 @@
 //   returnLinks).
 
 import { Markdown, Token, type StateBlock, type StateCore, type StateInline } from './markdown';
+import type { BibtexEntry } from './bibtex-parser';
 import { basename, dirname, extname, posix, resolve, win32 } from 'path';
 import { getDefaultColorScheme } from './alert-colors';
 import { crossRefLabel } from './citation-syntax';
@@ -46,6 +47,8 @@ export interface HtmlExportOptions {
   documentPath: string;
   /** The .bib file's text, as Word export takes it */
   bibtex?: string;
+  /** The entries of `bibtex`, where Word export, run first, has read them */
+  entries?: Map<string, BibtexEntry>;
   /** Where downloaded CSL styles are kept */
   cslCacheDir?: string;
   colors?: ColorScheme;
@@ -497,6 +500,7 @@ function pageParser(options: HtmlExportOptions, images: PageImages): ManuscriptM
     cslCacheDir: options.cslCacheDir,
     popups: false,
     readBibliography: () => options.bibtex === undefined ? undefined : { path: 'references.bib', text: options.bibtex },
+    entries: options.entries,
   };
   md.manuscriptDiagrams = (source, font) => {
     const result = mermaidRenderer().renderMermaid(source, font);

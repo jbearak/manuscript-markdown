@@ -92,6 +92,27 @@ const TWO = '<w:cols w:num="2" w:space="720"/>';
 const words = (n: number, seed: number) => Array.from({ length: n }, (_, i) => ['lorem', 'ipsum', 'dolor', 'sit', 'amet', 'consectetur', 'adipiscing', 'elit'][(i * 7 + seed) % 8]).join(' ');
 const paragraphs = (n: number) => Array.from({ length: n }, (_, i) => words(40 + (i % 5) * 9, i) + '.').join('\n\n') + '\n';
 
+describe('the .docx a PDF is laid out from', () => {
+  it('is Word export\'s, but not compressed, with the same warnings', async () => {
+    // A character Word can't hold, in the .bib file, which the .docx has a copy of
+    const markdown = '---\ntitle: T\n---\n\nText [@a].\n\n| a | b |\n|---|---|\n| 1 | 2 |\n', bibtex = '@book{a,\n author = {Smith, Ann},\n title = {A title},\n year = {2001},\n abstract = {One\f two}\n}\n';
+    const exported = async (format?: 'pdf') => {
+      const { docx, warnings } = await convertMdToDocx(markdown, { bibtex, format });
+      const zip = await JSZip.loadAsync(docx);
+      // But for the IDs each export makes up
+      const parts = await Promise.all(Object.keys(zip.files).map(async name =>
+        [name, (await zip.file(name)!.async('string')).replace(/w:rsid\w*="\w*"|<w:rsid\w* [^>]*>|<w1[45]:docId [^>]*>|citationID&quot;:&quot;\w*|\d{4}-\d\d-\d\dT[\d:.]*Z/g, '')]));
+      return { docx: Buffer.from(docx), warnings, parts };
+    };
+    const word = await exported(), pdf = await exported('pdf');
+    expect(pdf.parts).toEqual(word.parts);
+    expect(pdf.warnings).toEqual(word.warnings);
+    expect(pdf.warnings).toEqual([expect.stringContaining('Removed 1 character')]);
+    expect(pdf.docx.includes('<w:body>')).toBe(true);
+    expect(word.docx.includes('<w:body>')).toBe(false);
+  });
+});
+
 describe('PDF export', () => {
   it('writes a PDF of the page size and fonts Word would use', async () => {
     const { doc, bytes } = await pdfOf('# Title\n\nHello PDF.\n');

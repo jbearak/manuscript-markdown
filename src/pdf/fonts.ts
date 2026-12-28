@@ -108,6 +108,17 @@ interface FontkitFont {
   hhea: { ascent: number; descent: number };
   familyName?: string;
   subfamilyName?: string;
+  /** What shapes text by the font's OpenType rules, where it has any */
+  _layoutEngine: { engine?: { GSUBProcessor?: OpenTypeProcessor | null; GPOSProcessor?: OpenTypeProcessor | null } | null };
+}
+
+/** fontkit's reader of a font's rules, for substituting glyphs or placing them */
+interface OpenTypeProcessor {
+  glyphIterator: { cur: { id: number } };
+  /** Where a glyph is in a list of those a rule applies to, by default the glyph at hand, or -1 */
+  coverageIndex(coverage: object, glyph?: number | null): number;
+  /** A glyph's class, as for kerning */
+  getClassID(glyph: number, classes: object): number;
 }
 
 /** Chinese, Japanese and Korean characters: those a system face is sought for */
@@ -504,6 +515,37 @@ function fixCffEmbedder(pdf: PDFFont): void {
   };
 }
 
+const searchedOnce = new WeakSet<object>();
+
+/** Has fontkit look each glyph up once in each of a font's lists of glyphs
+ *  and of their classes. It searches a list from its start each time, for
+ *  each glyph of each text and each rule, which took over half of the time of
+ *  laying out a paper. */
+export function searchOnce(font: Pick<FontkitFont, '_layoutEngine'>): void {
+  const { GSUBProcessor, GPOSProcessor } = font._layoutEngine.engine ?? {};
+  const processor = GSUBProcessor ?? GPOSProcessor;
+  if (!processor) return;
+  // The class both of every font's extend, which has the searches
+  const shared = Object.getPrototypeOf(Object.getPrototypeOf(processor)) as OpenTypeProcessor;
+  if (searchedOnce.has(shared)) return;
+  searchedOnce.add(shared);
+  const { coverageIndex, getClassID } = shared;
+  const kept = (search: (glyph: number, list: object) => number) => {
+    const lists = new WeakMap<object, Map<number, number>>();
+    return (glyph: number, list: object) => {
+      let found = lists.get(list);
+      if (!found) lists.set(list, found = new Map());
+      let result = found.get(glyph);
+      if (result === undefined) found.set(glyph, result = search(glyph, list));
+      return result;
+    };
+  };
+  // Not called of `processor`, which would keep its font for good
+  const index = kept((glyph, coverage) => coverageIndex.call(shared, coverage, glyph));
+  shared.coverageIndex = function (coverage, glyph) { return index(glyph ?? this.glyphIterator.cur.id, coverage); };
+  shared.getClassID = kept((glyph, classes) => getClassID.call(shared, glyph, classes));
+}
+
 /** A text as it was shaped: its glyphs, and each glyph its shaping made, with the characters it stood for */
 interface Shaped { glyphs: number[]; made: { id: number; codePoints: number[] }[]; width: number }
 
@@ -524,6 +566,7 @@ interface Shaped { glyphs: number[]; made: { id: number; codePoints: number[] }[
 function shapeOnce(pdf: PDFFont): (text: string) => number {
   const embedder = (pdf as unknown as { embedder: { font: FontkitFont; encodeText(text: string): PDFHexString } }).embedder;
   const { font } = embedder;
+  searchOnce(font);
   const layout = font.layout.bind(font), encode = embedder.encodeText.bind(embedder);
   const drawn = font._glyphs;
   const shape = (text: string): Shaped => {

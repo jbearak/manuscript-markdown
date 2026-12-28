@@ -70,6 +70,9 @@ export interface PreviewCitationOptions {
   /** Reads the .bib file of the document at `docPath`; by default, as
    *  export finds it (see readBibliographyFile) */
   readBibliography?: (docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined) => PreviewBibliographyFile | undefined;
+  /** The entries of the .bib file `readBibliography` gives, for a page with no
+   *  popups, where they've been read already */
+  entries?: Map<string, BibtexEntry>;
 }
 
 /** A document's citations as the preview shows them */
@@ -265,7 +268,9 @@ export function previewCitations(
   if (bracket < 0 || source.indexOf('@', bracket) < 0) return none(noteLines);
   const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
-  const { entries, keyLines } = file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
+  // Without each key's line, which only a popup shows
+  const { entries, keyLines } = file && options.entries ? { entries: options.entries, keyLines: new Map<string, number>() }
+    : file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
   // As export: a style only where there's a .bib file, APA where the
   // frontmatter names none and it has entries
   const styleName = file ? citationStyleName(metadata.csl, entries) : undefined;
@@ -284,9 +289,9 @@ export function previewCitations(
     }
     return scanned;
   };
-  // The engine, which reads the style and holds every entry, made when a
-  // citation of an entry first needs it: a document that cites none, as one
-  // whose only @ is an email address's, makes none
+  // The engine, which reads the style, made when a citation of an entry first
+  // needs it: a document that cites none, as one whose only @ is an email
+  // address's, makes none
   let engine: CiteprocEngine | undefined;
   let engineMade = false;
   const makeEngine = (): CiteprocEngine | undefined => {
