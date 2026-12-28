@@ -1,9 +1,9 @@
-import { useNativeDeflate } from './native-deflate';
 import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
 import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
-import { loadZipWithinBudget, readsAsText } from './zip-budget';
+import { DEFAULT_ZIP_BUDGET, loadZipWithinBudget, readsAsText } from './zip-budget';
+import { partBytes, writeZip } from './zip-write';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { resolve } from 'path';
@@ -61,7 +61,7 @@ import { MAX_EMBED_CELLS } from './html-table-parser';
 //    latex-to-omml.ts).
 // 2. Zip directory entries: do not include explicit folder entries (word/,
 //    _rels/, etc.) in the zip. Word omits them and normalizes if present.
-//    Delete dir entries from zip.files before generateAsync().
+//    writeZip leaves them out.
 // 3. pPr element ordering: CT_PPrBase's schema order, as keepNext and
 //    widowControl before pBdr before spacing before ind before jc. Word
 //    normalizes out-of-order elements. Applies to styles AND inline paragraph
@@ -88,6 +88,8 @@ import { MAX_EMBED_CELLS } from './html-table-parser';
 //     template's sectPr too where it hasn't them (see completedSectPr).
 // 12. DEFLATE compression: use DEFLATE (not STORE) when generating the zip.
 //     Word re-compresses uncompressed entries on open and marks the file dirty.
+//     A picture DEFLATE can't shrink is DEFLATE's too, at level 0 (see
+//     zip-write.ts).
 //
 // Known limitation — Word recalculation triggers dirty flag:
 //   - Tables: Word recalculates column widths/layout on open.
@@ -457,12 +459,12 @@ const TEXT_ELEMENT = /<((?:w|m):(?:t|delText|instrText|delInstrText))(\s[^<>]*)?
  *  comments can have, which made a part Word can't read, and return how
  *  many: a control character other than a tab or line end, or U+FFFE or
  *  U+FFFF (see hasNonXmlCharacter). Half a surrogate pair is one too, but
- *  JSZip writes it as U+FFFD before the pass reads the part */
+ *  UTF-8 has it as U+FFFD before the pass reads the part */
 async function removeCharactersXmlCantHold(zip: import('jszip'), paths = Object.keys(zip.files)): Promise<number> {
   let removed = 0;
   for (const path of paths) {
     if (zip.files[path].dir || !/\.(?:xml|rels)$/.test(path)) continue;
-    const bytes = await zip.file(path)!.async('uint8array');
+    const bytes = await partBytes(zip.file(path)!);
     // A template's part in UTF-16, which goes as it came
     if (bytes[0] === 0 || bytes[1] === 0 || bytes[0] === 0xFF && bytes[1] === 0xFE || bytes[0] === 0xFE && bytes[1] === 0xFF) continue;
     const xml = new TextDecoder().decode(bytes);
@@ -485,7 +487,9 @@ async function removeCharactersXmlCantHold(zip: import('jszip'), paths = Object.
 }
 
 async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateParts> {
-  const zip = await loadZipWithinBudget(templateDocx);
+  // Its pictures are read, and counted, only where a header shows one: the
+  // last export, which is the template of the next, holds all the paper's
+  const zip = await loadZipWithinBudget(templateDocx, DEFAULT_ZIP_BUDGET, { binaryWhenRead: true });
   const parts = new Map<string, Uint8Array>();
 
   for (const path of ['word/styles.xml', 'word/numbering.xml', 'word/settings.xml']) {
@@ -544,13 +548,19 @@ export interface MdToDocxOptions {
    *  `value-strict: true` does (the CLI's --strict) */
   strictValues?: boolean;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
-   *  only laid out, so it isn't compressed. For a web page, which takes this
-   *  export's warnings and `entries`, there is none: `docx` is empty. */
+   *  only laid out, so it isn't compressed, and lacks its `latePictures`. For
+   *  a web page, which takes this export's warnings and `entries`, there is
+   *  none: `docx` is empty. */
   format?: 'docx' | 'pdf' | 'html';
 }
 
 export interface MdToDocxResult {
   docx: Uint8Array;
+  /** The pictures a PDF's `docx` holds empty, by their paths in it: the PNG
+   *  each diagram has for older Word versions, slow to draw, which PDF export
+   *  shows only where it can't draw the SVG beside it (see convertDocxToPdf).
+   *  Each is drawn when called, and throws where it can't be. */
+  latePictures?: ReadonlyMap<string, () => Uint8Array>;
   /** The .bib file's entries, for a page made after it to use (see
    *  HtmlExportOptions). Not its citeproc engine, as a page can cite works
    *  this export doesn't, as in the caption of an image it can't draw. */
@@ -635,6 +645,7 @@ export interface DocxGenState {
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
   imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
+  latePictures?: Map<string, () => Uint8Array>; // see MdToDocxResult; undefined where Word opens the .docx, which then holds them all
   imageBytesLeft: number; // of MAX_DOCUMENT_IMAGE_BYTES, which the image files read take
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
@@ -2092,17 +2103,25 @@ function bodyTextSize(scene: Scene): number {
   return size;
 }
 
+/** What draws a diagram's PNG when it's called. Made here, as one made in
+ *  diagramRunXml would keep all it can see: every picture of the paper, for
+ *  as long as the PDF is laid out. */
+const pngDrawer = (scene: Scene, scale: number) => () => mermaidRenderer().sceneToPng(scene, scale);
+
 /** A diagram's run: its picture, as Word keeps an SVG, a PNG of it in the
  *  blip and the SVG in the blip's asvg:svgBlip, which Word 2016 and later
  *  draw, and others the PNG. The size its fig-width and fig-height give
  *  it, or else as large as drawn, either one less where it has to be to
  *  fit the page (see below); the PNG twice the size it's shown at, which
- *  bounds it whatever the diagram's size. */
+ *  bounds it whatever the diagram's size. Drawing the PNG takes most of a
+ *  diagram's time, so where no Word opens the .docx it's left for PDF export
+ *  to ask for (see latePictures in MdToDocxResult). */
 function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state: DocxGenState): string {
-  const register = (ext: string, data: Uint8Array): string => {
+  const register = (ext: string, data: Uint8Array, late?: () => Uint8Array): string => {
     const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
     state.imageMediaPaths.set('\0diagram:' + mediaPath, mediaPath);
     state.imageBinaries.set(mediaPath, data);
+    if (late) state.latePictures?.set('word/' + mediaPath, late);
     state.imageExtensions.add(ext);
     const rId = 'rId' + (state.nextRId + state.rIdOffset);
     state.nextRId++;
@@ -2123,14 +2142,18 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     if (sized) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
     else if (small) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page' + small + '.');
   }
+  const drawPng = pngDrawer(scene, 2 * scale);
   let png: Uint8Array | undefined;
   try {
-    png = mermaidRenderer().sceneToPng(scene, 2 * scale);
+    // One left for later still has its part, empty, so that the parts after
+    // it have the names they have in Word's file, which the PDF's warnings
+    // give, and a template's picture can't take this one's
+    png = state.latePictures ? new Uint8Array() : drawPng();
   } catch (e) {
     // The SVG alone, which Word 2016 and later show
     warnOfWord(state, 'A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
   }
-  const pngRId = png && register('png', png);
+  const pngRId = png && register('png', png, drawPng);
   const svgRId = register('svg', new TextEncoder().encode(diagram.svg));
   const blip = pngRId
     ? '<a:blip r:embed="' + pngRId + '"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
@@ -5619,6 +5642,7 @@ export async function convertMdToDocx(
     imageFailures: new Map(),
     imageDimensions: new Map(),
     imageBinaries: new Map(),
+    latePictures: format === 'docx' ? undefined : new Map(),
     imageBytesLeft: MAX_DOCUMENT_IMAGE_BYTES,
     imageFormats: new Map(),
     noteImageFormats: new Map(),
@@ -6035,7 +6059,6 @@ export async function convertMdToDocx(
   }
 
   const JSZip = (await import('jszip')).default;
-  useNativeDeflate();
   const zip = new JSZip();
   zip.file('word/document.xml', withTemplateStyleIds(injectParaIds(finalDocumentXml, state), templateIds));
 
@@ -6398,17 +6421,12 @@ export async function convertMdToDocx(
   if (styleIdsOnce.size > 0) {
     for (const path of Object.keys(zip.files)) {
       if (zip.files[path].dir || !/\.xml$/i.test(path) || path === 'word/styles.xml') continue;
-      const xml = decodeXml(await zip.file(path)!.async('uint8array'));
+      const xml = decodeXml(await partBytes(zip.file(path)!));
       const referring = withStyleReferences(xml, (id, type) => styleIdsOnce.get(type + ' ' + id));
       if (referring !== xml) zip.file(path, asUtf8(referring));
     }
   }
 
-  // Remove directory entries — Word marks files with explicit folder entries as modified on open.
-  // Cannot use zip.remove() as it also removes children; instead delete from the files map directly.
-  for (const path of Object.keys(zip.files)) {
-    if (zip.files[path]?.dir) delete (zip.files as Record<string, unknown>)[path];
-  }
   if (state.unreadValues) {
     const warning = unreadValuesWarning(state.unreadValues);
     state.warnings.push(warning);
@@ -6420,11 +6438,8 @@ export async function convertMdToDocx(
     const problems = [...new Set([...values.warnings, ...(state.valueProblems ?? [])])];
     if (problems.length) throw new ValueStrictError(problems);
   }
-  // DEFLATE compression prevents Word from marking the file as modified on open.
-  // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
-  const docx = format === 'html' ? new Uint8Array()
-    : await zip.generateAsync({ type: 'uint8array', compression: format === 'pdf' ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } });
-  return { docx, ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
+  const docx = format === 'html' ? new Uint8Array() : await writeZip(zip, format !== 'pdf');
+  return { docx, ...(format === 'pdf' ? { latePictures: state.latePictures } : {}), ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
 /** The error export throws under value-strict (see strictValues) */

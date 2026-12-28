@@ -1,6 +1,6 @@
-import { describe, it } from 'bun:test';
+import { describe, expect, it } from "bun:test";
 import * as fc from 'fast-check';
-import { parseBibtex, parseBibtexWithRaw, serializeBibtex, readBibtexFields, quotedValueEnds, readEntryEnds, scanBibtexEntryBody, extractRawField, mergeBibtex, BibtexEntry } from './bibtex-parser';
+import { parseBibtex, parseBibtexWithRaw, rereadBibtex, serializeBibtex, readBibtexFields, quotedValueEnds, readEntryEnds, scanBibtexEntryBody, extractRawField, mergeBibtex, BibtexEntry } from './bibtex-parser';
 
 describe('BibTeX Parser Property Tests', () => {
   // A field's whitespace as BibTeX reads it: a run of it one space, and
@@ -460,6 +460,66 @@ describe('BibTeX field reader parity', () => {
       { numRuns: 2000 }
     );
   });
+});
+
+describe('BibTeX read again after an edit', () => {
+  const pieces = [
+    '@article{k1,\n  title = {A {B} c},\n  year = 2020\n}\n', '@book(k2, title = "x {y} z", note = {a (b})\n', '% @article{no, title={x}}\n',
+    '@string{jj = {Journal}}\n', '@comment{ any "thing {x} }\n', '@comment( a (b) )\n', '@preamble{"\\newcommand{\\x}{y}"}\n',
+    '@article{k3,\r\n  title = {{T} -- U},\r\n  Title = {again},\r\n  author = {M{\\"u}ller, A and {Org}},\r\n  zotero-uri = {http://zotero.org/users/1/items/AAAA1111}\r\n}\r\n',
+    'text a@b.org between\n', '@misc{k4}\n', '@misc{k5, note = "say \\"x\\" {"} y" # jj, url = {a_b}, crossref = {k1}}\n', '\n\n', '@article{,\n  title={nokey}}\n',
+    '@inbook{k1, editor = "A and others", abstract = {Line one\n\n  two ~ $x_{1}$ \\foo{} ``q\'\' \\url{a%b}}}\n', '@misc{\u00E9\u{1F600}, title = {\u{1F600} \uD83D}}\r', '\uFEFF',
+  ];
+  const unended = [
+    '@book{open,\n  title = {\n', '@book{open, title = "x\n', '@string{s = {\n', '@comment{\n', '@article(k6, note = {a}\n',
+  ];
+  const bits = ['{', '}', '"', '@', '%', '\n', ',', 'a', '=', ' ', '@book{z,', '}}', '\\', '(', ')', '#', 'title = {q},', '\r\n', '\r', '-', '~', '$', ''];
+  const inserted = fc.oneof({ weight: 8, arbitrary: fc.constantFrom(...bits) }, { weight: 2, arbitrary: fc.constantFrom(...pieces) }, { weight: 1, arbitrary: fc.constantFrom(...unended) });
+  const written = fc.oneof({ weight: 30, arbitrary: fc.constantFrom(...pieces) }, { weight: 1, arbitrary: fc.constantFrom(...unended) });
+  // Where, as a share of the text, anywhere in it, not its ends for the most
+  // part, how much is taken out there, and what goes in
+  const edit = fc.record({ at: fc.noBias(fc.nat(9999)).map(n => n / 10000), out: fc.oneof(fc.constant(0), fc.nat(3), fc.nat(80)), text: inserted });
+  // Several before each reading, as in one didChange, and some undone
+  const steps = fc.array(fc.record({ edits: fc.array(edit, { minLength: 1, maxLength: 3 }), undo: fc.boolean() }), { minLength: 1, maxLength: 8, size: 'max' });
+
+  /** Every field, range and flag of what was read, in order */
+  const shown = ({ parsed, ranges }: Pick<ReturnType<typeof parseBibtexWithRaw>, 'parsed' | 'ranges'>) =>
+    JSON.stringify([[...parsed].map(([key, entry]) => [key, entry.type, entry.key, [...entry.fields], [...entry.texFields!], [...entry.writtenFields!], entry.zoteroKey, entry.zoteroUri]), ranges]);
+
+  /**
+   * After any edits, one after another, to text of entries, declarations,
+   * comments and text that doesn't end, the entries and where they are, read
+   * on from the last reading, are those a reading of the whole text finds.
+   */
+  it('reads what a reading of the whole text does, after any edits', () => {
+    let kept = 0;
+    fc.assert(
+      fc.property(fc.array(written, { maxLength: 14, size: 'max' }), steps, (start, changes) => {
+        let text = start.join('');
+        let last = rereadBibtex(text);
+        for (const { edits, undo } of changes) {
+          const before = text;
+          for (const { at, out, text: put } of edits) {
+            const from = Math.floor(at * text.length);
+            text = text.slice(0, from) + put + text.slice(from + out);
+          }
+          for (const next of undo ? [text, before] : [text]) {
+            const read = rereadBibtex(next, last);
+            const whole = parseBibtexWithRaw(next);
+            if (shown(read) !== shown(whole)) throw new Error(JSON.stringify([last.text, next]) + ' read as ' + shown(read) + ', not ' + shown(whole));
+            const had = new Set(last.parsed.values());
+            for (const entry of read.parsed.values()) if (had.has(entry)) kept++;
+            last = read;
+          }
+          text = last.text;
+        }
+        return true;
+      }),
+      { numRuns: 1500 }
+    );
+    // Not by reading it all each time
+    expect(kept).toBeGreaterThan(1000);
+  }, 60000);
 });
 
 describe('BibTeX merge into entries with no fields', () => {
