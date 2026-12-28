@@ -999,7 +999,7 @@ export function activate(context: vscode.ExtensionContext) {
 						into = undefined;
 						hasBibtex = Boolean(result.bibtex);
 						const selectedUri = await vscode.window.showSaveDialog({
-							defaultUri: mdUri,
+							defaultUri: failure === undefined ? mdUri : vscode.Uri.file(basePath + '.imported.md'),
 							filters: { 'Markdown': ['md'] },
 							saveLabel: 'Choose output file name'
 						});
@@ -1009,6 +1009,10 @@ export function activate(context: vscode.ExtensionContext) {
 
 						const selectedBasePath = getOutputBasePath(selectedUri.fsPath);
 						mdUri = vscode.Uri.file(selectedBasePath + '.md');
+						if (failure !== undefined && await canonicalPath(mdUri.fsPath) === await canonicalPath(existingMdUri.fsPath)) {
+							vscode.window.showErrorMessage('Nothing was imported, as "' + path.basename(mdUri.fsPath) + '" is the paper itself. Import again and choose another name.');
+							return;
+						}
 						bibUri = resultMetadata.bibliography
 							? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
 							: vscode.Uri.file(selectedBasePath + '.bib');

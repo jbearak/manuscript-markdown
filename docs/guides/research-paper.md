@@ -113,7 +113,7 @@ Each edit goes in the file it belongs to. Files your coauthor didn't change stay
 
 You can go on writing while the document is away. If you committed the version you sent, their edits are added beside your newer ones. A section you both changed in the same paragraph is left as it is. So is one that changed since you exported it, if the version you sent isn't in the repository, and one where import can't put their edits without changing more. Their version of it goes in a file of its own, such as `intro.imported.md`, and a warning names it. Copy over what you want and delete that file.
 
-Figures you've made anew since the export stay as they are. A figure your coauthor replaced is saved in a folder named after the paper, and the paper shows that one. Works they cited are added to the `.bib` file your paper cites from, which otherwise doesn't change.
+Figures you've made anew since the export stay as they are. If you've moved or renamed one, import puts the old file back and says so, and you can delete it again. A figure your coauthor replaced is saved in a folder named after the paper, and the paper shows that one. Works they cited are added to the `.bib` file your paper cites from, which otherwise doesn't change.
 
 If two coauthors each return a copy, commit after you import the first. Import the second the same way, and its edits go beside the first one’s.
 

@@ -15,8 +15,10 @@ const errors: string[] = [];
 const notes: string[] = [];
 const warnings: [message: string, ...buttons: string[]][] = [];
 const opened: { isDirty: boolean; uri: { fsPath: string } }[] = [];
-/** What the user picks in each dialog */
+/** What the user picks in each dialog, and in the one to save a file, whose
+ *  suggestion it's given */
 let choose: () => string | undefined = () => 'Replace';
+let saveAs: (suggested: string) => string | undefined = suggested => suggested;
 
 mock.module('vscode', () => {
   const nothing = { dispose() {} };
@@ -34,6 +36,7 @@ mock.module('vscode', () => {
     window: {
       activeTextEditor: undefined, visibleTextEditors: [], tabGroups: { all: [], onDidChangeTabs: () => nothing }, createStatusBarItem: () => ({ ...nothing, show() {}, hide() {} }),
       showWarningMessage: async (message: string, _modal?: object, ...buttons: string[]) => { warnings.push([message, ...buttons]); return buttons.length ? choose() : undefined; },
+      showSaveDialog: async ({ defaultUri }: { defaultUri: { fsPath: string } }) => { const chosen = saveAs(defaultUri.fsPath); return chosen && file(chosen); },
       showInformationMessage: async (message: string) => { notes.push(message); }, showErrorMessage: async (message: string) => { errors.push(message); },
     },
     commands: { registerCommand: (name: string, run: (uri: unknown) => Promise<void>) => { commands.set(name, run); return nothing; } },
@@ -118,19 +121,28 @@ test('puts a coauthor\'s edits and the works they cited in the paper\'s files', 
   expect(texts()).toEqual([NOW, MINE + '\n' + CITED]);
 });
 
-test('offers only another name where the paper can\'t be compared, not to replace it', async () => {
+test.each([
+  ['the user cancels', undefined, (suggested: string) => suggested], ['they choose the paper itself', 'New Name', () => at('paper.md')],
+  ['they take the name it suggests', 'New Name', (suggested: string) => suggested],
+])('doesn\'t replace a paper it can\'t compare with: %s', async (_what, choice, chosen) => {
   await returned(WAS, NOW);
-  choose = () => undefined;
+  rmSync(at('paper.imported.md'), { force: true });
+  // Then Replace, which adds to the .bib file it names
+  choose = () => warnings.length === 1 ? choice : 'Replace';
+  saveAs = chosen;
   const failing = spyOn(await import('./md-to-docx'), 'convertMdToDocx').mockRejectedValue(new Error('No such style.'));
   try {
     await run();
   } finally {
     failing.mockRestore();
   }
-  expect(warnings).toHaveLength(1);
   expect(warnings[0][0]).toContain('No such style.');
   expect(warnings[0].slice(1)).toEqual(['New Name']);
-  expect(texts()).toEqual([WAS, MINE]);
+  expect(texts()[0]).toBe(WAS);
+  const isImported = choice !== undefined && chosen(at('other.md')) === at('other.md');
+  expect(errors.join().includes('is the paper itself')).toBe(choice !== undefined && !isImported);
+  expect(existsSync(at('paper.imported.md'))).toBe(isImported);
+  if (isImported) expect(readFileSync(at('paper.imported.md'), 'utf8')).toBe(NOW);
 });
 
 test.each(['paper.md', 'refs.bib'])('writes nothing where %s was typed in while the import ran', async name => {

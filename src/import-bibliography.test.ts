@@ -6,6 +6,6 @@ test('import merges into the .bib file it writes, and into the paper (isolated)'
   const proc = Bun.spawn([process.execPath, 'test', './' + relative(process.cwd(), join(import.meta.dir, 'import-bibliography.isolated.ts')).replace(/\\/g, '/')], { stdout: 'pipe', stderr: 'pipe' });
   const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
   if (code !== 0) console.error(err);
-  expect(err).toMatch(/ 10 pass/);
+  expect(err).toMatch(/ 12 pass/);
   expect(code).toBe(0);
 }, 60000);

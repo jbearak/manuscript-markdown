@@ -264,19 +264,19 @@ describe('importing a Word file into the paper it was exported from', () => {
     }
   });
 
-  test.each([['deleted', undefined], ['made anew', png(5)]])('puts edits in where the author has renamed a figure, and %s its old file', async (_what, left) => {
+  test.each(['c.png', 'figures/b.png', 'new%20b.png'])('puts edits in where the author has moved a figure to %s', async moved => {
     const was = 'We count.\n\n![Fig](b.png){#fig-b}\n';
-    const paper = paperOf({ 'paper.md': was });
+    const paper = paperOf({ 'paper.md': was, 'figures/keep.txt': '' });
     paper.commit();
     writeFileSync(paper.at('b.png'), png(1));
     const docx = await edited(await paper.word(), word('We count', 'They count'));
-    if (left) writeFileSync(paper.at('b.png'), left); else rmSync(paper.at('b.png'));
-    writeFileSync(paper.at('c.png'), png(1));
-    paper.write('paper.md', was.replace('b.png', 'c.png'));
+    rmSync(paper.at('b.png'));
+    writeFileSync(paper.at(decodeURI(moved)), png(1));
+    paper.write('paper.md', was.replace('b.png', moved));
     const into = await paper.import(docx);
-    expect(paper.read('paper.md')).toBe('They count.\n\n![Fig](c.png){#fig-b}\n');
-    expect([into!.warnings, into!.result.warnings, into!.created.size]).toEqual([[], [], 0]);
-    expect([existsSync(paper.at('b.png')), existsSync(paper.at('paper'))]).toEqual([!!left, false]);
+    expect(paper.read('paper.md')).toBe('They count.\n\n![Fig](' + moved + '){#fig-b}\n');
+    // The one in the Word file comes back too, and import says so
+    expect([into!.warnings, into!.result.warnings, into!.created.size]).toEqual([[], ['Saved a picture from the Word document: b.png.'], 0]);
   });
 
   test('takes the pictures the coauthor replaced, or put in each other\'s place', async () => {
@@ -510,19 +510,6 @@ describe('importing a Word file into the paper it was exported from', () => {
     const into = await paper.import(docx);
     expect([paper.read('paper.md'), into!.changed.size, into!.created.size]).toEqual([text, 0, 0]);
     expect(readFileSync(paper.at(named)).equals(png(1))).toBe(true);
-  });
-
-  test.each(['figures/plot.png', 'new-plot.png'])('doesn\'t put back a picture the author has moved to %s', async moved => {
-    const was = 'One.\n\n![Fig](plot.png){#fig-a}\n', now = was.replace('plot.png', moved);
-    const paper = paperOf({ 'paper.md': was, 'figures/keep.txt': '' });
-    paper.commit();
-    writeFileSync(paper.at('plot.png'), png(1));
-    const docx = await edited(await paper.word(), word('One', 'Six'));
-    rmSync(paper.at('plot.png'));
-    writeFileSync(paper.at(moved), png(1));
-    paper.write('paper.md', now);
-    const into = await paper.import(docx);
-    expect([paper.read('paper.md'), existsSync(paper.at('plot.png')), into!.warnings, into!.result.warnings]).toEqual([now.replace('One', 'Six'), false, [], []]);
   });
 
   test('changes a date in code that looks like a comment\'s', async () => {

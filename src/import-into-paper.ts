@@ -110,10 +110,10 @@ function namesPicture(path: string, files: readonly ReturnType<typeof toSearch>[
   const name = basename(path).normalize();
   return files.some(({ folder, texts }) => texts.some(text => {
     for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
-      // From each place it may start at, as a folder's name can have a space
+      // From each place it may start at: a space is part of it, but at its start
       const [line] = /[^\n]*$/.exec(text.slice(Math.max(0, at - 1024), at))!;
-      if ([0, ...[...line.matchAll(/[\s()<>"'=]/g)].slice(-50).map(({ index }) => index + 1)].some(start => {
-        const before = line.slice(start);
+      if ([...line.matchAll(/^\s*|[()<>"'=:]\s*/g)].slice(-50).some(({ index, 0: { length } }) => {
+        const before = line.slice(index + length);
         return (!before || before.endsWith('/')) && resolve(folder, before, name).normalize() === path.normalize();
       })) return true;
     }
@@ -367,11 +367,6 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
       into.warnings.push('With the coauthor\'s changes in ' + file + ', the paper would refer to a comment, note or label that one of you has deleted, so it was kept as it is. The coauthor\'s version is in ' + copy(file, theirs.get(file)!) + '.');
     }
   }
-  // Without the pictures no file names now, as the author has since renamed or
-  // dropped a figure
-  const written = [...searched, ...[...[...into.changed].map(([file, { to }]) => [file, to] as const), ...into.created].map(([file, text]) => toSearch({ path: absolute(file), text }))];
-  const unnamed = [...result.images ?? []].filter(([path]) => !namesPicture(resolve(folder, path), written)).map(([, data]) => Buffer.from(data));
-  if (unnamed.length) into.result = await host.fromWord(docx, credits, (path, data, isThere) => keepsPicture(path, data, isThere) || unnamed.some(picture => picture.equals(data)));
   return into;
 }
 
