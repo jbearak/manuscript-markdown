@@ -1,9 +1,10 @@
 import { describe, test, expect, spyOn } from 'bun:test';
+import { heapStats } from 'bun:jsc';
 import fc from 'fast-check';
 import MarkdownIt from 'markdown-it';
 import JSZip from 'jszip';
 import { manuscriptMarkdownPlugin, type ManuscriptMarkdownIt } from './manuscript-markdown-plugin';
-import { citationHtml, citationPopups, clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
+import { citationHtml, citationPopups, clearPreviewCitationCaches, MAX_DOCUMENT_POPUP_CHARS, previewCitationCacheSizes, previewCitationFileChanged, previewCitationPrescans, previewCitations, readBibliographyFile, type PreviewCitationOptions } from './preview-citations';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -14,6 +15,8 @@ import * as mdToDocx from '../md-to-docx';
 import { createCiteprocEngineLocal } from '../md-to-docx-citations';
 import { bibliographyShown, CITATION_TEXT_WARNING, citationShown, generateFallbackText, MAX_DOCUMENT_CITATION_TEXT, type CiteprocEngine } from '../citation-engine';
 import { parseBibtex } from '../bibtex-parser';
+
+const citeproc = require('citeproc') as { Engine: { prototype: CiteprocEngine } };
 
 const BIB = `@article{smith2020,
   author = {Smith, Alice and Jones, Bob},
@@ -775,6 +778,180 @@ describe('preview citations read only what a document needs', () => {
       const tokens = md.parse('Smith manuscript [@key].\n', {});
       const html = md.renderer.render(tokens, md.options, { currentDocument: { fsPath: docs.Smith } });
       expect(previewParts(html).paragraphs[0]).toBe('Smith manuscript (Smith, 2020).');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      clearPreviewCitationCaches();
+    }
+  });
+});
+
+describe('a .bib file changed since the last render', () => {
+  const PAPER = 'As shown [@smith2020; @doe2019, p. 4], and elsewhere [see @lee2021].\n\n> | A |\n> | --- |\n> | [@quoted; @unknown] |\n';
+  const QUOTED = '@book{quoted,\n  author = {Roe, Rae~Ann},\n  title = {Tables {IN} Quotes},\n  pubstate = {inpress},\n  crossref = {parent},\n  publisher = press # { of } # city,\n  year = {2011}\n}\n';
+  const DECLARED = '@string{press = "Old Press"}\n@book{parent,\n  title = {The Parent},\n  publisher = {Parent Press},\n  year = {2009}\n}\n';
+  const LIBRARY = DECLARED + BIB + QUOTED;
+
+  /** `markdown` rendered with the library `bib`, as the extension renders it
+   *  once the watcher has said that the file changed */
+  function renderChanged(markdown: string, bib: string, docPath = DOC_PATH): string {
+    previewCitationFileChanged(BIB_PATH);
+    return render(markdown, citationOptions(bib), docPath);
+  }
+
+  /** The same with nothing kept from a render before */
+  function renderNew(markdown: string, bib: string, docPath = DOC_PATH): string {
+    clearPreviewCitationCaches();
+    return render(markdown, citationOptions(bib), docPath);
+  }
+
+  /** How many times `work` has citeproc register keys, and render a citation or a bibliography */
+  function citeprocWork(work: () => void): { registered: number; rendered: number } {
+    const { prototype } = citeproc.Engine;
+    const spies = [spyOn(prototype, 'updateItems'), spyOn(prototype, 'makeCitationCluster'), spyOn(prototype, 'makeBibliography')];
+    try {
+      work();
+      const [registered, clusters, bibliographies] = spies.map(spy => spy.mock.calls.length);
+      return { registered, rendered: clusters + bibliographies };
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  }
+
+  test('has nothing rendered again where no entry the paper cites changed', () => {
+    const added = '@book{first,\n  author = {Smith, Alice},\n  title = {Not cited},\n  year = {2020}\n}\n\n';
+    const rewritten = [
+      added + LIBRARY,
+      LIBRARY.replace('The Parent', 'Another Parent'),
+      LIBRARY.replace('Old Press', 'New Press'),
+      // The cited entries in another order, on other lines
+      DECLARED + QUOTED + BIB.split('\n\n').reverse().join('\n\n\n'),
+      // Another of a cited key before it: the last is the one read
+      '@book{doe2019,\n  title = {An earlier one}\n}\n' + LIBRARY,
+    ];
+    const fresh = rewritten.map(bib => renderNew(PAPER, bib));
+    expect(new Set(fresh).size).toBeGreaterThan(1);
+    expect(citeprocWork(() => { renderNew(PAPER, LIBRARY); }).registered).toBe(1);
+    const shown: string[] = [];
+    expect(citeprocWork(() => { for (const bib of rewritten) shown.push(renderChanged(PAPER, bib)); })).toEqual({ registered: 0, rendered: 0 });
+    // The popups' links to the entries' new lines too
+    expect(shown).toEqual(fresh);
+  });
+
+  test('shows what a new render shows, however an entry the paper cites changed', () => {
+    const changes: Array<[string, string]> = [
+      ['its text', LIBRARY.replace('Pistachio volatiles', 'Almond volatiles')],
+      ['its type', LIBRARY.replace('@book{doe2019', '@phdthesis{doe2019')],
+      ['a group, which keeps its case', LIBRARY.replace('{A Book about', '{A {Book} about')],
+      ['a name\'s tie', LIBRARY.replace('Doe, Jane', 'Doe, Jane \\& {Co}')],
+      ['a field gone', LIBRARY.replace('  volume = {10},\n', '')],
+      ['a field added', LIBRARY.replace('  volume = {10},\n', '  volume = {10},\n  number = {3},\n')],
+      ['another of its key after it', LIBRARY + '@book{doe2019,\n  author = {Poe, Jan},\n  title = {A later one},\n  year = {2018}\n}\n'],
+      ['its entry gone', LIBRARY.replace('@article{lee2021', '@article{moved')],
+      ['an entry it lacked', LIBRARY + '@book{unknown,\n  author = {Found, Ida},\n  title = {Known now},\n  year = {2022}\n}\n'],
+      ['one export doesn\'t register', LIBRARY.replace('Roe, Rae~Ann', 'Roe, Rob')],
+      ['one\'s state as written', LIBRARY.replace('{inpress}', '{{inpress}}')],
+      ['one export doesn\'t register gone', LIBRARY.replace('@book{quoted', '@book{unquoted')],
+      ['every entry gone', ''],
+    ];
+    for (const style of ['apa', 'ieee', 'chicago-notes-bibliography']) {
+      const paper = '---\ncsl: ' + style + '\n---\n\n' + PAPER;
+      const before = renderNew(paper, LIBRARY);
+      const fresh = changes.map(([, bib]) => renderNew(paper, bib));
+      clearPreviewCitationCaches();
+      for (const [i, [what, bib]] of changes.entries()) {
+        expect([style, what, renderChanged(paper, bib)]).toEqual([style, what, fresh[i]]);
+        expect([style, what + ' and back', renderChanged(paper, LIBRARY)]).toEqual([style, what + ' and back', before]);
+      }
+    }
+  });
+
+  test('shows a paper what a new render shows through a session of edits to both', () => {
+    let state = 11;
+    const pick = (n: number) => (state = (state * 48271) % 2147483647) % n;
+    const names = ['Smith, Ann', 'Smith, Bob', 'Smith, A.', 'Lee, Kim and Smith, Ann', '{World Health Organization}'];
+    const entry = (key: string) => '@article{' + key + ',\n  author = {' + names[pick(names.length)] + '},\n  title = {Title ' + 'xyz'[pick(3)] + '},\n  year = {' + (2001 + pick(2)) + '}\n}\n';
+    const keys = [...'abcdefgh'];
+    for (const style of ['apa', 'chicago-author-date', 'nature', 'modern-language-association']) {
+      const library = new Map(keys.map(key => [key, entry(key)]));
+      const cited = ['a', 'b', 'c'];
+      clearPreviewCitationCaches();
+      const steps: Array<{ markdown: string; bib: string; shown: string }> = [];
+      for (let step = 0; step < 16; step++) {
+        const key = keys[pick(keys.length)];
+        const edit = pick(6);
+        if (edit < 2) cited.splice(pick(cited.length + 1), 0, key);
+        else if (edit === 2 && cited.length > 1) cited.splice(pick(cited.length), 1);
+        else if (edit === 3 && !library.delete(key)) library.set(key, entry(key));
+        else if (edit > 3) library.set(key, entry(key));
+        const markdown = '---\ncsl: ' + style + '\n---\n\n' + cited.map((key, i) => 'Text [@' + key + (i % 3 ? '' : '; @' + cited[0]) + '].').join('\n\n') + '\n';
+        const bib = [...library.values()].join('\n');
+        steps.push({ markdown, bib, shown: renderChanged(markdown, bib) });
+      }
+      for (const { markdown, bib, shown } of steps) expect(shown).toBe(renderNew(markdown, bib));
+    }
+  });
+
+  test('leaves each of two papers that share it an engine of its own', () => {
+    const two = 'Two [@smith2020b; @smith2020].\n';
+    const other = '/project/supplement.md';
+    const freshOne = renderNew(PAPER, LIBRARY);
+    const freshTwo = renderNew(two, LIBRARY, other);
+    clearPreviewCitationCaches();
+    const shown: string[] = [];
+    const show = (bib: string) => { shown.push(renderChanged(PAPER, bib), renderChanged(two, bib, other)); };
+    expect(citeprocWork(() => show(LIBRARY)).registered).toBe(2);
+    // Each is rendered at each change, and neither registers again
+    expect(citeprocWork(() => { for (let i = 1; i < 5; i++) show(LIBRARY + '@misc{new' + i + ',\n}\n'); }).registered).toBe(0);
+    for (let i = 0; i < shown.length; i += 2) expect(shown.slice(i, i + 2)).toEqual([freshOne, freshTwo]);
+  });
+
+  test('leaves no old version in memory, one a closed preview showed too', async () => {
+    const versions: WeakRef<object>[] = [];
+    // Each version of a file of 10 MB, with a citation of its own, whose field is kept
+    const show = (i: number, docPath: string) => {
+      const bib = Buffer.from(LIBRARY + '@misc{big,\n  note = {' + 'x'.repeat(10_000_000) + i + '}\n}\n').toString();
+      const citations = previewCitations(PAPER, docPath, citationOptions(bib));
+      expect(citations.bibliography).toHaveLength(3);
+      expect(citations.shown({ keys: ['lee2021'], text: '', modifiers: [{ locator: String(i) }] }).fieldHtml).toBe('(Lee, 2021, p. ' + i + ')');
+      versions.push(new WeakRef(citations.entries));
+    };
+    // A WeakRef made or read keeps what it refers to until its turn ends
+    const textInMemory = async () => {
+      await Bun.sleep(0);
+      Bun.gc(true);
+      return heapStats().extraMemorySize;
+    };
+    clearPreviewCitationCaches();
+    const before = await textInMemory();
+    for (let i = 1; i < 4; i++) show(i, '/project/closed' + i + '.md');
+    for (let i = 4; i < 12; i++) show(i, DOC_PATH);
+    expect(previewCitationCacheSizes()).toEqual({ files: 0, parsed: 1, engines: 4 });
+    // The last version, and room for one more, as the collector may take a stale pointer for one in use
+    expect((await textInMemory() - before) / 10_000_000).toBeLessThan(2.5);
+    expect(versions.filter(version => version.deref()).length).toBeLessThanOrEqual(2);
+    clearPreviewCitationCaches();
+  });
+
+  test('is read again at a save that leaves its time and size as they were, and so is a .csl file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-same-time-'));
+    try {
+      const doc = join(dir, 'paper.md');
+      const write = (name: string, text: string) => {
+        writeFileSync(join(dir, name), text);
+        utimesSync(join(dir, name), 1_700_000_000, 1_700_000_000);
+        previewCitationFileChanged(join(dir, name));
+      };
+      const style = '<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0" default-locale="en-US"><info><title>t</title><id>t</id><updated>2024-01-01T00:00:00+00:00</updated></info>'
+        + '<citation><layout prefix="("><text variable="title"/></layout></citation></style>';
+      const shown = () => previewParts(render('---\ncsl: mine.csl\n---\n\nText [@k].\n', {}, doc)).paragraphs[0];
+      clearPreviewCitationCaches();
+      write('mine.csl', style);
+      write('paper.bib', '@book{k,\n  title = {One}\n}\n');
+      expect(shown()).toBe('Text (One.');
+      write('paper.bib', '@book{k,\n  title = {Two}\n}\n');
+      expect(shown()).toBe('Text (Two.');
+      write('mine.csl', style.replace('prefix="("', 'prefix="["'));
+      expect(shown()).toBe('Text [Two.');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       clearPreviewCitationCaches();

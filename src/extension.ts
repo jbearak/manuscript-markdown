@@ -17,7 +17,7 @@ import { convertMdToHtml } from './html-export';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
 import { attachmentChecks } from './preview/attachment-checks';
-import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
+import { previewCitationFileChanged, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewLabelNamesFile } from './preview-source';
@@ -1426,8 +1426,8 @@ export function activate(context: vscode.ExtensionContext) {
 	// The preview's citations read the .bib file from disk and the CSL
 	// styles in the workspace and the download cache, as export does, so a
 	// change to one shows in the preview
-	const citationFilesChanged = () => {
-		clearPreviewCitationCaches();
+	const citationFilesChanged = (uri: vscode.Uri) => {
+		previewCitationFileChanged(uri.fsPath);
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	for (const watcher of [
