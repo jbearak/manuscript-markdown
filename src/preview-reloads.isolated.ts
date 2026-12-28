@@ -2,7 +2,7 @@
 // extension as it's activated, with a stand-in for VS Code whose file
 // watchers the tests feed, and whose previews wait and render as those of the
 // VS Code versions before and after it kept each refresh do (see Preview).
-import { afterAll, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import MarkdownIt from 'markdown-it';
 import { tmpdir } from 'os';
@@ -350,6 +350,24 @@ describe('renders again for a change', () => {
     fire('deleted', 'extra.csv');
     settle();
     expect(await looked()).toHaveLength(2);
+  });
+
+  test('a table, with no wait for a file a cited entry attaches, as on a drive that\'s gone', async () => {
+    const fs = await import('fs');
+    write('paper.bib', '@misc{a, title = {T}, author = {Doe, Jane}, file = {Data:/Volumes/gone/extra.csv:text/csv}}');
+    write('t.csv', 'h\nfirst\n');
+    write('paper.md', 'As [@a] says.\n\n<!-- embed: t.csv -->\n');
+    expect(preview('paper.md')).toContain('extra.csv');
+    const blocking = [spyOn(fs.realpathSync, 'native'), spyOn(fs, 'lstatSync'), spyOn(fs, 'statSync')];
+    try {
+      expect(change('t.csv', 'h\nsecond\n')).toContain('second');
+      expect(change('other.csv', 'h\n') === undefined).toBe(of === NOW);
+      const looked = blocking.flatMap(spy => spy.mock.calls.map(([path]) => String(path)));
+      expect(looked.filter(path => path.includes('gone'))).toEqual([]);
+      if (of === NOW) expect(looked.some(path => path === folder)).toBe(true);
+    } finally {
+      for (const spy of blocking) spy.mockRestore();
+    }
   });
 
   named('to a folder told of alone, as it\'s moved or deleted', () => {

@@ -162,12 +162,11 @@ const project = projectFiles(() => localFolders(vscode.workspace.workspaceFolder
 // Embed resolver for reading external files referenced by embed directives.
 // Shared by preview, word count and md-to-docx conversion.
 // The files previews show are named in one set: tables, sections, values
-// files and what their from= names, and the .bib and .csl files and
-// attachments of citations (see named-files.ts, and fileChanged)
+// files and what their from= names, and the .bib and .csl files of
+// citations (see named-files.ts, and fileChanged)
 const namedFiles = new NamedFiles();
 /** The kinds of file a preview shows, or its values are made from, as a glob lists them */
 const SHOWN_KINDS = ['csv', 'tsv', 'xlsx', '[mM][dD]', '[qQ][mM][dD]', 'dta', 'json', 'yaml', 'yml', 'tab', '[rR][dD][sS]', 'bib', 'csl', ...FROM_EXTENSIONS];
-const SHOWN_FILE_RE = new RegExp('\\.(?:' + SHOWN_KINDS.join('|') + ')$', 'i');
 /** Those a change to one of the same name elsewhere counts for. Not JSON, YAML
  *  or scripts, whose names, as results.json, many folders share. */
 const NAMED_BY_NAME_RE = /\.(?:csv|tsv|xlsx|dta|q?md|bib|csl)$/i;
@@ -1420,9 +1419,11 @@ export function activate(context: vscode.ExtensionContext) {
 		wordCountController.sectionChanged(file, true);
 		// Export keeps the styles it downloaded, whichever a preview shows
 		if (CITATION_FILE_RE.test(file)) forgetStyleFiles();
+		// Not named, as looking at where one leads could wait on a drive that's gone
+		const attached = attachmentThere.lookAgain(file);
 		const shown = keepsRefresh ? namedFiles.like(file, open || !byName) : [];
 		const asks = keepsRefresh
-			? shown.length > 0 || namedFiles.full || !open && papers.like(file, true).length > 0
+			? shown.length > 0 || attached || namedFiles.full || !open && papers.like(file, true).length > 0
 				// A preview restored without its document has rendered none
 				|| how === 'created' && previewTabNames(uri.path)
 			// VS Code may drop this one, and what the change names would be missed,
@@ -1433,10 +1434,7 @@ export function activate(context: vscode.ExtensionContext) {
 			namedFiles.changed(path);
 			embedFiles.invalidate(path);
 		}
-		for (const path of [file, ...shown]) {
-			attachmentThere.lookAgain(path);
-			if (CITATION_FILE_RE.test(path)) previewCitationFileChanged(path);
-		}
+		for (const path of [file, ...shown]) if (CITATION_FILE_RE.test(path)) previewCitationFileChanged(path);
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	for (const watcher of [
@@ -1469,8 +1467,7 @@ export function activate(context: vscode.ExtensionContext) {
 				cslCacheDir,
 				workspaceRoot: () => workspaceRootPath(),
 				bibliographyActions: previewBibliographyActions(context.extension.id),
-				// Not an attachment of a kind nothing here watches, as a PDF
-				onFile: (file, docPath) => { if (SHOWN_FILE_RE.test(file)) namedFiles.add(file, docPath); },
+				onFile: (file, docPath) => namedFiles.add(file, docPath),
 				attachmentThere,
 			};
 
