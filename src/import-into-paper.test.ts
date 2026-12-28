@@ -89,6 +89,19 @@ describe('importing a Word file into the paper it was exported from', () => {
     expect((await paper.import(docx))!.changed.size).toBe(0);
   });
 
+  test('leaves lines as they are whose dates alone differ, as they do where it was exported in another timezone', async () => {
+    const dated = 'One {==bee==}{>>@Bo (2026-12-22 14:05) | Which?<<}.\n\nTwo {++small ++}{@Ann (2026-12-24 16:05)}bees.\n';
+    const paper = paperOf({ 'paper.md': dated });
+    const moved = (text: string) => text.replace('14:05', '19:05').replace('16:05', '21:05');
+    const docx = await paper.toWord(moved(dated).replace('One', 'A'));
+    const zip = await JSZip.loadAsync(docx);
+    const custom = await zip.file('docProps/custom.xml')!.async('string');
+    zip.file('docProps/custom.xml', custom.replace(/(MANUSCRIPT_SOURCE_1"><vt:lpwstr>)\w+/, '$1' + sourceId(dated)));
+    await paper.import(await zip.generateAsync({ type: 'uint8array' }));
+    // The line that did change has its dates as read here
+    expect(paper.read('paper.md')).toBe(dated.replace('One', 'A').replace('14:05', '19:05'));
+  });
+
   test('changes the paper itself as it does a section', async () => {
     const paper = paperOf({ 'paper.md': '---\ntitle: "One file: all of it"\nfont-size: 12pt\n---\n\n* One.\n* Two.\n\nThe last words.\n' });
     await paper.import(await edited(await paper.word(), word('last words', 'final words')));

@@ -22,7 +22,7 @@ import type { ConvertResult } from './converter';
 import { MARKDOWN_FILE_RE, sourceId } from './embed-preprocess';
 import { frontmatterRange } from './frontmatter';
 import type { MarkdownFileAvailable } from './markdown-embed-import';
-import { mergeLines, theirLines, theirWords } from './merge-lines';
+import { matchLines, mergeLines, theirLines, theirWords } from './merge-lines';
 import { normalizeNewlines } from './newlines';
 
 export interface PaperHost {
@@ -59,6 +59,17 @@ export interface IntoPaper {
 
 /** After a tracked change, who made it */
 const CREDIT_RE = /(?:\+\+|--|~~)\}\{@/;
+const DATES_RE = /\(\d{4}-\d\d-\d\d \d\d:\d\d\)/g;
+/** `theirs` with the dates `untouched` has in each line that's otherwise the
+ *  same: a paper with no `timezone` has its dates in the computer's, so they
+ *  move where it was exported in another. No one edits a comment's date. */
+function withOurDates(theirs: string, untouched: string): string {
+  const [ours, lines] = [untouched, theirs].map(text => text.split('\n'));
+  const [a, b] = [ours, lines].map(list => list.map(line => line.replace(DATES_RE, '()')));
+  matchLines(a, b).forEach((to, at) => { if (to >= 0) lines[to] = ours[at]; });
+  return lines.join('\n');
+}
+
 /** What `texts` name, each of which a paper may have only once: a comment's
  *  ID, a note's label, or a figure's, a table's or an equation's */
 const namesIn = (texts: Iterable<string>) => new Set([...texts].flatMap(text =>
@@ -99,9 +110,9 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   };
   const credits = [...then.values()].some(text => CREDIT_RE.test(text));
   if (credits) result = await host.fromWord(docx, true);
-  const theirs = textsOf(result);
   const exported = await imported(new Map([...now, ...then]), credits);
   const untouched = textsOf(exported);
+  const theirs = new Map([...textsOf(result)].map(([file, text]) => [file, withOurDates(text, untouched.get(file) ?? '')]));
 
   // Each changed file with the changes in it, its YAML and the rest as they were
   const merged = new Map(then);
@@ -145,7 +156,7 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
     if (mine === undefined) {
       // One no longer there, or a second copy of one the paper has twice
       if (host.available(file) === true) into.created.set(file, text);
-      else into.warnings.push(file + ' can\'t be written, so its changes are in ' + copy(file, text) + '.');
+      else into.warnings.push(file + ' has unsaved edits, or is a link or another file import can\'t change, so it was kept as it is. The coauthor\'s version is in ' + copy(file, text) + '.');
     } else if (mine === was && !isNamedTwice) into.changed.set(file, { from: mine, to: text });
     else {
       const both = was === undefined ? undefined : mergeLines(was.split('\n'), mine.split('\n'), text.split('\n'))?.join('\n');

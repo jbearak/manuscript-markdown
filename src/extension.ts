@@ -948,7 +948,7 @@ export function activate(context: vscode.ExtensionContext) {
 					} else if (into) {
 						const files = [...into.changed.keys(), ...into.created.keys(), ...(hasBibtex ? [path.basename(bibUri.fsPath)] : [])];
 						choice = await vscode.window.showWarningMessage(
-							'Put the edits from "' + path.basename(uri.fsPath) + '" in the paper it was exported from? This changes ' + (files.length > 6 ? files.length + ' files' : files.join(', ')) + '.',
+							'Put the edits from "' + path.basename(uri.fsPath) + '" in the paper it was exported from? This writes ' + (files.length > 6 ? files.length + ' files' : files.join(', ')) + '.',
 							{ modal: true },
 							'Update Paper',
 							'New Name'

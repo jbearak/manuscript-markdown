@@ -113,6 +113,8 @@ Each edit goes in the file it belongs to. Files your coauthor didn't change stay
 
 You can go on writing while the document is away. If you committed the version you sent, their edits are added beside your newer ones. A section you both changed in the same paragraph is left as it is. So is one that changed since you exported it, if the version you sent isn't in the repository. Their version of it goes in a file of its own, such as `intro.imported.md`, and a warning names it. Copy over what you want and delete that file.
 
+If two coauthors each return a copy, commit after you import the first. Import the second the same way, and its edits go beside the first one’s.
+
 A document exported by version 2.2 or earlier doesn't say which text it came from. Import then writes the paper anew. In a folder that already has `intro.md`, it puts the reviewed introduction in `intro.imported.md` and points the imported parent there. The section files it writes hold the body only, without the YAML.
 
 If you move the paper to a new folder, keep linked files such as figures and spreadsheets at the same relative paths. Import recreates the section Markdown and preserves its links.
