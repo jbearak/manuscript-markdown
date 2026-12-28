@@ -67,6 +67,7 @@ import {
 	resolveExistingBibliographyPath,
 	isPathInsideAny,
 	canonicalPath,
+	bibliographyTextToMerge,
 	mayMergeExistingBibliography,
 	MAX_BIBLIOGRAPHY_BYTES,
 } from './bibliography-paths';
@@ -877,7 +878,7 @@ export function activate(context: vscode.ExtensionContext) {
 					// .bib content is needed to produce the best conversion result.
 					const existingBibUri = vscode.Uri.file(basePath + '.bib');
 					if (await regularFileExists(existingBibUri.fsPath)) {
-						existingBibtex = readDocumentFile(existingBibUri.fsPath);
+						existingBibtex = readBibliographyToMerge(existingBibUri.fsPath);
 						existingBibPath = existingBibUri.fsPath;
 					}
 				}
@@ -990,6 +991,14 @@ export function activate(context: vscode.ExtensionContext) {
 						if (isLink) await sections.reserveLinkTarget(target.fsPath);
 					}
 				}
+				// Merged into the file that's written, where the .docx names
+				// another than the one read
+				const mergesAnother = Boolean(result.bibtex) && await regularFileExists(bibUri.fsPath)
+					&& (existingBibPath === undefined || await canonicalPath(existingBibPath) !== await canonicalPath(bibUri.fsPath));
+				if (mergesAnother) {
+					existingBibPath = bibUri.fsPath;
+					existingBibtex = readBibliographyToMerge(existingBibPath);
+				}
 				// Converted again without the bibliography read, where it came from
 				// outside the folder and the workspace and isn't the file written
 				if (existingBibPath !== undefined && result.bibtex && !await mayMergeExistingBibliography(
@@ -999,7 +1008,7 @@ export function activate(context: vscode.ExtensionContext) {
 					[path.dirname(uri.fsPath), ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)],
 				)) {
 					result = await convert(undefined);
-				} else if (mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
+				} else if (mergesAnother || mdUri.fsPath !== existingMdUri.fsPath || (conflictScenario && (result.markdownFiles || result.images))) {
 					result = await convert(existingBibtex);
 				}
 
@@ -1690,7 +1699,7 @@ async function readBibliographyFromFrontmatterPath(bibliography: string, mdDir: 
 		workspaceRootPath(),
 	);
 	if (resolved === undefined) return undefined;
-	return { path: resolved, text: readDocumentFile(resolved) };
+	return { path: resolved, text: readBibliographyToMerge(resolved) };
 }
 
 /** Whether the symlink at `linkPath` leads to a file inside `dir` or a
@@ -2175,6 +2184,11 @@ export function deactivate(): Thenable<void> | undefined {
  *  never read */
 function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
 	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+}
+
+/** The text of a .bib file import merges into */
+function readBibliographyToMerge(fsPath: string): string {
+	return bibliographyTextToMerge(readRegularFileSync(fsPath, MAX_BIBLIOGRAPHY_BYTES), fsPath);
 }
 
 async function regularFileExists(fsPath: string): Promise<boolean> {

@@ -185,7 +185,11 @@ Export options apply to Word and PDF. HTML takes them too, but for the Word temp
 | `--install-csl <name>` | standalone | Install a CSL style by short name without converting a document | — |
 | `--csl-cache-dir <path>` | Export, `--install-csl` | CSL style cache directory | `~/.manuscript-markdown/csl-cache` |
 
-With `--force`, DOCX→MD keeps the entries of the `.bib` file it overwrites, and the fields of an entry that the converted entry lacks, each written as BibTeX reads it, wherever it was in the entry: a macro, as `month = jan`, stays a macro, and a concatenation, as `"a" # b`, stays whole. The file's `@string` declarations stay too, as they were written, each where it was among the entries, so a field copied with a macro, as `note = extra`, reads as it did.
+With `--force`, DOCX→MD changes only what the Word file adds to or changes in the `.bib` file there, and leaves the rest of its text as it is: comments, notes, `@string` declarations, line ends and entries that say the same, whatever their order, spacing and delimiters. An entry that reads otherwise in the Word file is replaced where it stands, with the fields only yours has kept as written, as a macro in `month = jan`. Import takes the Word file's value of a field even where you've edited yours since the export, and adds back an entry you've deleted since. New entries go at the end. Each comes with the `@string` declarations it uses that your file lacks, or with the text of one your file declares otherwise. If a key is repeated, only its last entry can change, as that's the one the preview and export read.
+
+If an entry's braces or quotes don't pair, import can't tell where it ends. It then warns you, changes no entry and puts the new ones after the last entry before that place.
+
+Import stops before it writes anything if the `.bib` file isn't UTF-8. Save it as UTF-8 and import again.
 
 ## Examples
 

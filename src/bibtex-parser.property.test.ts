@@ -431,6 +431,8 @@ describe('BibTeX field reader parity', () => {
           : '@article{k,\n' + produced.map(n => '  ' + n + ' = {P}').join(',\n') + '\n}';
         const before = readAsBibtex(entry);
         const merged = mergeBibtex(existing, producedEntry);
+        // The document changes no field of it
+        if (produced.length === 0) return merged === existing;
         const at = merged.indexOf('@article{k,');
         const tail = declaredAfter.map(d => '\n' + d).join('');
         let after: Array<[string, string[]]>;
@@ -631,5 +633,164 @@ describe('BibTeX entry types and repeated fields', () => {
       }),
       { numRuns: 2000 }
     );
+  });
+});
+
+describe('BibTeX merge into a file someone edits', () => {
+  /** What the app reads of an entry */
+  const shown = (entry: BibtexEntry) => ({ type: entry.type, fields: Object.fromEntries([...entry.fields].sort()), tex: Object.fromEntries([...entry.texFields!].sort()) });
+
+  /** What an entry says: each value as written, but for its delimiters and
+   *  runs of white space, or a macro's name or a concatenation as such */
+  const said = (raw: string) => new Map(readAsFields(raw).map(({ name, value, written }) => [name.toLowerCase(),
+    !/^[{"0-9]/.test(written) || written.includes('jan # ') ? 'as is ' + written
+      : (name.toLowerCase() === 'doi' ? value.replace(/\r\n?/g, '\n') : name.toLowerCase() === 'note' ? value.replace(/\r\n?/g, '\n').replace(/ +/g, ' ') : value.replace(/\s+/g, ' ')).trim()]));
+  const readAsFields = (raw: string) => {
+    const body = raw.slice(raw.indexOf(',') + 1, -1);
+    return readBibtexFields(body).map(field => ({ ...field, written: extractRawField(raw, field.name)!.trim().replace(/^[^=]*= /, '').slice(0, -1) }));
+  };
+
+  /**
+   * A file of entries, repeated keys among them, declarations, comments and
+   * notes, written any way, merged with what a document has: each entry the
+   * parser reads has the document's fields, and its own that the document
+   * lacks; one the document says nothing new of, and all the text outside
+   * the others, is as it was, byte for byte, but for a line at its end where
+   * the last entry changed; the entries the file lacked
+   * follow its text, whole; and merging again changes nothing. A file with
+   * an entry that has no end keeps all of its text.
+   */
+  it('changes only the entries the document does, and adds those it lacks', () => {
+    const key = fc.constantFrom('a', 'b', 'B', 'c:1', 'd');
+    const name = fc.constantFrom('title', 'Title', 'author', 'note', 'YEAR', 'doi', 'pubstate');
+    const text = fc.constantFrom('A Title', 'Caf\\\'e \\& {B}', 'Café \\& {B}', 'x@y.org', '2020', 'a  b', '{A Title}', 'a (b', '% c', 'two\nlines');
+    const value = fc.oneof({ weight: 5, arbitrary: text.map(t => '{' + t + '}') }, { weight: 2, arbitrary: text.map(t => '"' + t + '"') }, { weight: 1, arbitrary: fc.constantFrom('jan', '2020', 'jan # "x"') });
+    const space = fc.constantFrom('', ' ', '\n', '\n\t', '  ');
+    const entry = fc.record({ type: fc.constantFrom('article', 'ARTICLE', 'book'), key, fields: fc.array(fc.tuple(name, value, space), { maxLength: 4 }), paren: fc.boolean(), last: fc.constantFrom('', ',', ',\n', '\n') })
+      .map(e => '@' + e.type + (e.paren ? '(' : '{') + e.key + ',' + e.fields.map(([n, v, sp]) => sp + n + sp + '=' + sp + v).join(',') + e.last + (e.paren ? ')' : '}'));
+    const between = fc.constantFrom('\n', '\n\n', ' ', '', '% note\n', '\n% mail me@home.org\n', '\n% @book{a, title = {Old}}\n', '\n@comment{mine @book{d, note = {x}} "}\n', '\n@string{jan = "J"}\n', '\n@preamble{"@"}\n',
+      '\nnotes, 50 {%} of them\n', '\n@comment\n', '\n{"x"}\n', '\n% @book{\n', '\n% @misc(k, n = "a)\n', '\n% me @\n', '\t \n', '\n@book{open, note = {\n', '\n@misc(open, note = "\n');
+    const file = fc.tuple(fc.constantFrom('', '\uFEFF'), fc.array(fc.tuple(between, entry), { maxLength: 6 }), between, fc.constantFrom('\n', '\r\n', '\r'))
+      .map(([mark, parts, end, eol]) => (mark + parts.flat().join('') + end).replace(/\n/g, eol));
+    let changed = 0, addedTo = 0, kept = 0, open = 0;
+    fc.assert(
+      fc.property(file, fc.array(entry, { maxLength: 4 }), (existing, entries) => {
+        const produced = entries.join('\n\n');
+        const before = parseBibtexWithRaw(existing), given = parseBibtexWithRaw(produced);
+        if (!existing.trim()) return true;
+        const merged = mergeBibtex(existing, produced);
+        const after = parseBibtexWithRaw(merged);
+        const fail = (why: string) => { throw new Error(JSON.stringify(existing) + ' with ' + JSON.stringify(produced) + ' is ' + JSON.stringify(merged) + ': ' + why); };
+        if (!before.rangesTrusted) {
+          open++;
+          let k = 0;
+          while (k < existing.length && merged[k] === existing[k]) k++;
+          if (!merged.endsWith(existing.slice(k))) fail('text of a file with an open entry changed');
+          if ([...given.raw.keys()].some(readKey => !after.raw.has(readKey))) fail('an entry it lacked is not added');
+          return true;
+        }
+
+        /** Whether the file's entry says all the document's does */
+        const says = (readKey: string) => {
+          if (!before.raw.has(readKey) || !given.raw.has(readKey)) return false;
+          const own = said(before.raw.get(readKey)!);
+          return before.parsed.get(readKey)!.type === given.parsed.get(readKey)!.type && [...said(given.raw.get(readKey)!)].every(([field, value]) => own.get(field) === value);
+        };
+
+        for (const readKey of new Set([...before.parsed.keys(), ...given.parsed.keys()])) {
+          const own = before.parsed.get(readKey), theirs = says(readKey) ? undefined : given.parsed.get(readKey);
+          const expected = own && theirs ? { ...theirs, fields: new Map([...own.fields, ...theirs.fields]), texFields: new Map([...own.texFields!, ...theirs.texFields!]) } : (theirs ?? own)!;
+          const read = after.parsed.get(readKey);
+          if (!read || JSON.stringify(shown(read)) !== JSON.stringify(shown(expected))) fail(readKey + ' reads otherwise');
+        }
+        if (after.parsed.size !== new Set([...before.parsed.keys(), ...given.parsed.keys()]).size) fail('another entry');
+
+        // The text from the file's start: each entry as it was, or the last of its key as it reads now
+        const lasts = new Map(before.ranges.map(range => [range.key, range]));
+        let expected = '', at = 0;
+        for (const range of before.ranges) {
+          expected += existing.slice(at, range.start);
+          at = range.end;
+          const written = existing.slice(range.start, range.end);
+          const theirs = lasts.get(range.key) === range ? given.raw.get(range.key) : undefined;
+          const same = theirs === undefined || says(range.key);
+          if (!same) changed++;
+          else if (theirs !== undefined) kept++;
+          expected += same ? written : after.raw.get(range.key)!;
+        }
+        const rest = existing.slice(at);
+        const added = [...given.raw].filter(([readKey]) => !before.raw.has(readKey)).map(([, raw]) => raw);
+        if (added.length === 0 ? !merged.startsWith(expected + rest) || !/^(?:\r\n?|\n){0,2}$/.test(merged.slice((expected + rest).length)) : !merged.startsWith(expected)) fail('text outside its entries changed');
+        if (added.length > 0) {
+          addedTo++;
+          // What was put into the text after the last entry, at one place
+          const tail = merged.slice(expected.length);
+          const from = tail.indexOf(added[0]), to = tail.indexOf(added[added.length - 1], from) + added[added.length - 1].length;
+          const [head, foot] = [tail.slice(0, from), tail.slice(to)];
+          const white = /^\s*$/;
+          const fits = Array.from({ length: rest.length + 1 }, (_, k) => k).some(k => head.startsWith(rest.slice(0, k)) && white.test(head.slice(k))
+            && (foot.endsWith(rest.slice(k)) && white.test(foot.slice(0, foot.length - (rest.length - k))) || foot.startsWith(rest.slice(k)) && white.test(foot.slice(rest.length - k))));
+          if (!fits) fail('text after its last entry changed');
+        }
+        if (mergeBibtex(merged, produced) !== merged) fail('merged again otherwise');
+        return true;
+      }),
+      { numRuns: 5000 }
+    );
+    // Of each kind, many
+    expect(Math.min(changed, addedTo, kept, open)).toBeGreaterThan(100);
+  }, 60000);
+
+  /**
+   * With @string declarations in both files, which declare the same names,
+   * again and by each other, and use some neither declares: each entry's
+   * value, as BibTeX reads it, is the document's where it's new or written
+   * otherwise there, and as it was where it isn't, as each preamble's is.
+   */
+  it('changes the value of no macro in any entry', () => {
+    const name = fc.constantFrom('p', 'q', 'r', 'Q', 'jan');
+    const value = fc.array(fc.oneof(name, fc.constantFrom('"x"', '{y}', '"x "', '2020')), { minLength: 1, maxLength: 3 }).map(parts => parts.join(' # '));
+    const file = fc.array(fc.oneof(
+      fc.tuple(name, value).map(([n, v]) => '@string{' + n + ' = ' + v + '}\n'),
+      fc.tuple(fc.constantFrom('a', 'b', 'c', 'd'), value).map(([k, v]) => '@misc{' + k + ', note = ' + v + '}\n'),
+      value.map(v => '@preamble{' + v + '}\n'),
+    ), { maxLength: 7 }).map(lines => lines.join(''));
+    /** Each entry's value, the last of its key, with a name none declared as <name>, and as it's written, and the preambles' */
+    const read = (text: string) => {
+      const macros = new Map<string, string>(), entries = new Map<string, { value: string; written: string }>(), preambles: string[] = [];
+      for (const [, macro, declared, key, note, preamble] of text.matchAll(/@string\{(\w+) = ([^@]*)\}\s*|@misc\{(\w+), note = ([^@]*)\}\s*|@preamble\{([^@]*)\}\s*/g)) {
+        const value = (declared ?? note ?? preamble).split(' # ').map(part => /^["{]/.test(part) ? part.slice(1, -1) : /^\d/.test(part) ? part : macros.get(part.toLowerCase()) ?? '<' + part.toLowerCase() + '>').join('');
+        if (macro) macros.set(macro.toLowerCase(), value);
+        else if (key) entries.set(key, { value: value.trim(), written: note });
+        else preambles.push(value);
+      }
+      return { entries, macros, preambles };
+    };
+    let brought = 0, writtenOut = 0;
+    fc.assert(
+      fc.property(file, file, (existing, produced) => {
+        if (!existing || !produced) return true;
+        const merged = mergeBibtex(existing, produced);
+        const [before, given, after] = [existing, produced, merged].map(read);
+        let left = false;
+        for (const key of new Set([...before.entries.keys(), ...given.entries.keys()])) {
+          const own = before.entries.get(key), theirs = given.entries.get(key);
+          const expected = !theirs || own?.written === theirs.written ? own! : theirs;
+          // A name the document leaves to the style, and the file declares
+          if (expected === theirs && [...before.macros.keys()].some(macro => theirs.value.includes('<' + macro + '>'))) {
+            left = true;
+            continue;
+          }
+          if (after.entries.get(key)?.value !== expected.value) throw new Error(JSON.stringify([existing, produced, merged]) + ': ' + key + ' is ' + after.entries.get(key)?.value + ', not ' + expected.value);
+          if (expected === theirs && after.entries.get(key)!.written !== theirs.written) writtenOut++;
+        }
+        if (after.preambles.join('\n') !== before.preambles.join('\n')) throw new Error(JSON.stringify([existing, produced, merged]) + ' changed a preamble');
+        if (merged.split('@string').length > existing.split('@string').length) brought++;
+        if (!left && mergeBibtex(merged, produced) !== merged) throw new Error(JSON.stringify([existing, produced, merged]) + ' merged again otherwise');
+        return true;
+      }),
+      { numRuns: 5000 }
+    );
+    expect(Math.min(brought, writtenOut)).toBeGreaterThan(50);
   });
 });

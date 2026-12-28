@@ -24384,6 +24384,7 @@ async function convertDocxWith(
   // Layer 2: key order in custom properties — regenerate with original order
   // Layer 3: regenerate from Zotero citations (backward compatible)
   let bibtex: string;
+  const bibWarnings: string[] = [];
   if (storedBibData) {
     // Layer 1: stored .bib is authoritative — preserve verbatim.
     // Only append genuinely new Zotero entries (citations added in Word).
@@ -24410,7 +24411,11 @@ async function convertDocxWith(
   // Post-processing: merge with on-disk .bib — preserves all existing entries/fields.
   // Length check is a fast-path skip; mergeBibtex handles whitespace-only gracefully.
   if (options?.existingBibtex && options.existingBibtex.length > 0) {
-    bibtex = mergeBibtex(options.existingBibtex, bibtex, bibtexReader);
+    // Which the merge changes no entry of (see mergeBibtex)
+    if (bibtex && bibtex !== options.existingBibtex && !bibtexReader.scan(options.existingBibtex).rangesTrusted) {
+      bibWarnings.push('The braces or quotes of an entry in the .bib file don\'t pair, so import can\'t tell where each entry ends. It added the references the file lacked and changed nothing else in it.');
+    }
+    bibtex = mergeBibtex(options.existingBibtex, bibtex, bibtexReader, storedKeys);
   }
 
   // Extract image binaries from the ZIP
@@ -24447,7 +24452,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...bibWarnings, ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],

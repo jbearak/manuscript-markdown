@@ -12,6 +12,7 @@ import {
   resolveDocumentBibliographyPath,
   isPathInsideAny,
   canonicalPath,
+  bibliographyTextToMerge,
   mayMergeExistingBibliography,
 } from './bibliography-paths';
 
@@ -191,6 +192,20 @@ describe('canonicalPath', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('bibliographyTextToMerge', () => {
+  const text = '% Bibliothèque\n@book{a, author = {Müller, J.}}\n';
+  test.each([
+    ['Latin-1', Buffer.from(text, 'latin1')],
+    ['UTF-16 with its mark', Buffer.from('\uFEFF' + text, 'utf16le')],
+    ['UTF-16 of ASCII, with no mark', Buffer.from('@book{a, title = {A}}', 'utf16le')],
+  ])('refuses a file in %s, by name', (_name, bytes) => {
+    expect(() => bibliographyTextToMerge(bytes, '/p/refs.bib')).toThrow(/^\/p\/refs\.bib is not UTF-8.*Save it as UTF-8/);
+  });
+  test('reads UTF-8, with its byte order mark', () => {
+    for (const read of [text, '\uFEFF' + text, '\uFFFD']) expect(bibliographyTextToMerge(Buffer.from(read), 'x')).toBe(read);
   });
 });
 

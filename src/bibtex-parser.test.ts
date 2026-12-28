@@ -884,30 +884,16 @@ describe('BibTeX field whitespace', () => {
 });
 
 describe('mergeBibtex line endings', () => {
-  // A file that repeats a key isn't merged on its own skeleton, so these
-  // take the path that writes the entries alone, a blank line between each two
-  const dup = (eol: string) => ['@book{A,', '  title={One}', '}', '', '@book{A,', '  title={Again}', '}', '', '@book{C,', '  title={Two}', '}', ''].join(eol);
-
-  it('separates the entries of an LF file it writes alone with LF blank lines', () => {
-    expect(mergeBibtex(dup('\n'), '@book{D,\n  title={New}\n}'))
-      .toBe('@book{A,\n  title={Again}\n}\n\n@book{C,\n  title={Two}\n}\n\n@book{D,\n  title={New}\n}');
-  });
-
-  it('separates the entries of a CRLF file it writes alone with CRLF blank lines', () => {
-    expect(mergeBibtex(dup('\r\n'), '@book{D,\r\n  title={New}\r\n}'))
-      .toBe('@book{A,\r\n  title={Again}\r\n}\r\n\r\n@book{C,\r\n  title={Two}\r\n}\r\n\r\n@book{D,\r\n  title={New}\r\n}');
-  });
-
-  it('separates by the existing file\'s line ends, and keeps each entry as it is', () => {
-    expect(mergeBibtex(dup('\r\n'), '@book{D,\n  title={New}\n}'))
-      .toBe('@book{A,\r\n  title={Again}\r\n}\r\n\r\n@book{C,\r\n  title={Two}\r\n}\r\n\r\n@book{D,\n  title={New}\n}');
+  it.each([['LF', '\n'], ['CRLF', '\r\n']])('puts a blank line in the line ends of a file of %s before an entry it adds, and keeps the entry as it is', (_name, eol) => {
+    const existing = ['@book{A,', '  title={One}', '}', '', '@book{A,', '  title={Again}', '}', '', '@book{C,', '  title={Two}', '}', ''].join(eol);
+    expect(mergeBibtex(existing, '@book{D,\n  title={New}\n}')).toBe(existing + eol + '@book{D,\n  title={New}\n}' + eol);
   });
 
   it('splices each entry using its own line ending, not the file majority', () => {
     // A mixed-ending file must not have its minority-convention entries
     // rewritten to the majority one: `k` is all-LF and must stay that way
     // even though the CRLF entry makes CRLF dominant overall.
-    const existing = '@article{k,\n  title = {T},\n  note = {keep}\n}';
+    const existing = '@article{k,\n  title = {Old},\n  note = {keep}\n}';
     const produced = '@article{other,\r\n  title = {O}\r\n}\r\n\r\n@article{k,\n  title = {T}\n}';
     const merged = mergeBibtex(existing, produced);
 
@@ -918,7 +904,7 @@ describe('mergeBibtex line endings', () => {
   it('falls back to the document convention for a single-line entry', () => {
     // A one-line entry carries no newline to infer from, so the surrounding
     // document decides.
-    const existing = '@article{k, title = {T}, note = {keep}}';
+    const existing = '@article{k, title = {Old}, note = {keep}}';
     const produced = '@article{first,\r\n  year = {2020}\r\n}\r\n\r\n@article{k, title = {T}}';
     expect(mergeBibtex(existing, produced)).toContain('@article{k, title = {T},\r\n  note = {keep}\r\n}');
   });
@@ -965,44 +951,124 @@ describe('mergeBibtex', () => {
   // declarations stay, as written, each before the first entry that came
   // after it there, so BibTeX reads each macro where it read it before
   it.each([
-    ['a field that uses a macro an @string declares', '@string{extra = {Custom text}}\n\n@article{k, title = {Title}, note = extra}',
+    ['a field that uses a macro an @string declares', '@string{extra = {Custom text}}\n\n@article{k, title = {Old}, note = extra}',
       '@string{extra = {Custom text}}\n\n@article{k,\n  title = {Title},\n  note = extra\n}'],
-    ['declarations that use each other, in braces and parens', '@string{a = {A}}\n@string(b = a # {B})\n@article{k, title = {Title}, note = {x} # b}',
+    ['declarations that use each other, in braces and parens', '@string{a = {A}}\n@string(b = a # {B})\n@article{k, title = {Old}, note = {x} # b}',
       '@string{a = {A}}\n@string(b = a # {B})\n@article{k,\n  title = {Title},\n  note = {x} # b\n}'],
-    ['an entry only in the existing file that uses a macro', '@string{extra = {E}}\n@book{b, note = Extra}\n@article{k, title = {Title}}',
+    ['an entry only in the existing file that uses a macro', '@string{extra = {E}}\n@book{b, note = Extra}\n@article{k, title = {Old}}',
       '@string{extra = {E}}\n@book{b, note = Extra}\n@article{k,\n  title = {Title}\n}'],
-    ['a declaration between entries, and one after them', '@book{b, note = {N}}\n@STRING{x = {X}}\n@article{k, title = {Title}, note = x}\n@string{y = {Y}}',
+    ['a declaration between entries, and one after them', '@book{b, note = {N}}\n@STRING{x = {X}}\n@article{k, title = {Old}, note = x}\n@string{y = {Y}}',
       '@book{b, note = {N}}\n@STRING{x = {X}}\n@article{k,\n  title = {Title},\n  note = x\n}\n@string{y = {Y}}'],
-    ['a macro declared again between entries', '@string{x = {1}}\n@book{b, note = x}\n@string{x = {2}}\n@article{k, title = {Title}, note = x}',
+    ['a macro declared again between entries', '@string{x = {1}}\n@book{b, note = x}\n@string{x = {2}}\n@article{k, title = {Old}, note = x}',
       '@string{x = {1}}\n@book{b, note = x}\n@string{x = {2}}\n@article{k,\n  title = {Title},\n  note = x\n}'],
     // Guards: a declaration's text in a comment and in a field, which
     // BibTeX reads none in
-    ['a declaration\'s text in a comment and in a field', '@comment{@string{x = {X}}}\n@article{k, title = {Title}, note = {@string{y = {Y}}}}',
+    ['a declaration\'s text in a comment and in a field', '@comment{@string{x = {X}}}\n@article{k, title = {Old}, note = {@string{y = {Y}}}}',
       '@comment{@string{x = {X}}}\n@article{k,\n  title = {Title},\n  note = {@string{y = {Y}}}\n}'],
   ])('merges %s, with the file\'s declarations where they were', (_name, existing, merged) => {
     expect(mergeBibtex(existing, '@article{k,\n  title = {Title}\n}')).toBe(merged);
   });
 
-  // Which wrote an entry whose key the existing file gives more than once,
-  // whose last text and fields the parser keeps, where its first was, so
-  // before a declaration only the last follows, of a macro it then used
-  // before BibTeX had read it, or before one that declares a macro again,
-  // whose value it then read otherwise. It goes where its last was, and
-  // each other entry and declaration stays where it was
+  // Which dropped all but the last of the entries that share a key. The
+  // parser reads the last, so it's the one that changes, after each
+  // declaration it uses
   it.each([
-    ['twice, with a macro declared between them', '@article{k, title = {A}}\n@string{j = "J"}\n@article{k, journal = j}', '@article{k,\n  title = {Title}\n}',
-      '@string{j = "J"}\n\n@article{k,\n  title = {Title},\n  journal = j\n}'],
-    ['twice, with a macro declared between them, the last with the produced field', '@article{k, title = {A}}\n@string{x = {X}}\n@article{k, title = {Title}, note = x}', '@article{k,\n  title = {Title}\n}',
-      '@string{x = {X}}\n\n@article{k,\n  title = {Title},\n  note = x\n}'],
-    ['twice, with a macro declared between them, which the produced file lacks', '@article{k, title = {A}}\n@string{j = "J"}\n@article{k, journal = j}', '@article{p,\n  title = {P}\n}',
-      '@string{j = "J"}\n\n@article{k, journal = j}\n\n@article{p,\n  title = {P}\n}'],
-    ['twice, with a macro declared again between them, after an entry that uses it', '@string{x = {1}}\n@article{k, title = {A}}\n@book{b, note = x}\n@string{x = {2}}\n@article{k, note = x}', '@article{k,\n  title = {Title}\n}',
-      '@string{x = {1}}\n\n@book{b, note = x}\n\n@string{x = {2}}\n\n@article{k,\n  title = {Title},\n  note = x\n}'],
-    ['three times, among other entries', '@book{a, note = {A}}\n@article{k, title = {1}}\n@book{b, note = {B}}\n@article{k, title = {2}}\n@string{j = "J"}\n@book{c, note = {C}}\n@article{k, journal = j}\n@book{d, note = {D}}', '@article{k,\n  title = {Title}\n}',
-      '@book{a, note = {A}}\n\n@book{b, note = {B}}\n\n@string{j = "J"}\n\n@book{c, note = {C}}\n\n@article{k,\n  title = {Title},\n  journal = j\n}\n\n@book{d, note = {D}}'],
-  ])('merges an entry the file gives %s, where its last was', (_name, existing, produced, merged) => {
+    ['twice, with a macro declared between them', '@article{k, title = {A}}\n@string{j = "J"}\n@article{k, journal = j}',
+      '@article{k, title = {A}}\n@string{j = "J"}\n@article{k,\n  title = {Title},\n  journal = j\n}'],
+    ['twice, the last with the produced field', '@article{k, title = {A}}\n@string{x = {X}}\n@article{k, title = {Title}, note = x}',
+      '@article{k, title = {A}}\n@string{x = {X}}\n@article{k, title = {Title}, note = x}'],
+    ['twice, the first with the produced field', '@article{k, title = {Title}}\n@article{k, title = {A}}',
+      '@article{k, title = {Title}}\n@article{k,\n  title = {Title}\n}'],
+    ['three times, among other entries', '@book{a, note = {A}}\n@article{k, title = {1}}\n@book{b, note = {B}}\n@article{k, title = {2}}\n@book{c, note = {C}}\n@article{k, note = {3}}\n@book{d, note = {D}}',
+      '@book{a, note = {A}}\n@article{k, title = {1}}\n@book{b, note = {B}}\n@article{k, title = {2}}\n@book{c, note = {C}}\n@article{k,\n  title = {Title},\n  note = {3}\n}\n@book{d, note = {D}}'],
+  ])('changes only the last of the entries a file gives %s', (_name, existing, merged) => {
+    const produced = '@article{k,\n  title = {Title}\n}';
     expect(mergeBibtex(existing, produced)).toBe(merged);
     expect(mergeBibtex(merged, produced)).toBe(merged);
+    expect(mergeBibtex(existing, '@article{p,\n  title = {P}\n}')).toBe(existing + '\n\n@article{p,\n  title = {P}\n}');
+  });
+
+  // Which wrote the produced entry in place of one that says the same
+  it.each([
+    ['in another order, case, indentation and delimiters', '@Article(k,\n\tYEAR = "2020",\n\tTitle="A  Title" , author = {Smith, J},\n)'],
+    ['with a field the produced one lacks', '@article{k, author = {Smith, J}, title = {A Title}, year = 2020, file = {a.pdf}}'],
+    ['in the other entry\'s text, twice', '@article{k, title = {Old}, author = {Smith, J}, title = {A Title}, year = {2020}}'],
+  ])('keeps an entry that says the same written %s', (_name, existing) => {
+    expect(mergeBibtex(existing, '@article{k,\n  author = {Smith, J},\n  title = {A Title},\n  year = {2020}\n}')).toBe(existing);
+  });
+
+  // Of two entries someone wrote, and of one import wrote from a citation's
+  // data, whose title it always puts in {{}} and whose accents are letters
+  it.each([
+    ['delimiters and white space', 'title = "A  B"', 'title = {A\nB}', true, true],
+    ['an accent as TeX or its letter', 'title = {Caf{\\\'e}}', 'title = {Café}', false, true],
+    ['a group around the whole of it', 'title = {NASA}', 'title = {{NASA}}', false, true],
+    ['quotes and braces around a group', 'title = "{NASA} missions"', 'title = {{NASA} missions}', true, true],
+    ['quotes and braces around a name in a group', 'author = "{NASA}"', 'author = {{NASA}}', true, true],
+    ['quotes and braces around a group that is the whole of it', 'title = "{NASA}"', 'title = {{NASA}}', true, true],
+    ['the line ends in a path', 'file = {a;\r\n  b}', 'file = {a;\n  b}', true, true],
+    ['the line ends in a concatenation', 'note = "a\r\nb" # c', 'note = "a\nb" # c', true, true],
+    ['a tie and a tilde in a name', 'author = {Alice~Jones}', 'author = {Alice\\textasciitilde{}Jones}', false, false],
+    ['an unescaped ampersand', 'title = {A & B}', 'title = {A \\& B}', false, true],
+    ['a macro and its name', 'month = jan', 'month = {jan}', false, false],
+    ['a concatenation and its first part', 'note = "a" # b', 'note = "a"', false, false],
+    ['a pubstate in a group of its own', 'pubstate = {{inpress}}', 'pubstate = {inpress}', false, false],
+    ['an escaped brace and a group', 'title = {a \\{b\\} c}', 'title = {a {b} c}', false, false],
+    ['a line end in a note', 'note = {a\nb}', 'note = {a b}', false, false],
+    ['a space in a path', 'file = {a  b}', 'file = {a b}', false, false],
+    ['the same fields of another type', 'title = {T}', 'title = {T}', false, false, '@book'],
+  ])('compares two entries by what they say: %s', (_name, old, now, same, sameGenerated, type = '@article') => {
+    const existing = '@article{k, ' + old + '}', produced = type + '{k,\n  ' + now + '\n}';
+    expect(mergeBibtex(existing, produced)).toBe(same ? existing : produced);
+    expect(mergeBibtex(existing, produced, undefined, new Set(['k']))).toBe(same ? existing : produced);
+    expect(mergeBibtex(existing, produced, undefined, new Set())).toBe(sameGenerated ? existing : produced);
+  });
+
+  // Which brought an entry without the declarations it uses, so BibTeX
+  // dropped the field's text
+  const jj = '@string{jj = "My Journal"}', article = '@article{n, title = {N}, journal = jj}';
+  it.each([
+    ['one it lacks', '@misc{a, title = {A}}\n', jj + '\n' + article, '@misc{a, title = {A}}\n\n' + jj + '\n' + article + '\n'],
+    ['one it lacks, once for two entries', '@misc{a, title = {A}}', jj + '\n' + article + '\n@misc{o, note = JJ}', '@misc{a, title = {A}}\n\n' + jj + '\n' + article + '\n\n@misc{o, note = JJ}'],
+    ['those it uses in turn, and no other', '@misc{a, title = {A}}', '@string{p = "P"}\n@string{no = "No"}\n@string(jj = p # { J})\n' + article,
+      '@misc{a, title = {A}}\n\n@string{p = "P"}\n@string(jj = p # { J})\n' + article],
+    ['one it declares the same', '@string{JJ = {My  Journal}}\n', jj + '\n' + article, '@string{JJ = {My  Journal}}\n\n' + article + '\n'],
+    ['one it declares otherwise', '@string{jj = "Theirs"}\n@misc{a, note = jj}', jj + '\n' + article,
+      '@string{jj = "Theirs"}\n@misc{a, note = jj}\n\n' + article.replace('jj', '"My Journal"')],
+    ['one it declares without the space at its end', '@string{jj = "Journal of"}\n@misc{a, note = jj}', '@string{jj = "Journal of "}\n@misc{n, note = jj # "Bees"}',
+      '@string{jj = "Journal of"}\n@misc{a, note = jj}\n\n@misc{n, note = "Journal of " # "Bees"}'],
+    ['one a style declares, which its preamble uses', '@misc{a, note = {A}}\n@preamble{"In " # jan}', '@string{jan = "Janvier"}\n@misc{n, month = jan}',
+      '@misc{a, note = {A}}\n@preamble{"In " # jan}\n\n@misc{n, month = "Janvier"}'],
+    ['one a style declares, which it uses', '@misc{a, month = jan}', '@string{jan = "Janvier"}\n@misc{n, month = "1 " # jan # " x"}',
+      '@misc{a, month = jan}\n\n@misc{n, month = "1 " # "Janvier" # " x"}'],
+    ['one that uses one it declares otherwise', '@string{p = "Q"}\n@misc{a, note = p}', '@string{p = "P"}\n@string{jj = p # " J"}\n' + article,
+      '@string{p = "Q"}\n@misc{a, note = p}\n\n@string{jj = "P" # " J"}\n' + article],
+    ['one the document declares twice', '@misc{a, title = {A}}', jj + '\n' + article + '\n@string{jj = "Later"}\n@misc{o, note = jj}',
+      '@misc{a, title = {A}}\n\n' + jj + '\n' + article + '\n\n@misc{o, note = "Later"}'],
+    ['one declared again by its own name', '@misc{a, title = {A}}', '@string{jj = "My"}\n@string{jj = jj # " Journal"}\n' + article,
+      '@misc{a, title = {A}}\n\n@string{jj = "My" # " Journal"}\n' + article],
+    ['one for an entry it changes, in its place', '@misc{b, title = {B}}\n@article{n, title = {Old}, note = {Mine}}\n@misc{a, title = {A}}\n', jj + '\n' + article,
+      '@misc{b, title = {B}}\n' + jj + '\n@article{n, title = {N}, journal = jj,\n  note = {Mine}\n}\n@misc{a, title = {A}}\n'],
+    // The author changed the declaration, not the field
+    ['one for a field of an entry it changes, the same but for the declaration', '@string{jj = "New Name"}\n@article{n, title = {Old}, journal = jj}', jj + '\n' + article,
+      '@string{jj = "New Name"}\n' + article],
+    ['one, for a file whose declarations can\'t all be read', '@misc{open, title = {x}\n', jj + '\n' + article, article.replace('jj', '"My Journal"') + '\n\n@misc{open, title = {x}\n'],
+  ])('gives an entry the declarations it uses: %s', (_name, existing, produced, merged) => {
+    expect(mergeBibtex(existing, produced)).toBe(merged);
+    expect(mergeBibtex(merged, produced)).toBe(merged);
+  });
+
+  it('keeps an entry that writes out a macro of the document\'s', () => {
+    const existing = '@misc{n, note = {My Journal, 3}} % mine\n';
+    expect(mergeBibtex(existing, jj + '\n@misc{n, note = jj # ", 3"}')).toBe(existing);
+    expect(mergeBibtex(existing, '@misc{n, note = jj # ", 3"}')).toBe('@misc{n, note = jj # ", 3"} % mine\n');
+  });
+
+  it('gives an entry a declaration that would be endless as text by its name', () => {
+    const doubled = Array.from({ length: 60 }, (_, k) => '@string{m' + (k + 1) + ' = m' + k + ' # m' + k + '}').join('\n');
+    const produced = '@string{m0 = "x"}\n' + doubled + '\n@misc{n, note = m60}';
+    expect(mergeBibtex('@misc{a, note = {A}}', produced)).toBe('@misc{a, note = {A}}\n\n' + produced);
+    expect(mergeBibtex('@misc{a, note = m60}', produced)).toBe('@misc{a, note = m60}\n\n@misc{n, note = m60}');
   });
 
   // Which wrote the file's entries and declarations alone, with one blank
@@ -1038,7 +1104,7 @@ describe('mergeBibtex', () => {
       .toBe('% Header\r\n\r\n@book{b, note = {B}}\r\n\r\n@article{n, title = {N}}\r\n');
   });
 
-  it('drops the earlier copies of many repeated keys in linear time', () => {
+  it('keeps the earlier copies of many repeated keys in linear time', () => {
     const time = (n: number) => {
       const text = Array.from({ length: n }, (_, k) => '@book{d, note = {' + k + '}}\n% c' + k).join('\n') + '\n';
       return fastestRun(() => mergeBibtex(text, '@article{other,\n  title = {T}\n}'));
@@ -1046,45 +1112,25 @@ describe('mergeBibtex', () => {
     expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   }, 30000);
 
-  // Which dropped an earlier copy of a repeated key, so the text on either
-  // side of it joined: a `@comment` before it and a `{` after it then read
-  // as a comment that held the entries, or a declaration, up to its `}`,
-  // and a `@preamble` and a `{"…"}` as a preamble
+  // An entry between them is all that keeps `@comment` and `{` apart
+  it('keeps the text on either side of a repeated key\'s earlier entry apart', () => {
+    const existing = '@comment\n@book{k, title = {old}}\n{\n@book{b, title = {keep}}\n}\n@book{k, title = {last}}';
+    expect(mergeBibtex(existing, '@book{k,\n  title = {new}\n}')).toBe(existing.replace('@book{k, title = {last}}', '@book{k,\n  title = {new}\n}'));
+  });
+
+  // Which wrote what entries it could find in it, and lost the rest. What
+  // looks like an entry past the open one may be its text, so none changes
   it.each([
-    ['an entry', '@comment\n@book{k, title = {old}}\n{\n@book{b, title = {keep}}\n}\n@book{k, title = {last}}', ['b', 'k']],
-    ['a declaration', '@comment\n@book{k, title = {old}}\n{\n@string{x = {X}}\n}\n@book{k, title = {last}, note = x}', ['k']],
-    ['a preamble that dropping it would add', '@preamble\n@book{k, title = {old}}\n{"WRONG"}\n@preamble{"RIGHT"}\n@book{k, title = {last}}', ['k']],
-  ])('keeps %s that dropping a repeated key would put in a comment, or out of one', (_name, existing, keys) => {
-    const merged = mergeBibtex(existing, '@book{k,\n  title = {new}\n}');
-    expect([...parseBibtex(merged).keys()].sort()).toEqual(keys);
-    expect(parseBibtexWithRaw(merged).rangesTrusted).toBe(true);
-    if (existing.includes('@string')) expect(merged).toMatch(/^@string\{x = \{X\}\}\n\n@book\{k,/);
-    expect(merged).not.toContain('WRONG');
-  });
-
-  // Which took the result where it held the same keys and as many
-  // declarations, so the text on either side of a dropped copy could join
-  // into another construct with the same key or a declaration of another
-  // macro: `@article` and `{b, …}` read as an entry b in place of the one
-  // inside, and `@string` and `{x = …}` as a declaration of x in place of y
-  it('keeps an entry that dropping a repeated key would put another of its key around', () => {
-    const existing = '@article\n@book{k, title = {old}}\n{b, note = {WRONG},\n@book{b, title = {RIGHT}}\n}\n@book{k, title = {last}}';
-    const b = parseBibtex(mergeBibtex(existing, '@book{k,\n  title = {new}\n}')).get('b')!;
-    expect([b.type, b.fields.get('title'), b.fields.has('note')]).toEqual(['book', 'RIGHT', false]);
-  });
-
-  it('keeps a declaration that dropping a repeated key would put another around', () => {
-    const existing = '@string\n@book{k, title = {old}}\n{x = {WRONG},\n@string{y = {RIGHT}}\n}\n@book{k, title = {last}, note = y}';
-    const merged = mergeBibtex(existing, '@book{k,\n  title = {new}\n}');
-    expect(merged).toMatch(/^@string\{y = \{RIGHT\}\}\n\n@book\{k,[^]*note = y/);
-  });
-
-  // Guard: a file the scan loses its place in, whose text between entries
-  // may be part of one, is merged from its entries and declarations alone
-  it('writes the entries and declarations alone of a file the scan loses its place in', () => {
-    const existing = '% c\n@string{j = "J"}\n@book{b, note = {unclosed}\n@article{k, title = {A}}';
+    ['after the last entry before it', '% c\n@string{j = "J"}\n@book{a, note = {A}} % a\n', '@book{b, note = {unclosed}\n@article{k, title = {A}}\n',
+      '% c\n@string{j = "J"}\n@book{a, note = {A}}\n\n@article{n, title = {N}}\n\n % a\n@book{b, note = {unclosed}\n@article{k, title = {A}}\n'],
+    ['at the start of a file with none, after its byte order mark', '\uFEFF', '@book{b, note = "unclosed}\n', '\uFEFF@article{n, title = {N}}\n\n@book{b, note = "unclosed}\n'],
+  ])('adds an entry to a file with one that has no end %s, and changes none', (_name, before, open, merged) => {
+    const existing = before + open;
     expect(parseBibtexWithRaw(existing).rangesTrusted).toBe(false);
-    expect(mergeBibtex(existing, '@article{k,\n  title = {Title}\n}')).not.toContain('% c');
+    const produced = '@book{a, note = {New}}\n@article{n, title = {N}}\n@article{k, title = {New}}';
+    expect(mergeBibtex(existing, existing.includes('{a,') ? produced : '@article{n, title = {N}}')).toBe(merged);
+    expect(parseBibtex(merged).get('n')!.fields.get('title')).toBe('N');
+    expect(mergeBibtex(existing, '@book{b, note = {closed}}')).toContain(open);
   });
 
   it('keeps the declarations between many entries in linear time', () => {
@@ -1171,29 +1217,17 @@ describe('mergeBibtex', () => {
     expect(result).toBe(produced);
   });
 
-  // BibTeX has no % comments: `% @book{B,` is an entry B to it. Copying that
-  // line with the produced B gave BibTeX B twice, so it reported a repeated
-  // entry and kept the stale one. Such a file merges without its text
-  // between entries, as it did before the skeleton.
+  // BibTeX has no % comments: `% @book{B,` is an entry B to it, before the
+  // merge and after it, where the parser, as biber, reads the B added
   const book = (key: string, title: string) => '@book{' + key + ',author={Smith},title={' + title + '},publisher={P},year={2020}}';
   it.each([
-    ['alone', '% ' + book('B', 'Old') + '\n', book('B', 'New')],
-    ['before another entry', '% ' + book('B', 'Old') + '\n\n' + book('C', 'Keep') + '\n', book('C', 'Keep') + '\n\n' + book('B', 'New')],
-    ['in another case', '% ' + book('b', 'Old') + '\n', book('B', 'New')],
-    ['in an @comment', '@comment{' + book('B', 'Old') + '}\n', book('B', 'New')],
-    // BibTeX takes the key before it reads what follows
-    ['with no comma after its key', '% @book{B title={Old}}\n', book('B', 'New')],
-  ])('drops a commented-out entry whose key the produced file gives, %s', (_name, existing, merged) => {
-    expect(mergeBibtex(existing, book('B', 'New'))).toBe(merged);
-  });
-
-  it('keeps the @preamble and @string declarations of a file with such an entry, in their places', () => {
-    // Without the @preamble, LaTeX stops at \\mybibname where it sets the bibliography
-    const preamble = '@preamble{"\\newcommand{\\mybibname}{Jane}"}';
-    const a = '@book{A, author={\\mybibname{}}, title={Keep}, publisher=pub, year={2020}}';
-    const existing = preamble + '\n\n@string{pub = "Press"}\n\n% a note\n' + a + '\n\n@PREAMBLE("late")\n% ' + book('B', 'Old') + '\n';
-    expect(mergeBibtex(existing, book('B', 'New')))
-      .toBe([preamble, '@string{pub = "Press"}', a, '@PREAMBLE("late")', book('B', 'New')].join('\n\n'));
+    ['alone', '% ' + book('B', 'Old') + '\n'],
+    ['before another entry', '% ' + book('B', 'Old') + '\n\n' + book('C', 'Keep') + '\n'],
+    ['in an @comment', '@comment{' + book('B', 'Old') + '}\n'],
+  ])('keeps a commented-out entry whose key the produced file gives, %s', (_name, existing) => {
+    const merged = mergeBibtex(existing, book('B', 'New'));
+    expect(merged.startsWith(existing + '\n' + book('B', 'New'))).toBe(true);
+    expect(parseBibtex(merged).get('B')!.fields.get('title')).toBe('New');
   });
 
   // BibTeX reads on from `% @book{` for the entry's key and fields, so an
@@ -1207,10 +1241,13 @@ describe('mergeBibtex', () => {
     ['a quoted value of an entry in parentheses', '% @misc(k, n = "a)'],
     ['a braced value after a quoted one with a )', '% @misc(k, title = "a)", note = {open'],
     ['a declaration', '% @string{'],
-  ])('drops text after the last entry that leaves BibTeX in %s, where an entry is added after it', (_name, open) => {
+    ['a type', '% email me @'],
+    ['a type, before white space', '% email me @  \n'],
+    ['a type, after another @', '% a@b@'],
+  ])('adds an entry before the text after the last one where that leaves BibTeX in %s', (_name, open) => {
     const existing = book('A', 'Keep') + '\n\n% a note\n' + open + '\n';
-    expect(mergeBibtex(existing, book('B', 'New'))).toBe(book('A', 'Keep') + '\n\n' + book('B', 'New'));
-    // Nothing is added after it: the file is as it was
+    expect(mergeBibtex(existing, book('B', 'New'))).toBe(book('A', 'Keep') + '\n\n' + book('B', 'New') + '\n\n% a note\n' + open + '\n');
+    // Nothing is added: the file is as it was
     expect(mergeBibtex(existing, book('A', 'Keep'))).toBe(existing);
   });
 
@@ -1269,27 +1306,47 @@ describe('mergeBibtex', () => {
     expect(mergeBibtex(book('A', 'Keep') + '\n% a@b\n', book('B', 'New') + '\n' + book('C', 'New')))
       .toBe(book('A', 'Keep') + '\n% a@b\n\n' + book('B', 'New') + '\n\n' + book('C', 'New') + '\n');
     expect(mergeBibtex(book('A', 'Keep') + '\n% a note\n', book('B', 'New'))).toBe(book('A', 'Keep') + '\n% a note\n\n' + book('B', 'New') + '\n');
+    // BibTeX reads an @string or @preamble declaration whole
+    const declared = book('A', 'Keep') + '\n@string{pub = "a@b"}\n@preamble{"@"}\n';
+    expect(mergeBibtex(declared, book('B', 'New'))).toBe(declared + '\n' + book('B', 'New') + '\n');
   });
 
-  // White space ends no type: BibTeX reads `@`, then the added entry's
-  // `@book` as its type, which no style defines, and B as a misc
-  it('drops text after the last entry that ends in an @, where an entry is added after it', () => {
-    for (const tail of ['% email me @', '% email me @  \n', '% a@b@']) {
-      const existing = book('A', 'Keep') + '\n\n' + tail + '\n';
-      expect(mergeBibtex(existing, book('B', 'New'))).toBe(book('A', 'Keep') + '\n\n' + book('B', 'New'));
-      expect(mergeBibtex(existing, book('A', 'Keep'))).toBe(existing);
-    }
-  });
-
-  // The @book( in X's value reads as a header to the check, whose key BibTeX
-  // would read on to the comma, `}}@book{B`. BibTeX reads no such entry: X
-  // ends at its last }, and B after it is an entry, a second B
-  it('drops a commented-out entry whose key the produced file gives, after an @ in another one\'s value', () => {
+  // An @ in an entry's value there opens nothing that stays open
+  it('adds an entry, and a line, after a commented-out entry with an @ in its value', () => {
     const existing = book('A', 'Keep') + '\n% @misc{X, note={@book(}}' + book('B', 'Old') + '\n';
-    expect(mergeBibtex(existing, book('B', 'New'))).toBe(book('A', 'Keep') + '\n\n' + book('B', 'New'));
-    // Where the produced file gives no B, the file keeps its comment
     expect(mergeBibtex(existing, book('C', 'New'))).toBe(existing + '\n' + book('C', 'New') + '\n\n');
   });
+
+  it.each([
+    ['one with a line at its end', '\n', '\n\n'],
+    ['one with none', '', '\n\n'],
+    ['a CRLF one', '\r\n', '\r\n'],
+  ])('puts a line after a one-line entry that replaces the last after an @, in %s', (_name, end, after) => {
+    const eol = end || '\n', start = '% ask alice@x.org' + eol;
+    expect(mergeBibtex(start + ['@book{B,', '  title = {Old}', '}'].join(eol) + end, '@book{B, title = {New}}')).toBe(start + '@book{B, title = {New}}' + after);
+  });
+
+  // Which put it before the @string whose macro it uses, so BibTeX dropped
+  // the field's text
+  it.each([
+    ['before an entry that has no end', '@string{jj = {J}}\n', '@book{open, title = {x}\n'],
+    ['before an @ at the end', '@book{A, title = {A}}\n@string{jj = {J}}', '\n% me @\n'],
+    ['with a @preamble after it', '@string{jj = {J}}\n@preamble{"x"}', '\n% @book{\n'],
+    ['and another after an entry left open', '@string{jj = {J}}', '\n% @book{\n@string{k = {K}}\n'],
+  ])('adds an entry after a declaration %s', (_name, before, after) => {
+    const added = '@article{n, title = {N}, journal = jj}';
+    const merged = mergeBibtex(before + after, added);
+    expect(merged.replace(/\s+/g, ' ')).toBe((before + ' ' + added + ' ' + after).replace(/\s+/g, ' '));
+    expect(merged.startsWith(before.trimEnd() + '\n\n' + added + '\n')).toBe(true);
+  });
+
+  it('reads nested openers after the last entry in linear time', () => {
+    const time = (opener: string) => (n: number) => {
+      const text = '@misc{old}\n% ' + opener.repeat(n) + (opener.endsWith('{') ? '}' : ')').repeat(n);
+      return fastestRun(() => mergeBibtex(text, '@misc{new, title = {t}}'));
+    };
+    for (const opener of ['@a{', '@a(']) expect(growthOverSixteenfold(time(opener), 1000)).toBeLessThan(GROWTH_LIMIT);
+  }, 30000);
 
   // Import merges a whole reference library of tens of thousands of entries,
   // and decoding them took three quarters of its time
@@ -2034,9 +2091,6 @@ describe('entries inside % comments', () => {
     const cr = '% my library\r' + crBook('A', 'One') + '\r\r' + crBook('C', 'Two') + '\r';
     const added = '@book{D,\n  title={New}\n}';
     expect(mergeBibtex(cr, added + '\n')).toBe(cr.slice(0, -1) + '\r\r' + added + '\r');
-    // And between the entries it writes alone, for a file that repeats a key
-    expect(mergeBibtex(crBook('A', 'One') + '\r\r' + crBook('A', 'Again') + '\r', added))
-      .toBe(crBook('A', 'Again') + '\r\r' + added);
   });
 
   it('finds the entries on lone-CR lines after the scan loses its place', () => {
