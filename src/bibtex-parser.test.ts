@@ -2674,9 +2674,9 @@ describe('decoding only what is read', () => {
   // A command's name, or a group, then plain text and a group, which could
   // be the command's argument only with nothing but spaces before it
   it.each([
-    ['\\foo {}', '\\foo {}'], ['\\foo bar{}', '\\foo bar'], ['{a} {}', '{a} {}'], ['{a} b {}c', '{a} b c'], ['a} {\\ss}', undefined], ['\\foo{a}b{\\ss}', '\\foo{a}b\u00DF'], ['\\foo{a} {\\ss}', '\\foo{a} {\u00DF}'],
+    ['\\foo {}', '\\foo {}'], ['\\foo bar{}', '\\foo bar'], ['{a} {}', '{a} {}'], ['{a} b {}c', '{a} b c'], ['\\foo{a}b{\\ss}', '\\foo{a}b\u00DF'], ['\\foo{a} {\\ss}', '\\foo{a} {\u00DF}'],
   ])('reads a group after the plain text in %s', (value, expected) => {
-    if (expected !== undefined) expect(parseBibtex('@misc{k, title = {x ' + value + ' y}}').get('k')!.fields.get('title')).toBe('x ' + expected + ' y');
+    expect(parseBibtex('@misc{k, title = {x ' + value + ' y}}').get('k')!.fields.get('title')).toBe('x ' + expected + ' y');
   });
 
   it('gives a clone and a copy of an entry every field', () => {

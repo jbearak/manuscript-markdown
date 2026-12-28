@@ -1973,14 +1973,15 @@ const entryDetails = new WeakMap<BibtexEntry, string>();
 
 function getEntryDetail(entry: BibtexEntry): string | undefined {
 	const cached = entryDetails.get(entry);
-	if (cached !== undefined) return cached;
+	if (cached !== undefined) return cached || undefined;
 	// An outline shows every entry's, so not their abstracts read too
 	const credit = bibtexEntryWith(entry, ['author', 'institution', 'year']);
 	const names = credit.fields.get('author') && joinAuthorNames(parseBibAuthorNames(credit));
 	const displayName = names || bibtexFieldAsPlainText(credit, 'institution');
 	const year = credit.fields.get('year');
 	const detail = displayName && year ? displayName + ' (' + year + ')' : displayName || year;
-	if (detail) entryDetails.set(entry, detail);
+	// None too, as an entry given many times has its last one's fields read for each
+	entryDetails.set(entry, detail ?? '');
 	return detail || undefined;
 }
 

@@ -389,6 +389,23 @@ test('the outline reuses completion details until the bibliography changes', asy
 	}
 });
 
+test('the outline looks once for the credit of an entry that has none', async () => {
+	const textDocument = { uri: pathToFileURL(join(directory, 'no-credit.bib')).href };
+	const looks = spyOn(parser, 'bibtexEntryWith');
+	try {
+		handlers.onDidOpenTextDocument({ textDocument: { ...textDocument, version: 1, languageId: 'bibtex', text: '@misc{key, title={One}}\n'.repeat(20) + '@misc{other, title={Two}}' } });
+		for (let i = 0; i < 2; i++) {
+			const outline = await handlers.onDocumentSymbol({ textDocument });
+			expect(outline.map((s: lsp.DocumentSymbol) => s.detail)).toEqual(Array(21).fill(undefined));
+		}
+		// The repeated key's last entry, and the other
+		expect(looks).toHaveBeenCalledTimes(2);
+	} finally {
+		looks.mockRestore();
+		handlers.onDidCloseTextDocument({ textDocument });
+	}
+});
+
 test('a batch of watched bibliographies schedules one check for an unpaired manuscript', async () => {
 	const source = '---\nbibliography: new.bib\n---\n\nSee [@missing].';
 	doc = TextDocument.create(uri, 'markdown', 1, source);
