@@ -289,9 +289,9 @@ export function previewCitations(
     }
     return scanned;
   };
-  // The engine, which reads the style and holds every entry, made when a
-  // citation of an entry first needs it: a document that cites none, as one
-  // whose only @ is an email address's, makes none
+  // The engine, which reads the style, made when a citation of an entry first
+  // needs it: a document that cites none, as one whose only @ is an email
+  // address's, makes none
   let engine: CiteprocEngine | undefined;
   let engineMade = false;
   const makeEngine = (): CiteprocEngine | undefined => {

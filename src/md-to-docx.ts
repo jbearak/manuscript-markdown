@@ -544,9 +544,8 @@ export interface MdToDocxOptions {
    *  `value-strict: true` does (the CLI's --strict) */
   strictValues?: boolean;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
-   *  only laid out, so it isn't compressed, and has no copy of the .bib file.
-   *  For a web page, which takes this export's warnings and `entries`, there
-   *  is none: `docx` is empty. */
+   *  only laid out, so it isn't compressed. For a web page, which takes this
+   *  export's warnings and `entries`, there is none: `docx` is empty. */
   format?: 'docx' | 'pdf' | 'html';
 }
 
@@ -6279,7 +6278,7 @@ export async function convertMdToDocx(
     pushAll(customProps, bibKeyOrderProps(bibEntries));
     // The bibliography's text only where it's one: the frontmatter can name
     // any file, whose text would go to whoever gets the .docx
-    pushAll(customProps, bibDataProps(format === 'docx' && bibEntries && bibEntries.size > 0 ? options?.bibtex : undefined));
+    pushAll(customProps, bibDataProps(bibEntries && bibEntries.size > 0 ? options?.bibtex : undefined));
     pushAll(customProps, bibliographyPathProps(frontmatter));
     // The template's properties its copied headers' and footers' fields show,
     // after export's own, which keep their pids
