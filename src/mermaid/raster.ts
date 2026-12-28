@@ -1,6 +1,7 @@
 // A diagram's scene as a PNG: the picture Word shows where it can't show
 // the SVG beside it (Word before 2016 and other readers of .docx), as Word
-// itself keeps a PNG with each SVG it holds.
+// itself keeps a PNG with each SVG it holds. PDF export has one drawn only
+// where it can't draw the SVG whole (see latePictures in md-to-docx.ts).
 //
 // Shapes are filled as polygons by nonzero winding, a scanline at a time
 // with four sub-scanlines a pixel and exact coverage across, so edges are
