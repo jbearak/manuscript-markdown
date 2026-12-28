@@ -120,16 +120,11 @@ function withDefinitions(text: string, links = false): (string | Definition)[] {
   return parts;
 }
 
-// A character for each definition, from a plane no script or font uses
-const FIRST_PLACE = 0x100000;
-
-/** How the author's text takes the coauthor's changes, which import writes
- *  its own way, as it does a list or a wrapped line, the way that keeps most
- *  of the text first: word by word, or where that doesn't read as the
- *  coauthor's does, line by line */
-const MERGES = [theirWords, theirLines].map(clash => (was: readonly string[], mine: readonly string[], theirs: readonly string[]) => mergeLines(was, mine, theirs, clash)!);
-MERGES.unshift((was, mine, theirs) => [...theirWords(was, mine, theirs)!]);
-type Merge = (typeof MERGES)[number];
+/** How the author's text can take the coauthor's changes, which import writes
+ *  its own way, as it does a list or a wrapped line: by the words of the
+ *  whole text, by those of the lines both changed, or by the lines */
+type Merge = (was: readonly string[], mine: readonly string[], theirs: readonly string[]) => readonly string[];
+const MERGES: Merge[] = [(...texts) => theirWords(...texts)!, ...[theirWords, theirLines].map((clash): Merge => (...texts) => mergeLines(...texts, clash)!)];
 
 /** `mine`, the author's text, with what `theirs` changed of `untouched`, both
  *  as import writes them, which puts the notes' definitions after the text,
@@ -138,8 +133,11 @@ type Merge = (typeof MERGES)[number];
  *  places. One new in `theirs`, or whose place is in what the coauthor
  *  deleted, goes last. */
 function withChanges(untouched: string, mine: string, theirs: string, merge: Merge): string {
-  const places: Definition[] = [];
-  const here = withDefinitions(mine, true).map(part => typeof part === 'string' ? part : String.fromCodePoint(FIRST_PLACE + places.push(part) - 1));
+  // Each has a character that's in neither text for its place
+  const places: Definition[] = [], isPlace = (char: string) => char.codePointAt(0)! >= first;
+  let first = 0x100000;
+  for (const [char] of (mine + theirs).matchAll(/[\u{100000}-\u{10FFFF}]/gu)) first = Math.max(first, char.codePointAt(0)! + 1);
+  const here = withDefinitions(mine, true).map(part => typeof part === 'string' ? part : String.fromCodePoint(first + places.push(part) - 1));
   const [was, there] = [untouched, theirs].map(text => {
     const lines: string[] = [], notes = new Map<string, Definition>();
     for (const part of withDefinitions(text)) if (typeof part === 'string') lines.push(part); else notes.set(part.label!, part);
@@ -156,9 +154,10 @@ function withChanges(untouched: string, mine: string, theirs: string, merge: Mer
   };
   const lines: string[] = [];
   for (const line of merge(was.lines, here, there.lines)) {
-    const text = line.replace(/[\u{100000}-\u{10FFFD}]/gu, '');
-    if (text || !line) lines.push(text);
-    if (text !== line) for (const place of line) for (const own of places[place.codePointAt(0)! - FIRST_PLACE] ? linesOf(places[place.codePointAt(0)! - FIRST_PLACE]) : []) lines.push(own);
+    const found = /[\u{100000}-\u{10FFFF}]/u.test(line) ? [...line].filter(isPlace) : [];
+    const text = found.length ? [...line].filter(char => !isPlace(char)).join('') : line;
+    if (text || !found.length) lines.push(text);
+    for (const place of found) for (const own of linesOf(places[place.codePointAt(0)! - first])) lines.push(own);
   }
   const last = [...[...left].map(linesOf), ...[...there.notes.values()].map(note => note.lines)].filter(own => own.length);
   if (last.length) {
@@ -225,18 +224,19 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   // Each changed file with the changes in it, its YAML and the rest as they were
   const merged = new Map([...then].filter(([file]) => theirs.has(file)));
   const edited = [...theirs].filter(([file, text]) => untouched.get(file) !== text).map(([file]) => file);
-  // The author's text but for the words that changed, or where those don't
-  // read there as they do in the coauthor's file, for the lines: import
-  // writes a list or a comment its own way
-  let left = edited.filter(file => then.has(file));
-  for (const merge of MERGES) {
-    if (!left.length) break;
-    for (const file of left) {
-      const [head, body] = file === name ? ['', then.get(file)!] : withoutFrontmatter(then.get(file)!);
-      merged.set(file, head + withChanges(untouched.get(file)!, body, theirs.get(file)!, merge));
-    }
+  // The ways to put them in, the one that keeps most of the author's lines
+  // first, until one reads there as it does in the coauthor's file
+  const ways = new Map(edited.filter(file => then.has(file)).map(file => {
+    const [head, body] = file === name ? ['', then.get(file)!] : withoutFrontmatter(then.get(file)!), lines = body.split('\n');
+    const texts = [...new Set(MERGES.map(merge => withChanges(untouched.get(file) ?? '', body, theirs.get(file)!, merge)))];
+    const kept = new Map(texts.map(text => [text, matchLines(lines, text.split('\n')).filter(at => at >= 0).length]));
+    return [file, texts.sort((a, b) => kept.get(b)! - kept.get(a)!).map(text => head + text)];
+  }));
+  while ([...ways.values()].some(texts => texts.length)) {
+    const tried = [...ways].filter(([, texts]) => texts.length);
+    for (const [file, texts] of tried) merged.set(file, texts.shift()!);
     const check = textsOf(await imported(new Map([...base, ...merged]), credits));
-    left = left.filter(file => check.get(file) !== theirs.get(file));
+    for (const [file] of tried) if (check.get(file) === theirs.get(file)) ways.delete(file);
   }
 
   const into: IntoPaper = {
@@ -257,7 +257,7 @@ export async function importIntoPaper(docx: Uint8Array, host: PaperHost): Promis
   // What the author named since, which would mean the coauthor's of that name
   const before = namesIn(then.values()), since = namesIn([...current, ...now.values()]);
   for (const file of edited) {
-    const mine = now.get(file), was = then.get(file), isMerged = was !== undefined && !left.includes(file);
+    const mine = now.get(file), was = then.get(file), isMerged = was !== undefined && !ways.has(file);
     const text = isMerged ? merged.get(file)! : theirs.get(file)!, isNamedTwice = [...namesIn([text])].some(id => since.has(id) && !before.has(id));
     if (mine === undefined) {
       // A second copy of one the paper has twice, or one no longer there
