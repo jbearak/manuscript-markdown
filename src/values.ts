@@ -20,6 +20,7 @@ import { ESTIMATE_DIGITS, fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
 import { pushAll } from './arrays';
+import { LruCache } from './lru-cache';
 import { yamlScalar } from './yaml-scalar';
 import { READ_MISSING, READ_NUMBER, READ_OTHER, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import { samePlainText, TableFiles, type TableSource } from './table-meet';
@@ -31,6 +32,7 @@ import { normalizeNewlines } from './newlines';
 import { embedOptionStart, MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
 import { isRds, needsR, rdsJsonOf } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
+import type { DatedFile } from './git-times';
 import { inPapers } from './project-files';
 import type { ValueShortcode } from './inline-syntax';
 import type { HtmlTableCellSource } from './html-table-parser';
@@ -152,6 +154,9 @@ export interface ValueSet {
    *  path (see levelKey), for {level} of its cells, which have no row to
    *  carry it */
   levels?: Map<string, string | undefined>;
+  /** What it was read from, where readValues was given `open` sets, and
+   *  the set itself, which a section's own has its paper's of */
+  read?: SetRead & { set: ValueSet };
 }
 
 /** A file frontmatter lists, with its options: `prefix=`, and
@@ -361,8 +366,8 @@ function valueSettings(markdown: string): { name: string; line: number; text: st
 /** The values of a section, `markdown`, whose `values:` names `paper`: those
  *  the paper itself reads, in its format. What the section sets beside that
  *  is ignored, with a warning, but value-strict, which either may turn on. */
-function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: string, resolver: EmbedResolver, uses: boolean): ValueSet {
-  const given = paper.text === undefined ? readValuesUncached('', undefined, undefined, []) : readValues(paper.text, paper.path, inPapers(resolver, documentPath), uses);
+function valuesOfPaper(markdown: string, paper: PaperOfSection, documentPath: string, resolver: EmbedResolver, uses: boolean, open?: readonly ValueSet[]): ValueSet {
+  const given = paper.text === undefined ? readValuesUncached('', undefined, undefined, []) : readValues(paper.text, paper.path, inPapers(resolver, documentPath), uses, open);
   const issues: ValueIssue[] = [];
   const { file, others } = paper;
   const tell = (message: string, line = file.line) => { if (!issues.some(issue => issue.message === message && issue.line === line)) issues.push({ line, message }); };
@@ -417,7 +422,17 @@ function sameRead(a: Uint8Array | null | string, b: Uint8Array | null | string):
   return a === b || a instanceof Uint8Array && b instanceof Uint8Array && sameBytes(a, b);
 }
 
-let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedResolver; paths: string[]; bytes: (Uint8Array | null | string)[]; times: (number | undefined)[]; set: ValueSet; at: number } | undefined;
+/** What a set is read from, by which one read before is given again */
+interface SetRead { frontmatter: string; documentPath?: string; paths: string[]; bytes: (Uint8Array | null | string)[]; times: (number | undefined)[] }
+
+function sameSetRead(a: SetRead, b: SetRead): boolean {
+  return a.frontmatter === b.frontmatter && a.documentPath === b.documentPath
+    && a.paths.length === b.paths.length && a.paths.every((path, i) => path === b.paths[i])
+    && a.bytes.length === b.bytes.length && a.bytes.every((bytes, i) => sameRead(bytes, b.bytes[i]))
+    && a.times.length === b.times.length && a.times.every((time, i) => time === b.times[i]);
+}
+
+let lastRead: SetRead & { resolver?: EmbedResolver; set: ValueSet; at: number } | undefined;
 
 /** The values of the files `markdown`'s frontmatter lists, read with
  *  `resolver` relative to `documentPath`. Of two files, or two places in
@@ -428,11 +443,13 @@ let lastRead: { frontmatter: string; documentPath?: string; resolver?: EmbedReso
  *  `markdown` isn't all the text that may hold one, as a paper's sections
  *  or a .docx's fields, decides whether a Quarto project's _variables.yml
  *  is looked for. Where `values:` names a Markdown file, the set is that
- *  paper's (see valuesOfPaper). */
-export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, uses = usesVar(markdown)): ValueSet {
+ *  paper's (see valuesOfPaper). `open`, the sets of the documents open in
+ *  the editor, are what's given again in place of the last read, so the
+ *  sections of one paper share its set, and none outlives its documents. */
+export function readValues(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, uses = usesVar(markdown), open?: readonly ValueSet[]): ValueSet {
   const paper = documentPath && resolver && paperOf(markdown, documentPath, resolver);
   if (paper) {
-    const set = valuesOfPaper(markdown, paper, documentPath, resolver, uses);
+    const set = valuesOfPaper(markdown, paper, documentPath, resolver, uses, open);
     noteDependencies(documentPath, set);
     return set;
   }
@@ -448,6 +465,8 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   let reads: ValueFileRead[] | undefined;
   // The times its files' from= files changed, which a stale warning reads
   let times: (number | undefined)[] = [];
+  // Whether one is later than its values file's, so the stale check asks git
+  let asksGit = false;
   if (documentPath && resolver) {
     reads = files.map(file => {
       const absolute = resolver.resolveRelative(documentPath, file.path);
@@ -462,7 +481,12 @@ export function readValues(markdown: string, documentPath: string | undefined, r
         const absolute = resolver.resolveRelative(documentPath, relative);
         return isForeignNetworkPath(absolute, documentPath) ? undefined : resolver.modifiedTime?.(absolute);
       };
-      times = files.flatMap(file => file.from ? [file.path, ...file.from] : []).map(time);
+      times = files.flatMap(file => {
+        if (!file.from) return [];
+        const [written, ...changed] = [file.path, ...file.from].map(time);
+        asksGit ||= written !== undefined && changed.some(at => at !== undefined && at > written);
+        return [written, ...changed];
+      });
     } catch {
       bytes = undefined;
     }
@@ -470,22 +494,27 @@ export function readValues(markdown: string, documentPath: string | undefined, r
   // The files read, by their paths, as Quarto's _variables.yml in place of
   // a _variables.yaml of the same bytes, whose warnings name it
   const paths = files.map(file => file.path);
-  if (bytes && lastRead && lastRead.frontmatter === frontmatter && lastRead.documentPath === documentPath && lastRead.resolver?.readFile === resolver?.readFile
-    && lastRead.paths.length === paths.length && lastRead.paths.every((path, i) => path === paths[i])
-    && lastRead.bytes.length === bytes.length && lastRead.bytes.every((b, i) => sameRead(b, bytes![i]))
-    && lastRead.times.length === times.length && lastRead.times.every((t, i) => t === times[i])
+  const read = bytes && { frontmatter, documentPath, paths, bytes, times };
+  let again: ValueSet | undefined;
+  // Not where git is asked, whose answer another document's set may have
+  // from before a commit, which changes no time
+  if (read && open) again = asksGit ? undefined : open.find(set => set.read && sameSetRead(set.read, read))?.read!.set;
+  else if (read && lastRead && lastRead.resolver?.readFile === resolver?.readFile && sameSetRead(lastRead, read)
     // A stale file may since be committed, which changes no time, so
     // it's read again after as long as git's answers are kept
-    && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) {
-    noteDependencies(documentPath, lastRead.set);
-    return lastRead.set;
+    && (!lastRead.set.stale.size || Date.now() - lastRead.at < 10_000)) again = lastRead.set;
+  if (again) {
+    noteDependencies(documentPath, again);
+    return again;
   }
-  const set = readValuesUncached(markdown, documentPath, resolver, files, reads);
+  const set = readValuesUncached(markdown, documentPath, resolver, files, reads, !!open);
   // One that can't be kept, or has no files to keep, as text with no
   // frontmatter export reads between a document's two reads, leaves the
   // last one kept; but not the document's own, whose values it no longer
   // lists, so a large set isn't kept for nothing
-  if (bytes?.length) lastRead = { frontmatter, documentPath, resolver, paths, bytes, times, set, at: Date.now() };
+  if (open) {
+    if (read?.bytes.length) set.read = { ...read, set };
+  } else if (read?.bytes.length) lastRead = { ...read, resolver, set, at: Date.now() };
   else if (documentPath !== undefined && lastRead?.documentPath === documentPath) lastRead = undefined;
   noteDependencies(documentPath, set);
   return set;
@@ -514,15 +543,6 @@ export const FROM_FILE = new RegExp('\\.(?:' + FROM_EXTENSIONS.join('|') + ')$',
 export function readsDependency(path: string): boolean {
   for (const dependencies of readDependencies.values()) if (dependencies.includes(path)) return true;
   return false;
-}
-
-/** Where git committed both the values file `file`, its time `written`,
- *  and its script `script`, its time `changed`, unchanged since, whether
- *  the script's commit is the later; else undefined, and their times decide */
-function committedLater(resolver: EmbedResolver, file: string, written: number, script: string, changed: number): boolean | undefined {
-  const fileCommit = resolver.committedTime?.(file, written);
-  const scriptCommit = fileCommit === undefined ? undefined : resolver.committedTime?.(script, changed);
-  return fileCommit !== undefined && scriptCommit !== undefined ? scriptCommit > fileCommit : undefined;
 }
 
 /** Each document's from= files, as its last read found them, so a change
@@ -566,7 +586,7 @@ function quartoVariables(documentPath: string, resolver: EmbedResolver): ValueFi
   return [];
 }
 
-function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[], prefetched?: ValueFileRead[]): ValueSet {
+function readValuesUncached(markdown: string, documentPath: string | undefined, resolver: EmbedResolver | undefined, files: ValueFile[], prefetched?: ValueFileRead[], shared = false): ValueSet {
   // Retain the reader's index. Only a format needs a field's parent,
   // so avoid copying every field into another map when loading large files.
   const loaded: { read: Pick<FlatValues, 'values' | 'lists' | 'rows'>; prefix: string; file: string; digits?: FileDigits }[] = [];
@@ -675,6 +695,9 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     set.values.set(key, field.value);
     set.sources.set(key, source);
   };
+  // Each file older than one its from= names, with its warning and that
+  // warning's places, as git is asked about them all at once, after the last
+  const older: OlderFile[] = [];
   for (const [index, file] of files.entries()) {
     const absolute = resolver.resolveRelative(documentPath, file.path);
     set.files.push(absolute);
@@ -744,7 +767,7 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     }
     let read: FlatValues | { error: string };
     try {
-      read = reader.read(bytes, headerRow);
+      read = reader.read(bytes, headerRow, shared ? file.prefix ?? '' : undefined);
     } catch (error) {
       // As the embed reader's limit on a table's cells
       read = { error: (error as Error).message };
@@ -771,15 +794,13 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
         set.dependencies.push(dependency);
         const changed = resolver.modifiedTime(dependency);
         if (changed === undefined) issue(file.path + ': from=' + from + ' isn\'t a file it can find.');
-        // Both committed unchanged, as a fresh clone's, whose file times are
-        // the checkout's: their commits' order decides
-        // Commits only clear what the times say: a rerun that writes the same
-        // bytes commits nothing, so a commit order alone could warn forever
-        else if (written !== undefined && changed > written && !set.stale.has(absolute) && committedLater(resolver, absolute, written, dependency, changed) !== false) {
-          const message = file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
-          set.stale.set(absolute, message);
-          issue(message);
-        }
+        else if (written !== undefined && changed > written) older.push({
+          files: [{ path: absolute, modified: written }, { path: dependency, modified: changed }],
+          line: file.line,
+          message: file.path + ' is older than ' + from + ', which changed after it was written, so its values may be out of date. Rerun the analysis.',
+          issueAt: set.issues.length,
+          warningAt: set.warnings.length,
+        });
       }
     }
     if (!!file.lo !== !!file.hi) {
@@ -1123,7 +1144,32 @@ function readValuesUncached(markdown: string, documentPath: string | undefined, 
     if (read.cells) cellFiles.push({ cells: read.cells, prefix, file: absolute, path: file.path, digits });
   }
   for (const add of later) add();
+  if (older.length) warnStale(set, older, resolver.committedLater?.(older.map(({ files }) => files)));
   return set;
+}
+
+/** A values file older than one its from= names, in that order, each with its
+ *  time, with its warning and where among a set's others it goes */
+interface OlderFile { files: [DatedFile, DatedFile]; line: number; message: string; issueAt: number; warningAt: number }
+
+/**
+ * Puts into `set` the warning of each file of `older`, a file's first alone,
+ * but those `later` has as false: git committed both unchanged, as in a fresh
+ * clone, whose file times are the checkout's, and the values file last.
+ * Commits only clear what the times say: a rerun that writes the same bytes
+ * commits nothing, so a commit order alone could warn forever.
+ */
+function warnStale(set: ValueSet, older: OlderFile[], later: (boolean | undefined)[] | undefined): void {
+  const stale = older.filter(({ files: [{ path }], message }, i) => {
+    if (later?.[i] === false || set.stale.has(path)) return false;
+    set.stale.set(path, message);
+    return true;
+  });
+  // The last first, so each one's place is still where it was
+  for (const { line, message, issueAt, warningAt } of stale.reverse()) {
+    set.issues.splice(issueAt, 0, { line, message });
+    set.warnings.splice(warningAt, 0, message);
+  }
 }
 
 const DECIMAL_MARKS: Record<string, string> = { point: '.', comma: ',', midpoint: '\u00b7' };
@@ -1202,8 +1248,10 @@ export function formattedNumber(text: string, format: ValueFormat): string {
 }
 
 /** A values file's reader, of its bytes, and a table's row of column
- *  names, from 0, where the file is a table (`table`) and it's given */
-interface ValueReader { name: string; table?: boolean; read: (bytes: Uint8Array, headerRow?: number) => FlatValues | { error: string } }
+ *  names, from 0, where the file is a table (`table`) and it's given; and
+ *  its prefix=, or '', where other documents may share what's read (see
+ *  cachedTree) */
+interface ValueReader { name: string; table?: boolean; read: (bytes: Uint8Array, headerRow?: number, prefix?: string) => FlatValues | { error: string } }
 
 const decoded = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
@@ -1222,17 +1270,40 @@ function cachedTable(bytes: Uint8Array, delimiter: ',' | '\t', headerRow?: numbe
   return result;
 }
 
+/** A JSON or YAML file's values, by its bytes, as cachedTable keeps a
+ *  table's, but only for documents open together, whose bytes go as they
+ *  close, and where they're read lazily, as an eager read takes some 1.5 KB
+ *  a value. By its prefix= too, as its tree holds what a key was last found
+ *  to give (see TapeTree), which one file listed under two prefixes,
+ *  compared with itself, would lose; but only its last two, as each letter
+ *  of a prefix= is another one as it's typed. */
+const treeCache = new WeakMap<Uint8Array, LruCache<string, FlatValues>>();
+
+function cachedTree(bytes: Uint8Array, kind: 'json' | 'yaml', prefix?: string): FlatValues | { error: string } {
+  const flatten = kind === 'json' ? flattenJson : flattenYaml;
+  if (prefix === undefined || !lazyTables) return flatten(decoded(bytes));
+  const key = kind + ' ' + prefix;
+  let byKey = treeCache.get(bytes);
+  const cached = byKey?.get(key);
+  if (cached) return cached;
+  const result = flatten(decoded(bytes));
+  if ('error' in result || !result.lazy) return result;
+  if (!byKey) treeCache.set(bytes, byKey = new LruCache(2));
+  byKey.set(key, result);
+  return result;
+}
+
 /** The reader of a values file, by its extension */
 function valueReaderFor(path: string): ValueReader | undefined {
   const extension = /\.([^./\\]+)$/.exec(path)?.[1].toLowerCase();
-  if (extension === 'json') return { name: 'JSON', read: bytes => flattenJson(decoded(bytes)) };
-  if (extension === 'yaml' || extension === 'yml') return { name: 'YAML', read: bytes => flattenYaml(decoded(bytes)) };
+  if (extension === 'json') return { name: 'JSON', read: (bytes, _, prefix) => cachedTree(bytes, 'json', prefix) };
+  if (extension === 'yaml' || extension === 'yml') return { name: 'YAML', read: (bytes, _, prefix) => cachedTree(bytes, 'yaml', prefix) };
   if (extension === 'csv') return { name: 'CSV', table: true, read: (bytes, headerRow) => cachedTable(bytes, ',', headerRow) };
   if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', table: true, read: (bytes, headerRow) => cachedTable(bytes, '\t', headerRow) };
   if (extension === 'xlsx') return { name: 'Excel', table: true, read: flattenWorkbook };
   if (extension === 'dta') return { name: 'Stata', table: true, read: flattenDta };
   // As the JSON of it (see readListed)
-  if (extension === 'rds') return { name: 'R data', read: bytes => flattenJson(decoded(bytes)) };
+  if (extension === 'rds') return { name: 'R data', read: (bytes, _, prefix) => cachedTree(bytes, 'json', prefix) };
   return undefined;
 }
 
@@ -3077,18 +3148,18 @@ function missingHint(set: ValueSet, key: string): string {
 }
 
 /** The most keys a missing key's nearest is looked for among, its set's
- *  first, kept with the set, so a document's every missing key, of a
- *  large table's, looks through the same few, not each through the
- *  table's every key */
+ *  first, kept with the set's values, which a paper's sections share, so
+ *  a document's every missing key, of a large table's, looks through the
+ *  same few, not each through the table's every key */
 const MAX_NEAR_KEYS = 50_000;
-const nearKeysOf = new WeakMap<ValueSet, string[]>();
+const nearKeysOf = new WeakMap<ValueSet['values'], string[]>();
 
 function nearKeys(set: ValueSet): string[] {
-  let keys = nearKeysOf.get(set);
+  let keys = nearKeysOf.get(set.values);
   if (!keys) {
     keys = [];
     for (const key of set.values.keys()) if (keys.push(key) >= MAX_NEAR_KEYS) break;
-    nearKeysOf.set(set, keys);
+    nearKeysOf.set(set.values, keys);
   }
   return keys;
 }

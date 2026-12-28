@@ -16,7 +16,8 @@ import { mermaidRenderer } from './mermaid/load';
 import { convertMdToHtml } from './html-export';
 import { documentPathWithSource, manuscriptMarkdownPlugin, type ManuscriptMarkdownIt, type PreviewMarkup } from './preview/manuscript-markdown-plugin';
 import { getRevealLabel } from './lsp/citekey-language';
-import { clearPreviewCitationCaches, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
+import { attachmentChecks } from './preview/attachment-checks';
+import { previewCitationFileChanged, type BibliographyAction, type PreviewBibliographyActions } from './preview/preview-citations';
 import { PREVIEW_MARKUP_VIEWS, parsePreviewMarkup, previewMarkupPickItems } from './preview-markup';
 import { WordCountController } from './wordcount';
 import { focusGroupCommand, isMarkdownPreviewViewType, isStaticPreviewViewType, labelNamesStaticPreviewFile, pollFor, previewKeepsRefresh, previewLabelNamesFile } from './preview-source';
@@ -36,7 +37,7 @@ import { createEmbedFileCache } from './embed-file-cache';
 import { NamedFiles } from './named-files';
 import { ADD_TO_WORKSPACE, localFolders, projectFiles } from './project-files';
 import { markdownFileOutput } from './markdown-embed-import';
-import { BUNDLED_STYLE_LABELS, forgetStyleFiles } from './csl-loader';
+import { BUNDLED_STYLE_LABELS, DownloadTimeoutError, forgetStyleFiles } from './csl-loader';
 import { shouldAutoTriggerLspSuggest, endsWithCitationSeparator } from './lsp/auto-suggest';
 import { WORKSPACE_BIB_FILES_CHANGED_NOTIFICATION, WORKSPACE_BIB_FILES_REQUEST } from './lsp/bib-workspace-symbols';
 import {
@@ -56,6 +57,7 @@ import {
 	setDefaultHighlightColor,
 	getDefaultHighlightColor,
 } from './highlight-colors';
+import { SentDecorations } from './sent-decorations';
 import { setDefaultColorScheme } from './alert-colors';
 import { documentCodeRegions } from './lsp/notes-as-text';
 import {
@@ -1235,64 +1237,50 @@ export function activate(context: vscode.ExtensionContext) {
 	});
 	context.subscriptions.push(revisionHeaderDecType);
 
-	function updateHighlightDecorations(editor: vscode.TextEditor) {
+	const sentDecorations = new SentDecorations<vscode.TextEditor, vscode.TextEditorDecorationType>(
+		(editor, type, ranges) => editor.setDecorations(type, ranges.map(r => new vscode.Range(
+			editor.document.positionAt(r.start), editor.document.positionAt(r.end)))),
+		// VS Code's own, which does nothing: it takes what it's sent in order,
+		// so its answer comes once it has the decorations sent before it
+		() => vscode.commands.executeCommand('noop'),
+	);
+
+	function updateHighlightDecorations(editor: vscode.TextEditor, afterEdit = false) {
 		if (!isMarkdownLanguageId(editor.document.languageId)) { return; }
 		const text = editor.document.getText();
-		const defaultColor = getDefaultHighlightColor();
-		const all = editorDecorations(text, defaultColor, documentCodeRegions(text));
-
-		// Clear all decoration types, then set those with ranges
-		for (const [key, decType] of decorationTypes) {
-			const ranges = all.highlights.get(key);
-			if (ranges && ranges.length > 0) {
-				editor.setDecorations(decType, ranges.map(r => new vscode.Range(
-					editor.document.positionAt(r.start),
-					editor.document.positionAt(r.end)
-				)));
-			} else {
-				editor.setDecorations(decType, []);
-			}
-		}
-
-		// Apply comment decorations
-		if (all.comments.length > 0) {
-			editor.setDecorations(commentDecType, all.comments.map(r => new vscode.Range(
-				editor.document.positionAt(r.start),
-				editor.document.positionAt(r.end)
-			)));
-		} else {
-			editor.setDecorations(commentDecType, []);
-		}
-
-		// Apply addition/deletion content decorations
-		const toRanges = (arr: Array<{ start: number; end: number }>) =>
-			arr.map(r => new vscode.Range(editor.document.positionAt(r.start), editor.document.positionAt(r.end)));
-
-		editor.setDecorations(additionDecType, toRanges(all.additions));
-		editor.setDecorations(deletionDecType, toRanges(all.deletions));
-
-		// Apply typed delimiter decorations
-		editor.setDecorations(additionDelimiterDecType, toRanges(all.additionDelimiters));
-		editor.setDecorations(deletionDelimiterDecType, toRanges(all.deletionDelimiters));
-		editor.setDecorations(substitutionDelimiterDecType, toRanges(all.substitutionDelimiters));
-
-		// Apply substitution old/new text decorations
-		editor.setDecorations(substitutionOldDecType, toRanges(all.substitutionOld));
-		editor.setDecorations(substitutionNewDecType, toRanges(all.substitutionNew));
-		editor.setDecorations(revisionHeaderDecType, toRanges(all.revisionHeaders));
-
-		// Apply highlight/comment delimiter background decorations
-		editor.setDecorations(highlightDelimiterDecType, toRanges(all.highlightDelimiters));
-		editor.setDecorations(commentDelimiterDecType, toRanges(all.commentDelimiters));
+		const all = editorDecorations(text, getDefaultHighlightColor(), documentCodeRegions(text));
+		// Every type, those without ranges too, whose old ones must go
+		sentDecorations.update(editor, [
+			...Array.from(decorationTypes, ([key, type]) => [type, all.highlights.get(key) ?? []] as const),
+			[commentDecType, all.comments],
+			[additionDecType, all.additions],
+			[deletionDecType, all.deletions],
+			[additionDelimiterDecType, all.additionDelimiters],
+			[deletionDelimiterDecType, all.deletionDelimiters],
+			[substitutionDelimiterDecType, all.substitutionDelimiters],
+			[substitutionOldDecType, all.substitutionOld],
+			[substitutionNewDecType, all.substitutionNew],
+			[revisionHeaderDecType, all.revisionHeaders],
+			[highlightDelimiterDecType, all.highlightDelimiters],
+			[commentDelimiterDecType, all.commentDelimiters],
+		], afterEdit);
 	}
 	let highlightDecorationUpdateTimer: ReturnType<typeof setTimeout> | undefined;
+	let highlightDecorationUpdateEditor: vscode.TextEditor | undefined;
 	function scheduleHighlightDecorationsUpdate(editor: vscode.TextEditor) {
 		if (highlightDecorationUpdateTimer) {
 			clearTimeout(highlightDecorationUpdateTimer);
+			// It was for another paper, just left, whose last edit would otherwise stay
+			// uncolored. Not for this one in another editor, which would keep the
+			// colors of this edit though the next takes them away
+			const left = highlightDecorationUpdateEditor;
+			if (left && left.document !== editor.document) updateHighlightDecorations(left, true);
 		}
+		highlightDecorationUpdateEditor = editor;
 		highlightDecorationUpdateTimer = setTimeout(() => {
 			highlightDecorationUpdateTimer = undefined;
-			updateHighlightDecorations(editor);
+			if (sentDecorations.busy) { scheduleHighlightDecorationsUpdate(editor); return; }
+			updateHighlightDecorations(editor, true);
 		}, 150);
 	}
 	function shouldTriggerLspSuggest(editor: vscode.TextEditor, event: vscode.TextDocumentChangeEvent): boolean {
@@ -1364,6 +1352,7 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}),
 		vscode.workspace.onDidChangeTextDocument(e => {
+			sentDecorations.edited(e.document, e.contentChanges);
 			const editor = vscode.window.activeTextEditor;
 			if (editor && e.document === editor.document) {
 				// Not for a change of the document's state alone, as a save's, which changes no text
@@ -1412,6 +1401,7 @@ export function activate(context: vscode.ExtensionContext) {
 		{ dispose: () => { if (sectionRefresh) clearTimeout(sectionRefresh); } },
 	);
 
+	const attachmentThere = attachmentChecks(() => void vscode.commands.executeCommand('markdown.preview.refresh'));
 	// The documents previews show, by their paths: many a folder has a README.md
 	const papers = new NamedFiles();
 	const keepsRefresh = previewKeepsRefresh(vscode.version);
@@ -1443,7 +1433,10 @@ export function activate(context: vscode.ExtensionContext) {
 			namedFiles.changed(path);
 			embedFiles.invalidate(path);
 		}
-		if ([file, ...shown].some(path => CITATION_FILE_RE.test(path))) clearPreviewCitationCaches();
+		for (const path of [file, ...shown]) {
+			attachmentThere.lookAgain(path);
+			if (CITATION_FILE_RE.test(path)) previewCitationFileChanged(path);
+		}
 		void vscode.commands.executeCommand('markdown.preview.refresh');
 	};
 	for (const watcher of [
@@ -1478,6 +1471,7 @@ export function activate(context: vscode.ExtensionContext) {
 				bibliographyActions: previewBibliographyActions(context.extension.id),
 				// Not an attachment of a kind nothing here watches, as a PDF
 				onFile: (file, docPath) => { if (SHOWN_FILE_RE.test(file)) namedFiles.add(file, docPath); },
+				attachmentThere,
 			};
 
 			// Set initial document path from active editor
@@ -2071,7 +2065,8 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 				'Skip'
 			);
 			return choice === 'Download';
-		}
+		},
+		styleDownloadHint: (_styleName, error) => error instanceof DownloadTimeoutError ? error.message : '',
 	});
 
 	const docxOutput = await resolveDocxOutputUri({
@@ -2085,7 +2080,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	// A PDF is the .docx Export to Word writes, laid out as pages. PDF export
 	// loads here, not at startup, for those who never export one: in the
 	// bundle it's out/pdf.js (see esbuild.mjs).
-	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx) : undefined;
+	const pdf = format === 'pdf' ? await (require('./pdf-export') as typeof import('./pdf-export')).convertDocxToPdf(result.docx, result.latePictures) : undefined;
 	// A web page is what the preview shows, made after the .docx, whose export
 	// downloads the CSL style, and whose warnings are the page's too
 	const page = format === 'html' ? convertMdToHtml(input.markdown, {

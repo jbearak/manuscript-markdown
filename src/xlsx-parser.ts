@@ -132,14 +132,17 @@ export function workbookNames(book: Pick<XlsxWorkbook, 'names'> & { sheets: { na
     if (ref === null) throw new Error('Named range "' + range + '" must refer to a single cell or rectangular range');
     return ref;
   };
+  // Not `book` in what's returned, which the language server keeps, as
+  // that holds the whole file
+  const sheetCount = book.sheets.length;
   return {
-    sheetCount: book.sheets.length,
+    sheetCount,
     hasSheet: (sheet: string) => sheets.has(sheet.toLowerCase()),
     /** A sheet's place by its name, or by its number, from 1 */
     sheetAt: (sheet: string): number => {
       const index = sheetIndex(sheet);
       if (index === undefined) return namedSheet(sheet);
-      if (index > book.sheets.length) throw new Error('Sheet index ' + index + ' out of range (workbook has ' + book.sheets.length + ' sheets)');
+      if (index > sheetCount) throw new Error('Sheet index ' + index + ' out of range (workbook has ' + sheetCount + ' sheets)');
       return index - 1;
     },
     namedSheet,

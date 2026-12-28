@@ -21,8 +21,7 @@
     ".vscode-test",
     "src/test",
     "**/*.test.ts",
-    "src/export-output-symlink.isolated.ts",
-    "src/preview-reloads.isolated.ts",
+    "**/*.isolated.ts",
     "test",
     "scripts"
   ]

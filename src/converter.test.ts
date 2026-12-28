@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
-import { withoutHiddenStarts } from './test-helpers';
+import { stringCalls, withoutHiddenStarts } from './test-helpers';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
@@ -20451,6 +20451,30 @@ describe('convertDocx existingBibtex (post-processing merge)', () => {
     // New entries appended (jones and davis keys from Zotero regeneration)
     expect(result.bibtex).toContain('jones2019');
     expect(result.bibtex).toContain('davis2021');
+  });
+
+  // Which read the text five times, and decoded every field of every entry,
+  // each twice, in 6 s for a library of 20,000 entries
+  test('reads a library once, and decodes no more of a long one than of a short one', async () => {
+    const library = (entries: number) => Array.from({ length: entries }, (_, k) =>
+      '@article{key' + k + ',\n  title = {{Caf\\\'e ' + k + '}},\n  author = {M\\"uller, A},\n  year = {2020},\n  zotero-key = {K' + k + '},\n  zotero-uri = {http://zotero.org/users/1/items/K' + k + '}\n}').join('\n\n') + '\n';
+    const work = async (entries: number, beside: (bib: string) => string) => {
+      const bib = library(entries);
+      const existingBibtex = beside(bib);
+      const { docx } = await convertMdToDocx('Text [@key1; @key3].', { bibtex: bib });
+      let result: Awaited<ReturnType<typeof convertDocx>>;
+      const decoded = await stringCalls('normalize', () => true, async () => { result = await convertDocx(docx, 'authorYearTitle', { existingBibtex }); });
+      // Reading a .bib starts with a search for its first @
+      const read = await stringCalls('indexOf', (text, [searched, from]) => searched === '@' && from === 0 && text.length > bib.length / 2, () => convertDocx(docx, 'authorYearTitle', { existingBibtex }));
+      expect(result!.markdown).toContain('[@key1; @key3]');
+      expect(result!.bibtex).toBe(existingBibtex);
+      return { decoded, read };
+    };
+    const short = await work(5, bib => bib), long = await work(60, bib => bib);
+    expect(long).toEqual({ decoded: short.decoded, read: 1 });
+    // With one field more in each entry than when the document was exported,
+    // the two are read, and the merge of them, which is the one beside it
+    expect(await work(60, bib => bib.replace(/^ {2}zotero-uri = .*$/gm, '$&,\n  file = {a.pdf}'))).toEqual({ decoded: short.decoded, read: 2 });
   });
 });
 

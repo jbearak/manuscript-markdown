@@ -289,8 +289,13 @@ export class Layout {
         }
       }
       const svg = this.svgs.get(data);
-      const fallbackImage = fallback && (!svg || svg.unsupported.size) ? await this.embed(fallback.data, fallback.format) : undefined;
-      if (fallbackImage) { this.drawn.set(inline, { image: fallbackImage }); return; }
+      if (fallback && (!svg || svg.unsupported.size)) {
+        let image: PDFRef | undefined;
+        try {
+          image = await this.embed(fallback.data(), fallback.format);
+        } catch { /* one that can't be drawn: the SVG, as far as it can be */ }
+        if (image) { this.drawn.set(inline, { image }); return; }
+      }
       if (svg) {
         this.drawn.set(inline, { form: svg.form(inline.width, inline.height) });
         if (svg.unsupported.size) this.warnings.add('An SVG image' + named + ' has what the PDF doesn\'t draw (' + [...svg.unsupported].sort().join(', ') + '); the PDF leaves it out, or draws it approximately');

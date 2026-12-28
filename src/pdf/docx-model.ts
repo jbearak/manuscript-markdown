@@ -21,6 +21,7 @@ import { decodeXml } from '../template-sections';
 import { parseOrdered, nameOf, type XmlNode } from '../scoped-xml';
 import { MAX_STYLE_CHAIN, xmlNumberId, xmlOn, xmlTwips } from '../xml-elements';
 import { wordListCounter, type NumberingInstances, type WordListCounter } from '../word-list-counter';
+import type { MdToDocxResult } from '../md-to-docx';
 import { imageFormat, type ImageFormat } from './images';
 
 export type RGB = [number, number, number];
@@ -74,8 +75,9 @@ export type Inline =
   | { kind: 'text'; text: string; props: RunProps; change?: 'ins' | 'del' }
   | { kind: 'tab'; props: RunProps }
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
-  /** `fallback`: the PNG or JPEG Word keeps beside an SVG (asvg:svgBlip), drawn where the SVG can't be */
-  | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: ImageFormat; name?: string; fallback?: { data: Uint8Array; format: ImageFormat } }
+  /** `fallback`: the PNG or JPEG Word keeps beside an SVG (asvg:svgBlip), drawn where the SVG can't be.
+   *  Its `data` can take long, and throw (see readDocx), so call it only there */
+  | { kind: 'image'; width: number; height: number; data?: Uint8Array; format?: ImageFormat; name?: string; fallback?: { data: () => Uint8Array; format: ImageFormat } }
   | { kind: 'noteRef'; id: string; note: 'footnote' | 'endnote'; props: RunProps; mark?: boolean }
   | { kind: 'math'; node: XmlNode; props: RunProps }
   // decimal: a legacy page number block (w:pgNum), which shows the page
@@ -584,6 +586,8 @@ function computedField(instruction: string): 'PAGE' | 'NUMPAGES' | undefined {
   return name === 'PAGE' || name === 'NUMPAGES' ? name : undefined;
 }
 
+type LatePictures = MdToDocxResult['latePictures'];
+
 class Reader {
   private fields: FieldFrame[] = [];
   readonly count: WordListCounter;
@@ -595,6 +599,7 @@ class Reader {
     private media: Map<string, Uint8Array>,
     /** The relationships of the part being read: a drawing's r:embed is one of its own part's */
     private rels: Map<string, string>,
+    private latePictures?: LatePictures,
     count?: WordListCounter,
   ) {
     this.count = count ?? numbering.counter();
@@ -609,7 +614,7 @@ class Reader {
    *  too, but where `count` is shared, as Word counts a list's items
    *  across all the notes of a part */
   partBlocks(part: Part, node: XmlNode = part.node, count?: WordListCounter): Block[] {
-    return new Reader(this.styles, this.numbering, this.theme, this.media, part.rels, count).blocks(node);
+    return new Reader(this.styles, this.numbering, this.theme, this.media, part.rels, this.latePictures, count).blocks(node);
   }
 
   baseRun(): RunProps {
@@ -871,7 +876,8 @@ class Reader {
     const main = read(blip);
     const svg = svgBlip ? read(svgBlip) : undefined;
     const shown = svg?.format === 'svg' ? svg : main;
-    const fallback = shown !== main && main.data && main.format ? { data: main.data, format: main.format } : undefined;
+    const { data, format } = main;
+    const fallback = shown !== main && data && format ? { data: this.latePictures?.get(main.target!) ?? (() => data), format } : undefined;
     return { kind: 'image', width: cx / 12700, height: cy / 12700, data: shown.data, format: shown.format, name: shown.target?.slice(shown.target.lastIndexOf('/') + 1), fallback };
   }
 
@@ -1062,8 +1068,9 @@ function readFootnoteColumns(footnoteColumns: XmlNode | undefined, cols: XmlNode
   return Array.from({ length: n }, (_, i) => ({ x: i * (w + space), width: w }));
 }
 
-/** The document `docx` holds, read for layout */
-export async function readDocx(docx: Uint8Array): Promise<DocModel> {
+/** The document `docx` holds, read for layout. `latePictures`: the pictures it
+ *  holds empty, which export left for layout to ask for (see MdToDocxResult) */
+export async function readDocx(docx: Uint8Array, latePictures?: LatePictures): Promise<DocModel> {
   const zip = await JSZip.loadAsync(docx);
   // A part in the encoding it declares: a template's part may be UTF-16
   const text = async (name: string) => {
@@ -1109,7 +1116,7 @@ export async function readDocx(docx: Uint8Array): Promise<DocModel> {
   const settings = parse(await text('word/settings.xml'));
   const defaultTab = (num(attr(child(settings, 'defaultTabStop'), 'val')) ?? 720) / 20;
 
-  const reader = new Reader(styles, numbering, theme, media, rels);
+  const reader = new Reader(styles, numbering, theme, media, rels, latePictures);
   // One story per part, even when several relationships or sections
   // name it. Page numbers are filled in later, when the page is drawn.
   const partXml = new Map<string, Part>();

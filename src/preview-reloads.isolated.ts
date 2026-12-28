@@ -331,16 +331,25 @@ describe('renders again for a change', () => {
     expect(change('library.bib', '@misc{a, title = {Y}}')).toContain('is older');
   });
 
-  test('to a file a cited entry attaches, which its popup offers to open', () => {
+  test('to a file a cited entry attaches, which its popup offers to open', async () => {
+    // Each is looked for once a render has shown it, which refreshes the preview if it isn't as shown
+    const looked = async () => {
+      for (let n = 0; n < 200 && !refreshes; n++) await Bun.sleep(5);
+      expect(settle()).toBe(1);
+      return html[at('paper.md')].match(/not found/g) ?? [];
+    };
     write('paper.bib', '@misc{a, title = {T}, author = {Doe, Jane}, file = {Data:extra.csv:text/csv;Notes:sub/notes.md:text/markdown;Text:text.pdf:application/pdf}}');
     write('paper.md', 'As [@a] says.\n');
-    expect(preview('paper.md').match(/not found/g)).toHaveLength(3);
-    expect(change('extra.csv', 'h\n1\n', 'created')!.match(/not found/g)).toHaveLength(2);
-    expect(change('sub/notes.md', 'Notes.\n', 'created')!.match(/not found/g)).toHaveLength(1);
+    preview('paper.md');
+    expect(await looked()).toHaveLength(3);
+    expect(change('extra.csv', 'h\n1\n', 'created')).toBeDefined();
+    expect(await looked()).toHaveLength(2);
+    expect(change('sub/notes.md', 'Notes.\n', 'created')).toBeDefined();
+    expect(await looked()).toHaveLength(1);
     unlinkSync(at('extra.csv'));
     fire('deleted', 'extra.csv');
     settle();
-    expect(html[at('paper.md')].match(/not found/g)).toHaveLength(2);
+    expect(await looked()).toHaveLength(2);
   });
 
   named('to a folder told of alone, as it\'s moved or deleted', () => {

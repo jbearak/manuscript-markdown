@@ -45,6 +45,29 @@ const BUNDLED_LOCALES_DIR = resolveDir('csl-locales');
 const CSL_STYLES_URL = 'https://raw.githubusercontent.com/citation-style-language/styles-distribution/master/';
 const CSL_LOCALES_URL = 'https://raw.githubusercontent.com/citation-style-language/locales/master/';
 
+/** The longest a whole download may take. A phone at 50 KB/s and 1 s a round
+ *  trip connects in some 5 s and then gets 1.25 MB, five times the largest
+ *  bundled style */
+const DOWNLOAD_TIMEOUT_MS = 30_000;
+
+/** A download stopped at its deadline. The message is shown to the user. */
+export class DownloadTimeoutError extends Error {}
+
+/** The text at `url`. One deadline covers the headers and the body: a
+ *  connection that stalls partway, or trickles, would otherwise hold an
+ *  export for minutes, or for as long as bytes came. */
+async function downloadText(url: string): Promise<string> {
+  const deadline = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { signal: deadline });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.text();
+  } catch (e) {
+    if (!deadline.aborted) throw e;
+    throw new DownloadTimeoutError(`The download took more than ${DOWNLOAD_TIMEOUT_MS / 1000} seconds and was stopped`, { cause: e });
+  }
+}
+
 /** The most bytes of a style file read: the largest of the styles shipped
  *  is under a megabyte */
 export const MAX_STYLE_FILE_BYTES = 8 * 1_048_576;
@@ -382,11 +405,7 @@ export async function loadStyleAsync(name: string, cacheDir?: string): Promise<s
   // Try downloading from the CSL repository
   const url = CSL_STYLES_URL + fileName + '.csl';
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const xml = await response.text();
+    const xml = await downloadText(url);
     if (!xml.includes('<style') || !xml.includes('xmlns="http://purl.org/net/xbiblio/csl"')) {
       throw new Error('Downloaded content is not a valid CSL style');
     }
@@ -427,11 +446,7 @@ export async function downloadStyle(name: string, targetDir: string, options?: {
   }
   const fileName = bundledStyleFileName(stem);
   const url = CSL_STYLES_URL + fileName + '.csl';
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const xml = await response.text();
+  const xml = await downloadText(url);
   if (!xml.includes('<style') || !xml.includes('xmlns="http://purl.org/net/xbiblio/csl"')) {
     throw new Error('Downloaded content is not a valid CSL style');
   }
@@ -500,9 +515,7 @@ export async function loadLocaleAsync(lang: string): Promise<string> {
   // Try downloading
   const url = CSL_LOCALES_URL + filename;
   try {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const xml = await response.text();
+    const xml = await downloadText(url);
     if (!xml.includes('xmlns="http://purl.org/net/xbiblio/csl"')) {
       throw new Error('Downloaded content is not a valid CSL locale');
     }
