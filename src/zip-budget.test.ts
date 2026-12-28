@@ -69,6 +69,40 @@ describe('loadZipWithinBudget', () => {
   }, 30_000);
 });
 
+describe('loadZipWithinBudget, of parts counted when read', () => {
+  const load = (data: Uint8Array, total = 1 << 30) => loadZipWithinBudget(data, { total, text: 1 << 20, ratio: Infinity, ratioFrom: 0 }, { binaryWhenRead: true });
+  const picture = (size: number, value = 7) => new Uint8Array(size).fill(value);
+
+  test('counts a picture only when it is read, and once however often', async () => {
+    const zip = await load(await zipOf({ 'word/document.xml': '<w:document/>', 'word/media/a.png': picture(600_000), 'word/media/b.png': picture(600_000), 'word/media/c.png': picture(300_000) }), 1_000_000);
+    const a = zip.file('word/media/a.png')!;
+    expect(await a.async('uint8array')).toEqual(picture(600_000));
+    expect((await a.async('nodebuffer')).length).toBe(600_000);
+    await expect(zip.file('word/media/b.png')!.async('uint8array')).rejects.toThrow('"word/media/b.png" is too large once decompressed');
+    // Refused each time, and what is left is still there for another
+    await expect(zip.file('word/media/b.png')!.async('uint8array')).rejects.toThrow(/too large/);
+    expect((await zip.file('word/media/c.png')!.async('uint8array')).length).toBe(300_000);
+  });
+
+  test('counts them all where they are read at the same time', async () => {
+    const zip = await load(await zipOf({ 'a.png': picture(600_000), 'b.png': picture(600_000), 'c.png': picture(600_000) }), 1_000_000);
+    const read = await Promise.allSettled(['a.png', 'b.png', 'c.png'].map(name => zip.file(name)!.async('uint8array')));
+    expect(read.filter(r => r.status === 'fulfilled').length).toBeLessThanOrEqual(1);
+  });
+
+  test('counts what a picture inflates to, not the size the archive gives', async () => {
+    const data = await zipOf({ 'a.png': picture(64 * 1024 * 1024) });
+    const view = Buffer.from(data.buffer, data.byteOffset, data.length);
+    view.writeUInt32LE(5, view.indexOf('PK\x01\x02', 0, 'latin1') + 24);
+    const zip = await load(data, 1_000_000);
+    await expect(zip.file('a.png')!.async('uint8array')).rejects.toThrow(/too large/);
+  });
+
+  test('still counts what is read as text at once, an SVG too', async () => {
+    await expect(load(await zipOf({ 'word/media/big.svg': picture(3_000_000) }))).rejects.toThrow(/too large/);
+  });
+});
+
 describe('the parts of an archive', () => {
   // JSZip keeps an object for each, which no inflation counts: a 90 MB
   // archive of a million empty parts took 3.4 GB to load

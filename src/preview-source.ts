@@ -57,6 +57,17 @@ export function previewLabelNamesFile(label: string, uriPath: string): boolean {
 	return false;
 }
 
+/**
+ * Whether a preview still refreshes when it's asked to while it waits to
+ * update, as after its document is saved: from VS Code 1.145. Before, it can
+ * drop the refresh, as it may in a version that can't be read, or of an
+ * editor built on VS Code that counts its own, as 2.x.
+ */
+export function previewKeepsRefresh(version: string): boolean {
+	const [, major, minor] = /^(\d+)\.(\d+)\./.exec(version)?.map(Number) ?? [];
+	return major === 1 && minor >= 145;
+}
+
 const FOCUS_GROUP_COMMANDS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth']
 	.map(n => 'workbench.action.focus' + n + 'EditorGroup');
 

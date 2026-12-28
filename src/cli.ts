@@ -9,7 +9,7 @@ import { normalizeNewlines } from './newlines';
 import { isForeignNetworkPath } from './network-path';
 import { projectFiles, workingFolder } from './project-files';
 import { cslDownloadName, downloadStyle, isCslAvailable, resolveCslCachePath } from './csl-loader';
-import { committedTime } from './git-times';
+import { committedLater } from './git-times';
 
 /** The text of the .bib at `p`, if it's a regular file: a path the
  *  frontmatter names, or a sidecar .bib, can be /dev/zero or a FIFO.
@@ -486,7 +486,7 @@ function fileResolver(roots: readonly string[]): import('./embed-preprocess').Em
     modifiedTime(absolutePath: string): number | undefined {
       try { return fs.statSync(absolutePath).mtimeMs; } catch { return undefined; }
     },
-    committedTime,
+    committedLater,
   };
 }
 
@@ -896,7 +896,7 @@ async function runMdToDocx(options: CliOptions) {
   const warnings = [...result.warnings.filter(warning => !valueWarnings.has(warning) && !wordWarnings.has(warning)), ...located.warnings.map(warning => warning.located)];
   if (format === 'pdf') {
     const { convertDocxToPdf } = await import('./pdf-export');
-    const pdf = await convertDocxToPdf(result.docx);
+    const pdf = await convertDocxToPdf(result.docx, result.latePictures);
     writeExport(pdf.pdf);
     for (const warning of pdf.warnings) warnings.push(warning);
   } else if (format === 'html') {

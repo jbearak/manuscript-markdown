@@ -268,7 +268,7 @@ When the converter needs a CSL style, it checks in order:
 1. **Bundled styles** shipped with the extension
 2. **Cached styles** previously downloaded (stored in VS Code's global storage)
 3. **Download prompt** — you're asked whether to download from the [CSL styles repository](https://github.com/citation-style-language/styles-distribution). Downloaded styles are cached for future use.
-4. **Fallback** — if you decline or the download fails, citations are exported as plain text and a warning is shown.
+4. **Fallback** — if you decline, or the download fails or takes more than 30 seconds, citations are exported as plain text and a warning is shown.
 
 ### Using a local CSL file
 

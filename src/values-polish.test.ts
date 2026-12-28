@@ -11,7 +11,8 @@ function resolver(files: Record<string, string>, times: Record<string, number> =
     resolveRelative: (_: string, relative: string) => '/paper/' + relative,
     readFile: (file: string) => (file in files ? new TextEncoder().encode(files[file]) : null),
     modifiedTime: (file: string) => times[file] ?? (file in files ? 1000 : undefined),
-    committedTime: (file: string) => commits[file],
+    committedLater: (pairs: readonly (readonly [{ path: string }, { path: string }])[]) =>
+      pairs.map(([{ path: file }, { path: script }]) => (commits[file] && commits[script] ? commits[script] > commits[file] : undefined)),
   };
 }
 const read = (name: string, text: string, frontmatter = '') => readValues('---\nvalues: ' + name + '\n' + frontmatter + '---\n', DOC, resolver({ ['/paper/' + name]: text }));
@@ -148,6 +149,31 @@ describe('from= in a git checkout', () => {
     expect(readValues(markdown, DOC, resolver(files, times, { '/paper/m.csv': 4000, '/paper/a.R': 5000 })).warnings).toHaveLength(1);
     // A script with changes since its commit has none, so its time decides
     expect(readValues(markdown, DOC, resolver(files, times, { '/paper/m.csv': 5000 })).warnings).toHaveLength(1);
+  });
+
+  test('asks git once of all the files older than theirs, and puts each warning where its file\'s others are', () => {
+    const names = ['a', 'b', 'c', 'd'];
+    const files = Object.fromEntries(names.flatMap(name => [['/paper/' + name + '.csv', 'term,estimate\n' + name + ',1\n'], ['/paper/' + name + '.R', 'x\n']]));
+    const times = Object.fromEntries(Object.keys(files).map(file => [file, file.endsWith('.R') ? 2000 : 1000]));
+    // b was committed after its script, and d is newer than one of its two
+    const base = resolver(files, { ...times, '/paper/a.R': 500 }, { '/paper/b.R': 4000, '/paper/b.csv': 5000 });
+    const asked: string[][] = [];
+    const counted = { ...base, committedLater: (pairs: Parameters<typeof base.committedLater>[0]) => {
+      asked.push(pairs.map(pair => pair.map(({ path }) => path.slice(7)).join()));
+      return base.committedLater(pairs);
+    } };
+    const markdown = '---\nvalues:\n  - a.csv from=gone.R lo=x\n  - b.csv from=b.R lo=x\n  - c.csv from=c.R,gone.R,d.R lo=x\n  - d.csv from=a.R,d.R lo=x\n---\n';
+    const set = readValues(markdown, DOC, counted);
+    expect(asked).toEqual([['b.csv,b.R', 'c.csv,c.R', 'c.csv,d.R', 'd.csv,d.R']]);
+    const older = (file: string, script: string) => file + ' is older than ' + script + ', which changed after it was written, so its values may be out of date. Rerun the analysis.';
+    const incomplete = (file: string) => file + ' needs lo= and hi= together. The incomplete mapping is ignored.';
+    const missing = (file: string) => file + ': from=gone.R isn\'t a file it can find.';
+    // One for a file, though both its scripts are newer
+    const warnings = [missing('a.csv'), incomplete('a.csv'), incomplete('b.csv'), older('c.csv', 'c.R'), missing('c.csv'), incomplete('c.csv'), older('d.csv', 'd.R'), incomplete('d.csv')];
+    expect(set.warnings).toEqual(warnings);
+    expect(set.issues.map(({ message }) => message)).toEqual(warnings);
+    expect(set.issues.map(({ line }) => line)).toEqual([2, 2, 3, 4, 4, 4, 5, 5]);
+    expect([...set.stale.keys()]).toEqual(['/paper/c.csv', '/paper/d.csv']);
   });
 });
 

@@ -1,0 +1,104 @@
+// The files previews show, to tell whether a change to a file in the
+// workspace may be to one of them, so a preview isn't rendered again for
+// each other file an analysis writes.
+//
+// A document names a file by any path that leads there, and a watcher names
+// it by where it is, so the two are compared by the file's name alone: a
+// linked folder, a folder moved into another's place and another case all
+// keep it. So a file of the same name in another folder counts too. That
+// costs a render where comparing paths could miss a change. Where a name is
+// common to many files that nothing shows, as README.md and results.json
+// are, only one that a link leads to is compared so (see `byPath`).
+import { lstatSync, readlinkSync, realpathSync } from 'fs';
+import { basename, dirname, isAbsolute, join, normalize, sep } from 'path';
+import { isForeignNetworkPath } from './network-path';
+
+/** One spelling for all that a disk that ignores case, or a letter's
+ *  Unicode form, takes for the same */
+const folded = (path: string): string => path.normalize('NFD').toLowerCase().toUpperCase();
+
+interface Known {
+  /** The path, folded */
+  path: string;
+  /** The names, folded, that a change to what's there may come under: its
+   *  own, those of the folders it's in, as a folder moved or deleted may be
+   *  told of alone, and, for a link, each of the path it leads to */
+  names: Set<string>;
+  /** Whether a link leads there, so a change may come under another path */
+  linked: boolean;
+  /** What a file with hard links, whose other names can't be known, shares with them, else '' */
+  id: string;
+}
+
+function look(file: string): Known {
+  const path = folded(file), names = new Set(path.split(sep));
+  const leadsTo = (to: string) => folded(normalize(to)).split(sep).forEach(name => names.add(name));
+  let id = '', linked = true;
+  try {
+    const real = join(realpathSync.native(dirname(file)), basename(file));
+    linked = folded(real) !== path;
+    leadsTo(real);
+    // As many links as systems follow
+    for (let at = file, links = 0; links <= 40 && !isForeignNetworkPath(at, file); links++) {
+      const stat = lstatSync(at);
+      if (stat.isFile() && stat.nlink > 1) id = stat.dev + ':' + stat.ino;
+      if (!stat.isSymbolicLink()) break;
+      linked = true;
+      const target = readlinkSync(at);
+      // Not joined, which would take out a .. that starts where a linked folder leads
+      at = isAbsolute(target) ? target : dirname(at) + sep + target;
+      leadsTo(at);
+    }
+  } catch { /* not there, or no more of the links */ }
+  return { path, names, linked, id };
+}
+
+/** The files documents name, there or not, each kept for the session. One no
+ *  longer named costs a render when a file of its name changes, where a name
+ *  forgotten too early would miss each later change to its file. */
+export class NamedFiles {
+  // What's known of each once a change asks, so a render looks at no disk for it
+  private readonly files = new Map<string, Known | undefined>();
+  // Those that changed since a document last named them
+  private readonly changes = new Set<string>();
+  /** Whether there were more than are kept, so any change may be to one */
+  full = false;
+
+  constructor(private readonly max = 10_000) {}
+
+  /** The document at `namedBy` names the file at `path` */
+  add(path: string, namedBy: string): void {
+    // One on another machine isn't read, and looking at it would connect to it
+    if (isForeignNetworkPath(path, namedBy)) return;
+    if (this.changes.delete(path)) this.lookAgain(path);
+    if (this.files.has(path)) return;
+    if (this.files.size < this.max) this.files.set(path, undefined);
+    else this.full = true;
+  }
+
+  /** The file at `path` was read again, so may lead elsewhere than it did */
+  lookAgain(path: string): void {
+    if (this.files.has(path)) this.files.set(path, undefined);
+  }
+
+  /** The file at `path` changed, so may lead elsewhere once a document names
+   *  it again: it's looked at once then, however often it's written till then */
+  changed(path: string): void {
+    this.changes.add(path);
+  }
+
+  /** Those that a change to the file or folder at `changed` may be to; with
+   *  `byPath`, none of its name elsewhere, unless a link leads there */
+  like(changed: string, byPath = false): string[] {
+    const path = folded(changed), name = folded(basename(changed));
+    // Looked at only for a file with hard links
+    let id: string | undefined;
+    return [...this.files.keys()].filter(file => {
+      let known = this.files.get(file);
+      if (!known) this.files.set(file, known = look(file));
+      return known.path === path || known.path.startsWith(path + sep)
+        || (known.linked || !byPath) && known.names.has(name)
+        || known.id !== '' && known.id === (id ??= look(changed).id);
+    });
+  }
+}
