@@ -50,6 +50,7 @@ describe('sectionWordCounts', () => {
     for (const written of [
       '{++### New++}{@A}', '{++### ++}{++**New**++}', '{==## New==} {>>note<<}', '{++## ++}{++**N**ew++}', ' {++## New++}', '{--{++## New++}\n\ntext--}',
       '{++text\n\n## New++}', '{--text\n\n## New--}', '{--## New--}{>>why<<}', '{--## New--}{@A} {>>why<<}', '## {--**New**--} {>>why<<}',
+      '## {#1}{--New--}{/1}\n{#1>>why<<}', '## {--New--}{#1}{/1}\n{#1>>why<<}', '{++text\n\n## New++} {>>why<<}', '{--text\n\n## New--}{@A (2026-01-02)} {>>why<<}',
     ]) expect(named(written)).toEqual(['New']);
   });
 

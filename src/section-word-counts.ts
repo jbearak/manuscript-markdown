@@ -25,9 +25,12 @@ const AROUND_HEADING_RE = /^( {0,3})((?:\{(?:\+\+|--|==))+)(#{1,6} )/gm;
 /** A heading's text in Markdown as written: with its changes accepted, or its
  *  deleted text where that leaves none, as its words still count */
 function writtenHeading(content: string): string {
-  // An opener or closer of a change that runs on past the heading is left
-  const accepted = (text: string) => acceptedText(text).replace(/^(?:\{(?:\+\+|--|==))+|(?:(?:\+\+|--|==)\})+$/g, '');
-  return [accepted(content), accepted(content.replace(/\{--/g, '{++').replace(/--\}/g, '++}'))].find(text => text.trim()) ?? content;
+  // An opener or closer of a change that runs on past the heading is left, a
+  // closer with its author
+  const accepted = (text: string) => acceptedText(text).replace(/^(?:\{(?:\+\+|--|==))+|(?:(?:\+\+|--|==)\}(?:\{@[^{}]*\})?)+\s*$/g, '');
+  // The markers of a comment's range aren't text
+  const holdsText = (text: string) => text.replace(/\{[#/][^{}]*\}/g, '').trim() !== '';
+  return [accepted(content), accepted(content.replace(/\{--/g, '{++').replace(/--\}/g, '++}'))].find(holdsText) ?? content;
 }
 
 /** The headings of `text`, with changes `accepted` or as written, each with
