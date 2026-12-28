@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -10,7 +10,9 @@ import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type
 
 // The files the language server reads for values and embedded workbooks, and
 // how often it opens and parses each, which a preload logs, however many
-// documents show them
+// documents show them. The preload also gives a file named coarse the times
+// of a drive that keeps only the second it was written in, and puts
+// race/new.yml in the place of race/_variables.yml once that's first read.
 const dir = mkdtempSync(join(tmpdir(), 'values-shared-')), log = join(dir, 'log.txt');
 const uriOf = (name: string) => pathToFileURL(join(dir, name)).href;
 const problems = new Map<string, string[]>();
@@ -19,9 +21,14 @@ let connection: MessageConnection;
 
 beforeAll(async () => {
   const preload = join(dir, 'preload.cjs');
-  writeFileSync(preload, `const fs = require('fs'), { openSync, appendFileSync } = fs, { decode } = TextDecoder.prototype;
+  writeFileSync(preload, `const fs = require('fs'), { openSync, readSync, statSync, appendFileSync, renameSync } = fs, { stat } = fs.promises, { decode } = TextDecoder.prototype;
 const note = line => appendFileSync(${JSON.stringify(log)}, line + '\\n');
-fs.openSync = function (file, ...rest) { note('open ' + require('path').basename(String(file))); return openSync.call(this, file, ...rest); };
+let racing;
+fs.openSync = function (file, ...rest) { note('open ' + require('path').basename(String(file))); const fd = openSync.call(this, file, ...rest); if (racing === undefined && /race._variables.yml$/.test(file)) racing = { fd, file }; return fd; };
+fs.readSync = function (fd, ...rest) { const n = readSync.call(this, fd, ...rest); if (!n && racing?.fd === fd) { renameSync(racing.file.replace('_variables', 'new'), racing.file); racing = {}; } return n; };
+const coarse = (file, stat) => { if (stat && /coarse/.test(file)) stat.ctimeMs = stat.mtimeMs = Math.floor(stat.mtimeMs / 1000) * 1000; return stat; };
+fs.statSync = (file, ...rest) => coarse(file, statSync(file, ...rest));
+fs.promises.stat = async (file, ...rest) => coarse(file, await stat(file, ...rest));
 TextDecoder.prototype.decode = function (...bytes) { const text = decode.apply(this, bytes); if (text.startsWith('{"results"')) note('parse'); return text; };`);
   server = spawn(process.execPath, ['--preload', preload, join(import.meta.dir, 'server.ts'), '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
   connection = createMessageConnection(new StreamMessageReader(server.stdout!), new StreamMessageWriter(server.stdin!));
@@ -37,12 +44,7 @@ afterAll(() => {
 });
 beforeEach(() => writeFileSync(log, ''));
 
-const opened = new Map<string, string>();
-const open = (name: string, text: string) => {
-  opened.set(name, text);
-  return connection.sendNotification('textDocument/didOpen', { textDocument: { uri: uriOf(name), languageId: 'markdown', version: 1, text } });
-};
-const close = (name: string) => connection.sendNotification('textDocument/didClose', { textDocument: { uri: uriOf(name) } });
+const open = (name: string, text: string) => connection.sendNotification('textDocument/didOpen', { textDocument: { uri: uriOf(name), languageId: 'markdown', version: 1, text } });
 let version = 1;
 const change = (name: string, text: string) => connection.sendNotification('textDocument/didChange', { textDocument: { uri: uriOf(name), version: ++version }, contentChanges: [{ text }] });
 const changed = (name: string) => connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uriOf(name), type: 2 }] });
@@ -53,6 +55,12 @@ async function shown(name: string): Promise<string> {
   const hover = await connection.sendRequest<{ contents: { value: string } } | null>('textDocument/hover', { textDocument: { uri: uriOf(name) }, position: { line: 4, character: 6 } });
   return hover?.contents.value.split('\n')[0] ?? '';
 }
+/** Closes a document, and waits till the server has, as it may be checking
+ *  it still, and read its files after what the test does next */
+async function close(name: string): Promise<void> {
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: uriOf(name) } });
+  await shown(name);
+}
 async function until(check: () => boolean | Promise<boolean>): Promise<void> {
   for (let i = 0; i < 400 && !await check(); i++) await Bun.sleep(25);
   expect(await check()).toBe(true);
@@ -60,10 +68,14 @@ async function until(check: () => boolean | Promise<boolean>): Promise<void> {
 const results = (n: number) => '{"results": {"n": ' + n + '}}\n';
 const section = '---\nvalues: paper.md\n---\n\n{{< var results.n >}}\n';
 const sections = Array.from({ length: 6 }, (_, i) => 's' + i + '.md');
+/** A paper on disk with the results `n` */
+const paper = (n: number) => {
+  writeFileSync(join(dir, 'm.json'), results(n));
+  writeFileSync(join(dir, 'paper.md'), '---\nvalues: m.json\n---\n');
+};
 
 test('reads and parses a paper\'s results once for all its open sections, and again once they change', async () => {
-  writeFileSync(join(dir, 'm.json'), results(1));
-  writeFileSync(join(dir, 'paper.md'), '---\nvalues: m.json\n---\n');
+  paper(1);
   for (const name of sections) await open(name, section);
   for (const name of sections) expect(await shown(name)).toBe('**1**');
   expect([logged('open m.json'), logged('parse')]).toEqual([1, 1]);
@@ -73,7 +85,7 @@ test('reads and parses a paper\'s results once for all its open sections, and ag
   expect([logged('open m.json'), logged('parse')]).toEqual([2, 2]);
   // With no word of it, as of a file outside the workspace
   writeFileSync(join(dir, 'm.json'), results(3));
-  const later = new Date(Date.now() + 5000);
+  const later = Math.floor(Date.now() / 1000) + 5.5;
   utimesSync(join(dir, 'm.json'), later, later);
   for (const name of sections) expect(await shown(name)).toBe('**3**');
   expect([logged('open m.json'), logged('parse')]).toEqual([3, 3]);
@@ -84,17 +96,58 @@ test('reads and parses a paper\'s results once for all its open sections, and ag
   await open('own.md', section.replace('paper.md', 'm.json digits=2'));
   expect([await shown('o.md'), await shown('own.md')]).toEqual(['**3\\.0**', '**3\\.00**']);
   expect([logged('open m.json'), logged('parse')]).toEqual([3, 3]);
-  await close('o.md');
-  await close('own.md');
+  for (const name of ['o.md', 'own.md', ...sections]) await close(name);
 }, 60_000);
 
 test('reads a file written with its old time again, for a document opened since', async () => {
-  const { mtime } = statSync(join(dir, 'm.json'));
+  paper(3);
+  const time = Math.floor(Date.now() / 1000) - 60.5;
+  utimesSync(join(dir, 'm.json'), time, time);
+  await open('early.md', section);
+  expect(await shown('early.md')).toBe('**3**');
   writeFileSync(join(dir, 'm.json'), results(4));
-  utimesSync(join(dir, 'm.json'), mtime, mtime);
+  utimesSync(join(dir, 'm.json'), time, time);
   await open('late.md', section);
   expect(await shown('late.md')).toBe('**4**');
-  await close('late.md');
+  for (const name of ['early.md', 'late.md']) await close(name);
+}, 60_000);
+
+test('reads a file again that may be written in the second it was read in, where a drive keeps no finer time', async () => {
+  const text = (name: string) => section.replace('paper.md', name);
+  // A minute past or ahead, so how long this takes doesn't matter
+  const write = (n: number, ahead: number) => {
+    writeFileSync(join(dir, 'coarse.json'), results(n));
+    const time = Math.floor(Date.now() / 60_000 + ahead) * 60;
+    utimesSync(join(dir, 'coarse.json'), time, time);
+  };
+  write(1, 2);
+  await open('c1.md', text('coarse.json'));
+  expect(await shown('c1.md')).toBe('**1**');
+  write(2, 2);
+  await open('c2.md', text('coarse.json'));
+  expect(await shown('c2.md')).toBe('**2**');
+  for (const name of ['c1.md', 'c2.md']) await close(name);
+  // But one written before is read once
+  write(3, -2);
+  writeFileSync(log, '');
+  for (const name of ['c3.md', 'c4.md']) {
+    await open(name, text('coarse.json'));
+    expect(await shown(name)).toBe('**3**');
+  }
+  expect(logged('open coarse.json')).toBe(1);
+  for (const name of ['c3.md', 'c4.md']) await close(name);
+}, 60_000);
+
+test('reads a file again that was replaced as it was read, for a document opened since', async () => {
+  mkdirSync(join(dir, 'race'));
+  for (const [name, text] of [['_quarto.yml', ''], ['_variables.yml', 'n: 1\n'], ['new.yml', 'n: 22\n']]) writeFileSync(join(dir, 'race', name), text);
+  // Which looks for _variables.yml, then reads it, by when it's another
+  const text = '---\ntitle: T\n---\n\n{{< var n >}}\n';
+  await open('race/first.md', text);
+  expect(await shown('race/first.md')).toBe('**1**');
+  await open('race/next.md', text);
+  expect(await shown('race/next.md')).toBe('**22**');
+  for (const name of ['first', 'next']) await close('race/' + name + '.md');
 }, 60_000);
 
 test('says a file that isn\'t there, or whose folder isn\'t one, couldn\'t be read', async () => {
@@ -107,8 +160,9 @@ test('says a file that isn\'t there, or whose folder isn\'t one, couldn\'t be re
 }, 60_000);
 
 test('keeps results while one of the documents that show them is open, and no longer', async () => {
-  await changed('m.json');
-  for (const name of sections) await until(async () => await shown(name) === '**4**');
+  paper(4);
+  for (const name of sections) await open(name, section);
+  for (const name of sections) expect(await shown(name)).toBe('**4**');
   writeFileSync(log, '');
   for (const name of sections.slice(1)) await close(name);
   await open('s1.md', section);
@@ -121,22 +175,37 @@ test('keeps results while one of the documents that show them is open, and no lo
   await close('s2.md');
 }, 60_000);
 
+const book = (sheet: string, name = 'book.xlsx') => {
+  const made = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['a', 1]]), sheet);
+  writeFileSync(join(dir, name), XLSX.write(made, { type: 'buffer', bookType: 'xlsx' }));
+};
+const missing = 'Sheet "Results" not found in workbook';
+/** The document's problems, once it's checked */
+const checked = async (name: string, change: () => Promise<void>) => {
+  problems.delete(uriOf(name));
+  await change();
+  await until(() => problems.has(uriOf(name)));
+  await Bun.sleep(400);
+  return problems.get(uriOf(name));
+};
+
+test('reads a workbook again that may be written in the second it was read in, where a drive keeps no finer time', async () => {
+  const text = '<!-- embed: coarse.xlsx sheet=Results -->\n', time = Math.floor(Date.now() / 60_000 + 2) * 60;
+  const write = (sheet: string) => {
+    book(sheet, 'coarse.xlsx');
+    utimesSync(join(dir, 'coarse.xlsx'), time, time);
+    return statSync(join(dir, 'coarse.xlsx')).size;
+  };
+  const size = write('Results');
+  expect(await checked('w.md', () => open('w.md', text))).toEqual([]);
+  expect(write('Another')).toBe(size);
+  expect(await checked('w.md', () => change('w.md', text + '\na\n'))).toEqual([missing]);
+  await close('w.md');
+}, 60_000);
+
 test('reads an embedded workbook\'s sheets\' names once as its document is edited, and again once it changes', async () => {
-  const book = (sheet: string) => {
-    const made = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(made, XLSX.utils.aoa_to_sheet([['a', 1]]), sheet);
-    writeFileSync(join(dir, 'book.xlsx'), XLSX.write(made, { type: 'buffer', bookType: 'xlsx' }));
-  };
   const text = '<!-- embed: book.xlsx sheet=Results -->\n';
-  const missing = 'Sheet "Results" not found in workbook';
-  /** The document's problems, once it's checked */
-  const checked = async (name: string, change: () => Promise<void>) => {
-    problems.delete(uriOf(name));
-    await change();
-    await until(() => problems.has(uriOf(name)));
-    await Bun.sleep(400);
-    return problems.get(uriOf(name));
-  };
   book('Results');
   expect(await checked('e.md', () => open('e.md', text))).toEqual([]);
   for (const more of ['a', 'ab', 'abc']) expect(await checked('e.md', () => change('e.md', text + '\n' + more + '\n'))).toEqual([]);

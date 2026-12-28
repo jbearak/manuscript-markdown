@@ -1122,14 +1122,18 @@ function validateTableNumbers(doc: TextDocument): Diagnostic[] {
 	return diagnostics;
 }
 
-/** A file's version, by which what was read of it is kept: its size and
- *  times, of which its change time tells one written with an older one's time */
-const versionOf = ({ size, mtimeMs, ctimeMs, ino }: Stats): string => [size, mtimeMs, ctimeMs, ino].join(' ');
+/** A file's version, by which what's read of it next is kept: its size and
+ *  times, of which its change time tells one written with an older one's
+ *  time. Undefined, so it isn't kept, where one written after that read may
+ *  have the same: a drive whose times are to the second or two gives whole
+ *  seconds, and this one is as recent (as Git's racily clean files are). */
+const versionOf = ({ size, mtimeMs, ctimeMs, ino }: Stats): string | undefined =>
+	mtimeMs % 1000 === 0 && Date.now() - mtimeMs <= 3000 ? undefined : [size, mtimeMs, ctimeMs, ino].join(' ');
 
 /** What the open documents keep of the file at `file`, by each one's files,
  *  where it's of the version there now */
-function keptOf<T extends { version: string }>(files: Iterable<Map<string, T> | undefined>, file: string, version: string): T | undefined {
-	for (const kept of files) {
+function keptOf<T extends { version: string }>(files: Iterable<Map<string, T> | undefined>, file: string, version: string | undefined): T | undefined {
+	if (version !== undefined) for (const kept of files) {
 		const known = kept?.get(file);
 		if (known?.version === version) return known;
 	}
@@ -1217,7 +1221,7 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 								// Its sheets' names and the names it defines, which is all
 								// it's checked by, with none of its cells read
 								book = workbookNames(readWorkbook(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), input));
-								names.set(absPath, { version: now, names: book, input: left - input.left });
+								if (now !== undefined) names.set(absPath, { version: now, names: book, input: left - input.left });
 							} catch (e) {
 								book = e instanceof Error ? e : new Error(String(e));
 							}
@@ -1460,10 +1464,12 @@ function readValuesFile(readFile: EmbedResolver['readFile'], files: ReadFiles, f
 	let version: string | undefined;
 	// Before it's read, so one that changes as it's read is read again
 	if (!MARKDOWN_FILE_RE.test(file)) try { version = versionOf(statSync(file)); } catch { /* as readFile finds */ }
-	const kept = version && keptOf([files, ...[...valueSets.values()].map(entry => entry.files)], file, version);
+	const kept = keptOf([files, ...[...valueSets.values()].map(entry => entry.files)], file, version);
 	// One larger than this read may be is refused by readFile
 	const bytes = kept && kept.bytes.byteLength <= maxBytes ? kept.bytes : readFile(file, maxBytes, target);
-	if (version && bytes) files.set(file, { version, bytes });
+	// Under its first version where readFile gives what it read before, as
+	// it does for a second and a half, as the file may be another by now
+	if (version !== undefined && bytes && files.get(file)?.bytes !== bytes) files.set(file, { version, bytes });
 	return bytes;
 }
 

@@ -20,6 +20,7 @@ import { ESTIMATE_DIGITS, fieldName, isEstimateName } from './value-names';
 import { numberPart } from './value-cell';
 import { parseCsv, scanCsv, type CsvCells } from './csv-parser';
 import { pushAll } from './arrays';
+import { LruCache } from './lru-cache';
 import { yamlScalar } from './yaml-scalar';
 import { READ_MISSING, READ_NUMBER, READ_OTHER, READ_QUOTED, READ_STRING, TAPE_ARRAY, TAPE_OBJECT, TapeWriter, tapeTree, type ValueTape } from './value-tape';
 import { samePlainText, TableFiles, type TableSource } from './table-meet';
@@ -1256,8 +1257,9 @@ function cachedTable(bytes: Uint8Array, delimiter: ',' | '\t', headerRow?: numbe
  *  close, and where they're read lazily, as an eager read takes some 1.5 KB
  *  a value. By its prefix= too, as its tree holds what a key was last found
  *  to give (see TapeTree), which one file listed under two prefixes,
- *  compared with itself, would lose. */
-const treeCache = new WeakMap<Uint8Array, Map<string, FlatValues>>();
+ *  compared with itself, would lose; but only its last two, as each letter
+ *  of a prefix= is another one as it's typed. */
+const treeCache = new WeakMap<Uint8Array, LruCache<string, FlatValues>>();
 
 function cachedTree(bytes: Uint8Array, kind: 'json' | 'yaml', prefix?: string): FlatValues | { error: string } {
   const flatten = kind === 'json' ? flattenJson : flattenYaml;
@@ -1268,7 +1270,7 @@ function cachedTree(bytes: Uint8Array, kind: 'json' | 'yaml', prefix?: string): 
   if (cached) return cached;
   const result = flatten(decoded(bytes));
   if ('error' in result || !result.lazy) return result;
-  if (!byKey) treeCache.set(bytes, byKey = new Map());
+  if (!byKey) treeCache.set(bytes, byKey = new LruCache(2));
   byKey.set(key, result);
   return result;
 }

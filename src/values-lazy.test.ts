@@ -502,6 +502,22 @@ describe('the values of documents open together', () => {
     expect(one.conflicts.size).toBeGreaterThan(0);
   });
 
+  test('keep a file\'s last two prefixes\' trees, not one for each prefix typed', () => {
+    const bytes = new TextEncoder().encode('{"age": 1}'), { decode } = TextDecoder.prototype;
+    const resolver = { resolveRelative: (from: string, to: string) => resolve(from, '..', to), readFile: () => bytes };
+    let parses = 0;
+    TextDecoder.prototype.decode = function (...args) { if (args[0] === bytes) parses++; return decode.apply(this, args); };
+    try {
+      const after = ['a', 'ab', 'a', 'abc', 'a', 'ab'].map(prefix => {
+        expect(readValues(naming('m.json prefix=' + prefix), '/p/a.md', resolver, true, []).values.has(prefix + '.age')).toBe(true);
+        return parses;
+      });
+      expect(after).toEqual([1, 2, 2, 3, 3, 4]);
+    } finally {
+      TextDecoder.prototype.decode = decode;
+    }
+  });
+
   test('look for a missing key among one list of a paper\'s keys', () => {
     const { read } = world({ 'a.md': naming('m.json'), 'm.json': JSON.stringify(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['key' + i, i]))) });
     let listed = 0;
