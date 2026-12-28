@@ -410,6 +410,9 @@ describe('a DOI, however the .bib file writes it', () => {
     ['doi:10.1000/Abc_d', '10.1000/Abc_d'],
     ['DOI: https://doi.org/10.1000/Abc_d', '10.1000/Abc_d'],
     ['{10.1000/Abc_d}', '10.1000/Abc_d'],
+    // A link's query and fragment aren't the DOI's
+    ['https://doi.org/10.1000/Abc_d?utm_source=x#page=2', '10.1000/Abc_d'],
+    ['https://doi.org/10.1000/Abc_d#page=2', '10.1000/Abc_d'],
     // DBLP's and Mendeley's exports
     ['10.1007/978-3\\_4', '10.1007/978-3_4'],
     ['10.1007/978-3{\\_}4', '10.1007/978-3_4'],

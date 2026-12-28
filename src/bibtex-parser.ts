@@ -857,8 +857,9 @@ export function plainFieldValue(value: string | undefined): string {
   return stripWrappingBraces(unescapeBibtexPunctuation(plain).trim());
 }
 
-/** DOI URL prefixes Zotero, CrossRef and publishers all emit. */
-const DOI_URL_PREFIX_RE = /^https?:\/\/(?:dx\.)?doi\.org\//i;
+/** A link to a DOI, as Zotero, CrossRef and publishers all emit.  Its query
+ *  and fragment aren't the DOI's, whose own ? and # a link percent-encodes. */
+const DOI_LINK_RE = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*)(?:[?#]\S*)?$/i;
 const DOI_SCHEME_PREFIX_RE = /^doi:\s*/i;
 
 /** The DOI a `doi` field holds, in the case it's written in, without the
@@ -870,7 +871,7 @@ export function bareDoi(value: string | undefined): string | undefined {
   // The group around an escape comes off first; an escaped brace opens none
   const doi = plainFieldValue(value?.replace(/\\[^]|\{(\\[&%$#_])\}/g, (written: string, escape?: string) => escape ?? written))
     .replace(DOI_SCHEME_PREFIX_RE, '')
-    .replace(DOI_URL_PREFIX_RE, '')
+    .replace(DOI_LINK_RE, '$1')
     .trim();
   // Every DOI is `10.<registrant>/<suffix>`.  Requiring that shape keeps a
   // stray note or URL in the field from being taken for one.
