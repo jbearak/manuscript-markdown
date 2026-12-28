@@ -548,13 +548,19 @@ export interface MdToDocxOptions {
    *  `value-strict: true` does (the CLI's --strict) */
   strictValues?: boolean;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
-   *  only laid out, so it isn't compressed. For a web page, which takes this
-   *  export's warnings and `entries`, there is none: `docx` is empty. */
+   *  only laid out, so it isn't compressed, and lacks its `latePictures`. For
+   *  a web page, which takes this export's warnings and `entries`, there is
+   *  none: `docx` is empty. */
   format?: 'docx' | 'pdf' | 'html';
 }
 
 export interface MdToDocxResult {
   docx: Uint8Array;
+  /** The pictures a PDF's `docx` holds empty, by their paths in it: the PNG
+   *  each diagram has for older Word versions, slow to draw, which PDF export
+   *  shows only where it can't draw the SVG beside it (see convertDocxToPdf).
+   *  Each is drawn when called, and throws where it can't be. */
+  latePictures?: ReadonlyMap<string, () => Uint8Array>;
   /** The .bib file's entries, for a page made after it to use (see
    *  HtmlExportOptions). Not its citeproc engine, as a page can cite works
    *  this export doesn't, as in the caption of an image it can't draw. */
@@ -639,6 +645,7 @@ export interface DocxGenState {
   imageFailures: Map<string, string>; // absPath -> why it wasn't embedded, so each further use doesn't read it again
   imageDimensions?: Map<string, { width: number; height: number } | null>; // mediaPath -> its intrinsic size, or null where it has none, read once: an SVG is decoded whole to find it
   imageBinaries: Map<string, Uint8Array>; // media path -> binary data
+  latePictures?: Map<string, () => Uint8Array>; // see MdToDocxResult; undefined where Word opens the .docx, which then holds them all
   imageBytesLeft: number; // of MAX_DOCUMENT_IMAGE_BYTES, which the image files read take
   imageFormats: Map<string, string>; // rId -> syntax ("md" | "html") — document-body only
   noteImageFormats: Map<string, string>; // part:rId, as footnotes:rId1 -> syntax ("md" | "html") — note-body only
@@ -2096,17 +2103,25 @@ function bodyTextSize(scene: Scene): number {
   return size;
 }
 
+/** What draws a diagram's PNG when it's called. Made here, as one made in
+ *  diagramRunXml would keep all it can see: every picture of the paper, for
+ *  as long as the PDF is laid out. */
+const pngDrawer = (scene: Scene, scale: number) => () => mermaidRenderer().sceneToPng(scene, scale);
+
 /** A diagram's run: its picture, as Word keeps an SVG, a PNG of it in the
  *  blip and the SVG in the blip's asvg:svgBlip, which Word 2016 and later
  *  draw, and others the PNG. The size its fig-width and fig-height give
  *  it, or else as large as drawn, either one less where it has to be to
  *  fit the page (see below); the PNG twice the size it's shown at, which
- *  bounds it whatever the diagram's size. */
+ *  bounds it whatever the diagram's size. Drawing the PNG takes most of a
+ *  diagram's time, so where no Word opens the .docx it's left for PDF export
+ *  to ask for (see latePictures in MdToDocxResult). */
 function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state: DocxGenState): string {
-  const register = (ext: string, data: Uint8Array): string => {
+  const register = (ext: string, data: Uint8Array, late?: () => Uint8Array): string => {
     const mediaPath = 'media/image' + state.imageMediaPaths.size + '.' + ext;
     state.imageMediaPaths.set('\0diagram:' + mediaPath, mediaPath);
     state.imageBinaries.set(mediaPath, data);
+    if (late) state.latePictures?.set('word/' + mediaPath, late);
     state.imageExtensions.add(ext);
     const rId = 'rId' + (state.nextRId + state.rIdOffset);
     state.nextRId++;
@@ -2127,14 +2142,18 @@ function diagramRunXml(run: MdRun, diagram: NonNullable<MdRun['diagram']>, state
     if (sized) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page, as its fig-width or fig-height is larger than the page\'s text' + small + '.');
     else if (small) warnOfWord(state, 'A Mermaid diagram is shrunk to fit the page' + small + '.');
   }
+  const drawPng = pngDrawer(scene, 2 * scale);
   let png: Uint8Array | undefined;
   try {
-    png = mermaidRenderer().sceneToPng(scene, 2 * scale);
+    // One left for later still has its part, empty, so that the parts after
+    // it have the names they have in Word's file, which the PDF's warnings
+    // give, and a template's picture can't take this one's
+    png = state.latePictures ? new Uint8Array() : drawPng();
   } catch (e) {
     // The SVG alone, which Word 2016 and later show
     warnOfWord(state, 'A Mermaid diagram has no PNG for older Word versions: ' + (e instanceof Error ? e.message : String(e)));
   }
-  const pngRId = png && register('png', png);
+  const pngRId = png && register('png', png, drawPng);
   const svgRId = register('svg', new TextEncoder().encode(diagram.svg));
   const blip = pngRId
     ? '<a:blip r:embed="' + pngRId + '"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
@@ -5623,6 +5642,7 @@ export async function convertMdToDocx(
     imageFailures: new Map(),
     imageDimensions: new Map(),
     imageBinaries: new Map(),
+    latePictures: format === 'docx' ? undefined : new Map(),
     imageBytesLeft: MAX_DOCUMENT_IMAGE_BYTES,
     imageFormats: new Map(),
     noteImageFormats: new Map(),
@@ -6419,7 +6439,7 @@ export async function convertMdToDocx(
     if (problems.length) throw new ValueStrictError(problems);
   }
   const docx = format === 'html' ? new Uint8Array() : await writeZip(zip, format !== 'pdf');
-  return { docx, ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
+  return { docx, ...(format === 'pdf' ? { latePictures: state.latePictures } : {}), ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
 /** The error export throws under value-strict (see strictValues) */
