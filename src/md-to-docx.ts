@@ -135,7 +135,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
   caution: '⛒',
 };
 
-import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup, RESOLVED_MARKER } from './critic-markup';
+import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup } from './critic-markup';
 import { crossRefLabel, mayHoldCitation } from './citation-syntax';
 import { readValues, resolveValue, unreadValuesWarning, usesVar, VALUE_FIELD, type ValueSet } from './values';
 import { paperSections, sectionName } from './value-sections';
@@ -723,6 +723,7 @@ export interface DocxGenState {
   valueProblems?: string[]; // those of a value that shows its shortcode or may show the wrong text, which value-strict stops at
   valueTextLeft?: number; // how many more characters values' fields may write (see MAX_VALUE_FIELD_TEXT)
   tableRecords?: TableRecord[]; // each table's XML, whose identity is read once the cross-references in it are (see recordTableIdentity)
+  hasDrawing?: (image: MdRun) => boolean; // whether Word gets a picture for the image, and so its caption
   captionedImages: Set<MdRun>; // the images of figures, which take a caption, and of no others (see figureImageOf)
   uncaptionedLabels: Set<string>; // the labels of images that aren't figures, each of which has had its warning
   firstLineIndentTwips?: number;   // undefined = no indent mode
@@ -2671,32 +2672,17 @@ function withKeepNext(paragraphXml: string): string {
 }
 
 /** What import reads back in a caption: formatted text, links, values,
- *  citations and inline equations. */
-function captionKeeps(run: MdRun): boolean {
+ *  citations, inline equations and comments. */
+function captionKeeps(run: MdRun, next?: MdRun): boolean {
+  // A range's marker, but not a label no image took, and a comment's text
+  if (run.type === 'comment_range_start' || run.type === 'comment_range_end') return !run.commentId?.startsWith('#');
+  if (run.type === 'comment_body_with_id' || run.type === 'critic_comment') return true;
+  if (run.type === 'critic_highlight') return next?.type === 'critic_comment' && !!run.innerRuns?.every((inner, k, all) => captionKeeps(inner, all[k + 1]));
   // An equation with CriticMarkup in it, which Word gets as a tracked change
   // or a comment in it, not, nor a cross-reference, whose field import
   // reads in no caption
   return run.type === 'text' && (!run.crossRef || run.crossRef.form === 'literal') || run.type === 'citation'
     || run.type === 'softbreak' || run.type === 'math' && !run.display && !run.mathParts;
-}
-
-/** A comment's Markdown, its ID's where it has one, with its author and
- *  date, and its replies, in it or after it as they were written (see
- *  consecutiveReplies), each in the one it replies to */
-function commentMarkdown(run: MdRun, id: string | undefined): string {
-  const header = (author: string | undefined, date: string | undefined) => author ? '@' + author + (date ? ' (' + date + ')' : '') + ' | ' : '';
-  const replies = run.replies ?? [];
-  // Each reply's replies, and the comment's, by the index of the one they reply to
-  const children = new Map<number | undefined, number[]>();
-  replies.forEach((reply, k) => {
-    const parent = reply.parentReply !== undefined && reply.parentReply < k ? reply.parentReply : undefined;
-    (children.get(parent) ?? children.set(parent, []).get(parent)!).push(k);
-  });
-  const reply = (k: number): string => '{>>' + header(replies[k].author, replies[k].date) + replies[k].text
-    + (children.get(k) ?? []).map(child => ' ' + reply(child)).join('') + '<<}';
-  const top = (children.get(undefined) ?? []).map(reply);
-  const open = (run.resolved ? RESOLVED_MARKER : '') + '{' + (id !== undefined ? '#' + id : '') + '>>' + header(run.author, run.date) + (run.commentText ?? '');
-  return run.consecutiveReplies ? open + '<<}' + top.join('') : open + top.map(r => ' ' + r).join('') + '<<}';
 }
 
 /** An equation's Markdown, with the CriticMarkup in it */
@@ -2715,9 +2701,9 @@ function mathMarkdown(run: MdRun): string {
 }
 
 /** A run a caption can't hold, as text: its Markdown, which holds all of
- *  it, as `{>>note<<}` for a comment, with its replies, `[^n]` for a note's
- *  reference, `{~~old~>new~~}` for a substitution and `$x{++y++}$` for an
- *  equation with CriticMarkup in it, and a space for a line break */
+ *  it, as `[^n]` for a note's reference, `{~~old~>new~~}` for a
+ *  substitution and `$x{++y++}$` for an equation with CriticMarkup in it,
+ *  and a space for a line break */
 function captionFallbackText(run: MdRun, state: DocxGenState): string {
   switch (run.type) {
     case 'hardbreak': case 'softbreak': return ' ';
@@ -2726,12 +2712,9 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
     case 'critic_del': return '{--' + run.text + '--}';
     case 'critic_sub': return '{~~' + run.text + '~>' + (run.newText ?? '') + '~~}';
     case 'critic_highlight': return '{==' + run.text + '==}';
-    case 'critic_comment': return commentMarkdown(run, undefined);
-    case 'comment_body_with_id': return commentMarkdown(run, run.commentId);
     case 'math': return mathMarkdown(run);
-    // A caption's label's ID is # and the label (see commentRangeRule)
-    case 'comment_range_start': return '{' + (run.commentId?.startsWith('#') ? '' : '#') + (run.commentId ?? '') + '}';
-    case 'comment_range_end': return '{/' + (run.commentId ?? '') + '}';
+    // A label no image took, whose ID is # and the label (see commentRangeRule)
+    case 'comment_range_start': return '{' + run.commentId + '}';
     case 'image': return run.imageSource !== undefined ? unembeddedImageSource(run, state) : run.imageAlt ?? '';
     default: return run.text;
   }
@@ -2755,8 +2738,7 @@ function captionFallbackText(run: MdRun, state: DocxGenState): string {
  * MANUSCRIPT_TBL_CAP_LOCATION keep.
  *
  * A caption with what Word's caption would show other than as import reads
- * it back, as a note, a comment, a tracked change or a line
- * break, gets each of those as its Markdown, as text (see
+ * it back, as a note, a tracked change or a line break, gets each of those as its Markdown, as text (see
  * captionFallbackText), so Word shows all of it.
  */
 function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionLabel, captionRuns: MdRun[], state: DocxGenState, options: MdToDocxOptions | undefined, bibEntries: Map<string, BibtexEntry> | undefined, citeprocEngine: CiteprocEngine | undefined): string {
@@ -2791,11 +2773,14 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
       (state.valueProblems ??= []).push(warning);
     }
   }
-  if (!runs.every(captionKeeps)) {
-    runs = runs.map(run => captionKeeps(run) ? run : { type: 'text', text: captionFallbackText(run, state) });
-    warnOfWord(state, 'The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a comment, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
+  const keeps = (run: MdRun, k: number, all: MdRun[]) => captionKeeps(run, all[k + 1]);
+  if (!runs.every(keeps)) {
+    runs = runs.map((run, k, all) => keeps(run, k, all) ? run : { type: 'text', text: captionFallbackText(run, state) });
+    warnOfWord(state, 'The caption of ' + kind + ' {#' + label + '} has a cross-reference, a note, a tracked change, a line break or an image, which Word gets as its Markdown, as text, in its caption.');
   }
-  const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'text' && (run.value || isCaptionText(run.text)));
+  const hasText = runs.some(run => run.type === 'citation' || run.type === 'math' || run.type === 'critic_highlight' || run.type === 'text' && (run.value || isCaptionText(run.text)));
+  // A comment on the label of one with no text
+  if (!hasText) runs = runs.filter(run => run.type.includes('comment'));
   const separator = captionSeparator(titleDelim, hasText);
   const id = state.nextBookmarkId++;
   const style = kind === 'figure' ? state.captions.figCapStyle : state.captions.tblCapStyle;
@@ -2810,7 +2795,7 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
     + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
     + '<w:bookmarkEnd w:id="' + id + '"/>'
     + (separator ? '<w:r>' + wt(separator) + '</w:r>' : '')
-    + (hasText ? generateRuns(runs, state, options, bibEntries, citeprocEngine) : '')
+    + generateRuns(runs, state, options, bibEntries, citeprocEngine)
     + '</w:p>';
 }
 
@@ -3657,8 +3642,11 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
     prescanRuns(run.oldRuns);
     prescanRuns(run.newRuns);
   };
+  const captions = new Map(captionsIn(tokens, state));
+  const captionBelow = state.captions?.tblCapLocation === 'bottom';
   for (const token of tokens) {
     prescanRuns(token.runs);
+    if (!captionBelow) prescanRuns(captions.get(token)?.runs);
     // Also scan runs inside table cells
     if (token.rows) {
       for (const row of token.rows) {
@@ -3667,6 +3655,7 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
         }
       }
     }
+    if (captionBelow) prescanRuns(captions.get(token)?.runs);
   }
   // Word takes a comment's ID in one range, so an ID with more than one, as
   // import writes a comment that reaches into a table in a range of each
@@ -3678,7 +3667,7 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   // heading ID's in `# Intro {#intro}`, are of no range Word gets, and
   // write nothing, so that Word gets no range marker without its comment
   // and its other end
-  const bodies = state.commentBodiesById ?? commentBodiesIn(tokens);
+  const bodies = state.commentBodiesById ?? commentBodiesIn(tokens, state);
   // The markers of each ID, with the paragraph or cell each is in and
   // where it is among them all
   const markers = new Map<string, Array<{ run: MdRun; owner: { runs: MdRun[] }; at: number }>>();
@@ -3699,7 +3688,10 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   };
   for (const token of tokens) {
     collectMarkers(token.runs, token);
+    const caption = captions.get(token);
+    if (caption && !captionBelow) collectMarkers(caption.runs, caption);
     for (const row of token.rows ?? []) for (const cell of row.cells) collectMarkers(cell.runs, cell);
+    if (caption && captionBelow) collectMarkers(caption.runs, caption);
   }
   let unwritten = false;
   // The ends of the ranges that end with a paragraph or cell, which go at
@@ -3740,13 +3732,31 @@ function prescanCommentIds(tokens: MdToken[], state: DocxGenState): void {
   if (!unwritten) return;
   for (const token of tokens) {
     token.runs = withoutUnwrittenMarkerSpaces(token.runs, true);
+    const caption = captions.get(token);
+    if (caption) caption.runs = withoutUnwrittenMarkerSpaces(caption.runs, true);
     for (const row of token.rows ?? []) for (const cell of row.cells) cell.runs = withoutUnwrittenMarkerSpaces(cell.runs, true);
+  }
+}
+
+/** The text of each caption Word gets, by its table or its image's
+ *  paragraph, but not a figure's with no comment in it */
+function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles' | 'inNoteBody' | 'hasDrawing'>): Generator<[MdToken, { runs: MdRun[] }]> {
+  let activeCustomStyle: string | undefined;
+  for (const token of tokens) {
+    // As generateDocumentXml reads them, where an undeclared style is none
+    if (token.customStyleOpen && state.customStyles?.[token.customStyleOpen]) activeCustomStyle = token.customStyleOpen;
+    if (token.customStyleClose) activeCustomStyle = undefined;
+    const image = figureImageOf(token, { activeCustomStyle, inNoteBody: state.inNoteBody });
+    const figure = image?.figure;
+    if (token.tableCaption) yield [token, token.tableCaption];
+    // Reading a picture gives it its name in the file, so only to tell whether a comment is written
+    else if (figure?.captionRuns.some(run => run.type.includes('comment') || run.innerRuns) && state.hasDrawing?.(image!) !== false) yield [token, { get runs() { return figure.captionRuns; }, set runs(runs) { figure.captionRuns = runs; } }];
   }
 }
 
 /** A multi-paragraph comment can repeat its body. Only different bodies
  * for the same ID lose information when Word keeps the first one. */
-function commentBodiesIn(tokens: MdToken[], bodies = new Map<string, MdRun>(), conflicts?: Set<string>): Map<string, MdRun> {
+function commentBodiesIn(tokens: MdToken[], state: DocxGenState, bodies = new Map<string, MdRun>(), conflicts?: Set<string>): Map<string, MdRun> {
   const collect = (runs: MdRun[] = []) => {
     for (const run of runs) {
       if (run.type === 'comment_body_with_id') {
@@ -3761,6 +3771,7 @@ function commentBodiesIn(tokens: MdToken[], bodies = new Map<string, MdRun>(), c
       collect(run.newRuns);
     }
   };
+  for (const [, { runs }] of captionsIn(tokens, state)) collect(runs);
   for (const token of tokens) {
     collect(token.runs);
     for (const row of token.rows ?? []) for (const cell of row.cells) collect(cell.runs);
@@ -5022,7 +5033,7 @@ function* citationRuns(tokens: MdToken[], scan: CitationScan = {}): Generator<Md
     yield token.runs;
     const image = figureImageOf(token, context);
     const caption = image?.figure?.captionRuns ?? token.tableCaption?.runs;
-    const citations = caption?.filter(run => run.type === 'citation');
+    const citations = caption?.filter((run, k) => run.type === 'citation' || run.type === 'critic_highlight' && captionKeeps(run, caption[k + 1]));
     const below = token.tableCaption && scan.tblCapLocation === 'bottom';
     if (citations?.length && !below && (!image || scan.hasDrawing?.(image) !== false)) yield citations;
     for (const row of token.rows ?? []) {
@@ -5736,10 +5747,11 @@ export async function convertMdToDocx(
 
   // Pre-scan the note references and the citations that become fields, in
   // the order generateRuns reaches them (see prescanCitations)
+  state.hasDrawing = image => !!image.diagram || typeof imageMedia(image.imageSrc ?? '', state, options) !== 'string';
   const prescan = prescanCitations(tokens, footnoteDefs, bibEntries, {
     tblCapLocation: captions.tblCapLocation,
     styles: frontmatter.styles,
-    hasDrawing: image => !!image.diagram || typeof imageMedia(image.imageSrc ?? '', state, options) !== 'string',
+    hasDrawing: state.hasDrawing,
   });
   for (const key of prescan.citedKeys) state.citedKeys.add(key);
   // An undefined reference must not take an ID or advance the numbering.
@@ -5809,8 +5821,8 @@ export async function convertMdToDocx(
     }
   }
   const conflictingIds = manuscript ? new Set<string>() : undefined;
-  const bodies = commentBodiesIn(tokens, new Map(), conflictingIds);
-  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, bodies, conflictingIds);
+  const bodies = commentBodiesIn(tokens, state, new Map(), conflictingIds);
+  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, state, bodies, conflictingIds);
   for (const id of conflictingIds ?? []) {
     state.warnings.push('More than one comment uses comment ID ' + id + '. Give each comment a distinct ID across the paper to keep both in Word.');
   }
@@ -5989,7 +6001,9 @@ export async function convertMdToDocx(
   // Word gets the comments' part where it gets a comment, which a range
   // whose ID has no body doesn't give it (see prescanCommentIds)
   state.hasComments = state.comments.length > 0;
-  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId || c.resolved);
+  // One with a date has it in UTC there, as by w:date Word means the
+  // writer's local time
+  const hasCommentsExtended = state.hasComments && state.comments.some(c => c.parentParaId || c.resolved || c.date);
   const hasThreadedComments = hasCommentsExtended;
   const hasCommentsIds = hasThreadedComments;
   const hasCommentsExtensible = hasThreadedComments;
