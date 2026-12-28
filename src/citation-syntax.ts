@@ -227,6 +227,22 @@ function closeAfter(state: Pick<StateInline, 'src'>, start: number): number {
   return close;
 }
 
+/** Whether `text` has a [ whose first ] is past an @, without which
+ *  bracketEnd reads no citation in it, nor in a part of it, or of its lines
+ *  without the marks and spaces that start them, as a list item's text.
+ *  Read in one pass, so a run of [ isn't searched past from each. */
+export function mayHoldCitation(text: string): boolean {
+  let at = -1;
+  for (let open = text.indexOf('['); open !== -1;) {
+    const close = text.indexOf(']', open);
+    if (at < open) at = text.indexOf('@', open);
+    if (close === -1 || at === -1) return false;
+    if (at < close) return true;
+    open = text.indexOf('[', close);
+  }
+  return false;
+}
+
 // A key start in plain text. Whitespace before `@` and a letter, digit, or `_`
 // after it keep [write to me@example.com] plain text.
 const CITATION_KEY_START_RE = /(^|\s)-?@[\p{L}\p{N}_]/u;

@@ -30,8 +30,7 @@ import { filterGfmDisallowedTags, isGfmDisallowedRawHtml, isHtmlLineBreak, escap
 import { fontFamily, fontStyleCss } from '../font-family';
 import { blockListAfter, parseFrontmatter, type ColorScheme, type Frontmatter } from '../frontmatter';
 import { styleFence } from '../style-fence';
-import { htmlBlockKind } from '../html-blocks';
-import { extractHtmlTables } from '../html-table-parser';
+import { htmlBlockKind, tablesWithoutCells } from '../html-blocks';
 import { getDefaultColorScheme } from '../alert-colors';
 import { splitCriticMarkupInMath, type CriticMathPart } from '../critic-math';
 import { findDollarMathAt } from '../math-delimiters';
@@ -2732,7 +2731,7 @@ function captionsRule(state: StateCore): void {
         styleDepth = Math.max(0, styleDepth - 1);
         if (!styleDepth) styledImage = false;
       } else if (styleDepth === 0 && /<table[\s>]/i.test(content) && htmlBlockKind(content) === 'tables') {
-        const shown = extractHtmlTables(content).filter(meta => meta.rows.length > 0);
+        const shown = tablesWithoutCells(content).filter(meta => meta.rows.length > 0);
         const last = shown[shown.length - 1];
         if (last.embedIdx === undefined) {
           tableStart = i;

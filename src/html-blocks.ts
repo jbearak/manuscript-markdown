@@ -4,7 +4,8 @@
 import type { Token } from './markdown';
 import { isGfmDisallowedRawHtml } from './gfm';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
-import { extractHtmlTables } from './html-table-parser';
+import { extractHtmlTables, type HtmlTableMeta } from './html-table-parser';
+import { LruCache } from './lru-cache';
 
 /**
  * Where the HTML comments that start at `start` in `text` end, each to its
@@ -65,14 +66,56 @@ export type HtmlBlockKind = 'grid' | 'comment' | 'raw' | 'image' | 'breaks' | 't
  * comments; or else text.
  */
 export function htmlBlockKind(content: string): HtmlBlockKind {
+  return readBlock(content).kind;
+}
+
+/** The tables in an HTML block, `content`, whose kind is 'tables' or 'text',
+ *  as extractHtmlTables reads them, but each that has rows with one of no
+ *  cells: for what asks where they are, not what's in them. Kept, so not to
+ *  be written to. */
+export function tablesWithoutCells(content: string): readonly HtmlTableMeta[] {
+  return readBlock(content).tables ?? [];
+}
+
+interface BlockRead {
+  kind: HtmlBlockKind;
+  /** Where reading the kind took reading them (see tablesWithoutCells) */
+  tables?: HtmlTableMeta[];
+}
+
+// What each block's text reads as, which nothing but the text decides, so
+// none goes stale. Telling a table takes reading all its cells, and each
+// update of the preview asks it of each block several times, though most
+// edits change none. The cells aren't kept, as they take many times their
+// text. Short blocks, as most comments, are read again, so many of them
+// push no table out.
+const MIN_KEPT_CHARS = 256;
+const MAX_KEPT_CHARS = 8_000_000;
+const TABLE_CHARS = 200;
+const reads = new LruCache<string, { read: BlockRead; weight: number }>(1000, kept => kept.weight, MAX_KEPT_CHARS);
+
+function readBlock(content: string): BlockRead {
+  if (content.length < MIN_KEPT_CHARS) return readBlockAnew(content);
+  const kept = reads.get(content);
+  if (kept) return kept.read;
+  const read = readBlockAnew(content);
+  reads.set(content, { read, weight: content.length + TABLE_CHARS * (read.tables?.length ?? 0) });
+  return read;
+}
+
+function readBlockAnew(content: string): BlockRead {
   const trimmed = content.trim();
-  if (trimmed.startsWith(GRID_TABLE_PLACEHOLDER_PREFIX)) return 'grid';
-  const tables = () => extractHtmlTables(content).some(meta => meta.rows.length > 0);
-  if (/^<!--[\s\S]*?-->\s*$/.test(trimmed) && !tables()) return 'comment';
-  if (isGfmDisallowedRawHtml(content)) return 'raw';
-  if (/^<img\s/i.test(trimmed)) return 'image';
-  if (isLineBreakBlock(content)) return 'breaks';
-  return tables() ? 'tables' : 'text';
+  if (trimmed.startsWith(GRID_TABLE_PLACEHOLDER_PREFIX)) return { kind: 'grid' };
+  let tables: HtmlTableMeta[] | undefined;
+  const holdsTables = (): boolean => {
+    tables ??= extractHtmlTables(content).map(meta => ({ ...meta, rows: meta.rows.length > 0 ? [{ cells: [], header: false }] : [] }));
+    return tables.some(meta => meta.rows.length > 0);
+  };
+  if (/^<!--[\s\S]*?-->\s*$/.test(trimmed) && !holdsTables()) return { kind: 'comment' };
+  if (isGfmDisallowedRawHtml(content)) return { kind: 'raw' };
+  if (/^<img\s/i.test(trimmed)) return { kind: 'image' };
+  if (isLineBreakBlock(content)) return { kind: 'breaks' };
+  return { kind: holdsTables() ? 'tables' : 'text', tables };
 }
 
 /**

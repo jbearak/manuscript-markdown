@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'util';
 import type { SectionFolders } from './markdown-embed-paths';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
 import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
-import { formatTableNumbers } from './table-number-format';
+import { formatTableNumbers, mayFormatTables } from './table-number-format';
 import { paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity, type TableIdentity, type TableNumberFormat } from './table-metadata';
 import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
 import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
@@ -24,7 +24,7 @@ import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { imageFileOf, readImageFile } from './paper-images';
-import { preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
+import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
 import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
 import { xmlInteger } from './xml-elements';
@@ -134,7 +134,7 @@ const ALERT_GLYPH_BY_TYPE: Record<GfmAlertType, string> = {
 };
 
 import { PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup, RESOLVED_MARKER } from './critic-markup';
-import { crossRefLabel } from './citation-syntax';
+import { crossRefLabel, mayHoldCitation } from './citation-syntax';
 import { readValues, resolveValue, unreadValuesWarning, usesVar, VALUE_FIELD, type ValueSet } from './values';
 import { paperSections, sectionName } from './value-sections';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
@@ -5166,18 +5166,26 @@ export function citationKeysAsExported(
   const bodyStripped = notes ? body.split('\n').filter((_line, k) => !notes.has(k)).join('\n') : body;
   const { cleaned, definitions: footnoteDefs } = extractFootnoteDefinitions(bodyStripped);
   // Whole Markdown sections have already been inserted into source.
-  let bodyForParsing = cleaned;
+  let bodyForParsing = preprocessGridTables(cleaned);
+  for (const [label, noteBody] of footnoteDefs) footnoteDefs.set(label, preprocessGridTables(noteBody));
+  // The preview asks this of each version of a paper, so a paper that can't
+  // cite isn't parsed for it. A grid table's cells are in its placeholder,
+  // and a diagram's caption, after %%|, is YAML, whose escapes can write a [.
+  const mayCite = (text: string) => mayHoldCitation(text) || text.includes(GRID_TABLE_PLACEHOLDER_PREFIX) || text.includes('%%|');
+  if (!mayCite(bodyForParsing) && ![...footnoteDefs.values()].some(mayCite)) return { citedKeys: [], missingKeys: [] };
   const tableNumberFormat: TableNumberFormat = {
     digits: frontmatter.tableDigits,
     decimalMark: frontmatter.tableDecimalMark,
     digitGrouping: frontmatter.tableDigitGrouping,
   };
-  const numbers = formatTableNumbers(preprocessGridTables(bodyForParsing), tableNumberFormat);
-  bodyForParsing = numbers.output;
-  for (const [label, noteBody] of footnoteDefs) {
-    footnoteDefs.set(label, formatTableNumbers(preprocessGridTables(noteBody), tableNumberFormat, undefined, numbers.linkDefinitions).output);
+  if (mayFormatTables(markdown, tableNumberFormat)) {
+    const numbers = formatTableNumbers(bodyForParsing, tableNumberFormat);
+    bodyForParsing = numbers.output;
+    for (const [label, noteBody] of footnoteDefs) {
+      footnoteDefs.set(label, formatTableNumbers(noteBody, tableNumberFormat, undefined, numbers.linkDefinitions).output);
+    }
   }
-  const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false);
+  const tokens = parseMd(bodyForParsing, undefined, frontmatter.breaks ?? false, undefined, undefined, undefined, false, 0, true);
   promoteCitingDiagrams(tokens, frontmatter.diagramFont);
   const missingKeys = new Set<string>();
   for (const item of reachedIn(tokens, frontmatter)) {
