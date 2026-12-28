@@ -2068,7 +2068,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 	const page = format === 'html' ? convertMdToHtml(input.markdown, {
 		documentPath: input.sourceUri.fsPath,
 		bibtex: input.bibtex,
-		citations: result.citations,
+		entries: result.entries,
 		cslCacheDir,
 		colors,
 		embedResolver,

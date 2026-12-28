@@ -644,57 +644,6 @@ function buildEngine(
   }
 }
 
-/** An engine that keeps what it renders (see keepingRendered) */
-export interface KeepingEngine extends CiteprocEngine {
-  /** The keys last registered, in their order */
-  readonly registered: readonly string[];
-}
-
-/** A paper's citations as Word export had them, for the page HTML export makes
- *  after it: the .bib file's entries, and the engine */
-export interface ExportedCitations {
-  entries: Map<string, BibtexEntry>;
-  engine: KeepingEngine;
-}
-
-/** `engine`, keeping what it renders while the same keys are registered, as
- *  Word export registers them again before the bibliography, for a page that
- *  shows the same citations. It makes the bibliography first, as a page does:
- *  a citation made after it can have an author's initials, as in APA, to tell
- *  them from an editor of that name in it. */
-export function keepingRendered(engine: CiteprocEngine): KeepingEngine {
-  const clusters = new Map<string, string>();
-  let bibliography: ReturnType<CiteprocEngine['makeBibliography']> | undefined;
-  let registered: string[] | undefined;
-  return {
-    citation_sort: engine.citation_sort,
-    get registrationRefused() { return engine.registrationRefused; },
-    get registered() { return registered ?? []; },
-    updateItems(ids) {
-      if (registered && JSON.stringify(ids) === JSON.stringify(registered)) return;
-      registered = [...ids];
-      clusters.clear();
-      bibliography = undefined;
-      engine.updateItems(ids);
-      try {
-        bibliography = engine.makeBibliography();
-      } catch {
-        // Thrown again to whoever asks for it (see bibliographyShown)
-      }
-    },
-    makeBibliography() {
-      return bibliography ??= engine.makeBibliography();
-    },
-    makeCitationCluster(items) {
-      // Whether it's sorted too (see renderCitationText)
-      const key = JSON.stringify([items, engine.citation_sort?.tokens.length]);
-      let html = clusters.get(key);
-      if (html === undefined) clusters.set(key, html = engine.makeCitationCluster(items));
-      return html;
-    },
-  };
-}
-
 /**
  * Use a citeproc engine to render a citation cluster for the given keys/locators.
  * Returns the formatted citation text, or undefined if rendering fails.

@@ -902,7 +902,7 @@ async function runMdToDocx(options: CliOptions) {
   } else if (format === 'html') {
     const { convertMdToHtml } = await import('./html-export');
     const page = convertMdToHtml(markdown, {
-      documentPath: path.resolve(options.inputPath), bibtex, citations: result.citations, cslCacheDir: options.cslCacheDir, colors: options.colors, embedResolver,
+      documentPath: path.resolve(options.inputPath), bibtex, entries: result.entries, cslCacheDir: options.cslCacheDir, colors: options.colors, embedResolver,
     });
     writeExport(new TextEncoder().encode(page.html));
     for (const warning of page.warnings) warnings.push(warning);

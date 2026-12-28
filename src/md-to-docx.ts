@@ -1,6 +1,6 @@
 import { useNativeDeflate } from './native-deflate';
 import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
-import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, keepingRendered, type CitationTextBudget, type ExportedCitations, type KeepingEngine } from './citation-engine';
+import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -545,15 +545,18 @@ export interface MdToDocxOptions {
   strictValues?: boolean;
   /** What the export writes, by default the .docx. For a PDF, the .docx is
    *  only laid out, so it isn't compressed, and has no copy of the .bib file.
-   *  For a web page, which takes this export's warnings and `citations`,
-   *  there is none: `docx` is empty. */
+   *  For a web page, which takes this export's warnings and `entries`, there
+   *  is none: `docx` is empty. */
   format?: 'docx' | 'pdf' | 'html';
 }
 
 export interface MdToDocxResult {
   docx: Uint8Array;
-  /** For a web page (see `format`), its citations, where a style shows them */
-  citations?: ExportedCitations;
+  /** The .bib file's entries, for a page made after it to use (see
+   *  HtmlExportOptions). Not its citeproc engine: what one shows can depend on
+   *  what it has shown, as an author's initials do in APA on the names it has
+   *  met, and a page shows other things, in another order. */
+  entries?: Map<string, BibtexEntry>;
   warnings: string[];
   /** Those of `warnings` about values, which the CLI gives with where each
    *  is (see locatedValueWarnings) */
@@ -5724,9 +5727,7 @@ export async function convertMdToDocx(
 
   // Register only cited keys with citeproc so citation numbers reflect
   // document order (not bib-file order) for numeric styles.
-  let forPage: KeepingEngine | undefined;
   if (citeprocEngine && state.citedKeys.size > 0) {
-    if (format === 'html') citeprocEngine = forPage = keepingRendered(citeprocEngine);
     citeprocEngine.updateItems([...state.citedKeys]);
     if (citeprocEngine.registrationRefused) {
       state.warnings.push('The CSL style would expand the cited entries past the citation text limit. Export completed without CSL citation formatting.');
@@ -6425,8 +6426,7 @@ export async function convertMdToDocx(
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
   const docx = format === 'html' ? new Uint8Array()
     : await zip.generateAsync({ type: 'uint8array', compression: format === 'pdf' ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } });
-  const citations = bibEntries && citeprocEngine && forPage ? { entries: bibEntries, engine: forPage } : undefined;
-  return { docx, ...(citations ? { citations } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
+  return { docx, ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
 /** The error export throws under value-strict (see strictValues) */

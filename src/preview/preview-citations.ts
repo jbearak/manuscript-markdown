@@ -19,7 +19,7 @@ import { parseBibtexWithRaw, type BibtexEntry } from '../bibtex-parser';
 import { bibliographyCandidatePaths, MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
 import {
   bibliographyShown, citationShown, citationShownWithin, citationStyleName, citationStyleRevision, citationTextBudget, createCitationEngineLocal, escapeHtmlText, MAX_DOCUMENT_CITATION_TEXT, missingKeyNote,
-  type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine, type ExportedCitations,
+  type CitationCluster, type CitationShown, type CitationTextBudget, type CiteprocEngine,
 } from '../citation-engine';
 import { forgetStyleFiles } from '../csl-loader';
 import { parseFrontmatter } from '../frontmatter';
@@ -70,9 +70,9 @@ export interface PreviewCitationOptions {
   /** Reads the .bib file of the document at `docPath`; by default, as
    *  export finds it (see readBibliographyFile) */
   readBibliography?: (docPath: string, bibliography: string | undefined, workspaceRoot: string | undefined) => PreviewBibliographyFile | undefined;
-  /** For HTML export, what Word export, which ran first, made of the same
-   *  .bib file and style (see ExportedCitations) */
-  exported?: ExportedCitations;
+  /** The entries of the .bib file `readBibliography` gives, for a page with no
+   *  popups, where they've been read already */
+  entries?: Map<string, BibtexEntry>;
 }
 
 /** A document's citations as the preview shows them */
@@ -163,30 +163,24 @@ function readCached(path: string): string | undefined {
 
 // The last .bib texts read, with their entries and each key's line
 const parsedCache = new Map<string, { entries: Map<string, BibtexEntry>; keyLines: Map<string, number> }>();
-// The engines made, by the .bib text, the style, the locale and the keys
-// registered, in their order, which a numeric style numbers by. None is given
-// other keys later: citeproc would letter works of a year (2001a) by those it
-// had first, where Word export, whose engine is new, letters them in the
-// bibliography's order.
-const engineCache = new Map<string, KeptEngine>();
+// The engines made, by the .bib text, the style and the locale. Making one
+// reads its style, which takes a good part of a second for some, so each
+// render registers its keys again with one already made (see updateItems).
+const engineCache = new Map<string, { engine?: CiteprocEngine }>();
 
-// An engine and what it has rendered: the bibliography, and each citation's
-// field, by what the citation holds. An edit that changes no citation renders
-// none again; one that cites a new key renders all of them, as any may now
-// read differently. A popup's links, which look for files, are made on every
-// render.
-interface KeptEngine {
-  engine?: CiteprocEngine;
+// What each engine last rendered, for the keys registered with it, in their
+// order (a numeric style numbers by it, and the set decides what citeproc
+// disambiguates): the bibliography and each citation's field, by what the
+// citation holds. An edit that changes no citation renders none again; one
+// that cites a new key renders all of them, as any may now read differently.
+// A popup's links, which look for files, are made on every render.
+interface EngineRendered {
+  keys: string;
   bibliography?: Array<{ keys: string[]; html: string }>;
   fields: LruCache<string, { field: CitationShown; chars: number }>;
 }
+const renderedCache = new WeakMap<CiteprocEngine, EngineRendered>();
 const MAX_FIELDS = 10_000;
-
-function keptEngine(engine: CiteprocEngine | undefined): KeptEngine {
-  // An engine survives edits. Limit the text of fields edited away
-  // too, as a few long fields can outweigh thousands of short ones.
-  return { engine, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) };
-}
 
 // How many times export's pre-scan has read a document, for tests
 let prescans = 0;
@@ -274,9 +268,8 @@ export function previewCitations(
   if (bracket < 0 || source.indexOf('@', bracket) < 0) return none(noteLines);
   const workspaceRoot = docPath ? options.workspaceRoot?.(docPath) : undefined;
   const file = docPath ? (options.readBibliography ?? readBibliographyFile)(docPath, metadata.bibliography, workspaceRoot) : undefined;
-  const { exported } = options;
   // Without each key's line, which only a popup shows
-  const { entries, keyLines } = exported ? { entries: exported.entries, keyLines: new Map<string, number>() }
+  const { entries, keyLines } = file && options.entries ? { entries: options.entries, keyLines: new Map<string, number>() }
     : file ? parsedBibliography(file.text) : { entries: new Map<string, BibtexEntry>(), keyLines: new Map<string, number>() };
   // As export: a style only where there's a .bib file, APA where the
   // frontmatter names none and it has entries
@@ -296,41 +289,49 @@ export function previewCitations(
     }
     return scanned;
   };
-  // The engine with this document's keys registered, made, which reads the
-  // style, when a citation of an entry first needs it: a document that cites
-  // none, as one whose only @ is an email address's, makes none
-  let kept: KeptEngine | undefined;
-  const registeredEngine = (): KeptEngine | undefined => {
-    if (kept) return kept.engine && kept;
-    const { citedKeys } = scan();
-    const keys = JSON.stringify(citedKeys);
-    // Word export's, but where it cites others, as it cites none in the
-    // caption of an image it can't draw, which the page shows
-    if (exported && JSON.stringify(exported.engine.registered) === keys) return kept = keptEngine(exported.engine);
-    if (!file || !styleName) {
-      kept = keptEngine(undefined);
-      return undefined;
-    }
+  // The engine, which reads the style and holds every entry, made when a
+  // citation of an entry first needs it: a document that cites none, as one
+  // whose only @ is an email address's, makes none
+  let engine: CiteprocEngine | undefined;
+  let engineMade = false;
+  const makeEngine = (): CiteprocEngine | undefined => {
+    if (engineMade) return engine;
+    engineMade = true;
+    if (!file || !styleName) return undefined;
     const sourceDir = docPath ? dirname(docPath) : undefined;
     const lookup = { sourceDir, cslCacheDir: options.cslCacheDir };
     // With the style file's revision, as one outside the workspace, which
     // the extension doesn't watch, may change
-    const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? '', citationStyleRevision(styleName, lookup), keys].join('\0');
-    kept = remember(engineCache, key, () => {
-      const { engine } = createCitationEngineLocal(entries, styleName, metadata.locale, lookup, []);
-      engine?.updateItems(citedKeys);
-      return keptEngine(engine);
-    });
+    const key = [file.text, styleName, metadata.locale ?? '', sourceDir ?? '', options.cslCacheDir ?? '', citationStyleRevision(styleName, lookup)].join('\0');
+    engine = remember(engineCache, key,
+      () => ({ engine: createCitationEngineLocal(entries, styleName, metadata.locale, lookup, []).engine })).engine;
     // A style not found is looked for again on the next render, as it may be there by then
-    if (!kept.engine) engineCache.delete(key);
-    return kept.engine && kept;
+    if (!engine) engineCache.delete(key);
+    return engine;
+  };
+  // The engine with this document's keys registered: again where it, which
+  // may be one made before, or another document's, last had other keys
+  let registered: string | undefined;
+  const registeredEngine = (): CiteprocEngine | undefined => {
+    const made = makeEngine();
+    if (made) {
+      const keys = registered ??= JSON.stringify(scan().citedKeys);
+      if (renderedCache.get(made)?.keys !== keys) {
+        made.updateItems(scan().citedKeys);
+        // An engine survives edits. Limit the text of fields edited away
+        // too, as a few long fields can outweigh thousands of short ones.
+        renderedCache.set(made, { keys, fields: new LruCache(MAX_FIELDS, entry => entry.chars, MAX_DOCUMENT_CITATION_TEXT) });
+      }
+    }
+    return made;
   };
   let shown: { bibliography: Array<{ keys: string[]; html: string }>; entryHtml: Map<string, string> } | undefined;
   const bibliographyMade = () => {
     if (shown) return shown;
-    const rendered = scan().citedKeys.length > 0 ? registeredEngine() : undefined;
+    const bibliographyEngine = scan().citedKeys.length > 0 ? registeredEngine() : undefined;
+    const rendered = bibliographyEngine && renderedCache.get(bibliographyEngine);
     const bibliography = rendered
-      ? rendered.bibliography ??= bibliographyShown(rendered.engine) ?? []
+      ? rendered.bibliography ??= bibliographyShown(bibliographyEngine) ?? []
       : [];
     const entryHtml = new Map<string, string>();
     for (const entry of bibliography) for (const key of entry.keys) entryHtml.set(key, entry.html);
@@ -338,19 +339,20 @@ export function previewCitations(
   };
   const clusterShown = (cluster: CitationCluster): CitationShown => {
     // The engine only for an entry the .bib file has, as it is made on first use
-    const rendered = cluster.keys?.some(key => entries.has(key)) ? registeredEngine() : undefined;
-    if (!rendered) return citationShown(cluster, entries);
+    const clusterEngine = cluster.keys?.some(key => entries.has(key)) ? registeredEngine() : undefined;
+    const rendered = clusterEngine && renderedCache.get(clusterEngine);
+    if (!rendered) return citationShown(cluster, entries, clusterEngine);
     const key = clusterKey(cluster);
     const cached = rendered.fields.get(key);
     if (cached) return cached.field;
-    const field = citationShown(cluster, entries, rendered.engine);
+    const field = citationShown(cluster, entries, clusterEngine);
     const chars = key.length + (field.fieldHtml?.length ?? 0) + (field.missingText?.length ?? 0);
     if (chars <= MAX_DOCUMENT_CITATION_TEXT) rendered.fields.set(key, { field, chars });
     return field;
   };
   return {
     entries,
-    get engine() { return registeredEngine()?.engine; },
+    get engine() { return registeredEngine(); },
     bibPath: file?.path,
     bibHref: file && docPath ? fileHref(dirname(docPath), file.path, options.bibliographyActions) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,

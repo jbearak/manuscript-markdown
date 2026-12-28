@@ -9,6 +9,7 @@ import { ommlToMathml } from './html/mathml';
 import { convertMdToDocx } from './md-to-docx';
 import { generateMathXml } from './md-to-docx-citations';
 import { parseMd } from './md-to-docx-parse';
+import { clearPreviewCitationCaches } from './preview/preview-citations';
 import { projectFiles } from './project-files';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
@@ -298,51 +299,22 @@ describe('MathML', () => {
 });
 
 describe('a page made after Word export', () => {
-  const bibtex = ['a', 'b', 'c'].map(key => '@book{' + key + ',\n author = {Smith, Ann and Lee, Bo},\n title = {Title ' + key + '},\n year = {2001},\n publisher = {P}\n}').join('\n');
-  const markdown = (csl: string) => '---\ncsl: ' + csl + '\n---\n\nText [@b; @a, p. 3] and [see @a] and [@b; @a, p. 3], [@gone].[^n]\n\n| a |\n|---|\n| [@b] |\n\n[^n]: A note [-@a].\n';
-  // One that numbers citations, and two that tell works of a year apart
-  it.each(['ieee', 'apa', 'chicago-author-date'])('shows the citations it made in %s, as one made alone', async csl => {
-    const citeproc = require('citeproc'), { Engine } = citeproc, { makeCitationCluster } = Engine.prototype;
-    let engines = 0, rendered = 0;
-    citeproc.Engine = new Proxy(Engine, { construct: (target, args) => { engines++; return Reflect.construct(target, args); } });
-    Engine.prototype.makeCitationCluster = function (...args: unknown[]) { rendered++; return makeCitationCluster.apply(this, args); };
-    try {
-      const { docx, citations } = await convertMdToDocx(markdown(csl), { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
-      expect(docx).toHaveLength(0);
-      const made = rendered;
-      expect(made).toBeGreaterThan(0);
-      const after = page(markdown(csl), { bibtex, citations });
-      expect([engines, rendered]).toEqual([1, made]);
-      expect(after.document.querySelectorAll('.manuscript-markdown-bibliography-entry')).toHaveLength(2);
-      expect(after.html).toBe(page(markdown(csl), { bibtex }).html);
-      expect(engines).toBe(2);
-    } finally {
-      citeproc.Engine = Engine;
-      Engine.prototype.makeCitationCluster = makeCitationCluster;
-    }
-  });
+  const entry = (key: string, fields: string) => '@book{' + key + ',\n title = {Title ' + key + '},\n year = {2001},\n publisher = {P},\n ' + fields + '\n}\n';
+  const bibtex = entry('a', 'author = {Smith, Ann}') + entry('b', 'author = {Smith, Ann}') + entry('c', 'author = {Lee, Bo}, editor = {Smith, Robert}') + entry('d', 'author = {Smith, Carol}');
+  const text = '[@b; @a, p. 3] and [see @a] and [@b; @a, p. 3], [@gone] and [@c].[^n]\n\n![Map [@d]](absent.png){#fig-x}\n\n> | a |\n> |---|\n> | [@d] |\n\n[^n]: A note [-@a].\n';
 
-  it('makes its own where it cites more, as in the caption of an image Word can\'t draw', async () => {
-    const source = '---\ncsl: chicago-author-date\n---\n\n![Map [@c]](absent.png){#fig-x}\n\n[@b] [@a]\n';
-    const { citations } = await convertMdToDocx(source, { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
-    expect(citations!.engine.registered).toEqual(['b', 'a']);
-    const { document } = page(source, { bibtex, citations });
-    expect([...document.querySelectorAll('.manuscript-markdown-citation')].map(citation => citation.textContent)).toEqual(['(Smith and Lee 2001c)', '(Smith and Lee 2001b)', '(Smith and Lee 2001a)']);
-    expect([...document.querySelectorAll('.manuscript-markdown-bibliography-entry')].map(entry => entry.getAttribute('data-citekeys'))).toEqual(['a', 'b', 'c']);
-  });
-});
-
-describe('a page made after Word export, in APA', () => {
-  // The bibliography has another Smith, an editor, whose name citeproc tells
-  // the author's from in a citation made after it, as a page makes them, and
-  // Word export doesn't
-  const bibtex = '@article{smith, author = {Smith, Ann}, title = {Cities}, journal = {J}, year = {2001}}\n'
-    + '@incollection{lee, author = {Lee, Carol}, title = {Births}, booktitle = {A handbook}, editor = {Smith, Robert}, publisher = {P}, year = {2004}}\n';
-  it.each(['', '\n![Map, after [@smith, p. 4]](absent.png){#fig-map}\n'])('names authors as one made alone%#', async caption => {
-    const source = '---\ncsl: apa\n---\n\nBirths fell [@smith], as elsewhere [@lee].\n' + caption;
-    const { citations } = await convertMdToDocx(source, { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
-    expect(citations!.engine.registered).toEqual(['smith', 'lee']);
-    expect(page(source, { bibtex, citations }).html).toBe(page(source, { bibtex }).html);
+  // One that numbers citations, and two that tell works of a year, and
+  // authors of a surname, apart
+  it.each(['ieee', 'apa', 'chicago-author-date'])('is as one made alone in %s, from the entries it read', async csl => {
+    const markdown = '---\ncsl: ' + csl + '\n---\n\n' + text;
+    const { docx, entries } = await convertMdToDocx(markdown, { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
+    expect(docx).toHaveLength(0);
+    expect([...entries!.keys()]).toEqual(['a', 'b', 'c', 'd']);
+    clearPreviewCitationCaches();
+    const after = page(markdown, { bibtex, entries });
+    expect(after.document.querySelectorAll('.manuscript-markdown-bibliography-entry')).toHaveLength(4);
+    clearPreviewCitationCaches();
+    expect(after.html).toBe(page(markdown, { bibtex }).html);
   });
 });
 
