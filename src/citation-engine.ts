@@ -645,7 +645,10 @@ function buildEngine(
   // `others` as a name, as it always has.
   const etAl = !/\bet-al-use-last\s*=\s*["']true["']/.test(styleXml);
   // Each entry's data, by its key, made when it's first asked for, as a
-  // paper cites few of the entries a .bib file may have
+  // paper cites few of the entries a .bib file may have. No entry is read but
+  // those of the keys registered and cited: the preview gives an engine no
+  // others, and keeps it while they're the same (see KeptEngine in
+  // preview/preview-citations.ts)
   const items = new Map<string, CiteprocItemData>();
   const itemOf = (key: string): CiteprocItemData | undefined => {
     const known = items.get(key);

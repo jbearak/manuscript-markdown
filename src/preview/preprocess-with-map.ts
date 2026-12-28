@@ -14,7 +14,7 @@ import { preprocessGridTablesWithSourceMap, type GridSources } from '../grid-tab
 import { wrapBareLatexEnvironmentsWithLines } from '../latex-env-preprocess';
 import { paragraphsExportEnds } from '../block-preprocess';
 import { preprocessCriticMarkupWithLines } from '../critic-markup';
-import { formatTableNumbers, type TableNumberFormat } from '../table-number-format';
+import { formatTableNumbers, mayFormatTables, type TableNumberFormat } from '../table-number-format';
 import { lineCount, linesAfterEdits, sameLines } from '../line-map';
 import { withNotesApart } from './preview-footnotes';
 import { HAS_EMBED, preprocessEmbedsTracked, type EmbedOptions, type EmbedResolver } from '../embed-preprocess';
@@ -40,7 +40,7 @@ export function preprocessGridTablesWithMap(src: string, sources?: GridSources):
 // A shortcut link like [12] is a number in another note or the body
 // unless it is defined there too. Use export's scopes before rounding.
 export function formatTableNumbersWithMap(src: string, format: TableNumberFormat): { output: string; map: LineMap } {
-  if (!/[|<]/.test(src)) return { output: src, map: LineMap.identity() };
+  if (!/[|<]/.test(src) || !mayFormatTables(src, format)) return { output: src, map: LineMap.identity() };
   let documentLinks: Record<string, unknown> | undefined;
   return withNotesApart(src, (text, inNote) => {
     if (inNote && !/[|<]/.test(text)) return { output: text, lines: sameLines(lineCount(text)) };
