@@ -39,19 +39,15 @@ function repository(name: string, commits: MadeCommit[]): string {
 let clock = Date.now();
 const now = spyOn(Date, 'now');
 afterAll(() => now.mockRestore());
-/** What committedLater says of every pair of `files`, all asked at once, the
- *  runs of git it took, and which of them may fetch nothing */
+/** What committedLater says of every pair of `files`, all asked at once, and
+ *  the runs of git it took */
 function askAll(files: string[]) {
   now.mockReturnValue(clock += 11_000);
   const dated = files.map(file => ({ path: file, modified: fs.existsSync(file) ? fs.statSync(file).mtimeMs : 0 }));
   const runs = spyOn(child_process, 'execFileSync');
   try {
     const later = committedLater(dated.flatMap(a => dated.map(b => [a, b] as const)));
-    return {
-      later,
-      runs: runs.mock.calls.map(call => call[1] as string[]),
-      local: runs.mock.calls.filter(call => (call[2] as { env?: NodeJS.ProcessEnv }).env?.GIT_NO_LAZY_FETCH === '1').map(call => call[1] as string[]),
-    };
+    return { later, runs: runs.mock.calls.map(call => call[1] as string[]) };
   } finally {
     runs.mockRestore();
   }
@@ -94,7 +90,7 @@ describe('files asked about at once', () => {
     const { later, runs } = askAll(Object.keys(times).map(file => path.join(dir, file)));
     expect(later).toEqual(expected(Object.values(times)));
     // The two the merge brought its first side are asked for alone
-    expect(runs.slice(3).map(args => args.at(-1))).toEqual([':(literal)taken', ':(literal)written']);
+    expect(runs.slice(4).map(args => args.at(-1))).toEqual([':(literal)taken', ':(literal)written']);
   });
 
   test('are one moment\'s, though another paper with the same script was asked about before', () => {
@@ -216,8 +212,8 @@ describe('the runs of git', () => {
       runs.mockRestore();
       return { later, runs: first };
     };
-    // Its files, their changes and their commits
-    expect(ask()).toEqual({ later: pairs.map((_, i) => i === 3), runs: 3 });
+    // Its files, their changes, whether the clone is partial, and their commits
+    expect(ask()).toEqual({ later: pairs.map((_, i) => i === 3), runs: 4 });
     // No commits are read where every script is edited, as each warning stands
     for (const [, script] of pairs) fs.writeFileSync(path.join(dir, script), '3');
     expect(ask()).toEqual({ later: pairs.map(() => undefined), runs: 2 });
@@ -243,7 +239,7 @@ describe('the runs of git', () => {
     const { later, runs } = askAll(Object.keys(old).map(name => path.join(dir, name)));
     expect(later).toEqual(expected([0, 0, 1, 3000, 3001]));
     // The last 500 for all five, then those three alone
-    expect(runs.map(args => args.filter(arg => /^-n?\d/.test(arg)).join())).toEqual(['', '', '-n500', '-1', '-1', '-1']);
+    expect(runs.map(args => args.filter(arg => /^-n?\d/.test(arg)).join())).toEqual(['', '', '', '-n500', '-1', '-1', '-1']);
   });
 
   test('have no more names each than Windows starts one with', () => {
@@ -251,7 +247,7 @@ describe('the runs of git', () => {
     const dir = repository('names', [{ at: 100, parents: [], files: Object.fromEntries(long.map(name => [name, '1'])) }]);
     const { later, runs } = askAll(long.map(name => path.join(dir, name)));
     expect(later.every(answer => answer === false)).toBe(true);
-    expect(runs).toHaveLength(9);
+    expect(runs).toHaveLength(12);
     for (const args of runs) expect(args.join(' ').length).toBeLessThan(20_000);
   });
 
@@ -268,7 +264,7 @@ describe('the runs of git', () => {
         now.mockReturnValue(clock += 11_000);
         const later = committedLater(dated);
         for (const [, , options] of run.mock.calls) expect(options).toMatchObject({ timeout: 3000 });
-        return { answered: later.filter(answer => answer !== undefined).length, runs: run.mock.calls.map(call => (call[1] as string[]).find(arg => /^(?:ls-files|status|log)$/.test(arg))) };
+        return { answered: later.filter(answer => answer !== undefined).length, runs: run.mock.calls.map(call => (call[1] as string[]).find(arg => /^(?:ls-files|status|config|log)$/.test(arg))) };
       } finally {
         run.mockRestore();
       }
@@ -278,20 +274,26 @@ describe('the runs of git', () => {
     // first alone is asked for too
     expect(askWith('ls-files', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'ls-files'] });
     expect(askWith('status', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'status', 'ls-files', 'status'] });
-    expect(askWith('log', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'status', 'log', 'log'] });
-    expect(askWith('-n6000', 'ETIMEDOUT')).toEqual({ answered: 30, runs: ['ls-files', 'status', ...Array(61).fill('log')] });
+    expect(askWith('log', 'ETIMEDOUT')).toEqual({ answered: 0, runs: ['ls-files', 'status', 'config', 'log', 'log'] });
+    expect(askWith('-n6000', 'ETIMEDOUT')).toEqual({ answered: 30, runs: ['ls-files', 'status', 'config', ...Array(61).fill('log')] });
   });
 
-  test('fetch no folders for many files\' commits, in a clone that has only the last\'s', () => {
+  // As git before 2.45 can't be told to fetch nothing
+  test('ask each file alone in a partial clone', () => {
     const files = { 'a.csv': '1', 'b.csv': '1', 'a.R': '1', 'b.R': '1' };
     const from = repository('whole', [{ at: 100, parents: [], files }, { at: 200, parents: [0], files: { ...files, log: '1' } }, { at: 300, parents: [1], files: { ...files, log: '2', 'a.R': '2' } }]);
     git(from, ['config', 'uploadpack.allowFilter', 'true']);
     git(from, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
-    const dir = path.join(root, 'treeless');
-    git(from, ['clone', '-q', '--filter=tree:0', 'file://' + from, dir]);
-    const { later, local } = askAll(Object.keys(files).map(name => path.join(dir, name)));
-    expect(later).toEqual(expected([100, 100, 300, 100]));
-    // Each file alone may still fetch what it needs
-    expect(local.map(args => args.filter(arg => /^-n?\d/.test(arg)).join())).toEqual(['-n400']);
+    for (const filter of ['tree:0', 'blob:none']) {
+      const dir = path.join(root, filter.replace(':', '-'));
+      git(from, ['clone', '-q', '--filter=' + filter, 'file://' + from, dir]);
+      // A worktree's settings are in the clone's folder, not in its own
+      git(dir, ['worktree', 'add', '-q', '-b', 'other', dir + '-worktree']);
+      for (const at of [dir, dir + '-worktree']) {
+        const { later, runs } = askAll(Object.keys(files).map(name => path.join(at, name)));
+        expect(later).toEqual(expected([100, 100, 300, 100]));
+        expect(runs.flatMap(args => args.filter(arg => /^-n?\d/.test(arg)))).toEqual(['-1', '-1', '-1', '-1']);
+      }
+    }
   });
 });

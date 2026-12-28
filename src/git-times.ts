@@ -48,7 +48,7 @@ let isOver = false;
 /** git's output for `args`, run in `dir`, or undefined where it fails. One
  *  that takes too long is the last, but not one for `many` files, as one
  *  alone may be quicker, or the first run just slow to start */
-function git(dir: string, args: string[], many?: { maxBuffer?: number; env?: NodeJS.ProcessEnv }): string | undefined {
+function git(dir: string, args: string[], many?: { maxBuffer?: number }): string | undefined {
   if (isOver) return undefined;
   try {
     return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], ...many });
@@ -92,7 +92,8 @@ function ask(pairs: readonly Pair[]): (boolean | undefined)[] {
     let left = files.filter(file => wanted.has(file.path));
     // Each file still left alone has git read as many commits as were read
     // so far, so that many for each are read for all at once next
-    for (let most = COMMITS_PER_FILE * left.length; isSettled && left.length >= MIN_TOGETHER; most *= left.length) {
+    const isTogether = isSettled && left.length >= MIN_TOGETHER && !isPartial(dir);
+    for (let most = COMMITS_PER_FILE * left.length; isTogether && left.length >= MIN_TOGETHER; most *= left.length) {
       const read = lastCommits(dir, left, most);
       if (!read) break;
       for (const file of left) if (read.has(file.name)) times.set(file.path, read.get(file.name) || timeAlone(file.path));
@@ -139,6 +140,13 @@ function timeAlone(file: string): number {
   return Number(git(dir, [...LOG, '-1', '--format=%ct', '--', spec])?.trim() ?? 0) * 1000;
 }
 
+/** Whether `dir` is in a partial clone. Git fetches what one lacks, commit by
+ *  commit, for a log of many files' names: old folders, and before 2.27, old
+ *  files' text too. That's longer than for each file alone. */
+function isPartial(dir: string): boolean {
+  return !!git(dir, ['config', '--get-regexp', 'partialclonefilter$'], {});
+}
+
 /**
  * When each of `files`, by its name, was last committed, in milliseconds, as
  * the last `most` commits have it, down the first side of each merge, as git
@@ -147,10 +155,9 @@ function timeAlone(file: string): number {
  */
 function lastCommits(dir: string, files: readonly BatchFile[], most: number): Map<string, number> | undefined {
   // --sparse, as `most` otherwise counts only the commits that change a file,
-  // however many are read for them. In a clone without old folders it fails,
-  // as fetching them one by one takes longer than each file alone
+  // however many are read for them
   const log = git(dir, [...LOG, '-n' + most, '--first-parent', '-m', '--sparse', '--name-only', '--no-renames', '-z', '--format=%x00%ct %P', '--', ...files.map(file => file.spec)],
-    { maxBuffer: 64 * 1_048_576, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
+    { maxBuffer: 64 * 1_048_576 });
   if (log === undefined) return undefined;
   const times = new Map<string, number>();
   for (const commit of log.slice(1).split('\0\0')) {
