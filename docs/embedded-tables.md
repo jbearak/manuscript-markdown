@@ -90,7 +90,7 @@ Embed a sheet (or part of a sheet) from an Excel workbook:
 - **Number formats**: displayed values and Excel number-format semantics are preserved.
 - **Text formatting**: bold, italics, underline, strikethrough, superscript and subscript are kept, for a whole cell or for part of its text, as an italic *p* in a heading. Fonts, sizes, colors and formatting that comes from an Excel table style or conditional formatting are not. Add `text-formatting=false` to embed the text without any of it. Header rows are bold either way.
 - A workbook can be up to 96 MB once decompressed. One with a password, or in Excel’s older `.xls` format or another under an `.xlsx` name, isn’t read; save it as `.xlsx` in Excel.
-- All of a document’s embeds can read 128 MB together. A workbook counts at its decompressed size, once, however many of its ranges you embed. It counts again if it has to be read again: for each range if it’s over 64 MB decompressed, or if the document goes back to it after other workbooks have taken its place in memory, which holds up to 8 of them and 64 MB. Embedding a workbook’s ranges one after another avoids that.
+- All of a document’s embeds can read 128 MB together. A workbook counts at its decompressed size, once, however many of its ranges you embed. Each further range adds only a little, for the cells and text it shows. The workbook counts in full again if it has to be read again: for each range if it’s over 64 MB decompressed, or if the document goes back to it after other workbooks have taken its place in memory, which holds up to 8 of them and 64 MB. Embedding a workbook’s ranges one after another avoids that.
 
 ### Markdown
 
@@ -341,7 +341,8 @@ If something goes wrong with an embed, you'll see feedback in two places: an err
 | Invalid parameter syntax | Error | `invalid embed parameter: <detail>` |
 | File produces no table rows | Warning | `<path> produced an empty table` |
 | A Markdown file included with `tables-only=true` has other content | Info | `This tables-only embed omits non-table content. Remove tables-only=true to include the whole file.` |
-| The document's embeds read more than 128 MB in all | Error | `could not embed <path> — the document’s embeds would read more than 128 MB` |
+| The document's embeds read more than 128 MB in all | Error in the preview | `could not embed <path> — the document’s embeds would read more than 128 MB` |
+| An embed past those 128 MB that the editor doesn't check | Information | `Not checked: the document’s embeds would read more than 128 MB` |
 | .dta file exceeds size limit | Error | `.dta file exceeds maximum size (<limit>)` |
 | Unsupported .dta format version | Error | `unsupported .dta format` |
 | Table not found (.rds) | Error | `it has no table "<name>"`, with the names it has |
