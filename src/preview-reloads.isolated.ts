@@ -1,7 +1,7 @@
 // Which changes to files in the workspace render the previews again: the
 // extension as it's activated, with a stand-in for VS Code whose file
-// watchers the tests feed, and which renders each preview once after any
-// refreshes asked for, as VS Code does 300 ms after the first.
+// watchers the tests feed, and whose previews wait and render as VS Code
+// 1.144's do (see Preview).
 import { afterAll, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import MarkdownIt from 'markdown-it';
@@ -24,7 +24,8 @@ const open = (path: string): Document => {
 const documents: Document[] = [];
 const watchers: { shows: RegExp; on: Record<Change, ((uri: Uri) => void)[]> }[] = [];
 type Change = 'changed' | 'created' | 'deleted';
-let refreshes = 0;
+let refreshes = 0, renders = 0;
+const tabs: { label: string; input: unknown }[] = [];
 /** Whether the glob's braces list a file's extension */
 const shows = (glob: string): RegExp => new RegExp('\\.(?:' + /^\*\*\/\*\.\{(.*)\}$/.exec(glob)![1].split(',').join('|') + ')$');
 
@@ -43,77 +44,91 @@ mock.module('vscode', () => {
       textDocuments: documents, isTrusted: true, createFileSystemWatcher: watch, findFiles: async () => [], fs: {},
       getConfiguration: () => ({ get: (key: string, fallback: unknown) => key === 'enableCitekeyLanguageServer' ? false : fallback, inspect: () => ({}) }),
     },
-    window: { activeTextEditor: undefined, visibleTextEditors: [], tabGroups: { all: [], onDidChangeTabs: () => nothing }, createStatusBarItem: () => ({ ...nothing, show() {}, hide() {} }) },
-    commands: { registerCommand: () => nothing, executeCommand: async (name: string) => { if (name === 'markdown.preview.refresh') refreshes++; } },
+    window: { activeTextEditor: undefined, visibleTextEditors: [], tabGroups: { all: [{ tabs }], onDidChangeTabs: () => nothing }, createStatusBarItem: () => ({ ...nothing, show() {}, hide() {} }) },
+    commands: { registerCommand: () => nothing, executeCommand: async (name: string) => { if (name === 'markdown.preview.refresh') { refreshes++; previews.forEach(preview => preview.refresh(true)); } } },
     Uri: { file }, env: { uriScheme: 'vscode', uiKind: 1 }, extensions: { getExtension: () => undefined },
   };
   // All else that activation asks for: events, which never come, and classes
   const stub: Record<string, unknown> = {};
   for (const [, kind, name] of readFileSync(require.resolve('@types/vscode/index.d.ts'), 'utf8').matchAll(/^\texport (?:abstract )?(class|namespace|enum|const) (\w+)/gm)) {
-    stub[name] = kind === 'class' && !known[name] ? class { constructor(readonly value: unknown) {} }
+    stub[name] = kind === 'class' && !known[name] ? class { constructor(value: unknown) { Object.assign(this, value); } }
       : new Proxy(known[name] ?? {}, { get: (o, key) => key in o ? o[key as string] : () => nothing });
   }
   return stub;
 });
 
 let md: ManuscriptMarkdownIt;
-let previews: string[] = [];
 const html: Record<string, string> = {};
-const render = (path: string): string => {
-  let document = documents.find(open => open.uri.fsPath === path);
-  if (!document) {
-    try { document = open(path); } catch { return html[path] = 'no such file'; }
-    documents.push(document);
+/** VS Code's preview of the paper at `path`, to 1.144. A refresh is timed for
+ *  300 ms on, and one asked for meanwhile does nothing, though only it was to
+ *  render a document that hasn't changed (`force`), as the extension's is and
+ *  that of the paper's save isn't. Later versions keep that it was asked. */
+class Preview {
+  private timed: boolean | undefined;
+  private shown: number | undefined;
+  constructor(readonly path: string) { this.update(true); }
+  refresh(force: boolean): void { this.timed ??= force; }
+  /** The time passes */
+  elapse(): void {
+    if (this.timed === undefined) return;
+    const force = this.timed;
+    this.timed = undefined;
+    this.update(force);
   }
-  return html[path] = md.render(document.getText());
-};
-/** Previews of papers, whose documents are open, in editors or not */
+  private update(force: boolean): void {
+    let document = documents.find(open => open.uri.fsPath === this.path);
+    if (!document) {
+      try { document = open(this.path); } catch { html[this.path] = 'no such file'; return; }
+      documents.push(document);
+    }
+    if (!force && document.version === this.shown) return;
+    this.shown = document.version;
+    renders++;
+    html[this.path] = md.render(document.getText());
+  }
+}
+let previews: Preview[] = [];
+/** Previews of papers, whose documents are open, in editors or not: what the first shows */
 const preview = (...papers: string[]): string => {
-  previews = papers.map(at);
-  previews.forEach(render);
+  previews = papers.map(paper => new Preview(at(paper)));
   refreshes = 0;
-  return html[previews[0]];
+  return html[at(papers[0])];
 };
-/** Each path told of, which the extension forgets once it's changed */
-const fired = new Set<string>();
+/** The first preview's paper is saved, with no edit since the last render */
+const save = () => previews[0].refresh(false);
 /** VS Code closes a document some time after no editor shows it, though a preview does */
 const closeDocuments = () => { documents.length = 0; };
 const fire = (change: Change, path: string): void => {
-  fired.add(path);
   for (const watcher of watchers) if (watcher.shows.test(path)) for (const told of watcher.on[change]) told(file(at(path)));
 };
-/** The refreshes asked for since the last, and each preview rendered again if any was */
+/** How many refreshes were asked for since the last, whose time then passes */
 const settle = (): number => {
   const asked = refreshes;
   refreshes = 0;
-  if (asked) previews.forEach(render);
+  previews.forEach(preview => preview.elapse());
   return asked;
 };
 const write = (path: string, text: string): void => {
-  fired.add(path);
   mkdirSync(dirname(at(path)), { recursive: true });
   writeFileSync(at(path), text);
 };
-/** Writes the file, and what the first preview shows once told of it, or undefined where it isn't rendered again */
+/** Writes the file, and what the first preview shows once told of it, or undefined where no refresh was asked for */
 const change = (path: string, text: string, how: Change = 'changed'): string | undefined => {
   write(path, text);
   fire(how, path);
-  return settle() ? html[previews[0]] : undefined;
+  return settle() ? html[previews[0].path] : undefined;
 };
 
+// A window of its own for each test, as the extension keeps the files named
+let windows = 0;
 beforeEach(async () => {
-  if (!md) {
-    const { activate } = await import('./extension');
-    const context = { subscriptions: [], globalStorageUri: file(join(temp, 'storage')), workspaceState: { get() {} }, extension: { id: 'x.y' }, asAbsolutePath: (path: string) => path };
-    md = activate(context as never)!.extendMarkdownIt(new MarkdownIt({ html: true }) as never) as ManuscriptMarkdownIt;
-  }
-  // Names stand for files, so none may be left from another test
   previews = [];
-  for (const path of fired) fire('changed', path);
-  settle();
-  fired.clear();
+  watchers.length = tabs.length = 0;
   folder = realpathSync(mkdtempSync(join(temp, 'w-')));
   closeDocuments();
+  const { activate } = await import('./extension?window=' + windows++) as typeof import('./extension');
+  const context = { subscriptions: [], globalStorageUri: file(join(temp, 'storage')), workspaceState: { get() {} }, extension: { id: 'x.y' }, asAbsolutePath: (path: string) => path };
+  md = activate(context as never)!.extendMarkdownIt(new MarkdownIt({ html: true }) as never) as ManuscriptMarkdownIt;
 });
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
@@ -146,11 +161,6 @@ describe('renders again for a change to', () => {
     // Saved from an editor of its own
     documents.push(open(at('s/one.md')));
     expect(change('s/one.md', 'Saved one.\n')).toContain('Saved one');
-    // Named no more, so another change to it is seen at most once
-    fire('changed', 's/deep/t.csv');
-    settle();
-    fire('changed', 's/deep/t.csv');
-    expect(settle()).toBe(0);
   });
 
   test('a values file, and a script or data its from= names', () => {
@@ -228,7 +238,99 @@ describe('renders again for a change to', () => {
   });
 });
 
+describe('renders again for a change', () => {
+  test('after one whose refresh VS Code dropped, as the paper was just saved', () => {
+    const bib = (title: string) => '@misc{a, title = {' + title + '}, author = {Doe, Jane}}';
+    write('t.csv', 'h\nfirst table\n');
+    write('s.md', 'First section.\n');
+    write('v.json', '{"n": "first value"}');
+    write('refs.bib', bib('First title'));
+    write('paper.md', '---\nbibliography: refs.bib\nvalues: v.json\n---\n\n<!-- embed: t.csv -->\n\n<!-- include: s.md -->\n\nAs [@a] says {{< var n >}}.\n');
+    preview('paper.md');
+    for (const [path, text] of [['t.csv', 'h\n* table\n'], ['s.md', '* section.\n'], ['v.json', '{"n": "* value"}'], ['refs.bib', bib('* title')]]) {
+      save();
+      const before = html[at('paper.md')];
+      expect(change(path, text.replace('*', 'Second')), path).toBe(before);
+      expect(change(path, text.replace('*', 'Third')), path).toContain(/\* \w+/.exec(text)![0].replace('*', 'Third'));
+    }
+  });
+
+  test('to a file named only by one whose refresh VS Code dropped', () => {
+    write('s.md', 'First.\n');
+    write('new.csv', 'h\nfirst table\n');
+    write('paper.md', '<!-- include: s.md -->\n');
+    preview('paper.md');
+    save();
+    expect(change('s.md', 'Second.\n\n<!-- embed: new.csv -->\n')).toContain('First.');
+    expect(change('new.csv', 'h\nsecond table\n')).toContain('second table');
+    // Once that has rendered, none but what the paper names
+    expect(change('unrelated.csv', '')).toBeUndefined();
+  });
+
+  test('to a file of one kind named as another: a .bib file values are from', () => {
+    write('library.bib', '@misc{a, title = {X}}');
+    write('made.json', '{"n": 42}');
+    utimesSync(at('library.bib'), 1, 1);
+    utimesSync(at('made.json'), 2, 2);
+    write('paper.md', '---\nvalues: made.json from=library.bib\n---\n\nN is {{< var n >}}.\n');
+    expect(preview('paper.md')).not.toContain('is older');
+    expect(change('library.bib', '@misc{a, title = {Y}}')).toContain('is older');
+  });
+
+  test('to a file a cited entry attaches, which its popup offers to open', () => {
+    write('paper.bib', '@misc{a, title = {T}, author = {Doe, Jane}, file = {Data:extra.csv:text/csv;Notes:sub/notes.md:text/markdown;Text:text.pdf:application/pdf}}');
+    write('paper.md', 'As [@a] says.\n');
+    expect(preview('paper.md').match(/not found/g)).toHaveLength(3);
+    expect(change('extra.csv', 'h\n1\n', 'created')!.match(/not found/g)).toHaveLength(2);
+    expect(change('sub/notes.md', 'Notes.\n', 'created')!.match(/not found/g)).toHaveLength(1);
+    unlinkSync(at('extra.csv'));
+    fire('deleted', 'extra.csv');
+    settle();
+    expect(html[at('paper.md')].match(/not found/g)).toHaveLength(2);
+  });
+
+  test('to a folder told of alone, as it\'s moved or deleted', () => {
+    write('refs.bib/works.bib', '@misc{a, title = {A title}, author = {Doe, Jane}}');
+    write('parts.md/part.md', 'A part.\n');
+    write('paper.md', '---\nbibliography: refs.bib/works.bib\n---\n\nAs [@a] says.\n\n<!-- include: parts.md/part.md -->\n');
+    expect(preview('paper.md')).toContain('A title');
+    renameSync(at('refs.bib'), at('old'));
+    fire('deleted', 'refs.bib');
+    expect(settle()).toBe(1);
+    expect(html[at('paper.md')]).not.toContain('A title');
+    renameSync(at('old'), at('refs.bib'));
+    fire('created', 'refs.bib');
+    expect(settle()).toBe(1);
+    expect(html[at('paper.md')]).toContain('A title');
+    renameSync(at('parts.md'), at('parts'));
+    fire('deleted', 'parts.md');
+    expect(settle()).toBe(1);
+    expect(html[at('paper.md')]).toContain('could not embed parts.md/part.md');
+  });
+
+  test('that makes the paper of a preview restored without it, by its tab', async () => {
+    const { TabInputCustom, TabInputWebview } = await import('vscode') as unknown as Record<string, new (value: object) => object>;
+    for (const [name, input] of [['made.md', new TabInputWebview({ viewType: 'mainThreadWebview-markdown.preview' })], ['static.md', new TabInputCustom({ viewType: 'vscode.markdown.preview.editor' })]] as const) {
+      tabs.splice(0, 1, { label: name === 'made.md' ? 'Preview made.md' : name, input });
+      expect(preview(name)).toBe('no such file');
+      expect(change('un' + name, 'Another.\n', 'created')).toBeUndefined();
+      expect(change(name, 'Here now.\n', 'created')).toContain('Here now');
+    }
+    // Not of an editor's
+    tabs.splice(0, 1, { label: 'text.md', input: undefined });
+    expect(change('text.md', 'Text.\n', 'created')).toBeUndefined();
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('renders again for a change through a link', () => {
+  test('to a file of another kind, a .bib file that links to a .md one', () => {
+    write('lib.md', '@misc{a, title = {First}, author = {Doe, Jane}}');
+    symlinkSync('lib.md', at('paper.bib'));
+    write('paper.md', 'As [@a] says.\n');
+    expect(preview('paper.md')).toContain('First');
+    expect(change('lib.md', '@misc{a, title = {Second}, author = {Doe, Jane}}')).toContain('Second');
+  });
+
   test('to where a linked table or section leads, by however many links', () => {
     write('out/real.csv', 'h\nfirst\n');
     write('out/text.md', 'First text.\n');
@@ -253,6 +355,23 @@ describe.skipIf(process.platform === 'win32')('renders again for a change throug
     fire('deleted', 'out/other.csv');
     expect(settle()).toBe(1);
     expect(change('out/other.csv', 'h\nback\n', 'created')).toContain('back');
+  });
+
+  test('to where a link leads now', () => {
+    const bib = (title: string) => '@misc{a, title = {' + title + '}, author = {Doe, Jane}}';
+    write('one.bib', bib('One'));
+    write('two.bib', bib('Two'));
+    symlinkSync('one.bib', at('paper.bib'));
+    write('paper.md', 'As [@a] says.\n');
+    preview('paper.md');
+    expect(change('one.bib', bib('One again'))).toContain('One again');
+    expect(change('unrelated.bib', '')).toBeUndefined();
+    unlinkSync(at('paper.bib'));
+    symlinkSync('two.bib', at('paper.bib'));
+    fire('changed', 'paper.bib');
+    settle();
+    expect(html[at('paper.md')]).toContain('Two');
+    expect(change('two.bib', bib('Two again'))).toContain('Two again');
   });
 
   test('to a file in a linked folder, though its link has moved on', () => {
@@ -283,7 +402,9 @@ describe.skipIf(process.platform === 'win32')('renders again for a change throug
     utimesSync(at('runs/19/of-19.csv'), 1, 1);
     // Once the last look at the disk is old
     setSystemTime(Date.now() + 5000);
-    expect(render(previews[0])).toContain('run 19');
+    previews[0].refresh(true);
+    previews[0].elapse();
+    expect(html[at('paper.md')]).toContain('run 19');
     setSystemTime();
     expect(change('runs/19/of-19.csv', 'h\nrun 19 again\n')).toContain('run 19 again');
   });
@@ -370,14 +491,19 @@ describe('renders none again for', () => {
   test('a checkout of 1,000 files, but once for the three it shows', () => {
     paper();
     for (let n = 0; n < 1000; n++) fire('changed', n % 400 === 7 ? 'r/' + 'abc'[(n - 7) / 400] + '.csv' : 'src/file-' + n + '.md');
-    // Each asks once, and VS Code renders once for them
-    expect(settle()).toBe(3);
+    // VS Code renders once for them all, however many ask before it does
+    const before = renders;
+    settle();
+    expect(renders - before).toBe(1);
+    expect(change('src/file-1.md', '')).toBeUndefined();
   });
 
   test('each write of a table before the last is shown', () => {
     paper();
+    const before = renders;
     for (let n = 0; n < 1000; n++) fire('changed', 'r/' + 'abc'[n % 3] + '.csv');
-    expect(settle()).toBe(3);
+    settle();
+    expect(renders - before).toBe(1);
     expect(change('r/b.csv', 'h\nlast\n')).toContain('last');
   });
 
@@ -390,6 +516,9 @@ describe('renders none again for', () => {
     expect(change('other/more.bib', '@misc{b, title = {Other}}', 'created')).toBeUndefined();
     expect(change('other/style.csl', '<style/>', 'created')).toBeUndefined();
     expect(previewCitationCacheSizes()).toEqual(kept);
+    fire('changed', 'r/a.csv');
+    expect(previewCitationCacheSizes()).toEqual(kept);
+    settle();
     // But not a style only export read
     write('styles/downloaded.csl', '<style>first</style>');
     expect(await loadStyleAsync('downloaded', at('styles'))).toContain('first');

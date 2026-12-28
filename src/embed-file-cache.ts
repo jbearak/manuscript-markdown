@@ -7,7 +7,7 @@ import type { ProjectFiles } from './project-files';
 import type { RdsJson, RdsPart } from './rds-values';
 import { readRegularFileSync } from './regular-file';
 import { committedTime } from './git-times';
-import { NamedFiles } from './named-files';
+import type { NamedFiles } from './named-files';
 
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
@@ -20,11 +20,6 @@ export interface EmbedFileCache {
 	 *  is an embed all the same; and any path once it has read more than
 	 *  `maxMisses`, which it can't tell from one it never read */
 	invalidate(absolutePath: string): boolean;
-	/** Forget what a change to the file at `absolutePath` may be to, by any
-	 *  path a document names it by: whether there's any, read or not, as one
-	 *  refused for where it leads is. The previews are then to be rendered
-	 *  again (see NamedFiles, and its `byPath`). */
-	changed(absolutePath: string, byPath?: boolean): boolean;
 }
 
 /**
@@ -40,12 +35,15 @@ export function createEmbedFileCache({
 	openMarkdown,
 	rdsJson,
 	project,
+	named,
 }: {
 	maxBytes?: number;
 	maxMisses?: number;
 	openMarkdown?: (absolutePath: string) => string | undefined;
 	rdsJson?: (absolutePath: string, part?: RdsPart) => RdsJson | undefined;
 	project?: ProjectFiles;
+	/** Given each file a document names */
+	named?: NamedFiles;
 } = {}): EmbedFileCache {
 	const cache = new Map<string, { content: Uint8Array; mtime: number; checkedAt: number }>();
 	const misses = new Set<string>();
@@ -53,7 +51,6 @@ export function createEmbedFileCache({
 	// whether one was ever dropped, after which any path may be an embed
 	const read = new Set<string>();
 	let forgot = false;
-	const named = new NamedFiles(maxMisses);
 	let bytes = 0;
 	const uncache = (absolutePath: string): boolean => {
 		const e = cache.get(absolutePath);
@@ -114,7 +111,7 @@ export function createEmbedFileCache({
 				}
 				const content = new Uint8Array(readRegularFileSync(absolutePath, maxFileBytes));
 				keep(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });
-				named.readAgain(absolutePath);
+				named?.lookAgain(absolutePath);
 				return content;
 			} catch (err) {
 				// Missed too, so the preview shows it once it's small enough
@@ -132,7 +129,7 @@ export function createEmbedFileCache({
 			// Every file a document names is resolved here on each render,
 			// before anything decides whether to read it
 			const absolutePath = path.resolve(path.dirname(basePath), relativePath);
-			named.add(absolutePath, basePath);
+			named?.add(absolutePath, basePath);
 			return absolutePath;
 		},
 		modifiedTime(absolutePath: string): number | undefined {
@@ -147,18 +144,13 @@ export function createEmbedFileCache({
 			},
 		} : {}),
 	};
-	const invalidate = (absolutePath: string): boolean => {
-		const missed = misses.delete(absolutePath);
-		const cached = uncache(absolutePath);
-		return read.delete(absolutePath) || forgot || cached || missed;
-	};
 	return {
 		resolver,
 		hasRead: absolutePath => forgot || read.has(absolutePath),
-		invalidate,
-		changed(absolutePath: string, byPath?: boolean): boolean {
-			const wasRead = invalidate(absolutePath);
-			return named.changed(absolutePath, byPath, invalidate) || wasRead;
+		invalidate(absolutePath: string): boolean {
+			const missed = misses.delete(absolutePath);
+			const cached = uncache(absolutePath);
+			return read.delete(absolutePath) || forgot || cached || missed;
 		},
 	};
 }

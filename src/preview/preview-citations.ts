@@ -74,8 +74,9 @@ export interface PreviewCitationOptions {
    *  popups, where they've been read already */
   entries?: Map<string, BibtexEntry>;
   /** Given each .bib and .csl file the citations of the document at
-   *  `docPath` may come from, there or not, on each render, so the extension
-   *  can tell which changes to files to render again for */
+   *  `docPath` may come from, and each file a cited entry attaches, there or
+   *  not, on each render, so the extension can tell which changes to files to
+   *  render again for */
   onFile?: (path: string, docPath: string) => void;
 }
 
@@ -89,6 +90,8 @@ export interface PreviewCitations {
   bibHref?: string;
   /** The document's folder, which a link's href is relative to */
   docDir?: string;
+  /** Given each file a cited entry attaches (see PreviewCitationOptions) */
+  onFile?: (path: string) => void;
   /** Whether each citation holds a popup */
   popups: boolean;
   /** The .bib file's commands each popup offers */
@@ -370,6 +373,7 @@ export function previewCitations(
     bibPath: file?.path,
     bibHref: file && docPath ? fileHref(dirname(docPath), file.path, options.bibliographyActions) : undefined,
     docDir: docPath ? dirname(docPath) : undefined,
+    onFile: docPath ? path => options.onFile?.(path, docPath) : undefined,
     popups: options.popups !== false,
     actions: options.bibliographyActions,
     keyLines,
@@ -426,6 +430,7 @@ function entryLinksHtml(entry: BibtexEntry, citations: PreviewCitations): string
   let lastOpenable = -1;
   const files = citations.bibPath && citations.docDir !== undefined ? getFileEntriesForEntry(entry).map((file, index) => {
     const absPath = resolveFileEntryPath(file.filePath, dirname(citations.bibPath!));
+    citations.onFile?.(absPath);
     const reveal = citations.actions?.revealLabel;
     const name = escapeHtmlText(fileEntryDisplayName(file)) + ' — ';
     // Not looked for on another machine, which looking would connect to

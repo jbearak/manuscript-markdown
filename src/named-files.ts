@@ -9,7 +9,7 @@
 // costs a render where comparing paths could miss a change. Where a name is
 // common to many files that nothing shows, as README.md and results.json
 // are, only one that a link leads to is compared so (see `byPath`).
-import { lstatSync, readlinkSync, realpathSync } from 'fs';
+import { lstatSync, readlinkSync, realpathSync, type Stats } from 'fs';
 import { basename, dirname, isAbsolute, join, sep } from 'path';
 import { isForeignNetworkPath } from './network-path';
 
@@ -17,44 +17,61 @@ import { isForeignNetworkPath } from './network-path';
  *  Unicode form, takes for the same */
 const folded = (path: string): string => path.normalize('NFD').toLowerCase().toUpperCase();
 
+/** What parts a path's folders */
+const SEPARATOR = sep === '/' ? /\// : /[\\/]/;
+
 interface Known {
   /** The path, folded */
   path: string;
-  /** The names, folded, that a change to what's there may come under: its own
-   *  and, for a link, each that it leads to. 'any' for a file with hard
-   *  links, whose other names can't be known. */
-  names: string[] | 'any';
+  /** The names, folded, that a change to what's there may come under: its
+   *  own, those of the folders it's in, as a folder moved or deleted may be
+   *  told of alone, and, for a link, each of the path it leads to */
+  names: Set<string>;
   /** Whether a link leads there, so a change may come under another path */
   linked: boolean;
+  /** What tells a file with hard links, whose other names can't be known, from others */
+  id?: string;
+}
+
+/** What a file's hard links share, where it has more than one */
+function hardLinkId(stat: Stats): string | undefined {
+  return stat.isFile() && stat.nlink > 1 ? stat.dev + ':' + stat.ino : undefined;
 }
 
 function look(file: string): Known {
-  const path = folded(file), names = [folded(basename(file))];
-  let hard = false, linked = true;
+  const path = folded(file), names = new Set(path.split(SEPARATOR));
+  const leadsTo = (to: string) => folded(to).split(SEPARATOR).forEach(name => names.add(name));
+  let id: string | undefined, linked = true;
   try {
-    linked = folded(join(realpathSync.native(dirname(file)), basename(file))) !== path;
+    const real = join(realpathSync.native(dirname(file)), basename(file));
+    linked = folded(real) !== path;
+    leadsTo(real);
     // As many links as systems follow
-    for (let at = file; names.length <= 40 && !isForeignNetworkPath(at, file);) {
+    for (let at = file, links = 0; links <= 40 && !isForeignNetworkPath(at, file); links++) {
       const stat = lstatSync(at);
-      hard = stat.isFile() && stat.nlink > 1;
+      id = hardLinkId(stat);
       if (!stat.isSymbolicLink()) break;
       linked = true;
       const target = readlinkSync(at);
       // Not joined, which would take out a .. that starts where a linked folder leads
       at = isAbsolute(target) ? target : dirname(at) + sep + target;
-      names.push(folded(basename(at)));
+      leadsTo(at);
     }
   } catch { /* not there, or no more of the links */ }
-  return { path, names: hard ? 'any' : names, linked };
+  return { path, names, linked, id };
 }
 
-/** The files documents name, there or not */
+/** The files documents name, there or not, each kept for the session. One no
+ *  longer named costs a render when a file of its name changes. Forgetting
+ *  one as it changes, for the render that follows to name again, would miss
+ *  every later change where none does: to 1.144, VS Code drops a refresh asked
+ *  for while it waits to look at a saved document, which then hasn't changed. */
 export class NamedFiles {
   // What's known of each once a change asks, so a render looks at no disk for it
   private readonly files = new Map<string, Known | undefined>();
-  private full = false;
+  /** Whether there were more than are kept, so any change may be to one */
+  full = false;
 
-  /** At most `max` of them, after which any change may be to one */
   constructor(private readonly max = 10_000) {}
 
   /** The document at `namedBy` names the file at `path` */
@@ -65,32 +82,27 @@ export class NamedFiles {
     else this.full = true;
   }
 
-  /** `path` was read again, so may lead elsewhere than it did */
-  readAgain(path: string): void {
+  /** The file at `path` was read again or changed, so may lead elsewhere than it did */
+  lookAgain(path: string): void {
     if (this.files.has(path)) this.files.set(path, undefined);
   }
 
-  /** Those that a change to the file at `changed` may be to; with `byPath`,
-   *  not one of its name in another folder, unless a link leads there */
+  /** Those that a change to the file or folder at `changed` may be to; with
+   *  `byPath`, none of its name elsewhere, unless a link leads there */
   like(changed: string, byPath = false): string[] {
     const path = folded(changed), name = folded(basename(changed));
+    let id: string | undefined | null = null;
+    const changedId = () => {
+      if (id === null) try { id = hardLinkId(lstatSync(changed)); } catch { id = undefined; }
+      return id;
+    };
     return [...this.files.keys()].filter(file => {
       let known = this.files.get(file);
       if (!known) this.files.set(file, known = look(file));
-      return known.path === path || known.names === 'any' || (known.linked || !byPath) && known.names.includes(name);
+      const itself = known.path === path || known.path.startsWith(path + sep);
+      if (!itself && !((known.linked || !byPath) && known.names.has(name)) && !(known.id && known.id === changedId())) return false;
+      if (itself || known.linked) this.lookAgain(file);
+      return true;
     });
-  }
-
-  /** Whether a change to the file at `changed` may be to one of them (see
-   *  `like`), each then forgotten, once `forget` is given its path. The
-   *  caller has to render the previews again, which name it again, or they'd
-   *  miss the next change. */
-  changed(changed: string, byPath = false, forget?: (path: string) => void): boolean {
-    const files = this.like(changed, byPath);
-    for (const file of files) {
-      this.files.delete(file);
-      forget?.(file);
-    }
-    return this.full || files.length > 0;
   }
 }
