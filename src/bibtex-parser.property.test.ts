@@ -745,24 +745,26 @@ describe('BibTeX merge into a file someone edits', () => {
    * With @string declarations in both files, which declare the same names,
    * again and by each other, and use some neither declares: each entry's
    * value, as BibTeX reads it, is the document's where it's new or written
-   * otherwise there, and as it was where it isn't.
+   * otherwise there, and as it was where it isn't, as each preamble's is.
    */
   it('changes the value of no macro in any entry', () => {
     const name = fc.constantFrom('p', 'q', 'r', 'Q', 'jan');
-    const value = fc.array(fc.oneof(name, fc.constantFrom('"x"', '{y}', '"x"', '2020')), { minLength: 1, maxLength: 3 }).map(parts => parts.join(' # '));
+    const value = fc.array(fc.oneof(name, fc.constantFrom('"x"', '{y}', '"x "', '2020')), { minLength: 1, maxLength: 3 }).map(parts => parts.join(' # '));
     const file = fc.array(fc.oneof(
       fc.tuple(name, value).map(([n, v]) => '@string{' + n + ' = ' + v + '}\n'),
       fc.tuple(fc.constantFrom('a', 'b', 'c', 'd'), value).map(([k, v]) => '@misc{' + k + ', note = ' + v + '}\n'),
+      value.map(v => '@preamble{' + v + '}\n'),
     ), { maxLength: 7 }).map(lines => lines.join(''));
-    /** Each entry's value, the last of its key, with a name none declared as <name>, and as it's written */
+    /** Each entry's value, the last of its key, with a name none declared as <name>, and as it's written, and the preambles' */
     const read = (text: string) => {
-      const macros = new Map<string, string>(), entries = new Map<string, { value: string; written: string }>();
-      for (const [, macro, declared, key, note] of text.matchAll(/@string\{(\w+) = ([^@]*)\}\s*|@misc\{(\w+), note = ([^@]*)\}\s*/g)) {
-        const value = (declared ?? note).split(' # ').map(part => /^["{]/.test(part) ? part.slice(1, -1) : /^\d/.test(part) ? part : macros.get(part.toLowerCase()) ?? '<' + part.toLowerCase() + '>').join('');
+      const macros = new Map<string, string>(), entries = new Map<string, { value: string; written: string }>(), preambles: string[] = [];
+      for (const [, macro, declared, key, note, preamble] of text.matchAll(/@string\{(\w+) = ([^@]*)\}\s*|@misc\{(\w+), note = ([^@]*)\}\s*|@preamble\{([^@]*)\}\s*/g)) {
+        const value = (declared ?? note ?? preamble).split(' # ').map(part => /^["{]/.test(part) ? part.slice(1, -1) : /^\d/.test(part) ? part : macros.get(part.toLowerCase()) ?? '<' + part.toLowerCase() + '>').join('');
         if (macro) macros.set(macro.toLowerCase(), value);
-        else entries.set(key, { value, written: note });
+        else if (key) entries.set(key, { value: value.trim(), written: note });
+        else preambles.push(value);
       }
-      return { entries, macros };
+      return { entries, macros, preambles };
     };
     let brought = 0, writtenOut = 0;
     fc.assert(
@@ -782,6 +784,7 @@ describe('BibTeX merge into a file someone edits', () => {
           if (after.entries.get(key)?.value !== expected.value) throw new Error(JSON.stringify([existing, produced, merged]) + ': ' + key + ' is ' + after.entries.get(key)?.value + ', not ' + expected.value);
           if (expected === theirs && after.entries.get(key)!.written !== theirs.written) writtenOut++;
         }
+        if (after.preambles.join('\n') !== before.preambles.join('\n')) throw new Error(JSON.stringify([existing, produced, merged]) + ' changed a preamble');
         if (merged.split('@string').length > existing.split('@string').length) brought++;
         if (!left && mergeBibtex(merged, produced) !== merged) throw new Error(JSON.stringify([existing, produced, merged]) + ' merged again otherwise');
         return true;

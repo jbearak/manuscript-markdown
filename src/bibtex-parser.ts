@@ -2585,9 +2585,11 @@ function bibtexMacros(text: string, declarations: ScannedBibtex['strings']) {
   return { byName, at };
 }
 
-/** A value of withoutMacros as text, however its parts are written */
+/** A value of withoutMacros as text, however its parts are written. BibTeX
+ *  drops the white space at the ends of a field, but not of a macro, which
+ *  can have more after it. */
 function macroText(value: string[] | undefined): string | undefined {
-  return value?.map(part => isBibtexMacro(part) ? '\0' + part.toLowerCase() + '\0' : /^[{"]/.test(part) ? part.slice(1, -1) : part).join('').replace(/\s+/g, ' ').trim();
+  return value?.map(part => isBibtexMacro(part) ? '\0' + part.toLowerCase() + '\0' : /^[{"]/.test(part) ? part.slice(1, -1) : part).join('').replace(/\s+/g, ' ');
 }
 
 /** Gives each entry the merge takes from `produced` the macros it uses, so
@@ -2613,9 +2615,11 @@ function bibtexMacroCarrier(existing: string, existingResult: ScannedBibtex, pro
       for (const { start, end } of [...result.ranges, ...result.strings]) {
         const raw = text.slice(start, end);
         const header = readEntryHeader(raw, 0);
-        if (!('type' in header) || header.type.toLowerCase() === 'preamble') continue;
-        const body = header.type.toLowerCase() === 'string' ? header.end : entryBodyStart(raw) ?? raw.length;
-        for (const { parts } of readBibtexFieldRanges(raw.slice(body, -1))) {
+        if (!('type' in header)) continue;
+        const type = header.type.toLowerCase();
+        const body = type === 'string' || type === 'preamble' ? header.end : entryBodyStart(raw) ?? raw.length;
+        // A preamble is a value with no name
+        for (const { parts } of readBibtexFieldRanges((type === 'preamble' ? 'preamble=' : '') + raw.slice(body, -1))) {
           for (const part of parts) if (isBibtexMacro(part) && !unless(part.toLowerCase(), start)) names.add(part.toLowerCase());
         }
       }
@@ -2679,8 +2683,8 @@ function bibtexMacroCarrier(existing: string, existingResult: ScannedBibtex, pro
    *  `place`, and one of `produced`, at `start`, where a macro is in either */
   const readsSame = (field: BibtexFieldRange, place: number, given: BibtexFieldRange, start: number): boolean => {
     if (![...field.parts, ...given.parts].some(isBibtexMacro)) return false;
-    const text = macroText(withoutMacros(field.parts, name => own().at(name, place)));
-    return text !== undefined && text === macroText(withoutMacros(given.parts, name => theirs.at(name, start)));
+    const text = macroText(withoutMacros(field.parts, name => own().at(name, place)))?.trim();
+    return text !== undefined && text === macroText(withoutMacros(given.parts, name => theirs.at(name, start)))?.trim();
   };
   return { carry, readsSame };
 }
