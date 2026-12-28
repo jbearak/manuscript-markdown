@@ -220,6 +220,19 @@ describe('importing a Word file into the paper it was exported from', () => {
     expect(paper.read('paper.md')).toBe('Alpha.\n\nMine.\n\nBeta two.\n\nA new paragraph.\n\n```r\nx <- 1\n```\n\nDelta three.\n');
   });
 
+  test('doesn\'t double a paragraph where a coauthor edits, in the same copy, one that\'s in already', async () => {
+    const was = 'One here.\n\nTwo here.\n\nThree here.\n', first = 'One late.\n\nTwo here.\n\nNew in spring.\n\nThree here.\n';
+    const paper = paperOf({ 'paper.md': was });
+    paper.commit();
+    await paper.import(await exportedAs(paper, first, was));
+    expect(paper.read('paper.md')).toBe(first);
+    const second = first.replace('Two here', 'Two there').replace('in spring', 'in April');
+    const into = await paper.import(await exportedAs(paper, second, was));
+    expect(paper.read('paper.md')).toBe(first);
+    expect(Object.fromEntries(into!.created)).toEqual({ 'paper.imported.md': second });
+    expect(into!.warnings).toHaveLength(1);
+  });
+
   test('takes a coauthor\'s later copy whose note is in already', async () => {
     const was = 'One.\n\nTwo.\n\nThree.\n', first = 'One.[^1]\n\nTwo.\n\nThree.\n\n[^1]: Which one?\n';
     const paper = paperOf({ 'paper.md': was });

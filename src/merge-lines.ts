@@ -75,6 +75,12 @@ const same = (a: readonly string[], b: readonly string[]) => a.length === b.leng
  *  the origin, mine and theirs, or undefined where the two can't be merged */
 export type Clash = (was: readonly string[], here: readonly string[], there: readonly string[]) => readonly string[] | undefined;
 
+const refused: Clash = () => undefined;
+/** Not a blank line, nor one of a comment's or a note's text or a link's
+ *  address, which stand anywhere */
+const isText = (line: string) => /\S/.test(line) && !/^\s*(?:\{(?:x\}\{)?#[\w-]+>>|(?:\{x\})?\{>>|<<\}|\[[^\]]+\]:)/.test(line);
+const linesOfText = (lines: readonly string[]) => lines.filter(isText).length;
+
 /** What to have where both added the same lines at the start or the end, and
  *  only one changed the rest, or undefined */
 function withSameEnds(was: readonly string[], here: readonly string[], there: readonly string[]): readonly string[] | undefined {
@@ -89,10 +95,13 @@ function withSameEnds(was: readonly string[], here: readonly string[], there: re
 
 /** `mine` with what `theirs` changed of `origin`, or undefined where `clash`
  *  gives nothing for lines both changed */
-export function mergeLines(origin: readonly string[], mine: readonly string[], theirs: readonly string[], clash: Clash = () => undefined): string[] | undefined {
+export function mergeLines(origin: readonly string[], mine: readonly string[], theirs: readonly string[], clash = refused): string[] | undefined {
   const inMine = matchLines(origin, mine), inTheirs = matchLines(origin, theirs);
   const merged: string[] = [];
   let at = 0, mineAt = 0, theirsAt = 0;
+  // Whether each has more lines of text than the origin since the last one of
+  // text all three have
+  let mineAdds = false, theirsAdds = false;
   for (;;) {
     // The next line all three have, and what's before it in each
     let next = at;
@@ -105,8 +114,17 @@ export function mergeLines(origin: readonly string[], mine: readonly string[], t
       : !was.length && indexOfRun(there, here) >= 0 ? there : !was.length && indexOfRun(here, there) >= 0 ? here
       : withSameEnds(was, here, there) ?? clash(was, here, there);
     if (!settled) return undefined;
+    if (!same(here, there)) {
+      const [isMineLonger, tisMineLonger] = [here, there].map(lines => linesOfText(lines) > linesOfText(was));
+      // Both can have added the same paragraph, one as the other had it before,
+      // with no line of text between the two
+      if (clash === refused && (isMineLonger && theirsAdds || tisMineLonger && mineAdds)) return undefined;
+      mineAdds ||= isMineLonger;
+      theirsAdds ||= tisMineLonger;
+    }
     for (const line of settled) merged.push(line);
     if (next === origin.length) return merged;
+    if (isText(mine[mineNext])) mineAdds = theirsAdds = false;
     merged.push(mine[mineNext]);
     at = next + 1;
     mineAt = mineNext + 1;

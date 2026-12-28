@@ -917,14 +917,6 @@ export function activate(context: vscode.ExtensionContext) {
 					failure = error instanceof Error ? error.message : String(error);
 					return undefined;
 				});
-				if (into && !into.changed.size && !into.created.size && into.works === undefined && !into.result.images?.size) {
-					const doc = await vscode.workspace.openTextDocument(existingMdUri);
-					await vscode.window.showTextDocument(doc);
-					const warnings = [...into.warnings, ...into.result.warnings];
-					if (warnings.length) vscode.window.showWarningMessage(warnings.join(' '));
-					if (!into.warnings.length) vscode.window.showInformationMessage('Import found nothing in "' + path.basename(uri.fsPath) + '" to change in the paper.');
-					return;
-				}
 				const { metadata: resultMetadata } = parseFrontmatter(result.markdown);
 				let bibUri = resultMetadata.bibliography
 					? await resolveBibliographyWriteUriForOutput(resultMetadata.bibliography, path.dirname(mdUri.fsPath))
@@ -935,6 +927,14 @@ export function activate(context: vscode.ExtensionContext) {
 				if (into?.works !== undefined && await isSymlink(bibUri.fsPath)) {
 					into.warnings.push(linkedBibliographyWarning(path.basename(bibUri.fsPath), path.basename(uri.fsPath), into.works));
 					into.works = undefined;
+				}
+				if (into && !into.changed.size && !into.created.size && into.works === undefined && !into.result.images?.size) {
+					const doc = await vscode.workspace.openTextDocument(existingMdUri);
+					await vscode.window.showTextDocument(doc);
+					const warnings = [...into.warnings, ...into.result.warnings];
+					if (warnings.length) vscode.window.showWarningMessage(warnings.join(' '));
+					if (!into.warnings.length) vscode.window.showInformationMessage('Import found nothing in "' + path.basename(uri.fsPath) + '" to change in the paper.');
+					return;
 				}
 				if (into?.works !== undefined && hasUnsavedEdits(bibUri.fsPath)) {
 					vscode.window.showErrorMessage('"' + path.basename(bibUri.fsPath) + '" has unsaved edits, and "' + path.basename(uri.fsPath) + '" cites works it lacks. Save it and import again.');

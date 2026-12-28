@@ -1,6 +1,7 @@
 // Export to Markdown, as the extension runs it: over a .bib file the .docx
 // names but no .md beside it does, and into the paper it was exported from.
 import { afterAll, expect, mock, spyOn, test } from 'bun:test';
+import { execFileSync } from 'child_process';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -158,12 +159,20 @@ test('says what to add to a .bib file that\'s a link, and changes the paper', as
   writeFileSync(at('library.bib'), MINE);
   rmSync(at('refs.bib'));
   symlinkSync(at('library.bib'), at('refs.bib'));
+  for (const args of [['init', '-q'], ['add', 'paper.md'], ['commit', '-q', '-m', 'As sent']]) {
+    execFileSync('git', ['-C', folder, '-c', 'user.name=A', '-c', 'user.email=a@example.org', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+  }
   choose = () => 'Update Paper';
   await run();
   expect(texts()).toEqual([NOW, MINE]);
   expect(lstatSync(at('refs.bib')).isSymbolicLink()).toBe(true);
   expect(warnings.at(-1)![0]).toContain('refs.bib is a link');
   expect(warnings.at(-1)![0]).toContain(CITED.trim());
+  // Again, with nothing to write, so nothing to ask
+  warnings.length = 0;
+  await run();
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toEqual([expect.stringContaining(CITED.trim())]);
 });
 
 test('gives the import\'s warnings where there\'s nothing to change', async () => {

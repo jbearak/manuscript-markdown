@@ -35,6 +35,35 @@ describe('merging lines', () => {
     expect(mergeLines(origin, ['One!', '', 'Two.', '', 'Three.'], ['One?', '', 'Two.', '', 'Three.'])).toBeUndefined();
   });
 
+  // A coauthor adds paragraphs, which go in, then edits some of them, or the
+  // author's, in the same copy, while the author edits others
+  test('has each paragraph once, or refuses, where a second copy changes what the first added', () => {
+    type Paragraph = [name: string, version: number];
+    const origin: Paragraph[] = ['A', 'B', 'C', 'D'].map(name => [name, 0]);
+    const linesOf = (paragraphs: Paragraph[]) => paragraphs.flatMap(([name, version]) => [name + ' says ' + version + '.', '']);
+    const edit = (paragraphs: Paragraph[], names: string[], to: number) => paragraphs.map(([name, version]): Paragraph => [name, names.includes(name) ? to : version]);
+    const upTo2 = (names: string[]) => [[], ...names.flatMap((name, i) => [[name], ...names.slice(i + 1).map(other => [name, other])])];
+    let merges = 0;
+    for (const added of upTo2(['A', 'B', 'C', 'D']).slice(1)) for (const edited of ['', 'A', 'B', 'C', 'D']) {
+      const first = edit(origin, [edited], 1).flatMap((paragraph): Paragraph[] => added.includes(paragraph[0]) ? [paragraph, ['New' + paragraph[0], 0]] : [paragraph]);
+      for (const mine of ['', 'A', 'B', 'C', 'D']) for (const theirs of upTo2(first.map(([name]) => name).filter(name => name !== mine))) {
+        const merged = mergeLines(linesOf(origin), linesOf(edit(first, [mine], 8)), linesOf(edit(first, theirs, 2)));
+        if (!merged) continue;
+        merges++;
+        expect(merged.filter(line => line).map(line => line.split(' ')[0])).toEqual(first.map(([name]) => name));
+      }
+    }
+    expect(merges).toBeGreaterThan(400);
+  });
+
+  test('refuses what both added where only a comment\'s text, a note\'s or a blank line is between', () => {
+    for (const between of ['', '{#1>>@Bo (2026-01-02 10:00) | Why?<<}', '[^1]: See.', '[l]: https://example.org']) {
+      const origin = ['One.', '', between, ''], mine = ['One.', '', between, '', 'New here.', ''], theirs = ['One!', '', 'New there.', '', between, ''];
+      expect(mergeLines(origin, mine, theirs)).toBeUndefined();
+    }
+    expect(mergeLines(['One.', '', 'Two.', ''], ['One.', '', 'Two.', '', 'New.', ''], ['One!', '', 'Other.', '', 'Two.', ''])).toEqual(['One!', '', 'Other.', '', 'Two.', '', 'New.', '']);
+  });
+
   test('sets aside what both added alike beside what one changed', () => {
     const origin = ['One.'], first = ['New.', '', 'One.', '', 'Two.'];
     expect(mergeLines(origin, first, ['New.', '', 'One!', '', 'Two.'])).toEqual(['New.', '', 'One!', '', 'Two.']);
