@@ -7,7 +7,8 @@ import { preprocessGridTables, decodeGridPlaceholder, gridColumnAlign, gridTable
 import { Markdown, type Token } from './markdown';
 import { trimSpacesEnd } from './markdown/text';
 import { createHash } from 'crypto';
-import { realpathSync } from 'fs';
+import { realpath, realpathSync } from 'fs';
+import { promisify } from 'util';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'path';
 import type { SectionFolders } from './markdown-embed-paths';
 import { lineCount } from './line-map';
@@ -96,6 +97,9 @@ export interface EmbedResolver {
    *  what it did (see keptTables), so a changed file's is another. */
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
+  /** Where `absolutePath` leads (see fileIdentity), for a host that has
+   *  looked, as the language server's (see lsp/section-files.ts) */
+  identity?(absolutePath: string): string | undefined;
   /** As fileIdentity, for a table's file, but with no look at the disk while
    *  readFile gives the file's bytes without one */
   tableIdentity?(absolutePath: string): string | undefined;
@@ -908,6 +912,17 @@ export function fileIdentity(path: string): string | undefined {
   return target;
 }
 
+const realpathNative = promisify(realpath.native), realpathByLinks = promisify(realpath);
+/** As fileIdentity, without stopping the process for the disk */
+export async function fileIdentityAsync(path: string): Promise<string | undefined> {
+  let target: string | undefined;
+  try {
+    target = await realpathNative(path);
+    if (isForeignNetworkPath(target, path)) target = await realpathByLinks(path);
+  } catch { /* as there */ }
+  return target;
+}
+
 /**
  * Assemble one manuscript. A table has its own index for import. Every
  * line of a Markdown section (including its children) belongs to the
@@ -1155,10 +1170,11 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   if (!EMBED_FORMATS.has(ext)) {
     return { error: 'Error: unsupported embed format: ' + ext };
   }
+  const identityOf = (path: string) => resolver.identity ? resolver.identity(path) : fileIdentity(path);
   // Nor through a symlink to a file of another format: the folder a
   // document comes in can hold data.csv linking to ~/.ssh/id_rsa, whose
   // text reads as a table of one column, shown and exported
-  const target = !full && resolver.tableIdentity ? resolver.tableIdentity(absolutePath) : fileIdentity(absolutePath);
+  const target = !full && resolver.tableIdentity ? resolver.tableIdentity(absolutePath) : identityOf(absolutePath);
   if (target && isForeignNetworkPath(target, documentPath)) {
     return embedError(directive, 'it is on another machine');
   }
@@ -1167,7 +1183,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   }
   const identity = full ? target ?? resolve(absolutePath) : undefined;
   if (identity !== undefined) {
-    if (!active.size) active.add(fileIdentity(documentPath) ?? resolve(documentPath));
+    if (!active.size) active.add(identityOf(documentPath) ?? resolve(documentPath));
     if (active.has(identity)) return embedError(directive, 'circular Markdown include');
     if (active.size > MAX_MARKDOWN_DEPTH) return embedError(directive, 'Markdown includes are nested too deeply');
   }

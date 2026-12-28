@@ -5,7 +5,8 @@ import { normalizeNewlines } from '../newlines';
 import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
 import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, OUTSIDE_PROJECT, preprocessEmbeds, type EmbedResolver, type LineOrigin } from '../embed-preprocess';
-import { createEmbedFileCache } from '../embed-file-cache';
+import { createEmbedFileCache, unsavedSection } from '../embed-file-cache';
+import { SectionFiles } from './section-files';
 import { ADD_TO_WORKSPACE, inPapers, projectFiles } from '../project-files';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
@@ -44,7 +45,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { BibtexEntry, BibtexSourceRange, bibtexEntryWith, bibtexFieldAsPlainText, type BibtexReading, rereadBibtex } from '../bibtex-parser';
 import { entryNames } from '../citation-engine';
 import { isCitableKey, isCrossRefKey } from '../citation-syntax';
-import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
+import { crossRefCompletions, documentValues, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
 import { rdsTables } from '../rds-tables';
 import { isRds, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsBlocked, rdsJsonOf, rdsStamp, readingRds, type RdsAccess, type RdsFile, type RdsJson, type RdsPart, type RdsRead } from '../rds-values';
@@ -173,6 +174,8 @@ const bibCache = new LruCache<string, CachedBibData>(MAX_BIB_CACHE_ENTRIES, data
 // these checks until the document or one of its sections changes.
 const textDiagnostics = new WeakMap<TextDocument, {
 	version: number;
+	/** Whether they're to be checked again all the same (see OpenPaper) */
+	again?: boolean;
 	orientation: Diagnostic[];
 	tableNumbers: Diagnostic[];
 	crossRefs: Diagnostic[];
@@ -275,15 +278,25 @@ async function runValidationPipeline(doc: TextDocument): Promise<void> {
 		if (changedSince(doc, version)) return;
 		await validateFrontmatterDiags(doc);
 		if (changedSince(doc, version)) return;
-		if (textDiagnostics.get(doc)?.version !== version) {
-			updatePaperLabels(doc, text);
+		const checked = () => {
+			const last = textDiagnostics.get(doc);
+			return last?.version === version && !last.again;
+		};
+		const paper = checked() ? undefined : await readPaper(doc, text, checked);
+		if (changedSince(doc, version)) return;
+		// Another check may have finished meanwhile, which counts, as a
+		// change to a section since would have deleted it
+		if (!checked()) {
+			updatePaperLabels(doc, paper);
 			textDiagnostics.set(doc, {
 				version,
+				again: paper?.again,
 				orientation: validateOrientationDirectives(doc),
 				tableNumbers: validateTableNumbers(doc),
 				crossRefs: validateCrossRefs(doc),
 			});
 			publishDiagnostics(doc.uri);
+			if (paper?.again) scheduleValidation(doc.uri);
 		}
 		validateValues(doc);
 		await validateEmbedDirectives(doc);
@@ -1486,13 +1499,24 @@ function readValuesFile(readFile: EmbedResolver['readFile'], files: ReadFiles, f
 /** What readFile gave of any file, each time it read one */
 const bytesRead = new WeakSet<Uint8Array>();
 
+/** Each file's time of change, as asked since the server last waited: an edit
+ *  to a section checks the values of every open section of its paper at once,
+ *  which share their files, and each look at a slow drive stops the server */
+const timesNow = new Map<string, number>();
+
 /** When each of `files` last changed, or -1 for one that can't be read,
  *  and for one on another machine's share than the document's, which the
  *  reader doesn't read (see isForeignNetworkPath) and so isn't asked of */
 function changeTimes(files: readonly string[], documentPath: string | undefined): number[] {
 	return files.map(file => {
 		if (isForeignNetworkPath(file, documentPath)) return -1;
-		try { return statSync(file).mtimeMs; } catch { return -1; }
+		let time = timesNow.get(file);
+		if (time === undefined) {
+			try { time = statSync(file).mtimeMs; } catch { time = -1; }
+			if (!timesNow.size) setImmediate(() => timesNow.clear());
+			timesNow.set(file, time);
+		}
+		return time;
 	});
 }
 const VALUES_FILE_URI = /\.(?:json|ya?ml|csv|tsv|tab|xlsx|dta|rds)$/i;
@@ -1556,7 +1580,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: bo
 	let including: TextDocument | undefined;
 	if (!owner) {
 		const file = uriToFsPath(doc.uri);
-		for (const [parent, paper] of papers) {
+		for (const [parent, paper] of openPapers()) {
 			if (!file || !paper.files.has(file)) continue;
 			if (listsValueFiles(parent.getText())) { owner = parent; break; }
 			including ??= parent;
@@ -1630,11 +1654,11 @@ function validateMarkdown(): void {
 function validateValues(doc: TextDocument): void {
 	const text = doc.getText();
 	const { set, listed, own } = valuesFor(doc);
-	const usages = scanValues(text);
+	const usages = documentValues(doc);
 	const problems = findValueProblems(text, set, listed ? usages : usages.filter(usage => usage.problem), listed, own);
 	const path = uriToFsPath(doc.uri);
 	// Its conflict with each open paper that includes it, which export warns of
-	if (path && listsValueFiles(text)) for (const [parent, paper] of papers) {
+	if (path && listsValueFiles(text)) for (const [parent, paper] of openPapers()) {
 		const parentPath = parent !== doc && paper.files.has(path) && uriToFsPath(parent.uri);
 		// Not a section that includes it in turn, whose paper's settings are used
 		if (!parentPath || [...papers].some(([other, { files }]) => other !== parent && files.has(parentPath) && valuesFor(other).listed)) continue;
@@ -1653,7 +1677,59 @@ function validateValues(doc: TextDocument): void {
 
 // A paper is in scope while its parent is open. Share the label names,
 // but keep diagnostics and completion edits in each file's own offsets.
-const papers = new Map<TextDocument, { files: Set<string>; labels: Set<string>; assembled: string; origins: LineOrigin[] }>();
+const papers = new Map<TextDocument, OpenPaper>();
+interface OpenPaper {
+	files: Set<string>;
+	labels: Set<string>;
+	assembled: string;
+	origins: LineOrigin[];
+	/** Whether one of its files changed as they were read, so that it can have
+	 *  one as it was before with another as it is after */
+	again: boolean;
+}
+/** The Markdown files that changed during each read of a paper under way */
+const changedMeanwhile = new Set<Set<string>>();
+/** What each open paper's sections are read from */
+const sectionFiles = new WeakMap<TextDocument, SectionFiles>();
+
+/** `doc`, whose text is `text`, with its sections in place, each as it is in
+ *  the editor or on disk now, or undefined where it has none, or has changed,
+ *  or once `checked` */
+async function readPaper(doc: TextDocument, text: string, checked: () => boolean): Promise<Omit<OpenPaper, 'labels'> | undefined> {
+	const file = uriToFsPath(doc.uri);
+	if (!file || !HAS_EMBED.test(text)) {
+		sectionFiles.delete(doc);
+		return undefined;
+	}
+	const version = doc.version;
+	let sections = sectionFiles.get(doc);
+	if (!sections) sectionFiles.set(doc, sections = new SectionFiles());
+	const changed = new Set<string>();
+	return sections.read(disk => {
+		const files = new Set<string>();
+		const unsaved = (path: string) => {
+			files.add(path);
+			return documents.get(fsPathToUri(path))?.getText();
+		};
+		const origins: LineOrigin[] = [];
+		const assembled = preprocessEmbeds(text, {
+			project,
+			resolveRelative: (from, to) => path.resolve(path.dirname(from), to),
+			identity: disk.identity,
+			readFile: (at, maxBytes, target) => unsavedSection(unsaved, at, maxBytes, target) ?? disk.readFile(at, maxBytes),
+		}, file, { markdownOnly: true, origins });
+		return { files, assembled, origins, again: [...changed].some(at => files.has(at)) };
+	}, at => at === file || project.has(at, file), () => changedSince(doc, version) || checked(),
+	// Not while it waits for the last, or each would be followed by another
+	() => changedMeanwhile.add(changed)).finally(() => changedMeanwhile.delete(changed));
+}
+
+/** The open papers in the order they were opened, not that their checks
+ *  finish in, as a section of two shows the values of the first */
+const openPapers = () => papers.size < 2 ? papers : documents.all().flatMap(doc => {
+	const paper = papers.get(doc);
+	return paper ? [[doc, paper] as const] : [];
+});
 
 function paperLabels(doc: TextDocument): Set<string> | undefined {
 	const file = uriToFsPath(doc.uri);
@@ -1668,6 +1744,10 @@ function paperLabels(doc: TextDocument): Set<string> | undefined {
 function sectionChanged(uri: string): void {
 	const file = uriToFsPath(uri);
 	if (!file) return;
+	// On disk, or closed, whose text is then the disk's: not an open one's,
+	// which is the editor's
+	if (!documents.get(uri)) for (const doc of documents.all()) sectionFiles.get(doc)?.changed(file);
+	for (const changed of changedMeanwhile) changed.add(file);
 	for (const [parent, paper] of papers) {
 		if (!paper.files.has(file)) continue;
 		textDiagnostics.delete(parent);
@@ -1675,20 +1755,13 @@ function sectionChanged(uri: string): void {
 	}
 }
 
-function updatePaperLabels(doc: TextDocument, text?: string): void {
+/** Takes `paper`, as readPaper gives it, for `doc`'s, or that it has none */
+function updatePaperLabels(doc: TextDocument, paper?: Omit<OpenPaper, 'labels'>): void {
 	const old = papers.get(doc);
 	papers.delete(doc);
 	const parent = uriToFsPath(doc.uri);
-	const files = new Set<string>();
-	if (parent && text && HAS_EMBED.test(text)) {
-		const { resolver } = createEmbedFileCache({ project, openMarkdown: file => {
-			files.add(file);
-			return documents.get(fsPathToUri(file))?.getText();
-		} });
-		const origins: LineOrigin[] = [];
-		const paper = preprocessEmbeds(text, resolver, parent, { markdownOnly: true, origins });
-		if (files.size) papers.set(doc, { files, labels: new Set(scanCrossRefLabels(paper).map(d => d.label)), assembled: paper, origins });
-	}
+	const files = paper?.files ?? new Set<string>();
+	if (paper && files.size) papers.set(doc, { ...paper, labels: new Set(scanCrossRefLabels(paper.assembled).map(d => d.label)) });
 	// Those that name this paper for their values, though it doesn't include
 	// them, and the sections of those, by its text as it is in the editor
 	const naming = new Set<TextDocument>();
@@ -1726,7 +1799,7 @@ function updatePaperLabels(doc: TextDocument, text?: string): void {
 
 /** The diagnostics of the document's cross-references (see findCrossRefProblems) */
 function validateCrossRefs(doc: TextDocument): Diagnostic[] {
-	return findCrossRefProblems(doc.getText(), paperLabels(doc)).map(problem => ({
+	return findCrossRefProblems(doc, paperLabels(doc)).map(problem => ({
 		severity: DiagnosticSeverity.Warning,
 		range: Range.create(doc.positionAt(problem.start), doc.positionAt(problem.end)),
 		message: problem.message,

@@ -10,7 +10,7 @@ import * as notes from '../src/lsp/notes-as-text';
 import * as citekeys from '../src/lsp/citekey-language';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as lsp from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -558,5 +558,356 @@ test('reference and note scans share each of two chapters’ parses until the te
 		expect(scans).toHaveBeenCalledTimes(1);
 	} finally {
 		scans.mockRestore();
+	}
+});
+
+// A paper of the sections named, each open in an editor where `texts` has it
+async function openPaper(name: string, sections: string[], body = '', frontmatter = '') {
+	// Not its default export, whose spies a named import never calls
+	const fs = await import('node:fs');
+	const folder = join(directory, name);
+	fs.mkdirSync(folder);
+	const at = (file: string) => join(folder, file);
+	const table = (label: string) => '| a |\n|---|\n| 1 |\n\n: A table {#tbl-' + label + '}\n';
+	doc = TextDocument.create(uri, 'markdown', 1, frontmatter + sections.map(s => '{{< include ' + name + '/' + s + ' >}}\n\n').join('') + body);
+	const editBook = () => TextDocument.update(doc, [{ text: doc.getText() + ' x' }], doc.version + 1);
+	const unknown = () => sent.filter(event => event.uri === doc.uri).at(-1)!.diagnostics.filter(d => d.message.startsWith('No figure')).map(d => doc.getText(d.range));
+	const told = (file: string) => handlers.onDidChangeWatchedFiles({ changes: [{ uri: pathToFileURL(at(file)).href, type: lsp.FileChangeType.Changed }] });
+	const open = (file: string, text: string) => {
+		const chapter = TextDocument.create(pathToFileURL(at(file)).href, 'markdown', 1, text);
+		chapters.set(chapter.uri, chapter);
+		return chapter;
+	};
+	const close = () => { chapters.clear(); handlers.onShutdown(); };
+	return { fs, promises: fs.promises, at, table, editBook, unknown, told, open, close, check: () => server._runValidationPipeline(doc) };
+}
+
+test('an edit to a paper reads only the sections that changed, and never stops for the disk', async () => {
+	const paper = await openPaper('reads', ['a.md', 'b.md', 'link.md', 'none.md'], '@tbl-a @tbl-b @tbl-c');
+	const { fs, promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('a'));
+	writeFileSync(at('b.md'), table('b'));
+	writeFileSync(at('c.md'), table('c'));
+	symlinkSync('c.md', at('link.md'));
+	const inPaper = (path: unknown) => String(path).startsWith(at(''));
+	// Ten seconds on, as one that just changed is read again
+	const { now } = Date;
+	const clock = spyOn(Date, 'now').mockImplementation(() => now() + 10_000);
+	const spies = {
+		opened: spyOn(promises, 'open'),
+		blocking: [spyOn(fs, 'openSync'), spyOn(fs, 'statSync'), spyOn(fs.realpathSync, 'native')],
+	};
+	const opened = () => spies.opened.mock.calls.map(([path]) => path).filter(inPaper).map(path => String(path).slice(at('').length + 1));
+	try {
+		await paper.check();
+		expect(paper.unknown()).toEqual([]);
+		expect(opened().sort()).toEqual(['a.md', 'b.md', 'link.md']);
+		for (const changed of [undefined, 'b.md', undefined, 'c.md']) {
+			if (changed) writeFileSync(at(changed), table('new'));
+			paper.editBook();
+			spies.opened.mockClear();
+			for (const spy of spies.blocking) spy.mockClear();
+			await paper.check();
+			expect(opened()).toEqual(changed ? [changed === 'c.md' ? 'link.md' : changed] : []);
+			// No look at a section stops the server
+			expect(spies.blocking.flatMap(spy => spy.mock.calls.map(([path]) => path)).filter(inPaper)).toEqual([]);
+		}
+		expect(paper.unknown()).toEqual(['@tbl-b', '@tbl-c']);
+	} finally {
+		for (const spy of [clock, spies.opened, ...spies.blocking]) spy.mockRestore();
+		paper.close();
+	}
+});
+
+test('a section that changes while its paper is read is checked as it is in the end', async () => {
+	const paper = await openPaper('races', ['a.md', 'b.md'], '@tbl-old @tbl-new @tbl-typed');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('old'));
+	writeFileSync(at('b.md'), 'B\n');
+	const b = paper.open('b.md', 'B\n');
+	const change = (call: 'stat' | 'open', path: string, then: () => void) => {
+		const original = promises[call] as Function;
+		let done = false;
+		return spyOn(promises, call).mockImplementation((async (...args: unknown[]) => {
+			const result = original.apply(promises, args);
+			// Missing or not
+			await result.catch(() => {});
+			if (args[0] === path && !done) {
+				done = true;
+				then();
+			}
+			return result;
+		}) as never);
+	};
+	const rewrite = (label: string) => () => {
+		writeFileSync(at('a.md'), table(label));
+		paper.told('a.md');
+	};
+	const type = (text: string) => () => {
+		TextDocument.update(b, [{ text }], b.version + 1);
+		handlers.change({ document: b });
+	};
+	const check = async (spy: { mockRestore(): void }) => {
+		try {
+			await paper.check();
+		} finally {
+			spy.mockRestore();
+		}
+		// As the check that change asked for finds this one done
+		await paper.check();
+		return paper.unknown();
+	};
+	try {
+		// The first read, before the server knows the paper's sections
+		expect(await check(change('stat', at('a.md'), rewrite('new')))).toEqual(['@tbl-old', '@tbl-typed']);
+		paper.editBook();
+		// One with nothing to read again but what changed
+		expect(await check(change('stat', at('b.md'), rewrite('old')))).toEqual(['@tbl-new', '@tbl-typed']);
+		writeFileSync(at('a.md'), table('other'));
+		paper.editBook();
+		expect(await check(change('open', at('a.md'), rewrite('new')))).toEqual(['@tbl-old', '@tbl-typed']);
+		// Typed in an open section, not saved
+		paper.editBook();
+		expect(await check(change('stat', at('a.md'), type(table('typed'))))).toEqual(['@tbl-old']);
+		// Made as it's found missing
+		rmSync(at('a.md'));
+		paper.editBook();
+		expect(await check(change('stat', at('a.md'), rewrite('old')))).toEqual(['@tbl-new']);
+		rewrite('new')();
+		paper.editBook();
+		// Closed, so its text on disk counts
+		paper.editBook();
+		expect(await check(change('stat', at('a.md'), () => chapters.clear()))).toEqual(['@tbl-old', '@tbl-typed']);
+	} finally {
+		paper.close();
+	}
+});
+
+test('a check that a change comes in is right in the end, though nothing else tells of it', async () => {
+	const paper = await openPaper('meanwhile', ['a.md', 'b.md'], '@tbl-old @tbl-new');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('old'));
+	writeFileSync(at('b.md'), 'B\n');
+	const a = { uri: pathToFileURL(at('a.md')).href, languageId: 'markdown', version: 1, text: table('old') };
+	const { stat } = promises;
+	const during = async (then: () => void) => {
+		paper.editBook();
+		// Once a.md's time is known
+		const looks = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+			const result = await stat(path);
+			if (path === at('a.md')) {
+				looks.mockRestore();
+				then();
+			}
+			return result;
+		}) as never);
+		await paper.check();
+		await paper.check();
+		return paper.unknown();
+	};
+	try {
+		await paper.check();
+		expect(paper.unknown()).toEqual(['@tbl-new']);
+		// Saved and closed, in a file opened with no folder, whose changes no
+		// watcher tells of
+		handlers.onDidOpenTextDocument({ textDocument: a });
+		expect(await during(() => {
+			writeFileSync(at('a.md'), table('new'));
+			handlers.onDidCloseTextDocument({ textDocument: a });
+		})).toEqual(['@tbl-old']);
+		// Changed before the check, which is told of another file's change
+		writeFileSync(at('a.md'), table('old') + '\nMore.\n');
+		expect(await during(() => paper.told('b.md'))).toEqual(['@tbl-new']);
+	} finally {
+		paper.close();
+	}
+});
+
+test('a paper is checked again where a section changed as it was read, not where another file did', async () => {
+	const paper = await openPaper('mixed', ['a.md', 'b.md'], '@tbl-old @tbl-new');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('old'));
+	writeFileSync(at('b.md'), 'B\n');
+	const b = paper.open('b.md', 'B\n'), letter = paper.open('letter.md', 'Dear reader\n');
+	const { stat } = promises;
+	const again = () => server._validationTimers.has(uri);
+	// Once the time of a.md, which nothing tells of, is known
+	const during = async (then: () => void) => {
+		handlers.onShutdown();
+		paper.editBook();
+		const looks = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+			const result = await stat(path);
+			if (path === at('a.md')) {
+				looks.mockRestore();
+				then();
+			}
+			return result;
+		}) as never);
+		await paper.check();
+	};
+	const type = (chapter: TextDocument) => {
+		TextDocument.update(chapter, [{ text: chapter.getText() + 'x' }], chapter.version + 1);
+		handlers.change({ document: chapter });
+	};
+	const { now } = Date;
+	const clock = spyOn(Date, 'now').mockImplementation(() => now() + 10_000);
+	try {
+		// The first check, before the server knows the paper's sections
+		await during(() => type(b));
+		expect(again()).toBe(true);
+		await paper.check();
+		expect(paper.unknown()).toEqual(['@tbl-new']);
+		// One that has b.md as it is now, but a.md as it was
+		await during(() => {
+			writeFileSync(at('a.md'), table('new') + '\nMore.\n');
+			type(b);
+		});
+		expect(paper.unknown()).toEqual(['@tbl-new']);
+		expect(again()).toBe(true);
+		await paper.check();
+		expect(paper.unknown()).toEqual(['@tbl-old']);
+		await during(() => type(letter));
+		expect(again()).toBe(false);
+		const looks = spyOn(promises, 'stat');
+		await paper.check();
+		expect(looks.mock.calls.filter(([path]) => path === at('a.md'))).toHaveLength(1);
+		looks.mockRestore();
+	} finally {
+		clock.mockRestore();
+		paper.close();
+	}
+});
+
+test('checks asked for while a slow drive is read add one read more, not one each', async () => {
+	const paper = await openPaper('backlog', ['a.md', 'b.md'], '@tbl-a');
+	const { promises, at, table } = paper;
+	writeFileSync(at('a.md'), table('a'));
+	writeFileSync(at('b.md'), 'B\n');
+	const b = paper.open('b.md', 'B\n');
+	const { stat } = promises;
+	let answer = () => {};
+	const waiting = new Promise<void>(resolve => { answer = resolve; });
+	const slow = spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+		await waiting;
+		return stat(path);
+	}) as never);
+	// Not those of the check of each include, whose file it looks for too
+	const { SectionFiles } = await import('../src/lsp/section-files');
+	const looks = spyOn(SectionFiles.prototype as unknown as { look(path: string): Promise<void> }, 'look');
+	try {
+		const checks = [paper.check()];
+		// As someone types in a section, stopping now and then
+		for (let n = 0; n < 6; n++) {
+			TextDocument.update(b, [{ text: b.getText() + 'x' }], b.version + 1);
+			handlers.change({ document: b });
+			checks.push(paper.check());
+			await Bun.sleep(2);
+		}
+		answer();
+		await Promise.all(checks);
+		expect(looks.mock.calls.filter(([path]) => path === at('a.md'))).toHaveLength(2);
+		expect(paper.unknown()).toEqual([]);
+	} finally {
+		slow.mockRestore();
+		looks.mockRestore();
+		paper.close();
+	}
+});
+
+test('a section in a folder no longer in the workspace is looked at no more', async () => {
+	const extra = directory + '-extra', section = join(extra, 's.md');
+	const names = ['a.md', 'b.md', 'c.md'];
+	const paper = await openPaper('own', ['../../' + basename(extra) + '/s.md', ...names]);
+	const { fs, promises, at, table } = paper;
+	fs.mkdirSync(extra);
+	for (const file of [...names.map(at), section]) writeFileSync(file, table('s'));
+	let changed!: Function;
+	Object.assign(connection, { workspace: { onDidChangeWorkspaceFolders: (listener: Function) => { changed = listener; } } });
+	const folder = { uri: pathToFileURL(extra).href, name: 'extra' };
+	handlers.onInitialize({ capabilities: { workspace: { workspaceFolders: true } }, workspaceFolders: [folder] });
+	handlers.onInitialized();
+	const { open } = promises;
+	const opened: string[] = [];
+	const reads = spyOn(promises, 'open').mockImplementation((async (path: string, ...rest: []) => {
+		opened.push(path);
+		const file = await open(path, ...rest);
+		// While the section still waits for its turn, last
+		if (path !== section) changed({ added: [], removed: [folder] });
+		return file;
+	}) as never);
+	const looks = spyOn(promises, 'stat');
+	const outside = () => sent.filter(event => event.uri === uri).at(-1)!.diagnostics.some(d => d.message.includes('outside the project'));
+	try {
+		await paper.check();
+		expect(opened.sort()).toEqual(names.map(at));
+		expect(outside()).toBe(true);
+		reads.mockRestore();
+		changed({ added: [folder], removed: [] });
+		await paper.check();
+		expect(outside()).toBe(false);
+		// One the last check had
+		changed({ added: [], removed: [folder] });
+		looks.mockClear();
+		await paper.check();
+		expect(outside()).toBe(true);
+		expect(looks.mock.calls.map(([path]) => path)).not.toContain(section);
+	} finally {
+		reads.mockRestore();
+		looks.mockRestore();
+		paper.close();
+		rmSync(extra, { recursive: true });
+	}
+});
+
+test('a section of two papers shows the values of the one opened first, whichever is read first', async () => {
+	const paper = await openPaper('two', ['shared.md', 'a.md', 'b.md', 'c.md', 'd.md'], '', '---\nvalues: two/one.json\n---\n\n');
+	const { at } = paper;
+	writeFileSync(at('one.json'), '{"n": 111}');
+	writeFileSync(at('two.json'), '{"n": 222}');
+	for (const name of ['a.md', 'b.md', 'c.md', 'd.md']) writeFileSync(at(name), 'Words\n');
+	const other = paper.open('other.md', '---\nvalues: two.json\n---\n\n{{< include shared.md >}}\n');
+	const shared = paper.open('shared.md', '{{< var n >}}\n');
+	const shown = async () => (await handlers.onHover({ textDocument: { uri: shared.uri }, position: { line: 0, character: 8 } })).contents.value.split('\n')[0];
+	try {
+		// The other has fewer files to read, so it's done first
+		await Promise.all([doc, other, shared].map(server._runValidationPipeline));
+		expect(await shown()).toBe('**111**');
+		TextDocument.update(shared, [{ text: '{{< var n >}} x\n' }], 2);
+		handlers.change({ document: shared });
+		await Promise.all([doc, other, shared].map(server._runValidationPipeline));
+		expect(await shown()).toBe('**111**');
+		paper.editBook();
+		await paper.check();
+		expect(await shown()).toBe('**111**');
+	} finally {
+		paper.close();
+	}
+});
+
+test('an edit to one section reads the other open ones, and their values file, once', async () => {
+	const names = ['a.md', 'b.md', 'c.md', 'd.md'];
+	const paper = await openPaper('open', names, '', '---\nvalues: open/v.json\n---\n\n');
+	const { fs, at, table } = paper;
+	writeFileSync(at('v.json'), '{"n": 1}');
+	const text = (name: string) => 'Chapter ' + name + ' {{< var n >}} @tbl-' + name[0] + '\n\n' + table(name[0]);
+	const open = names.map(name => (writeFileSync(at(name), text(name)), paper.open(name, text(name))));
+	for (const chapter of [...open, doc]) await server._runValidationPipeline(chapter);
+	const scans = spyOn(notes, 'readDocumentParts'), times = spyOn(fs, 'statSync'), papers = spyOn(crossrefs, 'scanCrossRefLabels');
+	try {
+		TextDocument.update(open[0], [{ text: 'Edited ' + text('a.md') }], 2);
+		handlers.change({ document: open[0] });
+		// As one that starts while another waits for a slow drive
+		await Promise.all([server._runValidationPipeline(doc), server._runValidationPipeline(doc)]);
+		expect(papers).toHaveBeenCalledTimes(1);
+		// The paper, which has them all, but none of the others by itself
+		const read = scans.mock.calls.map(([source]) => names.filter(name => source.includes('Chapter ' + name)).length);
+		expect(read).toContain(4);
+		expect(read).not.toContain(1);
+		// Once for each check, not for each open section
+		expect(times.mock.calls.filter(([path]) => path === at('v.json')).length).toBeLessThanOrEqual(2);
+		expect(sent.filter(event => event.uri === open[3].uri).at(-1)!.diagnostics).toEqual([]);
+	} finally {
+		for (const spy of [scans, times, papers]) spy.mockRestore();
+		paper.close();
 	}
 });
