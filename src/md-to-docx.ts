@@ -3543,8 +3543,8 @@ function commentsExtendedXml(comments: CommentEntry[]): string {
 }
 
 /** A comment's durableId, which must be over 0 and under 0x7FFFFFFF (MS-DOCX
- *  2.8.3.1). Its paraId is, as nextParaId counts up from 0x10000000, and no
- *  two comments share one, as two could a hash of it */
+ *  2.8.3.1). Its paraId is, as nextParaId counts up from 0x10000000, and is
+ *  unique, whereas hashes of two paraIds could collide */
 function durableIdOf(comment: CommentEntry): string {
   return comment.paraId;
 }
