@@ -42,9 +42,8 @@ export type RdsPart = 'values' | 'tables';
 export interface RdsFile { path: string; part: RdsPart }
 
 /** An .rds file as JSON, read here, or in the file `file`, which R wrote, or
- *  why there's none, or none yet (`pending`). What's read here has the .rds
- *  file's own bytes in `size`, for what bounds a document's reads. */
-export type RdsJson = { data: Uint8Array; size: number } | { file: string } | { message: string; pending?: true; size?: number };
+ *  why there's none, or none yet (`pending`) */
+export type RdsJson = { data: Uint8Array } | { file: string } | { message: string; pending?: true };
 
 /** The language server asks the extension to read an .rds file (RdsFile) */
 export const RDS_WANTED_NOTIFICATION = 'manuscriptMarkdown/rdsWanted';
@@ -83,28 +82,40 @@ function readHere(bytes: Uint8Array, path: string, part: RdsPart): RdsJson | 'ne
   const { NeedsR, readRds } = require('./rds-read') as typeof import('./rds-read');
   let read: RdsJson | 'needs R';
   try {
-    read = { data: Buffer.from(readRds(bytes, part, { maxBytes: MAX_RDS_JSON_BYTES, maxCells: MAX_EMBED_CELLS })), size: bytes.byteLength };
+    read = { data: Buffer.from(readRds(bytes, part, { maxBytes: MAX_RDS_JSON_BYTES, maxCells: MAX_EMBED_CELLS })) };
   } catch (error) {
     const { message } = error as Error;
-    read = error instanceof NeedsR ? 'needs R' : { message: part === 'tables' ? message : 'Values file ' + basename(path) + ' wasn\'t read: ' + message + '.', size: bytes.byteLength };
+    read = error instanceof NeedsR ? 'needs R' : { message: part === 'tables' ? message : 'Values file ' + basename(path) + ' wasn\'t read: ' + message + '.' };
   }
   return parts[part] = read;
 }
 
+/** The bytes a document's embeds may still read, and the .rds files whose
+ *  own are charged to it */
+export interface RdsInput { left: number; read: Set<string> }
+
 /** The JSON of the .rds file at `path`, or why there's none: read here, or
  *  where it holds what only R can read, or is too large, what `rdsJson`
  *  gives, which R wrote. An embed's `sheet` names its table, as R isn't
- *  needed for a model it doesn't show, and `left` is what its document may
- *  still read. Undefined where the file isn't there. */
-export function rdsJsonOf(resolver: Pick<EmbedResolver, 'readFile' | 'rdsJson'>, path: string, part: RdsPart = 'values', sheet?: string, left = Infinity): RdsJson | undefined {
+ *  needed for a model it doesn't show, and `input` is what its document may
+ *  still read, which the file is charged to, though R is then needed, but
+ *  once, however many tables it shows of it. Undefined where the file isn't
+ *  there. */
+export function rdsJsonOf(resolver: Pick<EmbedResolver, 'readFile' | 'rdsJson'>, path: string, part: RdsPart = 'values', sheet?: string, input?: RdsInput): RdsJson | undefined {
+  const left = input && !input.read.has(path) ? input.left : Infinity;
   let bytes: Uint8Array | null | undefined;
   try {
     bytes = resolver.readFile(path, Math.min(MAX_RDS_BYTES, left));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EFBIG') throw error;
-    if (left < MAX_RDS_BYTES) return { message: TOO_MUCH_EMBED_INPUT };
+    // Not one too large to read here whatever is left, which is R's
+    if (left < MAX_RDS_BYTES && (statSync(path, { throwIfNoEntry: false })?.size ?? 0) <= MAX_RDS_BYTES) return { message: TOO_MUCH_EMBED_INPUT };
   }
   if (bytes === null) return undefined;
+  if (bytes && input && !input.read.has(path)) {
+    input.left -= bytes.byteLength;
+    input.read.add(path);
+  }
   const read = bytes ? readHere(bytes, path, part) : 'needs R';
   if (read !== 'needs R' && !(part === 'tables' && 'data' in read && tableNeedsR(read.data, sheet))) return read;
   return resolver.rdsJson ? resolver.rdsJson(path, part) : rdsBlocked('off', path, part);

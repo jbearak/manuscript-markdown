@@ -28,19 +28,20 @@ export class NeedsR extends Error {}
 
 /** The most values written out, in all, of vectors that a file holds as a few
  *  numbers however long they are, as 1:n, and in cells of several */
-const MAX_WRITTEN_OUT = 2_000_000;
+const MAX_WRITTEN_OUT = 8_000_000;
 let writtenOut = 0;
+/** The characters that cells of several may still have, in all */
+let cellText = 0;
 function writeOut(count: number): void {
   if (writtenOut + count > MAX_WRITTEN_OUT) throw new Error('it holds more than can be shown');
   writtenOut += count;
 }
-/** The length of `value`, counted where it's written out, a number with
- *  decimals as several, as its text takes that much longer to make */
+/** The length of `value`, counted where it's written out, a text as several,
+ *  as it takes that much longer to make and more to hold */
 function lengthOf(value: RVector): number {
   const length = vectorLength(value);
-  const numbers = value.type === 'numberText' ? value.numbers : value;
-  if (numbers.type === 'sequence') writeOut(numbers.of === 'double' ? 5 * length : length);
-  else if (value.type === 'numberText') writeOut(5 * length);
+  if (value.type === 'sequence') writeOut(length);
+  else if (value.type === 'numberText') writeOut((isDouble(value.numbers) ? 5 : 3) * length);
   return length;
 }
 
@@ -274,7 +275,11 @@ class ValuesWriter {
   private cells(value: RVector, apart = false): string[] {
     this.take(2 * vectorLength(value));
     // Each at least "0 days" or 2024-01-01, all of which are made at once
-    if (isNumbers(value) && inherits(value, 'Date', 'POSIXct', 'difftime')) this.check(7 * numbers(value).filter(Number.isFinite).length);
+    if (isNumbers(value) && inherits(value, 'Date', 'POSIXct', 'difftime')) {
+      let count = 0;
+      for (let i = 0; i < vectorLength(value); i++) if (Number.isFinite(numberAt(value, i))) count++;
+      this.check(7 * count);
+    }
     const text = apart && isNumbers(value) && inherits(value, 'POSIXct') && !inherits(value, 'AsIs') ? timeTexts(value, true) : textOf(value);
     let cells: string[];
     // Counted one by one, as many can be one long text, a factor's level
@@ -305,13 +310,18 @@ class ValuesWriter {
 
   /** A matrix or an array as its rows, from `offset`, whose values are `step` apart */
   private nested(cells: string[], sizes: number[], offset = 0, step = 1): string {
+    this.take(2);
     const [size, ...rest] = sizes;
     return array(Array.from({ length: size }, (_, i) => rest.length ? this.nested(cells, rest, offset + i * step, step * size) : cells[offset + i * step]));
   }
 
   /** Names as JSON's keys, and their bytes */
   private keys(names: (string | null)[]): { keys: string[]; bytes: number } {
+    // Before a name given many times is made as many
     let bytes = 0;
+    for (const name of names) bytes += name?.length ?? 0;
+    if (bytes > this.maxBytes) throw this.tooLarge();
+    bytes = 0;
     return { keys: keysOf(names).map(name => {
       const key = JSON.stringify(name) + ':';
       bytes += Buffer.byteLength(key);
@@ -494,11 +504,14 @@ function itemsOf(list: RList, name: string): RdsColumn {
   return { name, type: 'text', values: items.map(item => {
     const vector = item as RVector | undefined;
     if (!vector) return null;
-    if (vectorLength(vector) > 1) writeOut(5 * vectorLength(vector));
+    if (vectorLength(vector) > 1) writeOut(10 * vectorLength(vector));
     // A time in a list is written otherwise than one in a column
     if (hasOwnText(vector) || inherits(vector, 'POSIXct')) throw new NeedsR();
     const written = isNumeric(vector) && !inherits(vector, 'integer64') ? short(vector) : columnOf(vector, name).values;
     if (written.length === 1 && (written[0] === null || isNumeric(vector) && written[0] === 'NA')) return null;
+    // As many can be one long text, a factor's level
+    for (const text of written) cellText -= 2 + (text?.length ?? 2);
+    if (cellText < 0) throw new Error('it holds more than can be shown');
     return written.map(text => text ?? 'NA').join(', ');
   }) };
 }
@@ -645,6 +658,7 @@ function tablesOf(value: RValue, maxBytes: number, maxCells: number): string {
  *  can't be read. */
 export function readRds(file: Uint8Array, part: 'values' | 'tables', { maxBytes, maxCells }: { maxBytes: number; maxCells: number }): string {
   writtenOut = 0;
+  cellText = maxBytes;
   let read: ReturnType<typeof readRData>;
   try {
     read = readRData(file, { maxBytes: isSlow(file) ? MAX_SLOW_BYTES : MAX_BYTES });
@@ -660,7 +674,7 @@ export function readRds(file: Uint8Array, part: 'values' | 'tables', { maxBytes,
   try {
     return part === 'values' ? valuesOf(value, maxBytes) : tablesOf(value, maxBytes, maxCells);
   } catch (error) {
-    if (error instanceof RangeError) throw new Error('its lists are nested too deeply', { cause: error });
+    if (error instanceof RangeError) throw new Error(/stack/i.test(error.message) ? 'its lists are nested too deeply' : 'it holds more than can be shown', { cause: error });
     throw error;
   }
 }

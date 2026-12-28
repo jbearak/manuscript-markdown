@@ -65,7 +65,10 @@ describe('an .rds file read without R', () => {
     ['names', 'its values are more than the 16 MB', undefined],
     ['columns', undefined, 'its tables are more than the 16 MB'],
     ['dims', 'it holds an array of more than 32 dimensions', 'it holds an array of more than 32 dimensions'],
-    ['numbers', 'it holds more than can be shown', undefined],
+    ['numbers', 'its values are more than the 16 MB', undefined],
+    ['tags', 'its values are more than the 16 MB', 'its tables are more than the 16 MB'],
+    ['cell', 'its values are more than the 16 MB', undefined],
+    ['depth', 'its values are more than the 16 MB', undefined],
   ] as const) {
     test('stops writing one of vast ' + name + ' at what it may hold', () => {
       expect(bytes('vast_' + name + '.rds').length).toBeLessThan(100_000);
@@ -76,20 +79,25 @@ describe('an .rds file read without R', () => {
     });
   }
 
-  test('reads no more files than a document may', () => {
+  test('writes a long run of times, or of numbers', () => {
+    expect((JSON.parse(readRds(bytes('many_numbers.rds'), 'values', limits)) as number[]).at(-1)).toBe(500_000);
+    expect((JSON.parse(readRds(bytes('many_times.rds'), 'values', limits)) as string[]).at(-1)).toBe('1970-01-03 13:06:40');
+  });
+
+  for (const [what, name] of [['', 'beside_raw.rds'], [' that need R', 'model_raw.rds']]) test('reads no more files' + what + ' than a document may', () => {
     const dir = fs.mkdtempSync(join(tmpdir(), 'rds-many-'));
     try {
-      // A table, and 50 MB beside it: list(a = data.frame(a = 1), b = raw(5e7)), as it's stored
-      const small = gunzipSync(bytes('beside_raw.rds'));
+      // A table or a model, and 50 MB beside it: the same with b = raw(5e7), as it's stored
+      const small = gunzipSync(bytes(name));
       const raw = small.lastIndexOf(Buffer.from([0, 0, 0, 24, 0, 0, 0, 1]));
       const big = Buffer.concat([small.subarray(0, raw + 4), Buffer.from([2, 250, 240, 128]), Buffer.alloc(50_000_000), small.subarray(raw + 9)]);
       const names = ['a', 'b', 'c', 'd'].map(name => name + '.rds');
       for (const name of names) fs.writeFileSync(join(dir, name), big);
       const read: string[] = [];
-      const { resolver } = createEmbedFileCache();
-      const counted = { ...resolver, readFile: (path: string, maxBytes?: number) => { const got = resolver.readFile(path, maxBytes); if (got) read.push(path); return got; } };
-      const { output } = preprocessEmbedsTracked(names.flatMap(name => ['<!-- embed: ' + name + ' -->', '', '<!-- embed: ' + name + ' sheet=a -->', '']).join('\n'), counted, join(dir, 'paper.md'));
-      expect(output.match(/<td/g)).toHaveLength(4);
+      const { resolver } = createEmbedFileCache({ rdsJson: () => ({ file: join(fixtures, 'columns.tables.json') }) });
+      const counted = { ...resolver, readFile: (path: string, maxBytes?: number) => { const got = resolver.readFile(path, maxBytes); if (got && path.endsWith('.rds')) read.push(path); return got; } };
+      const { output } = preprocessEmbedsTracked(names.flatMap(name => ['<!-- embed: ' + name + ' -->', '', '<!-- embed: ' + name + ' sheet=1 -->', '']).join('\n'), counted, join(dir, 'paper.md'));
+      expect(output.match(/<table/g)).toHaveLength(4);
       expect(output.match(/would read more than 128 MB/g)).toHaveLength(4);
       expect(new Set(read)).toEqual(new Set(names.slice(0, 2).map(name => join(dir, name))));
     } finally {

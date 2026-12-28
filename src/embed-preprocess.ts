@@ -925,7 +925,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
   // so keep at most 4 MiB of input here, even across many small ranges.
   const context: EmbedContext = {
     resolver, budget, maxDtaFileSize: options?.maxDtaFileSize, paper: documentPath,
-    active: new Set(), markdownCount: 0,
+    rdsRead: new Set(), active: new Set(), markdownCount: 0,
     workbooks: new LruCache(8, book => book.bytes, 4 * 1_048_576),
   };
 
@@ -1057,6 +1057,8 @@ interface EmbedContext {
   maxDtaFileSize?: number;
   budget: EmbedBudget;
   workbooks: LruCache<string, CachedWorkbook>;
+  /** The .rds files whose bytes are charged to the budget */
+  rdsRead: Set<string>;
   active: Set<string>;
   markdownCount: number;
 }
@@ -1170,10 +1172,9 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   let file = absolutePath;
   let json: RdsJson | undefined;
   if (ext === '.rds') {
-    // The file itself is charged the first time it's read
-    const known = workbooks.get(absolutePath) !== undefined;
-    json = rdsJsonOf(resolver, absolutePath, 'tables', directive.sheet, known ? undefined : input.left);
-    if (json && 'size' in json && !known) budget.input = input.left -= json.size!;
+    const own = { left: input.left, read: context.rdsRead };
+    json = rdsJsonOf(resolver, absolutePath, 'tables', directive.sheet, own);
+    budget.input = input.left = own.left;
     if (!json) return embedError(directive, 'file not found');
     if ('message' in json) return json.pending ? { error: json.message } : embedError(directive, json.message);
     if ('file' in json) file = json.file;
