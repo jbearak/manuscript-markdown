@@ -1483,6 +1483,37 @@ describe('WordCountController', () => {
       }
     });
 
+    it('reads a paper once more after a slow read, however often it\'s edited and its sections change meanwhile', async () => {
+      const { at, including, start } = open({ 'a.md': 'Two words.' });
+      const { controller, item, edit, idle } = start();
+      const { stat } = fs.promises, looked = spyOn(fs.promises, 'stat');
+      try {
+        await idle();
+        const { promise, resolve: letGo } = Promise.withResolvers<void>();
+        let looks = 0;
+        looked.mockImplementation((async (path: string) => {
+          const found = await stat(path);
+          if (path === at('a.md') && ++looks === 1) await promise;
+          return found;
+        }) as never);
+        for (const text of ['Here.', 'Here now.', 'Here now too.']) {
+          edit(including(['a.md']) + '\n\n' + text);
+          await Bun.sleep(5);
+          // What waits for the slow read has looked at nothing yet
+          controller.sectionChanged(at('a.md'));
+        }
+        letGo();
+        await idle();
+        expect(item.text).toBe('$(book) 5 words');
+        await Bun.sleep(550);
+        await idle();
+        expect(looks).toBe(2);
+      } finally {
+        looked.mockRestore();
+        controller.dispose();
+      }
+    });
+
     it('counts a file made while a look that didn\'t find it goes on', async () => {
       const { at, including, write, start } = open({ 'a.md': 'Two words.', 'b.md': 'One.' });
       const { controller, item, edit, idle } = start();

@@ -289,8 +289,6 @@ export class WordCountController {
     const reading = sections.reading = { version, changed: new Set<string>() };
     const { project, openMarkdown } = this.host;
     const { fsPath } = document.uri;
-    // Those whose folder has left the workspace too, before they're looked at
-    this.watchSections(sections.targets);
     try {
       const read = await sections.files.read(disk => {
         // Only paths the reader allows, including files missing for now.
@@ -309,10 +307,12 @@ export class WordCountController {
             return unsavedSection(openMarkdown, file, limit, real) ?? disk.readFile(file, limit);
           },
         }, fsPath, 0, { wordCount: this.acceptChanges ? 'accepted' : 'written' });
-        // Before a file is read, so a change after that is told of
+        // Before a file is looked at, so a change after that is told of
         this.watchSections(new Map([...sections.targets, ...targets]));
         return { paper, targets, isMissing };
-      }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version);
+      }, path => path === fsPath || !project || project.has(path, fsPath), () => this.sections !== sections || document.version !== version,
+      // What changed while it waited for the last is looked at after that
+      () => reading.changed.clear());
       if (!read) return;
       this.watchSections(read.targets);
       sections.isMissing = read.isMissing;
