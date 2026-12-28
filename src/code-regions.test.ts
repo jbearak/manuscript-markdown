@@ -530,3 +530,7 @@ test('export reads the text after a quote the same after any number of lines bef
 	const after = (lines: number) => deLazifyBlockquotesWithLines('1. > # h\n' + '   a\n'.repeat(lines) + '   > [b]: /u\n"title\ncontinued"\n<span>\n> c\nd\n').output.split('   a\n').pop();
 	expect(after(40)).toBe(after(4));
 });
+
+test('export keeps a definition with no address in a quote apart from the code after it', () => {
+	expect(deLazifyBlockquotesWithLines('>> quote\ntext\n> [note]:\n    <!-- c -->\n').output).toBe('>> quote\n\ntext\n> [note]:\n\n    <!-- c -->\n');
+});
