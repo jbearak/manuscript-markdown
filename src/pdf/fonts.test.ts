@@ -5,7 +5,7 @@ import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, type PDFRa
 import * as path from 'path';
 import { convertMdToDocx } from '../md-to-docx';
 import { readDocx } from './docx-model';
-import { bundledFontPath, FontSet, mappedChars, systemFontFinder } from './fonts';
+import { bundledFontPath, FontSet, mappedChars, searchOnce, systemFontFinder } from './fonts';
 import { renderPdf } from './layout';
 
 // A font with PostScript (CFF) outlines, made for the tests (see its build script)
@@ -157,6 +157,40 @@ describe('PDF text', () => {
       for (const t of measured) fonts.width(face, t, 1);
       expect(texts.map(t => { const code = String(face.pdf.encodeText(t)); fonts.width(face, t, 1); return code; })).toEqual(codes);
     }
+  });
+});
+
+describe('a font\'s lists of glyphs', () => {
+  it('are searched once for each glyph, which finds the same', () => {
+    // fontkit as it comes, which no other test's fonts have changed
+    const file = require.resolve('@pdf-lib/fontkit'), cached = require.cache[file];
+    delete require.cache[file];
+    const fresh = require('@pdf-lib/fontkit');
+    require.cache[file] = cached;
+    const open = () => (fresh.default ?? fresh).create(readFileSync(bundledFontPath('LiberationSerif-Regular.ttf')));
+    const texts = ['AVATAR', 'To. fi ffl', 'Ty\u0301po, 1,234', 'ΑΥΤΌ', 'Те\u0301ма', '“Wa”'];
+    const shaped = (font: any) => texts.map(text => {
+      const { glyphs, positions } = font.layout(text);
+      return [glyphs.map((glyph: any) => glyph.id), positions.map((p: any) => ({ ...p }))];
+    });
+    const expected = shaped(open());
+    expect(expected[0][1].some((p: any, i: number) => p.xAdvance !== open().layout('AVATAR').glyphs[i].advanceWidth)).toBe(true);
+
+    const font = open(), shared = Object.getPrototypeOf(Object.getPrototypeOf(font._layoutEngine.engine.GPOSProcessor));
+    const seen = new Map<object, Set<number>>();
+    let again = 0;
+    const once = (list: object, glyph: number) => {
+      if (!seen.has(list)) seen.set(list, new Set());
+      if (seen.get(list)!.has(glyph)) again++;
+      seen.get(list)!.add(glyph);
+    };
+    const { coverageIndex, getClassID } = shared;
+    shared.coverageIndex = function (list: object, glyph: number) { once(list, glyph); return coverageIndex.call(this, list, glyph); };
+    shared.getClassID = function (glyph: number, list: object) { once(list, glyph); return getClassID.call(this, glyph, list); };
+    searchOnce(font);
+    expect(shaped(font)).toEqual(expected);
+    expect(seen.size).toBeGreaterThan(0);
+    expect(again).toBe(0);
   });
 });
 

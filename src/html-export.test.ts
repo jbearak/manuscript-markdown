@@ -6,6 +6,7 @@ import { parseHTML } from 'linkedom';
 import { main } from './cli';
 import { convertMdToHtml, type HtmlExportOptions } from './html-export';
 import { ommlToMathml } from './html/mathml';
+import { convertMdToDocx } from './md-to-docx';
 import { generateMathXml } from './md-to-docx-citations';
 import { parseMd } from './md-to-docx-parse';
 import { projectFiles } from './project-files';
@@ -293,6 +294,35 @@ describe('MathML', () => {
       for (const element of document.querySelectorAll(tag)) expect(element.children.length, element.outerHTML).toBe(count);
       if (!['msup', 'msub'].includes(tag)) expect(document.querySelector(tag), tag).not.toBeNull();
     }
+  });
+});
+
+describe('a page made after Word export', () => {
+  const bibtex = ['a', 'b', 'c'].map(key => '@book{' + key + ',\n author = {Smith, Ann and Lee, Bo},\n title = {Title ' + key + '},\n year = {2001},\n publisher = {P}\n}').join('\n');
+  const markdown = (csl: string) => '---\ncsl: ' + csl + '\n---\n\nText [@b; @a, p. 3] and [see @a] and [@b; @a, p. 3], [@gone].[^n]\n\n| a |\n|---|\n| [@b] |\n\n[^n]: A note [-@a].\n';
+  // One that numbers citations, and two that tell works of a year apart
+  it.each(['ieee', 'apa', 'chicago-author-date'])('shows the citations it made in %s, as one made alone', async csl => {
+    const citeproc = require('citeproc'), { Engine } = citeproc;
+    let engines = 0;
+    citeproc.Engine = new Proxy(Engine, { construct: (target, args) => { engines++; return Reflect.construct(target, args); } });
+    try {
+      const { docx, citations } = await convertMdToDocx(markdown(csl), { bibtex, documentPath, sourceDir: path.dirname(documentPath), format: 'html' });
+      expect(docx).toHaveLength(0);
+      const after = page(markdown(csl), { bibtex, citations });
+      expect(engines).toBe(1);
+      expect(after.document.querySelectorAll('.manuscript-markdown-bibliography-entry')).toHaveLength(2);
+      expect(after.html).toBe(page(markdown(csl), { bibtex }).html);
+      expect(engines).toBe(2);
+    } finally {
+      citeproc.Engine = Engine;
+    }
+  });
+
+  it('registers its keys where they are not those Word export had', async () => {
+    const { citations } = await convertMdToDocx(markdown('ieee'), { bibtex, documentPath, format: 'html' });
+    const { document } = page('---\ncsl: ieee\n---\n\n[@c] [@a]\n', { bibtex, citations });
+    expect([...document.querySelectorAll('.manuscript-markdown-citation')].map(citation => citation.textContent)).toEqual(['[1]', '[2]']);
+    expect([...document.querySelectorAll('.manuscript-markdown-bibliography-entry')].map(entry => entry.getAttribute('data-citekeys'))).toEqual(['c', 'a']);
   });
 });
 

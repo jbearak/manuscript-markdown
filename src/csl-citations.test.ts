@@ -1616,3 +1616,19 @@ describe('the item data an export\'s citations hold', () => {
     expect(read).toContain('Short');
   }, 60000);
 });
+
+describe('a .bib file with entries the paper doesn\'t cite', () => {
+  test('has only those it cites read', () => {
+    const entries = parseBibtex(['a', 'b', 'c'].map(key => '@book{' + key + ',\n author = {Smith, Ann},\n title = {Title ' + key + '},\n year = {2001}\n}').join('\n'));
+    const read = new Set<string>();
+    for (const [key, entry] of entries) {
+      entries.set(key, new Proxy(entry, { get: (target, name) => { read.add(key); return Reflect.get(target, name); } }));
+    }
+    const engine = createCiteprocEngine(entries, 'apa')!;
+    expect([...read]).toEqual([]);
+    engine.updateItems(['b']);
+    expect(renderCitationText(engine, ['b'])).toBe('(Smith, 2001)');
+    expect(renderBibliography(engine)!.entries).toHaveLength(1);
+    expect([...read]).toEqual(['b']);
+  });
+});

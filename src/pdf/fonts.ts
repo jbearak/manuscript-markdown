@@ -521,7 +521,7 @@ const searchedOnce = new WeakSet<object>();
  *  and of their classes. It searches a list from its start each time, for
  *  each glyph of each text and each rule, which took over half of the time of
  *  laying out a paper. */
-function searchOnce(font: FontkitFont): void {
+export function searchOnce(font: Pick<FontkitFont, '_layoutEngine'>): void {
   const { GSUBProcessor, GPOSProcessor } = font._layoutEngine.engine ?? {};
   const processor = GSUBProcessor ?? GPOSProcessor;
   if (!processor) return;
