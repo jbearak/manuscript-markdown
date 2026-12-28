@@ -1251,14 +1251,17 @@ export function activate(context: vscode.ExtensionContext) {
 		], afterEdit);
 	}
 	let highlightDecorationUpdateTimer: ReturnType<typeof setTimeout> | undefined;
+	let highlightDecorationUpdateEditor: vscode.TextEditor | undefined;
 	function scheduleHighlightDecorationsUpdate(editor: vscode.TextEditor) {
 		if (highlightDecorationUpdateTimer) {
 			clearTimeout(highlightDecorationUpdateTimer);
+			// It was for another editor, just left, whose last edit would otherwise stay uncolored
+			if (highlightDecorationUpdateEditor && highlightDecorationUpdateEditor !== editor) updateHighlightDecorations(highlightDecorationUpdateEditor, true);
 		}
+		highlightDecorationUpdateEditor = editor;
 		highlightDecorationUpdateTimer = setTimeout(() => {
 			highlightDecorationUpdateTimer = undefined;
-			// But not one just left for another paper's, whose next edit would put this off for good
-			if (sentDecorations.busy && editor === vscode.window.activeTextEditor) { scheduleHighlightDecorationsUpdate(editor); return; }
+			if (sentDecorations.busy) { scheduleHighlightDecorationsUpdate(editor); return; }
 			updateHighlightDecorations(editor, true);
 		}, 150);
 	}

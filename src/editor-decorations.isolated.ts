@@ -94,9 +94,12 @@ test('typing sends only the colors that VS Code does not have in place', async (
   expect([first.sent, due.size]).toEqual([2, 1]);
   await Bun.sleep(0);
   expect(await pause(first)).toEqual([4]);
-  // Another paper beside it, whose colors are on their way when the first's last are due
-  const beside = editor({ ...document, uri: file('/x/beside.md'), fileName: '/x/beside.md' });
+  // Another paper beside it, typed in while the first's last colors wait for VS Code's answer
+  const other = { ...document, uri: file('/x/beside.md'), fileName: '/x/beside.md' }, beside = editor(other);
   type(document.text.indexOf('++}'), 'a');
   show(beside);
-  expect(await pause(first, beside)).toEqual([all, all]);
+  for (const [timer, then] of [...due]) { due.delete(timer); then(); }
+  expect([first.sent, beside.sent, due.size]).toEqual([0, all, 1]);
+  fire('onDidChangeTextDocument', { document: other, contentChanges: [{ rangeOffset: 2, rangeLength: 0, text: 'a' }] });
+  expect([first.sent, due.size]).toEqual([all, 1]);
 });
