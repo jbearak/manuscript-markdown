@@ -430,7 +430,7 @@ describe('the values of documents open together', () => {
     const read = (file: string, markdown: string) => {
       const set = readValues(markdown, '/p/' + file, {
         resolveRelative: (from, to) => resolve(from, '..', to), readFile: file => bytes[file] ?? null, modifiedTime: file => times[file.slice(3)],
-        committedTime: () => { commits++; return undefined; }, project,
+        committedLater: pairs => { commits++; return pairs.map(() => undefined); }, project,
       }, true, open);
       open.push(set);
       return set;
