@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import { checkZipWithinBudgetSync } from './zip-budget';
 import { renderHtmlTable, hasNonTableEmbedContent, MAX_EMBED_FILE_BYTES, parseEmbedDirective, preprocessEmbeds, preprocessEmbedsTracked, type EmbedResolver } from './embed-preprocess';
 import { extractHtmlTables } from './html-table-parser';
+import { openXlsx } from './xlsx-parser';
 
 // ---------------------------------------------------------------------------
 // parseEmbedDirective
@@ -1414,6 +1415,16 @@ describe('a table shown again', () => {
     expect(first.output.split('<table')).toHaveLength(3);
     expect(first.cellBudget.input).toBeLessThan(1_000_000);
     expect(render()).toEqual(first);
+  });
+
+  it('counts a range\'s formatting too, so many of a workbook in long formatted text stop as soon as its reads would', async () => {
+    // Each cell shows a string of 400 letters, in bold and italic in turn
+    const runs = '<r><rPr><b/></rPr><t>A</t></r><r><rPr><i/></rPr><t>B</t></r>'.repeat(200);
+    const zip = await JSZip.loadAsync(XLSX.write({ SheetNames: ['Data'], Sheets: { Data: XLSX.utils.aoa_to_sheet(Array.from({ length: 200 }, () => ['shared'])) } }, { type: 'buffer', bookType: 'xlsx', bookSST: true }));
+    zip.file('xl/sharedStrings.xml', (await zip.file('xl/sharedStrings.xml')!.async('string')).replace('<t>shared</t>', runs));
+    const table = openXlsx(await zip.generateAsync({ type: 'uint8array' })), work = { done: 0 };
+    table({}, work);
+    expect(work.done).toBeGreaterThan(200 * 399 * 32);
   });
 
   it('opens a large workbook once for ten ranges, then not until its bytes change', async () => {

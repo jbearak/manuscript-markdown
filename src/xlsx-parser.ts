@@ -337,12 +337,13 @@ function workbookTable(index: ReturnType<typeof workbookNames>, sheetAt: (i: num
       const cellAt = mergeInfo?.clippedStart ? -1 : rowCellAt(sheet, rowAt, c);
       const cell = cellAt < 0 ? undefined : cellObject(sheet.cells, cellAt);
       const text = cell?.w ?? '';
+      const before = written;
       written += text.length;
-      work.done += text.length;
       const styled = cell && options?.textFormatting !== false;
       // Not where its format adds text to a string's own
       const own = styled && cell.t === 's' && text === cell.v ? stringRuns.get(sheet.cells.values[cellAt]) : undefined;
       if (own) written += (own.length / 2 - 1) * RUN_TEXT;
+      work.done += written - before;
       if (written > MAX_DOCUMENT_EMBED_TEXT) throw new Error(TOO_MUCH_EMBED_TEXT);
       const runs = styledRuns(text, styled ? sheet.cells.fonts![cellAt] : 0, own);
       const tableCell: HtmlTableCell = { runs };
