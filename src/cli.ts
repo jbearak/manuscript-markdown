@@ -672,12 +672,13 @@ async function runDocxToMd(options: CliOptions) {
   // copied, verbatim, into the folder the .docx came in
   const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath);
   const sections = markdownFileOutput(mdPath);
-  const result = await convertDocx(data, options.citationKeyFormat, {
+  const convert = (docx: Uint8Array, intoPaper?: { credits: boolean }) => convertDocx(docx, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
+    keepSectionNames: !!intoPaper,
     pictures: () => sections.pictures(cliProject(options.roots)),
     tableIndent: options.tableIndent,
     alwaysUseCommentIds: options.alwaysUseCommentIds,
-    trackedChangeAttribution: options.trackedChangeAttribution,
+    trackedChangeAttribution: options.trackedChangeAttribution || intoPaper?.credits,
     existingBibtex,
     ...(options.pipeTableMaxLineWidthExplicit
       ? { pipeTableMaxLineWidth: options.pipeTableMaxLineWidth }
@@ -686,6 +687,44 @@ async function runDocxToMd(options: CliOptions) {
       ? { gridTableMaxLineWidth: options.gridTableMaxLineWidth }
       : { gridTableMaxLineWidthDefault: options.gridTableMaxLineWidth }),
   });
+  const { importIntoPaper, readPaperFile, writePaperFile } = await import('./import-into-paper');
+  const { committedText } = await import('./git-times');
+  const paperPath = path.resolve(mdPath), folder = path.dirname(paperPath);
+  const into = readPaperFile(paperPath) === undefined ? undefined : await importIntoPaper(data, {
+    path: paperPath,
+    read: readPaperFile,
+    committed: id => committedText(folder, id),
+    toWord: async (paper, texts) => {
+      const { convertMdToDocx } = await import('./md-to-docx');
+      const files = await valuesResolver(options, paper, paperPath, true);
+      const { docx } = await convertMdToDocx(paper, {
+        ...paperBibliography(options, paper, paperPath),
+        cslCacheDir: options.cslCacheDir, sourceDir: folder, documentPath: paperPath,
+        embedResolver: { ...files, readFile: (file, ...limits) => { const text = texts.get(file); return text === undefined ? files.readFile(file, ...limits) : new TextEncoder().encode(text); } },
+      });
+      return docx;
+    },
+    fromWord: (docx, credits) => convert(docx, { credits }),
+    available: sections.available,
+  });
+  if (into) {
+    const { result, changed, created, hasNewWorks } = into;
+    if (hasNewWorks) assertWritableOutput(bibPath);
+    const written = await sections.write(created, result.images, () => {
+      for (const [file, texts] of changed) writePaperFile(path.resolve(folder, file), texts);
+    });
+    for (const file of [...[...changed.keys()].map(file => path.resolve(folder, file)), ...written]) console.log(file);
+    if (hasNewWorks) {
+      writeOutputFile(bibPath, result.bibtex);
+      console.log(bibPath);
+    }
+    if (!changed.size && !created.size) console.error('The paper already has what ' + path.basename(options.inputPath) + ' has. Nothing was changed.');
+    for (const warning of [...into.warnings, ...result.warnings]) console.error(`Warning: ${warning}`);
+    const { warning } = await staleWarning(options, data, readPaperFile(paperPath) ?? result.markdown, mdPath, path.basename(options.inputPath));
+    if (warning) console.error(`Warning: ${warning}`);
+    return;
+  }
+  const result = await convert(data);
   // Both checked before either is written, so a .bib refused after the
   // .md is written leaves no .md without it
   assertWritableOutput(mdPath);
@@ -759,18 +798,14 @@ function styleDownloadHint(style: string, error: unknown, cacheDir: string): str
     + '  manuscript-markdown --install-csl ' + name + cache;
 }
 
-async function runMdToDocx(options: CliOptions) {
-  const { convertMdToDocx } = await import('./md-to-docx');
-  // Each line end as markdown-it reads it, as \n, as export reads the file,
-  // so its frontmatter names the bibliography here too
-  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
-
+/** The bibliography export reads for `markdown`, the paper at `inputPath` */
+function paperBibliography(options: CliOptions, markdown: string, inputPath: string): { bibtex?: string; bibliographyFallback?: string | null } {
   // Resolve bib file: --bib flag > frontmatter bibliography > auto-detect {base}.bib
   let bibtex: string | undefined;
   let bibliographyFallback: string | null | undefined;
-  const mdDir = path.dirname(options.inputPath);
-  const inputExt = path.extname(options.inputPath);
-  const inputBase = path.basename(options.inputPath, inputExt);
+  const mdDir = path.dirname(inputPath);
+  const inputExt = path.extname(inputPath);
+  const inputBase = path.basename(inputPath, inputExt);
   const defaultBibPath = path.join(mdDir, inputBase + '.bib');
 
   if (options.bibPath) {
@@ -811,6 +846,16 @@ async function runMdToDocx(options: CliOptions) {
       bibtex = readBibIfRegular(defaultBibPath);
     }
   }
+  return { bibtex, bibliographyFallback };
+}
+
+async function runMdToDocx(options: CliOptions) {
+  const { convertMdToDocx } = await import('./md-to-docx');
+  // Each line end as markdown-it reads it, as \n, as export reads the file,
+  // so its frontmatter names the bibliography here too
+  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+
+  const { bibtex, bibliographyFallback } = paperBibliography(options, markdown, options.inputPath);
 
   // Read template: explicit --template, or auto-reuse the existing .docx
   // export would write. A PDF lays out the .docx Export to Word writes, so

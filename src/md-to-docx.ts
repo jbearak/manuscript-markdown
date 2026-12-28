@@ -25,7 +25,7 @@ import { diagramMetadata } from './mermaid/source';
 import { pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { imageFileOf, readImageFile } from './paper-images';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
-import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
+import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, sourceId, type MarkdownEmbeds } from './embed-preprocess';
 import { HIDDEN_START, holdZeroWidthSpaces, outsideHiddenComments } from './inline-html-comments';
 import { xmlInteger } from './xml-elements';
 import { pushedMathChanges } from './tracked-math';
@@ -6258,6 +6258,7 @@ export async function convertMdToDocx(
       customProps.push({ name: 'MANUSCRIPT_DEFAULT_TABLE_COL_WIDTHS', value: defaultColWidthsStr! });
     }
     pushAll(customProps, embedDirectiveProps(state.embedDirectiveMap));
+    customProps.push({ name: 'MANUSCRIPT_SOURCE_1', value: sourceId(normalized) });
     if (manuscript) {
       // Word contains only referenced notes. An unused definition has
       // neither boundaries to restore nor a claim on a new Word note.

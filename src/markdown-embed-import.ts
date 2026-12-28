@@ -24,6 +24,8 @@ interface Restored {
   markdownFiles?: Map<string, string>;
   /** The sections' directives, as the files have them */
   directives?: string[];
+  /** Each section's ID as it was exported (see sourceId), by its path */
+  sources?: Map<string, string>;
   warnings: string[];
 }
 
@@ -42,6 +44,7 @@ export function readMarkdownSections(stored: string | null): MarkdownEmbeds | nu
     if (value.beforeCaptions !== undefined && (!Array.isArray(value.beforeCaptions) || value.beforeCaptions.length > 2 * value.sections.length)) return;
     for (const section of value.sections) {
       const text = section?.directive;
+      if (section?.source !== undefined && !/^[0-9a-f]{40}$/.test(section.source)) delete section.source;
       if (typeof text !== 'string' || !labels(section.notes) || typeof section.id !== 'string' || !sectionKey.test(section.id)) return;
       const directive = storedEmbedDirective(text);
       if (!directive || !isMarkdownEmbed(directive)) return;
@@ -163,7 +166,7 @@ export function restoreMarkdownSections(
   /** All the Markdown, without what a paper kept in its files leaves out,
    *  as an unlinked bibliography, but where it's kept `inline` */
   render: (sectionTable?: SectionTable, inline?: boolean) => string,
-  available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void,
+  available?: MarkdownFileAvailable, rebaseCaption?: (item: ContentItem, folder: string) => void, keepNames = false,
 ): Restored | undefined {
   // Some editors and document-inspection tools strip custom properties
   // but keep the hidden paragraphs. Keep the edited text in that case.
@@ -303,7 +306,7 @@ export function restoreMarkdownSections(
     if (item.type === 'image' || item.type === 'table') rebaseCaption?.(item, folder);
   }
 
-  const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available);
+  const restored = splitSections(render(paths ? tableDirective : undefined), metadata, markers, files, available, keepNames);
   if (restored) {
     if (keptTable) restored.warnings.push(tableWarning);
     return restored;
@@ -317,9 +320,10 @@ const pathKey = (file: string) => file.normalize().toLowerCase();
 /** A repeated file with different edits gets distinct copies. */
 function splitSections(
   markdown: string, metadata: MarkdownEmbeds, markers: Map<string, Marker>, paths: Map<number, string>,
-  available?: MarkdownFileAvailable,
+  available?: MarkdownFileAvailable, keepNames = false,
 ): Restored | undefined {
   const { sections } = metadata;
+  const sources = new Map<string, string>();
   const lines = linesWithNotes(markdown, sections, markers);
   const files = new Map<string, string>();
   const names = new Set<string>();
@@ -362,7 +366,8 @@ function splitSections(
       const key = pathKey(file);
       if (!occurrence || !requested.has(key)) {
         if (files.get(file) === body) break;
-        const free = !names.has(key) && (available?.(file) ?? true);
+        let free = !names.has(key) && (available?.(file) ?? true);
+        if (keepNames && !occurrence && free === false) free = !names.has(key);
         if (free === 'blocked') return;
         if (free) break;
       }
@@ -371,6 +376,8 @@ function splitSections(
     }
     if (file !== frame.file && !files.has(file)) warnings.push('Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     files.set(file, body);
+    const { source } = sections[index];
+    if (source && file === frame.file) sources.set(file, source);
     names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.
     // Only the outermost directive goes back into that indented body.
@@ -382,7 +389,7 @@ function splitSections(
     parent.lines.push(indent + written);
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
-  return { markdown: root.join('\n'), markdownFiles: files, directives, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, directives, sources, warnings };
 }
 
 /** The CLI and VS Code both choose names before replacing the parent.

@@ -625,7 +625,7 @@ export const MAX_MARKDOWN_EMBEDS = 4096;
 
 export interface MarkdownEmbeds {
   parentNotes: string[];
-  sections: { id: string; directive: string; notes: string[]; inNote?: string }[];
+  sections: { id: string; directive: string; notes: string[]; inNote?: string; source?: string }[];
   /** With this property, hidden unresolved sources use the parent's
    * folder. The tables' targets, by occurrence, share that base. */
   parentPaths?: { tables: string[] };
@@ -633,6 +633,15 @@ export interface MarkdownEmbeds {
   bibliographyHash?: string;
   /** File boundaries that fall between a table and its caption. */
   beforeCaptions?: string[];
+}
+
+/** Which text a file had, for import to tell whether it has changed since
+ *  export: the ID git gives it, so an author who has changed it can have the
+ *  text from their repository (see import-into-paper.ts). Word's file holds
+ *  this, and not the text. */
+export function sourceId(text: string): string {
+  const bytes = Buffer.from(text);
+  return createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
 }
 
 export function bibliographyHash(text: string): string {
@@ -997,7 +1006,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
-        const { absolutePath, identity, markdown: child, closed, firstLine } = loaded;
+        const { absolutePath, identity, markdown: child, closed, firstLine, source: text } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
@@ -1005,7 +1014,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
           metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
-          metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote });
+          metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote, source: sourceId(text) });
           push(continuation + sectionMarker(id), from);
           push('', from);
         }
@@ -1090,7 +1099,7 @@ interface EmbedContext {
   markdownCount: number;
 }
 
-type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; source: string; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
 
 /** Why a file isn't read that the paper may not show (see project-files.ts) */
 export const OUTSIDE_PROJECT = 'it is outside the project';
@@ -1237,7 +1246,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     text.left -= body.length;
     const end = closingBlockAtEnd(body);
     const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
-    return { markdown: section, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
+    return { markdown: section, source: markdown, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);

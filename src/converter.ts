@@ -2413,6 +2413,9 @@ export interface ConvertResult {
   markdown: string;
   /** Included Markdown sections by relative path from the parent .md. */
   markdownFiles?: Map<string, string>;
+  /** What the paper's files held as they were exported, where it's known: the
+   *  paper's ID (see sourceId), and its sections' by their paths */
+  sources?: { paper: string; sections: ReadonlyMap<string, string> };
   bibtex: string;
   zoteroPrefs?: ZoteroDocPrefs;
   zoteroBiblData?: ZoteroBiblData;
@@ -23462,6 +23465,9 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 
 
 type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable;
+  /** Give each section the name it has, though there's a file of that name,
+   *  whose text the caller takes care of (see import-into-paper.ts) */
+  keepSectionNames?: boolean;
   /** The files import puts the pictures in (see imported-pictures.ts). Then
    *  the result's images are the ones to write. */
   pictures?: () => ImportedPictures;
@@ -23548,6 +23554,7 @@ async function convertDocxWith(
     storedListBlankLines,
     embedDirectiveMapping,
     markdownEmbeds,
+    source,
     defaultTableDigits,
     defaultTableDecimalMark,
     defaultTableDigitGrouping,
@@ -23612,6 +23619,7 @@ async function convertDocxWith(
     storedListBlankLines: extractListBlankLines(zip),
     embedDirectiveMapping: extractEmbedDirectiveMapping(zip),
     markdownEmbeds: extractChunkedCustomProp(zip, 'MANUSCRIPT_MARKDOWN_EMBEDS_'),
+    source: extractChunkedCustomProp(zip, 'MANUSCRIPT_SOURCE_'),
     defaultTableDigits: extractDefaultTableDigits(zip),
     defaultTableDecimalMark: extractDefaultTableDecimalMark(zip),
     defaultTableDigitGrouping: extractDefaultTableDigitGrouping(zip),
@@ -24021,7 +24029,7 @@ async function convertDocxWith(
     });
     return restoreValueFields(restoreCrossRefs(buildMarkdown(inline ? docContent : docContent.slice(0, bibliographyStart), comments, { ...renderOptions, embedDirectiveMapping, sectionTable, valuePlaceholders }, fieldWarnings), crossRefPlaceholders), valuesWritten);
   };
-  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption);
+  const restored = restoreMarkdownSections(sections, docContent, notesMap, render, options?.markdownFileAvailable, captionsRead.rebaseCaption, options?.keepSectionNames);
   let markdown = restored?.markdown ?? render();
 
   // Prepend YAML frontmatter if title or Zotero prefs were found
@@ -24261,7 +24269,7 @@ async function convertDocxWith(
   markdown = escapeOtherIncludes(markdown, directives);
   for (const [path, text] of restored?.markdownFiles ?? []) restored!.markdownFiles!.set(path, escapeOtherIncludes(text, directives));
 
-  return { markdown, markdownFiles: restored?.markdownFiles, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
+  return { markdown, markdownFiles: restored?.markdownFiles, sources: source && /^[0-9a-f]{40}$/.test(source) ? { paper: source, sections: restored?.sources ?? new Map() } : undefined, bibtex, zoteroPrefs, zoteroBiblData, images, warnings: [...restored?.warnings ?? [], ...pictureWarnings, ...fieldWarnings, ...storedHtmlWarnings, ...tableHtmlWarnings, ...valueWarnings, ...(formatChanges === undefined ? [] : [formatChanges]), ...(codeMath === undefined ? [] : [codeMath]), ...(codeComments === undefined ? [] : [codeComments]), ...lostCustomStyleWarnings(contentOptions.lostCustomStyles),
     ...[...lostInEmbeds].map(label => 'Restoring an embed directive removed the Word reference [^' + label + '] from its table. Place the reference in the document to keep the note on export.'),
     ...contentOptions.narrowedComments?.size ? [contentOptions.narrowedComments.size + ' comments started while ' + MOST_OPEN_COMMENT_RANGES
       + ' others were open; import marks each where its range ends, as a comment on no text.'] : [],
