@@ -33,6 +33,8 @@ const PREFIXES = new Map<string, string>([
   ['http://purl.oclc.org/ooxml/drawingml/picture', 'pic'],
   ['http://schemas.microsoft.com/office/word/2010/wordml', 'w14'],
   ['http://schemas.microsoft.com/office/word/2012/wordml', 'w15'],
+  ['http://schemas.microsoft.com/office/word/2016/wordml/cid', 'w16cid'],
+  ['http://schemas.microsoft.com/office/word/2018/wordml/cex', 'w16cex'],
   [MARKUP_COMPATIBILITY, 'mc'],
   ['http://schemas.microsoft.com/office/drawing/2016/SVG/main', 'asvg'],
   ['urn:schemas-microsoft-com:vml', 'v'],

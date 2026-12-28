@@ -34,9 +34,10 @@ export async function valueFieldsOfDocx(docx: Uint8Array): Promise<ValueFieldPay
   for (const name of Object.keys(zip.files).filter(file => STORY.test(file)).sort()) {
     const xml = await zip.file(name)!.async('string');
     // Its instruction runs, up to its separator, or its end where a field
-    // with no result has none, never into the next field
-    for (const field of xml.matchAll(/<w:fldChar\b[^>]*w:fldCharType=["']begin["'][^>]*>([\s\S]*?)<w:fldChar\b[^>]*w:fldCharType=["'](?:separate|end)["']/g)) {
-      const instruction = [...field[1].matchAll(/<w:(?:instrText|delInstrText)\b[^>]*>([^<]*)<\/w:(?:instrText|delInstrText)>/g)].map(m => xmlText(m[1])).join('');
+    // with no result has none, never into the next field, or the attribute
+    // of a field Word saved as one element
+    for (const field of xml.matchAll(/<w:fldChar\b[^>]*w:fldCharType=["']begin["'][^>]*>([\s\S]*?)<w:fldChar\b[^>]*w:fldCharType=["'](?:separate|end)["']|<w:fldSimple\b[^>]*?\sw:instr\s*=\s*(["'])([\s\S]*?)\2/g)) {
+      const instruction = field[3] !== undefined ? xmlText(field[3]) : [...field[1].matchAll(/<w:(?:instrText|delInstrText)\b[^>]*>([^<]*)<\/w:(?:instrText|delInstrText)>/g)].map(m => xmlText(m[1])).join('');
       const payload = valueFieldPayload(instruction);
       if (payload) fields.push(payload);
     }

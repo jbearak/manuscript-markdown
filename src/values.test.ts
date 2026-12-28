@@ -386,10 +386,10 @@ describe('Word round trip', () => {
       expect(retyped.markdown).toBe(FRONT + figure('A {~~{{< var x digits=2 >}}~>1.25~~} b') + '\n');
     });
 
-    test('a comment on a caption leaves it a paragraph, with a warning of the number in the alt text', async () => {
+    test('a tracked change leaves a caption a paragraph, with a warning of the number in the alt text', async () => {
       const { docx } = await captioned(figure('N is {{< var x digits=2 >}}') + '\n\nText {{< var y >}}.');
-      const back = await convertDocx(await edited(docx, xml => xml.replace(/(<w:r><w:t[^>]*>N is )/, '<w:commentRangeStart w:id="0"/>$1')));
-      expect(back.markdown).toContain('Figure 1: N is {{< var x digits=2 >}}');
+      const back = await convertDocx(await edited(docx, xml => xml.replace(/(<w:r><w:t[^>]*>N is )/, inserted('So ') + '$1')));
+      expect(back.markdown).toContain('Figure 1: {++So ++}N is {{< var x digits=2 >}}');
       expect(back.markdown).toContain('![N is 1.23](a.png)');
       expect(back.warnings).toContain('The alt text of a.png has its caption\'s numbers as text, which won\'t follow the values files: 1.23 for {{< var x digits=2 >}}. Import kept the caption as a paragraph.');
       // Not of a picture beside a paragraph that's no caption
@@ -462,7 +462,7 @@ describe('Word round trip', () => {
     test('one in a tracked change in a caption still goes to Word as Markdown, with a warning', async () => {
       const { docx, warnings } = await captioned(figure('A {~~{{< var x >}}~>1.25~~} b'));
       expect(await valueFieldsOfDocx(docx)).toEqual([]);
-      expect(warnings.some(warning => warning.includes('{#fig-1} has a cross-reference, a note, a comment, a tracked change'))).toBe(true);
+      expect(warnings.some(warning => warning.includes('{#fig-1} has a cross-reference, a note, a tracked change'))).toBe(true);
     });
   });
 
