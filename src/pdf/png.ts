@@ -7,6 +7,8 @@
 import { PDFHexString, type PDFContext, type PDFObject, type PDFRef } from 'pdf-lib';
 import { deflateSync, inflateSync } from 'zlib';
 
+const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
 /** Samples per pixel of each color type, its alpha among them */
 const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
@@ -25,6 +27,7 @@ const OPAQUE_BELOW = [[255, 255], [255, 0], [0, 0], [128, 0], [0, 0]];
  * bytes of the same channel, so the channels part with their rows filtered.
  */
 export function embedPngData(context: PDFContext, data: Uint8Array): PDFRef | undefined {
+  if (!SIGNATURE.every((byte, i) => data[i] === byte)) return undefined;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let ihdr = -1;
   let palette: Uint8Array | undefined;

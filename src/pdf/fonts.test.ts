@@ -160,6 +160,27 @@ describe('PDF text', () => {
   });
 });
 
+describe('the characters copied from PDF text', () => {
+  /** The characters each glyph `texts` draw stands for, in the order they're first drawn in */
+  const standsFor = (pdf: unknown) => (pdf as { embedder: { glyphs: { codePoints: number[] }[] } }).embedder.glyphs.map(g => String.fromCodePoint(...g.codePoints));
+
+  // Shaping a text once had the text measured first decide: a footnote's "five"
+  // copied as its ligature's own character where a later page's text had that
+  it('are those of the text drawn first, whatever was measured before it', async () => {
+    const fonts = new FontSet(await PDFDocument.create(), () => [], []);
+    const face = await fonts.face('Calibri', 'Regular');
+    for (const text of ['\uFB01rst', 'Table\u00a01', '\u00b5m', 'five', 'a b', '\u03bc']) fonts.width(face, text, 10);
+    for (const text of ['five', 'a b', '\u03bc', '\uFB01rst', 'Table\u00a01', '\u00b5m']) face.pdf.encodeText(text);
+    const plain = await PDFDocument.create();
+    plain.registerFontkit(fontkit);
+    const expected = await plain.embedFont(readFileSync(bundledFontPath('Carlito-Regular.ttf')), { subset: true });
+    for (const text of ['five', 'a b', '\u03bc', '\uFB01rst', 'Table\u00a01', '\u00b5m']) expected.encodeText(text);
+    expect(standsFor(face.pdf)).toEqual(standsFor(expected));
+    expect(standsFor(face.pdf)).toContain('fi');
+    expect(standsFor(face.pdf)).not.toContain('\uFB01');
+  });
+});
+
 describe("a font's characters, read from its cmap table alone", () => {
   /** A cmap table of one subtable, which maps U+4E00-4E0F and U+20000-2000F where its format can */
   function cmap(format: number, platform = 3, encoding = 10): Buffer {

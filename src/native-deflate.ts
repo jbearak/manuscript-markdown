@@ -23,10 +23,14 @@ class NativeDeflate {
 
 /** JSZip looks Deflate up in pako for each file it compresses, and pdf-lib
  *  looks up deflate for each stream, so this may run before or after they
- *  load. pdf-lib gives deflate no options: a zlib stream, at pako's default
- *  level, which is zlib's */
+ *  load. pdf-lib gives deflate no options, for a zlib stream at pako's
+ *  default level, which is zlib's; pako still does one with options */
 export function useNativeDeflate(): void {
   const pako = require('pako');
+  if (pako.Deflate === NativeDeflate) return;
   pako.Deflate = NativeDeflate;
-  pako.deflate = (data: Uint8Array) => new Uint8Array(deflateSync(data));
+  const { deflate } = pako;
+  pako.deflate = function nativeDeflate(data: Uint8Array, options?: object): Uint8Array {
+    return options ? deflate(data, options) : new Uint8Array(deflateSync(data));
+  };
 }

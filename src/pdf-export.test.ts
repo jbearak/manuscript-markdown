@@ -1516,6 +1516,32 @@ describe('CJK text', () => {
     });
   });
 
+  // Word on a Mac can name a font as macOS does, by the name its Mac record gives in Chinese
+  it("prefers the East Asian font the docx names by a name in a Mac encoding", async () => {
+    const font = cjkStandIn('LiberationSerif-Regular.ttf', chinese);
+    const directory = Array.from({ length: font.readUInt16BE(4) }, (_, i) => 12 + 16 * i);
+    const names = font.readUInt32BE(directory.find(r => font.toString('latin1', r, r + 4) === 'name')! + 8);
+    // Its Mac family name (platform 1, name ID 1) made 华文宋体 in Simplified Chinese (encoding 25), as STSong has it
+    const record = Array.from({ length: font.readUInt16BE(names + 2) }, (_, i) => names + 6 + 12 * i).find(r => font.readUInt16BE(r) === 1 && font.readUInt16BE(r + 6) === 1)!;
+    const name = Buffer.from('bbaacec4cbceccE5', 'hex');
+    name.copy(font, names + font.readUInt16BE(names + 4) + font.readUInt16BE(record + 10));
+    font.writeUInt16BE(25, record + 2);
+    font.writeUInt16BE(33, record + 4);
+    font.writeUInt16BE(name.length, record + 8);
+    await withFonts(async dir => {
+      writeFileSync(path.join(dir, 'a.ttf'), cjkStandIn('Carlito-Regular.ttf', chinese));
+      writeFileSync(path.join(dir, 'b.ttf'), font);
+      const fonts = new FontSet(await PDFDocument.create(), undefined, [dir]);
+      expect((await fonts.systemFallbackFaces([...chinese], '华文宋体')).map(f => path.basename(f.key))).toEqual(['b.ttf#0']);
+      expect((await fonts.systemFallbackFaces([...chinese])).map(f => path.basename(f.key))).toEqual(['a.ttf#0']);
+      // Nor does an empty name match a docx that names none
+      font.writeUInt16BE(0, record + 8);
+      writeFileSync(path.join(dir, 'b.ttf'), font);
+      const again = new FontSet(await PDFDocument.create(), undefined, [dir]);
+      expect((await again.systemFallbackFaces([...chinese])).map(f => path.basename(f.key))).toEqual(['a.ttf#0']);
+    });
+  });
+
   it('breaks a line between CJK characters', async () => {
     await withFonts(async dir => {
       writeFileSync(path.join(dir, 'a.ttf'), cjkStandIn('Carlito-Regular.ttf', chinese + '。'));

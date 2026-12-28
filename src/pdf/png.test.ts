@@ -114,6 +114,7 @@ describe('a PNG in a PDF', () => {
     ['of 16 bits a sample', png(2, 16)],
     ['with a transparent color', png(2, 8, 0, { extra: [chunk('tRNS', Buffer.alloc(6))] })],
     ['animated', png(2, 8, 0, { extra: [chunk('acTL', Buffer.alloc(8))] })],
+    ['with a damaged signature', (() => { const data = png(2, 8); data[4] = 0x0a; return data; })()],
     ['cut short', png(2, 8, 0, { edit: b => b.subarray(0, 100) })],
     ['with damaged data', png(2, 8, 0, { edit: b => { b[60] ^= 255; return b; } })],
     ['with a filter there is none of', png(2, 8, 0, { edit: () => zlib.deflateSync(Buffer.alloc(11 * 40, 9)) })],
