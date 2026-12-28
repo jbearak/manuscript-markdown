@@ -293,6 +293,13 @@ const OPEN_CLOSE_TAG_AT = new RegExp(HTML_OPEN_CLOSE_TAG_RE.source.replace(/^\^/
 /** The offset of each line's start: after a line feed or carriage return, alone or both */
 export function computeLineStarts(text: string): number[] {
 	const lineStarts = [0];
+	// Found by the engine's own search, as an edit in the editor reads a whole
+	// paper's several times, and a loop over its characters took up to three
+	// times as long in a process where the engine compiled it less well
+	if (!text.includes('\r')) {
+		for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lineStarts.push(at + 1);
+		return lineStarts;
+	}
 	for (let pos = 0; pos < text.length; pos++) {
 		const char = text.charCodeAt(pos);
 		if (char === 0x0D) {

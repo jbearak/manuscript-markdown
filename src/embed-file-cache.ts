@@ -10,6 +10,19 @@ import { committedTime } from './git-times';
 
 const EMBED_STAT_TTL_MS = 1500; // skip re-stat within this window
 
+const tooLarge = (absolutePath: string) => Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG' });
+
+/** The text of the section at `absolutePath` as it is in an open editor, by
+ *  that path or where it leads, `target`. Never kept as the file's content,
+ *  so discarding the edits reveals the disk copy. */
+export function unsavedSection(openMarkdown: (absolutePath: string) => string | undefined, absolutePath: string, maxFileBytes = Infinity, target?: string): Uint8Array | undefined {
+	if (!MARKDOWN_FILE_RE.test(absolutePath)) return undefined;
+	const text = openMarkdown(absolutePath) ?? (target && target !== absolutePath ? openMarkdown(target) : undefined);
+	if (text === undefined) return undefined;
+	if (Buffer.byteLength(text) > maxFileBytes) throw tooLarge(absolutePath);
+	return Buffer.from(text);
+}
+
 export interface EmbedFileCache {
 	resolver: EmbedResolver;
 	/** Whether a change in an open editor can affect an embedded file. */
@@ -77,17 +90,8 @@ export function createEmbedFileCache({
 		project,
 		readFile(absolutePath: string, maxFileBytes = Infinity, target?: string): Uint8Array | null {
 			noteRead(absolutePath);
-			// Unsaved text belongs to the editor. Never cache it as file
-			// content, so discarding the edits reveals the disk copy.
-			const text = openMarkdown && MARKDOWN_FILE_RE.test(absolutePath)
-				? openMarkdown(absolutePath) ?? (target && target !== absolutePath ? openMarkdown(target) : undefined)
-				: undefined;
-			if (text !== undefined) {
-				if (Buffer.byteLength(text) > maxFileBytes) {
-					throw Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG' });
-				}
-				return Buffer.from(text);
-			}
+			const unsaved = openMarkdown && unsavedSection(openMarkdown, absolutePath, maxFileBytes, target);
+			if (unsaved) return unsaved;
 			try {
 				const now = Date.now();
 				const cached = cache.get(absolutePath);
@@ -103,7 +107,7 @@ export function createEmbedFileCache({
 					if (cached.content.byteLength <= maxFileBytes) return cached.content;
 					// Current, but past this read's limit, which a document's
 					// remaining budget can make smaller than another's: kept
-					throw Object.assign(new Error('Embedded file is larger than its limit: ' + absolutePath), { code: 'EFBIG', kept: true });
+					throw Object.assign(tooLarge(absolutePath), { kept: true });
 				}
 				const content = new Uint8Array(readRegularFileSync(absolutePath, maxFileBytes));
 				keep(absolutePath, { content, mtime: stat.mtimeMs, checkedAt: now });

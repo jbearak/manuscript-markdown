@@ -11,6 +11,7 @@
 // image's alt text, and a citation's brackets over lines are read as export
 // reads them.
 
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { documentCodeRegions, noteLinks, readDocumentParts } from './notes-as-text';
 import { Markdown, type StateInline, type Token } from '../markdown';
 import { trimSpacesEnd } from '../markdown/text';
@@ -581,17 +582,41 @@ export interface CrossRefProblem {
 	message: string;
 }
 
+/** What the checks of an open document read of it, once for each version, as
+ *  an edit to one section of a paper checks each open section again, and
+ *  there can be more of those than recentParses keeps */
+interface DocumentScan {
+	labels: readonly CrossRefLabelDefinition[];
+	usages: readonly CrossRefUsage[];
+	values: readonly ValueUsage[];
+}
+const openScans = new WeakMap<TextDocument, { version: number; scan: DocumentScan }>();
+
+function scanOf(doc: TextDocument): DocumentScan {
+	const cached = openScans.get(doc);
+	if (cached?.version === doc.version) return cached.scan;
+	const text = doc.getText();
+	// Together, as they share a parse
+	const scan = { labels: scanCrossRefLabels(text), usages: scanCrossRefs(text), values: scanValues(text) };
+	openScans.set(doc, { version: doc.version, scan });
+	return scan;
+}
+
+/** As scanValues, once for each version of an open document */
+export const documentValues = (doc: TextDocument): readonly ValueUsage[] => scanOf(doc).values;
+
 /** The cross-references' problems: a reference to a label no figure or
  *  table has, a label more than one has after the first, and a citation's
  *  brackets with a cross-reference among other text */
-export function findCrossRefProblems(text: string, paperLabels?: ReadonlySet<string>): CrossRefProblem[] {
+export function findCrossRefProblems(source: string | TextDocument, paperLabels?: ReadonlySet<string>): CrossRefProblem[] {
+	const { labels: defined, usages } = typeof source === 'string' ? { labels: scanCrossRefLabels(source), usages: scanCrossRefs(source) } : scanOf(source);
 	const problems: CrossRefProblem[] = [];
 	const labels = new Set<string>();
-	for (const { label, start, end } of scanCrossRefLabels(text)) {
+	for (const { label, start, end } of defined) {
 		if (labels.has(label)) problems.push({ start, end, message: 'Another figure or table is labeled {#' + label + '} before this one; its cross-references go to the first.' });
 		labels.add(label);
 	}
-	for (const usage of scanCrossRefs(text)) {
+	for (const usage of usages) {
 		if (usage.form === 'literal') {
 			problems.push({ start: usage.start, end: usage.end, message: 'A cross-reference in a citation\'s brackets with other text, as [-@fig-x], [see @fig-x] or [@fig-a; @fig-b], is text in Word: write @fig-x or [@fig-x] alone.' });
 		} else if (!labels.has(usage.label) && !paperLabels?.has(usage.label)) {

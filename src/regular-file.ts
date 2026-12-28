@@ -39,6 +39,30 @@ export function readRegularFileSync(path: string, maxBytes = Infinity): Buffer {
   }
 }
 
+/** As readRegularFileSync, without stopping the process for the disk */
+export async function readRegularFile(path: string, maxBytes: number): Promise<Buffer> {
+  const file = await promises.open(path, process.platform === 'win32' ? 'r' : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) throw Object.assign(new Error('Not a regular file: ' + path), { code: 'ENOTFILE' });
+    const tooLarge = () => Object.assign(new Error('Larger than ' + maxBytes + ' bytes: ' + path), { code: 'EFBIG' });
+    if (stat.size > maxBytes) throw tooLarge();
+    const parts: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      // Its size and one byte more, then what it grew by
+      const part = Buffer.allocUnsafe(total ? 65_536 : stat.size + 1);
+      const { bytesRead } = await file.read(part, 0, part.length, null);
+      if (!bytesRead) return Buffer.concat(parts, total);
+      total += bytesRead;
+      if (total > maxBytes) throw tooLarge();
+      parts.push(part.subarray(0, bytesRead));
+    }
+  } finally {
+    await file.close();
+  }
+}
+
 /** Throws if `path` is a FIFO, device or other file that isn't regular or
  *  a folder, for a reader that can't open it itself, as VS Code's file
  *  system: a read of one never ends. A path that doesn't exist passes, for
