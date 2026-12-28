@@ -79,6 +79,34 @@ test('reads blocks as markdown-it\'s own rules do, but for a link\'s definition'
   for (const given of ['> # a\nb\n'.repeat(40) + '>\n\n\n> c', '- > <p>\na\n' + '  > <p>\nb\n'.repeat(40) + '  > <p>\n> c']) expect(blocks(html, given)).toEqual(blocks(host, given));
 }, 60_000);
 
+test('reads a quote in a block of a rule another extension adds to the preview as markdown-it\'s own rule does', () => {
+  // As markdown-it-footnote reads a note's definition
+  const notes = (md: Markdown) => md.block.ruler.before('reference', 'footnote_def', (state, startLine, endLine, silent) => {
+    const start = state.bMarks[startLine] + state.tShift[startLine];
+    if (!state.src.startsWith('[^1]:', start)) return false;
+    if (silent) return true;
+    const { bMarks, tShift, sCount, blkIndent } = state;
+    const before = [bMarks[startLine], tShift[startLine], sCount[startLine]];
+    bMarks[startLine] = start + 5;
+    tShift[startLine] = 1;
+    state.blkIndent += 4;
+    sCount[startLine] = 1 + state.blkIndent;
+    state.push('note_open', '', 1);
+    state.md.block.tokenize(state, startLine, endLine);
+    state.push('note_close', '', -1);
+    [bMarks[startLine], tShift[startLine], sCount[startLine]] = before;
+    state.blkIndent = blkIndent;
+    return true;
+  }, { alt: ['paragraph', 'reference'] });
+  const host = hostMarkdownIt({ html: true });
+  host.block.ruler.at('reference', reference);
+  const preview = hostMarkdownIt({ html: true }).use(readAsExport);
+  for (const md of [host, preview]) notes(md);
+  const given = '1.  > # h\n [^1]: > note\n' + 'text\n'.repeat(40);
+  expect(host.render(given)).toContain('<p>note\ntext');
+  expect(read(preview, given)).toEqual(read(host, given));
+});
+
 test('the preview\'s plugin renders this project\'s documents the same on markdown-it and on ours', () => {
   const docs = join(import.meta.dir, '../../docs');
   const files = [...readdirSync(docs).filter(name => name.endsWith('.md')).map(name => join(docs, name)), ...['../../README.md', '../../sample.md', '../../test/fixtures/draft.md', '../../test/fixtures/tables.md'].map(name => join(import.meta.dir, name))];

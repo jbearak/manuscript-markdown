@@ -141,8 +141,12 @@ const blockquote: RuleBlock = (state, startLine, endLine, silent) => {
     quotesIn.set(state, around);
   };
 
+  // Not where the last quote didn't read the line from this marker, as where a
+  // rule another extension adds to the preview moved the line's start, as
+  // past a note's label
   const { left } = around;
-  if (left && startLine >= left.start && startLine < left.end && left.endLine === endLine && left.blkIndent === blkIndent) {
+  if (left && startLine >= left.start && startLine < left.end && left.endLine === endLine && left.blkIndent === blkIndent
+    && left.fields.bMarks[startLine] > textStart(state, startLine)) {
     const { bMarks, tShift, sCount, bsCount } = state;
     Object.assign(state, left.fields);
     state.lineMax = left.lineMax;
@@ -364,7 +368,7 @@ const list: RuleBlock = (state, startLine, endLine, silent) => {
 /** A link's definition, `[label]: address "title"`, which shows nothing. Its
  *  label, address and title may each go on over lines, which it reads one at a
  *  time, in place, as putting them together would copy them all for each. */
-const reference: RuleBlock = (state, startLine, _endLine, silent) => {
+const reference: RuleBlock = (state, startLine, endLine, silent) => {
   const { src } = state;
   let pos = textStart(state, startLine);
   if (src.charCodeAt(pos) !== 0x5B /* [ */ || isIndentedCode(state, startLine)) return false;
@@ -376,11 +380,11 @@ const reference: RuleBlock = (state, startLine, _endLine, silent) => {
   /** Go on to the next line, or false where it isn't the paragraph's */
   const nextLine = (): boolean => {
     const next = line + 1;
-    if (next >= state.lineMax || state.isEmpty(next)) return false;
+    if (next >= endLine || state.isEmpty(next)) return false;
     if (!isIndentedCode(state, next) && state.sCount[next] >= 0) {
       const { parentType } = state;
       state.parentType = 'reference';
-      const ends = endsAt(state, 'reference', next, state.lineMax);
+      const ends = endsAt(state, 'reference', next, endLine);
       state.parentType = parentType;
       if (ends) return false;
     }

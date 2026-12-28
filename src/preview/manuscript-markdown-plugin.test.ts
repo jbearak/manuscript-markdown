@@ -2872,6 +2872,8 @@ describe('text after a display equation\'s closing fence', () => {
     ['after &#32;', 'a\n' + x + '&#32;b.\n', '<p>a</p>\n<katex-display>x</katex-display>\n<p> b.</p>\n'],
     ['after a space', 'a\n' + x + ' b.\n', '<p>a</p>\n<katex-display>x</katex-display>\n<p>b.</p>\n'],
     ['right after it', 'a\n' + x + 'b.\n', '<p>a</p>\n<katex-display>x</katex-display>\n<p>b.</p>\n'],
+    ['before a no-break space', 'a\n' + x + 'b.\u00a0\n', '<p>a</p>\n<katex-display>x</katex-display>\n<p>b.\u00a0</p>\n'],
+    ['of a no-break space', 'a\n' + x + '\u00a0\n', '<p>a</p>\n<katex-display>x</katex-display>\n<p>\u00a0</p>\n'],
     ['with inline math after &#32;', 'a\n' + x + '&#32;$y$ b.\n', '<p>a</p>\n<katex-display>x</katex-display>\n<p> <katex>y</katex> b.</p>\n'],
     // As export reads no inline math right after the fence's $, and as the
     // next import escapes it

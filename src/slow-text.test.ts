@@ -3,6 +3,7 @@ import fc from 'fast-check';
 import JSZip from 'jszip';
 import MarkdownIt from 'markdown-it';
 import linkifyRule from 'markdown-it/lib/rules_inline/linkify.mjs';
+import { deLazifyBlockquotesWithLines } from './block-preprocess';
 import { convertDocx } from './converter';
 import { preprocessEmbeds } from './embed-preprocess';
 import { readAsExport } from './markdown/host';
@@ -19,6 +20,9 @@ describe('text of any length is read in time linear in it', () => {
     ['a table directive with a run of spaces', n => '<!-- table-font: a' + ' '.repeat(n) + 'b\n-->\n\n| a |\n| - |\n', text => parseMd(text)],
     ['an embedded file\'s', n => '<!-- table-digits: 1' + ' '.repeat(n) + 'b --> x\n| a |\n| - |\n',
       text => preprocessEmbeds('<!-- embed: t.md tables-only=true -->', { resolveRelative: (_, path) => path, readFile: () => Buffer.from(text) }, 'm.md')],
+    // Where export ends the last quote
+    ['quotes that end in HTML before a line of text', n => '> a\n>>>><p\n'.repeat(n) + 'b\n', deLazifyBlockquotesWithLines, 250],
+    ['definitions at quotes\' ends', n => ('1. > # h\n' + '   a\n'.repeat(31) + '   > [a]: /u\n"title\ncontinued"\n\n').repeat(n), deLazifyBlockquotesWithLines, 20],
     // Long enough that a copy of the text at each tells
     ['links of a scheme there isn\'t', n => 'x://a('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],
     ['links with no address', n => 'http://('.repeat(n / 4), text => createMarkdownIt().parse(text, {}), 40_000],

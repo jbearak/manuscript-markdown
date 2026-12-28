@@ -11,6 +11,7 @@ import {
 import { extractAllDecorationRanges } from './highlight-colors';
 import { navigationMatches } from './navigation-matches';
 import { fastestRun } from './test-timing';
+import { deLazifyBlockquotesWithLines } from './block-preprocess';
 
 // ---------------------------------------------------------------------------
 // Task 3.2: Unit tests for computeCodeRegions() and isInsideCodeRegion()
@@ -521,4 +522,9 @@ describe('overlapsCodeRegion', () => {
 		}
 		expect(performance.now() - t0).toBeLessThan(1000);
 	});
+});
+
+test('export\'s quotes end a definition in them, which takes no address from the line after', () => {
+	// So the <span> starts HTML, which holds the lines after it as they are
+	expect(deLazifyBlockquotesWithLines('> [b]:\n<span>\n> x\n"t"\n').output).toBe('> [b]:\n\n<span>\n> x\n"t"\n');
 });

@@ -1,6 +1,7 @@
 import type { Markdown, StateCore, StateInline, StateBlock, Token } from '../markdown';
 import { imagePathsWithSpaces } from '../image-paths';
 import { readAsExport } from '../markdown/host';
+import { trimSpaces } from '../markdown/text';
 import { parenthesisBalance } from '../markdown/link-finder';
 import { VALID_COLOR_IDS, getDefaultHighlightColor } from '../highlight-colors';
 import {
@@ -288,12 +289,12 @@ function displayMathTailRule(state: StateCore): void {
     // At the line's start, after a list item's indent or a quote's >, as
     // import writes it; a line that ends with a fence holds the equation's
     // text before it
-    if (fence === -1 || !/^[ \t>]*$/.test(line.slice(0, fence)) || line.trimEnd().endsWith(DISPLAY_MATH_FENCE)) continue;
     const rest = line.slice(fence + DISPLAY_MATH_FENCE.length);
+    if (fence === -1 || !/^[ \t>]*$/.test(line.slice(0, fence)) || rest.trim() && line.trimEnd().endsWith(DISPLAY_MATH_FENCE)) continue;
     // Without the spaces before it, as a paragraph's line, but with those
     // after it, a line break's before a line that goes on from it
     const text = (rest.startsWith('$') ? '\\' : '') + rest.replace(/^[ \t]+/, '');
-    if (text.trim()) tails.set(i, { text, closing });
+    if (trimSpaces(text)) tails.set(i, { text, closing });
   }
   if (tails.size === 0) return;
   // Whether each list's paragraphs are hidden, as a tight list's are, by
@@ -345,7 +346,7 @@ function displayMathTailRule(state: StateCore): void {
     inline.level = token.level + 1;
     open.block = inline.block = close.block = true;
     open.hidden = close.hidden = hidden;
-    inline.content = text.trim();
+    inline.content = trimSpaces(text);
     inline.children = [];
     output.push(open, inline, close);
   }
