@@ -98,7 +98,7 @@ export interface EmbedResolver {
   readFile(absolutePath: string, maxBytes?: number, target?: string): Uint8Array | null;
   resolveRelative(basePath: string, relativePath: string): string;
   /** Where `absolutePath` leads (see fileIdentity), for a host that has
-   *  looked, as the language server's (see lsp/section-files.ts) */
+   *  looked (see section-files.ts) */
   identity?(absolutePath: string): string | undefined;
   /** As fileIdentity, for a table's file, but with no look at the disk while
    *  readFile gives the file's bytes without one */

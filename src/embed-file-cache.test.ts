@@ -59,6 +59,25 @@ describe('the embed file cache', () => {
     }
   });
 
+  it('reads a forgotten file from disk, still as one a preview shows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
+    try {
+      const file = join(dir, 'a.md');
+      const write = (text: string) => { writeFileSync(file, text); utimesSync(file, 1, 1); };
+      write('One.');
+      const files = createEmbedFileCache();
+      const read = () => Buffer.from(files.resolver.readFile(file)!).toString();
+      expect(read()).toBe('One.');
+      write('Two.');
+      expect(read()).toBe('One.');
+      files.forget(file);
+      expect(files.hasRead(file)).toBe(true);
+      expect(read()).toBe('Two.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a current file a read with a smaller limit refuses', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mm-embed-cache-'));
     try {

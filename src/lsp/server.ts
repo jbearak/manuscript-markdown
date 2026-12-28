@@ -6,7 +6,7 @@ import { scanOrientationDirectives } from '../orientation-scan';
 import { isMarkdownLanguageId } from '../markdown-language';
 import { documentEmbeds, EMBED_FORMATS, HAS_EMBED, hasNonTableEmbedContent, MARKDOWN_FILE_RE, MAX_EMBED_FILE_BYTES, OUTSIDE_PROJECT, preprocessEmbeds, type EmbedResolver, type LineOrigin } from '../embed-preprocess';
 import { createEmbedFileCache, unsavedSection } from '../embed-file-cache';
-import { SectionFiles } from './section-files';
+import { SectionFiles } from '../section-files';
 import { ADD_TO_WORKSPACE, inPapers, projectFiles } from '../project-files';
 import { MAX_DOCUMENT_EMBED_INPUT, TOO_MUCH_EMBED_INPUT } from '../html-table-parser';
 import { MAX_BIBLIOGRAPHY_BYTES } from '../bibliography-paths';
