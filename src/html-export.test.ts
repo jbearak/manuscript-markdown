@@ -52,20 +52,20 @@ describe('HTML export', () => {
       expect(back.getAttribute('href')).toBe('#' + reference.id);
     }
     const ids = [...document.querySelectorAll('.return, .manuscript-markdown-cross-reference, h1')].map(element => element.id);
-    expect(ids).toHaveLength(11);
+    expect(ids).toHaveLength(12);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('links back to the one followed of a note\'s references, or of the links to a figure', () => {
     const { document } = page([
-      'A[^n] {>>gone[^n]<<} b[^n] [c[^n]](https://example.com) [the map](#fig-a) [head](#head) @fig-a d[^once]', '# Head', '![A map](<figures/a map.png>){#fig-a}', '<table><tr><td>[^n]</td></tr></table>', '[^n]: Note.', '[^once]: Once.',
+      'A[^n] {>>gone[^n]<<} b[^n] [c[^n]](https://example.com) [the map](#fig-a) [head](#head) @fig-a d[^once] e[^n-from-1]', '# Head', '![A map](<figures/a map.png>){#fig-a}', '<table><tr><td>[^n]</td></tr></table>', '[^n]: Note.', '[^once]: Once.', '[^n-from-1]: Other.',
     ].join('\n\n'));
     const ids = [...document.querySelectorAll('[id]')].map(element => element.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1)), link.outerHTML).not.toBeNull();
     const follow = (link: Element) => document.getElementById(link.getAttribute('href')!.slice(1))!;
-    const links = [...document.querySelectorAll('.manuscript-markdown-footnote-ref > a, a[href^="#fig-a"]')];
-    expect(links.map(link => link.textContent)).toEqual(['1', '1', 'the map', 'Figure 1', '2', '1']);
+    const links = [...document.querySelectorAll('.manuscript-markdown-footnote-ref > a, a[href^="#fig-a"]:not([hidden])')];
+    expect(links.map(link => link.textContent)).toEqual(['1', '1', 'the map', 'Figure 1', '2', '3', '1']);
     for (const link of links) {
       const back = follow(follow(link).querySelector('a')!);
       expect(back === link || back === link.parentElement, link.outerHTML).toBe(true);

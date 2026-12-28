@@ -413,7 +413,10 @@ function returnLinks(tokens: Token[], ids: Set<string>): void {
   tokens.forEach((token, i) => {
     const label = token.type === 'paragraph_open' ? token.attrGet('id') : undefined;
     if (label && !captioned.has(label)) captioned.set(label, { inline: tokens[i + 1], places: [] });
-    if (token.type === 'manuscript_footnote_open') notes.set(token.meta.label, { references: [], places: [] });
+    if (token.type === 'manuscript_footnote_open') {
+      notes.set(token.meta.label, { references: [], places: [] });
+      ids.add('mm-fn-' + token.meta.label);
+    }
   });
   // A place for the link `reference`, whose ID is there already for a note's
   const placeFor = (places: Token[], label: string, reference?: string): { id: string; reference: string } => {
