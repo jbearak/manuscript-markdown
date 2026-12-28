@@ -40,6 +40,7 @@ import {
   detectEntryEol,
   detectBibtexEol,
   bareDoi,
+  bareUrl,
   plainFieldValue,
   stripWrappingBraces,
   tiesAsSpaces,
@@ -563,7 +564,7 @@ export function normalizePmid(value: string | undefined): string | undefined {
 
 /** A web URL in the canonical form produced by the platform URL parser. */
 export function normalizeUrl(value: string | undefined): string | undefined {
-  const raw = plainFieldValue(value).trim();
+  const raw = bareUrl(value);
   if (!raw || /\s/.test(raw)) return undefined;
   try {
     const url = new URL(raw);

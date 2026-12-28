@@ -333,6 +333,11 @@ describe('createZoteroPushPlan', () => {
     expect(p.actions[0]).toMatchObject({ kind: 'skip', reason: 'conflict', detail: 'duplicate-field' });
   });
 
+  it.each(['https://x.org/a\\_b', 'https://x.org/a{\\_}b', '{https://x.org/a_b}'])('writes the URL of %s', written => {
+    const p = plan(FLATO_BIB.replace('keywords', 'url = {' + written + '},\n  keywords'), [FLATO]);
+    expect(p.actions[0]).toMatchObject({ kind: 'update', changes: [{ field: 'url' }], patch: { url: 'https://x.org/a_b' } });
+  });
+
   it("reads escaped punctuation in an ISSN but won't write braces", () => {
     const withIssn = { ...FLATO, ISSN: '0070-3370' };
     expect(plan(FLATO_BIB.replace('keywords', 'issn = {0070-3370},\n  keywords'), [withIssn as ZoteroItemJson]).changed).toBe(false);

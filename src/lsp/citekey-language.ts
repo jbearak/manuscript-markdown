@@ -5,7 +5,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { promisify } from 'util';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { bareDoi, BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
+import { bareDoi, bareUrl, BibtexEntry, BibtexSourceRange, delimitedBibtexValue, parseBibtexWithRaw, stripOuterBraces, stripWrappingBraces } from '../bibtex-parser';
 import { isCitableKey, isCitationKeyChar, isCrossRefKey, linkTextEnd, readCitationItems } from '../citation-syntax';
 import { blankCodeRegions, computeMarkdownRegions, isInsideCodeRegion, regionAt, type CodeRegion } from '../code-regions';
 import { commentEnds } from '../markdown/html';
@@ -695,8 +695,9 @@ export function buildBibFieldLink(fieldName: string, rawValue: string): BibField
 				return { fieldName: name, value, label: `Invalid ISSN: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
 			return { fieldName: name, value, url: 'https://portal.issn.org/resource/ISSN/' + value, label: 'Look up ISSN' };
-		case 'url':
-			if (!VALID_URL_RE.test(value)) {
+		case 'url': {
+			const url = bareUrl(value);
+			if (!VALID_URL_RE.test(url)) {
 				return { fieldName: name, value, label: `Invalid URL: ${escapeMarkdownLinks(value)}`, invalid: true };
 			}
 			// The url is a hover link's destination, which a parenthesis or a
@@ -704,7 +705,8 @@ export function buildBibFieldLink(fieldName: string, rawValue: string): BibField
 			// can start an autolink of the hover's own, as to a trusted command
 			// (white space, which also ends it, VALID_URL_RE rules out); so
 			// encode those. Brackets stay, as an IPv6 host needs them.
-			return { fieldName: name, value, url: value.replace(/[()\\<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via URL' };
+			return { fieldName: name, value, url: url.replace(/[()\\<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), label: 'Access via URL' };
+		}
 		default:
 			return undefined;
 	}

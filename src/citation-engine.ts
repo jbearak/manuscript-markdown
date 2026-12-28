@@ -6,7 +6,7 @@
 // preview in HTML (preview/manuscript-markdown-plugin.ts); neither decides
 // what a citation shows on its own. Keep it free of vscode and of OOXML.
 
-import { bareDoi, BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
+import { bareDoi, bareUrl, BibtexEntry, bibtexGroupsAsText, bibtexNamesWithTildesAs, bibtexTexAsText, parseBibtex, splitAuthorString, tiesAsSpaces } from './bibtex-parser';
 import { cslDownloadName, isCslAvailable, loadStyle, loadStyleAsync, loadLocale, resolveCslCachePath, styleFileRevision } from './csl-loader';
 import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
@@ -1272,7 +1272,7 @@ export function buildItemData(entry: BibtexEntry): CiteprocItemData {
   const address = text('address');
   if (address) itemData['publisher-place'] = address;
 
-  const url = entry.fields.get('url');
+  const url = bareUrl(entry.fields.get('url'));
   if (url) itemData.URL = url;
 
   const accessed = entry.fields.get('accessed');
