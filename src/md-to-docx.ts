@@ -1,9 +1,9 @@
-import { useNativeDeflate } from './native-deflate';
 import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
 import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
-import { loadZipWithinBudget, readsAsText } from './zip-budget';
+import { DEFAULT_ZIP_BUDGET, loadZipWithinBudget, readsAsText } from './zip-budget';
+import { partBytes, writeZip } from './zip-write';
 import { noteNumberText } from './note-number-text';
 export { noteNumberText };
 import { resolve } from 'path';
@@ -61,7 +61,7 @@ import { MAX_EMBED_CELLS } from './html-table-parser';
 //    latex-to-omml.ts).
 // 2. Zip directory entries: do not include explicit folder entries (word/,
 //    _rels/, etc.) in the zip. Word omits them and normalizes if present.
-//    Delete dir entries from zip.files before generateAsync().
+//    writeZip leaves them out.
 // 3. pPr element ordering: CT_PPrBase's schema order, as keepNext and
 //    widowControl before pBdr before spacing before ind before jc. Word
 //    normalizes out-of-order elements. Applies to styles AND inline paragraph
@@ -88,6 +88,8 @@ import { MAX_EMBED_CELLS } from './html-table-parser';
 //     template's sectPr too where it hasn't them (see completedSectPr).
 // 12. DEFLATE compression: use DEFLATE (not STORE) when generating the zip.
 //     Word re-compresses uncompressed entries on open and marks the file dirty.
+//     A picture DEFLATE can't shrink is DEFLATE's too, at level 0 (see
+//     zip-write.ts).
 //
 // Known limitation — Word recalculation triggers dirty flag:
 //   - Tables: Word recalculates column widths/layout on open.
@@ -457,12 +459,12 @@ const TEXT_ELEMENT = /<((?:w|m):(?:t|delText|instrText|delInstrText))(\s[^<>]*)?
  *  comments can have, which made a part Word can't read, and return how
  *  many: a control character other than a tab or line end, or U+FFFE or
  *  U+FFFF (see hasNonXmlCharacter). Half a surrogate pair is one too, but
- *  JSZip writes it as U+FFFD before the pass reads the part */
+ *  UTF-8 has it as U+FFFD before the pass reads the part */
 async function removeCharactersXmlCantHold(zip: import('jszip'), paths = Object.keys(zip.files)): Promise<number> {
   let removed = 0;
   for (const path of paths) {
     if (zip.files[path].dir || !/\.(?:xml|rels)$/.test(path)) continue;
-    const bytes = await zip.file(path)!.async('uint8array');
+    const bytes = await partBytes(zip.file(path)!);
     // A template's part in UTF-16, which goes as it came
     if (bytes[0] === 0 || bytes[1] === 0 || bytes[0] === 0xFF && bytes[1] === 0xFE || bytes[0] === 0xFE && bytes[1] === 0xFF) continue;
     const xml = new TextDecoder().decode(bytes);
@@ -485,7 +487,9 @@ async function removeCharactersXmlCantHold(zip: import('jszip'), paths = Object.
 }
 
 async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateParts> {
-  const zip = await loadZipWithinBudget(templateDocx);
+  // Its pictures are read, and counted, only where a header shows one: the
+  // last export, which is the template of the next, holds all the paper's
+  const zip = await loadZipWithinBudget(templateDocx, DEFAULT_ZIP_BUDGET, { binaryWhenRead: true });
   const parts = new Map<string, Uint8Array>();
 
   for (const path of ['word/styles.xml', 'word/numbering.xml', 'word/settings.xml']) {
@@ -6035,7 +6039,6 @@ export async function convertMdToDocx(
   }
 
   const JSZip = (await import('jszip')).default;
-  useNativeDeflate();
   const zip = new JSZip();
   zip.file('word/document.xml', withTemplateStyleIds(injectParaIds(finalDocumentXml, state), templateIds));
 
@@ -6398,17 +6401,12 @@ export async function convertMdToDocx(
   if (styleIdsOnce.size > 0) {
     for (const path of Object.keys(zip.files)) {
       if (zip.files[path].dir || !/\.xml$/i.test(path) || path === 'word/styles.xml') continue;
-      const xml = decodeXml(await zip.file(path)!.async('uint8array'));
+      const xml = decodeXml(await partBytes(zip.file(path)!));
       const referring = withStyleReferences(xml, (id, type) => styleIdsOnce.get(type + ' ' + id));
       if (referring !== xml) zip.file(path, asUtf8(referring));
     }
   }
 
-  // Remove directory entries — Word marks files with explicit folder entries as modified on open.
-  // Cannot use zip.remove() as it also removes children; instead delete from the files map directly.
-  for (const path of Object.keys(zip.files)) {
-    if (zip.files[path]?.dir) delete (zip.files as Record<string, unknown>)[path];
-  }
   if (state.unreadValues) {
     const warning = unreadValuesWarning(state.unreadValues);
     state.warnings.push(warning);
@@ -6420,10 +6418,7 @@ export async function convertMdToDocx(
     const problems = [...new Set([...values.warnings, ...(state.valueProblems ?? [])])];
     if (problems.length) throw new ValueStrictError(problems);
   }
-  // DEFLATE compression prevents Word from marking the file as modified on open.
-  // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
-  const docx = format === 'html' ? new Uint8Array()
-    : await zip.generateAsync({ type: 'uint8array', compression: format === 'pdf' ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } });
+  const docx = format === 'html' ? new Uint8Array() : await writeZip(zip, format !== 'pdf');
   return { docx, ...(bibEntries ? { entries: bibEntries } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
