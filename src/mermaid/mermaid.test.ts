@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn, type Mock } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
-import { mkdtempSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { inflateSync } from 'zlib';
 import MarkdownIt from 'markdown-it';
-import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import { main } from '../cli';
 import { convertDocx } from '../converter';
+import { convertMdToHtml } from '../html-export';
 import { findCrossRefProblems, scanCrossRefLabels } from '../lsp/crossref-language';
 import { convertMdToDocx, parseMd, promoteMermaidDiagrams } from '../md-to-docx';
 import { convertDocxToPdf } from '../pdf-export';
@@ -20,6 +22,7 @@ import { MAX_NODES } from './flowchart-render';
 import { isMermaidInfo, renderMermaid, type MermaidDiagram } from './index';
 import { MAX_DOCUMENT_DIAGRAM_SVG } from './info';
 import { sceneToPng } from './raster';
+import * as renderer from './renderer';
 import type { Scene, Shape } from './scene';
 import { diagramMetadata, diagramSource, fenceMarkdown } from './source';
 
@@ -627,6 +630,109 @@ describe('PDF export', () => {
       const compiled = await compileSvg(pdf, new TextEncoder().encode(draw(source).svg), new FontSet(pdf, () => []));
       expect([...compiled!.unsupported]).toEqual([]);
     }
+  });
+});
+
+describe('the PNG for older Word versions, slow to draw', () => {
+  const fence = (label: string) => '```mermaid\ngraph LR\n  A[' + label + '] --> B\n```\n\n';
+  const LONG = 'a label longer than what is left of the text a PDF draws of its SVG images';
+  const NOT_WHOLE = 'has what the PDF doesn\'t draw (more than the PDF draws of an SVG)';
+  let dir: string;
+  let drawn: Mock<typeof sceneToPng>;
+  /** A paper whose second diagram is past the text a PDF draws of all its
+   *  SVG images, as five before it take nearly all, at one letter each */
+  let past: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'diagram-png-'));
+    past = fence('first');
+    for (let i = 0; i < 5; i++) {
+      writeFileSync(join(dir, i + '.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="5">' + ' '.repeat(49_990 - i) + 'a</text></svg>');
+      past += '![a](' + i + '.svg)\n\n';
+    }
+    past += fence(LONG);
+    drawn = spyOn(renderer, 'sceneToPng');
+  });
+  afterEach(() => {
+    drawn.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  /** The PDF's images, each as its bytes */
+  const images = async (pdf: Uint8Array) => (await PDFDocument.load(pdf)).context.enumerateIndirectObjects()
+    .map(([, object]) => object).filter(object => object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image'))
+    .map(object => Buffer.from((object as PDFRawStream).contents).toString('base64'));
+
+  it('is drawn for Word, not for a PDF or a web page', async () => {
+    const markdown = Object.values(GALLERY).slice(0, 3).map(source => '```mermaid\n' + source + '\n```\n\n').join('');
+    const options = { documentPath: join(dir, 'paper.md') };
+    await convertMdToDocx(markdown, options);
+    expect(drawn).toHaveBeenCalledTimes(3);
+    drawn.mockClear();
+    const pdf = await convertMdToDocx(markdown, { ...options, format: 'pdf' });
+    expect((await convertDocxToPdf(pdf.docx, pdf.latePictures)).warnings).toEqual([]);
+    await convertMdToDocx(markdown, { ...options, format: 'html' });
+    expect(convertMdToHtml(markdown, options).html.match(/<svg /g)).toHaveLength(3);
+    expect(drawn).not.toHaveBeenCalled();
+  });
+
+  it('is what the PDF shows of a diagram whose SVG it can\'t draw whole, drawn for that one alone', async () => {
+    const word = await convertDocxToPdf((await convertMdToDocx(past, { sourceDir: dir })).docx);
+    expect(drawn).toHaveBeenCalledTimes(2);
+    drawn.mockClear();
+    const { docx, latePictures } = await convertMdToDocx(past, { sourceDir: dir, format: 'pdf' });
+    expect(drawn).not.toHaveBeenCalled();
+    const { pdf, warnings } = await convertDocxToPdf(docx, latePictures);
+    expect(drawn).toHaveBeenCalledTimes(1);
+    expect(warnings).toEqual([]);
+    const shown = await images(pdf);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown).toEqual(await images(word.pdf));
+  });
+
+  it('reaches the PDF the command line writes', async () => {
+    const input = join(dir, 'paper.md'), output = join(dir, 'paper.pdf');
+    writeFileSync(input, past);
+    const argv = process.argv, { log, error } = console, lines: string[] = [];
+    process.argv = ['node', 'cli', input, '--to', 'pdf'];
+    console.log = () => {};
+    console.error = (line: string) => { lines.push(line); };
+    try { await main(); } finally { process.argv = argv; console.log = log; console.error = error; }
+    expect(existsSync(output)).toBe(true);
+    expect(lines).toEqual([]);
+    expect(drawn).toHaveBeenCalledTimes(1);
+    expect((await images(readFileSync(output))).length).toBeGreaterThan(0);
+  });
+
+  it('has its part and relationship in a PDF\'s .docx, empty, so the rest are named as in Word\'s', async () => {
+    const parts = async (format: 'docx' | 'pdf') => {
+      const { docx, latePictures } = await convertMdToDocx(past, { sourceDir: dir, format });
+      const { files } = await JSZip.loadAsync(docx);
+      const media = Object.keys(files).filter(name => name.startsWith('word/media/'));
+      const empty = [];
+      for (const name of media) if ((await files[name].async('uint8array')).length === 0) empty.push(name);
+      const text = (name: string) => files[name].async('string');
+      return { names: Object.keys(files), empty, late: [...latePictures?.keys() ?? []], rels: await text('word/_rels/document.xml.rels'), types: await text('[Content_Types].xml') };
+    };
+    const word = await parts('docx'), pdf = await parts('pdf');
+    expect(pdf).toEqual({ ...word, empty: ['word/media/image0.png', 'word/media/image7.png'], late: ['word/media/image0.png', 'word/media/image7.png'] });
+    expect([word.empty, word.late]).toEqual([[], []]);
+  });
+
+  it('has a warning where it can\'t be drawn in Word alone, as the PDF gives its own', async () => {
+    drawn.mockImplementation(() => { throw new Error('no memory'); });
+    const without = 'A Mermaid diagram has no PNG for older Word versions: no memory';
+    const word = await convertMdToDocx(past, { sourceDir: dir });
+    expect(word.warnings).toEqual([without]);
+    expect((await convertMdToDocx(past, { sourceDir: dir, format: 'html' })).warnings).toEqual([]);
+    const { docx, latePictures, warnings } = await convertMdToDocx(past, { sourceDir: dir, format: 'pdf' });
+    expect(warnings).toEqual([]);
+    const pdf = await convertDocxToPdf(docx, latePictures);
+    expect(pdf.warnings).toEqual([expect.stringContaining(NOT_WHOLE)]);
+    expect(await images(pdf.pdf)).toEqual([]);
+  });
+
+  it('gives the PDF a warning, not an error, where a caller leaves the late pictures out', async () => {
+    const { docx } = await convertMdToDocx(past, { sourceDir: dir, format: 'pdf' });
+    expect((await convertDocxToPdf(docx)).warnings).toEqual([expect.stringContaining(NOT_WHOLE)]);
   });
 });
 
