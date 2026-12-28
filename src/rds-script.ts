@@ -71,7 +71,8 @@ atom <- function(x) {
   if (is.factor(x)) x <- as.character(x)
   else if (inherits(x, "difftime")) {
     if (inherits(x, "hms")) has("hms")
-    text <- trimws(format(x, digits = 15))
+    # Not "hms()", as hms shows none
+    text <- if (length(x)) trimws(format(x, digits = 15)) else character()
     text[is.na(x)] <- NA
     x <- text
   } else if (is.complex(x)) x <- as.character(x)
@@ -390,7 +391,7 @@ tables_of <- function(x) {
       }
       return(invisible())
     }
-    if (is.null(x) || is.atomic(x) && !isS4(x) || is.function(x) || is.environment(x) && !is.object(x) || is.language(x) && !is.object(x) || typeof(x) == "externalptr") {
+    if (is.null(x) || is.atomic(x) && !isS4(x) || is.function(x) || is.environment(x) && !is.object(x) || is.language(x) || typeof(x) == "externalptr") {
       return(add(at, place, numbered, function() fail("It isn't a data frame, a matrix or a model."), TRUE))
     }
     if (inherits(x, "gt_tbl")) return(add(at, place, numbered, function() fail("It is a gt table. Save the data frame it's made from instead, or gt::extract_body() of it.")))

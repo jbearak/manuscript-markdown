@@ -165,8 +165,9 @@ const embedFiles = createEmbedFileCache({
 });
 const embedResolver: EmbedResolver = embedFiles.resolver;
 
-// .rds files, listed for their values or embedded for a table, which the
-// user's own R reads, where they allowed that and trust the workspace (see rds-values.ts)
+// .rds files, listed for their values or embedded for a table, that only the
+// user's own R reads, as those of models, where they allowed that and trust
+// the workspace (see rds-values.ts)
 let rdsConverter: RdsConverter | undefined;
 let rdsDir = '';
 /** What the user answered in this workspace: true, false or not yet */
@@ -184,11 +185,11 @@ async function allowRds(allowed: boolean): Promise<void> {
 	rdsSettingsChanged();
 }
 
-/** Asks whether R may read this workspace's .rds files, as `name`, in a
- *  dialog where an export waits for the answer */
+/** Asks whether R may read those of this workspace's .rds files that need
+ *  it, as `name`, in a dialog where an export waits for the answer */
 async function askToReadRds(name: string, modal = false): Promise<void> {
 	rdsAsked = true;
-	const why = 'It runs your own R, to show values and tables from the .rds files this workspace\'s documents use. Opening an .rds file can run code it holds, so allow it only if you trust these files.';
+	const why = 'Only R can read a model, and some other objects, in an .rds file. This runs your own R on the ones this workspace\'s documents use. Opening an .rds file in R can run code it holds, so allow it only if you trust these files.';
 	const question = 'Let R read ' + name + '?';
 	const [yes, no] = ['Allow in This Workspace', 'Don\'t Allow'];
 	const answer = modal
@@ -241,8 +242,8 @@ function rdsSettingsChanged(): void {
 	void vscode.commands.executeCommand('markdown.preview.refresh');
 }
 
-/** Waits for R to read the .rds files `markdown` lists, and with `embeds`
- *  those it embeds, showing that it does: false where the user cancels */
+/** Waits for R to read the .rds files `markdown` lists that need it, and with
+ *  `embeds` those it embeds, showing that it does: false where the user cancels */
 async function rdsFilesRead(markdown: string, documentPath: string, embeds = false): Promise<boolean> {
 	const files: RdsFile[] = [
 		...paperRdsFiles({ path: documentPath, text: markdown }, embedResolver).map(path => ({ path, part: 'values' as const })),
@@ -2016,7 +2017,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		}
 	}
 
-	// Its values and tables from .rds files, which R may still be reading
+	// Its values and tables from .rds files that R may still be reading
 	if (!await rdsFilesRead(input.markdown, input.sourceUri.fsPath, true)) return;
 
 	const authorName = author.getAuthorName();

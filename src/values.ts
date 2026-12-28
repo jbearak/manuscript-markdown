@@ -29,7 +29,7 @@ import type { YamlNotPlain } from './yaml-values';
 import type { ValueSheetIndex, ValueWorkbook } from './xlsx-parser';
 import { normalizeNewlines } from './newlines';
 import { embedOptionStart, MARKDOWN_FILE_RE, type EmbedResolver } from './embed-preprocess';
-import { isRds, rdsBlocked } from './rds-values';
+import { isRds, needsR, rdsJsonOf } from './rds-values';
 import { isForeignNetworkPath } from './network-path';
 import { inPapers } from './project-files';
 import type { ValueShortcode } from './inline-syntax';
@@ -277,7 +277,7 @@ function valueFileOf(text: string, line: number): ValueFile | undefined {
 
 /** A values file's bytes as readValues read them, null where it couldn't
  *  be read, TOO_LARGE where the read refused it, or an .rds file's message
- *  where R gives no JSON of it */
+ *  where there's no JSON of it */
 const TOO_LARGE = Symbol('too large');
 type ValueFileRead = Uint8Array | null | string | typeof TOO_LARGE;
 
@@ -292,20 +292,20 @@ function readListed(resolver: EmbedResolver, absolute: string, file: string, doc
   if (outside) return 'Values file ' + file + ' ' + outside;
   try {
     if (!isRds(absolute)) return resolver.readFile(absolute, maxBytesOf(absolute));
-    const json = resolver.rdsJson ? resolver.rdsJson(absolute) : rdsBlocked('off', absolute);
-    return !json ? null : 'file' in json ? resolver.readFile(json.file, MAX_VALUES_FILE_BYTES) : json.message;
+    const json = rdsJsonOf(resolver, absolute);
+    return !json ? null : 'data' in json ? json.data : 'file' in json ? resolver.readFile(json.file, MAX_VALUES_FILE_BYTES) : json.message;
   } catch {
     return TOO_LARGE;
   }
 }
 
 /** The .rds files `markdown`'s frontmatter lists, or the paper's it names
- *  does, resolved, which export waits for R to read (see RdsReader) */
+ *  does, resolved, that only R can read, which export waits for (see RdsReader) */
 export function rdsFilesOf(markdown: string, documentPath: string, resolver: Pick<EmbedResolver, 'resolveRelative' | 'readFile' | 'project'>): string[] {
   const paper = paperOf(markdown, documentPath, resolver);
   if (paper) return paper.text === undefined ? [] : rdsFilesOf(paper.text, paper.path, inPapers(resolver, documentPath));
   return valueFilesOf(markdown).map(file => resolver.resolveRelative(documentPath, file.path))
-    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && !outsideProject(resolver, file, documentPath) && all.indexOf(file) === i);
+    .filter((file, i, all) => isRds(file) && !isForeignNetworkPath(file, documentPath) && !outsideProject(resolver, file, documentPath) && all.indexOf(file) === i && needsR(resolver, file, 'values'));
 }
 
 /** The paper a section's `values:` names, as `values: ../paper.md`, whose
@@ -1231,8 +1231,8 @@ function valueReaderFor(path: string): ValueReader | undefined {
   if (extension === 'tsv' || extension === 'tab') return { name: 'TSV', table: true, read: (bytes, headerRow) => cachedTable(bytes, '\t', headerRow) };
   if (extension === 'xlsx') return { name: 'Excel', table: true, read: flattenWorkbook };
   if (extension === 'dta') return { name: 'Stata', table: true, read: flattenDta };
-  // As the JSON R wrote of it (see readListed)
-  if (extension === 'rds') return { name: 'JSON from R', read: bytes => flattenJson(decoded(bytes)) };
+  // As the JSON of it (see readListed)
+  if (extension === 'rds') return { name: 'R data', read: bytes => flattenJson(decoded(bytes)) };
   return undefined;
 }
 

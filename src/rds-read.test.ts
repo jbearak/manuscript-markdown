@@ -1,0 +1,133 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import * as fs from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { gunzipSync, gzipSync } from 'zlib';
+import { parsed, tables } from '../test/fixtures/rds/same';
+import { createEmbedFileCache } from './embed-file-cache';
+import { preprocessEmbedsTracked, rdsEmbedsOf } from './embed-preprocess';
+import { MAX_EMBED_CELLS } from './html-table-parser';
+import { NeedsR, readRds } from './rds-read';
+import { MAX_RDS_JSON_BYTES, type RdsPart } from './rds-values';
+import { MAX_VALUES_FILE_BYTES, rdsFilesOf, readValues, shownValue } from './values';
+
+// .rds files read without R, against what R wrote of them (see make.R beside
+// them, and scripts/rds-parity.ts, which checks any others where there's R).
+const fixtures = join(import.meta.dir, '../test/fixtures/rds');
+const bytes = (name: string) => fs.readFileSync(join(fixtures, name));
+const theirs = (name: string) => fs.readFileSync(join(fixtures, name), 'utf8').trim();
+const limits = { maxBytes: MAX_VALUES_FILE_BYTES, maxCells: MAX_EMBED_CELLS };
+const paper = join(fixtures, 'paper.md');
+/** What asks R, and which files it was asked for */
+function asking() {
+  const asked: string[] = [];
+  const { resolver } = createEmbedFileCache({ rdsJson: (path, part) => { asked.push(part + ' ' + path); return { message: 'asked R' }; } });
+  return { asked, resolver };
+}
+const embed = (option: string, name = 'beside.rds') => {
+  const { asked, resolver } = asking();
+  return { ...preprocessEmbedsTracked('<!-- embed: ' + name + ' ' + option + ' -->', resolver, paper), asked };
+};
+
+describe('an .rds file read without R', () => {
+  test('gives the values R does', () => {
+    for (const name of ['columns', 'lists']) {
+      expect(parsed(readRds(bytes(name + '.rds'), 'values', limits))).toEqual(parsed(theirs(name + '.values.json')));
+    }
+    expect(() => readRds(bytes('function.rds'), 'values', limits)).toThrow('it holds nothing but functions');
+    expect(theirs('function.values.txt')).toStartWith('It holds nothing but functions');
+  });
+
+  test('gives the tables R does, but for a model', () => {
+    for (const [name, left] of [['columns', 0], ['lists', 0], ['function', 0], ['beside', 1], ['model', 1]] as const) {
+      const all = tables(readRds(bytes(name + '.rds'), 'tables', limits), theirs(name + '.tables.json'));
+      expect(all.length).toBeGreaterThan(0);
+      for (const { ours, theirs, same } of all) if (!same) expect(ours).toEqual(theirs);
+      expect(all.filter(({ same }) => same === 'left to R')).toHaveLength(left);
+    }
+  });
+
+  test('shows its values, and its tables, with R never asked for', () => {
+    const { asked, resolver } = asking();
+    const set = readValues('---\nvalues: lists.rds\n---\n', paper, resolver);
+    expect(set.warnings).toEqual([]);
+    expect(['age.estimate', 'coef.wt', 'counts.y.f', 'n', 'who'].map(key => shownValue(set, key, {}).text)).toEqual(['41.237', '-5.25', '1', '1250', 'é "q" ']);
+    // As one with no R at all does
+    expect(readValues('---\nvalues: lists.rds\n---\n', paper, createEmbedFileCache().resolver).values.size).toBe(set.values.size);
+    const { output, warnings } = preprocessEmbedsTracked('<!-- embed: lists.rds sheet=grid -->\n\n<!-- embed: lists.rds sheet=cars -->', resolver, paper);
+    expect(warnings).toEqual([]);
+    expect(output).toContain('Datsun 710');
+    expect(output).toContain('<span class="mm-missing-value">NA</span>');
+    expect(asked).toEqual([]);
+    expect(rdsFilesOf('---\nvalues: lists.rds\n---\n', paper, resolver)).toEqual([]);
+  });
+
+  test('leaves a model\'s values to R, with all of its file\'s', () => {
+    const { asked, resolver } = asking();
+    expect(() => readRds(bytes('beside.rds'), 'values', limits)).toThrow(NeedsR);
+    expect(readValues('---\nvalues: beside.rds\n---\n', paper, resolver).warnings).toEqual(['asked R']);
+    expect(asked).toEqual(['values ' + join(fixtures, 'beside.rds')]);
+    expect(rdsFilesOf('---\nvalues: [beside.rds, lists.rds, gone.rds]\n---\n', paper, resolver)).toEqual([join(fixtures, 'beside.rds')]);
+    expect(readValues('---\nvalues: beside.rds\n---\n', paper, createEmbedFileCache().resolver).warnings[0]).toContain('it holds a model, or something else that only R can read, and running R is off');
+  });
+
+  test('leaves only a model\'s table to R, and shows the others beside it', () => {
+    for (const option of ['', 'sheet=cars', 'sheet=1', 'sheet=CARS']) {
+      const { output, asked } = embed(option);
+      expect(output).toContain('Mazda RX4');
+      expect(asked).toEqual([]);
+    }
+    expect(embed('sheet=none').output).toContain('it has no table &quot;none&quot;. Its tables: cars, fit');
+    expect(embed('sheet=n').output).toContain('It isn\'t a data frame, a matrix or a model.');
+    for (const option of ['sheet=fit', 'sheet=2']) expect(embed(option)).toMatchObject({ output: expect.stringContaining('asked R'), asked: ['tables ' + join(fixtures, 'beside.rds')] });
+    const { resolver } = asking();
+    expect(rdsEmbedsOf('<!-- embed: lists.rds sheet=cars -->\n\n<!-- embed: beside.rds sheet=cars -->', paper, resolver)).toEqual([]);
+    expect(rdsEmbedsOf('<!-- embed: beside.rds sheet=cars -->\n\n<!-- embed: beside.rds sheet=fit -->', paper, resolver)).toEqual([join(fixtures, 'beside.rds')]);
+  });
+
+  describe('that can\'t be', () => {
+    let dir: string;
+    beforeAll(() => { dir = fs.mkdtempSync(join(tmpdir(), 'rds-read-')); });
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const shown = (file: Uint8Array, part: RdsPart) => {
+      const { asked, resolver } = asking();
+      fs.writeFileSync(join(dir, 'a.rds'), file);
+      const text = part === 'values' ? readValues('---\nvalues: a.rds\n---\n', join(dir, 'paper.md'), resolver).warnings.join() : preprocessEmbedsTracked('<!-- embed: a.rds -->', resolver, join(dir, 'paper.md')).output;
+      return { text, asked: asked.length };
+    };
+
+    test('says why, asking R nothing, where the file is damaged or isn\'t R\'s', () => {
+      for (const [file, why] of [
+        [Buffer.from('text'), 'it is not a file saveRDS() or save() wrote'],
+        [bytes('lists.rds').subarray(0, 300), 'its compressed data is damaged or incomplete'],
+        [gzipSync(gunzipSync(bytes('lists.rds')).subarray(0, 900)), 'it is damaged or incomplete'],
+      ] as const) {
+        expect(shown(file, 'values')).toEqual({ text: 'Values file a.rds wasn\'t read: ' + why + '.', asked: 0 });
+        expect(shown(file, 'tables')).toEqual({ text: '<p><strong>Error: could not embed a.rds — ' + why + '</strong></p>', asked: 0 });
+      }
+    });
+
+    test('leaves one that\'s too large to R', () => {
+      // 65 MB of one number, decompressed
+      const header = gunzipSync(bytes('function.rds')).subarray(0, 23);
+      const count = Buffer.from([0, 0, 0, 14, 0, 0, 0, 0]);
+      count.writeInt32BE(65 * 131_072, 4);
+      expect(shown(gzipSync(Buffer.concat([header, count, Buffer.alloc(65 * 1_048_576)])), 'values')).toEqual({ text: 'asked R', asked: 1 });
+    }, 20_000);
+  });
+
+  test('gives no more JSON than a values file can hold, from a file of any size', () => {
+    expect(MAX_RDS_JSON_BYTES).toBe(MAX_VALUES_FILE_BYTES);
+    // 1:1000000000, which R stores as three numbers
+    const whole = gunzipSync(bytes('columns.rds'));
+    expect(whole.length).toBeGreaterThan(0);
+    const text = (name: string) => [Buffer.from([0, 0, 0, 1, 0, 4, 0, 9]), Buffer.from([0, 0, 0, name.length]), Buffer.from(name)];
+    const int = (value: number) => { const b = Buffer.alloc(4); b.writeInt32BE(value); return b; };
+    const double = (value: number) => { const b = Buffer.alloc(8); b.writeDoubleBE(value); return b; };
+    const sequence = Buffer.concat([
+      whole.subarray(0, 23), int(238), int(2), ...text('compact_intseq'), int(2), ...text('base'), int(2), int(13), int(1), int(13), int(254),
+      int(14), int(3), double(1e9), double(1), double(1), int(254),
+    ]);
+    expect(() => readRds(sequence, 'values', limits)).toThrow('its values are more than the 16 MB a values file can be, as JSON');
+  });
+});

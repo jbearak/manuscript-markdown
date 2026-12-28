@@ -19,7 +19,7 @@ import { normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
-import { isRds, rdsBlocked, type RdsJson, type RdsPart } from './rds-values';
+import { isRds, rdsJsonOf, type RdsJson, type RdsPart } from './rds-values';
 import { rdsTables } from './rds-tables';
 import { DIRECTIVE_VALUE } from './style-fence';
 
@@ -103,9 +103,10 @@ export interface EmbedResolver {
   /** When git last committed the file, in milliseconds, where it's tracked
    *  and unchanged since, its time `modified` (see git-times.ts) */
   committedTime?(absolutePath: string, modified: number): number | undefined;
-  /** An .rds file's values, or its tables, as JSON, which R writes, or why
-   *  there's none (see rds-values.ts); undefined where the file isn't
-   *  there. Without this, R is off. */
+  /** The values, or the tables, of an .rds file that only R can read, as
+   *  JSON, which R writes, or why there's none; undefined where the file
+   *  isn't there. Without this, R is off. Asked by rdsJsonOf (see
+   *  rds-values.ts), which reads the others itself. */
   rdsJson?(absolutePath: string, part?: RdsPart): RdsJson | undefined;
 }
 
@@ -1070,14 +1071,14 @@ function embedError(directive: EmbedDirective, message: string) {
 }
 
 /** The .rds files `markdown` embeds, and the sections it includes do, once
- *  each, which export waits for R to read (see RdsReader) */
+ *  each, for a table only R can read, which export waits for (see RdsReader) */
 export function rdsEmbedsOf(markdown: string, documentPath: string, resolver: EmbedResolver): string[] {
   if (!HAS_EMBED.test(markdown)) return [];
   const found = new Set<string>();
   // As export finds them, but reading no other tables
   preprocessEmbedsTracked(markdown, {
     ...resolver,
-    readFile: (path, maxBytes, target) => MARKDOWN_FILE_RE.test(path) ? resolver.readFile(path, maxBytes, target) : null,
+    readFile: (path, maxBytes, target) => MARKDOWN_FILE_RE.test(path) || isRds(path) ? resolver.readFile(path, maxBytes, target) : null,
     rdsJson: path => { found.add(path); return undefined; },
   }, documentPath);
   return [...found];
@@ -1165,19 +1166,20 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
   // Each range still pays the full input cost. If it doesn't fit, use
   // the normal read to distinguish a file too large to read from one
   // that runs out of space partway through inflation.
-  const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(absolutePath) : undefined;
-  const cached = kept && kept.bytes <= input.left ? kept : undefined;
-  let data: Uint8Array | CachedWorkbook | null;
-  // R's JSON of its tables is read in its place
+  // The JSON of an .rds file's tables is read in its place, R's from its own file
   let file = absolutePath;
-  if (ext === '.rds' && !cached) {
-    const json: RdsJson | undefined = resolver.rdsJson ? resolver.rdsJson(absolutePath, 'tables') : rdsBlocked('off', absolutePath, 'tables');
+  let json: RdsJson | undefined;
+  if (ext === '.rds') {
+    json = rdsJsonOf(resolver, absolutePath, 'tables', directive.sheet);
     if (!json) return embedError(directive, 'file not found');
     if ('message' in json) return json.pending ? { error: json.message } : embedError(directive, json.message);
-    file = json.file;
+    if ('file' in json) file = json.file;
   }
+  const kept = ext === '.xlsx' || ext === '.rds' ? workbooks.get(file) : undefined;
+  const cached = kept && kept.bytes <= input.left ? kept : undefined;
+  let data: Uint8Array | CachedWorkbook | null;
   try {
-    data = cached ?? resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined);
+    data = cached ?? (json && 'data' in json ? json.data : resolver.readFile(file, Math.min(maxBytes, input.left), full ? target : undefined));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EFBIG') throw e;
     return embedError(directive, input.left < maxBytes ? TOO_MUCH_EMBED_INPUT : 'file exceeds maximum size (' + (maxBytes / 1_048_576).toFixed(1) + ' MB)');
@@ -1207,7 +1209,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
       }
       case '.rds': {
         const table = rdsTables(data);
-        workbooks.set(absolutePath, { table, bytes: data.byteLength });
+        workbooks.set(file, { table, bytes: data.byteLength });
         return { html: renderHtmlTable(table(directive), text) };
       }
       case '.md':

@@ -1749,13 +1749,13 @@
           ],
           "default": "ask",
           "scope": "machine",
-          "markdownDescription": "Whether your own R may read the `.rds` files that a document embeds or lists under `values:`, with its `jsonlite` package, and `broom` for models. R runs in the background, and only in a workspace you trust, as opening an `.rds` file can run code it holds. A workspace's settings can't set this."
+          "markdownDescription": "Whether your own R may read the `.rds` files that need it, as those of models, which a document embeds or lists under `values:`, with its `jsonlite` and `broom` packages. Other `.rds` files are read without R. R runs in the background, and only in a workspace you trust, as opening an `.rds` file can run code it holds. A workspace's settings can't set this."
         },
         "manuscriptMarkdown.values.rscriptPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "The full path of `Rscript`, which reads `.rds` files (see `#manuscriptMarkdown.values.readRds#`). Empty, it's looked for on your PATH, then where R's installers put it. A workspace's settings can't set it, as it names a program to run."
+          "markdownDescription": "The full path of `Rscript`, which reads the `.rds` files that need R (see `#manuscriptMarkdown.values.readRds#`). Empty, it's looked for on your PATH, then where R's installers put it. A workspace's settings can't set it, as it names a program to run."
         },
         "manuscriptMarkdown.embedDtaMaxFileSize": {
           "type": "integer",
@@ -1802,6 +1802,7 @@
   "private": true,
   "dependencies": {
     "@jbearak/dta-parser": "^4.0.3",
+    "@jbearak/r-data-parser": "https://github.com/jbearak/r-data-parser/releases/download/v1.0.0/jbearak-r-data-parser-1.0.0.tgz",
     "@pdf-lib/fontkit": "1.1.1",
     "citeproc": "^2.4.63",
     "entities": "^4.5.0",

@@ -34,7 +34,9 @@ const lazy = {
   'src/dta-parser.ts': './dta.js',
   // The YAML values reader, with the yaml package (see src/values.ts)
   'src/yaml-values.ts': './yaml.js',
-  // What runs R to read .rds values files, where the user turned that on
+  // The .rds reader, with @jbearak/r-data-parser, and what runs R to read the
+  // .rds files that it can't, where the user turned that on
+  'src/rds-read.ts': './rds-read.js',
   'src/rds-convert.ts': './rds.js',
   // citeproc, which src/citation-engine.ts requires the first time it's asked for
   citeproc: './citeproc.js',
@@ -79,7 +81,7 @@ export const configs = [
   // The files in `lazy`: each its own bundle, without splitting
   {
     ...shared,
-    entryPoints: { mermaid: 'src/mermaid/renderer.ts', pdf: 'src/pdf-export.ts', xlsx: 'src/xlsx-parser.ts', dta: 'src/dta-parser.ts', yaml: 'src/yaml-values.ts', rds: 'src/rds-convert.ts' },
+    entryPoints: { mermaid: 'src/mermaid/renderer.ts', pdf: 'src/pdf-export.ts', xlsx: 'src/xlsx-parser.ts', dta: 'src/dta-parser.ts', yaml: 'src/yaml-values.ts', 'rds-read': 'src/rds-read.ts', rds: 'src/rds-convert.ts' },
     plugins: [lazyFiles],
   },
   {

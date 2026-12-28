@@ -1,9 +1,10 @@
-// What an .rds file shows before, or in place of, its values where it's a
-// values file, or its tables where it's embedded (see RdsPart): R
-// alone reads one, and runs only where the user has allowed that, in a
-// workspace they trust (see RdsAccess). This module decides whether R may
-// run and says why not; rds-convert.ts, which runs it, loads the first time
-// it's needed. No vscode import, so both are tested without it.
+// What an .rds file shows where it's a values file, or its tables where it's
+// embedded (see RdsPart). rds-read.ts reads one here, without R, but for a
+// model and what else only R can show (see rdsJsonOf). R runs only for
+// those, and where the user has allowed that, in a workspace they trust (see
+// RdsAccess). This module decides whether R may run and says why not;
+// rds-read.ts and rds-convert.ts, which runs R, load the first time they're
+// needed. No vscode import, so all are tested without it.
 //
 // The preview, the language server and export read values without waiting,
 // so each asks EmbedResolver.rdsJson for the file R wrote and gets that, or
@@ -12,6 +13,9 @@
 // is told of each file's result by RDS_READ_NOTIFICATION.
 import { statSync } from 'fs';
 import { basename } from 'path';
+import type { EmbedResolver } from './embed-preprocess';
+import { MAX_EMBED_CELLS } from './html-table-parser';
+import { tableNeedsR } from './rds-tables';
 
 /** Whether R may run: only where the user has said so, or gave the command
  *  line's flag, and the workspace is trusted, as opening an .rds file can
@@ -37,9 +41,9 @@ export const RDS_COMMAND = 'Choose Whether R Reads .rds Files';
 export type RdsPart = 'values' | 'tables';
 export interface RdsFile { path: string; part: RdsPart }
 
-/** An .rds file as JSON, in the file `file`, or why there's none, or none
- *  yet (`pending`) */
-export type RdsJson = { file: string } | { message: string; pending?: true };
+/** An .rds file as JSON, read here, or in the file `file`, which R wrote, or
+ *  why there's none, or none yet (`pending`) */
+export type RdsJson = { data: Uint8Array } | { file: string } | { message: string; pending?: true };
 
 /** The language server asks the extension to read an .rds file (RdsFile) */
 export const RDS_WANTED_NOTIFICATION = 'manuscriptMarkdown/rdsWanted';
@@ -60,6 +64,57 @@ export function rdsStamp(path: string): string | undefined {
   }
 }
 
+/** The most bytes of an .rds file read here, while the editor waits. R
+ *  reads a larger one. */
+const MAX_RDS_BYTES = 64 * 1_048_576;
+/** The most of its JSON, MAX_VALUES_FILE_BYTES in values.ts */
+export const MAX_RDS_JSON_BYTES = 16 * 1_048_576;
+
+// What each file read here gave, by its bytes, which a cache of files keeps
+// while the file is as it was
+const own = new WeakMap<Uint8Array, Partial<Record<RdsPart, RdsJson | 'needs R'>>>();
+
+/** The .rds file whose bytes are `bytes` as read here, or that R is needed */
+function readHere(bytes: Uint8Array, path: string, part: RdsPart): RdsJson | 'needs R' {
+  let parts = own.get(bytes);
+  if (!parts) own.set(bytes, parts = {});
+  if (parts[part]) return parts[part];
+  const { NeedsR, readRds } = require('./rds-read') as typeof import('./rds-read');
+  let read: RdsJson | 'needs R';
+  try {
+    read = { data: Buffer.from(readRds(bytes, part, { maxBytes: MAX_RDS_JSON_BYTES, maxCells: MAX_EMBED_CELLS })) };
+  } catch (error) {
+    const { message } = error as Error;
+    read = error instanceof NeedsR ? 'needs R' : { message: part === 'tables' ? message : 'Values file ' + basename(path) + ' wasn\'t read: ' + message + '.' };
+  }
+  return parts[part] = read;
+}
+
+/** The JSON of the .rds file at `path`, or why there's none: read here, or
+ *  where it holds what only R can read, or is too large, what `rdsJson`
+ *  gives, which R wrote. An embed's `sheet` names its table, as R isn't
+ *  needed for a model it doesn't show. Undefined where the file isn't
+ *  there. */
+export function rdsJsonOf(resolver: Pick<EmbedResolver, 'readFile' | 'rdsJson'>, path: string, part: RdsPart = 'values', sheet?: string): RdsJson | undefined {
+  let bytes: Uint8Array | null | undefined;
+  try {
+    bytes = resolver.readFile(path, MAX_RDS_BYTES);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EFBIG') throw error;
+  }
+  if (bytes === null) return undefined;
+  const read = bytes ? readHere(bytes, path, part) : 'needs R';
+  if (read !== 'needs R' && !(part === 'tables' && 'data' in read && tableNeedsR(read.data, sheet))) return read;
+  return resolver.rdsJson ? resolver.rdsJson(path, part) : rdsBlocked('off', path, part);
+}
+
+/** Whether R is needed to read the .rds file at `path` */
+export function needsR(resolver: Pick<EmbedResolver, 'readFile'>, path: string, part: RdsPart): boolean {
+  let asked = false;
+  rdsJsonOf({ readFile: resolver.readFile.bind(resolver), rdsJson: () => { asked = true; return undefined; } }, path, part);
+  return asked;
+}
+
 export const readingRds = (path: string): { message: string; pending: true } => ({ message: 'Reading ' + basename(path) + ' with R…', pending: true });
 
 /** Why R may not read the file at `path`, and what to do */
@@ -68,13 +123,14 @@ export function rdsBlocked(access: Exclude<RdsAccess, 'on'>, path: string, part:
   // As R writes the name's string
   const inR = (text: string) => JSON.stringify(text);
   const tables = part === 'tables';
-  const recipe = tables ? 'write.csv(readRDS(' + inR(name) + '), ' + inR(name.replace(/\.rds$/i, '.csv')) + ', row.names = FALSE)' : 'jsonlite::write_json(readRDS(' + inR(name) + '), ' + inR(name.replace(/\.rds$/i, '.json')) + ', digits = NA, auto_unbox = TRUE)';
+  const tidy = 'broom::tidy(readRDS(' + inR(name) + '), conf.int = TRUE)';
+  const recipe = tables ? 'write.csv(' + tidy + ', ' + inR(name.replace(/\.rds$/i, '.csv')) + ', row.names = FALSE)' : 'jsonlite::write_json(' + tidy + ', ' + inR(name.replace(/\.rds$/i, '.json')) + ', digits = NA)';
   const [why, instead] = {
     untrusted: ['and R doesn\'t run in a workspace you don\'t trust. Trust the workspace', ', or'],
     ask: ['and VS Code asks before it runs R. Answer its question, or run the command ' + RDS_COMMAND, '. Or'],
     off: ['and running R is off. In VS Code, run the command ' + RDS_COMMAND + '. On the command line, give --read-rds', '. Or'],
   }[access];
-  return { message: (tables ? '' : 'Values file ' + name + ' wasn\'t read: ') + 'only R can read it, ' + why + instead + ' write ' + (tables ? 'the table as CSV' : 'it as JSON') + ' in R: ' + recipe };
+  return { message: (tables ? '' : 'Values file ' + name + ' wasn\'t read: ') + 'it holds a model, or something else that only R can read, ' + why + instead + ' write ' + (tables ? 'the table as CSV' : 'its numbers as JSON') + ' in R, as for a model: ' + recipe };
 }
 
 /** What reads .rds files with R (see rds-convert.ts) */

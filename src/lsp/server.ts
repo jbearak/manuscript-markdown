@@ -47,7 +47,7 @@ import { isCitableKey, isCrossRefKey } from '../citation-syntax';
 import { crossRefCompletions, findCrossRefDefinition, findCrossRefProblems, getCrossRefCompletionContext, scanCrossRefLabels, scanValues } from './crossref-language';
 import { findValueProblems, getValueCompletionContext, listsValueFiles, valueCompletions, valueHoverMarkdown, valueUsageAt } from './value-language';
 import { rdsTables } from '../rds-tables';
-import { isRds, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsBlocked, rdsStamp, readingRds, type RdsAccess, type RdsFile, type RdsJson, type RdsPart, type RdsRead } from '../rds-values';
+import { isRds, RDS_READ_NOTIFICATION, RDS_WANTED_NOTIFICATION, rdsBlocked, rdsJsonOf, rdsStamp, readingRds, type RdsAccess, type RdsFile, type RdsJson, type RdsPart, type RdsRead } from '../rds-values';
 import { FROM_FILE, paperOf, readValues, resolveValue, usesVar, type ValueSet } from '../values';
 import { shownIn } from '../value-resolve';
 import { sectionConflict } from '../value-sections';
@@ -1246,18 +1246,19 @@ async function validateEmbedDirectives(doc: TextDocument): Promise<void> {
 					}
 				}
 
-				// R's own message, as the preview shows, or that the table
-				// isn't in the file
+				// Why it can't be read, as the preview shows, or that the
+				// table isn't in the file
 				if (ext === '.rds') {
-					const json = rdsJson(absPath, 'tables');
+					const json = rdsJsonOf(rdsEmbeds.resolver, absPath, 'tables', directive.sheet);
 					let message = json && 'message' in json ? json.message : undefined;
-					if (json && 'file' in json) {
+					if (json && !('message' in json)) {
 						try {
-							let table = rdsFiles.get(absPath);
+							const file = 'file' in json ? json.file : absPath;
+							let table = rdsFiles.get(file);
 							if (!table) {
-								const data = readRegularFileSync(json.file, Math.min(MAX_EMBED_FILE_BYTES, input.left));
+								const data = 'data' in json ? json.data : readRegularFileSync(json.file, Math.min(MAX_EMBED_FILE_BYTES, input.left));
 								input.left -= data.byteLength;
-								rdsFiles.set(absPath, table = rdsTables(data));
+								rdsFiles.set(file, table = rdsTables(data));
 							}
 							table(directive);
 						} catch (e) {
@@ -1432,9 +1433,12 @@ const SCRIPT_URI = FROM_FILE;
 /** Each .rds file's values or tables that the extension has read with R, or
  *  couldn't, as R never runs from here, by the part and the path */
 const rdsRead = new Map<string, RdsRead>();
+/** The embedded .rds files checked, kept as each edit checks them again */
+const rdsEmbeds = createEmbedFileCache({ maxBytes: MAX_EMBED_FILE_BYTES, rdsJson });
 
-/** An .rds file's JSON, as EmbedResolver.rdsJson gives it, from what the
- *  extension read of the file as it is now, else asked of it */
+/** The JSON of an .rds file that only R can read, as EmbedResolver.rdsJson
+ *  gives it, from what the extension read of the file as it is now, else
+ *  asked of it */
 function rdsJson(path: string, part: RdsPart = 'values'): RdsJson | undefined {
 	const ask = () => void connection.sendNotification(RDS_WANTED_NOTIFICATION, { path, part } satisfies RdsFile);
 	const access = settings.readRds ?? 'off';
@@ -1531,7 +1535,7 @@ function valuesFor(doc: TextDocument): { set: ValueSet; listed: boolean; own: bo
 function valuesFileChanged(file: string | null | undefined, addedOrDeleted: boolean): void {
 	if (!file) return;
 	// Or one a document embeds
-	let dropped = rdsRead.has('tables ' + file);
+	let dropped = rdsEmbeds.invalidate(file);
 	for (const [owner, entry] of valueSets) {
 		// One made or deleted may be one a document couldn't find, or can no more
 		if (!addedOrDeleted && !entry.set.files.includes(file) && !entry.set.dependencies.includes(file)) continue;

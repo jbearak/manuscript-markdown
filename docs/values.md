@@ -55,22 +55,13 @@ haven::write_dta(tidy, "model.dta")
 
 ### From an `.rds` file
 
-Only R can read a file saved with `saveRDS`. Write what the text needs from it as JSON:
+List a file saved with `saveRDS` as it is, as `values: results.rds`. You don't need R installed, and nothing in the file is run:
 
 ```r
-jsonlite::write_json(broom::tidy(readRDS("model.rds"), conf.int = TRUE), "model.json", digits = NA)
-jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)
+saveRDS(list(age = list(estimate = 41.237, low = 39.8, high = 42.61), n = 1250), "results.rds")
 ```
 
-To show a whole table from the file, [embed it](embedded-tables.md#r-rds). For its values, list the `.rds` file itself, as `values: model.rds`, and let the extension run your R to do the same. Opening an `.rds` file can run code it holds, so VS Code asks you first, once in each workspace. Allow it only if you trust the files.
-
-1. Use R 4.4.0 or later. An older R can run code hidden in an `.rds` file [just by opening it](https://nvd.nist.gov/vuln/detail/CVE-2024-27322), so it isn't used, unless your system's own version has that fixed. The one that Debian 12, Ubuntu 22.04 and Ubuntu 24.04 install doesn't.
-2. In R, run `install.packages(c("jsonlite", "broom"))`. Only models need `broom`.
-3. In VS Code, choose **Allow in This Workspace** when it asks. To change your answer, run the command **Choose Whether R Reads .rds Files**. To be asked nowhere, set `manuscriptMarkdown.values.readRds` to `always` or `never` in your user settings. On the command line, add `--read-rds`, which asks nothing more, so give it only for files you trust.
-
-In VS Code, R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, and hovering over it says "Reading model.rds with R…". Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
-
-The keys are those of the JSON above, with these differences.
+Then `{{< var age.estimate >}}` shows the first number. To show a whole table from the file, [embed it](embedded-tables.md#r-rds). The keys are those of the JSON that `jsonlite::write_json(readRDS("results.rds"), "results.json", digits = NA, auto_unbox = TRUE)` writes, with these differences.
 
 | In R | Keys |
 | --- | --- |
@@ -80,6 +71,18 @@ The keys are those of the JSON above, with these differences.
 | `NA` | The key, as missing, so its shortcode shows, with a warning |
 | `Inf`, as a one-sided test's bound | The text `Inf` or `-Inf` |
 | A function, environment, call or formula | None |
+
+#### Models
+
+A model's numbers come from `broom::tidy()`, so the extension runs your own R for a file that holds one, alone or in a list with other values. It also does for complex numbers, for other packages' objects, and for a file that holds more than 64 MB. Without R, save the numbers instead of the model, as `saveRDS(broom::tidy(model, conf.int = TRUE), "model.rds")`.
+
+Opening an `.rds` file in R can run code it holds, so VS Code asks you first, once in each workspace. Allow it only if you trust the files.
+
+1. Use R 4.4.0 or later. An older R can run code hidden in an `.rds` file [just by opening it](https://nvd.nist.gov/vuln/detail/CVE-2024-27322), so it isn't used, unless your system's own version has that fixed. The one that Debian 12, Ubuntu 22.04 and Ubuntu 24.04 install doesn't.
+2. In R, run `install.packages(c("jsonlite", "broom"))`.
+3. In VS Code, choose **Allow in This Workspace** when it asks. To change your answer, run the command **Choose Whether R Reads .rds Files**. To be asked nowhere, set `manuscriptMarkdown.values.readRds` to `always` or `never` in your user settings. On the command line, add `--read-rds`, which asks nothing more, so give it only for files you trust.
+
+In VS Code, R runs in the background, and only in a [workspace you trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust). Until it's done, a shortcode shows as written, and hovering over it says "Reading model.rds with R…". Export waits for R, and you can cancel it. Each file is read again only when it changes, so the preview stays as fast as with JSON.
 
 A model from another package needs that package installed too, as its own methods give its standard errors. Mixed and Bayesian models, as from `lme4` or `brms`, also need `broom.mixed`. An object `broom` has no method for, as a plot, gives a warning that names it, and none of the file's values are read, so save the list without it. An interval's level isn't in `broom`'s columns. A model's are 95%, and a test's are of the level it was run with, as `t.test(conf.level = 0.9)`.
 
@@ -176,7 +179,7 @@ A key is letters, digits, `_`, `.` and `-`, and doesn't start or end with a dot.
 | JSON or YAML | Each nested name, joined with dots. A list's items are numbered from 0, and a list of one item stands for the item itself. A list of records, as `jsonlite::write_json(broom::tidy(model))` writes, also gives each record by its `term` (or `variable`, `parm`, `var`, `parameter` or `_row`), as a table's row, where each record's term is its own and none is a number; else, as for a grouped model's repeated terms, only by its place. A list of one record gives its fields as they are, and also by its place and its term, unless the term is one of its fields' names. | `{"m1": {"age": [1.2, 3.4]}}` gives `m1.age.0` and `m1.age.1`; `[{"term": "wt", "estimate": -5.3}, …]` gives `wt.estimate` and `0.estimate` |
 | CSV or TSV (`.tsv` or `.tab`) | The row's first cell, a dot and the column name. With just two columns, the row's first cell alone gives the value too. | A `term,estimate` table gives `age` and `age.estimate` |
 | Excel (`.xlsx`) | As in a CSV file, for each sheet, after the sheet's name and a dot. The first sheet's keys also work without its name. | A `Model` sheet gives `Model.age.estimate`, and `age.estimate` too if it's the first sheet |
-| R (`.rds`), where [you let R read it](#from-an-rds-file) | As in the JSON R writes of it, with a named vector's and a table's names, and a model's rows by term | `saveRDS(list(m1 = lm(mpg ~ wt, mtcars)), "models.rds")` gives `m1.wt.estimate` |
+| R (`.rds`) | As in the JSON R writes of it, with a named vector's and a table's names, and [a model's](#models) rows by term | `saveRDS(list(m1 = lm(mpg ~ wt, mtcars)), "models.rds")` gives `m1.wt.estimate` |
 | Stata (`.dta`) | As in a CSV file whose first row holds the variables' names: the first variable's value, a dot and the variable's name. | `parmest` output gives `mpg.estimate` and `mpg.min95` |
 
 A name with other characters gets `_` in their place, so broom's `(Intercept)` row is `_Intercept_`, and a sheet named `Table 2` is `Table_2`.
@@ -497,7 +500,7 @@ A section with no `values:` uses those of the parent that includes it, when the 
 
 ## Limits
 
-- A values file can be up to 16 MB, as can the JSON R writes of an `.rds` file, or 32 MB for a CSV, TSV or Stata (.dta) table, as R's `write.csv` of 1,000,000 cells at 15 digits is some 18 MB. A table gives at most 1,000,000 cells.
+- A values file can be up to 16 MB, as can the values of an `.rds` file, as JSON, or 32 MB for a CSV, TSV or Stata (.dta) table, as R's `write.csv` of 1,000,000 cells at 15 digits is some 18 MB. A table gives at most 1,000,000 cells.
 - Excel's older `.xls` format isn't read; save the workbook as `.xlsx`. Nor is a workbook with a password, or a file in another format named `.xlsx`. A workbook can be up to 96 MB once decompressed, as can an [embedded table](embedded-tables.md)'s.
 - A CSV, TSV or Stata file is read up to 1,000,000 cells, and a workbook up to 1,000,000 cells in all. Past that, the rows that fit are read, with a warning, and the rest aren't. Each table gives up to 1,000,000 values by row and column.
 - A large values file is read only where a shortcode, a completion or a check asks: a CSV, TSV or Stata (.dta) table, its header any row, found past a title or `header-row=none`, its keys repeated, blank, with dots or a statistic's name as they may be, its headings repeated, `equation:variable` or an interval's spanning two columns; an Excel (.xlsx) workbook's sheets, read so too, a sheet's keys in any column, under a title or not, two of its sheets' keys the same or not, and its values past 1,000,000 or not; a table of modelsummary's layout or putexcel's two header rows; a JSON file, a key given twice or not, as names `<65` and `>65`, both `_65`; and a YAML file of data as R, Python and Quarto write it, block text, flow lists and mappings, anchors, aliases, merge keys, tags, escapes and long lines among them. A 1,000,000-cell table or a 16 MB JSON or YAML file takes about as much memory as R's own reader (`read.csv`, `haven::read_dta`, `readxl::read_excel`, `jsonlite::fromJSON`, `yaml::read_yaml`). `bun scripts/values-memory-bench.ts` measures each. Other files are read in full: a workbook with a sheet of modelsummary's layout, or a table of it two of whose terms may give one key; a table two of whose cells give one key where one is a format alias's; JSON or YAML hundreds of whose members have one name and each its own names given twice; and YAML with a `?` key, a tab outside quotes and comments, or an alias to a mapping that merges another.

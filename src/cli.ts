@@ -179,7 +179,7 @@ export interface CliOptions {
   licenses?: boolean;
   /** Stop, writing nothing, at any value's warning (see strictValues) */
   strict?: boolean;
-  /** Run R to read .rds values files (see rds-values.ts) */
+  /** Run R to read the .rds files that need it (see rds-values.ts) */
   readRds?: boolean;
   /** Folders whose files a paper may show beside its project's (see
    *  project-files.ts) */
@@ -374,7 +374,7 @@ Options:
   --strict                        Stop, writing nothing, when any value has a warning (MD→DOCX/PDF/HTML/MD)
   --check <docx>                  List a .docx's values that differ from what the values files give now, each with its sentence (MD)
   --word-count                    Print the number of words, overall and by section, with tracked changes accepted, and convert nothing
-  --read-rds                      Read .rds values files and embedded tables by running your own Rscript, only for files you trust
+  --read-rds                      Read models, and what else only R can, from .rds files by running your own Rscript, only for files you trust
   --replace-target                Update a linked .docx, .pdf or .html in place instead of --force
   --to <format>                   What Markdown exports to: docx, pdf, html, or md with values and includes filled in (default: docx, or pdf or html for an --output so named)
   --citation-key-format <fmt>     Citation key format: authorYearTitle, authorYear, numeric (default: authorYearTitle)
@@ -480,7 +480,7 @@ function fileResolver(roots: readonly string[]): import('./embed-preprocess').Em
 }
 
 /** fileResolver, for the values of `markdown`, at `mdPath`, and with
- *  `embeds` its tables, with the .rds files it lists or embeds read by R, where --read-rds lets it, before it returns */
+ *  `embeds` its tables, with the .rds files it lists or embeds that need R read by it, where --read-rds lets it, before it returns */
 async function valuesResolver(options: CliOptions, markdown: string, mdPath: string, embeds = false): Promise<import('./embed-preprocess').EmbedResolver> {
   const resolver = fileResolver(options.roots);
   if (!options.readRds) return resolver;
