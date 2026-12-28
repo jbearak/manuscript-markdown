@@ -66,10 +66,11 @@ const LOCATOR_TERMS: ReadonlyArray<readonly [label: string, single: string, plur
  *  that label. Read as citeproc reads them, in lower case, before
  *  whitespace, with any word after one as the locator's first, where
  *  Pandoc's terms read no locator: ch. 2 and sec. A, but not sec. 2,
- *  which Pandoc reads. Not art., which citeproc shows as Preprint, nor an
- *  abbreviation of a label with no term in the locale, as subpara., which
- *  it shows as Page subpara. Import writes the label's own term where it
- *  has one in LOCATOR_TERMS, as chap., and these where it has none. */
+ *  which Pandoc reads. Not art., which Word then showed as Preprint, nor
+ *  an abbreviation of a label with no term in the locale, as subpara.,
+ *  which citeproc shows as Page subpara. Import writes the label's own
+ *  term where it has one in LOCATOR_TERMS, as chap., and these where it
+ *  has none. */
 const COMPATIBLE_TERMS: ReadonlyArray<readonly [term: string, label: string]> = [
   ['app.', 'appendix'],
   ['bk.', 'book'],

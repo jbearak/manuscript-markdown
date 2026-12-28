@@ -12,7 +12,6 @@ import { existsSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import type { CitationModifiers } from './citation-syntax';
 import { readCitationLocator } from './citation-locator';
-import { shareSortMacros, type CiteprocMacros } from './citeproc-sort-macros';
 import { isForeignNetworkPath } from './network-path';
 
 /** Text as HTML text: &, < and > as references */
@@ -134,39 +133,37 @@ interface CslNode {
   children?: unknown[];
 }
 
-interface CiteprocNamespace extends CiteprocMacros {
+/** An element's test of an item and of its citation, where it's in one */
+type Test = (item: unknown, cite?: { locator?: string }) => boolean;
+
+interface CiteprocNamespace {
   Engine: new (system: CiteprocSystem, style: string | CslNode, locale: string) => CiteprocEngineInternals;
   parseXml(xml: string): CslNode;
-  XmlJSON: { prototype: { getNodesByName: NodesByName } };
+  /** What each attribute of a style's elements does. locator's, as in
+   *  <if locator="page">, adds a test for each of its labels. */
+  Attributes: { '@locator'(this: { tests?: Test[] }, state: unknown, labels: string): void };
+  Util: { encodeDoiForUrl(doi: string): string };
 }
 
-/** citeproc's search of a style, or a part of one, for its elements of a
- *  name, and of a `name` attribute */
-type NodesByName = (root: CslNode, name: string, nameAttribute?: string, found?: CslNode[]) => CslNode[];
-
-/**
- * citeproc's search, with a style's macros by name kept from the first
- * search for one. It looks each up at every call of it, going through all
- * of the style, which was over half the time an export with citations took.
- * Once it has looked one up, it replaces only `date` elements in their
- * parents, never a macro or its name.
- */
-export function indexedMacros(search: NodesByName): NodesByName {
-  const macros = new WeakMap<CslNode, Map<unknown, CslNode[]>>();
-  return function (this: unknown, root, name, nameAttribute, found) {
-    if (name !== 'macro' || !nameAttribute || found || !root) return search.call(this, root, name, nameAttribute, found);
-    let byName = macros.get(root);
-    if (!byName) {
-      byName = new Map();
-      for (const macro of search.call(this, root, name)) {
-        const same = byName.get(macro.attrs?.name);
-        if (same) same.push(macro);
-        else byName.set(macro.attrs?.name, [macro]);
-      }
-      macros.set(root, byName);
-    }
-    return [...byName.get(nameAttribute) ?? []];
+/** Has `citeproc` find no locator's label where there's no locator. citeproc
+ *  2.5.0 takes the label for page there, so Chicago's bibliography, which
+ *  writes a volume as 4 before a page and as vol. 4 without one, lost its
+ *  vol. */
+function testOnlyLocatorsGiven(citeproc: CiteprocNamespace): void {
+  const addTests = citeproc.Attributes['@locator'];
+  citeproc.Attributes['@locator'] = function (state, labels) {
+    const before = this.tests ?? [];
+    this.tests = [];
+    addTests.call(this, state, labels);
+    this.tests = [...before, ...this.tests.map((test): Test => (item, cite) => !!cite?.locator && test(item, cite))];
   };
+}
+
+/** Has `citeproc` percent-encode a DOI in a link once. It would again where
+ *  the .bib file has it so, as %253C for its %3C, which is another DOI. */
+function encodeDoisOnce(citeproc: CiteprocNamespace): void {
+  const encode = citeproc.Util.encodeDoiForUrl;
+  citeproc.Util.encodeDoiForUrl = doi => doi.split(/(%[0-9A-Fa-f]{2})/).map((part, i) => i % 2 ? part : encode(part)).join('');
 }
 
 // citeproc, a CommonJS module exporting the CSL namespace, loaded the first
@@ -178,9 +175,8 @@ function csl(): CiteprocNamespace | undefined {
   if (CSL === undefined) {
     try {
       CSL = require('citeproc') as CiteprocNamespace;
-      const reader = CSL.XmlJSON.prototype;
-      reader.getNodesByName = indexedMacros(reader.getNodesByName);
-      shareSortMacros(CSL);
+      testOnlyLocatorsGiven(CSL);
+      encodeDoisOnce(CSL);
     } catch {
       CSL = null;
     }
@@ -314,10 +310,11 @@ function withOthersAsEtAl(item: CiteprocItemData): CiteprocItemData {
 }
 
 /** The most elements a style may expand to with its macros (see
- *  macroExpansion): citeproc writes each call's macro out in place, so a
- *  macro that calls another twice, which calls another twice, and so on,
- *  took time doubling at each level, hours for a style of a few kilobytes,
- *  and a macro of a thousand elements called a thousand times took 10 s.
+ *  macroExpansion): citeproc runs a macro again at each call, and before
+ *  2.5.0 wrote it out in place in a sort key, so a macro that calls another
+ *  twice, which calls another twice, and so on, took time doubling at each
+ *  level, hours for a style of a few kilobytes, and a macro of a thousand
+ *  elements called a thousand times took 10 s.
  *  The largest bundled style, Chicago's notes and bibliography, expands to
  *  some 5,000 */
 const MAX_MACRO_EXPANSION = 100_000;

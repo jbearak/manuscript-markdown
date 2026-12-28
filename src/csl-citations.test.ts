@@ -372,6 +372,35 @@ describe('renderBibliography', () => {
 // generateCitation with citeproc engine
 // ============================================================================
 
+describe('what citeproc 2.5.0 would get wrong', () => {
+  const text = (html: string | undefined) => html?.replace(/<[^>]+>/g, '').trim();
+  const book = (key: string, fields: string) => '@book{' + key + ', author = {Smith, Ann}, title = {Births}, publisher = {Springer}, year = {2001}, ' + fields + '}\n';
+
+  test('a volume is written as one, but before a page', () => {
+    const engine = createCiteprocEngine(parseBibtex(book('a', 'volume = {4}')), 'chicago-notes-bibliography')!;
+    engine.updateItems(['a']);
+    expect(text(renderCitationText(engine, ['a']))).toBe('Ann Smith, Births, vol. 4 (Springer, 2001).');
+    expect(text(renderCitationText(engine, ['a'], [{ locator: 'p. 5' }]))).toBe('Ann Smith, Births (Springer, 2001), 4:5.');
+    expect(renderBibliography(engine)!.entries.map(text)).toEqual(['Smith, Ann. Births. Vol. 4. Springer, 2001.']);
+  });
+
+  test.each([
+    ['10.1002/a:3<1::B>2', '10.1002/a:3%3C1::B%3E2'],
+    ['10.1002/a:3%3C1::B%3E2', '10.1002/a:3%3C1::B%3E2'],
+    ['10.1002/a%3c1>50%', '10.1002/a%3c1%3E50%25'],
+  ])('the DOI %s is encoded once in a link, and as written elsewhere', (doi, encoded) => {
+    const entries = parseBibtex(book('a', 'doi = {' + doi + '}'));
+    const shown = (style: string) => {
+      const engine = createCiteprocEngine(entries, style)!;
+      engine.updateItems(['a']);
+      return text(renderBibliography(engine)!.entries[0]);
+    };
+    expect(shown('apa')).toEndWith('https://doi.org/' + encoded);
+    expect(shown('american-medical-association')).toEndWith('doi:' + doi.replace('<', '&#60;').replace('>', '&#62;'));
+    expect(buildItemData(entries.get('a')!).DOI).toBe(doi);
+  });
+});
+
 describe('generateCitation with citeproc', () => {
   test('uses citeproc-rendered text in field code', () => {
     const entries = parseBibtex(SAMPLE_BIBTEX);

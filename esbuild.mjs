@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -86,7 +86,13 @@ export const configs = [
   },
   {
     ...shared,
-    entryPoints: { citeproc: 'citeproc', fontkit: '@pdf-lib/fontkit' },
+    entryPoints: { fontkit: '@pdf-lib/fontkit' },
+  },
+  {
+    ...shared,
+    entryPoints: { citeproc: 'citeproc' },
+    // Its copyright and license notice, which minifying drops
+    banner: { js: '/*\n' + readFileSync(new URL('node_modules/citeproc/LICENSE', import.meta.url), 'utf8') + '*/' },
   },
 ];
 

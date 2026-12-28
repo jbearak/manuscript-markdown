@@ -89,6 +89,11 @@ describe('bundles', () => {
     for (const f of RENDERER) expect(await inputs('out/mermaid.js')).toContain(f);
   }, 60000);
 
+  it('keeps the copyright notice of citeproc, which its license asks for', async () => {
+    const files = (await Promise.all(all.map(result))).flatMap(r => r.outputFiles!);
+    expect(files.find(f => basename(f.path) === 'citeproc.js')!.text).toStartWith('/*\n\tCopyright (c) 2009-2019 Frank Bennett\n');
+  }, 60000);
+
   it('requires, beside each bundle, only files the build writes there', async () => {
     const written = new Map<string, Set<string>>();
     const metas = (await Promise.all(all.map(result))).map(r => r.metafile!);
