@@ -1518,8 +1518,44 @@ describe('WordCountController', () => {
       }
     });
 
+    it.skipIf(process.platform === 'win32')('counts a section that was a link to the paper for a moment as it was read', async () => {
+      const { at, write, hold, reads, until, start } = open({ 'old.md': 'Old.', 'slow.md': 'One.', 'new.md': 'Three new words.' });
+      write('paper.md', '');
+      const lead = (to: string) => { rmSync(at('link.md'), { force: true }); symlinkSync(at(to), at('link.md')); };
+      lead('old.md');
+      const { controller, item, idle, edit, document } = start(['link.md', 'slow.md']);
+      const { stat } = fs.promises;
+      const looked = spyOn(fs.promises, 'stat');
+      try {
+        await idle();
+        expect(item.text).toBe('$(book) 2 words');
+        write('slow.md', 'One.');
+        const letGo = hold(), before = reads().length;
+        looked.mockImplementation((async (...args: Parameters<typeof stat>) => {
+          if (args[0] === at('link.md')) {
+            looked.mockImplementation(stat);
+            lead('paper.md');
+            controller.sectionChanged(at('link.md'), true);
+          }
+          return stat(...args);
+        }) as typeof stat);
+        edit(document.text + '\n');
+        await until(() => reads().length > before);
+        lead('new.md');
+        controller.sectionChanged(at('link.md'), true);
+        letGo();
+        await idle();
+        await Bun.sleep(550);
+        await idle();
+        expect(item.text).toBe('$(book) 4 words');
+      } finally {
+        looked.mockRestore();
+        controller.dispose();
+      }
+    });
+
     it('counts a paper whose section changes more often than it can be read', async () => {
-      const { at, write, reads, start } = open({ 'a.md': 'One.' });
+      const { at, write, reads, until, start } = open({ 'a.md': 'One.' });
       const { stat } = fs.promises;
       let changes = 0, goOn = true;
       const { controller, item, idle } = start();
@@ -1527,8 +1563,7 @@ describe('WordCountController', () => {
       const change = () => { if (goOn) { changes++; write('a.md', 'More '.repeat(changes)); controller.sectionChanged(at('a.md'), true); } };
       const looked = spyOn(fs.promises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => { const at = await stat(...args); change(); return at; }) as typeof stat);
       try {
-        await Bun.sleep(50);
-        expect(item.visible).toBe(true);
+        await until(() => item.visible);
         expect(reads()).toEqual(['a.md']);
         goOn = false;
         await Bun.sleep(550);

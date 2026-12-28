@@ -306,9 +306,12 @@ export class WordCountController {
     const { project, openMarkdown } = this.host;
     const { fsPath } = document.uri;
     let isMixed: boolean;
+    // Whether any was a section
     const readChanged = () => {
-      for (const file of reading.changed) for (const path of pathsTo(file, sections.targets)) sections.files.changed(path);
+      const paths = [...reading.changed].flatMap(file => pathsTo(file, sections.targets));
       reading.changed.clear();
+      for (const path of paths) sections.files.changed(path);
+      return paths.length > 0;
     };
     try {
       const read = await sections.files.read(disk => {
@@ -333,8 +336,10 @@ export class WordCountController {
       // What changed while it waited for the last is looked at after that
       readChanged);
       if (!read) return;
+      // Of all it went by, as one that was a link to the paper for a moment
+      // isn't in what it gives
+      isMixed = readChanged();
       this.watchSections(read.targets);
-      isMixed = [...reading.changed].some(file => pathsTo(file, read.targets).length > 0);
       // Keep each generated fence or HTML closer for parsing the next file,
       // but don't count it.
       this.countText(document, read.paper.output, read.paper.addedBlockEnds);
