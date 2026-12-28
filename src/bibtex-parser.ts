@@ -1605,6 +1605,7 @@ function parsedEntry(type: string, key: string, written: Map<string, BibtexField
       if (tex !== undefined) decoded.texFields.set(name, tex);
       decoded.writtenFields.set(name, field.parts[0]);
     }
+    written.clear();
     return decoded;
   };
   return {

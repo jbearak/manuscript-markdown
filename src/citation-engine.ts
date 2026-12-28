@@ -644,24 +644,33 @@ function buildEngine(
   }
 }
 
-/** A paper's citations as Word export had them, which the page HTML export
- *  makes after it shows too: the .bib file's entries, and the engine, with the
- *  keys registered with it, in their order */
-export interface ExportedCitations {
-  entries: Map<string, BibtexEntry>;
-  engine: CiteprocEngine;
-  registered: string[];
+/** An engine that keeps what it renders (see keepingRendered) */
+export interface KeepingEngine extends CiteprocEngine {
+  /** The keys last registered, in their order */
+  readonly registered: readonly string[];
 }
 
-/** `engine`, keeping what it renders, until other items are registered, for
- *  a second document that shows the same citations */
-export function keepingRendered(engine: CiteprocEngine): CiteprocEngine {
+/** A paper's citations as Word export had them, for the page HTML export makes
+ *  after it: the .bib file's entries, and the engine */
+export interface ExportedCitations {
+  entries: Map<string, BibtexEntry>;
+  engine: KeepingEngine;
+}
+
+/** `engine`, keeping what it renders while the same keys are registered, as
+ *  Word export registers them again before the bibliography, for a page that
+ *  shows the same citations */
+export function keepingRendered(engine: CiteprocEngine): KeepingEngine {
   const clusters = new Map<string, string>();
   let bibliography: ReturnType<CiteprocEngine['makeBibliography']> | undefined;
+  let registered: string[] | undefined;
   return {
     citation_sort: engine.citation_sort,
     get registrationRefused() { return engine.registrationRefused; },
+    get registered() { return registered ?? []; },
     updateItems(ids) {
+      if (registered && JSON.stringify(ids) === JSON.stringify(registered)) return;
+      registered = [...ids];
       clusters.clear();
       bibliography = undefined;
       return engine.updateItems(ids);

@@ -540,9 +540,10 @@ export function searchOnce(font: Pick<FontkitFont, '_layoutEngine'>): void {
       return result;
     };
   };
-  const index = kept((glyph, coverage) => coverageIndex.call(processor, coverage, glyph));
+  // Not called of `processor`, which would keep its font for good
+  const index = kept((glyph, coverage) => coverageIndex.call(shared, coverage, glyph));
   shared.coverageIndex = function (coverage, glyph) { return index(glyph ?? this.glyphIterator.cur.id, coverage); };
-  shared.getClassID = kept((glyph, classes) => getClassID.call(processor, glyph, classes));
+  shared.getClassID = kept((glyph, classes) => getClassID.call(shared, glyph, classes));
 }
 
 /** A text as it was shaped: its glyphs, and each glyph its shaping made, with the characters it stood for */

@@ -304,9 +304,13 @@ export function previewCitations(
   const makeEngine = (): CiteprocEngine | undefined => {
     if (engineMade) return engine;
     engineMade = true;
-    if (exported) {
-      // Registered already, unless its keys here are others
-      renderedCache.set(exported.engine, newRendered(JSON.stringify(exported.registered)));
+    // Only for the keys it has registered, in their order: Word export cites
+    // none in the caption of an image it can't draw, which the page shows, and
+    // an engine given others tells works of a year apart by those it had
+    // first (as one kept between previews still does, issue 1063)
+    const exportedKeys = exported && JSON.stringify(exported.engine.registered);
+    if (exported && exportedKeys === JSON.stringify(scan().citedKeys)) {
+      renderedCache.set(exported.engine, newRendered(exportedKeys!));
       return engine = exported.engine;
     }
     if (!file || !styleName) return undefined;

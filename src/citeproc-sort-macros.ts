@@ -50,36 +50,41 @@ export interface CiteprocMacros {
 
 interface SharedMacro {
   tokens: Token[];
-  /** The context it was built in, and the one it left */
-  before: unknown[];
+  /** The context building it left (see contextOf) */
   after: unknown[];
   /** The last date built in it: a date range shown takes the formatting of
    *  the last one built in the style, whichever that is */
   date?: Token;
 }
 
+/** An engine's macros, by the name and then each part of the context they were
+ *  built in, one step for each */
+interface Contexts {
+  next: Map<unknown, Contexts>;
+  macro?: SharedMacro;
+}
+
 // What building a node reads of what was built before it, and writes: the
-// <name-part>s of the <names> around it, which the names in it take; whether
-// a <name> came before a <label>; and how citations are updated, which the
-// last of a citation number and a position sets. Not date_key, which only a
-// key reads, and never as true for one in a <sort>.
-const BUILD_CONTEXT = ['family', 'given', 'et-al', 'name_flag'];
+// <name-part>s of the <names> around it, which the names in it take, and how
+// citations are updated, which the last of a citation number and a position
+// sets. Not date_key, which a key with a date in it reads, but only to add to
+// a list of citations' own, which no key in a <sort> is in.
+const NAME_PARTS = ['family', 'given', 'et-al'];
 
 function contextOf({ build, opt }: State): unknown[] {
-  return [...BUILD_CONTEXT.map(key => build[key]), opt.update_mode];
+  return [...NAME_PARTS.map(key => build[key]), opt.update_mode];
 }
 
 function setContext({ build, opt }: State, context: unknown[]): void {
-  BUILD_CONTEXT.forEach((key, i) => { build[key] = context[i]; });
-  opt.update_mode = context[BUILD_CONTEXT.length];
+  NAME_PARTS.forEach((key, i) => { build[key] = context[i]; });
+  opt.update_mode = context[NAME_PARTS.length];
 }
 
 /** Has `citeproc` build each macro of a sort key once (see above) */
 export function shareSortMacros(citeproc: CiteprocMacros): void {
   const { expandMacro, getMacroTarget, buildMacro } = citeproc;
   const buildDate = citeproc.Node.date.build;
-  /** Each engine's macros, by name */
-  const macros = new WeakMap<State, Map<string, SharedMacro[]>>();
+  const macros = new WeakMap<State, Contexts>();
   const lastDate = new WeakMap<State, Token | undefined>();
   // The list the call at hand is built into, which getMacroTarget isn't given
   let into: Token[] = [];
@@ -109,14 +114,15 @@ export function shareSortMacros(citeproc: CiteprocMacros): void {
     // settings to the one it's in; and in <names>, shared only within the
     // same one, whose labels it adds to
     const names = build.names_level > 0 && build.name_label[build.name_label.length - 1];
-    const before = [build.root, names, ...contextOf(this)];
-    let named = macros.get(this);
-    if (!named) macros.set(this, named = new Map());
-    let built = named.get(name);
-    if (!built) named.set(name, built = []);
-    let macro = built.find(other => other.before.every((value, i) => value === before[i]));
-    const isBuilt = !!macro;
-    if (!macro) built.push(macro = { tokens: [], before, after: [] });
+    let context = macros.get(this);
+    if (!context) macros.set(this, context = { next: new Map() });
+    for (const part of [name, build.root, ...contextOf(this), names]) {
+      let next = context.next.get(part);
+      if (!next) context.next.set(part, next = { next: new Map() });
+      context = next;
+    }
+    const isBuilt = !!context.macro;
+    const macro = context.macro ??= { tokens: [], after: [] };
 
     const { tokens, after, date } = macro;
     const run = new citeproc.Token('text', citeproc.SINGLETON);

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
+import { indexedMacros } from './citation-engine';
 import { shareSortMacros } from './citeproc-sort-macros';
 import { loadLocale } from './csl-loader';
+import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- citeproc has no types */
 
@@ -101,5 +103,17 @@ describe('macros in sort keys', () => {
     for (const name of ['apa', 'chicago-author-date', 'chicago-notes-bibliography']) {
       expect(built(shared, readFileSync(join(folder, name + '.csl'), 'utf8'))).toBeLessThan(15_000);
     }
+  });
+
+  it('finds each in time linear in the <names> that call it', () => {
+    const citeproc = freshCiteproc(), reader = citeproc.XmlJSON.prototype;
+    reader.getNodesByName = indexedMacros(reader.getNodesByName);
+    shareSortMacros(citeproc);
+    const time = (calls: number) => {
+      const xml = style('<macro name="title"><text variable="title"/></macro><macro name="key">'
+        + '<names variable="author"><substitute><text macro="title"/></substitute></names>'.repeat(calls) + '</macro>', LAYOUT, sort('key') + LAYOUT);
+      return fastestRun(() => new citeproc.Engine({ retrieveLocale: loadLocale, retrieveItem: () => undefined }, xml, 'en-US'));
+    };
+    expect(growthOverSixteenfold(time, 1000)).toBeLessThan(GROWTH_LIMIT);
   });
 });

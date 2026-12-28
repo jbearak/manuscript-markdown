@@ -1,6 +1,6 @@
 import { useNativeDeflate } from './native-deflate';
 import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
-import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, keepingRendered, type CitationTextBudget, type ExportedCitations } from './citation-engine';
+import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, keepingRendered, type CitationTextBudget, type ExportedCitations, type KeepingEngine } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
@@ -5724,10 +5724,10 @@ export async function convertMdToDocx(
 
   // Register only cited keys with citeproc so citation numbers reflect
   // document order (not bib-file order) for numeric styles.
-  const registered = [...state.citedKeys];
-  if (citeprocEngine && registered.length > 0) {
-    if (format === 'html') citeprocEngine = keepingRendered(citeprocEngine);
-    citeprocEngine.updateItems(registered);
+  let forPage: KeepingEngine | undefined;
+  if (citeprocEngine && state.citedKeys.size > 0) {
+    if (format === 'html') citeprocEngine = forPage = keepingRendered(citeprocEngine);
+    citeprocEngine.updateItems([...state.citedKeys]);
     if (citeprocEngine.registrationRefused) {
       state.warnings.push('The CSL style would expand the cited entries past the citation text limit. Export completed without CSL citation formatting.');
       citeprocEngine = undefined;
@@ -6425,7 +6425,7 @@ export async function convertMdToDocx(
   // Word re-compresses STORE-d (uncompressed) entries and sets the dirty flag.
   const docx = format === 'html' ? new Uint8Array()
     : await zip.generateAsync({ type: 'uint8array', compression: format === 'pdf' ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } });
-  const citations = format === 'html' && bibEntries && citeprocEngine && registered.length > 0 ? { entries: bibEntries, engine: citeprocEngine, registered } : undefined;
+  const citations = bibEntries && citeprocEngine && forPage ? { entries: bibEntries, engine: forPage } : undefined;
   return { docx, ...(citations ? { citations } : {}), warnings: [...new Set(state.warnings)], valueWarnings: [...new Set([...values.warnings, ...state.valueProblems ?? []])], wordWarnings: [...state.wordWarnings ?? []] };
 }
 
