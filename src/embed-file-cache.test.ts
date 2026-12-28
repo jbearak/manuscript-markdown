@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createEmbedFileCache } from './embed-file-cache';
@@ -102,4 +102,57 @@ it('reads unsaved Markdown for preview and export without caching a discarded ed
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('readAhead', () => {
+  const inFolder = async (test: (at: (name: string) => string) => Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mm-embed-ahead-'));
+    try { await test(name => join(dir, name)); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const text = (bytes: Uint8Array | null | 'large') => bytes instanceof Uint8Array ? new TextDecoder().decode(bytes) : bytes;
+
+  it('gives the bytes readFile does, the same as long as the file is unchanged', () => inFolder(async at => {
+    writeFileSync(at('a.md'), 'One.');
+    const files = createEmbedFileCache();
+    const first = await files.readAhead(at('a.md'), 100);
+    expect(text(first)).toBe('One.');
+    expect(files.hasRead(at('a.md'))).toBe(true);
+    expect(files.resolver.readFile(at('a.md'))).toBe(first as Uint8Array);
+    expect(await files.readAhead(at('a.md'), 100)).toBe(first);
+    expect(await files.readAhead(at('a.md'), 3)).toBe('large');
+    expect(await files.readAhead(at('gone.md'), 100)).toBeNull();
+    // As a preview shows it once it's there
+    expect(files.invalidate(at('gone.md'))).toBe(true);
+    // Within a time to the second, as some drives keep
+    const { atime, mtime } = statSync(at('a.md'));
+    writeFileSync(at('a.md'), 'Two words.');
+    utimesSync(at('a.md'), atime, mtime);
+    files.invalidate(at('a.md'));
+    utimesSync(at('a.md'), atime, mtime);
+    expect(text(await files.readAhead(at('a.md'), 100))).toBe('Two words.');
+    writeFileSync(at('a.md'), 'Three of them.');
+    utimesSync(at('a.md'), atime, mtime);
+    expect(text(await files.readAhead(at('a.md'), 100))).toBe('Three of them.');
+  }));
+
+  it('keeps no text from before a change it was told of', () => inFolder(async at => {
+    writeFileSync(at('a.md'), 'Before.');
+    const files = createEmbedFileCache();
+    const reading = files.readAhead(at('a.md'), 100);
+    files.invalidate(at('a.md'));
+    const before = await reading;
+    // A preview refreshed on the change reads the file, not what the cache got since
+    expect(files.resolver.readFile(at('a.md'))).not.toBe(before as Uint8Array);
+  }));
+
+  it('gives the file on disk, and says whether an editor has other text', () => inFolder(async at => {
+    writeFileSync(at('a.md'), 'Saved.');
+    let draft: string | undefined = 'Not saved.';
+    const files = createEmbedFileCache({ openMarkdown: path => path === at('a.md') ? draft : undefined });
+    expect(text(await files.readAhead(at('a.md'), 100))).toBe('Saved.');
+    expect(files.isUnsaved(at('a.md'))).toBe(true);
+    expect(files.isUnsaved(at('link.md'), at('a.md'))).toBe(true);
+    draft = undefined;
+    expect(files.isUnsaved(at('a.md'))).toBe(false);
+  }));
 });

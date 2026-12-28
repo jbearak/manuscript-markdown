@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'f
 import { tmpdir } from 'os';
 import { join, relative } from 'path';
 import JSZip from 'jszip';
-import { assertNotSpecialFile, readRegularFileSync } from './regular-file';
+import { assertNotSpecialFile, readRegularFile, readRegularFileSync } from './regular-file';
 import { readBibliographyFile } from './preview/preview-citations';
 import { loadStyle } from './csl-loader';
 import { convertMdToDocx } from './md-to-docx';
@@ -23,6 +23,28 @@ describe.skipIf(process.platform === 'win32')('reads of paths a document names',
       const fifo = join(dir, 'pipe');
       if (spawnSync('mkfifo', [fifo]).status === 0) {
         expect(() => readRegularFileSync(fifo)).toThrow(/Not a regular file/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('readRegularFile reads what readRegularFileSync does, and refuses what it does', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'regular-file-'));
+    try {
+      const file = join(dir, 'a.txt');
+      for (const size of [0, 1, 100_000]) {
+        writeFileSync(file, Buffer.alloc(size, 'ab'));
+        const { content, mtimeMs } = await readRegularFile(file, 100_000);
+        expect(Buffer.compare(content, readRegularFileSync(file))).toBe(0);
+        expect(mtimeMs).toBe(fs.statSync(file).mtimeMs);
+      }
+      await expect(readRegularFile(file, 99_999)).rejects.toThrow(/Larger than/);
+      await expect(readRegularFile(join(dir, 'gone.txt'), 1)).rejects.toThrow(/ENOENT/);
+      await expect(readRegularFile('/dev/zero', 100)).rejects.toThrow(/Not a regular file/);
+      const fifo = join(dir, 'pipe');
+      if (spawnSync('mkfifo', [fifo]).status === 0) {
+        await expect(readRegularFile(fifo, 100)).rejects.toThrow(/Not a regular file/);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
