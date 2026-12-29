@@ -462,6 +462,21 @@ test('a missing local CSL path gets file advice, never an install command', asyn
   }
 });
 
+test('reads a heading after a byte order mark, as some editors start a file with', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const paper = path.join(dir, 'paper.md');
+    fs.writeFileSync(paper, '\uFEFF# Bees\n\nText.\n');
+    await runCli([paper]);
+    const xml = await (await JSZip.loadAsync(fs.readFileSync(path.join(dir, 'paper.docx')))).file('word/document.xml')!.async('string');
+    expect(xml).toMatch(/<w:pStyle w:val="Heading1"\/>(?:(?!<\/w:p>).)*<w:t[^>]*>Bees<\/w:t>/);
+    await runCli([paper, '--to', 'md']);
+    expect(fs.readFileSync(path.join(dir, 'paper.resolved.md'), 'utf8')).toStartWith('# Bees\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('MD→PDF writes a PDF, and no .docx beside the source', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
   try {

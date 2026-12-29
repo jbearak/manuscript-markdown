@@ -50,6 +50,12 @@ mock.module('vscode', () => ({
 
 const { countWords, countAcceptedWords, isTextDocument, wordCountText } = await import('./wordcount');
 
+// Random text without what starts a picture, a comment or a shortcode, and
+// words that end no table's rule, as the count leaves those out, or reads
+// one as a single word
+const randomText = (length: fc.StringConstraints) => fc.string(length).filter(s => !/!\[|<(?:img|!--)|\{\{</i.test(s));
+const randomWord = (length: fc.StringConstraints) => randomText(length).filter(s => !/\s|[-+:|]$/.test(s));
+
 describe('Word Count Property Tests', () => {
   // Feature: word-count-status-bar, Property 1: Status bar text format
   // Validates: Requirements 1.4
@@ -103,7 +109,7 @@ describe('Word Count Property Tests', () => {
     it('should split text on whitespace boundaries and treat consecutive whitespace as single separator', () => {
       fc.assert(
         fc.property(
-          fc.array(fc.string({ minLength: 1 }).filter(s => !/\s/.test(s)), { minLength: 1 }),
+          fc.array(randomWord({ minLength: 1 }), { minLength: 1 }),
           fc.oneof(
             fc.constant(' '),
             fc.constant('  '),
@@ -129,7 +135,7 @@ describe('Word Count Property Tests', () => {
     it('should handle mixed whitespace types consistently', () => {
       fc.assert(
         fc.property(
-          fc.array(fc.string({ minLength: 1 }).filter(s => !/\s/.test(s)), { minLength: 1, maxLength: 10 }),
+          fc.array(randomWord({ minLength: 1 }), { minLength: 1, maxLength: 10 }),
           (words) => {
             // Create text with various whitespace separators
             const separators = [' ', '\t', '\n', '  ', ' \t', '\n '];
@@ -323,7 +329,7 @@ describe('Word Count Property Tests', () => {
     it('should calculate word count equal to sum of individual selection counts for multiple selections', () => {
       fc.assert(
         fc.property(
-          fc.array(fc.string({ minLength: 1, maxLength: 100 }), { minLength: 1, maxLength: 5 }),
+          fc.array(randomText({ minLength: 1, maxLength: 100 }), { minLength: 1, maxLength: 5 }),
           (selections) => {
             // Calculate expected count: sum of word counts of each selection
             const expectedCount = selections.reduce((sum, text) => sum + countWords(text), 0);
@@ -363,7 +369,7 @@ describe('Word Count Property Tests', () => {
           fc.array(
             fc.oneof(
               fc.constant(''),
-              fc.string({ minLength: 1, maxLength: 50 })
+              randomText({ minLength: 1, maxLength: 50 })
             ),
             { minLength: 1, maxLength: 5 }
           ),
@@ -437,7 +443,7 @@ describe('Word Count Property Tests', () => {
     it('should handle large documents correctly', () => {
       fc.assert(
         fc.property(
-          fc.array(fc.string({ minLength: 1, maxLength: 20 }).filter(s => !/\s/.test(s)), { minLength: 100, maxLength: 500 }),
+          fc.array(randomWord({ minLength: 1, maxLength: 20 }), { minLength: 100, maxLength: 500 }),
           (words) => {
             // Create a large document by joining many words
             const documentText = words.join(' ');
