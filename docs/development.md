@@ -58,6 +58,18 @@ bun run test:word-dirty
 
 Artifacts are written to `scripts/word-roundtrip-output/dirty-flag/`. The harness stops at the first dirty fixture and defers more complex fixtures until simpler ones are clean.
 
+## Round Trips
+
+A paper that goes to Word and comes back with nothing changed there must be the same file, to the last byte. `scripts/round-trip.ts` takes papers there and back in memory, with their sections and `.bib` files, and shows the first line of each that differs. It writes nothing, so run it on real papers after a change to export or import:
+
+```bash
+bun scripts/round-trip.ts ~/papers paper.md
+# Papers made at random, the same ones for the same seed
+bun scripts/round-trip.ts --random 5000 --seed 3
+```
+
+`src/round-trip.test.ts` does the same with the short papers in `test/fixtures/round-trip-cases.txt`, one a line, and with random papers. When one comes back otherwise, add the least of it that does as a line there. `src/docs-roundtrip.test.ts` does the repository's own Markdown.
+
 ## PDF Page Counts
 
 PDF export (`src/pdf/`) lays out the `.docx` export builds, aiming at Word's page count. LibreOffice, which lays a `.docx` out much as Word does, is the yardstick: `scripts/pdf-page-parity.ts` exports each Markdown file to `.docx`, converts it with LibreOffice and with PDF export, and prints both page counts and how many pages start on the same line.

@@ -47,7 +47,7 @@ A change of all of a link that no change around the link can hold goes inside it
 
 ### Change attribution
 
-With the `trackedChangeAttribution` [setting](configuration.md#docx-conversion) on, import from Word writes who made each insertion, deletion or substitution, and when, right after it. The format matches a comment's attribution: `{@Name (yyyy-mm-dd hh:mm)}`. The setting is off by default; the CLI turns it on with `--tracked-change-attribution`. Export reads attribution either way. The editor dims it, and the preview hides it.
+With the `trackedChangeAttribution` [setting](configuration.md#docx-conversion) on, import from Word writes who made each insertion, deletion or substitution, and when, right after it. The format matches a comment's attribution: `{@Name (yyyy-mm-dd hh:mm)}`. The setting is off by default; the CLI turns it on with `--tracked-change-attribution`. A paper that has attribution when you export it keeps it either way, and changes made in Word get it too. Export reads attribution either way. The editor dims it, and the preview hides it.
 
 ```markdown
 We counted {~~18~>24~~}{@Alex Kim (2025-04-01 09:08)} visits.

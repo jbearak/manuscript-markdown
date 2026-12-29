@@ -26,6 +26,21 @@ The [CLI](cli.md) offers the same conversion directions. For a paper in sections
 
 [Known limitations](#known-limitations) · [Equations](#latex-equations) · [Images](#images) · [Cross-references](#cross-references) · [Citation keys](#citation-key-formats) · [Word settings](#yaml-frontmatter)
 
+## What a round trip changes
+
+Export a paper to Word and import that file with nothing changed in it, and every file comes back exactly as it was: the paper, its sections and its bibliography. Git shows no change.
+
+If a coauthor edits the Word file, Git shows their edits. A paragraph where they changed one word keeps its line breaks and the rest of its Markdown. That includes what Word has no place for, such as where your lines end, `*` or `-` for a bullet, `_` or `*` for italics, the spacing of a table's columns, and `\widehat` rather than `\hat`.
+
+To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each paragraph, equation, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
+
+Some Word files come back in import's own style, which can make a large difference in Git:
+
+- One exported by an earlier version, which has no such bookmarks.
+- One saved by a program that drops them. LibreOffice keeps them, though it rewrites equations.
+
+A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold.
+
 ## Round-Trip Features
 
 The converter supports DOCX → Markdown → DOCX round-tripping. The following features are preserved in both directions:
@@ -196,14 +211,14 @@ The LaTeX-to-OMML translator (`src/latex-to-omml.ts`) uses a recursive-descent p
 
 ### Round-Trip Behavior
 
-The converter aims for **semantic fidelity** rather than syntactic identity. A round trip (DOCX → Markdown → DOCX) preserves the mathematical meaning and visual appearance of equations, but the LaTeX source may differ from what a human would write by hand. Specific behaviors:
+An equation that nobody changed in Word [comes back as you wrote it](#what-a-round-trip-changes). For one that was changed or written in Word, the converter aims for **semantic fidelity**: import keeps the equation's meaning and appearance, but its LaTeX may differ from what you would write by hand:
 
 - **Multi-letter variables**: OMML renders each letter as a separate italic run. On import, consecutive single-letter runs produce individual variables (e.g., `abc` stays as three separate italic letters `a`, `b`, `c`). Multi-letter runs with upright styling import as `\mathrm{...}`.
 - **Fraction variants**: `\dfrac`, `\tfrac`, and `\cfrac` all produce the same OMML fraction element. On re-import, they all become `\frac`.
 - **Binomial variants**: `\dbinom` and `\tbinom` produce the same OMML as `\binom`. On re-import, they become `\binom`.
-- **Environment selection**: On OMML-to-LaTeX import, equation arrays with `&` markers become `aligned` environments; those without become `gathered`. The original environment name (`align*`, `multline`, etc.) is not preserved since OMML does not store it.
+- **Environment selection**: Equation arrays with `&` markers become `aligned` environments; those without become `gathered`. The original environment name (`align*`, `multline`, etc.) is not preserved since OMML does not store it.
 - **Unsupported elements**: OMML constructs with no LaTeX equivalent produce a visible `\text{[UNSUPPORTED: element] content}` placeholder, as does a script that lacks a part, or a fraction that lacks both. An empty part, as Word keeps for `x^{}`, comes back as `{}`.
-- **Bare environments**: `\begin{env}...\end{env}` (without `$$` wrappers) round-trips as `$$\begin{env}...\end{env}$$`.
+- **Bare environments**: `\begin{env}...\end{env}` (without `$$` wrappers) becomes `$$\begin{env}...\end{env}$$`.
 
 ### Comment Handling
 
@@ -388,11 +403,11 @@ Import reserves keys in the embedded bibliography, including keys of uncited wor
 
 - **Tracked formatting** — Import accepts formatting revisions and warns you. Review them in Word first if you need to choose whether to keep them.
 - **Complex nested tables**: nested `<table>` elements inside cells are not supported
-- **Task-list round-trip normalization**: task list items are exported with deterministic checkbox prefixes in DOCX output. Import reads a `☐` or `☒` at the start of a list item, or of a paragraph indented the way export indents a bulleted task item, back as a task item. Exact original marker spelling (`[x]` vs `[X]`) is not preserved
+- **Task lists**: task list items are exported with deterministic checkbox prefixes in DOCX output. Import reads a `☐` or `☒` at the start of a list item, or of a paragraph indented the way export indents a bulleted task item, back as a task item, `[ ]` or `[x]`
 - **Empty paragraphs**: Markdown reads any number of blank lines between two blocks as one, so import writes Word's empty paragraphs there as the blank line between them, and the next export has none. Before a quote, import writes a blank line for each, which export keeps in a custom property, and in a table cell written as HTML each is a `<p></p>`.
 
   A list item with no text stays an item, as `2. `, and a quote's paragraph with no text, or spaces and tabs alone, stays a paragraph, as `> &#32;`, a space Word shows nothing for: `>` alone would be a blank line in the quote, or a quote of nothing, which export writes no paragraph for.
-- **Spaces and tabs at a paragraph's end**: Word shows nothing for them, and Markdown drops them, so import leaves them out, in the body and in notes, and Word's text loses them. An HTML table cell's paragraph is the exception: import writes a space at its end as `&#32;`, which keeps it (see Tables). Other whitespace there, as a no-break space, comes back as a character reference, `end&nbsp;`, and the spaces and tabs of a paragraph a tracked paragraph mark leaves alone stay too, as references.
+- **Spaces and tabs at a paragraph's end**: Word shows nothing for them, and Markdown drops them, so import leaves out those typed in Word, in the body and in notes. An HTML table cell's paragraph is the exception: import writes a space at its end as `&#32;`, which keeps it (see Tables). Other whitespace there, as a no-break space, comes back as a character reference, `end&nbsp;`, and the spaces and tabs of a paragraph a tracked paragraph mark leaves alone stay too, as references.
 
   Before a display equation in the paragraph, which Word shows after them, spaces stay too, as references, `text&#32;&#32;` on the line before `$$`, as raw ones there would be dropped, one, or read as a line break, two. The line end before `$$` stands for the last of them, which export writes back.
 
