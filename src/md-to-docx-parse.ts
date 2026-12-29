@@ -2649,7 +2649,7 @@ function takeHeadingLabel(heading: MdToken, markdown: string): void {
   heading.headingLabel = commentId;
   runs.pop();
   const text = runs[runs.length - 1];
-  if (text?.type === 'text') text.text = text.text.trimEnd();
+  if (text?.type === 'text' && !text.code) text.text = text.text.trimEnd();
 }
 
 const LABELS = new WeakMap<Record<string, unknown>, string[]>();

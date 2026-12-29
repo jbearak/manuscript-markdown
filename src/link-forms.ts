@@ -5,6 +5,7 @@
 // has it, such a link says where it goes on its own, with characters no XML
 // holds, so none of Word's, that say what it was.
 import { inlineReading } from './inline-reading';
+import { parseLinkDestination, parseLinkTitle } from './markdown/link-parts';
 import { normalizeReference } from './markdown/text';
 import { blocksIn } from './md-to-docx-parse';
 
@@ -31,12 +32,12 @@ export const withReferencesByText = (markdown: string): string => markdown.inclu
   ? markdown.replaceAll(NAMED + NAMED + NAMED + ']', ']').replace(BY_TEXT, (link, text: string, label: string, named: string, at: number, whole: string) => {
     const names = normalizeReference(text) === normalizeReference(label), own = '[' + text + ']';
     if (names && named.length > 1) return own + '[]';
-    const after = whole.slice(at + link.length, at + link.length + 1000);
+    const end = at + link.length;
     // Brackets right after it would name its definition, as where someone
     // deletes in Word the space between two
-    if (names && (after[0] === '[' || after.startsWith(NOWHERE_START))) return own + '[]';
+    if (names && (whole[end] === '[' || whole.startsWith(NOWHERE_START, end))) return own + '[]';
     // Not where it would go to what's in parentheses after it
-    return own + (names && !opensTarget(after) ? '' : '[' + label + ']');
+    return own + (names && !opensTarget(whole, end) ? '' : '[' + label + ']');
   }).replaceAll(NAMED, '')
   : markdown;
 /** A paragraph's text whose start, a link with its text for its label or a
@@ -51,8 +52,23 @@ export function notDefinition(markdown: string): string {
   if (link) blocksIn(markdown.replace(/\v/g, '\n'), read);
   return read.references ? link + '[]' + markdown.slice(link!.length) : markdown;
 }
-const opensTarget = (after: string): boolean => LINK_TARGET.test(after);
-const LINK_TARGET = /^\([ \t]*\n?[ \t]*(?:<[^<>\n]*>|(?:[^\s()<>\\]|\\[^]|\([^\s()]*\))*)(?:[ \t\n]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*\n?[ \t]*\)/;
+/** Whether a link's text would go to what's in the parentheses at `at`, as
+ *  Markdown reads them there (see linkTarget in markdown/inline-rules.ts) */
+function opensTarget(markdown: string, at: number): boolean {
+  if (markdown[at] !== '(') return false;
+  const skipSpaces = (from: number) => {
+    while (from < markdown.length && ' \t\n\v'.includes(markdown[from])) from++;
+    return from;
+  };
+  let pos = skipSpaces(at + 1);
+  const address = parseLinkDestination(markdown, pos, markdown.length);
+  if (address.ok) {
+    pos = skipSpaces(address.pos);
+    const title = pos > address.pos ? parseLinkTitle(markdown, pos, markdown.length) : undefined;
+    if (title?.ok) pos = skipSpaces(title.pos);
+  }
+  return markdown[pos] === ')';
+}
 
 /** What the placeholder of the [ of a link that goes nowhere starts with, and
  *  no other, while import writes (see strayItems in converter.ts) */

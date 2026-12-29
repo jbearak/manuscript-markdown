@@ -136,7 +136,7 @@ export function writtenCharacters(texts: readonly string[]): WrittenCharacters |
   const found = new Map<string, [string, string, number[]]>();
   const seen = new Map<string, number>();
   for (const text of texts) {
-    if (!/[\\&*_~$`]|<\/?[a-z]|\]\(/i.test(text)) {
+    if (!/[\\&*_~$`]|<\/?[a-z]|\]\(|\{\{</i.test(text)) {
       for (const c of text.replace(/\{[#/][^\s{}>]+\}/g, '')) seen.set(c, (seen.get(c) ?? 0) + 1);
       continue;
     }

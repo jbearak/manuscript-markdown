@@ -547,9 +547,8 @@ export function nameBeside(inputPath: string, file: string, { dirname, isAbsolut
 /** A Markdown file's text without a byte order mark, as VS Code opens it,
  *  which would hide a heading at the start, and with each line end as \n, as
  *  export reads it, so its frontmatter names the bibliography here too */
-function readMarkdown(file: string): string {
-  return normalizeNewlines(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-}
+const markdownOf = (text: string): string => normalizeNewlines(text.replace(/^\uFEFF/, ''));
+const readMarkdown = (file: string): string => markdownOf(fs.readFileSync(file, 'utf8'));
 
 /** The values of `markdown`, at `inputPath`, and the Markdown files it
  *  includes, each named by its path from where the command runs, as
@@ -787,7 +786,8 @@ function styleDownloadHint(style: string, error: unknown, cacheDir: string): str
 
 async function runMdToDocx(options: CliOptions) {
   const { convertMdToDocx } = await import('./md-to-docx');
-  const markdown = readMarkdown(options.inputPath);
+  // Read once, as it can be saved again before export is done with it
+  const file = fs.readFileSync(options.inputPath, 'utf8'), markdown = markdownOf(file);
 
   // Resolve bib file: --bib flag > frontmatter bibliography > auto-detect {base}.bib
   let bibtex: string | undefined;
@@ -889,7 +889,7 @@ async function runMdToDocx(options: CliOptions) {
     embedResolver,
     strictValues: options.strict,
     format,
-    file: fs.readFileSync(options.inputPath, 'utf8'),
+    file,
   });
 
   // A value's warning with where it is, in place of export's own

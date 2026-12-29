@@ -19,9 +19,11 @@ const CLOSER = '\u001c';
 // Those Markdown has only tags for
 const IN_TAGS = new Set<Style>(['underline', 'superscript', 'subscript']);
 const STYLES: readonly Style[] = ['bold', 'italic', 'strikethrough', 'underline', 'superscript', 'subscript'];
+// By character, as the last half of one alone isn't that of a whole one, as
+// of the skin tone in an emoji
 // eslint-disable-next-line no-control-regex
-const DELIMITERS_RE = /[\b\u0019-\u001c\u001f\uDFFF]/g;
-const DELIMITER = new RegExp('^' + DELIMITERS_RE.source + '$');
+const DELIMITERS_RE = /[\b\u0019-\u001c\u001f\uDFFF]/gu;
+const DELIMITER = new RegExp('^' + DELIMITERS_RE.source + '$', 'u');
 
 /** Whether a text item is one of these delimiters */
 export const isEmphasisDelimiter = (item: ContentItem): boolean => item.type === 'text' && item.text.length === 1 && DELIMITER.test(item.text);

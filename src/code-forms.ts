@@ -28,7 +28,7 @@ export function codeForms(texts: readonly string[], usual: (code: string) => str
       if (text.slice(start, end) !== usual(code)) {
         const inside = text.slice(start + markup.length, end - markup.length);
         const pad = inside.length > code.length ? ' ' : '';
-        found.push([count, markup + pad, ...[...inside].flatMap((c, k) => c === '\n' ? [k - pad.length] : [])]);
+        found.push([count, markup + pad, ...Array.from(inside.matchAll(/\n/g), ({ index }) => index - pad.length)]);
       }
       count++;
     }
@@ -54,7 +54,7 @@ export function codeWriter(paper: CodeForms | undefined): (markdown: string) => 
       const [opener, ...lineEnds] = form;
       const ticks = opener.trimEnd(), pad = opener.slice(ticks.length);
       const isEnd = new Set(lineEnds.every(at => (pad + text + pad)[at + pad.length] === ' ') ? lineEnds : []);
-      const code = isEnd.size > 0 ? [...text].map((c, k) => isEnd.has(k) ? '\v' : c).join('') : text;
+      const code = isEnd.size > 0 ? text.replace(/ /g, (space, at: number) => isEnd.has(at) ? '\v' : space) : text;
       const spaced = code.startsWith(' ') && code.endsWith(' ') && !!code.trim();
       // Code its backticks don't hold, or that reads without a space of its own
       if (new RegExp('(?<!`)' + ticks + '(?!`)').test(pad + code + pad) || !pad && (spaced || /^`|`$/.test(code)) || pad && !code.trim()) continue;

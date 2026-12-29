@@ -425,7 +425,7 @@ const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length
 const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
 
 /** Whether a block's layout, from a document, is one */
-function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
+export function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
   if (![undefined, true, false].includes(loose)) return false;
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
   if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
@@ -449,7 +449,7 @@ function isBlockLayout({ above, first, joins, after, table, characters, comments
     && (row.place === undefined || typeof row.place === 'number' && Number.isInteger(row.place) && row.place >= 0) && (row.count === undefined || typeof row.count === 'number' && Number.isInteger(row.count) && row.count > 0) && (row.past === undefined || typeof row.past === 'string' && !/[\r\n]/.test(row.past)))) return false;
   if (above !== null && above !== undefined && !isGap(above) || first !== undefined && !matches(first, /^(?:[\s>#*+\-\d.)[\]xX_]*|\{(\+\+|--)#{1,6} \1\})$/)
     || joins !== undefined && !(Array.isArray(joins) && joins.every(join => matches(join, /^(?:[ \t]*|\\|`)\n[ \t>]*$|^<br\s*\/?>[ \t]*$/i)))
-    || after !== undefined && !matches(after, /^(?:(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*(?:#+[ \t]*)?|(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*\n[ \t>]*(?:=+|-+)[ \t]*)$/)) return false;
+    || after !== undefined && !matches(after, /^(?:(?:[ \t]*\{#[^\s{}>]+\})?[ \t]*(?:#+[ \t]*)?|(?:[ \t]*\{#[^\s{}>]+\})?[ \t]*\n[ \t>]*(?:=+|-+)[ \t]*)$/)) return false;
   return caption === undefined || caption.caption === undefined && isBlockLayout(caption);
 }
 

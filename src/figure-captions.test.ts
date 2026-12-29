@@ -190,6 +190,10 @@ describe('exporting a figure', () => {
     const source = ['---\ncsl: american-medical-association\n---', refs, figure, table].join('\n\n');
     expect(hasCitations(figure)).toBe(true);
     expect(hasCitations(table)).toBe(true);
+    // A figure in a style the paper doesn't list has its caption, but not in one it does
+    const styled = '<!-- style: aside -->\n\n' + figure + '\n\n<!-- /style -->';
+    expect(hasCitations(styled)).toBe(true);
+    expect(hasCitations('---\nstyles:\n  aside:\n    font-style: italic\n---\n\n' + styled)).toBe(false);
     const { docx, warnings } = await convertMdToDocx(source, { sourceDir: dir, bibtex });
     expect(warnings).toEqual([]);
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');

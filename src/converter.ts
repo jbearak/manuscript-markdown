@@ -7937,7 +7937,7 @@ function parseNoteBody(
       target.push({ type: 'text', text: '', formatting: DEFAULT_FORMATTING, commentIds: new Set(activeComments), href: undefined });
     }
     if (startInfo) endedRanges.set(id, endedRange(id, target, startInfo, activeComments, rangesEnded++));
-    context?.commentEnds?.set(id, context.commentEnds.size);
+    if (!context?.commentEnds?.has(id)) context?.commentEnds?.set(id, context.commentEnds.size);
     commentStartTargetIndex.delete(id);
     activeComments.delete(id);
   }
@@ -25799,10 +25799,13 @@ async function convertDocxWith(
   // tables, before anything counts the body's paragraphs (see readCaptions)
   const exportedFigureLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_FIG_CAP_LOCATION') : undefined;
   const exportedTableLocation = captionParagraphs ? await extractCaptionLocation(zip, 'MANUSCRIPT_TBL_CAP_LOCATION') : undefined;
-  for (const [id, ended] of contentOptions.commentEnds ?? []) {
-    const comment = comments.get(id);
-    if (comment && paperLayout) comment.ended = ended;
-  }
+  const noteCommentEnds = () => {
+    for (const [id, ended] of paperLayout ? contentOptions.commentEnds ?? [] : []) {
+      const comment = comments.get(id);
+      if (comment) comment.ended = ended;
+    }
+  };
+  noteCommentEnds();
   const captionsRead = captionParagraphs
     ? readCaptions(docContent, captionParagraphs, await seqFieldCountsOf(zip), await extractIdMappingFromCustomXml(zip, 'MANUSCRIPT_CAPTION_LABELS_') ?? undefined, imageFormatMapping,
       new Set([...embedDirectiveMapping?.keys() ?? []].map(Number)), {
@@ -25846,6 +25849,7 @@ async function convertDocxWith(
   const refOrder = noteReferences(docContent);
   const footnoteParts = await extractFootnotes(zip, fnContext);
   const endnoteParts = await extractEndnotes(zip, enContext);
+  noteCommentEnds();
   const footnotes = footnoteParts.notes;
   const endnotes = endnoteParts.notes;
   // The notes the document shows, which have images: those it references,

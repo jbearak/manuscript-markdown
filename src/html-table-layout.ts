@@ -153,7 +153,9 @@ export function layOutHtmlTable(usual: string, cells: readonly (readonly { parag
     for (const [c, { paragraphs, written }] of row.entries()) {
       add(pieces[c]);
       const now = paragraphs.length < 2 && layout.bare ? paragraphs[0] ?? '' : (paragraphs.length ? paragraphs : ['']).map(text => '<p>' + text + '</p>').join(indent);
-      const inCell = (text: string) => '<table><tr><td>' + text + '</td></tr></table>';
+      // Which shows each of its spaces where its style says so
+      const spaces = /white-space:\s*(?:pre|break-spaces)/i.test(pieces[c].slice(pieces[c].lastIndexOf('<t'))) ? ' style="white-space: pre-wrap"' : '';
+      const inCell = (text: string) => '<table><tr><td' + spaces + '>' + text + '</td></tr></table>';
       add(written && readsAlike(inCell(written[1]), inCell(now)) ? written[0] : now, now);
     }
     add(pieces[row.length]);

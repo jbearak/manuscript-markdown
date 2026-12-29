@@ -5,7 +5,7 @@ import { visitInline } from './inline-reading';
 export const BREAK = /^<br\s*\/?>$/i;
 
 /** Whether `read`, from a document, is the tags of line breaks */
-export const isBreaks = (read: unknown): read is string[] => Array.isArray(read) && read.every(tag => typeof tag === 'string' && BREAK.test(tag));
+export const isBreaks = (read: unknown): read is string[] => Array.isArray(read) && read.length > 0 && read.every(tag => typeof tag === 'string' && BREAK.test(tag));
 
 function breaksOf(markdown: string): Array<[number, number]> {
   const breaks: Array<[number, number]> = [];

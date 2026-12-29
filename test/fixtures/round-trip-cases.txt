@@ -2509,3 +2509,21 @@ x[^1]\n\n[^1]: A {#1}a{/1} and {#2}b{/2}.\n\n    {#1>>One<<} {#2>>Two<<}
 >A {#1}a{/1}.\n>\n>{#1>>One<<}\n>\n>More.
 > A {#1}a{/1}.\n>\n> {#1>>One\n>\n> two<<}\n>\n> More.
 > A {#1}a{/1}.\n>\n> {#2>>lone<<}\n>\n> {#1>>One<<}\n>\n> More.
+
+#: Characters of two halves, labels right after a heading, and more
+A `😀\nx` b
+`a\n😀\nb` and `` c`😀\nd ``
+x[^1]\n\n[^1]: A {#1}{#2}t{/2}{/1}.\n\n{#1>>a<<}\n{#2>>b<<}
+x[^1]\n\n[^1]: A {#1}{#2}t{/1}{/2}.\n\n{#1>>a<<}\n{#2>>b<<}
+# `a  `{#sec-a}
+# `a  ` {#sec-a}
+A 🏿 b
+👍🏿 *b **c** d* 👋🏿
+A **🏿 *b* c** 🏿
+| {{< var a >}} | &#97; |\n|---|---|\n| b | c |
+| 🏿 | H~2~O |\n|---|---|\n| a<sub>🏿</sub> | c |
+| a<br/>b |\n|---|\n| c<br>d |
+# a{#sec-a}\n\n* b\n\n__c__
+# *a*{#sec-a} #
+A{#sec-a}\n===
+<table>\n<tr><td style="white-space: pre-wrap">a  b</td></tr>\n</table>
