@@ -8116,7 +8116,8 @@ function parseNoteBody(
             noterefInfo = undefined;
             if (inCitationField && currentCitation && fieldShows.shows()) {
               const pandocKeys = citationPandocKeys(currentCitation, context.keyMap);
-              // LibreOffice has only its text in the revision, as a note's number
+              // Or in the revision all its text is in, as a note's number,
+              // as LibreOffice has no field in one
               const revision = currentRevision ?? revisionOfAll(citationRevisions);
               target.push({
                 type: 'citation',
@@ -10300,7 +10301,8 @@ export async function extractDocumentContent(
             }
             if (inCitationField && currentCitation && shows) {
               const pandocKeys = citationPandocKeys(currentCitation, keyMap);
-              // LibreOffice has only its text in the revision, as a note's number
+              // Or in the revision all its text is in, as a note's number,
+              // as LibreOffice has no field in one
               const revision = currentRevision ?? revisionOfAll(citationRevisions);
               target.push({
                 type: 'citation',
@@ -12550,15 +12552,15 @@ export function trackedEquationMark(written: string, xml: string, display: boole
 /** Gives each item in `content` that has a mark of how the paper writes it
  *  (see DocumentLayout.written) that form, where it still reads as what
  *  Word has, or LibreOffice where it saved the file */
-function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, savedByLibreOffice: boolean, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
+function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, savedByLibreOffice: boolean, folder: string | undefined, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
   // The items that take the place of one, put in at the end, all at once
   const apart = new Map<ContentItem, ContentItem[]>();
   for (const [k, item] of content.entries()) {
-    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, savedByLibreOffice, read, labels);
+    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, savedByLibreOffice, folder, read, labels);
     if ('href' in item && item.href?.includes(AS_WRITTEN)) {
       const address = addressOf(item.href);
       const [tail, target, label] = partsOf<[string, string, string?]>(writtenOfMark(item.href.slice(address.length + 1), layouts), 'ss?s') ?? [];
-      item.href = target !== undefined && (address === target || savedByLibreOffice && isSavedAddress(address, target)) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
+      item.href = target !== undefined && (address === target || savedByLibreOffice && isSavedAddress(address, target, folder)) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
     }
     if (item.type === 'image') {
       item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), 'snns?s');
@@ -12589,7 +12591,9 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       if (item.latex.replace(REVISION_MARKS_RE, '') === imported) item.latex = item.display ? AS_WRITTEN + MATH_FENCE + source! + MATH_FENCE : source!;
       continue;
     }
-    const { latex: source, display } = equationOfMark(written);
+    const { latex: source, display: isDisplayed } = equationOfMark(written);
+    // An export before the mark said which an environment is doesn't
+    const display = written.startsWith('\\begin{') ? item.display : isDisplayed;
     // Nothing to restore, as import writes it so
     if (display !== item.display || (display ? displayMathBlock(item.latex) === written : item.latex === source)) continue;
     let latex = read.get(written);
@@ -25672,6 +25676,8 @@ type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean;
   /** The files import puts the pictures in (see imported-pictures.ts). Then
    *  the result's images are the ones to write. */
   pictures?: () => ImportedPictures;
+  /** The folder the Word file is in, from the disk's root */
+  folder?: string;
   /** Write each tracked change's author and time after it, {@Name (date)} */
   trackedChangeAttribution?: boolean };
 
@@ -26300,7 +26306,7 @@ async function convertDocxWith(
   oneCommentEach(docContent);
   for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
   let htmlValues = 0;
-  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, savedByLibreOffice);
+  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, savedByLibreOffice, options?.folder);
   if (layout) keepUnderlinedLines(docContent, layout);
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();

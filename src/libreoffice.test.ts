@@ -106,17 +106,28 @@ describe('addresses LibreOffice writes otherwise', () => {
     expect(ADDRESSES.filter(([address, saved]) => keepsAddress(address) !== (address === saved))).toEqual([]);
   });
 
-  test('are the paper\'s where it writes the path from the disk\'s root from the file\'s folder', () => {
-    expect(isSavedAddress('../../../abs/p.md', '/abs/p.md')).toBe(true);
-    expect(keepsAddress('/abs/p.md')).toBe(false);
-  });
-
   // As someone changed the link
   test.each([
     ['https://e.org/a/b', 'https://e.org/a%2Fb'], ['https://e.org/a?b', 'https://e.org/a%3Fb'], ['https://e.org/a#b', 'https://e.org/a%23b'], ['https://e.org/a&b', 'https://e.org/a%26b'], ['https://e.org/a/b', 'https://e.org/a%2fb'],
-    ['https://e.org/b', 'https://e.org/a'], ['https://e.org/a', 'https://e.org'], ['http://e.org/a', 'https://e.org/a'], ['https://e.org/a', 'https://e.org/A'], ['b.md', 'a.md'], ['a.md', '../a.md'], ['#y', '#x'], ['a.md', 'a.md#x'], ['../../q.md', '/abs/p.md'],
+    ['https://e.org/b', 'https://e.org/a'], ['https://e.org/a', 'https://e.org'], ['http://e.org/a', 'https://e.org/a'], ['https://e.org/a', 'https://e.org/A'], ['b.md', 'a.md'], ['a.md', '../a.md'], ['#y', '#x'], ['a.md', 'a.md#x'], ['../docs/x.md', '/docs/x.md'], ['../../../docs/x.md', '/docs/x.md'],
   ])('%s is not %s', (address, written) => {
     expect(isSavedAddress(address, written)).toBe(false);
+  });
+
+  test('are the paper\'s from the disk\'s root where they lead to it from the Word file\'s folder alone', () => {
+    const saved: Array<[string, string]> = [['../data/x.csv', '/w/in/data/x.csv'], ['sub/y%20z.csv', '/w/in/a b/sub/y%20z.csv'], ['q.md', '/w/in/a%20b/q.md'], ['../../../docs/a.md#rates', '/docs/a.md#rates'], ['../', '/w/in/'], ['../../data/é.csv%3Fraw=1', '/w/x/../data/%C3%A9.csv?raw=1']];
+    expect(saved.filter(([address, written]) => !isSavedAddress(address, written, '/w/in/a b') || keepsAddress(written))).toEqual([]);
+    expect(saved.filter(([address, written]) => isSavedAddress(address, written, '/w/other/folder/b') || isSavedAddress(address, written))).toEqual([]);
+    expect(isSavedAddress('../docs/x.md', '/docs/x.md', '/w/in')).toBe(false);
+  });
+
+  test('come back from the disk\'s root', async () => {
+    const markdown = '[Rates](/w/data/x.csv) here.\n', zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx), links = 'word/_rels/document.xml.rels';
+    zip.file('docProps/app.xml', '<Properties><Application>LibreOffice/26.8</Application></Properties>');
+    zip.file(links, (await zip.file(links)!.async('string')).replace('"/w/data/x.csv"', '"../data/x.csv"'));
+    const saved = await zip.generateAsync({ type: 'uint8array' });
+    expect((await convertDocx(saved, undefined, { folder: '/w/paper' })).markdown).toBe(markdown);
+    expect((await convertDocx(saved, undefined, { folder: '/moved' })).markdown).toBe(markdown.replace('/w', '..'));
   });
 
   test('those of most links need no mark', () => {
@@ -145,6 +156,9 @@ describe('an edit in a file LibreOffice saved stays', () => {
     ['text under a letter, not a subscript', '$x_a$', /<(\/?)m:sSub>(.*?)(?=<)|<(\/?)m:sub>/g, (_: string, end?: string, held?: string, lim?: string) => end === undefined ? '<' + lim + 'm:lim>' : '<' + end + 'm:limLow>' + held, '$\\underset{a}{x}$'],
     ['a space in text', '$\\text{foreach} x$', 'foreach', 'for each', '$\\text{for each} x$'],
     ['more under an exponent', '$a+b^2$', /(<m:r><m:t>a<\/m:t><\/m:r><m:r><m:t>\+<\/m:t><\/m:r>)<m:sSup><m:e>/, '<m:sSup><m:e>$1', '${a+b}^2$'],
+    ['more space in text', '$\\text{for each}$', 'for each', 'for  each', '$\\text{for  each}$'],
+    ['one matrix made two', '$\\begin{matrix} a \\\\ b \\end{matrix}$', '</m:mr><m:mr>', '</m:mr></m:m><m:m><m:mr>', '$\\begin{matrix} a \\end{matrix}\\begin{matrix} b \\end{matrix}$'],
+    ['a matrix\'s cell made a row', '$\\begin{matrix} a & b \\end{matrix}$', /(<m:mr><m:e>(?:(?!<\/m:e>).)*<\/m:e>)<m:e>/, '$1</m:mr><m:mr><m:e>', '$\\begin{matrix} a \\\\ b \\end{matrix}$'],
     ['a sign in a formula', '$a=b$', /<m:t>=</, '<m:t>≠<', '$a\\neq b$'],
   ])('%s', async (_name, markdown, from, to, expected) => {
     expect(await throughLibreOffice(markdown + '\n')).toBe(markdown + '\n');
@@ -156,8 +170,20 @@ describe('an equation LibreOffice took out of a tracked change', () => {
   test.each([
     ['is in the one it was in', 'A {++one $x$ two++} b.\n'], ['at its start', 'A {++$x$ two++} b.\n'], ['at its end', 'A {--one $x$--} b.\n'], ['with another beside it', 'A {++one $x$$y$++} b.\n'],
     ['is in neither beside it, where it was in none', 'A {--big --}$x${-- here--} b.\n'], ['nor in additions', 'A {++big ++}$x${++ here++} b.\n'], ['is in that of its kind', 'A {--one--}{++$x$ two++} b.\n'],
+    ['is in that of its author, before it', 'A {++one $x$++}{@Ann (2026-01-05 10:00)}{++ two++}{@Bo (2026-01-05 11:00)} b.\n'], ['is in that of its author, after it', 'A {++one++}{@Ann (2026-01-05 10:00)}{++$x$ two++}{@Bo (2026-01-05 11:00)} b.\n'],
+    ['is in that of its time', 'A {--one--}{@Ann (2026-01-05 10:00)}{--$x$ two--}{@Ann (2026-01-05 11:00)} b.\n'], ['is in the second of two alike', 'A {++one++}{++$x$ two++} b.\n'], ['is in the first of two alike', 'A {++one $x$++}{++ two++} b.\n'],
   ])('%s', async (_name, markdown) => {
     expect(await throughLibreOffice(markdown, withoutChangesOfEquations)).toBe(markdown);
+  });
+
+  test('stays out once someone rejects that and makes another beside it', async () => {
+    expect(await throughLibreOffice('A {--one $x$--}{@Ann (2026-01-05 10:00)} two.\n', xml => xml.replace(/<\/?w:del\b[^>]*>/g, '').replace(/w:delText/g, 'w:t')
+      .replace(/<w:r><w:t xml:space="preserve"> two\.<\/w:t><\/w:r>/, '<w:del w:id="9" w:author="Cy" w:date="2026-02-01T10:00:00Z"><w:r><w:delText> two</w:delText></w:r></w:del><w:r><w:t>.</w:t></w:r>')))
+      .toMatch(/^A one \$x\$\{-- two--\}\{@Cy \([^)]*\)\}\.\n$/);
+  });
+
+  test('leaves the next equation where it is once it\'s deleted, though its mark stays', async () => {
+    expect(await throughLibreOffice('A {++one $x$++}$y$ b.\n', xml => withoutChangesOfEquations(xml).replace(/<m:oMath><m:r><m:t>x<\/m:t><\/m:r><\/m:oMath>/, ''))).toBe('A {++one ++}$y$ b.\n');
   });
 
   test('stays out once someone accepts the change', async () => {
@@ -169,6 +195,23 @@ test('code in a link is code, where the paper has code unshaded', async () => {
   const markdown = '---\ncode-background-color: none\n---\n\nSee [the `x` file](https://e.org/a).\n';
   expect(await throughLibreOffice(markdown, xml => xml.replace('<w:rStyle w:val="CodeChar"/>', '<w:rStyle w:val="Style3"/><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>'))).toBe(markdown);
 });
+
+// As LibreOffice writes a link to a place in a page
+const asCutLink = (xml: string) => xml.replace(/<w:hyperlink r:id="[^"]*">(.*?)<\/w:hyperlink>/s, (_, held: string) => {
+  const run = (inside: string, look = '') => '<w:r><w:rPr><w:rStyle w:val="Style3"/>' + look + '</w:rPr>' + inside + '</w:r>', character = (type: string) => run('<w:fldChar w:fldCharType="' + type + '"/>');
+  const styled = held.replace(/<w:r>(?:<w:rPr>(.*?)<\/w:rPr>)?(<w:t.*?)<\/w:r>/g, (_run, look: string | undefined, text: string) => run(text, look?.includes('<w:i/>') ? '<w:i/>' : '')).replace(/<m:oMath>/g, run('') + '$&'), end = styled.indexOf('</w:r>') + 6;
+  return character('begin') + run('<w:instrText> HYPERLINK "https://e.org/p" \\l "a"</w:instrText>') + character('separate') + styled.slice(0, end) + character('end') + styled.slice(end);
+});
+
+test.each([['A [a $x$ b](https://e.org/p#a) c.\n'], ['A [a $x$](https://e.org/p#a) c.\n'], ['A [a b](https://e.org/p#a)$x$ c.\n'], ['A [a *b* c](https://e.org/p#a) *d* e.\n'], ['A [a $x$ $y$](https://e.org/p#a) $z$ e.\n']])('the link LibreOffice cut short in %s', async markdown => {
+  expect(await throughLibreOffice(markdown, xml => { const now = asCutLink(xml); expect(now).not.toBe(xml); return now; })).toBe(markdown);
+});
+
+test('equations in each other\'s limits take time by their number', async () => {
+  let equation = 'x';
+  for (let k = 0; k < 40; k++) equation = '\\overset{' + equation + '}{x}';
+  expect(await throughLibreOffice('$' + equation + '$\n')).toBe('$' + equation + '$\n');
+}, 5000);
 
 test('a link changed in Word is the new one, in each form LibreOffice takes for the old', async () => {
   for (const [markdown, target, expected] of [['[a](https://e.org "T")', 'https://e.org/', '[a](https://e.org/)'], ['[a](/docs/x.md)', '../docs/x.md', '[a](../docs/x.md)']]) {

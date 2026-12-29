@@ -49,8 +49,9 @@ Some things it loses for good:
 
 - **Comments in notes**: LibreOffice can't open a Word file with a comment in a footnote or an endnote. Move the comment to the text before you send the file.
 - **Notes after the first**: it drops the bookmarks in them, so their Markdown can come back in import's style, as `**` for `__`.
-- **Equations**: one with a command LibreOffice has nothing for, as `\textsc` or `\backslash`, comes back as LibreOffice shows it. So does one someone edits there, without its bold, spacing and alignment. An edit of those alone isn't seen, and neither a highlight on an equation nor a tracked change in one comes back.
+- **Equations**: one with a command LibreOffice has nothing for, as `\textsc` or `\backslash`, comes back as LibreOffice shows it. So does one someone edits there, without its bold, spacing and alignment. An edit of those alone, or of a box, a strike or a phantom, isn't seen, and neither a highlight on an equation nor a tracked change in one comes back.
 - **Equations in tracked changes**: LibreOffice doesn't track equations. One beside other text of its change comes back in the change. One alone in it, or in a paragraph of its own, comes back outside it.
+- **Links**: one to an address that starts with `/`, as `/docs/data.md`, comes back written from the Word file's folder where the file has moved since LibreOffice saved it. In a link to a place in a page, as `guide.md#rates`, whose text starts with an equation, LibreOffice repeats the equation.
 - **Line ends in comments**: one in a comment's text comes back as a blank line.
 
 ## Round-Trip Features

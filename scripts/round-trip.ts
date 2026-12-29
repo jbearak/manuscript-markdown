@@ -58,7 +58,7 @@ for (const [k, [file, text]] of papers.entries()) {
     changed = await changedFiles(file, text, async docx => {
       if (to !== undefined) writeFileSync(wordFile(to, k), docx);
       return from !== undefined ? new Uint8Array(readFileSync(wordFile(from, k))) : docx;
-    });
+    }, from && resolve(from));
   } catch (error) { failure = error; }
   if (changed?.length === 0) same++;
   else console.log((random === undefined && pairs === -1 ? relative(process.cwd(), file) : file) + (failure ? '\n  ' + String(failure) : '\n' + changed!.map(([name, was, came]) => (name === file ? '' : '  ' + name + '\n') + difference(was, came)).join('\n')));

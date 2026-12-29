@@ -19,14 +19,14 @@ export const NOT_BACK = '\0';
 /** The files of the paper at `file`, whose text is `paper`, that a trip to
  *  Word and back changes, each with what it was and what came back: the
  *  paper, each section it includes, and its .bib file. It writes nothing.
- *  `save` is what's done to the Word file in between. */
-export async function changedFiles(file: string, paper: string, save = async (docx: Uint8Array): Promise<Uint8Array> => docx): Promise<Array<[name: string, was: string, came: string]>> {
+ *  `save` is what's done to the Word file in between, in `saved`. */
+export async function changedFiles(file: string, paper: string, save = async (docx: Uint8Array): Promise<Uint8Array> => docx, saved = dirname(file)): Promise<Array<[name: string, was: string, came: string]>> {
   const folder = dirname(file), named = parseFrontmatter(paper.replace(/^\uFEFF/, '')).metadata.bibliography;
   const bib = [named, named && named + '.bib', basename(file, '.md') + '.bib'].flatMap(name => name ? read(resolve(folder, name)) ?? [] : [])[0];
   const bibtex = bib && new TextDecoder('utf-8', { ignoreBOM: true }).decode(bib);
   const markdown = paper.replace(/^\uFEFF/, ''), { docx } = await convertMdToDocx(markdown, { bibtex, documentPath: file, sourceDir: folder, embedResolver, authorName: 'Author', file: paper });
   const output = markdownFileOutput(file, () => true);
-  const back = await convertDocx(await save(docx), undefined, { markdownFileAvailable: output.available, pictures: () => output.pictures(projectFiles(() => [folder], '')) });
+  const back = await convertDocx(await save(docx), undefined, { folder: saved, markdownFileAvailable: output.available, pictures: () => output.pictures(projectFiles(() => [folder], '')) });
   // One that didn't come back differs, an empty one too
   const came = new Map([...back.markdownFiles ?? []].map(([name, text]) => [resolve(folder, name), text]));
   const sections = new Set([...markdownSectionsOf(normalizeNewlines(markdown), file, embedResolver).sections.map(section => section.path), ...came.keys()]);

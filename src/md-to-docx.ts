@@ -1237,7 +1237,7 @@ function generateDeletedCriticContent(
     }
     if (run.type === 'math') {
       // An inline equation in its link's element, as generateRuns writes it
-      emit(equationXml(run, state, warnings, 'deletion'), run.display ? undefined : run);
+      emit(equationXml(run, state, warnings), run.display ? undefined : run);
       continue;
     }
     if (run.type === 'critic_add' || run.type === 'critic_del') {
@@ -1602,14 +1602,19 @@ function defaultRevisionAuthor(options?: MdToDocxOptions): string {
   return options?.authorName || 'Unknown';
 }
 
+/** Who made a change and when, as Word has it */
+function revisionCredit(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): { author: string; date: string } {
+  // A credit's date is in the paper's timezone, as a comment's is
+  const date = metadata?.date && wordDate(metadata.date, state) || '';
+  return { author: metadata?.author || (date ? '' : defaultRevisionAuthor(options)), date };
+}
+
 /** Word requires an author. Remember the IDs on which export supplied
  *  one, including each fragment of a split link or equation. A timestamp
  *  alone gets an empty author. Keep its exact offset and precision. */
 function revisionAttributes(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): string {
   const id = state.commentId++;
-  // A credit's date is in the paper's timezone, as a comment's is
-  const date = metadata?.date && wordDate(metadata.date, state);
-  const author = metadata?.author || (date ? '' : defaultRevisionAuthor(options));
+  const { author, date } = revisionCredit(state, metadata, options);
   if (!metadata?.author && !date) (state.revisionDefaults ??= new Set()).add(id);
   else state.creditedChanges = true;
   if (metadata?.author === defaultRevisionAuthor(options) && !date) state.creditedAsDefault = true;
@@ -1629,6 +1634,11 @@ function copyRevisionId(state: DocxGenState, attrs: string): number {
  *  writes a link in a change, since a w:ins or w:del holds only runs. */
 function trackedChangeXml(tag: 'w:ins' | 'w:del', contentXml: string, links: RegExp, state: DocxGenState, metadata: RevisionMetadata | undefined, options?: MdToDocxOptions): string {
   const change = (content: string) => '<' + tag + revisionAttributes(state, metadata, options) + '>' + content + '</' + tag + '>';
+  // Each equation in it with a mark that says so, before the one of its LaTeX
+  if (state.layouts && contentXml.includes('<m:oMath')) {
+    const { author, date } = revisionCredit(state, metadata, options);
+    contentXml = contentXml.replace(/<w:bookmarkStart w:id="\d+" w:name="_MdWritten\d+_(\d+)"\/><w:bookmarkEnd w:id="\d+"\/>(?=<m:oMath)/g, (mark: string, number: string) => markXml(trackedMarkName(tag, author, date, number), state) + mark);
+  }
   let xml = '';
   let last = 0;
   for (const link of contentXml.matchAll(links)) {
@@ -2013,7 +2023,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         pushedMathChanges(generateTrackedMathXml(run.mathParts, (tag, content, part) =>
           '<' + tag + revisionAttributes(state, part?.metadata ?? run, options) + '>' + content + '</' + tag + '>', state.warnings, !!run.display), attrs => copyRevisionId(state, attrs));
       const mark = tracked && trackedEquationMark(mathMarkdown(run).slice(1, -1), tracked, !!run.display);
-      const math = tracked ? (mark ? writtenMark(mark, state) : '') + tracked : equationXml(run, state, state.warnings, state.noteRevision);
+      const math = tracked ? (mark ? writtenMark(mark, state) : '') + tracked : equationXml(run, state, state.warnings);
       // Not inline math with a tracked change in it, or in one, whose
       // highlight import doesn't read (see mathHighlight in converter.ts)
       xml += (run.display || (!run.mathParts && !state.noteRevision)) && run.highlight ? mathWithHighlight(math, highlightRPr(run)) : math;
@@ -2968,10 +2978,9 @@ const linkMark = (run: MdRun, state: DocxGenState): string => run.href !== undef
   ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 
 /** An equation's OMML, after a mark with its LaTeX, as import can write it
- *  otherwise, and LibreOffice saves it otherwise, and one of the tracked
- *  change it's in, which LibreOffice takes it out of */
-function equationXml(run: MdRun, state: DocxGenState, warnings?: string[], change?: 'addition' | 'deletion'): string {
-  return (change && state.layouts ? markXml(trackedMarkName(change === 'deletion', state.layouts.marks++), state) : '') + writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
+ *  otherwise, and LibreOffice saves it otherwise */
+function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): string {
+  return writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
 }
 
 /** The property of the document's layouts */

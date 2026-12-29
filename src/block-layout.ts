@@ -12,6 +12,7 @@
 // mark before it too, with how the paper writes it, which import writes
 // while that still reads as what Word has.
 import { pushAll } from './arrays';
+import { shortHash } from './libreoffice';
 import { keepParagraphEdgeWhitespace } from './html-entities';
 import { getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
 import { findMatchingClose } from './critic-markup';
@@ -274,11 +275,7 @@ export interface CommentText { author: string; date: string; text: string }
  *  text's letters and digits, a hash of five characters each */
 export function commentPrint({ author, date, text }: CommentText): string {
   const at = Date.parse(date);
-  return [author + '\n' + (Number.isNaN(at) ? '' : Math.floor(at / 60_000)), text.replace(/[^\p{L}\p{N}]+/gu, '')].map(part => {
-    let hash = 0x811c9dc5;
-    for (let k = 0; k < part.length; k++) hash = Math.imul(hash ^ part.charCodeAt(k), 0x01000193);
-    return (hash >>> 0).toString(36).padStart(7, '0').slice(-5);
-  }).join('');
+  return shortHash(author + '\n' + (Number.isNaN(at) ? '' : Math.floor(at / 60_000))) + shortHash(text.replace(/[^\p{L}\p{N}]+/gu, ''));
 }
 
 /** The ID each comment import has read had for its paragraph as exported,

@@ -873,6 +873,7 @@ export function activate(context: vscode.ExtensionContext) {
 				// Its sections' files are replaced with the paper, if the user agrees
 				let sections = markdownFileOutput(mdUri.fsPath, () => mdExists);
 				const convert = (bibtex: string | undefined) => convertDocx(data, format, {
+					folder: path.dirname(basePath),
 					markdownFileAvailable: sections.available,
 					pictures: () => sections.pictures(project),
 					tableIndent: ' '.repeat(tableIndentSpaces),
