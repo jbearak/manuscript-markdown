@@ -282,11 +282,11 @@ export function commentPrint({ author, date, text }: CommentText): string {
 }
 
 /** The ID each comment import has read had for its paragraph as exported,
- *  by its number now: by that ID and what else tells it apart, then by the
- *  one, as LibreOffice keeps no ID, or the other, as its text can be edited,
- *  and last by who wrote it and when alone, where that's one comment. An
- *  earlier version's export says nothing of what else does, in `prints`. */
-export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & { paraId?: string }>, prints: Readonly<Record<string, string>>): Map<Id, string> {
+ *  by its number now: by that ID, where the program that saved the file
+ *  `keepsIds`, as Word does, then by what else tells it apart, and last by
+ *  who wrote it and when alone, where that's one comment, as its text can be
+ *  edited */
+export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & { paraId?: string }>, prints: Readonly<Record<string, string>>, keepsIds: boolean): Map<Id, string> {
   const ids = new Map<Id, string>(), left = new Set(Object.keys(prints));
   let read = [...comments].map(([id, comment]) => ({ id, paraId: comment.paraId ?? '', print: commentPrint(comment) }));
   /** Gives each comment the first left with its key, or the only one, where it's the only comment */
@@ -308,9 +308,8 @@ export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & {
       return false;
     });
   };
-  match((paraId, print) => paraId + print);
+  if (keepsIds) match(paraId => paraId);
   match((_paraId, print) => print);
-  match(paraId => paraId);
   match((_paraId, print) => print.slice(0, 5), true);
   return ids;
 }

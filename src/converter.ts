@@ -11,7 +11,7 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
-import { codeLookOf, isLibreOffice, isSameAddress, undoLibreOffice } from './libreoffice';
+import { codeLookOf, isLibreOffice, isSavedAddress, undoLibreOffice } from './libreoffice';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -3320,6 +3320,8 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   return text === undefined ? null : partNodes(zip, path, text);
 }
 
+const isSavedByLibreOffice = async (zip: JSZip): Promise<boolean> => isLibreOffice(await readZipText(zip, 'docProps/app.xml'));
+
 /** The nodes of the part at `path`, which LibreOffice saved, as export wrote
  *  them where no one edited them (see undoLibreOffice) */
 async function withoutLibreOffice(zip: JSZip, path: string, nodes: XmlNode[]): Promise<XmlNode[]> {
@@ -3352,7 +3354,7 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
   const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
-  const named = bodyOrNotes && /HYPERLINK|<(?:w:hyperlink|w:drawing|m:oMath)|_Md/.test(text) && isLibreOffice(await readZipText(zip, 'docProps/app.xml'))
+  const named = bodyOrNotes && /HYPERLINK|<(?:w:hyperlink|w:drawing|m:oMath)|_Md/.test(text) && await isSavedByLibreOffice(zip)
     ? await withoutLibreOffice(zip, path, prefixed) : prefixed;
   const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
   const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
@@ -12547,14 +12549,16 @@ export function trackedEquationMark(written: string, xml: string, display: boole
 
 /** Gives each item in `content` that has a mark of how the paper writes it
  *  (see DocumentLayout.written) that form, where it still reads as what
- *  Word has */
-function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
+ *  Word has, or LibreOffice where it saved the file */
+function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefined, savedByLibreOffice: boolean, read = new Map<string, string>(), labels = layouts ? writtenLabels(layouts) : new Map<string, string>()): void {
+  // The items that take the place of one, put in at the end, all at once
+  const apart = new Map<ContentItem, ContentItem[]>();
   for (const [k, item] of content.entries()) {
-    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, read, labels);
+    if (item.type === 'table') for (const row of item.rows) for (const cell of row.cells) for (const para of cell.paragraphs) restoreWritten(para, layouts, savedByLibreOffice, read, labels);
     if ('href' in item && item.href?.includes(AS_WRITTEN)) {
       const address = addressOf(item.href);
       const [tail, target, label] = partsOf<[string, string, string?]>(writtenOfMark(item.href.slice(address.length + 1), layouts), 'ss?s') ?? [];
-      item.href = target !== undefined && isSameAddress(address, target) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
+      item.href = target !== undefined && (address === target || savedByLibreOffice && isSavedAddress(address, target)) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
     }
     if (item.type === 'image') {
       item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), 'snns?s');
@@ -12573,12 +12577,10 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       } else if (item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
         // One whose entries the bibliography hasn't, which Word has as text,
         // after any typed right before it
-        const { commentIds, revision, formatting } = item, at = item.text.indexOf('[' + imported + ']'), text = item.text.slice(at);
+        const { commentIds, revision, formatting } = item, at = item.text.indexOf('[' + imported + ']');
         const alone = EMPHASES.filter(style => formatting[style]);
-        content.splice(k, 1, { type: 'citation', text: '', commentIds, pandocKeys, ...revision ? { revision } : {}, ...highlightOnly(formatting), ...alone.length > 0 ? { alone } : {}, ...'edge' in item && item.edge ? { edge: item.edge as 'in' | 'out' } : {} });
-        const rest = text.slice(imported.length + 2);
-        if (rest) content.splice(k + 1, 0, { ...item, text: rest, writtenMark: undefined });
-        if (at > 0) content.splice(k, 0, { ...item, text: item.text.slice(0, at), writtenMark: undefined });
+        const beside = (own: string): ContentItem[] => own ? [{ ...item, text: own, writtenMark: undefined }] : [];
+        apart.set(item, [...beside(item.text.slice(0, at)), { type: 'citation', text: '', commentIds, pandocKeys, ...revision ? { revision } : {}, ...highlightOnly(formatting), ...alone.length > 0 ? { alone } : {}, ...'edge' in item && item.edge ? { edge: item.edge as 'in' | 'out' } : {} }, ...beside(item.text.slice(at + imported.length + 2))]);
       }
       continue;
     }
@@ -12594,6 +12596,7 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
     if (latex === undefined) read.set(written, latex = latexOfMathXml(generateMathXml(source, display), display));
     if (latex === item.latex && item.latex) item.latex = display ? AS_WRITTEN + written : source;
   }
+  if (apart.size > 0) for (const item of content.splice(0)) pushAll(content, apart.get(item) ?? [item]);
 }
 
 /** Takes `text` out of `content` right after item `k`, where it's there in
@@ -25855,9 +25858,10 @@ async function convertDocxWith(
   const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
+  const savedByLibreOffice = await isSavedByLibreOffice(zip);
   // The IDs the comments' paragraphs had as exported, as LibreOffice gives
   // them others, or none, and Word may number the comments again
-  const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints);
+  const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints, !savedByLibreOffice);
   const paraIdOf = (id: string) => exportedIds ? exportedIds.get(id) : comments.get(id)!.paraId;
   // Mark parent comments whose replies were originally in consecutive format
   if (consecutiveReplyParaIds && consecutiveReplyParaIds.size > 0) {
@@ -26296,7 +26300,7 @@ async function convertDocxWith(
   oneCommentEach(docContent);
   for (const note of notesMap.values()) oneCommentEach(note.body, 'note');
   let htmlValues = 0;
-  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout);
+  for (const items of [docContent, ...[...notesMap.values()].map(note => note.body)]) restoreWritten(items, layout, savedByLibreOffice);
   if (layout) keepUnderlinedLines(docContent, layout);
   const render = (tableDirective?: SectionTable, inline = false) => {
     lostInEmbeds.clear();

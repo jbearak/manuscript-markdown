@@ -21,6 +21,8 @@ Rates rose for{#7} {~~political~>other~~}{@Ann (2026-01-05 10:00)} {/7}and {==te
 They {==fell==}{>>@Ann (2026-01-06 10:00) | When?<<}{>>@Bo (2026-01-06 11:00) | In May.<<} later, {++as $x$ did,++} and {--rose
 again--}{@Ann (2026-01-05 10:00)}[@smith2020] after that.[^n]
 
+One {++$x$ added++} and {--one --}$x${-- between--} two.
+
 Most *{#8}did{/8}{#8>>@Ann (2026-01-06 12:00) | How many?<<}* and {==some
 
 didn't==}{>>@Bo (2026-01-06 12:00) | Which?<<} at all.

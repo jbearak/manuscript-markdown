@@ -149,7 +149,7 @@ import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRe
 import { showsInEmphasis } from './nested-emphasis';
 import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
-import { keepsAddress, lineEndMarkName } from './libreoffice';
+import { keepsAddress, lineEndMarkName, trackedMarkName } from './libreoffice';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
@@ -1237,7 +1237,7 @@ function generateDeletedCriticContent(
     }
     if (run.type === 'math') {
       // An inline equation in its link's element, as generateRuns writes it
-      emit(equationXml(run, state, warnings), run.display ? undefined : run);
+      emit(equationXml(run, state, warnings, 'deletion'), run.display ? undefined : run);
       continue;
     }
     if (run.type === 'critic_add' || run.type === 'critic_del') {
@@ -2013,7 +2013,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         pushedMathChanges(generateTrackedMathXml(run.mathParts, (tag, content, part) =>
           '<' + tag + revisionAttributes(state, part?.metadata ?? run, options) + '>' + content + '</' + tag + '>', state.warnings, !!run.display), attrs => copyRevisionId(state, attrs));
       const mark = tracked && trackedEquationMark(mathMarkdown(run).slice(1, -1), tracked, !!run.display);
-      const math = tracked ? (mark ? writtenMark(mark, state) : '') + tracked : equationXml(run, state, state.warnings);
+      const math = tracked ? (mark ? writtenMark(mark, state) : '') + tracked : equationXml(run, state, state.warnings, state.noteRevision);
       // Not inline math with a tracked change in it, or in one, whose
       // highlight import doesn't read (see mathHighlight in converter.ts)
       xml += (run.display || (!run.mathParts && !state.noteRevision)) && run.highlight ? mathWithHighlight(math, highlightRPr(run)) : math;
@@ -2968,9 +2968,10 @@ const linkMark = (run: MdRun, state: DocxGenState): string => run.href !== undef
   ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 
 /** An equation's OMML, after a mark with its LaTeX, as import can write it
- *  otherwise, and LibreOffice saves it otherwise */
-function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): string {
-  return writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
+ *  otherwise, and LibreOffice saves it otherwise, and one of the tracked
+ *  change it's in, which LibreOffice takes it out of */
+function equationXml(run: MdRun, state: DocxGenState, warnings?: string[], change?: 'addition' | 'deletion'): string {
+  return (change && state.layouts ? markXml(trackedMarkName(change === 'deletion', state.layouts.marks++), state) : '') + writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
 }
 
 /** The property of the document's layouts */

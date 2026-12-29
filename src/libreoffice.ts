@@ -40,7 +40,7 @@ function restoreRunStyle(run: XmlNode, code: CodeLook | undefined, endsLine: boo
   const isCode = !!code && attributeOf(propertyOf(properties, 'w:rFonts'), 'ascii') === code.font && attributeOf(propertyOf(properties, 'w:shd'), 'fill') === code.fill;
   if (!style || !endsLine && !isCode) return;
   style[':@'] = { ...style[':@'], '@_w:val': endsLine ? 'ManuscriptLineEnd' : 'CodeChar' };
-  if (isCode) for (const name of ['w:rFonts', 'w:shd']) delete propertyOf(properties, name)![name];
+  if (isCode) for (const name of ['w:rFonts', 'w:shd']) delete propertyOf(properties, name)?.[name];
 }
 
 /** The styles of the runs in `nodes`, a link's */
@@ -102,36 +102,47 @@ function withWholeLinks(nodes: XmlNode[], code: CodeLook | undefined): XmlNode[]
 }
 
 const childOf = (nodes: XmlNode[], name: string): XmlNode[] => asXmlNodes(nodes.find(node => node[name] !== undefined)?.[name]);
-const within = (open: string, shape: string, close: string): string => shape && open + shape + close;
 // How it writes an accent export writes otherwise
 const ACCENTS: Record<string, string> = { '\u0302': '^', 'ˆ': '^', '\u0303': '~', '\u0305': '¯', '\u0307': '˙', '\u0308': '¨', '\u030C': 'ˇ' };
-// What stands for a tracked change in an equation, which it drops
-const TRACKED = '\0';
+// What stands for a tracked change in an equation, which it drops, and for
+// the start and end of a part, and between two, none of which XML can hold
+const TRACKED = '\0', START = '\x01', END = '\x02', NEXT = '\x03';
+const part = (kind: string, ...held: string[]): string => START + kind + held.join(NEXT) + END;
 
 /** What an equation's nodes hold, and how it goes together, without what
  *  LibreOffice, which has equations in a form of its own, doesn't keep: its
- *  spaces, the &s that align its lines, and how its text is styled */
+ *  spaces, how its text is styled, and where the text an operator or a
+ *  function applies to ends. What's left differs for any edit Word shows
+ *  but one of those, so an equation as export wrote it is put back only
+ *  where no other edit is lost. */
 function mathShape(nodes: XmlNode[]): string {
   return nodes.map(node => {
     const name = Object.keys(node).find(key => key !== ':@') ?? '', held = asXmlNodes(node[name]), properties = childOf(held, name + 'Pr');
     const value = (property: string, usual: string) => String(properties.find(child => child[property] !== undefined)?.[':@']?.['@_m:val'] ?? usual);
     const parts = (of: string) => held.filter(child => child[of] !== undefined).map(child => mathShape(asXmlNodes(child[of])));
+    const one = (of: string) => parts(of).join('');
     switch (name) {
-      case 'm:t': return held.map(text => String(text['#text'] ?? '')).join('').normalize('NFKC').replace(/[\s&\u200b\u2061]+/g, '').replace(/\u2212/g, '-').replace(/\u2223/g, '|');
+      case 'm:r': {
+        // The spaces of words, as of \text{a rate}, are theirs
+        const style = childOf(held, 'm:rPr'), isWords = style.some(child => child['m:nor'] !== undefined || child['m:sty'] !== undefined && child[':@']?.['@_m:val'] === 'p');
+        return held.filter(child => child['m:rPr'] === undefined).map(child => mathShape([child]).replace(/\s+/g, isWords ? ' ' : '')).join('');
+      }
+      case 'm:t': return held.map(text => String(text['#text'] ?? '')).join('').replace(/[\u200b\u2061]+/g, '').replace(/\u2212/g, '-').replace(/\u2223/g, '|');
       case 'w:ins': case 'w:del': return TRACKED;
-      case 'm:sub': case 'm:lim': return within('_{', mathShape(held), '}');
-      case 'm:sup': return within('^{', mathShape(held), '}');
-      case 'm:rad': return '√' + within('[', parts('m:deg').join(''), ']') + '{' + parts('m:e').join('') + '}';
-      case 'm:acc': return '\\' + (ACCENTS[value('m:chr', '\u0302')] ?? value('m:chr', '')) + '{' + mathShape(held) + '}';
-      case 'm:bar': case 'm:groupChr': return '\\' + value('m:chr', name) + value('m:pos', '') + '{' + mathShape(held) + '}';
-      case 'm:nary': return value('m:chr', '∫') + mathShape(held);
+      case 'm:sSub': case 'm:sSup': case 'm:sSubSup': case 'm:sPre': return part(name, one('m:e'), one('m:sub'), one('m:sup'));
+      // One of nothing is what it writes for \lim alone
+      case 'm:limLow': case 'm:limUpp': return one('m:lim') ? part(name, one('m:e'), one('m:lim')) : one('m:e');
+      case 'm:rad': return part(name, one('m:deg'), one('m:e'));
+      case 'm:acc': return part(name + (ACCENTS[value('m:chr', '\u0302')] ?? value('m:chr', '')), one('m:e'));
+      case 'm:bar': case 'm:groupChr': return part(name + value('m:chr', '') + value('m:pos', ''), one('m:e'));
+      case 'm:nary': return part(value('m:chr', '∫'), one('m:sub'), one('m:sup')) + one('m:e');
       case 'm:d': return value('m:begChr', '(') + parts('m:e').join(value('m:sepChr', '|')) + value('m:endChr', ')');
-      case 'm:mr': return '(' + parts('m:e').join(',') + ')';
-      case 'm:eqArr': return parts('m:e').map(row => '(' + row + ')').join('');
+      case 'm:mr': return part('row', ...parts('m:e'));
+      case 'm:eqArr': return parts('m:e').map(row => part('line', row)).join('');
       case 'm:f': {
         // One with no bar has its lines, as an array has, and one on the line is text
         const [above] = parts('m:num'), [below] = parts('m:den'), kind = value('m:type', 'bar');
-        return kind === 'noBar' ? '(' + above + ')(' + below + ')' : kind === 'lin' ? above + '/' + below : '{' + above + '}/{' + below + '}';
+        return kind === 'noBar' ? part('line', above) + part('line', below) : kind === 'lin' ? above + '/' + below : part(name + kind, above, below);
       }
       default: return name.endsWith('Pr') ? '' : mathShape(held);
     }
@@ -141,35 +152,31 @@ function mathShape(nodes: XmlNode[]): string {
 /** Whether `node` is a bookmark's or an empty run */
 const holdsNothing = (node: XmlNode): boolean => node['w:bookmarkStart'] !== undefined || node['w:bookmarkEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).every(child => child['w:rPr'] !== undefined);
 
-const MARK = /^_Md[A-Za-z]+\d*_(\d+)$/;
+const MARK = /^_Md([A-Za-z]+)\d*_(\d+)$/;
+const isCommentEnd = (node: XmlNode): boolean => node['w:commentRangeEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined);
 /** `siblings` with the marks at one place in the order export wrote them,
  *  which each has the number of, and after the end of a comment there, which
  *  LibreOffice puts them before, but for a paragraph's own */
 function withMarksInOrder(siblings: XmlNode[]): XmlNode[] {
   const out: XmlNode[] = [];
-  let marks: Array<{ name: string; number: number; start: XmlNode; end: XmlNode }> = [];
-  const isCommentEnd = (node: XmlNode) => node['w:commentRangeEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined);
-  const write = (isFirst = (_mark: { name: string }) => true) => {
-    const [first, rest] = [marks.filter(isFirst), marks.filter(mark => !isFirst(mark))];
-    for (const { start, end } of first.sort((a, b) => a.number - b.number)) out.push(start, end);
-    marks = rest;
-  };
+  type Mark = { number: number; start: XmlNode; end: XmlNode };
+  let own: Mark[] = [], others: Mark[] = [];
+  const write = (marks: Mark[]) => { for (const { start, end } of marks.sort((a, b) => a.number - b.number)) out.push(start, end); };
   const ends = new Map<string, XmlNode>();
   for (const node of siblings) if (node['w:bookmarkEnd'] !== undefined) ends.set(attributeOf(node, 'id'), node);
   const written = new Set<XmlNode>();
   for (const node of siblings) {
-    const name = node['w:bookmarkStart'] === undefined ? '' : attributeOf(node, 'name'), end = MARK.test(name) ? ends.get(attributeOf(node, 'id')) : undefined;
+    const mark = node['w:bookmarkStart'] === undefined ? null : MARK.exec(attributeOf(node, 'name')), end = mark ? ends.get(attributeOf(node, 'id')) : undefined;
     if (end) {
       written.add(end);
-      marks.push({ name, number: Number(MARK.exec(name)![1]), start: node, end });
-    } else if (written.has(node)) continue;
-    else {
-      if (isCommentEnd(node)) write(mark => /^_Md(?:Layout|Row|Cell)/.test(mark.name));
-      else if (!holdsNothing(node)) write();
+      (/^(?:Layout|Row|Cell)$/.test(mark![1]) ? own : others).push({ number: Number(mark![2]), start: node, end });
+    } else if (!written.has(node)) {
+      if (isCommentEnd(node)) [own] = [[], write(own)];
+      else if (!holdsNothing(node)) [own, others] = [[], [], write([...own, ...others])];
       out.push(node);
     }
   }
-  write();
+  write([...own, ...others]);
   return out;
 }
 
@@ -200,25 +207,39 @@ function restoreEquations(siblings: XmlNode[], exported: ExportedEquation): void
 /** The equation export wrote after the mark of this name */
 export type ExportedEquation = (mark: string) => XmlNode | undefined;
 
-/** Puts each equation of `siblings` between two parts of one tracked change
- *  in it, as LibreOffice has none on an equation. One at the change's start
- *  or end isn't known to have been in it. */
+/** The name of the mark before an equation in a tracked change */
+export const trackedMarkName = (isDeleted: boolean, mark: number): string => (isDeleted ? '_MdDeleted_' : '_MdAdded_') + mark;
+
+/** Puts each equation of `siblings` that export wrote in a tracked change
+ *  back in it, as LibreOffice has none on an equation, where the change is
+ *  still beside it. One alone in its change says nothing of whether someone
+ *  accepted that. */
 function trackEquations(siblings: XmlNode[]): void {
-  let before: { name: string; attributes: XmlNode[':@'] } | undefined, between: XmlNode[] = [];
+  const changes = new Map<XmlNode, 'w:ins' | 'w:del'>();
+  let mark: 'w:ins' | 'w:del' | undefined;
   for (const node of siblings) {
-    const name = ['w:ins', 'w:del'].find(change => node[change] !== undefined), attributes = node[':@'];
-    if (name !== undefined) {
-      if (before?.name === name && ['@_w:author', '@_w:date'].every(credit => before!.attributes?.[credit] === attributes?.[credit])) {
-        for (const equation of between) {
-          const kind = equation['m:oMath'] === undefined ? 'm:oMathPara' : 'm:oMath', held = { ...equation };
-          delete equation[kind];
-          equation[name] = [held];
-          equation[':@'] = { ...attributes };
-        }
+    const [, kind] = MARK.exec(node['w:bookmarkStart'] === undefined ? '' : attributeOf(node, 'name')) ?? [];
+    if (kind === 'Added' || kind === 'Deleted') mark = kind === 'Added' ? 'w:ins' : 'w:del';
+    else if (!holdsNothing(node)) {
+      if (mark && (node['m:oMath'] !== undefined || node['m:oMathPara'] !== undefined)) changes.set(node, mark);
+      mark = undefined;
+    }
+  }
+  if (changes.size === 0) return;
+  // From the change before each, then from the one after it
+  for (const nodes of [siblings, [...siblings].reverse()]) {
+    let beside: XmlNode | undefined;
+    for (const node of nodes) {
+      const change = changes.get(node);
+      if (change && beside?.[change] !== undefined) {
+        const held = { ...node };
+        for (const key of Object.keys(node)) delete node[key];
+        Object.assign(node, { [change]: [held], ':@': { ...beside[':@'] } });
+        changes.delete(node);
       }
-      [before, between] = [{ name, attributes }, []];
-    } else if (node['m:oMath'] !== undefined || node['m:oMathPara'] !== undefined) between.push(node);
-    else if (!holdsNothing(node)) before = undefined;
+      if (node['w:ins'] !== undefined || node['w:del'] !== undefined) beside = node;
+      else if (!holdsNothing(node) && !isCommentEnd(node) && node['w:commentRangeStart'] === undefined) beside = undefined;
+    }
   }
 }
 
@@ -278,33 +299,59 @@ export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: 
   return nodes;
 }
 
-const ANY_FOLDER = 'https://paper.invalid/1/2/3/4/5/6/7/8/';
-/** An address with its forms LibreOffice doesn't tell apart as one: with a /
- *  after a site alone or not, a character or its escape, and a path through
- *  . and .. */
-function plainAddress(address: string): string {
-  let whole = address;
-  try { whole = new URL(address, ANY_FOLDER).href; } catch { /* as it is */ }
-  return withoutEscapes(whole);
+const escapesOf = (text: string): string => Array.from(new TextEncoder().encode(text), byte => '%' + byte.toString(16).toUpperCase().padStart(2, '0')).join('');
+/** `text` of an address with what an address can't hold escaped */
+const escaped = (text: string): string => text.replace(/[\s"<>[\\\]^`{|}]/g, escapesOf).replace(/%(?![\dA-Fa-f]{2})/g, '%25');
+/** The same with its escapes in capitals, but a letter other than
+ *  English's as itself */
+const withLetters = (text: string): string => escaped(text).replace(/(?:%[C-Fc-f][\dA-Fa-f](?:%[89ABab][\dA-Fa-f])+)|%[\dA-Fa-f]{2}/g, escapes => {
+  try { return escapes.length > 3 ? decodeURIComponent(escapes) : escapes.toUpperCase(); } catch { return escapes.toUpperCase(); }
+});
+
+/** A path without the . and .. in it that others before them take in */
+function withoutDots(path: string): string {
+  const out: string[] = [], parts = path.split('/');
+  parts.forEach((part, k) => {
+    const isAway = part === '..' && out.length > 0 && out[out.length - 1] !== '..', isRoot = isAway && out.length === 1 && out[0] === '';
+    if (part !== '.' && !isAway) out.push(part);
+    else {
+      if (isAway && !isRoot) out.pop();
+      if (k === parts.length - 1) out.push('');
+    }
+  });
+  return out.join('/');
 }
-const withoutEscapes = (address: string): string => address.replace(/(?:%[\dA-Fa-f]{2})+/g, escapes => { try { return decodeURIComponent(escapes); } catch { return escapes; } });
 
-// The most characters of a heading's #address LibreOffice keeps
-const LONGEST_PLACE = 40;
+// The most characters of the name of a bookmark, which it takes a #heading for
+const LONGEST_NAME = 40;
 
-/** Whether `address` is `written`, as LibreOffice can write it, which has
- *  only the start of a long #heading, and one with other letters than
- *  English's escaped twice, and a path from the disk's root from the file's
- *  folder */
-export const isSameAddress = (address: string, written: string): boolean => address === written || plainAddress(address) === plainAddress(written)
-  || written[0] === '#' && (address === written.slice(0, LONGEST_PLACE + 1).replace(/%[\dA-F]{2}/gi, '_') || withoutEscapes(withoutEscapes(address)) === withoutEscapes(written))
+/** A link's address as LibreOffice writes it, but for one from the disk's
+ *  root, which it writes from the file's folder. It tells what no two
+ *  addresses share but where it writes both the same, so that a link
+ *  someone changed isn't taken for the paper's. */
+function savedAddress(address: string): string {
+  const at = address.indexOf('#'), whole = at === -1 ? address : address.slice(0, at), place = at === -1 ? '' : address.slice(at + 1);
+  if (at === 0) {
+    const name = place.replace(/%20|\s/g, '_').replace(/%(?:22|7[BCD])/gi, decodeURIComponent);
+    return '#' + name.replace(/%/g, '%25').replace(/[:/?]/g, escapesOf).slice(0, LONGEST_NAME);
+  }
+  const end = place && '#' + escaped(place);
+  const web = /^(https?|ftp):\/\/([^/?]*)([^?]*)(\?[^]*)?$/i.exec(whole);
+  if (web) {
+    const [, scheme, site, path, query = ''] = web;
+    let host = site;
+    if (/[^\x21-\x7e]/.test(site)) try { host = new URL('https://' + site).host; } catch { /* as it is */ }
+    return scheme.toLowerCase() + '://' + host + withLetters(withoutDots(path || '/')) + withLetters(query) + end;
+  }
+  if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(whole)) return whole + end;
+  const path = withoutDots(whole), first = /^[^/]*/.exec(path)![0];
+  return (/[?;%]/.test(escaped(first)) ? './' : '') + withLetters(path).replace(/[?;]/g, escapesOf) + (/(?:^|\/)\.\.$/.test(path) ? '/' : '') + end;
+}
+
+/** Whether `address` is how LibreOffice writes the paper's, `written` */
+export const isSavedAddress = (address: string, written: string): boolean => address === written || address === savedAddress(written)
   || /^\/[^/]/.test(written) && /^(?:\.\.\/)+/.test(address) && address.replace(/^(?:\.\.\/)+/, '/') === written;
 
 /** Whether LibreOffice writes `address` as it is. A mark says how the paper
  *  writes one it doesn't. */
-export function keepsAddress(address: string): boolean {
-  const [, scheme = '', rest] = /^([A-Za-z][A-Za-z\d+.-]*:)?([^]*)$/.exec(address)!;
-  if (/[\s"<>[\\\]^`{|}]|%(?![2-7][\dA-F])/.test(address) || scheme !== scheme.toLowerCase()) return false;
-  if (/^(?:https?|ftp):$/.test(scheme)) return /^\/\/[^/?#A-Z\u0080-\uFFFF]+\/(?!(?:[^?#]*\/)?\.{1,2}(?:[/?#]|$))/.test(rest);
-  return !!scheme || rest.startsWith('#') ? !/%/.test(rest) && (!!scheme || rest.length <= LONGEST_PLACE + 1 && !/[^\x21-\x7e]/.test(rest)) : !/^\.?\/|\?|%|[^./]\/\.\.?(?:\/|$)|^\.\.?$/.test(rest);
-}
+export const keepsAddress = (address: string): boolean => address[0] !== '/' && savedAddress(address) === address;

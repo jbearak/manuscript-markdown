@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import { commentPrint, exportedCommentIds } from './block-layout';
-import { isLibreOffice, isSameAddress, keepsAddress } from './libreoffice';
+import { isLibreOffice, isSavedAddress, keepsAddress } from './libreoffice';
 import { changedFiles } from '../test/round-trip';
 
 // A paper with each thing LibreOffice writes otherwise, as export wrote it
@@ -63,27 +63,60 @@ describe('a paper LibreOffice saved', () => {
   });
 });
 
-// Addresses, each as LibreOffice wrote it
+// Links' addresses in a Word file, each with what LibreOffice wrote for it
 const ADDRESSES: Array<[address: string, saved: string]> = [
-  ['https://e.org', 'https://e.org/'], ['https://e.org/', 'https://e.org/'], ['https://e.org?q=1', 'https://e.org/?q=1'], ['https://e.org#x', 'https://e.org/#x'],
-  ['https://e.org/a b', 'https://e.org/a%20b'], ['https://e.org/a%20b', 'https://e.org/a%20b'], ['https://e.org/%C3%A9', 'https://e.org/é'], ['https://e.org/é', 'https://e.org/é'],
-  ['https://é.org/a', 'https://xn--9ca.org/a'], ['HTTPS://e.org/a', 'https://e.org/a'], ['http://e.org:80', 'http://e.org:80/'], ['ftp://e.org', 'ftp://e.org/'],
-  ['https://doi.org/10.1002/(SICI)1097<1::AID>3.0.CO;2-A', 'https://doi.org/10.1002/(SICI)1097%3C1::AID%3E3.0.CO;2-A'], ['https://e.org/a|b', 'https://e.org/a%7Cb'], ['https://e.org/{x}', 'https://e.org/%7Bx%7D'],
-  ['https://e.org/a%2fb', 'https://e.org/a%2Fb'], ['https://e.org/a%2Fb', 'https://e.org/a%2Fb'], ['https://e.org/a/./b', 'https://e.org/a/b'], ['https://e.org/a/../b', 'https://e.org/b'], ['https://e.org/a//b', 'https://e.org/a//b'],
-  ['https://e.org/a?b=c&d=e', 'https://e.org/a?b=c&d=e'], ['https://e.org/a~b', 'https://e.org/a~b'], ['https://user@e.org/a', 'https://user@e.org/a'], ['mailto:a@b.org', 'mailto:a@b.org'],
-  ['a.md', 'a.md'], ['./a.md', 'a.md'], ['../a.md', '../a.md'], ['a/../b.md', 'b.md'], ['a.md#x', 'a.md#x'], ['a.xlsx?raw=1', './a.xlsx%3Fraw=1'], ['a%2Cb.md', './a%2Cb.md'], ['a,b.md', 'a,b.md'], ['a b.md', './a%20b.md'], ['docs/', 'docs/'], ['..', '../'],
-  ['/abs/p.md', '../../../abs/p.md'], ['#x', '#x'], ['#a%20b', '#a_b'], ['#résumé', '#r%25C3%25A9sum%25C3%25A9'], ['#audit-of-the-working-draft-december-15-2026', '#audit-of-the-working-draft-december-15-2'],
+  ['https://e.org', 'https://e.org/'], ['https://e.org/', 'https://e.org/'], ['http://E.org/A', 'http://E.org/A'], ['https://e.org?q=1', 'https://e.org/?q=1'], ['https://e.org#x', 'https://e.org/#x'],
+  ['https://e.org/a%20b', 'https://e.org/a%20b'], ['https://e.org/%C3%A9', 'https://e.org/é'], ['https://xn--9ca.org/a', 'https://xn--9ca.org/a'], ['a.md', 'a.md'], ['./a.md', 'a.md'],
+  ['../a.md', '../a.md'], ['a/../b.md', 'b.md'], ['a.xlsx?raw=1', './a.xlsx%3Fraw=1'], ['a.md#x', 'a.md#x'], ['#x', '#x'], ['#a%20b', '#a_b'], ['a%2Cb.md', './a%2Cb.md'], ['a,b.md', 'a,b.md'],
+  ['a(b).md', 'a(b).md'], ['a%20b.md', './a%20b.md'], ['mailto:a@b.org', 'mailto:a@b.org'], ['a@b.org', 'a@b.org'], ['ftp://e.org', 'ftp://e.org/'], ['C:/a/b.md', 'C:/a/b.md'],
+  ['doi:10.1/x', 'doi:10.1/x'], ['https://doi.org/10.1002/(SICI)1097%3C1::AID%3E3.0.CO;2-A', 'https://doi.org/10.1002/(SICI)1097%3C1::AID%3E3.0.CO;2-A'],
+  ['https://e.org/a?b=c&d=e', 'https://e.org/a?b=c&d=e'], ['https://e.org/a%7Cb', 'https://e.org/a%7Cb'], ['https://e.org/a~b', 'https://e.org/a~b'], ['https://e.org/%7Eb', 'https://e.org/%7Eb'],
+  ['https://e.org:443/a', 'https://e.org:443/a'], ['http://e.org:80', 'http://e.org:80/'], ['https://e.org/a%2fb', 'https://e.org/a%2Fb'], ['https://e.org/%25zz', 'https://e.org/%25zz'],
+  ['https://e.org/it\'s', 'https://e.org/it\'s'], ['https://e.org/%22q%22', 'https://e.org/%22q%22'], ['https://e.org/%5Bx%5D', 'https://e.org/%5Bx%5D'],
+  ['https://e.org/%7Bx%7D', 'https://e.org/%7Bx%7D'], ['https://e.org/%5Ex', 'https://e.org/%5Ex'], ['https://e.org/%60x', 'https://e.org/%60x'], ['x.pdf#page=2', 'x.pdf#page=2'],
+  ['https://e.org/a//b', 'https://e.org/a//b'], ['https://e.org/a/./b', 'https://e.org/a/b'], ['https://e.org/a/../b', 'https://e.org/b'], ['vscode://x/y', 'vscode://x/y'], ['command:x', 'command:x'],
+  ['https://e.org/a%5Cb', 'https://e.org/a%5Cb'], ['docs/', 'docs/'], ['..', '../'], ['../', '../'], ['https://user@e.org/a', 'https://user@e.org/a'],
+  ['https://e.org/a#b%20c', 'https://e.org/a#b%20c'], ['HTTPS://e.org/a', 'https://e.org/a'], ['www.e.org', 'www.e.org'], ['tel:+1', 'tel:+1'], ['a:b.md', 'a:b.md'],
+  ['https://e.org/a%23b', 'https://e.org/a%23b'], ['https://e.org/a%26b', 'https://e.org/a%26b'], ['https://e.org/a%3Fb', 'https://e.org/a%3Fb'],
+  ['https://e.org/a%20b?c=%2F', 'https://e.org/a%20b?c=%2F'], ['https://e.org/a?q=a%20b', 'https://e.org/a?q=a%20b'], ['https://e.org/a?q=%C3%A9', 'https://e.org/a?q=é'],
+  ['https://e.org/a?q=%c3%a9', 'https://e.org/a?q=é'], ['https://e.org/a#%C3%A9', 'https://e.org/a#%C3%A9'], ['https://e.org/%E2%80%93x', 'https://e.org/–x'],
+  ['https://e.org/%ff', 'https://e.org/%FF'], ['https://e.org/a%C3', 'https://e.org/a%C3'], ['https://e.org/a;b', 'https://e.org/a;b'], ['https://e.org/(a)', 'https://e.org/(a)'],
+  ['https://e.org/a,b', 'https://e.org/a,b'], ['https://e.org/$a', 'https://e.org/$a'], ['https://e.org/a!b*c', 'https://e.org/a!b*c'], ['https://e.org/a=b', 'https://e.org/a=b'],
+  ['https://E.ORG:8080/a', 'https://E.ORG:8080/a'], ['https://e.org/A/B', 'https://e.org/A/B'], ['https://e.org/a/', 'https://e.org/a/'], ['https://e.org/a/..', 'https://e.org/'],
+  ['https://e.org/a/.', 'https://e.org/a/'], ['https://e.org/../a', 'https://e.org/a'], ['https://e.org/a/b/../../c', 'https://e.org/c'], ['https://e.org//a', 'https://e.org//a'],
+  ['https://www.jstor.org/stable/10.2307/1973', 'https://www.jstor.org/stable/10.2307/1973'], ['https://e.org/a?', 'https://e.org/a?'], ['https://e.org/a#', 'https://e.org/a'],
+  ['https://e.org/?', 'https://e.org/?'], ['https://e.org/a?b#c?d', 'https://e.org/a?b#c?d'], ['https://e.org/a?b=c%20d', 'https://e.org/a?b=c%20d'],
+  ['https://e.org/a?b=c%7Cd', 'https://e.org/a?b=c%7Cd'], ['https://e.org/a?b=%5Bc%5D', 'https://e.org/a?b=%5Bc%5D'], ['https://e.org/a_b_c', 'https://e.org/a_b_c'],
+  ['https://e.org/a%5Fb', 'https://e.org/a%5Fb'], ['https://e.org/%41', 'https://e.org/%41'], ['https://e.org/a%2Eb', 'https://e.org/a%2Eb'], ['https://e.org/%E6%97%A5%E6%9C%AC', 'https://e.org/日本'],
+  ['https://e.org/%E6%97%A5', 'https://e.org/日'], ['a%23b.md', './a%23b.md'], ['a&b.md', 'a&b.md'], ['a+b.md', 'a+b.md'], ['a=b.md', 'a=b.md'], ['a;b.md', './a%3Bb.md'], ['%C3%A9.md', './é.md'],
+  ['a/b%20c/d.md', 'a/b%20c/d.md'], ['a/b.md?x', 'a/b.md%3Fx'], ['../a%20b.md', '../a%20b.md'], ['../a%2Cb.md', '../a%2Cb.md'], ['../../a.md', '../../a.md'], ['a/./b.md', 'a/b.md'],
+  ['a//b.md', 'a//b.md'], ['a/', 'a/'], ['a/b/../c.md', 'a/c.md'], ['a.md#b%20c', 'a.md#b%20c'], ['a.md#%C3%A9', 'a.md#%C3%A9'], ['a.md#a%20b', 'a.md#a%20b'], ['a%20b.md#c', './a%20b.md#c'],
+  ['a%5Bb%5D.md', './a%5Bb%5D.md'], ['a%7Bb%7D.md', './a%7Bb%7D.md'], ['a\'b.md', 'a\'b.md'], ['a%7Cb.md', './a%7Cb.md'], ['a%5Eb.md', './a%5Eb.md'], ['A/B.md', 'A/B.md'], ['a.md#', 'a.md'],
+  ['a~b.md', 'a~b.md'], ['a@b.md', 'a@b.md'], ['a!b.md', 'a!b.md'], ['(a).md', '(a).md'], ['a$b.md', 'a$b.md'], ['a*b.md', 'a*b.md'], ['#a_b', '#a_b'], ['#a-b', '#a-b'], ['#a.b', '#a.b'],
+  ['#A', '#A'], ['#a,b', '#a,b'], ['#a(b)', '#a(b)'], ['#a:b', '#a%3Ab'], ['#a/b', '#a%2Fb'], ['#a?b', '#a%3Fb'], ['#a&b', '#a&b'], ['#a+b', '#a+b'], ['#%C3%A9', '#%25C3%25A9'],
+  ['#a%2Cb', '#a%252Cb'], ['#abcdefghijabcdefghijabcdefghijabcdefghi%C3%A9-and-more', '#abcdefghijabcdefghijabcdefghijabcdefghi%'], ['#a%2Fb', '#a%252Fb'],
+  ['#%E6%97%A5%E6%9C%AC', '#%25E6%2597%25A5%25E6%259C%25AC'], ['#r%C3%A9sum%C3%A9-of-the-things-we-did-in-the-year-2026', '#r%25C3%25A9sum%25C3%25A9-of-the-things-w'], ['#a%20b%20c', '#a_b_c'],
+  ['#a%25zz', '#a%2525zz'], ['#_Toc1', '#_Toc1'], ['#-', '#-'], ['#1', '#1'], ['#a%22b', '#a"b'], ['#a\'b', '#a\'b'], ['#a%7Cb', '#a|b'], ['#a%5Bb%5D', '#a%255Bb%255D'], ['#a%7Bb%7D', '#a{b}'],
+  ['#a%25b', '#a%2525b'],
 ];
 
 describe('addresses LibreOffice writes otherwise', () => {
-  test.each(ADDRESSES)('%s', (address, saved) => {
-    expect(isSameAddress(saved, address)).toBe(true);
-    // A mark says how the paper has it wherever that isn't as saved
-    if (address !== saved) expect(keepsAddress(address)).toBe(false);
+  test('are the paper\'s, and one that has no mark is as it was', () => {
+    expect(ADDRESSES.filter(([address, saved]) => !isSavedAddress(saved, address))).toEqual([]);
+    expect(ADDRESSES.filter(([address, saved]) => keepsAddress(address) !== (address === saved))).toEqual([]);
   });
 
-  test.each([['https://e.org/a', 'https://e.org/b'], ['https://e.org', 'https://e.org/a'], ['https://e.org/a', 'http://e.org/a'], ['a.md', 'b.md'], ['../a.md', 'a.md'], ['#x', '#y'], ['/abs/p.md', '../../q.md'], ['https://e.org/A', 'https://e.org/a'], ['a.md#x', 'a.md']])('%s is not %s', (one, other) => {
-    expect(isSameAddress(one, other)).toBe(false);
+  test('are the paper\'s where it writes the path from the disk\'s root from the file\'s folder', () => {
+    expect(isSavedAddress('../../../abs/p.md', '/abs/p.md')).toBe(true);
+    expect(keepsAddress('/abs/p.md')).toBe(false);
+  });
+
+  // As someone changed the link
+  test.each([
+    ['https://e.org/a/b', 'https://e.org/a%2Fb'], ['https://e.org/a?b', 'https://e.org/a%3Fb'], ['https://e.org/a#b', 'https://e.org/a%23b'], ['https://e.org/a&b', 'https://e.org/a%26b'], ['https://e.org/a/b', 'https://e.org/a%2fb'],
+    ['https://e.org/b', 'https://e.org/a'], ['https://e.org/a', 'https://e.org'], ['http://e.org/a', 'https://e.org/a'], ['https://e.org/a', 'https://e.org/A'], ['b.md', 'a.md'], ['a.md', '../a.md'], ['#y', '#x'], ['a.md', 'a.md#x'], ['../../q.md', '/abs/p.md'],
+  ])('%s is not %s', (address, written) => {
+    expect(isSavedAddress(address, written)).toBe(false);
   });
 
   test('those of most links need no mark', () => {
@@ -91,11 +124,66 @@ describe('addresses LibreOffice writes otherwise', () => {
   });
 });
 
+/** `markdown` in Word, with a part of its file edited, as if LibreOffice had
+ *  saved it, and back */
+async function throughLibreOffice(markdown: string, edit: (xml: string) => string = xml => xml, application = 'LibreOffice/26.8'): Promise<string> {
+  const zip = await JSZip.loadAsync((await convertMdToDocx(markdown, { authorName: 'Ann' })).docx);
+  zip.file('docProps/app.xml', '<Properties><Application>' + application + '</Application></Properties>');
+  zip.file('word/document.xml', edit(await zip.file('word/document.xml')!.async('string')));
+  return (await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown;
+}
+// As LibreOffice has none of the tracked changes an equation is in
+const withoutChangesOfEquations = (xml: string) => xml.replace(/<w:(ins|del)( [^>]*)>((?:(?!<\/w:\1>).)*<m:oMath>.*?)<\/w:\1>/gs, (_, tag: string, credit: string, held: string) =>
+  held.split(/((?:<w:bookmark[^>]*>)*<m:oMath>.*?<\/m:oMath>)/s).map(part => part && (part.includes('<m:oMath>') ? part : '<w:' + tag + credit + '>' + part + '</w:' + tag + '>')).join(''));
+
+describe('an edit in a file LibreOffice saved stays', () => {
+  test.each([
+    ['another letter', '$\\ell$', 'ℓ', 'l', '$l$'],
+    ['another form of phi', '$\\phi$', 'ϕ', 'φ', '$\\varphi$'],
+    ['another form of epsilon', '$\\epsilon$', 'ϵ', 'ε', '$\\varepsilon$'],
+    ['text over a letter, not under it', '$\\underset{a}{x}$', /limLow/g, 'limUpp', '$\\overset{a}{x}$'],
+    ['text under a letter, not a subscript', '$x_a$', /<(\/?)m:sSub>(.*?)(?=<)|<(\/?)m:sub>/g, (_: string, end?: string, held?: string, lim?: string) => end === undefined ? '<' + lim + 'm:lim>' : '<' + end + 'm:limLow>' + held, '$\\underset{a}{x}$'],
+    ['a space in text', '$\\text{foreach} x$', 'foreach', 'for each', '$\\text{for each} x$'],
+    ['more under an exponent', '$a+b^2$', /(<m:r><m:t>a<\/m:t><\/m:r><m:r><m:t>\+<\/m:t><\/m:r>)<m:sSup><m:e>/, '<m:sSup><m:e>$1', '${a+b}^2$'],
+    ['a sign in a formula', '$a=b$', /<m:t>=</, '<m:t>≠<', '$a\\neq b$'],
+  ])('%s', async (_name, markdown, from, to, expected) => {
+    expect(await throughLibreOffice(markdown + '\n')).toBe(markdown + '\n');
+    expect(await throughLibreOffice(markdown + '\n', xml => { const now = xml.replace(from, to as string); expect(now).not.toBe(xml); return now; })).toBe(expected + '\n');
+  });
+});
+
+describe('an equation LibreOffice took out of a tracked change', () => {
+  test.each([
+    ['is in the one it was in', 'A {++one $x$ two++} b.\n'], ['at its start', 'A {++$x$ two++} b.\n'], ['at its end', 'A {--one $x$--} b.\n'], ['with another beside it', 'A {++one $x$$y$++} b.\n'],
+    ['is in neither beside it, where it was in none', 'A {--big --}$x${-- here--} b.\n'], ['nor in additions', 'A {++big ++}$x${++ here++} b.\n'], ['is in that of its kind', 'A {--one--}{++$x$ two++} b.\n'],
+  ])('%s', async (_name, markdown) => {
+    expect(await throughLibreOffice(markdown, withoutChangesOfEquations)).toBe(markdown);
+  });
+
+  test('stays out once someone accepts the change', async () => {
+    expect(await throughLibreOffice('A {++one $x$ two++} b.\n', xml => xml.replace(/<\/?w:ins\b[^>]*>/g, ''))).toBe('A one $x$ two b.\n');
+  });
+});
+
+test('code in a link is code, where the paper has code unshaded', async () => {
+  const markdown = '---\ncode-background-color: none\n---\n\nSee [the `x` file](https://e.org/a).\n';
+  expect(await throughLibreOffice(markdown, xml => xml.replace('<w:rStyle w:val="CodeChar"/>', '<w:rStyle w:val="Style3"/><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>'))).toBe(markdown);
+});
+
+test('a link changed in Word is the new one, in each form LibreOffice takes for the old', async () => {
+  for (const [markdown, target, expected] of [['[a](https://e.org "T")', 'https://e.org/', '[a](https://e.org/)'], ['[a](/docs/x.md)', '../docs/x.md', '[a](../docs/x.md)']]) {
+    const zip = await JSZip.loadAsync((await convertMdToDocx(markdown + '\n')).docx), path = 'word/_rels/document.xml.rels', rels = await zip.file(path)!.async('string');
+    zip.file(path, rels.replace(/(\/hyperlink" Target=")[^"]*/, '$1' + target));
+    expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(expected + '\n');
+  }
+});
+
 describe('comments without the IDs export gave their paragraphs', () => {
   const comment = (author: string, date: string, text: string, paraId?: string) => ({ author, date, text, paraId });
   const [one, two, three] = [comment('Ann', '2026-01-05T10:00:00Z', 'One.'), comment('Ann', '2026-01-05T10:00:00Z', 'Two.'), comment('Bo', '2026-01-06T10:00:00Z', 'One.')];
   const prints = { 10000000: commentPrint(one), 10000001: commentPrint(two), 10000002: commentPrint(three) };
-  const ids = (...comments: ReturnType<typeof comment>[]) => Object.fromEntries(exportedCommentIds(new Map(comments.map((each, k) => [String(k), each])), prints));
+  const idsIn = (keepsIds: boolean, comments: ReturnType<typeof comment>[]) => Object.fromEntries(exportedCommentIds(new Map(comments.map((each, k) => [String(k), each])), prints, keepsIds));
+  const ids = (...comments: ReturnType<typeof comment>[]) => idsIn(false, comments);
 
   test('are told apart by who wrote them, when, and their text', () => {
     expect(ids(three, two, one)).toEqual({ 0: '10000002', 1: '10000001', 2: '10000000' });
@@ -110,8 +198,11 @@ describe('comments without the IDs export gave their paragraphs', () => {
     expect(ids({ ...one, text: 'Another.' })).toEqual({});
   });
 
-  test('are by their ID where Word kept it, once their text is edited', () => {
-    expect(ids({ ...one, text: 'Another.', paraId: '10000000' })).toEqual({ 0: '10000000' });
+  test('are by their ID where Word kept it, whatever their text is now', () => {
+    expect(idsIn(true, [{ ...one, text: 'Another.', paraId: '10000000' }])).toEqual({ 0: '10000000' });
+    // The first with the text the second had
+    expect(idsIn(true, [{ ...one, text: 'Two.', paraId: '10000000' }, { ...two, text: 'Three.', paraId: '10000001' }])).toEqual({ 0: '10000000', 1: '10000001' });
+    expect(idsIn(true, [{ ...three, paraId: undefined }])).toEqual({ 0: '10000002' });
   });
 
   test('a new one is none of them', () => {
