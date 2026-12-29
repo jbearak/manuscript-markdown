@@ -21,7 +21,7 @@ import {
   zoteroStyleFullId,
 } from './converter';
 import { parseBibtex } from './bibtex-parser';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { styleMacroExpansion } from './citation-engine';

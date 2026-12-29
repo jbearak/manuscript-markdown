@@ -1,10 +1,6 @@
 import { describe, it, expect } from 'bun:test';
-import {
-  stylesXml,
-  convertMdToDocx,
-  parseMd,
-  customStyleId,
-} from './md-to-docx';
+import { stylesXml, parseMd, customStyleId } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { parseFrontmatter, serializeFrontmatter, type CustomStyleDef } from './frontmatter';
 import { convertDocx, extractDocumentContent } from './converter';
 import { styleFence } from './style-fence';
@@ -1138,7 +1134,7 @@ describe('Custom Styles — List items', () => {
     const md = twoStyles + '- a\n\n  <!-- style: box -->\n  p\n\n  - x\n\n    <!-- style: note -->\n    y\n    <!-- /style -->\n\n  q\n';
     const { docx, warnings } = await convertMdToDocx(md);
     expect(warnings).toEqual([
-      'List inside a style block in a list item exported without the style (not supported). Move the style block outside the list for round-trip fidelity.',
+      'List inside a style block in a list item exported without the style (not supported). Move the style block outside the list to have it in Word.',
       'Nested <!-- style: --> directives are not supported; outer style "box" closed implicitly.',
     ]);
     expect(await paragraphStyles(docx)).toEqual([':a', 'MsCustomBox:p', ':x', 'MsCustomNote:y', 'ManuscriptListContinuation:q']);
@@ -1317,7 +1313,7 @@ describe('Custom Styles — List items', () => {
     expect((await convertDocx((await convertMdToDocx(markdown)).docx)).markdown).toBe(markdown);
   });
 
-  const listInBlockWarning = 'List inside a style block in a list item exported without the style (not supported). Move the style block outside the list for round-trip fidelity.';
+  const listInBlockWarning = 'List inside a style block in a list item exported without the style (not supported). Move the style block outside the list to have it in Word.';
   const nestedWarning = 'Nested <!-- style: --> directives are not supported; outer style "box" closed implicitly.';
 
   it('keeps a sublist in a list item where a style block in the item that closes one at the top level opens before it', async () => {
@@ -1387,8 +1383,8 @@ describe('Custom Styles — List items', () => {
     const md = twoStyles + '<!-- style: box -->\nx\n\n> - a\n>\n>   <!-- style: note -->\n>   p\n>   <!-- /style -->\n\ny\n<!-- /style -->\n';
     const { docx, warnings } = await convertMdToDocx(md);
     expect(warnings).toEqual([
-      'HTML block inside list item dropped during conversion (not supported). Move the content outside the list for round-trip fidelity.',
-      'List inside blockquote exported as quote paragraphs (not supported). Move it outside the quote for round-trip fidelity.',
+      'HTML block inside list item dropped during conversion (not supported). Move the content outside the list to have it in Word.',
+      'List inside blockquote exported as quote paragraphs (not supported). Move it outside the quote to have it in Word.',
     ]);
     expect(await paragraphStyles(docx)).toEqual(['MsCustomBox:x', 'GitHubBlockquote:a', 'GitHubBlockquote:p', 'MsCustomBox:y']);
   });
@@ -1410,7 +1406,7 @@ describe('Custom Styles — List items', () => {
     // an opening fence, with the text in the style's name, and dropped the
     // text with only a warning that no style of that name was declared
     const { docx, warnings } = await convertMdToDocx(styled + '- a\n\n  <!-- style: box -->styled<!-- /style -->\n\n  plain\n');
-    expect(warnings).toEqual(['HTML block inside list item dropped during conversion (not supported). Move the content outside the list for round-trip fidelity.']);
+    expect(warnings).toEqual(['HTML block inside list item dropped during conversion (not supported). Move the content outside the list to have it in Word.']);
     expect(await paragraphStyles(docx)).toEqual([':a', 'ManuscriptListContinuation:plain']);
   });
 

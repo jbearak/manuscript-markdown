@@ -103,7 +103,7 @@ To count the whole paper, open `paper.md` and clear any selection. The status ba
 
 Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, each section goes back to the file it came from. Its own YAML comes back too: the Word file holds it, though Word doesn't show it.
 
-Choose **Replace** when VS Code asks, or pass `--force` to the CLI, to replace the parent and its sections with what the Word file has. The dialog names each section it replaces. Import reads only the Word file, so it doesn't keep edits you've made to these files since you exported. Commit them first, then compare the two versions in Git and bring back what you want to keep.
+Choose **Replace** when VS Code asks, or pass `--force` to the CLI, to replace the parent and its sections with what the Word file has. The dialog names each section it replaces. Import reads only the Word file, so it doesn't keep edits you've made to these files since you exported. Commit them first, then compare the two versions in Git and bring back what you want to keep. A section that nobody edited in Word [comes back exactly as it was](../converter.md#what-a-round-trip-changes), so Git shows nothing for it.
 
 To leave your sections as they are, import to another name, such as `returned.md`: rename the Word file or choose **New Name**, and in the CLI leave out `--force`. Beside an existing `intro.md`, import saves the reviewed introduction as `intro.imported.md` and points the new parent there.
 

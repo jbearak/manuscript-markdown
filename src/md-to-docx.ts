@@ -1,4 +1,5 @@
-import { revisionHeaderAt, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
+import { formatLocalIsoMinute } from './local-time';
+import { revisionHeaderAt, sameCredit, startsWithLiteralHeader, type RevisionMetadata } from './revision-metadata';
 import { CITATION_TEXT_WARNING, citationStyleName, citationTextBudget, createCitationEngineLocal, type CitationTextBudget } from './citation-engine';
 import { escapeXmlText, textElements, orderPPr, orderRPr, generateCitation, generateMathXml, generateTrackedMathXml, createCiteprocEngineLocal, createCiteprocEngineAsync, type CreateEngineResult, generateBibliographyXml, generateMissingKeysXml, HIDDEN_PARAGRAPH_PPR, citationItemDataBudget, CITATION_ITEM_DATA_WARNING, type CitationItemDataBudget, type CiteprocEngine } from './md-to-docx-citations';
 import { downloadStyle } from './csl-loader';
@@ -10,11 +11,11 @@ import { resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
 import type { SectionFolders } from './markdown-embed-paths';
 import { parseBibtex, BibtexEntry } from './bibtex-parser';
-import { parseFrontmatter, maskFrontmatter, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
+import { parseFrontmatter, maskFrontmatter, frontmatterAsWritten, frontmatterLayout, Frontmatter, type ColorScheme, type CustomStyleDef, expandColWidths, colWidthsToPct } from './frontmatter';
 import { formatTableNumbers, mayFormatTables } from './table-number-format';
 import { paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity, type TableIdentity, type TableNumberFormat } from './table-metadata';
 import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
-import { type ListMeta, type UnnumberedListParagraph, listPlacesOf, runContentShows, styleListMeta, ZoteroBiblData } from './converter';
+import { type ListMeta, type UnnumberedListParagraph, citationAsImported, equationReadsBack, linkTailAsImported, listPlacesOf, runContentShows, styleListMeta, trackedEquationMark, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
 import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from './mermaid/info';
@@ -22,7 +23,7 @@ import { mermaidRenderer } from './mermaid/load';
 import type { Scene } from './mermaid/scene';
 import { diagramFigure, diagramSize, sizedScale } from './mermaid/cell-options';
 import { diagramMetadata } from './mermaid/source';
-import { pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
+import { emuToPixels, pixelsToEmu, getImageContentType, readImageDimensions, computeMissingDimension, IMAGE_WARNINGS } from './image-utils';
 import { imageFileOf, readImageFile } from './paper-images';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, preprocessGridTables, preprocessGridTablesWithSourceMap } from './grid-table-preprocess';
 import { bibliographyHash, HAS_EMBED, preprocessEmbedsTracked, sectionMarker, type MarkdownEmbeds } from './embed-preprocess';
@@ -140,12 +141,15 @@ import { crossRefLabel, mayHoldCitation } from './citation-syntax';
 import { readValues, resolveValue, unreadValuesWarning, usesVar, VALUE_FIELD, type ValueSet } from './values';
 import { paperSections, sectionName } from './value-sections';
 import { type LineEdit, type LineMap, lineCount, linesAfterEdits, sameLines, throughLines, withEnd } from './line-map';
-import { normalizeNewlines } from './newlines';
+import { fileFormOf, normalizeNewlines } from './newlines';
 import { DOCUMENT_START, bodyClosingSectPrXml, exportRootStart, fencedBodySectPrXml, isLandscapeSectPr, nextPageSectPrXml, pageContentWidthPx, parseTemplateMargins, parseTemplatePgSz, sectPrPropertyIn, sectionBreakSectPrXml, sectionIsLandscape, textWidthTwips, wAttributeOf, withTemplateSectPrs, writableWidthTwips } from './md-to-docx-sections';
-import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, type FontOverrides, GITHUB_BLOCKQUOTE_BORDER_COLOR, GITHUB_BLOCKQUOTE_BORDER_SIZE, GITHUB_BLOCKQUOTE_BORDER_SPACE, GITHUB_BLOCKQUOTE_INDENT, MANUSCRIPT_STYLES, RAW_HTML_STYLE_ID, SINGLE_LINE_SPACING, applyAlertColorsToTemplate, applyLineSpacingToTemplate, codeFontName, customOwnStyle, customStyleId, ensureManuscriptStyles, extractNormalStyleSizeHp, holdsRawHtmlLineEnd, rawHtmlTextElements, resolveAtIndex, resolveFontOverrides, resolveLineSpacingTwips, stylesXml, tableFontOnRuns, tableRFonts, templateStyleIds, templateWithFontOverrides, withCaptionStyle, withStyleReferences, withStylesOnce, withTemplateStyleIds, withoutInheritedSizes } from './md-to-docx-styles';
+import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, fontKeyChangesNothing, type FontOverrides, GITHUB_BLOCKQUOTE_BORDER_COLOR, GITHUB_BLOCKQUOTE_BORDER_SIZE, GITHUB_BLOCKQUOTE_BORDER_SPACE, GITHUB_BLOCKQUOTE_INDENT, MANUSCRIPT_STYLES, RAW_HTML_STYLE_ID, SINGLE_LINE_SPACING, applyAlertColorsToTemplate, applyLineSpacingToTemplate, codeFontName, customOwnStyle, customStyleId, ensureManuscriptStyles, LINE_END_STYLE_ID, extractNormalStyleSizeHp, holdsRawHtmlLineEnd, rawHtmlTextElements, resolveAtIndex, resolveFontOverrides, resolveLineSpacingTwips, stylesXml, tableFontOnRuns, tableRFonts, templateStyleIds, templateWithFontOverrides, withCaptionStyle, withStyleReferences, withStylesOnce, withTemplateStyleIds, withoutInheritedSizes } from './md-to-docx-styles';
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
-import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
+import { showsInEmphasis } from './nested-emphasis';
+import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
+import { BARE_TARGET, namesByText } from './link-forms';
+import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
 export { parseTemplatePgSz } from './md-to-docx-sections';
@@ -517,6 +521,13 @@ async function extractTemplateParts(templateDocx: Uint8Array): Promise<TemplateP
 
 export interface MdToDocxOptions {
   bibtex?: string;
+  /** The paper's file as it is, with the line ends and the byte order mark
+   *  its text can lack, which import then gives it back with */
+  file?: string;
+  /** Whether Word gets the marks of how the paper is laid out, which import
+   *  gives it back by (see block-layout.ts), as it does unless this is
+   *  false. A file without them reads as one of Word's own does. */
+  keepLayout?: boolean;
   /** When a configured bibliography was missing, the fallback filename
    * read by the caller, or null when there was no fallback either. */
   bibliographyFallback?: string | null;
@@ -585,6 +596,8 @@ export interface DocxGenState {
   tablePaddingLeft?: { left: number };
   commentId: number;
   revisionDefaults?: Set<number>; // revision IDs whose author came from export alone
+  creditedChanges?: true; // whether the paper credits a change
+  creditedAsDefault?: true; // whether it credits one to that author, with no date
   comments: CommentEntry[];
   commentIdMap: Map<string, number>; // markdown ID -> OOXML numeric ID
   // While the body is written: the comments' bodies whose ranges it holds
@@ -594,6 +607,8 @@ export interface DocxGenState {
   // A range writes nothing without a body of its ID in the text or
   // its notes (see prescanCommentIds).
   commentBodiesById?: ReadonlyMap<string, MdRun>;
+  /** The IDs of the comments a range starts of, in the body or a note */
+  rangedComments?: ReadonlySet<string>;
   relationships: Map<string, string>; // URL -> rId
   nextRId: number;
   rIdOffset: number; // reserved rIds for fixed relationships (styles, numbering, comments, theme, settings)
@@ -696,6 +711,7 @@ export interface DocxGenState {
   sentinelGaps: Record<string, number>; // before-gap for landscape/portrait sentinels (e.g. "pc0" → blankLinesBefore for first portrait_close)
   styleBlockEdges: Record<string, number>; // the blocks Word can't give a style block's style at each block's edges (see styleBlock in generateDocumentXml)
   activeCustomStyle?: string; // currently active <!-- style: X --> block name
+  inDeletion?: boolean; // in a deletion's text that has comments
   customStyles?: Record<string, CustomStyleDef>; // declared styles for indent inheritance/overrides
   activeListStartOverrides: Map<number, number>; // ilvl → numId of the ordered list open at that level
   listItemNumbers?: (number | undefined)[]; // the number of the last item at each level of the open list, to its level, or undefined for a bullet
@@ -708,6 +724,7 @@ export interface DocxGenState {
   trackedNoteReference?: boolean;    // whether a note reference sits in a tracked change
   ownedNoteLabels?: Set<string>;     // note labels whose Word note reference has been written
   noteRevision?: 'addition';         // set while generating inserted content
+  layouts?: { document: NotedLayout; blocks: Map<string, number>; written: Map<string, number>; marks: number; definitions: ReadonlySet<string>; placeTexts: ReadonlyMap<string, string>; dates: Record<string, string> }; // how the paper lays out its blocks (see block-layout.ts)
   nextBookmarkId: number; // counter for unique bookmark IDs within footnotes/endnotes XML
   captions: CaptionOptions; // the words a caption shows and where it goes, from the frontmatter (see captions.ts)
   captionNumbering: CaptionNumbering;
@@ -810,6 +827,7 @@ interface CommentEntry {
   paraId: string;            // generated 8-hex-char ID
   parentParaId?: string;     // set for replies
   resolved?: true;           // its thread is marked resolved
+  layout?: CommentLayout;    // how the paper writes it (see DocumentLayout.comments)
 }
 
 // What a state's comments and replies' ranges hold, by id, kept by each
@@ -875,6 +893,17 @@ export function normalizeToUtcIso(dateStr: string, fallbackTz?: string): string 
   return dateStr;
 }
 
+/** The date of a comment or a change, `date`, as Word has it, noting it
+ *  where import would write it otherwise */
+function wordDate(date: string, state: DocxGenState): string {
+  const word = normalizeToUtcIso(date, state.timezone);
+  if (!word || !state.layouts) return word;
+  try {
+    if (formatLocalIsoMinute(word, state.timezone) !== date && !Object.hasOwn(state.layouts.dates, word)) state.layouts.dates[word] = date;
+  } catch { /* one Word gets as it is, and import too */ }
+  return word;
+}
+
 function stripMillis(iso: string): string {
   return iso.replace(/\.\d{3}Z$/, 'Z');
 }
@@ -892,12 +921,16 @@ function highlightRPr(run: MdRun): string {
   return run.highlight ? '<w:highlight w:val="' + (COLOR_TO_OOXML[run.highlightColor || 'yellow'] || 'yellow') + '"/>' : '';
 }
 
-export function generateRPr(run: MdRun, extraRPr?: string): string {
+/** A run's properties. A line end of the source, a space in Word, has a
+ *  style that says so where the Word file holds how the paper is laid out
+ *  (`marksLineEnds`). */
+export function generateRPr(run: MdRun, extraRPr?: string, marksLineEnds = false): string {
   const parts: string[] = [];
 
   if (run.code) parts.push('<w:rStyle w:val="CodeChar"/>');
   else if (holdsRawHtmlLineEnd(run)) parts.push('<w:rStyle w:val="' + RAW_HTML_STYLE_ID + '"/>');
-  if (run.bold) parts.push('<w:b/>');
+  else if (run.type === 'softbreak' && marksLineEnds) parts.push('<w:rStyle w:val="' + LINE_END_STYLE_ID + '"/>');
+  if (run.bold) parts.push(run.boldInHeader ? '<w:b/><w:bCs/>' : '<w:b/>');
   if (run.italic) parts.push('<w:i/>');
   if (run.strikethrough) parts.push('<w:strike/>');
   if (run.highlight) parts.push(highlightRPr(run));
@@ -948,7 +981,8 @@ function unembeddedImageSource(run: MdRun, state: DocxGenState, written = (text:
     warnUnembeddedImageSource(state);
     return '';
   }
-  const source = written(imageSourceText(run) ?? '');
+  // A reference whose definition import writes back too is as it is
+  const source = written((run.imageDefinition !== undefined && state.layouts?.definitions.has(run.imageDefinition) ? run.imageWritten : imageSourceText(run)) ?? '');
   if (source.length > state.unembeddedImageSourceLeft) {
     state.unembeddedImageSourceLeft = 0;
     warnUnembeddedImageSource(state);
@@ -1116,14 +1150,16 @@ function hasCommentRuns(runs: MdRun[] | undefined): boolean {
  * around its own deleted text, and a comment, range marker or body between
  * the deletions, so its reference isn't deleted text.
  * generateDeletedCriticContent skips comments, so a comment in a deletion or
- * a substitution's old text was lost.
+ * a substitution's old text was lost. Each deletion after the first goes on
+ * with it, as `begun` says.
  */
-function deletionWithComments(runs: MdRun[] | undefined, outer: MdRun, deletion: MdRun): MdRun[] {
+function deletionWithComments(runs: MdRun[] | undefined, outer: MdRun, deletion: MdRun, begun = { begun: false }): MdRun[] {
   const pieces: MdRun[] = [];
   let deleted: MdRun[] = [];
   const flush = () => {
     if (deleted.length === 0) return;
-    pieces.push({ ...deletion, type: 'critic_del', text: deleted.map(run => run.text).join(''), innerRuns: deleted, oldRuns: undefined, newRuns: undefined, newText: undefined });
+    pieces.push({ ...deletion, type: 'critic_del', text: deleted.map(run => run.text).join(''), innerRuns: deleted, oldRuns: undefined, newRuns: undefined, newText: undefined, ...begun.begun ? { goesOn: true } : {} });
+    begun.begun = true;
     deleted = [];
   };
   const formatted = formatCriticInnerRuns(runs, outer) ?? [];
@@ -1134,11 +1170,11 @@ function deletionWithComments(runs: MdRun[] | undefined, outer: MdRun, deletion:
       pieces.push(run);
     } else if (run.type === 'critic_highlight' && (formatted[i + 1]?.type === 'critic_comment' || hasCommentRuns(run.innerRuns))) {
       flush();
-      pieces.push({ ...run, innerRuns: deletionWithComments(run.innerRuns ?? [toTextRunFromInner(run)], run, deletion) });
+      pieces.push({ ...run, innerRuns: deletionWithComments(run.innerRuns ?? [toTextRunFromInner(run)], run, deletion, begun) });
     } else if (hasCommentRuns(run.innerRuns) || hasCommentRuns(run.oldRuns) || hasCommentRuns(run.newRuns)) {
       // A revision in a deletion is deleted with it, both sides of a substitution
       flush();
-      for (const side of [run.innerRuns, run.oldRuns, run.newRuns]) pushAll(pieces, deletionWithComments(side, run, deletion));
+      for (const side of [run.innerRuns, run.oldRuns, run.newRuns]) pushAll(pieces, deletionWithComments(side, run, deletion, begun));
     } else {
       // A break takes the formatting around it, as it would in `outer`, where
       // the deletion it goes in has only `deletion`'s
@@ -1169,9 +1205,9 @@ function generateDeletedCriticContent(
   // A link's runs, and its line breaks, go in one element, as generateRuns
   // writes a link, but for the next link to the same place, which starts
   // another; the element stays open while the link goes on
-  let link: { href: string; rId: string; xml: string } | undefined;
+  let link: { href: string; rId: string; xml: string; mark: string } | undefined;
   const close = () => {
-    if (link) xml += '<' + DELETED_LINK + ' rId="' + link.rId + '">' + link.xml + '</' + DELETED_LINK + '>';
+    if (link) xml += link.mark + '<' + DELETED_LINK + ' rId="' + link.rId + '">' + link.xml + '</' + DELETED_LINK + '>';
     link = undefined;
   };
   const emit = (runXml: string, run?: MdRun) => {
@@ -1182,14 +1218,14 @@ function generateDeletedCriticContent(
     }
     if (link?.href !== run.href || run.linkStart) {
       close();
-      link = { href: run.href, rId: hyperlinkRelationshipId(run.href, state), xml: '' };
+      link = { href: run.href, rId: hyperlinkRelationshipId(run.href, state), xml: '', mark: linkMark(run, state) };
     }
     link.xml += runXml;
   };
   for (const run of formattedRuns) {
     if (run.type === 'softbreak') {
       const merged = mergeRunFormatting(run, outer, forced);
-      const rPr = generateRPr(merged, tableRunRPr(state, merged));
+      const rPr = generateRPr({ ...merged, type: 'softbreak' }, tableRunRPr(state, merged), !!state.layouts);
       emit('<w:r>' + (rPr ? rPr : '') + delText(' ') + '</w:r>', run);
       continue;
     }
@@ -1200,7 +1236,7 @@ function generateDeletedCriticContent(
     }
     if (run.type === 'math') {
       // An inline equation in its link's element, as generateRuns writes it
-      emit(generateMathXml(run.text, !!run.display, warnings), run.display ? undefined : run);
+      emit(equationXml(run, state, warnings), run.display ? undefined : run);
       continue;
     }
     if (run.type === 'critic_add' || run.type === 'critic_del') {
@@ -1356,7 +1392,8 @@ function noteReferenceXml(run: MdRun, state: DocxGenState, revision?: 'addition'
     owned.add(label);
     (state.noteLandscape ??= new Map()).set(label, sectionIsLandscape(state));
     const tag = state.notesMode === 'endnotes' ? 'w:endnoteReference' : 'w:footnoteReference';
-    return '<w:r>' + rPr + '<' + tag + ' w:id="' + noteId + '"/></w:r>';
+    // With its label, as Word numbers its notes again once there's another
+    return writtenMark(JSON.stringify([label]), state) + '<w:r>' + rPr + '<' + tag + ' w:id="' + noteId + '"/></w:r>';
   }
   // Cross-reference field pointing to the bookmark around the note's self-ref mark
   state.footnoteCrossRefLabels.add(label);
@@ -1474,7 +1511,8 @@ function crossRefXml(run: MdRun, state: DocxGenState, rPr: string, deleted = fal
     return '<w:r>' + rPr + (deleted ? delText(run.text) : wt(run.text)) + '</w:r>';
   }
   const index = (state.crossRefs ??= []).push({ key: run.crossRef!.key, text: run.text, rPr, deleted }) - 1;
-  return CROSS_REF_MARK + index + '\x00' + refFieldXml('', '', run.text, rPr, deleted) + CROSS_REF_END;
+  // Import writes brackets only where the text around it needs them
+  return (run.crossRef!.form === 'bracket' ? writtenMark(JSON.stringify([run.text]), state) : '') + CROSS_REF_MARK + index + '\x00' + refFieldXml('', '', run.text, rPr, deleted) + CROSS_REF_END;
 }
 
 /** XML with each cross-reference's field, or its Markdown, in place of
@@ -1569,9 +1607,11 @@ function defaultRevisionAuthor(options?: MdToDocxOptions): string {
 function revisionAttributes(state: DocxGenState, metadata?: RevisionMetadata, options?: MdToDocxOptions): string {
   const id = state.commentId++;
   // A credit's date is in the paper's timezone, as a comment's is
-  const date = metadata?.date && normalizeToUtcIso(metadata.date, state.timezone);
+  const date = metadata?.date && wordDate(metadata.date, state);
   const author = metadata?.author || (date ? '' : defaultRevisionAuthor(options));
   if (!metadata?.author && !date) (state.revisionDefaults ??= new Set()).add(id);
+  else state.creditedChanges = true;
+  if (metadata?.author === defaultRevisionAuthor(options) && !date) state.creditedAsDefault = true;
   return ' w:id="' + id + '" w:author="' + escapeXmlAttribute(author) + '"'
     + (date ? ' w:date="' + escapeXmlAttribute(date) + '"' : '');
 }
@@ -1667,12 +1707,73 @@ function markCitationSpaces(runs: MdRun[], space = true): boolean {
   return space;
 }
 
+/** Whether all of `runs` is in emphasis */
+const isEmphasized = (runs: MdRun[] | undefined): boolean => !!runs?.length && (['bold', 'italic', 'strikethrough'] as const).some(format => runs.every(run => run[format]));
+
+/** Whether `run`, a tracked change right after another, `before`, would be
+ *  one change with it in Word: of its kind, or the deletion's replacement */
+function changesMeet(beside: MdRun, after: MdRun): boolean {
+  const isChange = (type: MdRun['type']) => type === 'critic_add' || type === 'critic_del' || type === 'critic_sub';
+  // Those in a comment's range, at its edge
+  let before = beside, run = after;
+  while (before.type === 'critic_highlight' && before.innerRuns?.length) before = before.innerRuns[before.innerRuns.length - 1];
+  while (run.type === 'critic_highlight' && run.innerRuns?.length) run = run.innerRuns[0];
+  return isChange(before.type) && isChange(run.type) && !run.goesOn && (before.type === 'critic_del' || run.type === 'critic_add') && sameCredit(before, run);
+}
+
+/** Whether `run` is a comment or a mark of its range, which are between the
+ *  changes on each side of them */
+const isBetweenChanges = (run: MdRun): boolean => run.type === 'critic_comment' || isCommentMarkerRun(run);
+
+/** A range marker or a label as the source has it */
+const strayMarker = ({ type, commentId = '' }: MdRun): string => (type === 'comment_range_end' ? '{/' : commentId.startsWith('#') ? '{' : '{#') + commentId + '}';
+
+/** The mark before an equation, citation or note's reference of whether it's
+ *  in the emphasis beside it, where import would have it otherwise, or of
+ *  the emphasis no text beside it is in, or a picture's */
+function edgeMark(runs: readonly MdRun[], at: number, state: DocxGenState): string {
+  const run = runs[at];
+  if (!state.layouts || run.type !== 'citation' && run.type !== 'footnote_ref' && run.type !== 'image' && (run.type !== 'math' || run.display)) return '';
+  const { emphasisAround = run } = run;
+  // Not the bold of a header's cells, which the paper has none of
+  const isIn = (beside: MdRun | undefined, style: typeof EMPHASES[number]) => beside?.type === 'text' && beside[style] && !(style === 'bold' && beside.boldInHeader === false);
+  const alone = EMPHASES.filter(style => emphasisAround[style] && (run.type === 'image' || ![runs[at - 1], runs[at + 1]].some(beside => isIn(beside, style))));
+  if (alone.length > 0) return markXml(aloneMarkName(alone, state.layouts.marks++), state);
+  if (run.type === 'image') return '';
+  for (const style of ['bold', 'italic', 'strikethrough'] as const) {
+    const textOf = (beside: MdRun | undefined) => isIn(beside, style) ? beside!.text : undefined;
+    const before = textOf(runs[at - 1]), after = textOf(runs[at + 1]);
+    if ((before !== undefined || after !== undefined) && showsInEmphasis(run.type, before, after) !== !!run[style]) return markXml(edgeMarkName(!!run[style], state.layouts.marks++), state);
+  }
+  return '';
+}
+
 export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: MdToDocxOptions, bibEntries?: Map<string, BibtexEntry>, citeprocEngine?: CiteprocEngine): string {
   markCitationSpaces(inputRuns);
   let xml = '';
+  let beside = -1, besideFrom = 0;
+  // After the text of a link that goes nowhere, which Word has no link for
+  let nowhere: { end: number; tail: string; within: number } | undefined;
+  // With the formatting only its text is in, or all it's in beside what's no text
+  const formatsAt = ({ type, ...run }: MdRun, within: number): number[] => type !== 'text' ? within ? [0, within] : [] : formatBits(run) & ~within ? [formatBits(run) & ~within] : [];
+  const endNowhere = () => {
+    if (nowhere) xml += writtenMark(JSON.stringify(['', ']' + nowhere.tail, '', ...formatsAt(inputRuns[nowhere.end - 1], nowhere.within)]), state, strayMarkName);
+    nowhere = undefined;
+  };
   for (let ri = 0; ri < inputRuns.length; ri++) {
     const run = inputRuns[ri];
+    if (ri === nowhere?.end) endNowhere();
+    if (run.href === '' && run.linkStart && run.linkTail && isEmptyTarget(run.linkTail)) {
+      nowhere = { end: ri + 1, tail: run.linkTail, within: run.linkIn ?? 0 };
+      while (inputRuns[nowhere.end]?.href === '' && !inputRuns[nowhere.end].linkStart) nowhere.end++;
+      xml += writtenMark(JSON.stringify(['', '[', '', ...formatsAt(run, nowhere.within)]), state, strayMarkName);
+    }
     const nextRun = inputRuns[ri + 1];
+    // The one before it, past the comments between them, looked for from
+    // there, and not from here again for each comment
+    for (; besideFrom < ri; besideFrom++) if (!isBetweenChanges(inputRuns[besideFrom])) beside = besideFrom;
+    if (beside >= 0 && state.layouts && !isBetweenChanges(run) && changesMeet(inputRuns[beside], run)) xml += markXml(changeMarkName(state.layouts.marks++), state);
+    xml += edgeMark(inputRuns, ri, state);
     if (run.href && inHyperlink(run) && !holdsOtherLink(run, run.href)) {
       // The link's runs, with its line breaks and tracked changes, go in one
       // hyperlink, as Word writes one, which import reads back as one link;
@@ -1691,7 +1792,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         ...(linkRun.newRuns ? { newRuns: linkRun.newRuns.map(withoutLink) } : {}),
       });
       const inner = generateRuns(inputRuns.slice(ri, end).map(withoutLink), state, options, bibEntries, citeprocEngine);
-      xml += '<w:hyperlink r:id="' + hyperlinkRelationshipId(run.href, state) + '">' + inner + '</w:hyperlink>';
+      xml += linkMark(run, state) + '<w:hyperlink r:id="' + hyperlinkRelationshipId(run.href, state) + '">' + inner + '</w:hyperlink>';
       ri = end - 1;
     } else if (run.type === 'text' && holdsRawHtmlLineEnd(run)) {
       xml += '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + rawHtmlTextElements(run, 'w:t') + '</w:r>';
@@ -1703,7 +1804,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const rPr = generateRPr(run, tableRunRPr(state, run));
       xml += generateRun(run.text, rPr);
     } else if (run.type === 'softbreak') {
-      const rPr = generateRPr(run, tableRunRPr(state, run));
+      const rPr = generateRPr(run, tableRunRPr(state, run), !!state.layouts);
       xml += '<w:r>' + (rPr ? rPr : '') + '<w:t xml:space="preserve"> </w:t></w:r>';
     } else if (run.type === 'hardbreak') {
       const rPr = generateRPr(run, tableRunRPr(state, run));
@@ -1712,13 +1813,15 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const contentXml = insertedContent(state, () => generateInlineCriticContent(run.innerRuns, run.text, run, state, options, bibEntries, citeprocEngine));
       xml += insertionXml(contentXml, state, run, options);
     } else if (run.type === 'critic_del' && hasCommentRuns(run.innerRuns)) {
+      state.inDeletion = true;
       xml += generateRuns(deletionWithComments(run.innerRuns, run, run), state, options, bibEntries, citeprocEngine);
+      state.inDeletion = false;
     } else if (run.type === 'critic_del') {
       const deletedXml = generateDeletedCriticContent(run.innerRuns, run.text, run, {}, state.warnings, state, options);
       xml += deletionXml(deletedXml, state, run, options);
     } else if (run.type === 'critic_sub' && hasCommentRuns(run.oldRuns)) {
       const deletion: MdRun = { ...run, type: 'critic_del', innerRuns: run.oldRuns, oldRuns: undefined, newRuns: undefined, newText: undefined };
-      const addition: MdRun = { ...run, type: 'critic_add', text: run.newText || '', innerRuns: run.newRuns, oldRuns: undefined, newRuns: undefined, newText: undefined };
+      const addition: MdRun = { ...run, type: 'critic_add', text: run.newText || '', innerRuns: run.newRuns, oldRuns: undefined, newRuns: undefined, newText: undefined, goesOn: true };
       xml += generateRuns([deletion, addition], state, options, bibEntries, citeprocEngine);
     } else if (run.type === 'critic_sub') {
       const deletedXml = generateDeletedCriticContent(run.oldRuns, run.text, run, {}, state.warnings, state, options);
@@ -1730,10 +1833,10 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         const reserved = run.reservedCommentId;
         const commentId = reserved !== undefined && !hasCommentWithId(state.comments, reserved) ? reserved : state.commentId++;
         const author = nextRun.author ?? '';
-        const date = normalizeToUtcIso(nextRun.date || '', state.timezone);
+        const date = wordDate(nextRun.date || '', state);
         const commentBody = nextRun.commentText || '';
         const parentParaId = generateParaId(state);
-        state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId, resolved: nextRun.resolved });
+        state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId, resolved: nextRun.resolved, layout: { gaps: nextRun.replyGaps, around: isEmphasized(run.innerRuns) && !isEmphasized([run]), within: state.noteRevision === 'addition' || state.inDeletion } });
         state.hasComments = true;
         // Store allocated reply IDs so anchor generation uses exact IDs
         // (not commentId+1 which could drift if generateInlineCriticContent
@@ -1745,7 +1848,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
             nestedReplyIds.push(replyId);
             const replyParaId = generateParaId(state);
             const replyAuthor = reply.author ?? '';
-            const replyDate = normalizeToUtcIso(reply.date || '', state.timezone);
+            const replyDate = wordDate(reply.date || '', state);
             state.comments.push({ id: replyId, author: replyAuthor, date: replyDate, text: reply.text, paraId: replyParaId, parentParaId });
           }
         }
@@ -1761,7 +1864,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
           consecutiveReplyIds.push(replyId);
           const replyParaId = generateParaId(state);
           const replyAuthor = replyRun.author ?? '';
-          const replyDate = normalizeToUtcIso(replyRun.date || '', state.timezone);
+          const replyDate = wordDate(replyRun.date || '', state);
           state.comments.push({ id: replyId, author: replyAuthor, date: replyDate, text: replyRun.commentText || '', paraId: replyParaId, parentParaId });
           // Preserve reply-on-reply blocks for consecutive replies instead of
           // dropping them; these are emitted as child comments of this reply.
@@ -1771,7 +1874,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
               consecutiveReplyIds.push(nestedReplyId);
               const nestedReplyParaId = generateParaId(state);
               const nestedReplyAuthor = nestedReply.author ?? '';
-              const nestedReplyDate = normalizeToUtcIso(nestedReply.date || '', state.timezone);
+              const nestedReplyDate = wordDate(nestedReply.date || '', state);
               state.comments.push({
                 id: nestedReplyId,
                 author: nestedReplyAuthor,
@@ -1827,11 +1930,11 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
     } else if (run.type === 'critic_comment') {
       const commentId = state.commentId++;
       const author = run.author ?? '';
-      const date = normalizeToUtcIso(run.date || '', state.timezone);
+      const date = wordDate(run.date || '', state);
       const commentBody = run.commentText || '';
       const parentParaId = generateParaId(state);
 
-      state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId, resolved: run.resolved });
+      state.comments.push({ id: commentId, author, date, text: commentBody, paraId: parentParaId, resolved: run.resolved, layout: { gaps: run.replyGaps } });
       state.hasComments = true;
 
       // Generate reply entries — store allocated IDs for anchor generation
@@ -1842,7 +1945,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
           standaloneReplyIds.push(replyId);
           const replyParaId = generateParaId(state);
           const replyAuthor = reply.author ?? '';
-          const replyDate = normalizeToUtcIso(reply.date || '', state.timezone);
+          const replyDate = wordDate(reply.date || '', state);
           state.comments.push({ id: replyId, author: replyAuthor, date: replyDate, text: reply.text, paraId: replyParaId, parentParaId });
         }
       }
@@ -1875,6 +1978,14 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
     } else if (run.type === 'citation') {
       const result = generateCitation(run, bibEntries || new Map(), citeprocEngine, state.citationIds, state.citationItemIds,
         orderRPr(highlightRPr(run) + (tableRunRPr(state, run) ?? '')) || undefined, generateRPr(run, tableRunRPr(state, run)), state.citationItemData, state.citationText);
+      // As written, where import would write it otherwise: from its field, or
+      // from its text, where the bibliography has none of its entries, which is
+      // only text once someone deletes the line in Word that says so
+      // Of one with some, from the two
+      const inField = result.textAfter === undefined ? undefined : (run.keys ?? []).flatMap((key, k) => bibEntries?.has(key) ? [k] : []);
+      const imported = inField ? citationAsImported({ keys: inField.map(k => run.keys![k]), modifiers: inField.map(k => run.modifiers?.[k] ?? {}) })
+        : !result.missingKeys?.length ? citationAsImported(run) : result.text?.slice(1, -1);
+      if (imported !== undefined && (imported !== run.text || !inField && result.missingKeys?.length)) xml += writtenMark(JSON.stringify([run.text, imported, ...result.textAfter === undefined ? [] : [result.textAfter]]), state);
       xml += result.xml;
       if (state.citationText.trimmed && !state.citationText.warned) {
         state.citationText.warned = true;
@@ -1894,10 +2005,11 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         }
       }
     } else if (run.type === 'math') {
-      const math = run.mathParts
-        ? pushedMathChanges(generateTrackedMathXml(run.mathParts, (tag, content, part) =>
-          '<' + tag + revisionAttributes(state, part?.metadata ?? run, options) + '>' + content + '</' + tag + '>', state.warnings, !!run.display), attrs => copyRevisionId(state, attrs))
-        : generateMathXml(run.text, !!run.display, state.warnings);
+      const tracked = run.mathParts &&
+        pushedMathChanges(generateTrackedMathXml(run.mathParts, (tag, content, part) =>
+          '<' + tag + revisionAttributes(state, part?.metadata ?? run, options) + '>' + content + '</' + tag + '>', state.warnings, !!run.display), attrs => copyRevisionId(state, attrs));
+      const mark = tracked && trackedEquationMark(mathMarkdown(run).slice(1, -1), tracked, !!run.display);
+      const math = tracked ? (mark ? writtenMark(mark, state) : '') + tracked : equationXml(run, state, state.warnings);
       // Not inline math with a tracked change in it, or in one, whose
       // highlight import doesn't read (see mathHighlight in converter.ts)
       xml += (run.display || (!run.mathParts && !state.noteRevision)) && run.highlight ? mathWithHighlight(math, highlightRPr(run)) : math;
@@ -1912,7 +2024,11 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       }
       // Its ID has its number, which the warning of a range with no body
       // reads, but Word gets nothing of it
-      if (run.unwrittenRangeMarker) continue;
+      if (run.unwrittenRangeMarker) {
+        const [before, after] = run.spacesDropped ?? ['', ''];
+        xml += writtenMark(JSON.stringify([before, strayMarker(run), after]), state, strayMarkName);
+        continue;
+      }
       xml += '<w:commentRangeStart w:id="' + numericId + '"/>';
       const replyRanges = replyRangesOf(state.replyRanges, numericId);
       for (const reply of replyRanges) {
@@ -1922,11 +2038,12 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
     } else if (run.type === 'comment_range_end') {
       const mdId = run.commentId || '';
       const numericId = state.commentIdMap.get(mdId);
-      if (numericId === undefined) {
-        state.warnings.push(`Unmatched comment range end marker: {/${mdId}}`);
-        continue;
+      if (numericId === undefined) state.warnings.push(`Unmatched comment range end marker: {/${mdId}}`);
+      if (run.unwrittenRangeMarker) {
+        const [before, after] = run.spacesDropped ?? ['', ''];
+        xml += writtenMark(JSON.stringify([before, strayMarker(run), after]), state, strayMarkName);
       }
-      if (run.unwrittenRangeMarker) continue;
+      if (numericId === undefined || run.unwrittenRangeMarker) continue;
       xml += '<w:commentRangeEnd w:id="' + numericId + '"/>';
       xml += '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="' + numericId + '"/></w:r>';
       const replyRanges = replyRangesOf(state.replyRanges, numericId);
@@ -1935,7 +2052,14 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
         xml += '<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"' + reply.replyId + '\"/></w:r>';
       }
     } else if (run.type === 'comment_body_with_id') {
-      if (state.commentIdMap.get(run.commentId || '') === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
+      const numericId = state.commentIdMap.get(run.commentId || '');
+      // Where it is, or itself, where no range has its ID
+      if (run.inPlace) {
+        const [before, after] = run.inPlace, unranged = state.rangedComments && !state.rangedComments.has(run.commentId || '');
+        const written = !unranged ? '{#' + run.commentId + '>>}' : run.consecutiveReplies ? undefined : run.source;
+        if (written && (numericId === undefined || !hasCommentWithId(state.comments, numericId))) xml += writtenMark(JSON.stringify([before, written, after]), state, strayMarkName);
+      }
+      if (numericId === undefined && state.deferredCommentBodies) state.deferredCommentBodies.push(run);
       else addIdCommentBody(run, state);
     } else if (run.type === 'html_comment') {
       // How many ZWSPs it starts with says what it was, for import: two a
@@ -1951,6 +2075,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += imageRunXml(run, state, options);
     }
   }
+  endNowhere();
   return xml;
 }
 
@@ -1969,10 +2094,10 @@ function addIdCommentBody(run: MdRun, state: DocxGenState): void {
   // may produce duplicate body markers in the markdown).
   if (!hasCommentWithId(state.comments, numericId)) {
     const author = run.author ?? '';
-    const date = normalizeToUtcIso(run.date || '', state.timezone);
+    const date = wordDate(run.date || '', state);
     const commentBody = run.commentText || '';
     const parentParaId = generateParaId(state);
-    state.comments.push({ id: numericId, author, date, text: commentBody, paraId: parentParaId, resolved: run.resolved });
+    state.comments.push({ id: numericId, author, date, text: commentBody, paraId: parentParaId, resolved: run.resolved, layout: { gaps: run.replyGaps, byId: true } });
     if (run.resolvedReply) state.warnings.push(RESOLVED_REPLY_WARNING);
     if (run.consecutiveReplies) state.consecutiveReplyParaIds.add(parentParaId);
 
@@ -1987,7 +2112,7 @@ function addIdCommentBody(run: MdRun, state: DocxGenState): void {
         const replyParaId = generateParaId(state);
         replyParaIds.push(replyParaId);
         const replyAuthor = reply.author ?? '';
-        const replyDate = normalizeToUtcIso(reply.date || '', state.timezone);
+        const replyDate = wordDate(reply.date || '', state);
         state.comments.push({ id: replyId, author: replyAuthor, date: replyDate, text: reply.text, paraId: replyParaId,
           parentParaId: reply.parentReply !== undefined ? replyParaIds[reply.parentReply] : parentParaId });
         if (i >= preAllocated.length) {
@@ -2315,7 +2440,9 @@ function imageRunXml(run: MdRun, state: DocxGenState, options: MdToDocxOptions |
   // A linked picture clicks to its link, which the hyperlink around its run
   // holds too, as Word writes one
   const linkRId = run.linkRId ?? (run.href ? hyperlinkRelationshipId(run.href, state) : undefined);
-  return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+  const mark = run.imageWritten === undefined || run.imageDefinition !== undefined && !state.layouts?.definitions.has(run.imageDefinition) ? ''
+    : writtenMark(JSON.stringify([run.imageWritten, cx > 0 ? emuToPixels(cx) : 0, cy > 0 ? emuToPixels(cy) : 0, alt, ...run.imageDefinition === undefined ? [] : [src]]), state);
+  return mark + '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
     + '<wp:extent cx="' + cx + '" cy="' + cy + '"/>'
     + '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
     + '<wp:docPr id="' + docPrId + '" name="' + escapeXmlAttribute(src) + '" descr="' + escapeXmlAttribute(alt) + '"'
@@ -2613,8 +2740,9 @@ function withQuoteCommentBodiesMerged(tokens: MdToken[]): MdToken[] {
     return runs;
   };
   let carried: MdToken | undefined;
-  for (const token of tokens) {
+  for (let token of tokens) {
     const bodiesOnly = isQuoteCommentBodies(token);
+    if (bodiesOnly) token = { ...token, runs: token.runs.map(run => run.type === 'comment_body_with_id' ? { ...run, ownParagraph: true } : run) };
     if (carried && sameQuote(token, carried)) {
       const joined = { ...token, runs: joinedRuns(carried, token.runs), alertFirst: token.alertFirst || carried.alertFirst };
       made.add(joined);
@@ -2655,8 +2783,8 @@ function withQuoteCommentBodiesMerged(tokens: MdToken[]): MdToken[] {
  * to its mark. Its paragraph is the image's, as before, and a caption
  * goes with it (see captionXml).
  */
-function figureImageOf(token: MdToken, state: Pick<DocxGenState, 'activeCustomStyle' | 'inNoteBody'>): MdRun | undefined {
-  if (token.type !== 'paragraph' || token.listContinuation || state.activeCustomStyle || state.inNoteBody || token.criticParaMark || token.runs.length !== 1) return undefined;
+function figureImageOf(token: MdToken, state: Pick<DocxGenState, 'activeCustomStyle' | 'customStyles' | 'inNoteBody'>): MdRun | undefined {
+  if (token.type !== 'paragraph' || token.listContinuation || state.activeCustomStyle && !state.customStyles?.[state.activeCustomStyle]?.undeclared || state.inNoteBody || token.criticParaMark || token.runs.length !== 1) return undefined;
   const run = token.runs[0];
   return run.type === 'image' && run.figure && !run.href ? run : undefined;
 }
@@ -2799,6 +2927,69 @@ function captionXml(kind: 'figure' | 'table', { label, number: value }: CaptionL
     + '</w:p>';
 }
 
+/** The mark of a block's layout, at the start of its paragraph (see
+ *  block-layout.ts) */
+function layoutMark({ layout }: Pick<MdToken, 'layout'>, state: DocxGenState, nameOf = layoutMarkName): string {
+  if (!layout || !state.layouts) return '';
+  const { blocks } = state.layouts;
+  const key = JSON.stringify(layout);
+  let index = blocks.get(key);
+  if (index === undefined) blocks.set(key, index = blocks.size);
+  return markXml(nameOf(index, state.layouts.marks++), state);
+}
+
+function markXml(name: string, state: DocxGenState): string {
+  const id = state.nextBookmarkId++;
+  return '<w:bookmarkStart w:id="' + id + '" w:name="' + name + '"/><w:bookmarkEnd w:id="' + id + '"/>';
+}
+
+/** The mark before an item of `text`, as the paper writes it (see
+ *  DocumentLayout.written) */
+function writtenMark(text: string, state: DocxGenState, nameOf = writtenMarkName): string {
+  if (!state.layouts) return '';
+  const { written } = state.layouts;
+  let index = written.get(text);
+  if (index === undefined) written.set(text, index = written.size);
+  return markXml(nameOf(index, state.layouts.marks++), state);
+}
+
+/** The mark before a link, of `run`, its first, whose destination import
+ *  would write otherwise, but not a reference to a definition the layouts
+ *  don't hold, which import has nowhere to write */
+const linkMark = (run: MdRun, state: DocxGenState): string => run.href !== undefined && run.linkTail !== undefined
+  && (run.linkTail !== BARE_TARGET || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
+  && (run.linkDefinition === undefined || state.layouts?.definitions.has(run.linkDefinition))
+  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href)
+  ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
+
+/** An equation's OMML, after a mark with its LaTeX where import would write
+ *  it otherwise */
+function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): string {
+  const xml = generateMathXml(run.text, !!run.display, warnings);
+  const fence = '$'.repeat(2), written = run.display && !run.bareLatex ? fence + run.text + fence : run.text;
+  return (equationReadsBack(written, xml, !!run.display) ? '' : writtenMark(written, state)) + xml;
+}
+
+/** The property of the document's layouts */
+function layoutProps(state: DocxGenState): CustomPropEntry[] {
+  if (!state.layouts) return [];
+  const { document, blocks, written, dates, placeTexts } = state.layouts;
+  const commentIds = new Set(state.comments.map(comment => comment.id));
+  const placed = <T extends string | null | undefined>(gap: T): T => withPlaceTexts(gap, placeTexts, name => {
+    if (name[0] === '^') return state.footnoteLabelToId.has(name.slice(1));
+    const id = state.commentIdMap.get(name.slice(1));
+    return id !== undefined && commentIds.has(id);
+  });
+  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name]))), { end, usualEnd, ...own } = document;
+  const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
+    const block = JSON.parse(key) as BlockLayout;
+    const own = { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };
+    // One import would refuse goes, as it refuses all with it
+    return isBlockLayout(own) ? own : {};
+  }), ...written.size > 0 ? { written: [...written.keys()] } : {} };
+  return chunkCustomProps(LAYOUT_PROPERTY, JSON.stringify(layout), 4000);
+}
+
 export function generateParagraph(token: MdToken, state: DocxGenState, options?: MdToDocxOptions, bibEntries?: Map<string, BibtexEntry>, citeprocEngine?: CiteprocEngine): string {
   let pPr = '';
 
@@ -2825,7 +3016,7 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
         const leftIndent = 720 * token.listContinuation.level;
         // In a style block in the item, the block's style, with the item's
         // indent, which import reads it back in the item by
-        const undeclared = token.itemCustomStyle && !state.customStyles?.[token.itemCustomStyle]
+        const undeclared = token.itemCustomStyle && (state.customStyles?.[token.itemCustomStyle] ?? { undeclared: true }).undeclared
           ? 'Custom style "' + token.itemCustomStyle + '" used in <!-- style: --> directive but not declared in frontmatter styles.' : undefined;
         if (undeclared && !state.warnings.includes(undeclared)) state.warnings.push(undeclared);
         pPr = '<w:pPr><w:pStyle w:val="' + listContinuationStyleId(token, state) + '"/><w:ind w:left="' + leftIndent + '"/></w:pPr>';
@@ -2973,7 +3164,7 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
     const lines = (token.runs[0]?.text || '').replace(/\n$/, '').split('\n');
     const rpr = '<w:rPr><w:rFonts w:ascii="' + escapeXmlAttribute(state.codeFont) + '" w:hAnsi="' + escapeXmlAttribute(state.codeFont) + '"/></w:rPr>';
     if (state.codeShadingMode) {
-      return lines.map((line) => '<w:p>' + pPr + generateRun(line, rpr) + '</w:p>').join('');
+      return lines.map((line, i) => '<w:p>' + pPr + (i === 0 || i === lines.length - 1 ? layoutMark(token, state) : '') + generateRun(line, rpr) + '</w:p>').join('');
     }
     const inset = CODE_BLOCK_INSET_TWIPS;
     return lines.map((line, i) => {
@@ -2985,18 +3176,18 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
       } else if (i === lines.length - 1) {
         linePPr = '<w:pPr><w:pStyle w:val="CodeBlock"/><w:spacing w:after="' + inset + '" w:line="' + SINGLE_LINE_SPACING + '" w:lineRule="auto"/></w:pPr>';
       }
-      return '<w:p>' + linePPr + generateRun(line, rpr) + '</w:p>';
+      return '<w:p>' + linePPr + (i === 0 || i === lines.length - 1 ? layoutMark(token, state) : '') + generateRun(line, rpr) + '</w:p>';
     }).join('');
   }
   
   if (token.type === 'hr') {
-    return '<w:p>' + pPr + '</w:p>';
+    return '<w:p>' + pPr + layoutMark(token, state) + '</w:p>';
   }
   
   const alertColorMap = alertColorsByScheme(options?.colors ?? getDefaultColorScheme());
   const hidesAlertLabel = token.type === 'blockquote' && token.alertType && token.alertLead && options?.calloutLabels === false;
   let paragraphRuns = withoutCommentBodyLines(token.runs);
-  if (hidesAlertLabel) {
+  if (token.type === 'blockquote' && token.alertType && token.alertLead) {
     let separatorIndex = 0;
     while (
       paragraphRuns[separatorIndex]?.type === 'html_comment'
@@ -3007,7 +3198,9 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
     }
     const separator = paragraphRuns[separatorIndex];
     if (separator?.type === 'softbreak' || separator?.type === 'hardbreak') {
-      paragraphRuns = [...paragraphRuns.slice(0, separatorIndex), ...paragraphRuns.slice(separatorIndex + 1)];
+      // After the label's own line break, the marker's line end is a space
+      const label: MdRun[] = hidesAlertLabel ? [] : [separator.type === 'softbreak' ? { ...separator, type: 'text', text: ' ' } : separator];
+      paragraphRuns = [...paragraphRuns.slice(0, separatorIndex), ...label, ...paragraphRuns.slice(separatorIndex + 1)];
     }
   }
   const runs = generateRuns(paragraphRuns, state, options, bibEntries, citeprocEngine);
@@ -3043,7 +3236,7 @@ export function generateParagraph(token: MdToken, state: DocxGenState, options?:
   if (token.type !== 'heading') pPr = withParagraphMarkRevision(pPr, paragraphMarkRevision(token, state, options));
   let xml = omitEmptyAlertLead
     ? ''
-    : '<w:p>' + pPr + alertPrefix + taskPrefix + runs + '</w:p>';
+    : '<w:p>' + pPr + layoutMark(token, state) + alertPrefix + taskPrefix + runs + '</w:p>';
 
   // Blockquote spacer paragraphs: exact-height empty paragraphs with an
   // inline left border (no pStyle, so the converter ignores them).  The left
@@ -3374,13 +3567,14 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
       cellsXml += '<w:tc>' + tcPr;
       // Auto-bold header cells to match Word's default table header styling.
       // Word applies bold to header rows via table styles; we reproduce that here.
-      const cellRuns = withoutCommentBodyLines(row.header ? cell.runs.map(boldHeaderRun) : cell.runs);
+      const cellRuns = withoutCommentBodyLines(row.header ? cell.runs.map(run => boldHeaderRun(run)) : cell.runs, true);
       // The column's or cell's alignment, which jc sets after spacing
       const cellPPr = cell.align
         ? tablePPr.replace(spacingZero, spacingZero + '<w:jc w:val="' + cell.align + '"/>')
         : tablePPr;
       // An HTML cell's paragraphs, each a paragraph of the Word cell
       let paragraphRuns: MdRun[] = [];
+      let cellMark = (cell === row.cells[0] ? layoutMark(row, state, rowMarkName) : '') + (cell.written ? writtenMark(JSON.stringify(cell.written), state, cellMarkName) : '');
       for (const run of [...cellRuns, { type: 'hardbreak', text: '\n', cellParagraphBreak: true } as MdRun]) {
         if (!run.cellParagraphBreak) {
           paragraphRuns.push(run);
@@ -3388,7 +3582,8 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
         }
         // With its mark tracked where the break after it is (see htmlCellRuns)
         const mark = run.cellParagraphMark ? paragraphMarkRevision({ type: 'paragraph', runs: [], criticParaMark: run.cellParagraphMark, criticParaMarkRun: run }, state, options) : '';
-        cellsXml += '<w:p>' + withParagraphMarkRevision(cellPPr, mark) + generateRuns(paragraphRuns, state, options, bibEntries, citeprocEngine) + '</w:p>';
+        cellsXml += '<w:p>' + withParagraphMarkRevision(cellPPr, mark) + cellMark + generateRuns(paragraphRuns, state, options, bibEntries, citeprocEngine) + '</w:p>';
+        cellMark = '';
         paragraphRuns = [];
       }
       cellsXml += '</w:tc>';
@@ -3406,16 +3601,28 @@ export function generateTable(token: MdToken, state: DocxGenState, options?: MdT
   return xml;
 }
 
-/** A header cell's run in bold, and a tracked change's or a comment's range
- *  in it, whose text import reads without the bold too */
-function boldHeaderRun(run: MdRun): MdRun {
-  if (run.type === 'text') return run.bold ? run : { ...run, bold: true };
+/** A table's XML, with its layout's mark in its first cell's paragraph */
+function markedTable(token: MdToken, state: DocxGenState, ...rest: [MdToDocxOptions?, Map<string, BibtexEntry>?, CiteprocEngine?]): string {
+  const mark = layoutMark(token, state), xml = generateTable(token, state, ...rest);
+  if (!mark) return xml;
+  // In its first cell, and its last too, as someone can delete the first in Word
+  const start = /<w:tc>[\s\S]*?<w:p(?: [^>]*)?>(?:<w:pPr>[\s\S]*?<\/w:pPr>)?/, first = xml.indexOf('<w:tc>'), last = xml.lastIndexOf('<w:tc>');
+  const own = xml.replace(start, cell => cell + mark), moved = own.length - xml.length;
+  return last === first ? own : own.slice(0, last + moved) + own.slice(last + moved).replace(start, cell => cell + layoutMark(token, state));
+}
+
+/** A header cell's run in bold, noting where the paper has it so, or what
+ *  it's in, and a tracked change's or a comment's range in it, whose text
+ *  import reads without the bold too */
+function boldHeaderRun(run: MdRun, inBold = false): MdRun {
+  const bold = inBold || !!run.bold, inside = (runs: MdRun[]) => runs.map(inner => boldHeaderRun(inner, bold));
+  if (run.type === 'text') return { ...run, bold: true, boldInHeader: bold };
   if (run.type !== 'critic_add' && run.type !== 'critic_del' && run.type !== 'critic_sub' && run.type !== 'critic_highlight') return run;
   return {
     ...run, bold: true,
-    ...(run.innerRuns ? { innerRuns: run.innerRuns.map(boldHeaderRun) } : {}),
-    ...(run.oldRuns ? { oldRuns: run.oldRuns.map(boldHeaderRun) } : {}),
-    ...(run.newRuns ? { newRuns: run.newRuns.map(boldHeaderRun) } : {}),
+    ...(run.innerRuns ? { innerRuns: inside(run.innerRuns) } : {}),
+    ...(run.oldRuns ? { oldRuns: inside(run.oldRuns) } : {}),
+    ...(run.newRuns ? { newRuns: inside(run.newRuns) } : {}),
   };
 }
 
@@ -3746,7 +3953,7 @@ function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles'
     // As generateDocumentXml reads them, where an undeclared style is none
     if (token.customStyleOpen && state.customStyles?.[token.customStyleOpen]) activeCustomStyle = token.customStyleOpen;
     if (token.customStyleClose) activeCustomStyle = undefined;
-    const image = figureImageOf(token, { activeCustomStyle, inNoteBody: state.inNoteBody });
+    const image = figureImageOf(token, { activeCustomStyle, customStyles: state.customStyles, inNoteBody: state.inNoteBody });
     const figure = image?.figure;
     if (token.tableCaption) yield [token, token.tableCaption];
     // Reading a picture gives it its name in the file, so only to tell whether a comment is written
@@ -3755,10 +3962,12 @@ function* captionsIn(tokens: MdToken[], state: Pick<DocxGenState, 'customStyles'
 }
 
 /** A multi-paragraph comment can repeat its body. Only different bodies
- * for the same ID lose information when Word keeps the first one. */
-function commentBodiesIn(tokens: MdToken[], state: DocxGenState, bodies = new Map<string, MdRun>(), conflicts?: Set<string>): Map<string, MdRun> {
+ * for the same ID lose information when Word keeps the first one. The IDs
+ * of the ranges go in `ranged`. */
+function commentBodiesIn(tokens: MdToken[], state: DocxGenState, bodies = new Map<string, MdRun>(), conflicts?: Set<string>, ranged?: Set<string>): Map<string, MdRun> {
   const collect = (runs: MdRun[] = []) => {
     for (const run of runs) {
+      if (run.type === 'comment_range_start') ranged?.add(run.commentId || '');
       if (run.type === 'comment_body_with_id') {
         const id = run.commentId || '';
         const first = bodies.get(id);
@@ -3834,8 +4043,11 @@ function withoutUnwrittenMarkerSpaces(runs: MdRun[], edges: boolean): MdRun[] {
     const textBefore = shown?.type === 'text' && SPACES_AT_END.test(shown.text);
     const textAfter = after?.type === 'text' && SPACES_AT_START.test(after.text);
     if ((lineEdge(shown) || textBefore) && (lineEdge(after) || textAfter)) {
-      if (textAfter && loses(after, lineEdge(shown))) trimAt = end;
-      else if (textBefore && loses(shown!, lineEdge(after))) {
+      if (textAfter && loses(after, lineEdge(shown))) {
+        trimAt = end;
+        runs[end - 1].spacesDropped = ['', SPACES_AT_START.exec(after.text)![0]];
+      } else if (textBefore && loses(shown!, lineEdge(after))) {
+        runs[i].spacesDropped = [SPACES_AT_END.exec(shown!.text)![0], ''];
         const text = shown!.text.replace(SPACES_AT_END, '');
         // A run of spaces alone the marker after it took goes
         out[shownAt] = text ? { ...shown!, text } : emptied;
@@ -4488,9 +4700,9 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       // block, even where this one opens another with none
       const closesStyled = !!styleBlock?.styled;
       if (token.customStyleOpen && frontmatter?.styles && !frontmatter.styles[token.customStyleOpen]) {
-        // Validate that the style is declared in frontmatter
         state.warnings.push('Custom style "' + token.customStyleOpen + '" used in <!-- style: --> directive but not declared in frontmatter styles.');
-      } else if (token.customStyleOpen) {
+      }
+      if (token.customStyleOpen) {
         // One of the style of the block open, which no fence closed, goes on
         // in it in Word, and one of another ends it. Its gaps wait for the
         // block's first paragraph in its style (see recordOpeningGaps)
@@ -4706,6 +4918,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       const besideList = !!token.listStart && !token.listDirective && prevToken?.type === 'list_item' && (prevToken.level ?? 1) >= level
         && (level === 1 || !token.ordered && besideOrdered === false);
       const blankLine = !!token.blankLineBefore && !!prevToken && prevToken.type !== 'blockquote' && !besideList;
+      if (token.layout?.loose !== undefined) token.layout.loose = blankLine;
       if (state.listByStyle) {
         readParaId = generateParaId(state);
         state.listItemsRead.push({ paraId: readParaId, blankLine, ...(token.indentOverride ? { indentOverride: token.indentOverride } : {}), ...(token.listDirective ? { listDirective: token.listDirective } : {}) });
@@ -4727,7 +4940,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
         // Generate fields in reading order too, including missing-key notes.
         const caption = () => token.tableCaption ? captionXml('table', token.tableCaption, token.tableCaption.runs, state, options, bibEntries, citeprocEngine) : '';
         const above = token.tableCaption && state.captions.tblCapLocation === 'top' ? caption() : '';
-        const xml = generateTable(token, state, options, bibEntries, citeprocEngine);
+        const xml = markedTable(token, state, options, bibEntries, citeprocEngine);
         recordTableIdentity(token, xml, state, '');
         if (above) return above + xml;
         return (body.endsWith('</w:tbl>') ? plainSeparator : '') + xml + caption();
@@ -5026,9 +5239,9 @@ interface CitationScan {
 function* citationRuns(tokens: MdToken[], scan: CitationScan = {}): Generator<MdRun[]> {
   const context: Pick<DocxGenState, 'activeCustomStyle' | 'inNoteBody'> = { inNoteBody: !!scan.inNoteBody };
   for (const token of tokens) {
-    // An undeclared style is ignored when the document lists its styles
-    // (see generateDocumentXml), so an image there can still be a figure.
-    if (token.customStyleOpen && (!scan.styles || scan.styles[token.customStyleOpen])) context.activeCustomStyle = token.customStyleOpen;
+    // An undeclared style is ignored (see generateDocumentXml), so an image
+    // there can still be a figure.
+    if (token.customStyleOpen && scan.styles?.[token.customStyleOpen]) context.activeCustomStyle = token.customStyleOpen;
     if (token.customStyleClose) context.activeCustomStyle = undefined;
     yield token.runs;
     const image = figureImageOf(token, context);
@@ -5372,6 +5585,9 @@ export async function convertMdToDocx(
 
   // Extract footnote definitions before markdown parsing
   const { cleaned: bodyWithoutFootnotes, definitions: footnoteDefs, lines: withoutFootnotesLines, starts: noteStarts } = extractFootnoteDefinitions(bodyStripped);
+  // What is after each note's label, which its text is without
+  const strippedLines = noteStarts.size > 0 ? bodyStripped.split('\n') : [];
+  const afterLabels = new Map(Array.from(noteStarts, ([label, line]) => [label, /\]:([ \t]?)/.exec(strippedLines[line])?.[1] ?? ' ']));
   const withNotes = bodyLines;
   bodyLines = throughLines(withoutFootnotesLines, bodyLines);
   const parseWarnings: string[] = embeds?.warnings ?? [];
@@ -5398,24 +5614,22 @@ export async function convertMdToDocx(
   pushAll(parseWarnings, numberResult.warnings);
   // A note can itself include a section. Keep the folder of each line,
   // including when a table before it takes up fewer lines after formatting.
-  const noteSources = new Map<string, { text: string; lines: LineMap; folders: SectionFolders; markers: typeof markers }>();
+  const noteSources = new Map<string, { text: string; lines: LineMap; folders?: SectionFolders; markers?: typeof markers }>();
   const unformattedNotes = new Map<string, string>();
   for (const [label, noteBody] of footnoteDefs) {
     const grid = preprocessGridTablesWithSourceMap(noteBody);
     const formatted = formatTableNumbers(grid.output, tableNumberFormat, undefined, numberResult.linkDefinitions);
     if (formatted.output !== noteBody) unformattedNotes.set(label, noteBody);
-    if (manuscript) {
-      const start = noteStarts.get(label)!;
-      const folders: SectionFolders = new Map();
-      const count = lineCount(noteBody);
-      for (let line = 0; line < count; line++) {
-        const folder = embeds?.folders?.get(withNotes[start + line]);
-        if (folder) folders.set(line, folder);
-      }
-      let lines = withEnd(grid.lines, count);
-      if (formatted.edits.length) lines = throughLines(linesAfterEdits(grid.output, formatted.edits), lines);
-      noteSources.set(label, { text: noteBody, lines, folders, markers });
+    const start = noteStarts.get(label)!;
+    const folders: SectionFolders | undefined = manuscript ? new Map() : undefined;
+    const count = lineCount(noteBody);
+    for (let line = 0; folders && line < count; line++) {
+      const folder = embeds?.folders?.get(withNotes[start + line]);
+      if (folder) folders.set(line, folder);
     }
+    let lines = withEnd(grid.lines, count);
+    if (formatted.edits.length) lines = throughLines(linesAfterEdits(grid.output, formatted.edits), lines);
+    noteSources.set(label, { text: noteBody, lines, folders, ...manuscript ? { markers } : {} });
     footnoteDefs.set(label, formatted.output);
     pushAll(parseWarnings, formatted.warnings);
   }
@@ -5427,8 +5641,21 @@ export async function convertMdToDocx(
   const bodyStartLine = hadFrontmatter
     ? (markdown.slice(0, markdown.length - body.length) + (body.match(/^\n*/) ?? [''])[0]).split('\n').length - 1
     : 0;
-  const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers },
+  let documentLayout: NotedLayout = {};
+  const heldDefinitions = new Set<string>(), placeTexts = new Map<string, string>(), noteLabels = new Set(footnoteDefs.keys());
+  const tokens = parseMd(bodyForParsing, parseWarnings, frontmatter.breaks ?? false, { text: maskFrontmatter(markdown), lines: bodyLines, written: maskFrontmatter(written), folders: embeds?.folders, markers, addedLines: embeds?.addedLines,
+      onBlocks: (blocks, lines, lineAt, definitions, labels) => {
+        // As the paper has them, without the closing fence made up at its end
+        const ownLines = closing ? maskFrontmatter(written).split('\n') : lines;
+        const added = new Set(embeds?.addedLines);
+        if (closing) added.add(written.slice(0, closing.end).split('\n').length + 1);
+        documentLayout = noteBlockLayouts(blocks, { notes: noteLabels, placeTexts, lines: ownLines, lineAt, definitions, labels, held: heldDefinitions, added, tabs: detectListIndent(bodyWithoutFootnotes) === 'tab', bodyStart: bodyStartLine });
+      } },
     undefined, numbersFormatted ? unformattedBody : undefined, false, bodyStartLine);
+  if (!body.trim()) documentLayout.end = /\s*$/.exec(markdown)![0];
+  const file = options?.file === undefined ? undefined : fileFormOf(options.file);
+  if (file) documentLayout.file = file;
+  if (embeds?.hiddenShortcodes?.length) documentLayout.shortcodes = embeds.hiddenShortcodes;
   promoteMermaidDiagrams(tokens, parseWarnings, frontmatter.diagramFont);
 
   // Number quote groups and collect the source spacing parseMd recorded on them
@@ -5706,6 +5933,7 @@ export async function convertMdToDocx(
     noteImageRelationships: new Map(),
     noteNextRId: 1,
     footnoteCrossRefLabels: new Set(),
+    layouts: options?.keepLayout === false ? undefined : { document: documentLayout, blocks: new Map(), written: new Map(), marks: 0, definitions: heldDefinitions, placeTexts, dates: {} },
     nextBookmarkId: 0,
     captions,
     captionNumbering: new CaptionNumbering(captions),
@@ -5807,7 +6035,7 @@ export async function convertMdToDocx(
   for (let k = 0; k < noteQueue.length; k++) {
     const label = noteQueue[k];
     const warnings: string[] = [];
-    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, noteSources.get(label), linkDefinitionsOf.get(tokens),
+    const noteBody = parseMd(footnoteDefs.get(label)!, warnings, frontmatter.breaks ?? false, { ...noteSources.get(label)!, onBlocks: (blocks, lines, lineAt, definitions, labels) => noteBlockLayouts(blocks, { notes: noteLabels, placeTexts, lines, lineAt, definitions, labels, held: heldDefinitions, inNote: { emphasis: documentLayout.emphasis, label: afterLabels.get(label)! } }) }, linkDefinitionsOf.get(tokens),
       unformattedNotes.get(label), true);
     applyCustomStyleSentinels(noteBody, warnings);
     parsedNotes.set(label, { tokens: noteBody, warnings });
@@ -5820,13 +6048,21 @@ export async function convertMdToDocx(
       }
     }
   }
+  // Word has a style with no formatting for one the frontmatter doesn't
+  // define, as it takes off a paragraph one it doesn't know
+  const undeclared = [tokens, ...[...parsedNotes.values()].map(note => note.tokens)].flat()
+    .flatMap(token => [token.customStyleOpen, token.itemCustomStyle].flatMap(name => name && !frontmatter.styles?.[name] ? [[name, { undeclared: true }] as const] : []));
+  const customStyles = undeclared.length > 0 ? { ...frontmatter.styles, ...Object.fromEntries(undeclared) } : frontmatter.styles;
+  state.customStyles = customStyles;
   const conflictingIds = manuscript ? new Set<string>() : undefined;
-  const bodies = commentBodiesIn(tokens, state, new Map(), conflictingIds);
-  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, state, bodies, conflictingIds);
+  const ranged = new Set<string>();
+  const bodies = commentBodiesIn(tokens, state, new Map(), conflictingIds, ranged);
+  for (const { tokens: noteBody } of parsedNotes.values()) commentBodiesIn(noteBody, state, bodies, conflictingIds, ranged);
   for (const id of conflictingIds ?? []) {
     state.warnings.push('More than one comment uses comment ID ' + id + '. Give each comment a distinct ID across the paper to keep both in Word.');
   }
   state.commentBodiesById = bodies;
+  state.rangedComments = ranged;
 
   // A body whose range is in a note waits for the notes' ranges, which
   // register after the body is written, so that the body's IDs, and the
@@ -5857,7 +6093,7 @@ export async function convertMdToDocx(
     const noteWarnings = new Set(bodyTokens.map(t => isEmptyCodeBlock(t) ? EMPTY_NOTE_CODE_WARNING
       : isOrientationDirective(t) || isOrphanedOrientationClose(t) ? NOTE_ORIENTATION_WARNING : NOTE_BLOCK_WARNINGS[t.type]));
     for (const warning of noteWarnings) {
-      if (warning) state.warnings.push(warning + ' (not supported). Move it outside the note for round-trip fidelity.');
+      if (warning) state.warnings.push(warning + ' (not supported). Move it outside the note to have it in Word.');
     }
     const noteTokens = bodyTokens.flatMap((t): MdToken[] => {
       if (t.type === 'hr' || isEmptyCodeBlock(t) || isOrientationDirective(t)) return [];
@@ -5931,7 +6167,7 @@ export async function convertMdToDocx(
         if (t.type === 'table') {
           recordTableMetadata(t, state);
           bodyXml += '<w:p>' + paragraphPPr + selfRefRun + '</w:p>';
-          const xml = generateTable(t, state, options, bibEntries, citeprocEngine);
+          const xml = markedTable(t, state, options, bibEntries, citeprocEngine);
           recordTableIdentity(t, xml, state, tableScope);
           bodyXml += xml;
           if (t.embedIdx !== undefined && t.embedIdx < state.embedDirectives.length) {
@@ -5945,14 +6181,14 @@ export async function convertMdToDocx(
           // import takes off (see parseNoteBody), so the note's text, and
           // whitespace it starts with, comes after it as in Word's own notes
           const separator = '<w:r><w:t xml:space="preserve"> </w:t></w:r>';
-          bodyXml += '<w:p>' + effectivePPr + selfRefRun + separator + runs + '</w:p>';
+          bodyXml += '<w:p>' + effectivePPr + layoutMark(t, state) + selfRefRun + separator + runs + '</w:p>';
         }
       } else {
         if (t.type === 'table') {
           recordTableMetadata(t, state);
           // And after a table, an empty paragraph, as in the body
           if (bodyXml.endsWith('</w:tbl>')) bodyXml += '<w:p>' + paragraphPPr + '</w:p>';
-          const xml = generateTable(t, state, options, bibEntries, citeprocEngine);
+          const xml = markedTable(t, state, options, bibEntries, citeprocEngine);
           recordTableIdentity(t, xml, state, tableScope);
           bodyXml += xml;
           if (t.embedIdx !== undefined && t.embedIdx < state.embedDirectives.length) {
@@ -5961,7 +6197,7 @@ export async function convertMdToDocx(
           state.tableIndex++;
         } else {
           const runs = generateRuns(withoutCommentBodyLines(t.runs), state, options, bibEntries, citeprocEngine);
-          bodyXml += '<w:p>' + effectivePPr + runs + '</w:p>';
+          bodyXml += '<w:p>' + effectivePPr + layoutMark(t, state) + runs + '</w:p>';
         }
       }
     }
@@ -6088,7 +6324,7 @@ export async function convertMdToDocx(
   // a template saved by Word may hold several of export's own under other
   // IDs, and the IDs of those that went, which the parts' references to
   // them take instead (see withStylesOnce), last, once every part is in
-  const ownStyles = [...MANUSCRIPT_STYLES, ...Object.keys(frontmatter.styles ?? {}).map(customOwnStyle)];
+  const ownStyles = [...MANUSCRIPT_STYLES, ...Object.keys(customStyles ?? {}).map(customOwnStyle)];
   let styleIdsOnce = new Map<string, string>();
   const withTemplateStylesOnce = (xml: string) => {
     const once = withStylesOnce(xml, ownStyles);
@@ -6097,11 +6333,11 @@ export async function convertMdToDocx(
   };
 
   // Use template styles if available, otherwise default; apply font/color overrides when present
-  if (templateParts?.has('word/styles.xml') && fontOverrides) {
+  if (templateParts?.has('word/styles.xml') && (fontOverrides || customStyles)) {
     const withFonts = templateWithFontOverrides(
       templateParts.get('word/styles.xml')!,
-      fontOverrides,
-      frontmatter.styles
+      fontOverrides ?? {},
+      customStyles
     );
     let mutated = applyLineSpacingToTemplate(withFonts.xml, frontmatter.lineSpacing, state.indentMode, frontmatter.bibliographyHangingIndent);
     mutated = applyAlertColorsToTemplate(mutated, effectiveColors);
@@ -6120,7 +6356,7 @@ export async function convertMdToDocx(
     if (state.captionBookmarks.size > 0) decoded = withCaptionStyle(decoded, templateIds);
     zip.file('word/styles.xml', withTemplateStylesOnce(withTemplateStyleIds(decoded, templateIds)));
   } else {
-    const styles = stylesXml(fontOverrides, codeBlockConfig, effectiveColors, frontmatter.styles, frontmatter.lineSpacing, state.indentMode, frontmatter.bibliographyHangingIndent);
+    const styles = stylesXml(fontOverrides, codeBlockConfig, effectiveColors, customStyles, frontmatter.lineSpacing, state.indentMode, frontmatter.bibliographyHangingIndent);
     zip.file('word/styles.xml', state.captionBookmarks.size > 0 ? withCaptionStyle(styles, new Map()) : styles);
   }
 
@@ -6208,7 +6444,7 @@ export async function convertMdToDocx(
     pushAll(customProps, commentIdMappingProps(state.commentIdMap));
     if (state.revisionDefaults?.size) {
       pushAll(customProps, chunkCustomProps('MANUSCRIPT_REVISION_DEFAULTS_', JSON.stringify({
-        author: defaultRevisionAuthor(options), ids: [...state.revisionDefaults],
+        author: defaultRevisionAuthor(options), ids: [...state.revisionDefaults], ...state.creditedAsDefault ? {} : { all: true },
       })));
     }
     // The labels of captions their bookmarks' names don't give (see captionXml)
@@ -6232,6 +6468,7 @@ export async function convertMdToDocx(
     pushAll(customProps, listIndentOverrideProps(state.listIndentOverrides));
     pushAll(customProps, listItemIndentOverrideProps(state.listItemIndentOverrides));
     pushAll(customProps, listBlankLineProps(state.listBlankLines));
+    pushAll(customProps, layoutProps(state));
     pushAll(customProps, blockquoteGapProps(state.blockquoteGaps));
     pushAll(customProps, blockquotePreContentBlankLineProps(state.blockquotePreContentBlankLines));
     pushAll(customProps, blockquotePostContentBlankLineProps(state.blockquotePostContentBlankLines));
@@ -6312,13 +6549,14 @@ export async function convertMdToDocx(
     if (frontmatter.tableDigits !== undefined) customProps.push({ name: 'MANUSCRIPT_DEFAULT_TABLE_DIGITS', value: String(frontmatter.tableDigits) });
     if (frontmatter.tableDecimalMark) customProps.push({ name: 'MANUSCRIPT_DEFAULT_TABLE_DECIMAL_MARK', value: frontmatter.tableDecimalMark });
     if (frontmatter.tableDigitGrouping) customProps.push({ name: 'MANUSCRIPT_DEFAULT_TABLE_DIGIT_GROUPING', value: frontmatter.tableDigitGrouping });
-    if (frontmatter.styles && Object.keys(frontmatter.styles).length > 0) {
-      pushAll(customProps, chunkCustomProps('MANUSCRIPT_CUSTOM_STYLES_', JSON.stringify(frontmatter.styles)));
+    if (customStyles && Object.keys(customStyles).length > 0) {
+      pushAll(customProps, chunkCustomProps('MANUSCRIPT_CUSTOM_STYLES_', JSON.stringify(customStyles)));
     }
     pushAll(customProps, frontmatterBlankLineProps(frontmatterBlankLines));
     pushAll(customProps, frontmatterSettingsProps(frontmatter));
     pushAll(customProps, frontmatterFieldOrderProps(fieldOrder));
     pushAll(customProps, frontmatterLayoutProps(unusedFrontmatter));
+    pushAll(customProps, frontmatterAsWrittenProps(frontmatterAsWritten(markdown, key => fontKeyChangesNothing(frontmatter, key))));
     pushAll(customProps, bibKeyOrderProps(bibEntries));
     // The bibliography's text only where it's one: the frontmatter can name
     // any file, whose text would go to whoever gets the .docx

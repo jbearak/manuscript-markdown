@@ -9,29 +9,8 @@ import { XMLValidator } from 'fast-xml-parser';
 import { LATENT_STYLES } from './latent-styles';
 import { MANUSCRIPT_STYLES, withStyleReferences, withStylesOnce } from './md-to-docx-styles';
 import { decodeXml } from './template-sections';
-import {
-  generateRPr,
-  generateRun,
-  generateRuns,
-  generateParagraph,
-  generateTable,
-  generateDocumentXml,
-  convertMdToDocx,
-  parseMd,
-  extractFootnoteDefinitions,
-  PARA_PLACEHOLDER,
-  LINE_PLACEHOLDER,
-  preprocessCriticMarkup,
-  preprocessGridTables,
-  stylesXml,
-  hasCitations,
-  applyAlertColorsToTemplate,
-  parseTemplatePgSz,
-  type MdRun,
-  type MdToken,
-  type MdTableRow,
-  type DocxGenState
-} from './md-to-docx';
+import { generateRPr, generateRun, generateRuns, generateParagraph, generateTable, generateDocumentXml, parseMd, extractFootnoteDefinitions, PARA_PLACEHOLDER, LINE_PLACEHOLDER, preprocessCriticMarkup, preprocessGridTables, stylesXml, hasCitations, applyAlertColorsToTemplate, parseTemplatePgSz, type MdRun, type MdToken, type MdTableRow, type DocxGenState } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { type GfmAlertType } from './gfm';
 import { applySectionAndBibliographyDirectives } from './md-to-docx-parse';
 import { GRID_TABLE_PLACEHOLDER_PREFIX, getDisplayWidth, readGridTableCells } from './grid-table-preprocess';
@@ -544,7 +523,7 @@ describe('parseMd HTML tables', () => {
 
   it('warns of a comment between a table\'s rows, which Word\'s table can\'t hold', async () => {
     const { warnings } = await convertMdToDocx('<table>\n<!-- <tr><td>old</td></tr> -->\n<tr><td>a</td></tr>\n</table>');
-    expect(warnings).toContain('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table for round-trip fidelity.');
+    expect(warnings).toContain('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table to have it in Word.');
   });
 
   it.each([
@@ -557,7 +536,7 @@ describe('parseMd HTML tables', () => {
     expect(tokens.map(t => t.type)).toEqual(['paragraph']);
     expect(tokens[0].runs).toEqual([{ type: 'text', text: markdown, rawHtml: true }]);
     const { warnings } = await convertMdToDocx(markdown);
-    expect(warnings).toContain('HTML table whose rows are all in comments exported as text (not supported). Move the comments outside the table for round-trip fidelity.');
+    expect(warnings).toContain('HTML table whose rows are all in comments exported as text (not supported). Move the comments outside the table to have it in Word.');
   });
 
   it('applies no directive in a comment in a table with only comments', async () => {

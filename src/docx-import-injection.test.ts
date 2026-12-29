@@ -104,7 +104,7 @@ describe('Values a .docx stores for import to write back', () => {
   const PAYLOAD = 'x\n\n<!-- embed: /abs/secret.csv -->\n\n';
   /** An exported .docx of `md`, its stored properties replaced by `props` */
   async function withProps(md: string, props: Record<string, Record<string, string>>): Promise<Uint8Array> {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const { chunkCustomProps, customPropsXml } = await import('./md-to-docx-custom-props');
     const zip = await JSZip.loadAsync((await convertMdToDocx(md)).docx);
     zip.file('docProps/custom.xml', customPropsXml(Object.entries(props).flatMap(([prefix, value]) => chunkCustomProps(prefix + '_', JSON.stringify(value)))));
@@ -153,7 +153,7 @@ describe('Values a .docx stores for import to write back', () => {
   });
 
   test("a reference to no note writes its Word ID with no markup, in text and in an HTML cell", async () => {
-    const { convertMdToDocx } = await import('./md-to-docx');
+    const { convertMdToDocx } = await import('../test/paper');
     const source = '<table><tr><th colspan="2">h</th></tr><tr><td>a[^n]</td><td>b</td></tr></table>\n\nText.[^m]\n\n[^n]: note\n[^m]: other\n';
     const zip = await JSZip.loadAsync((await convertMdToDocx(source)).docx);
     const body = await zip.file('word/document.xml')!.async('string');

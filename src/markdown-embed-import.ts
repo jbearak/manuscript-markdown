@@ -5,7 +5,9 @@ import { dirname, join, posix, relative, resolve, sep } from 'path';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, writeFileSync } from 'fs';
 import { readlink, realpath } from 'fs/promises';
 import { canonicalPath } from './bibliography-paths';
-import { MARKDOWN_FILE_RE, MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds } from './embed-preprocess';
+import { MARKDOWN_FILE_RE, MAX_MARKDOWN_EMBEDS, isMarkdownEmbed, parseEmbedDirective, sectionMarker, storedEmbedDirective, withEmbedPath, type MarkdownEmbeds, type SectionFile } from './embed-preprocess';
+import { SECTION_MARKER, UUID } from './section-marker';
+import { type FileForm, isFileForm } from './newlines';
 import type { ContentItem } from './converter';
 import { inSection } from './markdown-embed-paths';
 import { extractFootnoteDefinitions, imageWithFolder } from './md-to-docx-parse';
@@ -24,15 +26,19 @@ interface Restored {
   markdown: string;
   /** Portable paths, relative to the directory of the parent manuscript. */
   markdownFiles?: Map<string, string>;
+  /** The form of each of those files, but one by an older version */
+  forms?: Map<string, FileForm>;
   /** The sections' directives, as the files have them */
   directives?: string[];
   warnings: string[];
 }
 
-const UUID = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const sectionKey = new RegExp('^' + UUID + '$');
-export const SECTION_MARKER = new RegExp('^<!-- /?mm-section-' + UUID + ' -->$');
 const inlineMarker = new RegExp('\\\\?(<!-- /?mm-section-' + UUID + ' -->)', 'g');
+
+/** Whether `file`, from a document, is what a section's file has beside its text */
+const isSectionFile = (file: unknown): file is SectionFile => isFileForm(file)
+  && [(file as SectionFile).start, (file as SectionFile).end].every(space => space === undefined || typeof space === 'string' && !/[^ \t\n]/.test(space));
 
 /** null when absent, undefined when present but unreadable. */
 export function readMarkdownSections(stored: string | null): MarkdownEmbeds | null | undefined {
@@ -47,7 +53,7 @@ export function readMarkdownSections(stored: string | null): MarkdownEmbeds | nu
       if (typeof text !== 'string' || !labels(section.notes) || typeof section.id !== 'string' || !sectionKey.test(section.id)) return;
       const directive = storedEmbedDirective(text);
       if (!directive || !isMarkdownEmbed(directive)) return;
-      if (section.frontmatter !== undefined && typeof section.frontmatter !== 'string') return;
+      if (section.frontmatter !== undefined && typeof section.frontmatter !== 'string' || section.file !== undefined && !isSectionFile(section.file)) return;
     }
     return value;
   } catch {
@@ -101,9 +107,18 @@ function* linesWithNotes(markdown: string, sections: MarkdownEmbeds['sections'],
   const moved = new Map<number, number>();
   const notes = new Map<number, string[][]>();
   if (owners.size) {
+    // The section each line is in, as one laid out as the paper's (see
+    // block-layout.ts) has its definitions already where they were
+    const open: number[] = [];
+    const within = lines.map(line => {
+      const marker = markers.get(line);
+      if (marker?.close) open.pop();
+      else if (marker) open.push(marker.index);
+      return open[open.length - 1];
+    });
     extractFootnoteDefinitions(markdown, (label, body, line) => {
       const index = owners.get(label);
-      if (index === undefined) return;
+      if (index === undefined || within[line] === index) return;
       const end = line + body.split('\n').length;
       const parts = notes.get(index) ?? [];
       parts.push(lines.slice(line, end));
@@ -132,11 +147,13 @@ function* linesWithNotes(markdown: string, sections: MarkdownEmbeds['sections'],
   }
 }
 
-function asFile(lines: string[]): string {
+/** A section's text, on `lines`, between what its file starts and ends with */
+function sectionText(lines: string[], { start = '', end = '\n' }: SectionFile = {}): string {
+  const isBlank = (line: string) => start !== '' || end !== '\n' ? !/[^ \t]/.test(line) : !line;
   let first = 0;
-  while (first < lines.length && !lines[first]) first++;
-  while (lines.length > first && !lines[lines.length - 1]) lines.pop();
-  return first === lines.length ? '' : lines.slice(first).join('\n') + '\n';
+  while (first < lines.length && isBlank(lines[first])) first++;
+  while (lines.length > first && isBlank(lines[lines.length - 1])) lines.pop();
+  return start + (first === lines.length ? '' : lines.slice(first).join('\n') + end);
 }
 
 interface Marker { index: number; close: boolean; beforeCaption?: boolean }
@@ -324,7 +341,7 @@ function splitSections(
 ): Restored | undefined {
   const { sections } = metadata;
   const lines = linesWithNotes(markdown, sections, markers);
-  const files = new Map<string, string>();
+  const files = new Map<string, string>(), forms = new Map<string, FileForm>();
   const names = new Set<string>();
   // An alternate name such as intro.imported.md may be another section
   // or its directory. Only repeated uses of the same file can share it.
@@ -348,7 +365,7 @@ function splitSections(
       continue;
     }
     const { index, close } = marker;
-    const { directive, frontmatter } = sections[index];
+    const { directive, frontmatter, file: sectionFile } = sections[index];
     if (!close) {
       if (seen.has(index)) return;
       seen.add(index);
@@ -359,7 +376,10 @@ function splitSections(
     if (frame.index !== index) return;
     stack.pop();
     const parent = stack[stack.length - 1];
-    const body = (frontmatter ?? '') + asFile(frame.lines);
+    const sectionBody = sectionText(frame.lines, sectionFile);
+    // Its frontmatter on lines of its own, also where text is added in Word
+    // to a file that ends with it
+    const body = (frontmatter ?? '') + (frontmatter && sectionBody && !frontmatter.endsWith('\n') ? '\n' : '') + sectionBody;
     let file = frame.file;
     let occurrence = 0;
     for (;;) {
@@ -381,6 +401,7 @@ function splitSections(
       warnings.push(files.has(frame.file) ? 'The Word document has two versions of ' + frame.file + '. The later one is in ' + file + '.' : 'Kept ' + frame.file + ' and put the imported section in ' + file + '.');
     }
     files.set(file, body);
+    if (sectionFile) forms.set(file, sectionFile);
     names.add(pathKey(file));
     // A note indents its whole body once, even through nested includes.
     // Only the outermost directive goes back into that indented body.
@@ -393,7 +414,7 @@ function splitSections(
   }
   if (stack.length !== 1 || seen.size !== sections.length) return;
   if (losesFrontmatter.size) warnings.push('An older version exported this Word document, without the YAML at the start of its sections. If ' + [...losesFrontmatter].join(', ') + ' had any, put it back.');
-  return { markdown: root.join('\n'), markdownFiles: files, directives, warnings };
+  return { markdown: root.join('\n'), markdownFiles: files, forms, directives, warnings };
 }
 
 function replaceFile(target: string, text: string): void {

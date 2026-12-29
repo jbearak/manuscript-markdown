@@ -2,7 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import { wrapBareLatexEnvironments, wrapBareLatexEnvironmentsWithLines, DISPLAY_MATH_ENVIRONMENTS } from './latex-env-preprocess';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 import JSZip from 'jszip';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { renderWithPlugin } from './test-helpers';
 import { scanOrientationDirectives } from './orientation-scan';

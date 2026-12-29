@@ -1845,6 +1845,16 @@ async function previewedOrActiveMarkdown(
 	return doc;
 }
 
+/** The byte order mark the file at `uri` starts with, which its text in the
+ *  editor lacks, or '' */
+async function byteOrderMarkOf(uri: vscode.Uri): Promise<string> {
+	try {
+		return Buffer.from(await vscode.workspace.fs.readFile(uri)).subarray(0, 3).toString('hex') === 'efbbbf' ? '\uFEFF' : '';
+	} catch {
+		return ''; // Not saved yet
+	}
+}
+
 async function getMdExportInput(uri?: vscode.Uri): Promise<MdExportInput | undefined> {
 	let markdown: string;
 	let sourceUri: vscode.Uri;
@@ -2041,6 +2051,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 		embedResolver,
 		maxDtaFileSize,
 		format,
+		file: await byteOrderMarkOf(input.sourceUri) + input.markdown,
 		onStyleNotFound: async (styleName: string) => {
 			const choice = await vscode.window.showWarningMessage(
 				`CSL style "${styleName}" is not bundled. Download it from the CSL repository? Without it, citations will use plain-text fallback formatting.`,
@@ -2158,9 +2169,9 @@ export function deactivate(): Thenable<void> | undefined {
 /** The text of a .bib or .md a document names, or that sits beside it: a
  *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
  *  takes some 40 times its size, and import must not write over entries it
- *  never read */
+ *  never read. With its byte order mark, which import gives back. */
 function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
-	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+	return new TextDecoder('utf-8', { ignoreBOM: true }).decode(readRegularFileSync(fsPath, maxBytes));
 }
 
 /** The text of a .bib file import merges into */

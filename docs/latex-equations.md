@@ -497,7 +497,7 @@ It stays as written where its paragraph has a line without the quote's `>` or th
 
 An opening `<!--` with no `-->` of its own, even one in code, as in "Use `` `<!--` `` for comments.", hides the bare environments between it and the next `-->` in the paper, so Word shows their LaTeX as text. Put `$$` around those equations.
 
-On round-trip through DOCX, bare environments are converted to the `$$`-wrapped form.
+A bare environment comes back from Word as you wrote it. One that someone edits there comes back between `$$`.
 
 ### Aligned equations (with `&` alignment points)
 

@@ -450,6 +450,8 @@ const reference: RuleBlock = (state, startLine, _endLine, silent) => {
   // Nor do a citation's brackets define one, whatever follows them
   if (!name || isCitationLabel(name)) return false;
   if (silent) return true;
+  // Where each is, for export (see noteBlockLayouts in block-layout.ts)
+  (state.env.definitions ??= []).push([startLine, line + 1, name]);
   // The first definition of a label is the one
   (state.env.references ??= {})[name] ??= { title: title?.str ?? '', href };
   state.line = line + 1;

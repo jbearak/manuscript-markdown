@@ -355,6 +355,24 @@ export function extractHtmlTables(html: string, readNote?: CellNoteReader): Html
   return tables;
 }
 
+/** Where the rows extractHtmlTables reads in `html`, a table's, are, and
+ *  each of their cells' content, from its start tag to its end tag, or
+ *  undefined where it isn't one table */
+export function htmlTablePlaces(html: string): { from: number; end: number; cells: { from: number; end: number }[] }[] | undefined {
+  const [table, another] = htmlElements(html, /^<(table)(?=[\s/>])/i);
+  if (!table || another || table.end !== html.length) return undefined;
+  const rows: { from: number; end: number; cells: { from: number; end: number }[] }[] = [];
+  let spanEnd = 0;
+  for (const row of htmlElements(table.content, /^<(tr)(?=[\s/>])/i, undefined, NEXT_ROW)) {
+    const at = table.from + row.from;
+    const cells = htmlElements(row.content, /^<(th|td)(?=[\s/>])/i, undefined, NEXT_CELL);
+    if (cells.length === 0 && rows.length >= spanEnd) continue;
+    for (const { attrs } of cells) spanEnd = Math.max(spanEnd, rows.length + (parseInt(extractAttr(attrs, 'rowspan') ?? '', 10) || 0));
+    rows.push({ from: table.from + row.start, end: table.from + row.end, cells: cells.map(({ from, content }) => ({ from: at + from, end: at + from + content.length })) });
+  }
+  return rows;
+}
+
 function extractHtmlTableRows(tableHtml: string, comments: string[], base: number, readNote?: CellNoteReader): HtmlTableRow[] {
   const rows: HtmlTableRow[] = [];
   let spanEnd = 0;

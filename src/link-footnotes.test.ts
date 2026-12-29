@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 
 async function exportBody(md: string): Promise<{ docx: Uint8Array; body: string }> {

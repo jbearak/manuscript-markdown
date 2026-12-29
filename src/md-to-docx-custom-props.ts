@@ -48,9 +48,10 @@ export function customPropsXml(properties: CustomPropEntry[]): string {
     xml += '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="' + pid + '" name="' + escapeXmlAttribute(properties[i].name) + '">';
     // Use minimal escaping for text content: only <, >, & need escaping.
     // escapeXmlAttribute() also escapes " as &quot; which is valid but causes Word to
-    // decode it on open and mark the document as modified.
+    // decode it on open and mark the document as modified. And a carriage
+    // return, as a .bib file from Windows has, which XML reads as a line feed.
     const type = 'vt:' + (properties[i].type ?? 'lpwstr');
-    xml += '<' + type + '>' + properties[i].value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</' + type + '>';
+    xml += '<' + type + '>' + properties[i].value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;') + '</' + type + '>';
     xml += '</property>\n';
   }
   xml += '</Properties>';
@@ -292,6 +293,13 @@ export function frontmatterFieldOrderProps(order: string[]): CustomPropEntry[] {
  *  goes to Word. */
 export function frontmatterLayoutProps(layout: FrontmatterLayout | undefined): CustomPropEntry[] {
   return layout ? chunkCustomProps('MANUSCRIPT_FRONTMATTER_UNUSED_KEYS_', JSON.stringify(layout)) : [];
+}
+
+/** The frontmatter as written, with each key export reads (see
+ *  frontmatterAsWritten), under a name of its own, as earlier versions take
+ *  each text in the other property for a key they read nothing from */
+export function frontmatterAsWrittenProps(layout: FrontmatterLayout | undefined): CustomPropEntry[] {
+  return layout?.some(item => typeof item === 'object' && 'as' in item) ? chunkCustomProps('MANUSCRIPT_FRONTMATTER_AS_WRITTEN_', JSON.stringify(layout)) : [];
 }
 
 export function bibKeyOrderProps(bibEntries: Map<string, BibtexEntry> | undefined): CustomPropEntry[] {

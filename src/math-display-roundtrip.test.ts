@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import { join } from 'node:path';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { latexToOmml } from './latex-to-omml';
 import { ommlToLatex } from './omml';

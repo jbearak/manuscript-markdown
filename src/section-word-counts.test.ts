@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { EmbedResolver } from './embed-preprocess';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { parseArgs } from './cli';
 import { countSections, sectionWordCounts, wordCountLines } from './section-word-counts';
 import { countAcceptedWords, countedText } from './word-tally';

@@ -4,7 +4,7 @@
 // citation's separating space is not repeated inside a tracked change.
 
 import { describe, expect, it } from 'bun:test';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { buildMarkdown, convertDocx, DEFAULT_FORMATTING, type ContentItem, type RevisionInfo } from './converter';
 import { fastestRun } from './test-timing';
 

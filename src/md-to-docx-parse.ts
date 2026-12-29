@@ -3,6 +3,8 @@
 // MdToken and MdRun, that md-to-docx.ts writes WordprocessingML from. What
 // the parsers read is decided with the preview, in inline-syntax.ts, so the
 // preview shows what export writes. Split out of md-to-docx.ts.
+import { BARE_TARGET } from './link-forms';
+import { type BlockLayout, formatBits } from './block-layout';
 import { documentEmbeds } from './embed-preprocess';
 import type { Scene } from './mermaid/scene';
 import type { DiagramSize } from './mermaid/cell-options';
@@ -19,6 +21,7 @@ import { type LineMap, throughLines, withEnd } from './line-map';
 import { Markdown, StateInline, Token } from './markdown';
 import type { BareLink } from './markdown/link-finder';
 import { parseLinkDestination } from './markdown/link-parts';
+import { unescapeAll } from './markdown/text';
 import { type TableDecimalMark, type TableDigitGrouping, type TableDigits, parseTableDecimalMark, parseTableDigitGrouping, parseTableDigits } from './table-number-format';
 import { citationSpanAt, criticSpanAt, crossRefSpanAt, footnoteRefAt, formatHighlightAt, inLinkText, PAGE_BREAK_PROBLEM, pageBreakEnd, referencesInChange, valueNearMissAt, valueSpanAt, type ValueShortcode } from './inline-syntax';
 import { commentsEnd, htmlBlockKind, listItemHtmlBlock, tablesWithoutCells } from './html-blocks';
@@ -61,13 +64,17 @@ export interface ListContinuation {
 
 export interface MdToken {
   type: 'paragraph' | 'heading' | 'list_item' | 'blockquote' | 'code_block' | 'table' | 'hr';
+  layout?: BlockLayout;     // how the source lays it out, where import wouldn't (see block-layout.ts)
   level?: number;           // heading level 1-6, blockquote nesting, list nesting
   ordered?: boolean;        // for list items
   bulletMarker?: '-' | '*' | '+'; // authored unordered-list marker for round-trip
   listContinuation?: ListContinuation; // parent list context for continuation paragraphs/blocks
   sourceRange?: [number, number]; // lines [start, end) of the text parseMd parses that the token came from
   splitPart?: true;         // one of the blocks parseMd split a block of the Markdown into, which share its lines (see criticBlockSegment)
+  fromCode?: true;                 // of a quote's paragraph: a code block in it, whose text it has (see QUOTE_BLOCK_WARNINGS)
   droppedRange?: [number, number]; // lines of the blocks next to it its quote dropped (see blockquote_open)
+  itemLine?: number;       // for list items: the line of its marker, where its text starts on another
+  underlined?: true;       // for headings, and text of one in a list item or quote: over an underline, which its range has
   itemDropped?: Array<[number, number]>; // for list items: the lines of each block the item dropped (see extractListItems)
   blockquoteSpacing?: BlockquoteSpacing; // on a quote group's first token (see annotateBlockquoteSpacing)
   startNumber?: number;     // for ordered lists: first item's start number (when ≠ 1)
@@ -92,6 +99,7 @@ export interface MdToken {
   language?: string;        // for code blocks
   sectionFolder?: string;   // for a diagram's caption, parsed after the fence
   sourceFormat?: TableFormat; // original table format for round-trip
+  html?: { indent: string; source: string; formatted: string }; // an HTML table's own, before its numbers were formatted and after, and the indent of its line in its block
   pipeAligned?: boolean;      // pipe table was column-aligned (padded) in source
   tableFontSize?: number;   // per-table font size override (pt)
   tableFont?: string;       // per-table font name override
@@ -120,6 +128,7 @@ export interface MdToken {
   listDirective?: 'indent' | 'no-indent'; // a list item right after a directive that comes right after an item, which ends that item's list (see listItemIndentOverrideProps)
   embedIdx?: number;          // index into embed directives array, for round-trip recovery
   captionOfTable?: TableCaption; // a paragraph at the top level that reads as a table's caption, as `: Caption {#tbl-x}`, which the table right before it takes (see attachTableCaptions)
+  headingLabel?: string; // a heading's ID, as in ## Methods {#sec-methods}, which Word has nothing for
   tableCaption?: TableCaption; // a table's caption, which Word gets above or below it (see captionXml)
 }
 
@@ -133,25 +142,39 @@ export interface MdTableCell {
   colspan?: number;
   rowspan?: number;
   align?: TableAlign;
+  /** Its Markdown in the paper, or an HTML table's cell's HTML, and with its
+   *  numbers formatted, where that isn't the same, or HTML import would
+   *  write otherwise */
+  written?: [source: string, formatted: string];
 }
 export interface MdTableRow {
   cells: MdTableCell[];     // each cell has runs + optional span info
+  layout?: BlockLayout;     // how the source lays it out (see MdToken.layout)
   header: boolean;
 }
 
 export interface MdRun {
   criticParagraphBreak?: true; // first of two softbreaks representing a blank line inside a Critic payload
   linkStart?: true; // first run of a link, where a hyperlink starts though the run before goes to the same place
+  /** How many of its spaces are line ends in the source, for code */
+  codeLineEnds?: number[]; // how many spaces are after each line end in code
+  /** For CriticMarkup, that it's part of the change before it */
+  goesOn?: true;
+  linkDefinition?: string; // its first run's: the label of the definition its address is from
+  linkIn?: number; // of a link that goes nowhere, its first run's: which FORMATS it's in, as bits
+  linkTail?: string; // its first run's: what the source has after its text's ], as (https://e.com), or <> for an address in < and >, or BARE_TARGET for one alone
   cellParagraphBreak?: true; // hardbreak between two of an HTML table cell's paragraphs, which generateTable splits on
   cellParagraphMark?: 'addition' | 'deletion'; // for a cellParagraphBreak: the revision that tracks the mark of the paragraph it ends (see htmlCellRuns)
   newline?: true; // hardbreak a newline made, in breaks mode or a grid table's cell, which a line of comment bodies drops as a softbreak
   counted?: true; // html_comment that starts a paragraph of comments alone (see annotateHtmlCommentIndices)
   isBlock?: true; // html_comment that is a block of its own, not one in a paragraph's text
   isInert?: true; // such a one in a quote or a list item, where a directive isn't one (see markInert)
-  htmlBreak?: true; // hardbreak an HTML <br> made, which ends no line of the source, so no alert's marker starts a line after it
+  emphasisAround?: { bold?: boolean; italic?: boolean; strikethrough?: boolean }; // the emphasis an image is in, which Word doesn't show
+  htmlBreak?: string; // hardbreak an HTML <br> made, that tag, which ends no line of the source, so no alert's marker starts a line after it
   type: 'text' | 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_highlight' | 'critic_comment' | 'citation' | 'math' | 'softbreak' | 'hardbreak' | 'comment_range_start' | 'comment_range_end' | 'comment_body_with_id' | 'footnote_ref' | 'html_comment' | 'image';
   text: string;
   bold?: boolean;
+  boldInHeader?: boolean; // in a table's header, which is all bold in Word, whether it's in bold in the paper too
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
@@ -176,10 +199,15 @@ export interface MdRun {
   commentText?: string;     // for critic_comment: the comment body
   commentId?: string;       // for comment_range_start/end/body_with_id
   innerRangeMarker?: true;  // for comment_range_start/end: inside the one range Word gets for its ID's ranges (see prescanCommentIds)
+  spacesDropped?: [before: string, after: string]; // for such a one: the spaces beside it Word doesn't get either (see withoutUnwrittenMarkerSpaces)
+  ownParagraph?: true; // comment_body_with_id: that it's in a paragraph of its own, which export joined to one beside it (see withQuoteCommentBodiesMerged)
+  inPlace?: [before: string, after: string]; // comment_body_with_id: that it isn't where import writes one, on a line of its own after its paragraph's text, with what beside it Word doesn't get (see withoutCommentBodyLines)
+  source?: string; // comment_body_with_id: it as the source has it
   unwrittenRangeMarker?: true; // for comment_range_start/end: of no range Word gets, as one of an ID with no body, which writes nothing (see prescanCommentIds)
   reservedCommentId?: number; // for critic_highlight: its comment's ID, if prescanCommentIds gave it one
   footnoteLabel?: string;   // for footnote_ref: the [^label] label
   replies?: Array<{author?: string; date?: string; text: string; parentReply?: number}>; // nested replies for comment_body_with_id; parentReply: the index of the reply this one replies to
+  replyGaps?: string[];    // critic_comment, comment_body_with_id: what is before each of the replies in it, and after the last
   resolved?: true;         // critic_comment, comment_body_with_id: {x} right before it, which marks its thread resolved
   inEquation?: true;       // critic_comment: from an inline equation, where a {x} before it is LaTeX
   resolvedReply?: true;    // comment_body_with_id: a {x} is before a reply after it, which marks nothing
@@ -197,12 +225,15 @@ export interface MdRun {
   value?: { src: string; shortcode: ValueShortcode; key: string; options: Record<string, string>; problem?: string; pageBreak?: true };
   // Math specific
   display?: boolean;        // display math ($$...$$) vs inline ($...$)
+  bareLatex?: true;         // display math the source has as a LaTeX environment of its own, with no fences
   // Image specific
   imageSrc?: string;
   imageAlt?: string;
   imageWidth?: number;
   imageHeight?: number;
   imageSyntax?: 'md' | 'html';
+  imageWritten?: string;    // the image as written
+  imageDefinition?: string; // the label of the definition its address is from
   imageSource?: string | ((folder?: string) => string); // the image as written, which export hides in the text when it can't embed the image; made when asked for, for a reference (see imageSourceText)
   imageFolder?: string;
   diagram?: { svg: string; scene: Scene; size?: DiagramSize }; // a Mermaid diagram's picture, which export writes for a ```mermaid fence (see promoteMermaidDiagrams in md-to-docx.ts)
@@ -235,8 +266,12 @@ export function imagePathAt(source: string): { start: number; end: number; path:
   if (label < 0 || source[label + 1] !== '(') return undefined;
   const start = label + 2 + /^\s*/.exec(source.slice(label + 2))![0].length;
   const { pos, str } = parseLinkDestination(source, start, source.length);
+  // One with spaces, and no angle brackets (see imagePathsWithSpaces)
+  const spaced = source[start] !== '<' && source.length < 5000 && !/^ *(?:\)|["'(])/.test(source.slice(pos || start)) ? SPACED_PATH_RE.exec(source.slice(start))?.[1] : undefined;
+  if (spaced !== undefined) return { start, end: start + spaced.length, path: imageFilePath(unescapeAll(spaced)) };
   return { start, end: pos || start, path: imageFilePath(str) };
 }
+const SPACED_PATH_RE = /^((?:\\.|[^()\\<>]|\((?:\\.|[^()\\<>])*\))+?) *(?: "(?:\\.|[^"\\])*"| '(?:\\.|[^'\\])*')? *\)/;
 
 /** A missing picture stays relative to the parent if import has to
  * keep the section inline. Remove only the folder prefix on a successful
@@ -376,9 +411,12 @@ interface ManuscriptToken extends Token {
   author?: string;
   date?: string;
   commentText?: string;
+  source?: string;
   resolved?: true;
   inEquation?: true;
   replies?: Array<{ author?: string; date?: string; text: string }>;
+  /** What is before each of the replies in a comment, and after the last */
+  replyGaps?: string[];
   commentId?: string;
   color?: string;
   keys?: string[];
@@ -431,7 +469,7 @@ function parseCommentContent(content: string): { author?: string; date?: string;
  * Extract nested reply blocks from comment content.
  * Splits content into the parent text and an array of reply entries.
  */
-function extractReplies(content: string): { parentText: string; replies: Array<{author?: string; date?: string; text: string}> } {
+function extractReplies(content: string): { parentText: string; replies: Array<{author?: string; date?: string; text: string}>; gaps?: string[] } {
   const replies: Array<{author?: string; date?: string; text: string}> = [];
 
   // Find the first nested {>> to determine where parent text ends
@@ -441,6 +479,7 @@ function extractReplies(content: string): { parentText: string; replies: Array<{
   }
 
   const parentText = content.slice(0, firstReplyIdx).trimEnd();
+  const gaps: string[] = [];
 
   // Extract each {>>...<<} reply block using depth-aware matching
   let pos = firstReplyIdx;
@@ -450,13 +489,15 @@ function extractReplies(content: string): { parentText: string; replies: Array<{
     const innerStart = openIdx + 3;
     const closeIdx = findMatchingClose(content, innerStart);
     if (closeIdx === -1) break;
+    gaps.push(content.slice(replies.length === 0 ? parentText.length : pos, openIdx));
     const replyContent = content.slice(innerStart, closeIdx);
     const parsed = parseCommentContent(replyContent);
     replies.push(parsed);
     pos = closeIdx + 3;
   }
 
-  return { parentText, replies };
+  gaps.push(content.slice(pos));
+  return { parentText, replies, gaps };
 }
 
 /** Parse {#id}, {/id}, and {#id>>...<<} comment range markers (see criticSpanAt) */
@@ -470,15 +511,18 @@ function commentRangeRule(state: StateInline, silent: boolean): boolean {
       const rawContent = restoreCriticLineBreaks(state.src.slice(span.contentStart, span.contentEnd));
       const token = pushManuscriptToken(state, 'comment_body_with_id', '', 0);
       token.commentId = span.id;
+      token.at = [state.pos, span.end];
       token.resolved = span.resolved;
+      token.source = restoreCriticLineBreaks(state.src.slice(state.pos, span.end));
       // Check for nested replies
-      const { parentText, replies } = extractReplies(rawContent);
+      const { parentText, replies, gaps } = extractReplies(rawContent);
       const parsed = parseCommentContent(parentText);
       token.author = parsed.author;
       token.date = parsed.date;
       token.commentText = parsed.text;
       if (replies.length > 0) {
         token.replies = replies;
+        token.replyGaps = gaps;
       }
     } else {
       // A caption's label marks no range (see criticSpanAt): its ID is one
@@ -486,6 +530,7 @@ function commentRangeRule(state: StateInline, silent: boolean): boolean {
       // ID with no body does, and gets a warning
       const token = pushManuscriptToken(state, span.kind === 'range_start' ? 'comment_range_start' : 'comment_range_end', '', 0);
       token.commentId = span.id;
+      token.at = [state.pos, span.end];
     }
   }
   state.pos = span.end;
@@ -515,6 +560,7 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
     token.markup = state.src.slice(start, span.contentStart);
     token.content = content;
     token.criticType = type;
+    token.at = [span.contentStart, span.contentEnd];
     if ('metadata' in span && span.metadata) Object.assign(token, span.metadata);
     token.references = state.env.references;
     token.inLinkText = inLinkText(state);
@@ -536,13 +582,14 @@ function criticMarkupRule(state: StateInline, silent: boolean): boolean {
 
     if (span.kind === 'comment') {
       token.resolved = span.resolved;
-      const { parentText, replies } = extractReplies(content);
+      const { parentText, replies, gaps } = extractReplies(content);
       const parsed = parseCommentContent(parentText);
       token.author = parsed.author;
       token.date = parsed.date;
       token.commentText = parsed.text;
       if (replies.length > 0) {
         token.replies = replies;
+        token.replyGaps = gaps;
       }
     }
   }
@@ -561,13 +608,16 @@ function coloredHighlightRule(state: StateInline, silent: boolean): boolean {
     // in a link around the highlight, where a URL is the link's text
     const open = pushManuscriptToken(state, 'highlight_open', 'mark', 1);
     open.color = span.color;
+    open.at = [state.pos, span.contentStart];
     const children: Token[] = [];
     const inner = new state.md.inline.State(state.src.slice(span.contentStart, span.contentEnd), state.md, state.env, children);
     inner.linkLevel = state.linkLevel;
     state.md.inline.tokenize(inner);
     for (const rule of state.md.inline.ruler2.getRules('')) rule(inner);
+    // Where each is in this state's text, not in the highlight's
+    for (const child of children) if (child.at) child.at = [child.at[0] + span.contentStart, child.at[1] + span.contentStart];
     pushAll(state.tokens, children);
-    pushManuscriptToken(state, 'highlight_close', 'mark', -1);
+    pushManuscriptToken(state, 'highlight_close', 'mark', -1).at = [span.contentEnd, span.end];
   }
   state.pos = span.end;
   return true;
@@ -1067,12 +1117,12 @@ function pushCriticMathTokens(state: StateInline, parts: CriticMathPart[]): void
       token.criticType = 'critic_comment';
       token.inEquation = true;
       token.content = part.content;
-      const { parentText, replies } = extractReplies(part.content);
+      const { parentText, replies, gaps } = extractReplies(part.content);
       const parsed = parseCommentContent(parentText);
       token.author = parsed.author;
       token.date = parsed.date;
       token.commentText = parsed.text;
-      if (replies.length > 0) token.replies = replies;
+      if (replies.length > 0) Object.assign(token, { replies, replyGaps: gaps });
       continue;
     }
 
@@ -1252,6 +1302,7 @@ export function toTextRunFromInner(run: MdRun, overrides?: Partial<MdRun>): MdRu
     href: run.href,
     // Where a link starts, though the one before goes to the same place
     ...(run.linkStart ? { linkStart: true } : {}),
+    ...(run.linkTail !== undefined ? { linkTail: run.linkTail, linkDefinition: run.linkDefinition } : {}),
     ...(run.rawHtml ? { rawHtml: true } : {}),
     // A cross-reference, which Word gets a field for in the change too
     ...(run.crossRef ? { crossRef: run.crossRef } : {}),
@@ -1294,9 +1345,9 @@ function normalizeCriticInnerRuns(runs: MdRun[]): MdRun[] {
       const inners = run.innerRuns ?? (run.text ? [toTextRunFromInner(run)] : []);
       inners.forEach((inner, k) => {
         normalized.push({
-          ...toTextRunFromInner(run, { linkStart: undefined }),
+          ...toTextRunFromInner(run, { linkStart: undefined, linkTail: undefined, linkDefinition: undefined }),
           ...inner,
-          ...(k === 0 && run.linkStart ? { linkStart: true } : {}),
+          ...(k === 0 && run.linkStart ? { linkStart: true, ...run.linkTail !== undefined ? { linkTail: run.linkTail, linkDefinition: run.linkDefinition } : {} } : {}),
           highlight: true,
           highlightColor: run.highlightColor ?? inner.highlightColor,
         });
@@ -1991,7 +2042,7 @@ function annotateBlockquoteSpacing(tokens: MdToken[], toSource: LineMap, sourceL
     // A comment body on the marker line shows nothing, and import writes it
     // below. Nor does a paragraph of spaces alone, which import drops (see
     // annotateBlankAlertLeads)
-    if (alertMarker) spacing.alertInline = withoutCommentBodies(alertMarker[2]).trim().length > 0;
+    if (alertMarker) spacing.alertInline = !/^\s*\\?$/.test(withoutCommentBodies(alertMarker[2]));
     // A marker the alert's first paragraph is none of the text of, or one of
     // spaces alone (see annotateBlankAlertLeads)
     if (alertMarker && group.first.alertLead && group.first.alertHasBodyParagraph && group.first.runs.length === 0) spacing.alertAlone = true;
@@ -2111,7 +2162,7 @@ function splitSubstitution(run: MdRun): MdRun[] | undefined {
   if (!hasBreak(run.oldRuns) && !hasBreak(run.newRuns)) return undefined;
   const side = { oldRuns: undefined, newRuns: undefined, newText: undefined };
   const sides: MdRun[] = [{ ...run, ...side, type: 'critic_del', innerRuns: run.oldRuns }];
-  if (run.newText) sides.push({ ...run, ...side, type: 'critic_add', text: run.newText, innerRuns: run.newRuns });
+  if (run.newText) sides.push({ ...run, ...side, type: 'critic_add', text: run.newText, innerRuns: run.newRuns, goesOn: true });
   return sides;
 }
 
@@ -2307,6 +2358,19 @@ function trimBreakRuns(runs: MdRun[], soft = false): MdRun[] {
   return runs.slice(start, end);
 }
 
+/** `runs` before an equation (`start`) or after the last, without the breaks
+ *  at each end, but for a paragraph break at the one away from it, which is
+ *  between it and the text beside the change, as in {++a++}'s {++$$x$$, a
+ *  blank line, b, a blank line and ++}c */
+function trimBesideEquation(runs: MdRun[], start: boolean): MdRun[] {
+  const trimmed = trimBreakRuns(runs);
+  if (trimmed.length === 0) return trimmed;
+  const at = runs.indexOf(trimmed[0]), end = at + trimmed.length;
+  const kept = start ? runs.slice(0, at) : runs.slice(end);
+  if (!kept.some(run => run.criticParagraphBreak)) return trimmed;
+  return start ? [...kept, ...trimmed] : [...trimmed, ...kept];
+}
+
 /** Separate display equations from adjacent prose and discard line breaks at the new block edges. */
 function splitRunsAtDisplayMath(runs: MdRun[] | undefined): DisplayRunSegment[] | undefined {
   if (!runs?.some(run => run.type === 'math' && run.display)) return undefined;
@@ -2316,7 +2380,7 @@ function splitRunsAtDisplayMath(runs: MdRun[] | undefined): DisplayRunSegment[] 
     const inner = runs[i];
     if (inner.type !== 'math' || !inner.display) continue;
 
-    const before = trimBreakRuns(runs.slice(start, i));
+    const before = start === 0 ? trimBesideEquation(runs.slice(0, i), true) : trimBreakRuns(runs.slice(start, i));
     if (before.length > 0) {
       segments.push({ runs: before, displayMath: false });
     }
@@ -2324,7 +2388,7 @@ function splitRunsAtDisplayMath(runs: MdRun[] | undefined): DisplayRunSegment[] 
     start = i + 1;
   }
 
-  const after = trimBreakRuns(runs.slice(start));
+  const after = trimBesideEquation(runs.slice(start), false);
   if (after.length > 0) {
     segments.push({ runs: after, displayMath: false });
   }
@@ -2577,7 +2641,31 @@ function applyTableDirectives(tokens: MdToken[], warnings?: string[]): void {
  * can hold neither, as a cell's text is read as no citation, and its notes
  * are written [^label], then has none.
  */
-export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }> }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0, citesOnly = false): MdToken[] {
+/** Takes an ID no comment in the paper, `markdown`, has from the end of a
+ *  heading, whose own it is, as in Pandoc, and which Word shows nothing for */
+function takeHeadingLabel(heading: MdToken, markdown: string): void {
+  const { runs } = heading, { type, commentId } = runs[runs.length - 1] ?? {};
+  if (type !== 'comment_range_start' || !commentId || commentId.startsWith('#') || markdown.includes('{#' + commentId + '>>') || markdown.includes('{/' + commentId + '}')) return;
+  heading.headingLabel = commentId;
+  runs.pop();
+  const text = runs[runs.length - 1];
+  if (text?.type === 'text' && !text.code) text.text = text.text.trimEnd();
+}
+
+const LABELS = new WeakMap<Record<string, unknown>, string[]>();
+/** The labels of the document's `linkDefinitions` and a note's `own`, the
+ *  same array where it has none */
+function labelsOf(linkDefinitions: Record<string, unknown> = {}, own: Record<string, unknown> = {}): string[] {
+  if (Object.keys(own).length > 0) return Object.keys({ ...linkDefinitions, ...own });
+  let labels = LABELS.get(linkDefinitions);
+  if (!labels) LABELS.set(linkDefinitions, labels = Object.keys(linkDefinitions));
+  return labels;
+}
+
+/** The lines a link's definition is on, up to the one after it, and its label */
+export type LinkDefinitionLines = [start: number, end: number, label: string];
+
+export function parseMd(markdown: string, warnings?: string[], breaks = false, source?: { text: string; lines: LineMap; written?: string; folders?: SectionFolders; markers?: Map<string, { beforeCaption?: true }>; addedLines?: ReadonlySet<number>; onBlocks?: (blocks: MdToken[], lines: string[], lineAt: (line: number) => number, definitions: LinkDefinitionLines[], labels: string[]) => void }, linkDefinitions?: Record<string, unknown>, unformatted?: string, inNote = false, bodyStartLine = 0, citesOnly = false): MdToken[] {
   // Each line end as markdown-it reads it, a \r alone too, so the steps
   // before it, and the lines quotes' and comments' spacing reads, split
   // lines where its token maps do (see newlines.ts): the source's, where
@@ -2614,7 +2702,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   const toSource = source ? throughLines(markdownLines, source.lines) : markdownLines;
   const folders = source?.folders;
   const sectionFolderAt = folders ? (line: number) => folders.get(toSource[line]) : undefined;
-  const env: { references?: Record<string, unknown>; documentLinkDefinitions?: Record<string, unknown>; sectionFolderAt?: typeof sectionFolderAt } =
+  const env: { references?: Record<string, unknown>; definitions?: LinkDefinitionLines[]; documentLinkDefinitions?: Record<string, unknown>; sectionFolderAt?: typeof sectionFolderAt } =
     { documentLinkDefinitions: linkDefinitions, sectionFolderAt };
   const tokens = md.parse(processed, env);
   if (wrapped !== deLazified) markWrappedLatexBlocks(tokens, deLazified, processed.split('\n').length, blocks.containers);
@@ -2630,6 +2718,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
   const unformattedLines = unformatted === undefined ? undefined
     : preprocessCriticMarkup(preprocessBlocks(unformatted, inNote).output).split('\n');
   const sourceLines = unformattedLines?.length === processedLines.length ? unformattedLines : processedLines;
+  if (sourceLines !== processedLines) noteNumbers(tokens, sourceLines, processedLines);
   // Read grid cells with the same parser and link definitions as pipe
   // cells, including definitions later in the document (CommonMark §6.3).
   // A cell's line breaks are always hard breaks.
@@ -2640,6 +2729,7 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     return runs;
   };
   let result = splitCriticParagraphs(splitCriticDisplayMathParagraphs(convertTokens(tokens, gridCell, 0, 0, warnings, sourceLines)));
+  for (const token of result) if (token.type === 'heading') takeHeadingLabel(token, source?.text ?? markdown);
   if (markers.length) {
     // Use the parsed blocks' own source lines, including those of list
     // items, and retain the original blank lines for comment spacing.
@@ -2695,16 +2785,21 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
       // body's start (see bodyStartLine), past the blocks list items
       // dropped, so that the blank lines on either side of one are the
       // comment's
-      const beforeCount = blankLinesPastDropped(spacingLines, dropped, commentLine - 1, -1, bodyStartLine);
+      // Not those export added around an embed
+      let added = 0;
+      for (let li = commentLine - 1; li >= 0 && spacingLines[li].trim() === ''; li--) if (source?.addedLines?.has(li)) added++;
+      const beforeCount = blankLinesPastDropped(spacingLines, dropped, commentLine - 1, -1, bodyStartLine) - added;
       // Count blank lines after: scan forward from end of comment
       let afterCount = 0;
+      let addedAfter = 0;
       for (let li = commentEndLine + 1; li < spacingLines.length; li++) {
-        if (spacingLines[li].trim() === '') afterCount++;
+        if (source?.addedLines?.has(li)) addedAfter++;
+        else if (spacingLines[li].trim() === '') afterCount++;
         else break;
       }
       // Ignore a single trailing empty-string element produced by splitting a
       // string that ends with '\n' — it is not a real blank line.
-      if (afterCount > 0 && commentEndLine + afterCount === spacingLines.length - 1 && spacingLines[spacingLines.length - 1] === '') {
+      if (afterCount > 0 && commentEndLine + afterCount + addedAfter === spacingLines.length - 1 && spacingLines[spacingLines.length - 1] === '') {
         afterCount--;
       }
       tok.blankLinesBefore = beforeCount;
@@ -2712,6 +2807,8 @@ export function parseMd(markdown: string, warnings?: string[], breaks = false, s
     }
   }
 
+  const sourceLine = (line: number) => toSource[Math.min(line, toSource.length - 1)];
+  source?.onBlocks?.(result, spacingLines, sourceLine, (env.definitions ?? []).map(([start, end, label]) => [sourceLine(start), sourceLine(end - 1) + 1, label]), labelsOf(linkDefinitions, env.references));
   applyTableDirectives(result, warnings);
 
   // Pre-scan: warn on unclosed/orphaned/nested/crossed orientation directives with line numbers.
@@ -3060,6 +3157,7 @@ export function applyCustomStyleSentinels(tokens: MdToken[], warnings?: string[]
       const contentToken: MdToken = {
         ...inline.content,
         sourceRange: tokens[i].sourceRange,
+        layout: { ...tokens[i].layout, inline: true },
         // An indent directive's before the block (see parseMd)
         ...(tokens[i].indentOverride ? { indentOverride: tokens[i].indentOverride } : {}),
       };
@@ -3132,6 +3230,9 @@ function stripLeadingAlertMarker(runs: MdRun[]): { alertType?: GfmAlertType; run
     nextRuns[firstTextIdx] = { ...firstText, text: rest, alertMarkerLength: undefined };
   } else {
     nextRuns.splice(firstTextIdx, 1);
+    // The end of the marker's line is that, with spaces before it too
+    const after = nextRuns[firstTextIdx];
+    if (after?.type === 'hardbreak' && !after.newline && !after.htmlBreak) nextRuns[firstTextIdx] = { type: 'softbreak', text: '\n' };
   }
   return { alertType: parsed.type, runs: nextRuns };
 }
@@ -3328,8 +3429,8 @@ export const HTML_AROUND_TABLE_WARNING = 'HTML around a table in its HTML block 
 const OPEN_TABLE_WARNING = 'An HTML table has a blank line in it, or no </table>, so its tags show in Word as text. Take the blank line out, or end the table.';
 /** The warnings that have it, so as not to search them for each block */
 const openTableWarned = new WeakSet<string[]>();
-const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.';
-const SHARED_HTML_AROUND_TABLES_WARNING = 'HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.';
+const LATEX_HTML_AROUND_TABLES_WARNING = 'HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block to have it in Word.';
+const SHARED_HTML_AROUND_TABLES_WARNING = 'HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own to have it in Word.';
 
 function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => MdRun[], listLevel = 0, blockquoteLevel = 0, warnings?: string[], sourceLines?: string[]): MdToken[] {
   const result: MdToken[] = [];
@@ -3345,6 +3446,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         result.push({
           type: 'heading',
           level: parseInt(token.tag.slice(1)),
+          ...(token.markup[0] !== '#' ? { underlined: true } : {}),
           runs: convertInlineTokens(tokens.slice(i + 1, headingClose))
         });
         i = headingClose + 1;
@@ -3401,7 +3503,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
         // the quote (see applyCustomStyleSentinels)
         if (blockquoteTokens.some(t => t.itemFence !== undefined)) warnings?.push(droppedListBlockWarning('HTML block'));
         for (const warning of new Set(blockquoteTokens.map(t => isEmptyCodeBlock(t) ? EMPTY_QUOTE_CODE_WARNING : QUOTE_BLOCK_WARNINGS[t.type]))) {
-          if (warning) warnings?.push(warning + ' (not supported). Move it outside the quote for round-trip fidelity.');
+          if (warning) warnings?.push(warning + ' (not supported). Move it outside the quote to have it in Word.');
         }
         const quoted: MdToken[] = [];
         // A dropped block's lines stay in the quote, on the paragraph before
@@ -3423,7 +3525,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
               // item's paragraph from the quote's own.
               itemCustomStyle: undefined,
               trailingBlankLine: undefined,
-              ...(t.type === 'code_block' ? { runs: t.runs.flatMap(codeBlockLines) } : {}),
+              ...(t.type === 'code_block' ? { runs: t.runs.flatMap(codeBlockLines), fromCode: true as const } : {}),
             };
           quoted.push(kept);
         }
@@ -3552,9 +3654,11 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
           try {
             const gridData = decodeGridPlaceholder(b64);
             if (!gridData) throw new Error('Not a grid table');
-            const gridRows: MdTableRow[] = gridData.rows.map(row => ({
+            const unformatted = token.meta?.unformatted as typeof gridData.rows | undefined;
+            const gridRows: MdTableRow[] = gridData.rows.map((row, ri) => ({
               cells: row.cells.map((cellText, ci) => ({
                 runs: gridCell(cellText),
+                ...(unformatted?.[ri] && unformatted[ri].cells[ci] !== cellText ? { written: [unformatted[ri].cells[ci], cellText] as [string, string] } : {}),
                 ...(gridColumnAlign(gridData, ci) ? { align: gridColumnAlign(gridData, ci)! } : {}),
               })),
               header: row.header,
@@ -3648,7 +3752,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             runs: [
               ...(indent ? [{ type: 'text' as const, text: indent }] : []),
               ...parts.map(part => part.startsWith('<!--') ? { type: 'html_comment' as const, text: part }
-                : part.startsWith('<') ? { type: 'hardbreak' as const, text: '\n' }
+                : part.startsWith('<') ? { type: 'hardbreak' as const, text: '\n', htmlBreak: part }
                 : { type: 'text' as const, text: part }),
             ],
           });
@@ -3677,7 +3781,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
               // A comment between rows or cells hides them, as the preview
               // does, but Word's table can't hold it
               if (meta.hasCaption) warnings?.push(meta.embedIdx !== undefined ? 'An embedded HTML table\'s <caption> isn\'t shown in Word.' : 'An HTML table\'s <caption> isn\'t shown in Word, and import drops it. Write it after the table and a blank line, as `: Caption {#tbl-name}`.');
-              if (meta.comments) warnings?.push('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table for round-trip fidelity.');
+              if (meta.comments) warnings?.push('Comment between an HTML table\'s rows or cells dropped during conversion (not supported). Move it outside the table to have it in Word.');
               if (meta.rows.length > 0) {
                 // Keep this mapping explicit so HtmlTableRun/MdRun shape changes
                 // cannot silently alter assignability behavior.
@@ -3688,6 +3792,12 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
                   rows: mappedRows,
                   sourceFormat: 'html',
                 };
+                if (meta.embedIdx === undefined) {
+                  const formatted = htmlContent.slice(meta.start, meta.end);
+                  const unformatted = token.meta?.unformatted as string | undefined;
+                  const before = unformatted === undefined ? undefined : htmlTablesWithNotes(unformatted).filter(meta => meta.rows.length > 0)[k];
+                  tableToken.html = { indent: /(?:^|\n)([ \t]*)$/.exec(htmlContent.slice(0, meta.start))?.[1] ?? '', source: before ? unformatted!.slice(before.start, before.end) : formatted, formatted };
+                }
                 if (meta.fontSize) tableToken.tableFontSize = meta.fontSize;
                 if (meta.font && meta.font.length <= MAX_NAME_LENGTH) tableToken.tableFont = meta.font;
                 else if (meta.font) warnings?.push('Table font name longer than ' + MAX_NAME_LENGTH + ' characters ignored.');
@@ -3721,7 +3831,7 @@ function convertTokens(tokens: ManuscriptToken[], gridCell: (text: string) => Md
             // preview shows nothing of, but Word's table can't hold, and
             // hidden, would lose the rest of the block, and make a comment
             // that reads as a directive one.
-            if (allTables.length > 0) warnings?.push('HTML table whose rows are all in comments exported as text (not supported). Move the comments outside the table for round-trip fidelity.');
+            if (allTables.length > 0) warnings?.push('HTML table whose rows are all in comments exported as text (not supported). Move the comments outside the table to have it in Word.');
             result.push({
               type: 'paragraph',
               runs: [{ type: 'text', text: htmlContent.replace(/\n$/, ''), rawHtml: true }]
@@ -3780,7 +3890,7 @@ const HTML_FORMAT_TAGS: Record<string, HtmlFormat> = {
 };
 export const HTML_FORMAT_TAG_RE = /^<(\/?)(b|strong|i|em|s|del|strike|u|sup|sub)\s*>$/i;
 /** An opening tag of a name in HTML_FORMAT_TAGS, with attributes or without */
-const HTML_FORMAT_OPENER_RE = /^<(b|strong|i|em|s|del|strike|u|sup|sub)(?=[\s/>])/i;
+export const HTML_FORMAT_OPENER_RE = /^<(b|strong|i|em|s|del|strike|u|sup|sub)(?=[\s/>])/i;
 
 /** An image's text's tokens with an escape's or a reference's text as
  *  text, as text_join gives the tokens of a paragraph, which the image's
@@ -3832,6 +3942,9 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
     return openTags[name]?.pop() === true && closeFormat(HTML_FORMAT_TAGS[name], 'tag');
   };
   let linkStartIndex = 0;
+  let linkTail: string | undefined;
+  let linkDefinition: string | undefined;
+  let linkIn: number | undefined;
   
   for (let ti = 0; ti < tokens.length; ti++) {
     const token = tokens[ti];
@@ -3861,6 +3974,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           type: 'text',
           text: token.content,
           code: true,
+          ...(token.meta?.lineEnds ? { codeLineEnds: token.meta.lineEnds as number[] } : {}),
           ...formatStack,
           href: currentHref
         });
@@ -3898,11 +4012,14 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         
       case 'link_open':
         currentHref = token.attrGet('href') ?? undefined;
+        linkTail = token.markup === 'autolink' ? '<>' : token.markup === 'linkify' ? BARE_TARGET : token.meta?.tail;
+        linkDefinition = token.meta?.definition;
         linkStartIndex = runs.length;
+        linkIn = currentHref === '' ? formatBits(formatStack) : undefined;
         break;
       case 'link_close':
         currentHref = undefined;
-        if (runs.length > linkStartIndex) runs[linkStartIndex] = { ...runs[linkStartIndex], linkStart: true };
+        if (runs.length > linkStartIndex) runs[linkStartIndex] = { ...runs[linkStartIndex], linkStart: true, ...linkIn ? { linkIn } : {}, ...linkTail === undefined ? {} : { linkTail }, ...linkDefinition === undefined ? {} : { linkDefinition } };
         break;
         
       case 'html_inline': {
@@ -3920,7 +4037,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         } else if (isHtmlLineBreak(html)) {
           // A line break, as import writes one Markdown's \ can't hold: at
           // the end of a paragraph, or in a heading
-          runs.push({ type: 'hardbreak', text: '\n', htmlBreak: true, ...formatStack, href: currentHref });
+          runs.push({ type: 'hardbreak', text: '\n', htmlBreak: html, ...formatStack, href: currentHref });
         } else if (/^<img\s/i.test(html)) {
           const image = htmlImageRun(html);
           if (image) {
@@ -3978,6 +4095,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
             date: token.date,
             commentText: token.commentText,
             replies: token.replies,
+            replyGaps: token.replyGaps,
             ...(token.resolved ? { resolved: true } : {}),
             ...(token.inEquation ? { inEquation: true } : {}),
             ...formatStack,
@@ -4104,6 +4222,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           date: token.date,
           commentText: token.commentText,
           replies: token.replies,
+          replyGaps: token.replyGaps,
+          source: token.source,
           ...(token.resolved ? { resolved: true } : {}),
         });
         break;
@@ -4167,6 +4287,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         runs.push({
           type: 'image',
           text: '',
+          ...(formatStack.bold || formatStack.italic || formatStack.strikethrough ? { emphasisAround: { bold: formatStack.bold, italic: formatStack.italic, strikethrough: formatStack.strikethrough } } : {}),
           imageSrc: src,
           // A figure's fig-alt, as Quarto's, where it has one
           imageAlt: explicitAlt ?? altOf(child => child.content),
@@ -4175,6 +4296,8 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
           imageSyntax: 'md',
           // A reference's made when asked for, as each use of it holds its
           // definition's URL and title, escaped (see imageSourceText)
+          ...(token.meta?.source !== undefined ? { imageWritten: imageMarkdownSource(token, alt, writtenAttrs) }
+            : token.meta?.reference !== undefined && !figure ? { imageWritten: restoreCriticLineBreaks(token.meta.reference) + (writtenAttrs === undefined ? '' : '{' + writtenAttrs + '}'), imageDefinition: token.meta.definition } : {}),
           imageSource: token.meta?.source !== undefined ? imageMarkdownSource(token, alt, writtenAttrs) : folder => imageMarkdownSource(token, alt, writtenAttrs, folder),
           href: currentHref,
           ...(figure ? { figure: {
@@ -4241,11 +4364,11 @@ export function itemDropsComment(text: string): boolean {
 /** A quote or list in a style block in a list item, whose paragraphs alone
  *  take the style (see itemCustomStyle) */
 function styleInItemWarning(kind: string): string {
-  return kind + ' inside a style block in a list item exported without the style (not supported). Move the style block outside the list for round-trip fidelity.';
+  return kind + ' inside a style block in a list item exported without the style (not supported). Move the style block outside the list to have it in Word.';
 }
 
 function droppedListBlockWarning(kind: string): string {
-  return kind + ' inside list item dropped during conversion (not supported). Move the content outside the list for round-trip fidelity.';
+  return kind + ' inside list item dropped during conversion (not supported). Move the content outside the list to have it in Word.';
 }
 
 /** The style block open in a list item, which the item's paragraphs after
@@ -4322,6 +4445,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
       // The item's own lines: its first paragraph's, or else its marker line
       const itemMap = tokens[i].map;
       let itemRange: [number, number] | undefined = itemMap ? [itemMap[0], itemMap[0] + 1] : undefined;
+      let itemUnderlined = false;
       // The lines of the blocks the item drops, which Word gets nothing of,
       // so the blank lines around one are those of the blocks beside it
       // (see annotateBlockquoteSpacing). But not the item's marker line, as
@@ -4341,15 +4465,17 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
           // A heading's text goes as a paragraph's, which is all an item holds
           const heading = itemTokens[j].type === 'heading_open';
           if (heading) {
-            warnings?.push('Heading inside list item exported as a paragraph (not supported). Move the heading outside the list for round-trip fidelity.');
+            warnings?.push('Heading inside list item exported as a paragraph (not supported). Move the heading outside the list to have it in Word.');
           }
           const paragraphClose = findClosingToken(itemTokens, j, heading ? 'heading_close' : 'paragraph_close');
           const paragraphMap = itemTokens[j].map;
+          const underlined = heading && itemTokens[j].markup[0] !== '#';
           // The item's own text only where nothing came before it, as a
           // quote or sublist does in - > a, whose text after went before it
           if (!foundFirstParagraph && childSegments.length === 0) {
             runs = processInlineChildren(itemTokens.slice(j + 1, paragraphClose));
             foundFirstParagraph = true;
+            itemUnderlined = underlined;
             if (paragraphMap) itemRange = [paragraphMap[0], paragraphMap[1]];
           } else {
             childSegments.push({
@@ -4358,6 +4484,7 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
               items: [{
                 type: 'paragraph',
                 ...(paragraphMap ? { sourceRange: [paragraphMap[0], paragraphMap[1]] as [number, number] } : {}),
+                ...(underlined ? { underlined } : {}),
                 runs: processInlineChildren(itemTokens.slice(j + 1, paragraphClose)),
                 listContinuation: {
                   type: continuationType,
@@ -4499,6 +4626,8 @@ function extractListItems(tokens: ManuscriptToken[], gridCell: (text: string) =>
         ...(authoredBulletMarker ? { bulletMarker: authoredBulletMarker } : {}),
         ...(blankLineBefore ? { blankLineBefore } : {}),
         ...(dropped.length > 0 ? { itemDropped: dropped } : {}),
+        ...(itemMap && itemRange![0] > itemMap[0] ? { itemLine: itemMap[0] } : {}),
+        ...(itemUnderlined ? { underlined: true } : {}),
       };
       // Attach startNumber only to the first item of an ordered list with start ≠ 1
       if (items.length === 0 && startNumber !== undefined && startNumber !== 1) {
@@ -4539,6 +4668,29 @@ function extractTaskListItem(runs: MdRun[]): { checked: boolean; runs: MdRun[] }
   return { checked: parsed.checked, runs: updatedRuns };
 }
 
+/** Notes the Markdown of each cell of the pipe and grid tables whose numbers
+ *  were formatted, of `lines` before and `formatted` after, which have the
+ *  same cells */
+function noteNumbers(tokens: ManuscriptToken[], lines: string[], formatted: string[]): void {
+  for (const token of tokens) {
+    const at = token.map?.[0];
+    if (at === undefined || (token.type === 'html_block' ? lines.slice(at, token.map![1]).join('\n') === formatted.slice(at, token.map![1]).join('\n') : lines[at] === formatted[at])) continue;
+    const grid = token.type === 'html_block' ? lines[at].indexOf(GRID_TABLE_PLACEHOLDER_PREFIX) : -1;
+    if (token.type === 'html_block' && grid === -1) {
+      // Each line without what is before it in the block's text, as a quote's markers
+      const own = token.content.split('\n').map((line, k) => (lines[at + k] ?? '').slice(Math.max(0, (formatted[at + k] ?? '').length - line.length)));
+      token.meta = { ...token.meta, unformatted: own.join('\n') };
+    }
+    if (grid !== -1) token.meta = { ...token.meta, unformatted: decodeGridPlaceholder(lines[at].slice(grid + GRID_TABLE_PLACEHOLDER_PREFIX.length).replace(/ -->[ \t]*$/, ''))?.rows };
+    if (token.type !== 'tr_open') continue;
+    const cells = (line: string) => line.split(/(?<!\\)\|/).map(cell => cell.trim());
+    const [written, now] = [cells(lines[at]), cells(formatted[at])];
+    // Without what is before the first |, where it's only a quote's markers
+    const from = /^[ \t>]*$/.test(written[0]) ? 1 : 0;
+    if (written.length === now.length) token.meta = { ...token.meta, numbers: written.map((cell, k) => cell === now[k] ? undefined : [cell, now[k]]).slice(from) };
+  }
+}
+
 function extractTableData(tokens: ManuscriptToken[]): MdTableRow[] {
   const rows: MdTableRow[] = [];
   let i = 0;
@@ -4548,6 +4700,8 @@ function extractTableData(tokens: ManuscriptToken[]): MdTableRow[] {
     if (tokens[i].type === 'tr_open') {
       const closePos = findClosingToken(tokens, i, 'tr_close');
       const cells = extractTableCells(tokens.slice(i + 1, closePos));
+      const written = tokens[i].meta?.numbers as MdTableCell['written'][] | undefined;
+      cells.forEach((cell, c) => { if (written?.[c]) cell.written = written[c]; });
       rows.push({ cells, header: isHeader });
       isHeader = false;
       i = closePos + 1;
@@ -4608,7 +4762,7 @@ function htmlImageRun(tag: string): MdRun | undefined {
   const src = extractAttr(attrs, 'src');
   if (!src) return undefined;
   return {
-    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageSrc: imageFilePath(src),
+    type: 'image', text: '', imageSyntax: 'html', imageSource: tag, imageWritten: tag, imageSrc: imageFilePath(src),
     imageAlt: extractAttr(attrs, 'alt') ?? '',
     imageWidth: parseImageDimension(extractAttr(attrs, 'width') ?? ''),
     imageHeight: parseImageDimension(extractAttr(attrs, 'height') ?? ''),
@@ -4664,8 +4818,11 @@ export function parseMarkdownImageDimension(attrs: string, attrName: 'width' | '
  * highlight's text, as in {++x\n{#1>>c<<}++}, is read in its place, both
  * sides of a substitution in turn, and a line can start in one revision and
  * end in the next.
+ * Each body that isn't where import writes it, on a line of its own after
+ * the text, as in {#1}a{/1}{#1>>c<<} b, or is in a table's cell, has what
+ * goes beside it (see inPlace).
  */
-export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
+export function withoutCommentBodyLines(source: MdRun[], inCell = false): MdRun[] {
   type Side = 'innerRuns' | 'oldRuns' | 'newRuns';
   const sidesOf = (run: MdRun): Side[] =>
     run.type === 'critic_add' || run.type === 'critic_del' || run.type === 'critic_sub' || run.type === 'critic_highlight'
@@ -4714,7 +4871,14 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
       lines[lines.length - 1].push(run);
     }
   }
-  const blank = (run: MdRun) => run.type === 'text' && !run.text.trim() && !shows(run);
+  // Where the blank text at the end of a text starts
+  const blankFrom = (text: string): number => {
+    let at = text.length;
+    while (at > 0 && ' \t\n'.includes(text[at - 1])) at--;
+    return at;
+  };
+  // But not a non-breaking space, which is the author's text
+  const blank = (run: MdRun) => run.type === 'text' && !/[^ \t\n]/.test(run.text) && !shows(run);
   // Range markers take no room, so they stay where they are
   const marker = (run: MdRun) => run.type === 'comment_range_start' || run.type === 'comment_range_end';
   const edge = (run: MdRun) => run.type === 'comment_body_with_id' || blank(run) || marker(run);
@@ -4726,6 +4890,18 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
     while (tail > head && edge(line[tail - 1])) tail--;
     return { head, tail };
   };
+  // What goes on each side of each body
+  const beside = new Map<MdRun, [before: string, after: string]>();
+  const noteBeside = (runs: MdRun[], before: string, after: string) => {
+    let gap = before, last: MdRun | undefined;
+    for (const run of runs) {
+      if (run.type === 'comment_body_with_id') {
+        beside.set(last = run, [gap, '']);
+        gap = '';
+      } else if (!marker(run)) gap += run.text;
+    }
+    beside.set(last!, [beside.get(last!)![0], gap + after]);
+  };
   const trimmed = lines.map(line => {
     const { head, tail } = edgeBodies(line);
     const hasBody = (from: number, to: number) => line.slice(from, to).some(run => run.type === 'comment_body_with_id');
@@ -4736,8 +4912,10 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
     const middle = line.slice(atHead ? head : 0, atTail ? tail : line.length);
     // The text beside the bodies loses its space toward them
     const last = middle.length - 1;
-    if (atHead && middle[0]?.type === 'text' && !shows(middle[0])) middle[0] = { ...middle[0], text: middle[0].text.trimStart() };
-    if (atTail && middle[last]?.type === 'text' && !shows(middle[last])) middle[last] = { ...middle[last], text: middle[last].text.trimEnd() };
+    if (atHead) noteBeside(line.slice(0, head), '', middle[0]?.type === 'text' && !shows(middle[0]) ? /^[ \t\n]*/.exec(middle[0].text)![0] : '');
+    if (atTail) noteBeside(line.slice(tail), middle[last]?.type === 'text' && !shows(middle[last]) ? middle[last].text.slice(blankFrom(middle[last].text)) : '', '');
+    if (atHead && middle[0]?.type === 'text' && !shows(middle[0])) middle[0] = { ...middle[0], text: middle[0].text.replace(/^[ \t\n]+/, '') };
+    if (atTail && middle[last]?.type === 'text' && !shows(middle[last])) middle[last] = { ...middle[last], text: middle[last].text.slice(0, blankFrom(middle[last].text)) };
     const bodies = (start: number, end: number) => line.slice(start, end).filter(run => run.type === 'comment_body_with_id' || marker(run));
     return [...(atHead ? bodies(0, head) : []), ...middle, ...(atTail ? bodies(tail, line.length) : [])];
   });
@@ -4771,6 +4949,19 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
     } else if (first > 0) drop(first - 1);
     first = last + 1;
   }
+  const bodiesOf = (line: MdRun[] = []) => line.filter(run => run.type === 'comment_body_with_id');
+  for (const k of dropped) {
+    const above = bodyLine(trimmed[k]) ? bodiesOf(trimmed[k]).at(-1) : undefined, body = above ?? bodiesOf(trimmed[k + 1])[0];
+    const [before, after] = beside.get(body) ?? ['', ''];
+    beside.set(body, above ? [before, after + '\n'] : ['\n' + before, after]);
+  }
+  // Where import writes them: the last lines, each with a body alone
+  let textEnd = trimmed.length;
+  const alone = (line: MdRun[]) => bodyLine(line) && (bodiesOf(line).every(run => run.ownParagraph) || bodiesOf(line).length === 1 && !line.some(run => opens.has(run) || closes.has(run)) && beside.get(bodiesOf(line)[0])?.every(gap => !/[ \t]/.test(gap)));
+  if (!inCell) while (textEnd > 0 && alone(trimmed[textEnd - 1])) textEnd--;
+  if (textEnd > 0) for (let k = 0; k < textEnd; k++) {
+    trimmed[k] = trimmed[k].map(run => run.type === 'comment_body_with_id' && !run.ownParagraph ? { ...run, inPlace: beside.get(run) ?? ['', ''] } : run);
+  }
   const kept: MdRun[] = [];
   trimmed.forEach((line, k) => {
     pushAll(kept, line);
@@ -4791,7 +4982,7 @@ export function withoutCommentBodyLines(source: MdRun[]): MdRun[] {
         ? [{ ...run, ...noSides, type: 'critic_del' as const, innerRuns: oldRuns }] : []),
       // A part of one split at display math holds its new text in newRuns alone
       ...(unseen(done.newRuns) ? done.newRuns! : run.newText || newRuns?.length
-        ? [{ ...run, ...noSides, type: 'critic_add' as const, text: run.newText || '', innerRuns: newRuns }] : []),
+        ? [{ ...run, ...noSides, type: 'critic_add' as const, text: run.newText || '', innerRuns: newRuns, goesOn: true as const }] : []),
     ];
   };
   const frames: Array<{ children: MdRun[]; open?: { run: MdRun; key: Side; last: boolean } }> = [{ children: [] }];
@@ -4955,6 +5146,7 @@ function attachTableCaptions(tokens: MdToken[], lines: readonly string[]): void 
       && token.runs[0]?.type === 'text' && token.runs[0].text.startsWith(':');
     if (caption && whole && !styled && table?.type === 'table' && !table.listContinuation && table.embedIdx === undefined && !table.tableCaption && adjoins(table, token)) {
       table.tableCaption = caption;
+      if (token.layout) table.layout = { ...table.layout, caption: token.layout };
       // Word keeps the caption with its table. Import puts any intervening
       // section boundaries back before the edited caption.
       for (let i = previous + 1; i < kept; i++) tokens[i].sectionMarker!.beforeCaption = true;

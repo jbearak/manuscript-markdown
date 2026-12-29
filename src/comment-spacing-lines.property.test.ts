@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx, parseMd } from './md-to-docx';
+import { parseMd } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 
 // Export records the blank lines around each comment alone in its
 // paragraph, and around a style block's fences, which are comments too, in

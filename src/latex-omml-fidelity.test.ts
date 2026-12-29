@@ -9,7 +9,7 @@ import { xmlParser } from './xml-parser';
 import JSZip from 'jszip';
 import { latexToOmml, trackedLatexToOmml, CRITIC_INSERTION_COMMAND, CRITIC_DELETION_COMMAND } from './latex-to-omml';
 import { ommlToLatex, unicodeToLatex } from './omml';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { parserOptions, roundTrip } from './test-omml-helpers';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';

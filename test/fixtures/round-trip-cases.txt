@@ -1,0 +1,2549 @@
+#: What a paper starts and ends with
+\n\n<!-- a -->\n\nb
+[x]: https://e.com\n\n<!-- a -->\n\nb
+---\nauthor: B\n---
+---\nauthor: B\n---\n
+---\nauthor: B\n---\n\n\n
+\n\n\n
+\n
+[x]: https://e.com\n
+---\nauthor: B\n---\n\n[x]: https://e.com\n
+<!-- a -->\n
+\n\n<!-- a -->
+<!-- a -->\n\n\n\n<!-- b -->\n
+\n\n[x]: https://e.com\n\n<!-- a -->\n\nb
+\n\n[x]: https://e.com\n
+\n\n[^1]: a\n\nA[^1]\n
+{#1>>a<<}\n
+\n\n> A
+\n\n---\n\nA
+
+#: Comments whose ranges start or end together
+{#1}{#2}c{/2}{/1}\n\n{#1>>one<<}\n{#2>>two<<}
+{#1}{#2}c{/1}{/2}\n\n{#1>>one<<}\n{#2>>two<<}
+{#2}{#1}c{/1}{/2}\n\n{#1>>one<<}\n{#2>>two<<}
+{#2}{#1}c{/1}{/2}\n\n{#2>>one<<}\n{#1>>two<<}
+{#1>>one<<}\n\n{#2>>two<<}\n\n| a | b |\n|---|---|\n| {#1}{#2}c{/2}{/1} | d |
+{#1}A {#2}c\n\nb{/2}{/1}\n\n{#1>>one<<}\n{#2>>two<<}
+{#1}{#2}{#3}{#4}{#5}{#6}{#7}{#8}{#9}{#10}{#11}{#12}c{/12}{/11}{/10}{/9}{/8}{/7}{/6}{/5}{/4}{/3}{/2}{/1}\n\n{#1>>x<<}\n{#2>>x<<}\n{#3>>x<<}\n{#4>>x<<}\n{#5>>x<<}\n{#6>>x<<}\n{#7>>x<<}\n{#8>>x<<}\n{#9>>x<<}\n{#10>>x<<}\n{#11>>x<<}\n{#12>>x<<}
+A{#1}{#2}{/2}{/1}\n\n{#1>>one<<}\n{#2>>two<<}
+A{#1}{/1}{#2}{/2}\n\n{#1>>one<<}\n{#2>>two<<}
+A{#1}{/1}{#2}b{/2}\n\n{#1>>one<<}\n{#2>>two<<}
+A{#1}b{/1}{#2}{/2}c\n\n{#1>>one<<}\n{#2>>two<<}
+A{#2}b{/2} c {#1}d{/1}\n\n{#1>>one<<}\n{#2>>two<<}
+{#1}{#2}$$\nx\n$${/2}{/1}\n\n{#1>>one<<}\n{#2>>two<<}
+
+#: Reference links and images
+See [Guide][g].\n\n[g]: https://e.com
+See [Guide][g].\n\n[g]: https://e.com "T"
+See ![A][r].\n\n[r]: a.png
+![A][r]\n\n[r]: a.png
+![A]\n\n[A]: a.png
+> See [Guide][g].\n>\n> [g]: https://e.com
+- See [Guide][g].\n\n  [g]: https://e.com
+- See [Guide][g].\n\n  [g]: https://e.com\n\n  more
+See [Guide][g] and[^1].\n\n[^1]: Note [x][g].\n\n[g]: https://e.com
+See[^1].\n\n[^1]: Note [x][g].\n\n    [g]: https://e.com
+See [Guide][g].\n[h]: https://f.com\n\n[g]: https://e.com
+See [Guide][g].\n\n[g]:\nhttps://e.com
+See [Guide][g].\n\n[g]: https://e.com\n  "a\n  b"
+
+#: Reference images in other text
+See ![A][r]{width=50}.\n\n[r]: a.png
+See ![A][r]{width=50 height=20}.\n\n[r]: a.png "T"
+![A][]\n\n[A]: a.png
+See ![A][r].\n\n[r]: none.png
+![A][r]\n\n[r]: none.png
+![A]\n\n[A]: none.png
+See ![A][r]{width=50}.\n\n[r]: none.png
+See [![A][r]](https://e.com).\n\n[r]: a.png
+See [![A][r]][l].\n\n[r]: a.png\n[l]: https://e.com
+| a |\n|---|\n| ![A][r] |\n\n[r]: a.png
+See {++![A][r]++}.\n\n[r]: a.png
+See[^1].\n\n[^1]: Hi ![A][r].\n\n[r]: a.png
+<table>\n<tr><td>![A][r]</td></tr>\n</table>\n\n[r]: a.png
+See **[Guide][g]**, [*x* y][g] and [g].\n\n[g]: https://e.com
+| a |\n|---|\n| [Guide][g] |\n\n[g]: https://e.com
+See \\[g] and [g].\n\n[g]: https://e.com
+See **[a][g] b** and _[g]_.\n\n[g]: https://e.com
+See[^1].\n\n[^1]: Hi **[a][g]**.\n\n[g]: https://e.com
+See **[a][g] b** and _[g]_ and [_g_][] and **[G][]**.\n\n[g]: https://e.com\n[_g_]: https://f.com
+See [g]\\[  ] and [a b].\n\n[g]: https://e.com\n[a b]: https://f.com
+See [a\nb] now.\n\n[a b]: https://f.com
+
+#: Text that could be syntax
+Edge cases (``, `` ` ``, `` `` ``, and).
+If `` `b' `` is `0`, `1\\`b'` becomes `10`.
+Use **https://e.com/a**, officially.
+- See https://e.com/a  \n  b
+Use *a_b@c.org* and **a b_c@d.org c** and ~~https://e.com/a_b~~.
+| **Mail** |\n|---|\n| **a_b@c.org** or https://e.com/a%20b |
+See (https://e.com/a%20b), https://e.com/a%20b.
+A (`b = c(\\`d')` (in `c()`).
+A $1,000-$5,000/2-3 days; [less ≤$1,000/2-3 days](https://e.com).
+| a |\n|---|\n| $1,000-$5,000/2-3 days; [less ≤$1,000/2-3 days](https://e.com) |
+=== the parts of it ===
+One of {`a_b`, `c_d`} is.
+[!NOTE] Text.
+- [A 1]: [Text of it]
+- [ ] $$2. Text of it
+Text `${a`b'}`, `${a`b'${c}}`.
+`` `` `` where it has `` `|' ``): so `` ``|'' ``
+A `"b c \\`d\\`"` |
+Use **a.b@e.org**, he said.
+**A:** https://e.com/b/  \nb
+See https://e.com/a/B%20and%20c.pdf now.
+**/__a__/**\n**/.b_c/**
+
+#: Text in brackets
+\\[ ] a
+[ ] a
+- \\[ ] a
+A[^1]\n\n[^1]: [!NOTE] a
+[ ]: a
+- [x]: a
+> a [!NOTE] Text.
+> \\[!NOTE] Text.
+[A 1]: https://e.com and text
+\\[A 1]: https://e.com
+
+#: Pipe tables
+| **Mail** | b |\n|---|---|\n| a | b |
+| **N** (%) | __b__ *c* |\n|---|---|\n| a | b |
+| a | b |\n|---|---|\n| `a | b` | c |
+| a | b |\n| --- | --- |\n| 1 | 2 | 3 |
+a | b\n---|---\n1 | 2 | 3
+<table>\n  <tr>\n    <th>\n      <p><b>a</b> c</p>\n    </th>\n  </tr>\n  <tr>\n    <td>\n      <p>b</p>\n    </td>\n  </tr>\n</table>
++-------+---+\n| **a** | b |\n+=======+===+\n| c     | d |\n+-------+---+
+| {++**a**++} b |\n|---|\n| c |
+
+#: Grid tables
++-----+---+\n| aaa | b |\n+=====+===+\n| c   | d |\n+-----+---+
++-----+---+\n| aaa | b |\n+-----+---+\n| c   | d |\n+-----+---+
++----------+--------+\n| aaa      | b      |\n+==========+========+\n| c        | d      |\n|          |        |\n| e        |        |\n+----------+--------+
++----------+--------+\n| aaa      | b      |\n+==========+========+\n| - c      | d      |\n| - e      | **f**  |\n+----------+--------+
++---------------+-------------+\n| *a* _b_       | __b__       |\n+===============+=============+\n| 3 * 4         | \\*d        |\n| $5 and $6     | `` a ``     |\n+---------------+-------------+
++---+---+\n| a | b |\n+---+---+
+
+#: Escaped markers
+\\- a
+1\\. a
+\\# a
+a\nb \\- c\n\\- d
+a\n1\\. d
+> \\> a
+# 1. A
+# \\# A
+- - a
+| 1. a | - b |\n|---|---|\n| 1. a | - b |
+a\\-b \\+ c\\.
+2020\\. It was
+
+#: Line ends in code
+- x `a\n  b`
+- x `a\n     b`
+`a\n     b`
+`a\nb`
+x `a\n  b`\n  c
+`a   \nb`
+`a   \n   b` c\nd
+> `a\n>    b` c\n> d
+A[^1]\n\n[^1]: b `c\n        d` e
+ `a\n     }`
+
+#: Lines that go on
+a `if {\n       (e);\n     }`
+- a `if {\n       (e);\n     }`
+a &nbsp;-&nbsp; b.
+- a &nbsp;-&nbsp; b
+a &nbsp;-&nbsp; b [<samp>(2)</samp>](https://e.com)
+## V\n$$\\begin{align*}\n\\end{align*}$$
+{==a==}{>>b<<}\n* Note
+- a {>>b<<}\n* Note
+- a\n* Note
+> a `if {\n>        (e);\n>      }` b
+a <samp>x</samp> &nbsp; \\- b
+<div>\nA &nbsp; b\n</div>
+## V\n\n\n$$\nx\n$$\nb
+x`i'.csv` and `i` one. The `b`\n  part for `c`, `d`, and
+The `b`\n  part `c d`.
+ e.g. `a \\`i' b` →\n  `C(\\`i'`) then `D("e")` with
+- a\n  | b | c
+- a (`b`)\n    | c(d) | e`. The
+a b — c, as each\n- `d`: e
+
+#: Lines under text
+- a\nb
+$$\nx\n$$\nb
+a\n$$\nx\n$$\nb
+a\n$$\nx\n$$ b\nc
+a $$\nx\n$$\nb\n$$y$$
+- a\n  $$\n  x\n  $$\n  b
+a  \n$$\nx\n$$\\nb
+<br />
+<br>
+<br/>\n\na
+a<br />\nb
+a<br /><br>b
+- a<br />b
+a$$x$$b
+a $$x$$ b
+> a $$x$$ b\n> c
+a, $$x$$, b
+A[^1]\n\n[^1]: a\n    $$\n    x\n    $$\n    b
+A[^1]\n\n[^1]: a $$x$$ b
+a\n$$\nx\n$$\n\nb
+a  \n$$\nx\n$$ b  \nc
+{++a\n$$\nx\n$$\nb++}
+A[^1]\n\n[^1]: a, $$x$$, b\n    c
+A[^1]\n\n[^1]:\n\n    $$\n    x\n    $$\n\n    b
+A[^1]\n\n[^1]:\n\n    $$\n    x\n    $$\n    b
+> $$\n> x\n> $$\n> b
+> a\n> $$\n> x\n> $$
+a\n| b | c
+- a `b/c/`.\n</d>
+
+#: Line breaks and equations in text
+a\n\n<br/>\n\nb
+<!-- c --> <br /> <br>
+
+#: Lines and list markers
+a `\n  clause as ` b
+a ` clause as\n` b
+  * a\n* b
+  * a {>>c<<}\n* b
+ * a\n * b\n* c
+* a\n * b\n  * c
+* ------\n* 1. Wrap
+- ````markdown
+<a id="t"></a>\n<details markdown="1">
++ a\n- b
+1) a\n2. b
+- a\n  + b\n  * c
+- a\n\n  + b\n+ c
+- ```\n  x\n  ```\n- b
+- # a\n- ## b
+- | a |\n  |---|\n  | b |\n- c
+- [x]: https://e.com\n- c
+  1. a\n  2. b
+  1. a\n2. b
+a `b-c`, as each\n- `d`: e
+a. b `c-d`, as each\n- `e`: f `g` h.
+1. a (b c\n   d the `.E` f).
+2. a (b c\n   d the `.E` f).
+- a `b` \\\n     **C:** d
+
+#: Underscores
+| *a* | b\\_c |\n|---|---|\n| _x\\_y_ | \\_ |
+on `a` in _b\\_c.d_.
+
+#: Emphasis with underscores
+a __b_c__ d_e\\*
+__b_c__ d_e*
+*a* __b_c__ d_e*
+
+#: Emphasis in emphasis
+_*Note: a.*_
+a _*b* c_ d __e **f**__
+| _*b*_ | c |\n|---|---|\n| d | **a **b** c** |
+**bold _it_ more** and *a **b** c*
+***both***
+*a*b* c*
+**a "b **c** d" e**
+**/__a__/**
+**/__a__/**\n**/.b_c/**\n**/__D__/**
+
+#: HTML blocks and quoted code
+<img src="a.png"/>\n<img src="a.png"/>
+<details>\n<img src="a.png"/>\n</details>
+<a id="t"></a>\n<details markdown="1">\n<summary>x</summary>\n\nb\n\n</details>
+a\n\n<a id="t"></a>\n<details markdown="1">\n
+<a id="t"></a>\n\n<details markdown="1">\n\nb
+<!-- embed: <path> [sheet=<name>] -->
+<!-- embed: none.csv -->
+>    ```
+> a\n>\n>    ```
+> ```\n> x\n> ```
+     ```
+1. a \\\n     **N**
+1. a:\n   - b\n     (g): `w` \\n     **N**
+a\n>b c
+3. **A** If\n   >7 b (c\n   d the `E`).
+
+#: Lines that go on in quotes and lists
+> a\nb
+3. a\n   > b\n   c
+- b\n  (g): `w` \\\n  **N**
+- b\n  (g) \\\n  N
+     a
+    ```
+a\n\n<b>x</b>\n<details>\n
+a\n\n<a id="t"></a>\n<details>\n\nb
+
+#: HTML around images
+<details>\n<img src="a.png"/>\n\nb\n</details>
+- b\n  (g) \\n  N
+- c\n  - b\n    (g) \\n    N
+- c\n  - b (g) \\n    N
+- c\n  - b (g)  \n    N
+
+#: Lists of other markers
++ a\n\n- b
+- a\n\n\n1. b
+- a\n  + c\n\n- b
+- a\n- c\n\n- b
+>    ```\n> a
+> ```\n> ```\n> b
+> a\n> ```\n> x\n> ```\n> b
+a `B("\\`i'")` then `C("d")` with → e is\n  just `` `i' ``.) The
+a `B("\\`i'")` then `C("d")` just `` `i' ``.) The
+
+#: Highlights, and spaces at equations
+Seen ==`c`=={red} on.
+x==`a`\\\n`b`==y
+A x&#32;\n$$\nE\n$$
+A x&#32;&#32;\n$$\nE\n$$
+A x&#9;\n$$\nE\n$$
+> A x&#32;&#32;\n> $$\n> E\n> $$
+$$\nx\n$$&#32;B.
+$$\nx\n$$ B.
+P[^1]\n\n[^1]: a&#32;\n    $$\n    x\n    $$ b
+Seen ==*c* a== on _b_.
+
+#: Captions and labels
+| a |\n|---|\n| 1 |\n\n: Cap *a* _b_ \\* [0, 1) and `` c `` {#tbl-b}
+| a |\n|---|\n| 1 |\n\n: Cap a &nbsp;b.\n
+Table: Cap a\n\n| a |\n|---|\n| 1 |
+![Cap *a* _b_ \\* c](a.png){#fig-x}
+![Cap *a* _b_ \\* c](a.png)
+See [@fig-x] and @fig-x.\n\n![Cap](a.png){#fig-x}
+See [@fig-x; @fig-y] and [-@fig-x].\n\n![Cap](a.png){#fig-x}\n\n![Cap](a.png){#fig-y}
+## Methods {#sec-methods}
+# Intro {#intro}
+## Intro {#sec-a .unnumbered}
+## Intro {.unnumbered}
+Text {#sec} here.
+## Methods {#sec-methods} ##
+Methods {#sec-methods}\n===
+## A {#1}b{/1}\n\n{#1>>c<<}
+&lt;div&gt;x&lt;/div&gt;&nbsp;
+A \\@smith and a@b and \\@fig-x.
+a [@fig-x], b\n\n![Cap](a.png){#fig-x}\n\n[^1]: See [@fig-x].\n\nA[^1]
+
+#: Comments in changes
+Seen {++a {==b==}{>>c<<} d++} on.
+Seen {++a ++}{=={++b++}==}{>>c<<}{++ d++} on.
+{--One {==a==}{>>c<<} end--}
+{--One --}{=={--a--}==}{>>c<<}{-- end--}
+{++a {#1}b{/1} c++}\n{#1>>c<<}
+{++a ++}{#1}{++b++}{/1}{++ c++}\n{#1>>c<<}
+Seen {++a **b {==c==}{>>c<<}** d++} on.
+Seen {++a {==b *c*==}{>>c<<} d++} on.
+{#1}x {++a {#2}b{/2} c++}{/1}\n\n{#1>>c<<}\n{#2>>d<<}
+Seen {++a{>>c<<} d++} on.
+{++a {==b==}{>>c<<}{>>d<<} e {==f==}{>>g<<} h++}
+| a |\n|---|\n| {++x {==c==}{>>note<<} y++} |
+Seen {++{==c==}{>>n<<}++} on.
+{~~a {==b==}{>>c<<} d~>x~~}
+A[^1]\n\n[^1]: Seen {++a {==b==}{>>c<<} d++} on.
+{++a {==b==}{>>c<<} d++}{--e--} f
+{++a {==b==}{>>c<<}++}
+{++{==b==}{>>c<<} a++}
+
+#: Sections and indents
+A.\n\n<!-- landscape -->\n\nB.\n\n<!-- /landscape -->\n\nC.
+A.\n\n<!-- landscape -->\n\nB.
+A.\n\n<!-- landscape -->\n\nB.\n\n<!-- portrait -->\n\nC.
+A.\n\n<!-- landscape -->\n\nB.\n\n<!-- portrait -->\n\nC.\n\n<!-- /portrait -->
+A.\n\n<!-- landscape -->\nB.\n<!-- /landscape -->\nC.
+<!-- landscape -->\n\n| a |\n|---|\n| b |\n\n<!-- /landscape -->
+- > a\n  > b
+- > a\nb
+1. > a\n   b
+- - > a
+#\n\nb
+a\n\n#\n\n> q
+## \nb
+##   \n\nb
+A.\n\n\n\n<!-- indent -->\nB0.
+A.\n\n<!-- no-indent -->\n\nB0.
+A.\n<!-- indent -->\nB0.\n<!-- indent -->\nB1.
+1. a\n\n1) b
+> ```\n> x\n>\n> y\n> ```
+> ```r\n> x\n> ```
+T[^a] and[^c].\n\n[^a]: A[^b].\n\n[^b]: Note.\n\n[^c]: Note.
+T[^a] and[^c].\n\n[^a]: A[^b].\n\n[^c]: Note.\n\n[^b]: Note.
+T.[^1]\n\n[^1]: A.\n\n    - a\n    - b
+T.[^1]\n\n[^1]: A.\n\n    > q
+T.[^1]\n\n[^1]: A.\n\n    ---\n\n    B.
+T.[^1]\n\n[^1]: - a\n    - b
+A {==a==} b ==c== d.
+A {==$x$==} B.
+A ==$\\frac{a}{b}$== B.
+- a\n\n  | t |\n  |---|\n  | u |\n\n- b
+- a\n\n  +----+\n  | k0 |\n  +----+\n\ns0
+p\n\n> | t |\n> |---|\n> | u |\n>\n> q
+> - a\n> - b\n>\n> c
+{==some text==}{>>@Alice (2024-01-15T14:30-05:00) | Parent<<}{>>@Bob (2024-01-16T10:00-05:00) | Reply<<}
+{==some text==}{>>@Alice (2024-01-15) | Parent<<} {++a{@Bob|2024-01-15}++}
+
+#: Blocks in notes
+T.[^1]\n\n[^1]: A:\n    - a\n    - b *c*\n      d
+T.[^1]\n\n[^1]: A.\n\n    1. a\n    2. b\n\n       c
+T.[^1]\n\n[^1]: A.\n\n    > q\n    > r\n\n    B.
+T.[^1]\n\n[^1]: A.\n\n    # h\n\n    b
+- a\n\n  +----+\n  | k0 |\n  +----+\n\n- b
+1. a\n\n   +----+\n   | k0 |\n   +----+\n\n2. b
+> q\n>\n> | t |\n> |---|\n> | u |\n\nr
+  | t | u |\n  |---|---|\n  | u | v |
+p\n\n> | t |\n> |---|\n> | u |\n\nq
+
+#: Dates
+{==some text==}{>>@Alice (2024-01-15) | Parent<<} x
+---\ntimezone: "+02:00"\n---\n\n{==some text==}{>>@Alice (2024-01-15 14:30) | Parent<<} {++a++}{@Bob (2024-01-15T14:30-05:00)}
+{==some text==}{>>@Alice | Parent<<}
+{==some text==}{>> Parent <<}
+{==some text==}{>>@Alice (yesterday) | Parent<<}
+
+#: Highlights in braces
+A {==$x$==} B {==a *b* c==}, {==x==}{>>n<<} {==y==}.
+A ==$\frac{a}{b}$== B.
+A ==$x = y$== ==b== B.
+A ==a $x = y$ b== B.
+A {++x {==y==} z++} {==w==}.
+{==a==}\n\n# {==b==} c
+| {==a==} |\n|---|\n| ==b== {==c==} |
+---\nhighlight-color: green\n---\n\nA {==a==} ==b==
+A {==a==}{>>c<<} {==b==} c
+A {#1}a{/1} {==b==}\n\n{#1>>c<<}
+
+#: Numbers in tables
+---\ntable-digits: 2\n---\n\n| Name | Value |\n|---|---|\n| Alpha | 1 |\n| Beta | 12345.678 |
+---\ntable-digits: 2\ntable-digit-grouping: us\n---\n\n| Name | Value |\n|---|---|\n| Alpha | 1 |\n| Beta | 12345.678 |
+---\ntable-digits: 2\n---\n\nText.[^1]\n\n[^1]: Note.\n\n    | Val |\n    |---|\n    | 123 |
+<!-- table-digits: 1 -->\n| a | b |\n|---|---|\n| 1.25 | x |
+<!-- style: box -->\nA\n<!-- /style -->
+---\nstyles:\n  box:\n    font-style: italic\n---\n\n<!-- style: box -->\nA\n<!-- /style -->\n\n<!-- style: other -->\nB\n<!-- /style -->
+---\nstyles:\n  box:\n    font-style: italic\n---\n\n<!-- style: box -->\n\nA\n\n- b\n\n<!-- /style -->
+- a\n  - b\n\n    c\n- d
+---\ntable-digits: 2\n---\n\n+---+-------+\n| a | b     |\n+===+=======+\n| x | 1     |\n+---+-------+\n| y | 2.345 |\n+---+-------+
+---\ntable-digits: 1\n---\n\n> | a | b |\n> |---|---|\n> | **1.25** (0.034) | x |
+---\ntable-digits: 1\n---\n\n- item\n\n  | a | b |\n  |---|---|\n  | 1.25 [@a] | x |
+---\ntable-digits: 1\n---\n\na | b\n---|---\n1.25 | 2\n3 | 4
+---\ntable-digits: 1\n---\n\n| 2020 | 1.25 |\n|---|---|\n| {++1.25++} | {==1.25==}{>>n<<} |
+
+#: Tables in notes
+Text.[^1]\n\n[^1]:\n    | Val |  a |\n    |---|:--|\n    | *123* | __b__ |
+Text.[^1]\n\n[^1]: Note.\n\n    | Val |\n    |:-----|\n    | 123 |\n\n    More.
+Text.[^1]\n\n[^1]: Note.\n    <!-- table-font-size: 8 -->\n    | Val |\n    |:-----|\n    | 123 |\n\n    More.
+Text.[^1]\n\n[^1]: Note.\n\n    +---+-------+\n    | a | b     |\n    +===+=======+\n    | x | __b__ |\n    +---+-------+
+Text.[^1]\n\n[^1]: Note.\n\n    <table>\n    <tr><td>a</td></tr>\n    </table>
+<table>\n  <tr>\n    <th>a</th>\n  </tr>\n  <tr>\n    <td>b</td>\n  </tr>\n</table>
+<table>\n<tr><th>a</th></tr>\n<tr><td>b</td></tr>\n</table>
+
+#: HTML tables
+<table class="x">\n  <caption>Cap</caption>\n  <thead>\n    <tr><th rowspan=2>a</th><th colspan="2">b</th></tr>\n    <tr><th>c</th><th>d</th></tr>\n  </thead>\n  <tbody>\n    <tr><td><strong>x</strong></td><td>long\n      text wraps</td><td>a &amp; b&nbsp;c</td></tr>\n  </tbody>\n</table>
+<TABLE>\n<TR><TD>a<TD>b\n<TR><TD>c<TD>d\n</TABLE>
+<!-- table-font-size: 8 -->\n<table>\n<tr><th>a</th></tr>\n<tr><td>b</td></tr>\n</table>
+<!-- table-font-size: 8 -->\n\n<!-- table-font: Arial -->\n<table>\n<tr><th>a</th></tr>\n<tr><td>b</td></tr>\n</table>
+<table data-font-size="8">\n<tr><th>a</th></tr>\n<tr><td>b</td></tr>\n</table>
+---\ntable-digits: 1\n---\n\n<table>\n<tr><th>a</th></tr>\n<tr><td>1.25</td></tr>\n<tr><td><b>1.25</b> (0.05)</td></tr>\n</table>
+<div>\n  <table>\n  <tr><td>a</td></tr>\n  </table>\n</div>
+- a\n\n  <table>\n  <tr><td>a</td></tr>\n  </table>\n- b
+<table>\n<tr><td>a</td></tr>\n</table>\n<table>\n<tr><td>b</td></tr>\n</table>
+<table>\n<!-- x -->\n<tr><td>a</td></tr>\n<tr>\n  <td></td>\n</tr>\n<tr><td><p>a</p><p>b</p></td></tr>\n</table>
+<table>\n<tr><td><p>a</p></td></tr>\n<tr><td>\n<p>a</p>\n<p>b</p></td></tr>\n</table>\n\n: Cap {#tbl-a}
+<table>\n<tr><td>a<br>b</td><td>c<br/>d</td><td><a href='u'>x</a></td><td>H<sub>2</sub>O</td></tr>\n</table>
+<table>\n<tr><td>{==a==}{>>n<<}</td><td>$x$</td><td>[@a]</td><td>**b**</td></tr>\n</table>
+<table><tr><td>a</td></tr></table>
+   <table>\n     <tr><td>a</td></tr>\n   </table>
+<table>\n\n<tr>\n<td>\n\n**a**\n\n</td>\n</tr>\n\n</table>
+<table>\n<tr><td align="center">a</td><td style="text-align: right">b</td></tr>\n</table>
+<table>\n<tr><td>a [^1]</td></tr>\n</table>\n\n[^1]: Note.
+a\n<table>\n<tr><td>a</td></tr>\n</table>\nb
+<table>\n<tr><td><ul><li>a</li><li>b</li></ul></td></tr>\n</table>
+<table>\n<tr><td><code>a  b</code></td><td><pre>a\n b</pre></td></tr>\n</table>
+
+#: Styles, sections and references
+---\nstyles:\n  box:\n    font-style: italic\n---\n\n<!-- style: box -->\nA\n<!-- /style -->\n\n<!-- style: Other One -->\nB\n<!-- /style -->\n\nC
+<!-- style: other-one -->\n\nB\n\n<!-- /style -->\n\nC
+<!-- style: other -->B<!-- /style -->\n\nC
+Text.[^1]\n\n[^1]: Note.\n\n    <!-- style: other -->\n    B\n    <!-- /style -->
+- a\n\n  <!-- style: other -->\n\n  B\n\n  <!-- /style -->\n- c
+---\nfont: Georgia\n---\n\n<!-- style: other -->\nB\n<!-- /style -->\n\nC
+<!-- style: other -->\nB\n\n<!-- landscape -->\n\nC\n\n<!-- /landscape -->\n\n<!-- /style -->
+<!-- landscape -->\n<!-- style: other -->\nB\n<!-- /style -->\n<!-- /landscape -->
+<!-- style: other -->\n<!-- landscape -->\nB\n<!-- /landscape -->\n<!-- /style -->
+<!-- landscape -->\n\nA\n\n<!-- /landscape -->\n\n<!-- portrait -->\nB\n<!-- /portrait -->
+<!-- landscape -->\n\nA\n\n<!-- portrait -->\nB
+A\n<!-- landscape -->\n\n\n# B\n\n<!-- /landscape -->\n\n\n[^1]: Note.\n\nC[^1]
+<!-- landscape -->\n| a |\n|---|\n| b |\n<!-- /landscape -->
+<!-- landscape -->\n<!-- table-font-size: 8 -->\n| a |\n|---|\n| b |\n\n<!-- x -->\n<!-- /landscape -->
+A\n\n<!-- landscape -->\n![a](b.png)\n<!-- /landscape -->\nB\n\n<!-- references -->
+A\n\n<!-- landscape -->\n\n<!-- references -->\n\n<!-- /landscape -->\n
+<!--style:a-->\nA\n<!--/style-->\n\nB
+A\n\n<!-- references -->
+A [@a]\n\n<!-- references -->
+A\n\nB\n\n<!-- references -->\n
+A\n\n<!-- landscape -->\nA\n<!-- /landscape -->\nB\n\n<!-- references -->
+A\n\n<!-- style: other -->B *c*<!-- /style -->\n\nC\n<!-- style: other -->\nB *c*\n<!-- /style -->
+---\nstyles:\n  other:\n    font-style: italic\n---\n\n- a\n\n  <!-- style: other -->\n  B\n  <!-- /style -->\n- c
+A\n\n<!-- references -->\n\nB
+A\n\n<!-- references -->\n\n<!-- references -->\n\nB
+A\n<!-- references -->\nB[^1]\n\n[^1]: Note.
+<!-- references -->\n\nB
+Text.[^1]\n\n[^1]: Note.\n\n    <!-- style: other -->\n\n    B\n\n    C\n\n    <!-- /style -->\n\n    D
+Text.[^1]\n\n[^1]: <!-- style: other -->A<!-- /style -->\n\n    B
+Text.[^1]\n\n[^1]:\n    <!-- style: other -->\n    A\n    <!-- /style -->\n    B
+Text.[^1]\n\n[^1]: Note.\n\n    <!-- style: other -->\n    B\n    <!-- /style -->\n\nMore.
+
+#: List and change markers
+- a\n\n* b
+- a\n* b
+1. a\n2. b\n\n1. c
+1. a\n1) b
+- a\n\n\n- b
+1. a\n   - b\n\n   * c
+*a*[$x$](u)
+*a*$x$
+$x$*a*
+**a $x$** b
+**a** $x$ b
+*a $x$*
+*a*[@k]*b*
+*a [@k]*
+*a* [@k]
+{++{==c==}{>>n<<}++}
+P {#c1}t{/c1}{>>n<<}
+stray {#sec} in text
+**a**~~b~~
+> \begin{equation}\n> x\n> \end{equation}
+1. a\n   1. b\n\n   1) c
+1) a\n2) b\n\n1. c
+1. a\n2. b\n\n<!-- -->\n\n1. c
+1. a\n2. b\n\n<!-- -->\n\n1) c
+
+#: Equations, citations and notes beside emphasis
+*a$x$*
+*$x$a*
+*a*$x$*b*
+*a$x$b*
+*a*$x$ b
+*a$x$* b
+**a**$x$
+*a*[@k]
+*a[@k]*
+[@k]*a*
+*[@k]a*
+*a*[^1]\n\n[^1]: N
+*a[^1]*\n\n[^1]: N
+~~a~~$x$
+*a,*$x$
+*a,$x$*
+*a, $x$*
+*a, *$x$
+**N=$5$**
+**N=**$5$
+*(*$x$*)*
+*($x$)*
+*a.*[^1] b\n\n[^1]: N
+*a[^1]b*\n\n[^1]: N
+*a*[^1]*b*\n\n[^1]: N
+*a* [@k] *b*
+*a [@k] b*
+***a** $x$*
+~~a [@k]~~ b
+
+#: Tags, and environments in blocks
+<b class="x">a</b>
+<span class="x">a</span> b
+a <span\nclass="x">b</span> c
+a <span class="x">b</span> c
+a <a\nhref="u">b</a> c
+a <img src="x.png"\nalt="y"> c
+> \\begin{equation}\n> x\n> \\end{equation}
+- a\n\n  \\begin{equation}\n  x\n  \\end{equation}
+a\n\\begin{equation}\nx\n\\end{equation}\nb
+\\begin{equation}\nx\n\\end{equation}
+{++a {==c==}{>>n<<} b++}
+{++{==c==}{>>n<<} b++}
+{++{==c d==}{>>n<<}++}
+{=={++c++}==}{>>n<<}
+{--{==c==}{>>n<<}--}
+a <b class="x">b</b> & c &lt;d> "e"
+<foo> a\n<bar>\nb
+a\n<div>\nb
+> a\n>\n> \begin{equation}\n> x\n> \end{equation}\n>\n> b
+> a\n> $$x$$\n> b
+> [!NOTE]\n> \begin{equation}\n> x\n> \end{equation}
+Text[^1]\n\n[^1]: a\n\n    \begin{equation}\n    x\n    \end{equation}
+{++{==c==}{>>n<<}++} and {=={++c++}==}{>>n<<} and {++{==c==}{>>n<<}{>>m<<}++}
+{~~{==c==}{>>n<<}~>d~~}
+{++{==**c**==}{>>n<<}++}
+
+#: Labels and ranges of nothing
+# A {#x} b
+![c](a.png) {#fig-x}
+end {#sec-a}
+{#a} start
+a{#b}c **d {#e} f**
+| a {#b} |\n|---|\n| c |
+- a {#b}
+
+#: Rules of no table
+```stata\nx\n```\n|---|---|---|---|
+> a\n>\n        let x
+a | b \| c
+| a \| b | c |\n|---|---|\n| `x\|y` | $\|x\|$ |
+a\n|---|---|
+a | b\n--- | --- | ---
+a\n\\|---|
+a | b\n\\--- | ---
+
+#: Comments in notes
+T.[^1]\n\n[^1]: P {#c1}t{/c1}{#1}{/1} Q\n    {#1>>@B (2024-01-15 11:30) | two<<}\n    {#c1>>@A (2024-01-15 10:30) | one<<}
+T.[^1]\n\n[^1]: P {#c1}t{/c1} Q\n    {#c1>>@A (2024-01-15 10:30) | one<<}\n\n    More {#c2}t{/c2}\n    {#c2>>x<<}
+T.[^1]\n\n[^1]: P {==t==}{>>one<<} Q\n\n    More {==t==}{>>x<<}
+T.[^1]\n\n[^1]: P {#c1}t{/c1} Q\n\n{#c1>>one<<}
+T.[^1]\n\n[^1]: <pre>\n    a\n\n    # b\n    </pre>
+- a\n  - > b\n    c
+a\n\n-\n\n> q
+- [ ] a\n- b\n- c\n\n# H\n\n- x\n\n- y
+A\n$$\n\alpha\n$$&#32;B.
+A\n$$\n\alpha\n$$ B.
+P {#c1}t{/c1}{>>@B (2024-01-15 11:30) | two<<} Q\n\n{#c1>>@A (2024-01-15 10:30) | one<<}
+
+#: Items with no text
+- a\n  - > b
+- a\n- > b
+- a\n\n- > b
+a\n\n-\n
+- a\n-\n
+- a\n  - > b\n\n    c
+- a\n- \n- b
+- a\n-\n- b
+1.\n2. a
+1. \n2. a
+- a\n-  \n\nb
+-\n\n  a
+- [ ] \n- b
+-\n  - a
+
+#: Comments with an ID and without
+P {#c1}t{/c1} {>>two<<} Q\n\n{#c1>>one<<}
+P {#c1}t{/c1}{>>two<<} Q\n\n{#c1>>one<<}
+P t{>>two<<} Q {#c1}t{/c1}\n\n{#c1>>one<<}
+P {==t==}{>>two<<} Q {#c1}t{/c1}\n\n{#c1>>one<<}
+P {#c1}t {==u==}{>>two<<} v{/c1} Q\n\n{#c1>>one<<}
+P {#c1}t {>>two<<} v{/c1} Q\n\n{#c1>>one<<}
+
+#: Definitions after each kind of block
+[a][ref]\n\n    x\n\n[ref]: https://e.com
+[a][ref]\n\n```\nx\n```\n\n[ref]: https://e.com
+[a][ref]\n\n<!-- c -->\n\n[ref]: https://e.com
+[a][ref]\n\n---\n\n[ref]: https://e.com
+[a][ref]\n\n| a |\n|---|\n| b |\n\n[ref]: https://e.com
+[a][ref]\n\n| a |\n|---|\n| b |\n\n: Cap\n\n[ref]: https://e.com
+[a][ref]\n\n<table>\n<tr><td>a</td></tr>\n</table>\n\n[ref]: https://e.com
+[a][ref]\n\n+---+\n| a |\n+---+\n\n[ref]: https://e.com
+[a][ref]\n\n<!-- landscape -->\n\na\n\n<!-- /landscape -->\n\n[ref]: https://e.com
+[a][ref]\n\n<!-- style: b -->\na\n<!-- /style -->\n\n[ref]: https://e.com
+[a][ref]\n\n$$\nx\n$$\n\n[ref]: https://e.com
+[a][ref]\n\n![a](a.png)\n\n[ref]: https://e.com
+[a][ref]\n\n> b\n\n[ref]: https://e.com
+[a][ref]\n\n- b\n\n[ref]: https://e.com
+[a][ref]\n\nb\n===\n\n[ref]: https://e.com
+a[^1]\n\n[^1]: b\n\n<!-- c -->
+a[^1]\n\n[^1]: b\n\n<!-- c -->\n\nd
+a [b][c]\n\n[c]: https://e.com\n\n<!-- c -->\n\nd
+>[!NOTE]\n>a
+> [!NOTE]\n>a
+- a\n- b\n\n1) c
+1. a\n2. b\n\n3. c
+1. a\n2. b\n\n1) c\n2) d
+- a\n\n1. b
+- a\n\n- b\n\n1) c
+1. a\n\n2. b\n\n3. c\n\n\n3. d
+1. a\n\nb\n\n3. c
+- a\n\n  1. b\n\n1) c
+x I data alpha <i>rates x model</i>\n\nb
+
+#: Definitions beside HTML comments
+a\n\n<!-- c -->\n\n\nb
+a\n\n\n<!-- c -->\n\nb
+a\n\n<!-- c -->\nb
+a\n<!-- c -->\n\nb
+a\n\n<!-- c -->\n\n[^1]: b\n\nd[^1]
+a\n\n<!-- c -->\n\n[c]: https://e.com\n\nd [b][c]
+<!-- c -->\n\n[c]: https://e.com\n\nd [b][c]
+a[^1]\n\n[^1]: b\n\n<!-- c -->\n\n<!-- d -->
+a[^1]\n\n<!-- c -->\n\n[^1]: b\n\n<!-- d -->\n\ne
+- a[^1]\n\n[^1]: b\n\n<!-- c -->\n\nd
+
+#: Alerts and their markers
+>[!NOTE] a
+> [!note]\n> a
+> [!Note] a
+> [!NOTE]  \n> a
+> [!NOTE]  a
+>  [!NOTE]\n> a
+ > [!NOTE]\n > a
+- b\n\n  >[!NOTE]\n  >a
+>[!TIP]\n>\n>a
+>> [!TIP]\n>> a
+> a\n>\n>> [!TIP]\n>> a
+>[!NOTE]\n>a\n\n>[!TIP]\n>b
+>[!NOTE]\n>- a\n>- b
+
+#: Lists, sections and rules after other blocks
+2. x\n\n   b\n\n1) c
+1. a\n   - b\n\n   c\n\n2. d\n   * e
+4) a\n   * b\n\n   c\n\n3. d
+a[^1]
+a[^1] b[^2]\n\n[^2]: c
+> a\n\n<!-- landscape -->
+a\n\n<!-- landscape -->
+a\n\n<!-- landscape -->\n\nb
+> a\n\n<!-- landscape -->\n\nb <i>c</i>
+> a\n\n<!-- landscape -->\n\nb <i>c</i>\n\n<!-- /landscape -->
+# a\n> b\n\n<!-- landscape -->\n\nb
+a\n\n<!-- /landscape -->\n\nb
+a\n\n<!-- /landscape -->\n\n[ref]: https://e.com
+a\n\n<!-- /landscape -->
+---\n> a
+a\n\n---\n> a
+<!-- style: note -->\na\n<!-- /style -->\n\n<!-- landscape -->
+
+#: Rules a paper starts with, and notes with no definition
+---\n# a
+---\n- a
+---\na
+---\n\n\na
+---\na: b
+a\[^1] b[^2]\n\n[^2]: c
+a[^1] *b*[^x]
+a\[^2] b[^2]\n\n[^2]: c
+a[^2]\n\n[^2]: c[^3]
+
+#: Lists of other numbers
+1) a\n\n2) x\n\n3.   d\n     1. g
+1) a\n\n2) x\n\n3. d
+1) a\n2) x\n\n3. d
+1) a\n\n1. d
+2) a\n\n3) b\n\n1. c\n\n2. d
+a\n\n<!-- landscape -->\n\nb\n\n<!-- /landscape -->\n\n[ref]: https://e.com
+a [b][ref]\n\n<!-- landscape -->\n\nb\n\n<!-- /landscape -->\n\n[ref]: https://e.com\n
+a [b][ref]\n\n<!-- /landscape -->\n\n[ref]: https://e.com\n
+a https://e.com/b[^1]\n\n[^1]: c
+a https://e.com/b.[^1]\n\n[^1]: c\n\nd
+<!-- style: note -->\na\nb\n<!-- /style -->\n\n<!-- landscape -->
+
+#: Sections, and where the bibliography goes
+a [@smith2020]
+<!-- landscape -->\n\nb [@smith2020]\n\n<!-- /landscape -->
+<!-- landscape -->\n\nb [@smith2020]\n\n<!-- /landscape -->\n\n[ref]: https://e.com\n
+a [@smith2020]\n\n<!-- landscape -->\n\nb\n\n<!-- /landscape -->\n\n[ref]: https://e.com\n
+a [@smith2020]\n\n<!-- landscape -->\n\nb\n\n<!-- /landscape -->\n\n[^1]: c\n\nd[^1]
+a[^1] [@smith2020]\n\n<!-- landscape -->\n\nb\n\n<!-- /landscape -->\n\n[^1]: c\n
+<!-- landscape -->\n\nb [@smith2020]\n\n[ref]: https://e.com
+# A\n\n<!-- references -->\n\nb [@smith2020]\n\n[ref]: https://e.com
+<!-- landscape -->\n\nb\n\n[ref]: https://e.com
+<!-- landscape -->\n\nb\n\n[ref]: https://e.com\n
+<!-- landscape -->\n\nb[^1]\n\n[^1]: c
+<!-- landscape -->\n\n[b][ref]\n\n[ref]: https://e.com
+
+#: Tabs, indented equations, directives, and changes over paragraphs
+\n{++One.\n\nTwo.++}
+a\n\n\n{++One.\n\nTwo.++}\n\n\nb
+{++One.\n\nTwo.++}\n\n[^2]: Another note.
+{++One.\n\nTwo.++}\n\n[ref]: https://e.com
+  $$\n  x = 1\n  $$
+a\n\n   $$\n   x = 1\n   $$\n\nb
+- a\n\n  $$\n  x = 1\n  $$
+-⇥a\n⇥-⇥b\n\n  c
+-⇥a\n⇥-⇥b\n\nc  \nd
+-⇥a\n⇥-⇥b  \n⇥⇥c
+-⇥a \n⇥c
+-⇥a\n\n    b
+-⇥a\n\n⇥b
+1.⇥a\n\n⇥b\n\n⇥> c
+-⇥a\n\n⇥> b\n\n⇥![A](a.png)
+-⇥a\n⇥1.⇥b\n⇥⇥-⇥c\n-⇥d
+ 1. b\n\n    ![Alt](a.png)\n\n-⇥I
+<!-- one -->\n\n<!-- table-digits: 2 -->\n| a |\n|---|\n| b |
+a\n\n<!-- one -->\n\n<!-- table-digits: 2 -->\n| a |\n|---|\n| b |
+<!-- one -->\n<!-- table-digits: 2 -->\n| a |\n|---|\n| b |
+\n<!-- indent -->\nb
+<!-- table-digits: 2 -->\n\n<!-- one -->\n\n| a |\n|---|\n| b |
+<!-- table-digits: 2 -->\n<!-- one -->\n| a |\n|---|\n| b |
+a\n\n<!-- table-font-size: 9 -->\n<!-- table-digits: 2 -->\n<!-- one -->\n\n| a |\n|---|\n| b |
+<!-- one -->\n\n<!-- table-digits: 2 -->\n\n<!-- two -->\n| a |\n|---|\n| b |
+-⇥a\n⇥-⇥b\n\nc  \nd \ne
+-⇥a  \n⇥b\n⇥  c
+- a\n⇥- b  \n⇥  c\n\n⇥  d\n\ne  \nf
+> a  \n> b\n\n-⇥c
+   # H\n\n-⇥c
+a{++\n\nb\n\n++}c\n\n\n\nd
+- {++a\n\n  b++}\n\n\n- c
+> {++a\n>\n> b++}\n\n\nc
+\n\n<!-- table-digits: 2 -->\n| a |\n|---|\n| b |
+\n\n| a |\n|---|\n| b |
+\n<!-- c -->\n<!-- table-digits: 2 -->\n| a |\n|---|\n| b |
+---\ntitle: a\n---\n\n\n<!-- indent -->\nb
+
+#: Comments on no text
+a\n\n{#1>>c<<}
+a\n\n{#1>>c<<}\n\nb
+a\n\n{#1>>c<<}\n{#2>>d<<}\n\nb {#2}x{/2}
+a\n\n{#1>>c\nd<<}{>>e<<}\n{#2>>d<<}\n\nb {#2}x{/2}
+a\n\n{#1>>c\n\nd<<}\n\nb
+a[^1]\n\n[^1]: b\n\n{#1>>c<<}\n\n[^2]: d
+<!-- landscape -->\n\n{#1>>A comment<<}
+Text {#ann}the{/ann} more.[^2]\n\n{++# New++}\n\n[^2]: Another note.\n
+a[^2]\n\n{++# New++}\n\n[^2]: b
+{++# New++}\n\n[ref]: b
+{++# New++}\n\n\n\na
+T {#a}t{/a} m.[^2]\n\n{++# New++}\n\n[^2]: Another note.\n
+T {#a}t{/a} m.[^2]\n\n{++# New++}\n\n[^2]: n
+T {#a}t{/a} m.[^2]\n\n# New\n\n[^2]: n\n
+T {#a}t{/a} m.\n\n{++# New++}\n
+T {#a}t{/a} m.\n\n{++# New++}\n\n[ref]: b
+T {#a}t{/a} m.[^2]\n\n{++New++}\n\n[^2]: n
+T {#a}t{/a}\n\nb[^2]\n\n{++# New++}\n\n[^2]: n
+
+#: Labels and backslashes
+T {#a}t{/a} m.[^2]\n\nd https://e.com/b,[^1]\n\n[^1]: the\n\n[^2]: Another note.\n
+d https://e.com/b.[^1]\n\n[^1]: I\n
+d.[^1]\n\n[^1]: I\n
+I {#sec-b} [@smith2020], \# a
+I {#sec-b} b, \# a
+I {#sec-b} b\nc \# a
+I [@smith2020]\nc \# a
+I c \# a `b`
+I c \# a `` a`b ``  \nc
+data `alpha` __g__ \# a `` a`b ``.  \nalpha.
+b {#sec-b}\ndata `alpha` __g__ \# a `` a`b ``.  \nalpha.
+{#1}x{/1} \# a\n\n{#1>>c<<}
+x {#1}\#{/1} \# a #1 \#2\n\n{#1>>c<<}
+
+#: Tags that are text
+x <kbd>K</kbd> m {#sec-b},
+x <kbd>K</kbd> m
+x <kbd>K</kbd> m {#sec-b}
+x <kbd>K</kbd> {#sec-b} y
++ [ ] model <kbd>K</kbd> m
+- <kbd>K</kbd> m
+```\na\n```\n\nm <kbd>K</kbd> m
+````r\n# a\n\n````\n\n + m <kbd>K</kbd> m,\n   1. beta
+ + m <kbd>K</kbd> m,\n   1. beta\n   2. m\n      - b ***x g***
+x \<kbd>K\</kbd> m
+x \<b>K\</b> m
+x \<b>K</b> <i>m</i> \<i>
+x < y {#sec} \< z <!-- c --> \<!-- d -->
+{#sec} \<!-- d --> <b>c</b>
+{#sec} \<br> <b>c</b> <u>d</u> <span class="a">e</span>
+x \<i>
+x \<b>K</b> m \<i>
+x \<b>K</b> \<i>
+x <i>m</i> \<i>
+\<b> &lt;b>
+x <i>m</i> &lt;i&gt; <b>K</b> \<i>
+x <u>m</u> <sup>2</sup> \<i> </b> \<b>
+x <i class="a">m</i> \<i> **b** \<b>
+&lt;div&gt;x&lt;/div&gt;
+&lt;div&gt;x&lt;/div&gt;&nbsp;y
+&lt;div&gt;x&nbsp;
+x&nbsp;
+\<div>x</div>&nbsp;
+&lt;b&gt;x&nbsp;
+<div>x</div>
+<div>x &amp; y\*</div>
+<div>\nx\n</div>\n\na
+\<div>\*x</div>
+\<div>x</div>
+&#60;div>x</div>
+<div>a\n&lt;</div>
+
+#: Citations of keys the .bib file has not
+x [@smith2020; @miss, p. 3] y
+x [@miss; @smith2020] y
+x [see @smith2020, p. 1; @miss; also @other, ch. 2]
+x **[@smith2020; @miss]**.
+x {++[@smith2020; @miss]++} [@smith2020] [@miss]
+x {==[@smith2020; @miss]==}{>>c<<} [@smith2020] [@miss]
+| a [@smith2020; @miss] |\n|---|\n| [@smith2020; @miss] b |
+> a [@smith2020;@miss]
+x[^1]\n\n[^1]: See [@smith2020; @miss].
+x [-@smith2020; @miss] @miss @smith2020
+# H [@smith2020; @miss]
+
+#: Citations in emphasis
+x **[@smith2020]**.
+x *see [@smith2020]*.
+x **[@smith2020] a**.
+x ***[@smith2020]***.
+x **[@miss]**.
+x ~~[@smith2020]~~.
+x <b>[@smith2020]</b>.
+x **$y$**.
+x **[^1]**.\n\n[^1]: a
+x ==[@smith2020]==.
+x **@smith2020**.
+**[@smith2020]**
+x **[a](https://e.com)**.
+x **![A](a.png)**.
+x **{{< value a >}}**.
+
+#: Shortcodes
+x {{< value a >}} y
+x {{< pagebreak >}} y
+x {{< var a >}} y
+x {{< video https://e.com >}} y
+{{< pagebreak >}}
+a\n\n{{< pagebreak >}}\n\nb
+a\n\n{{< include x.qmd >}}\n\nb
+x {{a}} {b} {.c} [a]{.d}
+::: {.callout-note}\na\n:::
+{{< include x.qmd >}}\n\n<!-- include: x.qmd -->\n\n{{<include y.md>}}\na\n\n{{< include z.csv >}}
+x \{{< var a >}} \{{< video >}}
+
+#: Changes over paragraphs and equations
+a\n\n{++One.\n\n$$\nx\n$$\n\nThree.++}\n\nb
+{++a\n\n\n$$x$$\nb++} c
+> {++a\n>\n> $$\n> x\n> $$\n>\n> b++}\n\nc
+- {++a\n\n  $$\n  x\n  $$\n\n  b++}\n- c
+* {++a\n\n  b++}\n* c
+{++One __two__ \~.\n\nThree\*\nfour  \nfive++}\n\n\nb
+{--One __two__\n\n$$x$$\n\nb--}{++c++}
+{++One.++}\n\n{++$$x$$++}\n\n{++b++}
+{++One.\n\n$$x$$++}{@Ann (2024-01-15 10:30)}
+{++One.\n\n- a\n- b++}
+{++One.\n\n| a |\n|---|\n| b |\n\nc++}
+{++# H\n\nOne\n\n$$x$$\n\n## T++}
+Text.{++\n\nMore __b__.\n\n$$x$$\n\nc++}
+a {--b\n\n$$\nx\n$$--}\n\nc
+{++One.\n\n$$\nx\n$$\n\nThree.\n\n$$\ny\n$$\n\n\nz [^1]++}\n\n[^1]: c
+{++One \*  \ntwo.\n\nThree\*\nfour  \nfive `` a ``++} {==x==}\n\n\nb __c__
+{--a\n\n__b__\n\n\*c++--}
+> {++a  \n> b\n>\n> c\*  \n> d++}
+{++a\n\n$$\nx\n$$\n\nwhere.\n\n++}To b
+{++a\n\n$$\nx\n$$\n\nwhere.++}\n\nTo b
+{++a\n\n$$\nx\n  y $$\n\nwhere++}
+{++a\n\n$$\n\begin{aligned}\nx &= 0,\\\n    y\n\end{aligned}\n$$\n\nwhere $N^{+}$ d.\n\n++}To b
+{++a\n\nwhere.\n\n++}To b
+a{++\n\nb\n\n$$x$$\n\nc\n\n++}d
+a{--\n\nb\n\n$$x$$\n\nc\n\n--}d
+
+#: Spaces that are lines, and the bibliography
+<!-- references -->\n\na [@smith2020]\n\n<!-- references -->\n\nb
+# R\n\n<!-- references -->\n\n## A\n\nb\n\n## C\n\n<!-- references -->\n\n## D
+a\n\n \n\nb
+ \n\n**M**
+| Obs | Mean| SD |   \n|-----:|-----:|-----:|    \n| 1 |  3.4 | x |    \n  \nb
+| a⇥ | b |\n|---|---|\n|⇥c | d⇥⇥ |
+$$\nyy_{cy}=\n\begin{bmatrix}\na\\\\\nb\n\end{bmatrix}\n=\n\begin{bmatrix}\nc\n\end{bmatrix}.\n$$
+x == y `a` == z
+`a"=="b` and `c` from `d`
+| a | b |\n| --- |\n| c |
+| a | b |  \n|---|---|\n| c | d |\n| e | f | ⇥
+| a |⇥b |\n|--|--|\n|c⇥|d|
+- | a |⇥b |\n  |--|--|\n  |c⇥|d|  
+x ==a `b` c== y
+x ==a `b` == z
+x == a `b`== z
+==a `b`\nc== d
+==a `b`\n`c`== d
+==`a` b== ==a== ==`a`==
+x ==**a** `b` c== y
+
+#: No-break spaces
+&nbsp;
+a\n\n&nbsp;\n\nb
+ a \n b
+&nbsp;a&nbsp;\nb
+-  \n- a
+>  \n> a
+|   | &nbsp; |\n|---|---|\n|  a | b  |
+#  a 
+a　\n\n　b
+https://e.com/a \n\nx https://e.com/a&nbsp;
+| a | &nbsp; |\n|---|---|\n| &nbsp; | b |
+| &nbsp; | &nbsp; |\n|---|---|\n| c | b |
+| x&nbsp;y | &nbsp;z |\n|---|---|\n| c | b |
+
+#: Sections, changes and tables
+a \n\n<!-- landscape -->\n![A](a.png)**b**\n\n<!-- /landscape -->
+a \n\n<!-- landscape -->\n\nb \n\n<!-- /landscape -->\n\nc \n\n<!-- style: x -->\n\nd \n\n<!-- /style -->\n
+{--<table>\n  <tr>\n    <td>\n      <p>**a**</p>\n    </td>\n  </tr>\n</table>--}
+{--<table>\n<tr>\n<td>\na\n</td>\n</tr>\n</table>--}\n\nb {++c\n- d\n# e++}
+| a | &nbsp; |\n|---|---|\n| c | b |
+x\n<!-- table-font-size: 9 -->\n<!-- table-digits: 1 -->\n<!-- c -->\n| a |\n|---|\n| b |
+x\n\n\n<!-- table-digits: 1 -->\n\n<!-- c -->\n<!-- d -->\n\n| a |\n|---|\n| b |
+\n<!-- table-digits: 1 -->\n<!-- c -->\n| a |\n|---|\n| b |
+{==a\n- b==}{>>c\n# d<<}
+
+#: Line ends in deletions
+{--a\nb--}
+{--<u>a</u>\nb--}
+{--<table>\nb--}
+{--a\n<tr>--}
+{++<table>\nb++}
+x {--<table>\nb--}
+
+#: Pictures with spaces in their paths
+{~~![A&#xA;b](a.png){width=6}~>![C, d](sub dir/a.png){width=5 height=3}~~}
+{++![C](sub dir/a.png)++}
+{--![C](sub dir/a.png)--}
+![C](sub dir/a.png)
+{~~![A](a.png)~>![C](a.png)~~}
+{~~a~>![C](a.png "T")~~}
+{~~a \*  __b__~>c `` d ``~~} e\*
+x https://e.com/a. 
+x https://e.com/a \n\nb
+{~~[a][r]~>[b][r]~~}\n\n[r]: https://e.com
+{~~a[^1]~>$x$~~}\n\n[^1]: b
+{~~a\nb~>c  \nd~~}
+{~~![A](a.png)~>![C](sub dir/none.png){width=6}~~}
+{++![C](sub dir/none.png){width=6}++}
+{--![C](sub dir/none.png){width=6}--}
+![C](sub dir/none.png){width=6}
+{~~![A](none1.png)~>![C](a.png)~~} x
+a\n\n{~~![A](none1.png)~>![C](sub dir/none.png){width=6}~~}\n\nb
+{~~![A graph&#xA;&#xA;D](image1.png){width=624 height=372}~>![G C, 1](figures/r/Fig 1.png){width=624 height=372}~~}
+{~~![A graph](image1.png)~>![G C](figures/r/Fig 1.png)~~}
+{~~![A](i1.png)~>![G](<r/F 1.png>)~~} {~~![A](i1.png)~>![G](r/F.png)~~}
+
+#: Fences of no equation
+a\nb\n===
+$$\na\n=\nb\n$$
+$$\nyy=\n\begin{b}\nx\n\end{b}\n=\nc.\n$$
+\begin{bmatrix}\nc\n\end{bmatrix}.\n$$
+\begin{bmatrix} c \end{bmatrix} $$
+\begin{align}\nc\n\end{align}.
+a \begin{x} b
+a\_b \_ c\n=
+$$\na\\\nb\n=
+$$\na\n- b\n$$
+
+#: LaTeX environments in paragraphs
+a\n\begin{align}\nc\n\end{align}\nb
+a\n\begin{align}\nc\n\end{align}
+\begin{align}\nc\n\end{align}\nb
+a \begin{align} c \end{align} b
+- a\n  \begin{align}\n  c\n  \end{align}
+$$\n\begin{align}\nc\n\end{align}\n$$
+a\n$$\begin{align}\nc\n\end{align}$$\n\begin{align}\nc\n\end{align}\nb
+> a\n> \begin{align}\n> c\n> \end{align}\n> b
+a\n\begin{align}\nc\n\end{align}\n\begin{equation}\nd\n\end{equation}\nb
+a\n  \begin{align}\n  c\n  \end{align}, where\nb
+{++a\n\begin{align}\nc\n\end{align}\nb++}
+a [@smith2020]\n\begin{align}\nc % x\n\end{align}\nb
+$$\ny=\n\begin{bmatrix}\na\n\end{bmatrix}\n=\nc
+a \\begin{equation}
+\\begin{equation}
+a\n\\begin{equation}\nb\n\\end{equation}
+
+#: Headings over an underline
+a\nb\n---\n\nc
+a\\\nb\n---\n\nc
+**a\nb** c\n[x](https://e.com)\nd\n---\nc
+a\nb {#x}\n---\nc @x
+  a\n  b\n  ===\nc
+a {++b\nc++}\n===\nc
+a [@smith2020]\nb\n===
+a $x$\n$y$\n===
+
+#: Equations in quotes, items and notes
+a\n  $$\n  c\n  $$\nb
+a\n  $$c$$\nb
+ a\n  \begin{align}\nc\n\end{align}
+> a\n>   $$c$$\n> b
+> a\n>$$c$$\n> b
+> a\n$$c$$\nb
+- a\n   $$c$$\n  b
+- a\n$$c$$\nb
+> - a\n>   $$c$$\n>   b
+x[^1]\n\n[^1]: a\n    $$c$$\n    b\n
+x[^1]\n\n[^1]: a\n      $$c$$\n    b\n
+x[^1]\n\n[^1]: a\n    \begin{align}\n    c\n    \end{align}\n    b\n
+- a\\\n$$c$$\nb
+- a\\\n  $$c$$\nb
+> - a\n$$c$$\nb
+
+#: Line breaks and tags that are text
+a<br>b \<i> c
+>a<br>b \<i> c
+>a<br>b\n>c \<i> d
+>a<br>b *c* \<i> d
+>$x$<br>b ***c*** of\n>d \<i> d:
+a\nb<br>c <b>e</b> &lt;b&gt;:
+a  \nb<br>c <b>e</b> &lt;b&gt;:
+<i>e</i> &lt;b&gt;:\nc
+a<br>b  \nc \<i> d
+a<br>b\nc \<i> d
+
+#: Spaces in changes over paragraphs
+{--**R**\n\na and \n\nb of \n\nc--}
+{--a and \n\nb of \n\nc--}
+{--a  \n\nb  \n\nc--}
+{--a \n\nb*c* d \n\n \n\nc--}
+{++a \n\n**b** \n\nc++}
+{++a \n\n**b** \n\nc++} \n\nd \n\n
+a \n\nb
+{--a “b \n\nc \n\n"d"  e.” *f* 5.  https://d.org/1 \n\n \n\ng--}
+{--a\n\nb \n\nc “d”.\n\ne--} f
+{==a \n\nb \n\nc==}{>>x<<}
+{++a\n\n\nb++}
+{++a\n\nb\n\n\n\nc++}
+{++a\n \nb++}
+> {++a\n>\n> b++}
+> {++a \n>\n>\n> b++}
+{++a\nc\n\n\nb++}
+{++a\n\n  b++}
+- {++a\n\n  b++}
+{++a\n\n++}b
+{++a \n\n++}b
+a {++\n\nb++}
+a {++\n\n\nb++}
+{==a\n\nb==}{>>x<<}
+{==a\n\n\nb\nc==}{>>x<<}
+{>>x\n\ny<<} a
+{==a\nb==}{>>x\n\ny<<}
+{==a \n b==}{>>x<<} c\nd
+> {==a\n>\n> b==}{>>x<<}
+{++a\n\n\nb++} {==c\n\nd==}{>>x<<}
+{++  b++}
+a {--\n\nb--} c
+
+#: The order of emphasis, highlights and changes
+==*n*==
+==**n**==
+*==n==*
+**==n==**
+==*n* b==
+==~~n~~==
+~~==n==~~
+==`n`==
+==***n***==
+==<u>n</u>==
+<u>==n==</u>
+==*n*==, a
+{==*n*==}{>>x<<}
+=={red}*n*==
+==*n*=={red}
+[\n @lsp]
+[\n @smith2020]
+[@smith2020;\n @lsp]
+[@smith2020; \n@lsp]
+~~*n*~~
+*~~n~~*
+<sup>*n*</sup>
+*<sup>n</sup>*
+<u>*n*</u>
+*<u>n</u>*
+<u>**n**</u>
+**<u>n</u>**
+[*n*](https://e.com)
+*[n](https://e.com)*
+{++*n*++}
+*{++n++}*
+{++*n*++} b
+*{++n++}* b
+
+#: Line ends in what goes over lines
+a  \n b\n  [@smith2020;\n@lsp]
+a\n  b [@smith2020;\n  @lsp] c
+- a\n  b [@smith2020;\n  @lsp] c
+- a\n  b [@smith2020;\n    @lsp] c\n d
+a [@smith2020,\n  p. 4] c
+a [b\n  c](https://e.com)
+a\n  b $x\n  + y$ c\n  d
+a\n  b ![x\n  y](a.png) c\n  d
+a\n  b [x](https://e.com\n  "t") c\n  d
+a\n  b [x\n  y][z] c\n  d\n\n[z]: https://e.com
+a\n  b [x][z\n  y] c\n  d\n\n[z y]: https://e.com
+a\n  b <span\n  class="x">y</span> c\n  d
+a\n  b `x\n  y` c\n  d
+a\n  b <!-- x\n  y --> c\n  d
+a\n  b {>>x\n  y<<} c\n  d
+a\n  b {==c==}{>>x\n  y<<} c\n  d
+a\n  b {~~x\n  y~>z\n  w~~} c\n  d
+a\n  b {++x\n  y++} c\n  d
+a\n  b @smith2020 [p.\n  4] c\n  d
+a\n  b [-@smith2020, p. 4;\n  see also\n  @lsp] c\n  d
+a\n  b [@smith2020\n  ] c\n  d
+a  \nb {>>x\ny<<} c
+a  \nb {>>x\n\ny<<} c  \nd
+a  \nb {==c==}{>>@Me | x\n\ny<<}{>>z\nw<<} c  \nd
+> a  \n> b {>>x\n>\n> y<<} c  \n> d
+- a  \n  b {>>x\n\ny<<} c  \n  d
+{>>x\n\ny<<} a  \nb
+\nbeta [a](https://e.com/a\n"Title") one<br>two.
+a<br>b [a](https://e.com/a\n"Title") one<br>two\n  c
+a<br/>b {>>x\ny<<} one<br>two  \nc
+| I |  \n| ---: |  \n| of x |  \n| <i>model beta gamma</i> |
+\\begin{gather} x
+a $x +\ny$\n b
+
+#: Characters in emphasis
+_rc*b3_
+_a\*b_
+__a*b__ c*d
+*a_b*
+*a\_b*
+_a\_b_ *c*
+***a*b***
+_a **b*c** d_
+==_a*b_==
+`a\n"` \"
+
+#: Ends of headings
+# a {#x}
+# a {#x} ##
+# a {#x}   ##  
+# a  {#x}  
+# a ##
+#
+## a#
+## a \#
+a {#x}\n===
+a  {#x}  \n===\nb
+# a {#x}##
+- a  
+a  \n\nb  
+
+#: Pictures in emphasis, and what Word gets nothing of
+x **a $x$**.
+x **![A](a.png) b**.
+x **a ![A](a.png) b**.
+x **a**![A](a.png).
+x **a** ![A](a.png).
+x **a ![A](a.png)**.
+**![A](a.png)**
+x **a![A](a.png)**.
+x **a** ![A](a.png) **b**.
+x **a** ![A](a.png) **b![A](a.png)c**.
+**![A](a.png)![A](a.png)**
+**![A](a.png) ![A](a.png)**
+x\n\n> ```\n> ```\n> b
+> a\n>\n> | a |\n> |---|\n> | b |\n>\n> c
+x **![A](none.png) b**.
+x **a ![A](none.png) b**.
+x **a**![A](none.png).
+x **a** ![A](none.png).
+x **a ![A](none.png)**.
+**![A](none.png)**
+x **a![A](none.png)**.
+x **a** ![A](none.png) **b**.
+x **a** ![A](none.png) **b![A](none.png)c**.
+**![A](none.png)![A](none.png)**
+**![A](none.png) ![A](none.png)**
+
+#: Highlights with an = in them
+==*p* = 0.05==
+==a = b==
+==*p* = 0.05=={red}
+{==*p* = 0.05==}
+{==*p* = 0.05==}{>>x<<}
+==*p*= 0.05==
+==*p* }==
+==*If*= ==
+==*a*b=c**d**==
+
+#: What Word has in another form, or not at all
+- [X] a
+- # a\n- b
+- a\n\n  ```r\n  x\n  ```\n\n- b
+- a\n\n  | a |\n  |---|\n  | b |\n- b
+- a\n\n  ---\n\n- b
+> a\n>\n> - b\n> - c\n>\n> d
+> # a\n> b
+> a\n>\n> ---\n>\n> b
+$\dfrac{a}{b}$ $\dbinom{a}{b}$ $\widehat{x}$ $abc$
+$$\n\begin{align*}\na &= b\n\end{align*}\n$$
+$$\n\begin{gathered}\na \\\\\nb\n\end{gathered}\n$$
+<b>a</b> <strong>b</strong> <em>c</em>
+a {#sec} b
+# A {#intro}
+Text &#32;\n\nb
+a
+- a\n  <!-- landscape -->\n- b
+- a\n\n  <pre>\n  x\n\n  y\n  </pre>\n\n- b
+- a\n\n  <!-- x\n\n  y -->\n\n- b
+> | a |\n> |---|\n> | b |
+> | a |\n> |---|\n> | b |\n\nc
+> ---\n\nc
+---\ntitle: T\n---\n\n> | a |\n> |---|\n> | b |\n\nc
+c\n\n> | a |\n> |---|\n> | b |
+c\n\n> | a |\n> |---|\n> | b |\n\nd
+- > | a |\n  > |---|\n  > | b |\n\nd
+
+#: Links of an address alone, and text in brackets with a definition
+[a][a  ]
+`[a][a  ]` **[b](c  )**
+*<https://e.com>*
+**https://e.com**
+**https://e.com** *<https://e.com>* and <https://e.com> x
+[a](b c)\n\n[a]: https://e.com
+**[a]**\n\n[a]: https://e.com
+[*a*][]\n\n[*a*]: https://e.com
+**[a]**(b)\n\n[a]: https://e.com
+`[a][b]` [a][b]\n\n[b]: https://e.com
+*<me@e.com>*
+See \[1] now.\n\n[1]: https://e.com\n
+See \[1\] now [1].\n\n[1]: https://e.com\n
+**\[1]** and [a][1] `[1]`\n\n[1]: https://e.com\n
+\[a][1] b\n\n[1]: https://e.com\n
+\[a]\[1] b\n\n[1]: https://e.com\n
+[a](\[1]) b\n\n[1]: https://e.com\n
+![\[1]](a.png)\n\n[1]: https://e.com\n
+[a [b] c][1] x `[q][z ]`\n\n[1]: https://e.com\n
+[a][1\n] x\n\n[1]: https://e.com\n
+a <u>[*x*][1]</u>\n\n[1]: https://e.com\n
+| [a][1] | [1] | \[1] |\n|---|---|---|\n\n[1]: https://e.com\n
+
+#: Quotes that end with a >
+> bar\n>\n
+> bar\n>\n>\n> b\n>\n\nc
+> bar\n>
+> a\n>\n\n> b
+- > a\n  >\n\n  b
+- > a\n  >\n- b
+> a\n>\n\n```\nx\n```
+> a\n>\n# H
+> - a\n>\n\nb
+> ```\n> x\n> ```\n>\n\nb
+> [!NOTE]\n> a\n>\n\nb
+> > a\n> >\n>\n\nb
+>\n> a\n\nb
+> a\n> \n\nb
+
+#: Tags and highlights around other emphasis, and links
+==**a** b==
+==a **b** c==
+<u>a *b* c</u>
+<sup>a *b*</sup>
+**a <sup>b</sup> c**
+*<u>a</u> b*
+<u>**a** b</u>
+<u>a <sup>b</sup></u>
+==a <u>b</u>==
+{++**a** b++}
+[**a** b](https://e.com)
+<u>`a` b</u>
+<sub>**a**</sub>
+<u>a [b](https://e.com) c</u>
+==a [b](https://e.com) c==
+<u>a {++b++} c</u>
+<u>~~a~~ b</u>
+<sup>[a](https://e.com),</sup>
+<u> a *b* </u>c
+x<u> a *b* c </u>y
+**a *b* **c
+x <u>a <b>b</b> </u>
+==[b](https://e.com) c==
+==a [b](https://e.com)==
+==a [b](https://e.com) c=={red}
+==a [b][] c==\n\n[b]: https://e.com
+==a [b][c] c==\n\n[c]: https://e.com
+{==a [b](https://e.com) c==}{>>x<<}
+==a== [==b==](https://e.com) c
+[==b==](https://e.com)
+==[b](https://e.com)==
+==a **b [c](https://e.com)** d==
+==a **[c](https://e.com)** d==
+==a https://e.com d==
+==a <https://e.com> d==
+==a [b](https://e.com "t") c==
+==[a](https://e.com)==, ==[b](https://e.com/b) c==
+==a [*b*](https://e.com) c==
+==a== {--[b](https://e.com)--}
+==see [@smith2020] and $x$ `y` a== x
+<u>a <sup>b</sup> *c* d</u>
+==[a](https://e.com)[b](https://e.com/b)==
+==a== b [==c==](https://e.com)
+==a=={red}[==b==](https://e.com)
+==a [b](https://e.com) [c](https://e.com/c) d==
+<u>a https://e.com d</u>
+<u>https://e.com</u>
+==https://e.com==
+==<https://e.com>==
+{++https://e.com++}
+{==https://e.com==}{>>x<<}
+<sup>https://e.com</sup>
+<u><https://e.com></u>
+==<https://e.com>=={red}
+**==<https://e.com>==**
+
+#: Items whose text goes after code or on the next line
+-\n  a
+-\n  a\n  b\n- c
+1.\n   a
+1. ```r\n   x\n   ```\n   More.\n2. b
+- ```r\n  x\n  ```\n\n  More.\n- b
+- | a |\n  |---|\n  | b |\n\n  More\n- b
+- ```r\n  x\n  ```\n- b
+- a\n\n-\n  # H\n- b
+- -\n    a\n- b
+-   ```r\n    x\n    ```\n    > More.\n-   b
+- [ ] a
+- ***\n  a
+- ```\n  x\n  ```\n  a **b**\n  c
+- a\n- -\n    b\n  c
+- - \n    x\n    \n    y
+
+#: Lines of = and *, and rules with spaces after them
+\n====
+a\n\n====\n\nb
+====
+---\n\nb
+## bar    ##
+##   bar    ###
+foo\n*
+foo\n* \nbar
+foo\n1.\nbar
+!\[foo] x\n\n[foo]: https://e.com
+**\n__
+foo\n**
+a\n* *
+foo\n- 
+foo\n-\nbar
+a\n\n---  \n\nb
+# a  \n\nb
+x ====y== z
+======
+\=\=\=\=
+
+#: Reference images and frontmatter of no key
+![a][b] ![b] ![b][] ![c d](a.png) ![[b]](a.png)\n\n[b]: a.png
+![a *b*]\n\n[a *b*]: a.png
+---\nFoo\n---\nBar
+
+#: Headings over an underline that start as another block
+\# A\n---
+\- A\n===
+1. A\n===
+a\n1. b\n===
+
+#: Changes, scripts and other characters
+H<sub>a *b*</sub>
+😀<sub>a *b*</sub>😀
+{++one\n\n++}{@A}{++two++}{@B}
+x[a{++h++}](https://e.com){++\n\n++}{++n++}y
+> - [x] a
+> - [ ] a\n> - [x] b
+---\n# draft\n---\n\nA
+> [!NOTE]\\n> a
+~~~ r\nx\n~~~
+A[^n]\n\n[^n]:x
+A[^n]\n\n[^n]:⇥x
+<del>x</del>
+&#128512;
+&fjlig;
+01. a
+003. ok
+~~~ {.r .numberLines}\nx\n~~~
+text\n+\nmore
+&foo;
+    a\n  \n    b
+<sup>**a** b</sup>
+> bar\n>\n\nbaz
+|a|\n|-|\n|1|\nNote: x
+
+#: Forms two reviewers found
+| a | b\n|---|---|\n| 1 | 2\nx | y |\n
+| a | b |\n|---|---|\n  | 1 | 2 |\n
+a|b\n-|-\n1|2\n|3|4|
+| a | b |\n|---|---|\n| c | d | x |\n| e | f |\n
+|a|\n|---|\n|_B_|\n| *C* |
+|a|b|\n|--|--|\n|c|  d |\n|e|f|\n
+A[^n]\n\n[^n]:
+A[^n]\n\n[^n]:x\n    y
+- > [!NOTE]\n  > a
+> [!NOTE]\\n> a  \n> b
+> [!x] b
+x⇥\ny
+- x⇥\n  y
+-⇥x\n\n1. one\n   - a\n   - b\n
+-   a\n-   b\n\n+ c\n+ d\n
+    a\n\n     \n   \n    b
+~~~r\nB\n~~~\n\n~~~py\nC\n~~~\n\n```\nd\n```
+[foo]: /url "title" ok
+\begin{align}\nx &= 1\n\end{align} more
+01. a\n02. b
+a [@gone] **[@gone]** *b [@gone]*
+[a][a  ] `[a](b  )`
+\[1] and [1].\n\n[1]: https://e.com
+\- a\n\n\+ b\n\nc\n\- d
+\[g] and [g].\n\n[g]: https://e.com
+
+#: Headings and rules in list items, quotes and notes
+1. a\n   -      \n   - b\n
+1. a\n   -\n   - b\n
+- a\n  -\n- b
+- a\n  ===  \n\n  b\n
+- a\n\n  b *c*\n  goes\n  ---\n\n- c
+- # A #\n- b
+- # A ##  \n\n  text
+- a\n\n  ## B ##\n\n- c
+- a\n\n  B\n  ==\n  - c\n
+- a\n  -\n  - b\n    -\n
+- > a\n  > ===\n
+> - a\n>   -\n
+- a {#sec}\n  ===\n
+- a  \n  ===\n
+> Some quote\n> ---\n> Author
+> Some *quote*\n> over lines  \n> ===\n>\n> Author
+> # A #\n>\n> b
+> ## A  \n> b
+>> a\n>> ---\n
+> a\n> -\n
+> ## A  \n>\n> b
+> ## A \n> b
+> ## A  
+> a \n\nb
+> ## A \n\nb
+> ## A\n> b
+- ## A  \n- b
+- a\n\n  ## A  \n  b\n
+> - a  \n> - b
+A[^n]\n\n[^n]: B\n    ===\n
+A[^n]\n\n[^n]: # B #\n
+A[^n]\n\n[^n]: B\n\n    C __d__\n    ---\n\n    E\n
+A[^n]\n\n[^n]: B\n\n    ## C ##  \n
+A[^n]\n\n[^n]: - a\n      ---\n
+A[^n]\n\n[^n]: > a\n    > ---\n
+> - a\n>   ===\n> - b\n
+> a\n> b\n> ---\n> - c\n
+> # a\n> # b #\n> c\n> ===
+- > # b #\n  > c\n- d
+- a\n  b\n  ---\n  c\n  ===\n  d
+a\n---\nb\n---\nc\n===\n
+> a\n> ---\n> ---\n> b
+> a\n> ***\n> b
+
+#: Quotes that start with a >, and emphasis in its own kind
+a\n>\n> c
+a\n\n>\n> c
+> a\n\n>\n> c
+# a\n>\n> c
+- a\n\n  >\n  > c
+- a\n  >\n  > c
+| a |\n|---|\n| b |\n>\n> c
+a\n\n>\n>\n> c\n>\n\nb
+> a\n\n\n>\n> c
+a\n\n>\n> [!NOTE]\n> c
+a\n\n>\n> - b\n> - c
+```\na\n```\n>\n> b
+> a\n\n>  \n> [!TIP]\n> c
+`x` \n**n*/*
+x  \n**n*/*
+*a  \n<i>b c</i> d*
+* ⇥We\n* b
+* ⇥We `a`\n⇥more
+-  ⇥a\n-  ⇥b
+<!-- c -->\n\n>\n> b
+<!-- c -->\n>\n> b
+a\n\n<!-- c -->\n\n>\n> b
+a\n\n<!-- c -->\n>\n> b\n
+> a\n\n<!-- c -->\n\n>\n> b\n
+<!-- c -->\n<!-- d -->\n\n\n>\n> b\n
+<!-- landscape -->\n>\n> b\n<!-- /landscape -->
+<!-- style: note -->\n>\n> b\n<!-- /style -->
+- a\n\n  <!-- c -->\n\n  >\n  > b
+
+#: Links that go nowhere
+See [Smith]() for more.
+[Smith]()
+[a *b* c]() and [d]( ) and [e](<>)
+[Smith]( "Title") x
+- fix (By [monholm]())
+- [string]() - the
+| a |\n|---|\n| [b]() |
+**x [a]() y**
+[a]()[b]()
+[`a`]() b
+[a\nb]() c
+[a ==b==]() {++c++}
+# [A]()
+> [a]() b
+A[^n]\n\n[^n]: See [it]().
+![a]() b
+[![a](a.png)]() b
+
+#: Tables of uneven lines, and notes that start with code or a link's definition
+[a] [b]\n\n[a]: /one\n[b]: /two
+[a][^1] b\n\n[a]: /one\n\n[^1]: N.
+[a][@smith2020] b\n\n[a]: /one
+a|b\n-|-\nc|d
+a|b\n -|-
+ a|b\n-|-
+ a|b\n -|-\n  c|d
+| a |\n  |---|\n | b |
+- x\n\n  | a |\n   |---|\n  | b |
+x[^n]\n\n[^n]:\n        *x*
+x[^n]\n\n[^n]:\n        a\n          b\n\n    Text.
+x[^n]\n\n[^n]:\n    ```r\n    a\n    ```
+x[^n]\n\n[^n]: Text:\n    ```r\n    a\n    ```\n    More.
+x[^n]\n\n[^n]: Text.\n\n        code\n\n\n    More.
+x[^n]\n\n[^n]: [a]: /u\n    [a]
+x[^n]\n\n[^n]: See [a].\n\n    [a]: /u
+x[^n] [a]\n\n[^n]: See [a].\n\n    [a]: /u\n\n[a]: /v
+~~~\nx\n~~~
+
+#: Characters beside links their text names, emphasis in headers, spaces after a <br>, and lists
+See [r] and \[sic].\n\n[r]: https://e.com/0\n
+[r] [y] \[x]\n\n[r]: https://e.com/0\n
+![r] and \[x]\n\n[r]: a.png\n
+[r][] and \[x] [y]\n\n[r]: https://e.com/0\n
+[a \[b\]] and \[x] [y]\n\n[a \[b\]]: https://e.com/0\n
+[a_b] and x\_y z_w\n\n[a_b]: https://e.com/0\n
+See https://e.com/a-b \- c - d
+See https://e.com/a_b x\_y z_w
+See <https://e.com/a_b> x\_y z_w \[a]
+See [t](https://e.com/a_b) x\_y z_w \[a]
+See [t][r] x\_y z_w \[a]\n\n[r]: https://e.com/a_b\n
+See ![t](a_b.png) x\_y z_w \[a]
+See ![t][r] x\_y z_w \[a]\n\n[r]: a_b.png\n
+See [@smith2020] x\_y z_w \[a] and [@smith2020, p. 3-4] \- a
+{==a==}{>>x<<} b \= c \{d\} {++e++} \+ f + g
+a[^1] \[x] [y] \^ z ^ w\n\n[^1]: a [b] \[c]\n
+A[^n]\n\n[^n]: See [r] and \[sic].\n\n[r]: https://e.com/0\n
+| [r] \[x] |\n|---|\n| [r] \[y] |\n\n[r]: https://e.com/0\n
+- [r] \[x]\n\n[r]: https://e.com/0\n
+**a@b.org** a\@b.org c@d
+<a@b.org> a\@b.org c@d
+| *$p$ value* | b |\n|---|---|\n| c | d |
+| Total **$n$** | b |\n|---|---|\n| c | d |
+| *a [@smith2020]* | b |\n|---|---|\n| c | d |
+| Effect *of $x$ on $y$* | b |\n|---|---|\n| c | d |
+| **$x$** | **a $y$** |\n|---|---|\n| **$x$** | **a $y$** |
+| *$x$* | ***a $y$*** |\n|---|---|\n| c | d |
+| ~~$x$~~ | ~~a $y$~~ |\n|---|---|\n| c | d |
+| *a*[^1] | **b[^1]** |\n|---|---|\n| c | d |\n\n[^1]: n
+| ![a](a.png) | *![a](a.png)* |\n|---|---|\n| c | d |
++-------------+-----+\n| *$p$ value* | b   |\n+=============+=====+\n| c           | d   |\n+-------------+-----+
++-------------+-----+\n| **$p$**     | b   |\n+=============+=====+\n| c           | d   |\n+-------------+-----+
+<table>\n<tr><th><i>$p$ value</i></th><th>b</th></tr>\n<tr><td>c</td><td>d</td></tr>\n</table>
+<table>\n<tr><th><b>$p$</b></th><th>b <i>$c$</i></th></tr>\n<tr><td>c</td><td>d</td></tr>\n</table>
+one<br> two\n
+one<br/> two
+- a<br>  b
+a<br>\n b
+a<br>\nb
+a<br> *b*
+a <br> b
+a<br />⇥b
+| a<br> b |\n|---|\n| c<br> d |
+# a<br> b
+A[^n]\n\n[^n]: a<br> b
+**a<br> b**
+a<br> $x$
+a<br> `x`
+a<br> [b](https://e.com)
+a<br> [@smith2020]
+a<br>&#32;b<br> c
+a<br><br> b<br>\n<br>\n c
+a `<br>` b<br> c
+> a<br> b\n> c<br>\n> d
+a<br> b\\\nc<br>  \nd
+a ![x\ny](a.png)<br>\n b
+1. a\n\n2. b\n\n3. c\n
+- a\n- b\n\n- c\n- d\n
+- a\n\n- b\n- c\n\n- d\n\nText\n\n- e\n- f\n
+- a\n\n  - b\n  - c\n\n- d\n\n  - e\n\n  - f
+- a\n- b\n\n1. c\n2. d\n
+- a\n\n* b\n\n* c\n
+- a\n\n<!-- -->\n\n- b\n\n- c
+- a\n\n\n- b\n- c
+> - a\n>\n> - b\n> - c
+- a\n\n  text\n\n- b\n- c
+*N***x**
+**a**_b_
+*a*<b>b</b>
+**a***b*
+*a*~~b~~**c**
+a**b**c *d*e
+**a**<i>b</i> *c*
+__a__*b*
+x ***a** b*
+*a*__b__ c
+<b>a</b> <i>b</i> c
+
+#: A note before a colon, and cells that start with a no-break space
+Text[^1]: k\n\n[^1]: Note.\n
+- [^1]: k\n\n[^1]: Note.\n
+> [^1]: k\n\n[^1]: Note.\n
+| $x$ | \$5 |\n|---|---|\n| `a` | \`b |
+| &nbsp;&#32;a |\n|---|\n| &nbsp; b |
+| &nbsp; a |\n|---|\n| &nbsp;&nbsp; b |\n| &nbsp;&nbsp;c |\n| &emsp; d |
++-----------+\n| &nbsp; a  |\n+===========+\n| b         |\n+-----------+
+<b>t</b> ({++in++}{#1}rr{/1} {==h==}{>>note<<}\n\n{#1>>rc<<}
+{==h==}{>>note<<} {#1}rr{/1} <b>t</b> \- a\n\n{#1>>rc<<}
+**b[^1]** c **d[^1]** e\n\n[^1]: n
+
+#: Rows with more cells than the header, and labels with a space alone after them
+a|b\n-|-\nc||d
+a|b\n-|-\nc||d\n\nAfter __this__.
+|a|b|\n|-|-|\n|c||d|
+a|b\n-|-\n|c||d
+a|b\n-|-\nc|d|e|
+a|b\n-|-\nc||
+a|b\n-|-\n1. x|d
+a|b\n-|-\n<b>x</b>|d
+a|b\n-|-\n-5|d\n+3|4
+[a \[sic\]]()
+[a \[sic\]]() \[b] [c]
+[a *b*]() \* c \( d
+[a] [b](u)\n\n[a]: /x
+[a] [b]()\n\n[a]: /x\n[b]: /y
+[a][^1] c\n\n[a]: /x\n\n[^1]: N.
+x[^n]\n\n[^n]: \n        code
+x[^n]\n\n[^n]:⇥\n    text
+x[^n]\n\n[^n]: \n\n    text
+<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>
+<table><thead><tr><td>H</td></tr></thead><tbody><tr><td>A</td></tr></tbody></table>
+<table>\n<thead>\n<tr><th>H</th></tr>\n</thead>\n<tbody>\n<tr><td>A</td></tr>\n</tbody>\n<tfoot>\n<tr><td>F</td></tr>\n</tfoot>\n</table>
+
+#: Links that go nowhere in emphasis, and links before a colon
+**[TODO]() fix**
+*See [Smith]()*
+*[Smith](), 2020*
+# **[a]() b**
+==[a]() b==
+**[a]() and [b]()**
+**[Smith]()**
+***[a]() b***
+<u>[a]() b</u>
+x **a [b]()** y
+~~[a]() b~~
+*a **[b]() c***
+[^1]: x
+[Smith]: two words\n\nx\n\n[Smith]: /x
+[Smith][]: two\n\nx\n\n[Smith]: /x
+# [Smith]: two\n\nx\n\n[Smith]: /x
+- [ ] [Smith]: two\n\nx\n\n[Smith]: /x
+> # [Smith]: two\n\nx\n\n[Smith]: /x
+a\n[Smith]: two\n\nx\n\n[Smith]: /x
+| [Smith]: two |\n|---|\n\nx\n\n[Smith]: /x
+# [^1]: two\n\n[^1]: /x
+[^1]\: two\n\n[^1]: /x
+a\n[^1]: two\n\n[^1]: /x
+x[^1]\n\n[^1]: [a][]: b\n\n[a]: /x
+x[^1]\n\n[^1]: # [a]: b\n\n[a]: /x
+<table>\n<tr><td>x</td></tr>\n</table>\n\nTable: Cap.\n# H
+<table>\n<caption>c</caption>\n<tr><td>x</td></tr>\n</table>\n\n# H
+<table>\n<tr><td>x</td></tr>\n</table>\n<!-- /landscape -->\n\n# H
+**[$x$]() b** c
+a **b [@smith2020]()** c
+**[`a`]() b** c
+[a **b**]() c
+<sup>[a]()</sup> ==[b]()=={blue} [==b==]()
+***a** [b]()* c
+<!-- style: a -->\n<table>\n<tr><td>x</td></tr>\n</table>\n<!-- /style -->\n\nText\n
+<!-- style: a -->\n\n<table>\n<tr><td>x</td></tr>\n</table>\n\n<!-- /style -->\nText\n
+
+#: Text right under the code of a note
+x[^1]\n\n[^1]:\n        [loc]: https://e.com/n\n    See [loc].
+x data {#sec-b}\\\nI
+x[^1]\n\n[^1]: > q\n    > r\n    ===
+
+#: Cells of stars, dashes and other marks alone
+# | Count\n--- | ---\nA | 10\n
+Arm|Count\n---|---\n-|10\n
+Arm|Count\n---|---\n+|10\n#|2\n--|3\n*|1\n1.|2
+> 0 | Count\n--- | ---\nA | 10\n
+- | Count\n--- | ---\nA | 10\n
+**N** | Count\n--- | ---\n*A* | 10\n
+\# x | Count\n--- | ---\n\- a | 10\n
+[A][]: 10\n\n[A]: /a
+[A]: 10 mg\n\n[A]: /a
+[A]: x y\n\n[A]: /a
+[A]: <x> "y" z\n\n[A]: /a
+a|b\n-|-\n*|1
+|a|b|\n|-|-|\n|*|1|
+|a|\n|-|\n|* x|
+| N |\n|---|\n| * |\n
+| p |\n|---|\n| 0.05* |\n| ** |\n| *** |\n| _ |
+| Term | b | p |\n|:--|--:|:--|\n| x | 1.2 | *** |\n| y | 0.1 | |\n| z | -0.3 | ** |\n| w | . | * |\n
+| Term | b |\n|:--|--:|\n| > 5 | 1.2 |\n| # n | - |\n| - a | + |\n| 1. a | --- |\n| ``` | === |\n| [x] | ~ |\n
+Term | b\n---|---\n<5 | 1\n5+ | 2\n1. x | 3\n
+a | b\n--|--\n2020. | 3\n
+Term|p\n---|---\n***|x\n**|y\n
+| $\beta$ | *p* < .05 | \* p < .1 |\n|---|---|---|\n| † | ‡ | § |\n
+x {#sec-b}\n\n<!-- landscape -->\n\ny\n\n<!-- /landscape -->
+x {#sec-b} <!-- c -->
+x {#sec-b}\n\n<!-- style: note -->\ny\n<!-- /style -->
+
+#: Highlights that name yellow
+a ==m=={yellow} b
+==marked== and ==m=={yellow} {==c==}{>>note<<} {++i++} {--d--} {~~a~>b~~}
+a ==m== b ==n=={yellow} {==o==} ==p=={green} ==*q*=={yellow}
+| ==a=={yellow} | ==b== |\n|---|---|\n| ==c== | ==d=={yellow} |
+
+#: What papers often hold
+*Notes:* * p < .05, ** p < .01, *** p < .001.
+\* p < 0.05, \*\* p < 0.01, \*\*\* p < 0.001
+Note. *N* = 1,234. 95% CI: [1.2, 3.4]; *p* < .001, *d* = -0.35.
+| Variable | (1) | (2) |\n|:---------|:---:|----:|\n| Age | 0.12*** | -0.03 |\n| | (0.01) | (0.02) |\n| *R*^2^ | 0.45 | 0.5 |\n| N | 1,234 | 1,234 |\n\nTable: Regression results {#tbl-reg}\n\n*p<0.05; **p<0.01; ***p<0.001
+(a) one\n(b) two
+a) one\nb) two
+i. first\nii. second
+A. Smith said so.\n\nB. Jones did not.
+1. One\n\n2. Two\n\n   with more\n\n3. Three
+1) One\n2) Two
+## 2.1 Methods\n\n### *A* & B: a "study"?\n\n# 1\n\n#hashtag
+doi:10.1000/xyz_abc and https://doi.org/10.1000/a_b_c(1)2 and <https://x.org/a_b>.
+Email me@example.com or see www.example.com/a_b_c.
+“Smart” ‘quotes’ — dashes – and… "plain" 'ones' -- and --- three...
+About ~100 or ~5% ~ x; H~2~O and x^2^ and E = mc^2^.
+It cost $5 to $10, or US$5, \$5 and 5$.
+See [1], [1, 2], [sic], [TODO: fix] and [...] or [Smith 2020].
+See (Table 1) [and Figure 2](#fig-2).
+| a line\n| of a poem\n|   and more
+Term\n: definition\n\nOther\n:   another
+1\. not a list\n\n\- nor this\n\n\# or this\n\n\> or this
+a\n\n* * *\n\nb\n\n***\n\nc\n\n___\n\nd\n\n- - -\n\ne\n\n-----
+::: note\nInside.\n:::
+::: {.callout-note}\n## Title\nInside.\n:::
+![](x.png){width=50%}\n\n![Cap *it*.](x.png "T"){#fig-x width=4in}
+un*frigging*believable snake_case_name 2*3*4 a*b *c* __init__ foo_bar_
+AT&T, &c. &amp; &mdash; &nbsp;x &#8211; &copy; R&D &foo; &
+a b c­d​e	f‑g
+Trailing backslash\\
+Two spaces at the end  
+Two spaces  \nthen text  \nend.
+Line one\\\nline two\n\n    code here\n\ntext
+Émigré 漢字 тест עברית العربية é 😀 🇫🇷 👩‍👩‍👧 ½ ² ₂ ± × ≤ ≥ ≠ ∞ α β
+x < y and y > z, a<b, b>a, <x>, <-, ->, =>, <=, <3
+<b>bold</b> <em>em</em> <u>u</u> <span class="x">s</span> <br/> <cite>c</cite>
+<!-- a comment -->\n\nText <!-- inline --> more.\n\n<!-- TODO:\n- one\n- two\n-->
+- [ ] todo\n- [x] done\n- [X] Done\n  - [ ] sub
+- a\n\n- b\n- c\n\n\n- d
+* a\n    * b\n        * c\n    * d\n* e
+1. a\n   - b\n     1. c\n   - d\n2. e
+10. ten\n11. eleven
+0. zero\n1. one
+> Quote one\n> goes on.\n>\n> -- Author, *Book*\n\nText.
+> Quote\n\n> Another quote
+>No space\n>here
+Text.[^1]\n\n[^1]: Note *one*.\n    More of it.\n\n    New paragraph.
+Text[^a][^b] and more[^long-name].\n\n[^a]: A.\n[^b]: B.\n[^long-name]: L.
+Text^[inline note] here.
+See [@smith2020, pp. 3--5; @doe2021] and @smith2020 [p. 4] and -@smith2020.
+`code` ``a ` b`` ` x ` `<b>` `\` ``` `` ```
+```\nplain\n```\n\n~~~python\nx = 1\n~~~\n\n```{r, echo=FALSE}\nx\n```\n\n``` {.r .x}\ny\n```
+$$\ny_{it} = \alpha + \beta x_{it} + \varepsilon_{it}\n$$\n\nwhere $\alpha$ is $x$.
+$$ y = x $$ {#eq-1}\n\nSee @eq-1.
+$$y = x$$
+\begin{equation}\ny = x\n\end{equation}
+Text\n$$\ny\n$$\nmore text.
+Setext\n======\n\nAnother\n-------\n\ntext
+# H #\n\n## H ##  \n\n###   Spaced
+A paragraph\nwrapped at\n80 columns.\n\n\n\nAnother after\nthree blank lines.\n
+[link](https://x.org "Title") [ref][r] [r] [r][] ![img][i]\n\n[r]: https://y.org 'T'\n[i]: x.png
+**Bold.** Run-in heading text. ***Both.*** _It_ __bo__ *a **b** c* **a *b* c**
+"*Quoted*," she said. (*parenthetical*) *a*, **b**; *c*.
+1.5 million; 2.0; 3) x; 100%; #1; @home; +5; -5; =5
+-5 degrees\n\n+5 degrees\n\n5. June\n\n=5
+Q: What?\nA: That.\n\nQ. What?
+Dear X,\\\nThanks.\\\nY
+{{< pagebreak >}}\n\nText {{< var x >}} here.
+\newpage\n\nText \cite{x} and \textbf{y}.
+/path/to/file C:\Users\me \\server\share a\b
+100 % of 5 °C ≈ 1′ 2″ § 5 ¶ 6 † ‡ * **
+| a | b |\n|---|---|\n| 1 \| 2 | `x|y` |\n| *a* | <br> |\n| line<br>two | |
+|a|b|\n|:-:|--:|\n|c|d|\n\n: Caption here
++---+---+\n| a | b |\n+===+===+\n| c | d |\n+---+---+
+Table 1. A caption as text\n\n| a |\n|---|\n| 1 |\n\n*Source:* X.
+
+#: And more of them, and the ways to write a table's directives
+---\ntitle: "A: B"\nauthor:\n  - Ann B.\n  - name: Bob\ndate: 2024-01-05\nabstract: |\n  Text *here*.\n\n  More.\n# a comment\nkeywords: [a, b]\n---\n\nText.
+---\ntitle: 'It''s'\nbibliography: refs.bib\ncsl: apa\n---\nText right after.
+---\nfont: Georgia\nfont-size: 11\n---\n\n\n# Title\n\nText @smith2020.\n\n## References\n
++++\ntitle = "x"\n+++\n\nText.
+Text {>>a comment<<} more {>>@Ann (2024-01-15 10:30) | Hi\n\nTwo<<}.
+A {==phrase==}{>>@Ann (2024-01-15 10:30) | One {>>@Bob (2024-01-16 11:00) | Reply<<}<<} here.
+{#1}Text{/1} here.\n\n{#1>>@Ann | Long comment\n\nwith two paragraphs<<}\n\nMore.
+See {{< include methods.md >}}\n\nText
+<!-- embed: table.csv -->\n\nText.
+The mean was {{< var mean >}} (SD {{< var sd >}}).
+<!-- table-font-size: 9 -->\n<!-- table-col-widths: 2,1 -->\n| a | b |\n|---|---|\n| c | d |\n
+<!-- landscape -->\n\n| a | b |\n|---|---|\n| c | d |\n\n<!-- /landscape -->\n\nText.
+<div align="center">\n\n**Title**\n\n</div>\n\nText
+<p align="center">\n  <img src="a.png" width="200">\n</p>\n\nText
+<table>\n  <thead>\n    <tr><th rowspan="2">A</th><th colspan="2">B</th></tr>\n    <tr><th>c</th><th>d</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>1</td><td>2</td><td>3</td></tr>\n  </tbody>\n</table>\n\nText.
+<table>\n<tr>\n<td>a<br>b</td>\n<td><ul><li>x</li></ul></td>\n</tr>\n</table>
+<details>\n<summary>More</summary>\n\nHidden *text*.\n\n</details>\n\nText
+> [!WARNING]\n> Text.\n>\n> - a\n> - b\n\n> [!TIP] Inline
+```mermaid\ngraph TD\n  A --> B\n```\n\n: Figure caption
+1. First\n   ```\n   code\n   ```\n2. Second
+- Item with a long line\n  wrapped here\n- Next\n\n  Para in item.\n\n      code in item\n- End
+Text with a footnote[^1], and another.[^2]\n\n[^1]: See https://x.org/a_b.\n\n[^2]: *Ibid.*, p. 3\n\n# After notes\n\nText
+**Table 1**\\\n*Title of table*\n\n| a |\n|---|\n| b |
+*Figure 1.* Caption with $n = 5$ and `code`.\n\n---\n\n*Correspondence*: a@b.org
+Response to Reviewer 1\n======================\n\n> **1.1** The authors should ...\n\nWe agree. See p. 5:\n\n> "Quoted text."\n\n**R1.2:** etc.
+- **Aim 1:** text\n- **Aim 2:** text\n    - sub (4 spaces)\n\n    continued
+$\text{Rate}_{i} = \frac{\sum_{j} b_{ij}}{\sum_j w_{ij}} \times 1{,}000$, where $b \in \mathbb{R}$.
+$$\n\begin{aligned}\na &= b \\\\\nc &= d\n\end{aligned}\n$$
+\\(x\\) and \\[y\\]
+Line with trailing tab⇥\nnext⇥line\n⇥indented by tab
+1.  Two spaces\n2.  after the marker\n\n    para
+-   Three spaces\n-   after\n\n    para\n\n-   last
++ a\n+ b\n\n- c\n- d
+* a\n\n  b\n* c
+[^1]: Unused note\n\nText.
+Text.\n\n[unused]: https://x.org\n[used]: <https://y.org/a b> "T"\n\nSee [used].
+Hello world\nCRLF line\n\n- a\n- b\n
+<!-- table-col-widths: 2,1 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: [2, 1] -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: equal -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths:2 1 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: 2 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: 2 0 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: 2, 0 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: [2, 0] -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font: Georgia -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font: "Georgia" -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font-size: 9.0 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font-size: 9pt -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-orientation: landscape -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-decimal-mark: "," -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-decimal-mark: comma -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digit-grouping: space -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: 50% 50% -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: 2.0 1 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- TABLE-FONT-SIZE: 9 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: auto -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-orientation: portrait -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: none -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+
+#: Comments in items, quotes and notes, and the order of a table's directives
+- A\n  <!-- TODO -->\n- B\n
+- A\n\n  <!-- TODO -->\n- B\n
+- A\n  <!-- TODO -->\n  c\n- B\n
+- A\n<!-- TODO -->\n- B\n
+- A\n  <!-- x -->\n  - c\n
+1. A\n   <!-- x -->\n\n   b\n2. c\n
+- <!-- x -->\n- b\n
+> A\n> <!-- x -->\n> b\n
+- A\n\n  p\n  <!-- x -->\n- B\n
+x[^1]\n\n[^1]: A\n    <!-- x -->\n    b\n
+<!-- table-font: Arial -->\n<!-- table-font-size: 9 -->\na|b\n-|-\nc|d
+<!-- table-font-size: 9 -->\n<!-- table-font: Arial -->\na|b\n-|-\nc|d
+<!-- table-col-widths: 0.50 0.50 -->\n|a|b|\n|-|-|\n|c|d|
+<!--table-font-size: 9-->\n|a|b|\n|-|-|\n|c|d|
+<!-- table-digits: 2 -->\n<!-- table-col-widths: 1 2 -->\n<!-- table-font: "Times New Roman" -->\n<!-- table-orientation: landscape -->\n|a|b|\n|-|-|\n|1.234|d|
+<!-- table-font: Arial -->\n<!-- table-font-size: 9 -->\n<table>\n<tr><td>x</td></tr>\n</table>
+<!-- table-font: Arial -->\n<!-- table-font-size: 9 -->\n+---+\n| a |\n+===+\n| b |\n+---+
+text\n<!-- table-font: Arial -->\n<!-- table-font-size: 9 -->\n|a|b|\n|-|-|\n|c|d|\n\nTable: Cap
+
+#: Comments in lists with tabs, and before a table or an indent
+-⇥a\n  <!-- x -->\n  b
+-⇥a\n-⇥c\n\n- b\n  <!-- x -->
+- b\n   <!-- x -->\n   d
+-   b\n    <!-- x -->
+- b\n\n  <!-- x -->\n\n\n| a |\n|---|\n| b |
+- b\n\n  <!-- x -->\n\n\ntext
+- b\n\n  <!-- x -->\n\n\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+- b\n\n  <!-- x -->\n\n\n# H
+- b\n\n  <!-- x -->\n\n\n<!-- indent -->\ntext
+- b\n\n  <!-- x -->\n<!-- indent -->\ntext
+-⇥a\n-⇥c\n\n- b\n  <!-- x\n  y -->
+-⇥b\n⇥<!-- x -->\n⇥c
+- b\n  - c\n    <!-- x -->\n  <!-- y -->
+<!-- a -->\n\n\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+
+#: Comments by ID beside their text, and other examples of the manual
+{#1}a{/1}{#1>>note<<}
+{#1}a{/1} {#1>>note<<}
+{#1}a{/1} b{#1>>note<<}
+{#1}a{/1} b {#1>>note<<}
+{#1}a{/1}{#1>>note<<}\n\nb
+{#1}a{/1} b\n{#1>>note<<}
+{#1}a{/1} b\n\n{#1>>note<<}
+{#1}a{/1}{#1>>note<<} c.
+{#1}a{/1}{#1>>note<<}\nc.
+{#1}a{/1} b {#1>>note<<} c
+{#1}a{/1}\n{#1>>note<<}\nc
+{#1>>note<<} {#1}a{/1} b
+{#1>>note<<}\n{#1}a{/1} b
+{#1}a{/1}{#1>>note<<}{#2}b{/2}{#2>>two<<} c
+{#1}a{/1}{#1>>note<<}{#2}b{/2}{#2>>two<<}
+{#1}a {#2}b{/2}{#2>>two<<} c{/1}{#1>>note<<}
+{#1}a {#2}b{/2} c{/1}{#1>>one<<}{#2>>two<<}
+{#1}a {#2}b{/2} c{/1}{#2>>two<<}{#1>>one<<}
+{#1}a {#2}b{/2} c{/1}\n{#2>>two<<}\n{#1>>one<<}
+{#1}a{/1}{#1>>note {>>re<<}<<} c.
+{#1}a{/1}{#1>>note<<}{>>re<<} c.
+- {#1}a{/1}{#1>>note<<} c.\n- d
+> {#1}a{/1}{#1>>note<<} c.\n> d
+# {#1}a{/1}{#1>>note<<}
+# {#1}a{/1}{#1>>note<<} b
+| {#1}a{/1}{#1>>note<<} c | b |\n|---|---|\n| c | d |
+| {#1}a{/1}{#1>>note<<} | b |\n|---|---|\n| c | d |
+x[^1]\n\n[^1]: {#1}a{/1}{#1>>note<<} c.
+**{#1}a{/1}{#1>>note<<} c**.
+{++{#1}a{/1}{#1>>note<<} c++}.
+{#1}a{/1}{#1>>line one\n\nline two<<} c.
+{#1}a\n\nb{/1}{#1>>note<<} c.
+{#1}a{/1} b {#1>>note<<}.
+{#1}a{/1}  {#1>>note<<}  c
+![{#1}a{/1}{#1>>note<<} c.](x.png)
+a {#1>>note<<} b
+a {/1} b
+a{/1} b
+{#1>>note<<}
+a{#1>>note<<}
+{#1}a{/1}{#1>>note<<}[^1]\n\n[^1]: b
+{++a {#x} c++}.
+{++a {/x} c++}.
+{#1}a{/1}{#1>>one<<}{#2>>two<<}{#2}b{/2}
+{#1}a {#2}b{/2} c{/1} {#1>>one<<}{#2>>two<<}
+{#1}a {#2}b{/2} c{/1}{#1>>one<<} {#2>>two<<}
+{#1}a {#2}b{/2} c{/1}{#1>>one<<}{#2>>two<<} d
+{#1}a{/1} {#2}b{/2} c{#1>>one<<}{#2>>two<<}
+---\nheader-font-size: 14, 12, 12\n---\n\na
+---\nheader-font-size: [14, 12, 12]\n---\n\na
+- [ ]\n- [x]\n- [ ] a
+- [ ]
+==text=={orange}
+---\nheader-font-style: bold, bold\n---\n\na
+---\nheader-font-size: 14, 12, 12, 12, 12, 12\n---\n\na
+---\nheader-font: Arial, Georgia, Georgia\n---\n\na
+---\ntitle: T\ntitle-font-size: 14, 12, 12\n---\n\na
+---\nheader-font-style:\n  - bold\n  - italic\n  - italic\n---\n\na
+- [X]
+- [ ]  
+1. [ ]
+- [ ]\n\n  a
+- a\n  - [ ]
+==a=={green} b
+==a=={Green} b
+==a=={GREEN} b
+==a=={grey} b
+==a=={dark-gray} b
+==a=={lightgray} b
+==a=={orange} b
+{==a==} ==b=={orange} ==c=={yellow} ==d== ==e=={green}
+==a=={orange}{>>x<<}
+| ==a=={grey} | b |\n|---|---|\n| c | d |
++-----------------------+---+\n| {#1}a{/1}{#1>>n<<} c  | b |\n+=======================+===+\n| c                     | d |\n+-----------------------+---+
+<table>\n<tr><td>{#1}a{/1}{#1>>n<<} c</td><td>b</td></tr>\n</table>
+| {#1}a{/1}{#1>>@ana \| n<<} c | b |\n|---|---|\n| c | d |
+| a | b |\n|---|---|\n| {#1}c{/1} | d |\n\n{#1>>n<<}
+{#1}a{/1}{x}{#1>>note<<} c
+{#1}a{/1} {x}{#1>>note<<}
+- {#1}a{/1}\n  {#1>>note<<}\n  c\n- d
+> {#1}a{/1}\n> {#1>>note<<}\n> c
+{#1}a{/1} {#1>>one<<}\n{#2}b{/2} {#2>>two<<}\nc
+{#1}a{/1}{#1>>one<<},\n{#2}b{/2}{#2>>two<<}. *c*{#3}d{/3}{#3>>three<<}
+*{#1}a{/1}{#1>>one<<} b*
+{#1}==a=={/1}{#1>>one<<} b
+{#1}[@smith2020]{/1}{#1>>one<<}, b
+{#1}$x${/1}{#1>>one<<} b
+{#1}a{/1}{#1>>one<<}\\\nb
+{#1}a{/1}\\\n{#1>>one<<}b
+{#1}a{/1}{#1>>one<<} <!-- x --> b
+x {#1}a{/1}{#1>>1. one<<} b
+{#1}a{/1}{#1>># one\ntwo<<} b
+{==a==}{>>n<<} {#1}b{/1}{#1>>one<<} c
+{>>n<<} {#1}b{/1}{#1>>one<<} c
+{#1}a\n\nb{/1} c {#1>>one<<} d
+x[^1] {#1>>one<<} c.\n\n[^1]: {#1}a{/1} b
+{#1}a{/1} c.\n\n<!-- x -->\n{#1>>one<<}
+![A {#1}map{/1}{#1>>one<<}](a.png)
+| a |\n|---|\n| b |\n\n: Cap {#1}map{/1}{#1>>one<<} x
+{#fig-a}a{/fig-a} b {#fig-a>>c<<}
+Text {#sec} here, and {#1}a{/1}{#1>>c<<}.
+$$x$$\n{#1}a{/1}{#1>>c<<} b
+{#1}a{/1}{#1>>c<<}\n$$x$$\nb
+A long line one\nand {#1}a{/1}\n{#1>>note<<}\nc  \nmore\n  text
+> a\n> {#1}b{/1}\n> {#1>>note<<}\n> c\nlazy
+- a\n  {#1}b{/1}\n  {#1>>note<<}\n  c\n    more
+x[^1]\n\n[^1]: a {#1}b{/1}\n    {#1>>note<<}\n    c
+{#1}a{/1}\n{#1>>one<<}{#2>>two<<}\nb {#2}c{/2}
+{#1}a{/1} {#2}c{/2}\n{#1>>one<<}\n{#2>>two<<}\nb
+{#1}a{/1} {#2}c{/2} b\n{#1>>one<<} {#2>>two<<}
+{#1}a{/1} {#2}c{/2} b {#1>>one<<}\n{#2>>two<<}
+{#1}a{/1} {#2}c{/2} b {#2>>two<<}\n{#1>>one<<}
+{#10}a{/10} {#2}c{/2} b\n{#10>>one<<}\n{#2>>two<<}
+{#b}a{/b} {#a}c{/a} b\n{#b>>one<<}\n{#a>>two<<}
+*x* {#1}a{/1}{#1>>*b* _c_ [d] ==e== &lt; \\# <b>x</b> $y$ https://e.org `z`<<} *q* _r_ \# &lt; ==s==
+**{#1}a{/1}{#1>>*b* **c**<<} t** \# &lt; a_b
+_{#1}a{/1} {#1>>it's 5 * 3 & {x} \\{++ y<<} t_ \# &lt; a_b
+{++a {#1}b{/1}{#1>>*c*<<} d++} *e*
+{#1}a{/1}{#1>>c<<}{>>re<<} *e* {>>n<<}
+{#1}a{/1}{#1>>c<<} {>>n<<} b
+{==a==}{>>n<<}{#1}b{/1}{#1>>c<<}
+{#1}{==a==}{>>n<<} b{/1}{#1>>c<<} d
+{#1}a{/1}{#1>>c \\<< \\} d<<} e
+<table>\n<tr><td>{#1}a{/1}{#1>>x &lt; y &amp; z *c*<<} c</td><td>b</td></tr>\n</table>
+<table>\n<tr><td><b>{#1}a{/1}{#1>>x<<} c</b></td><td>b</td></tr>\n</table>
+| **{#1}a{/1}{#1>>x<<}** c | b |\n|---|---|\n| c | {#2}d{/2} {#2>>y<<} |\n\n{#3}e{/3}{#3>>z<<} f
+{#1}**a**{/1}{#1>>x<<} c
+x[^1]\n\n[^1]: **{#1}a{/1} b** c\n    {#1>>x<<}
+- {#1}a{/1} c\n  {#1>>x<<}
+- {#1}a{/1} c\n{#1>>x<<}
+- {#1}a{/1} c\n  {#1>>x<<}\n- d
+- {#1}a{/1} c\n{#1>>x<<}\n- d
+- {#1}a{/1} {#2}c{/2}\n  {#1>>x<<}\n  {#2>>x<<}\n- d
+- {#1}a{/1} {#2}c{/2}\n  {#1>>x<<}\n{#2>>x<<}\n- d
+- b\n  - {#1}a{/1} c\n    {#1>>x<<}\n- d
+1. {#1}a{/1} c\n   {#1>>x<<}\n2. d
+- d\n\n  {#1}a{/1} c\n  {#1>>x<<}\n\n- d
+> {#1}a{/1} c\n{#1>>x<<}
+> {#1}a{/1} c\n> {#1>>x<<}
+x[^1]\n\n[^1]: {#1}a{/1} c\n{#1>>x<<}
+x[^1]\n\n[^1]: {#1}a{/1} c\n    {#1>>x<<}
+x[^1]\n\n[^1]: {#1}a{/1} c\n    {#1>>x<<}\n\n    d
+{#1}a{/1} c\n  {#1>>x<<}
+{#1}a{/1} c\n   {#1>>x<<}  \n\nd
+# {#1}a{/1} c\n{#1>>x<<}
+# {#1}a{/1} c\n{#1>>x<<}\ntext
+{#1}a{/1} c  \n{#1>>x<<}
+{#1}a{/1} c\\\n{#1>>x<<}
+{#1}a{/1} c \n{#1>>x<<}
+
+#: Emphasis around a comment or a change
+**{==a==}{>>x<<}** b
+**{==a==}{>>x<<} b** c
+*{==a==}{>>x<<}* b
+**b {==a==}{>>x<<}** c
+b *a {==a==}{>>x<<}* c
+{==**a**==}{>>x<<} c
+~~{==a==}{>>x<<}~~ c
+[{==a==}{>>x<<}](https://e.org) c
+{==[a](https://e.org)==}{>>x<<} c
+`{==a==}{>>x<<}` c
+{==`a`==}{>>x<<} c
+{++{==a==}{>>x<<}++} c
+{=={++a++}==}{>>x<<} c
+**{++a++}** c
+{++**a**++} c
+**{--a--}** c
+**{~~a~>b~~}** c
+{~~**a**~>**b**~~} c
+~~{++a++}~~ c
+=={==a==}{>>x<<}== c
+<u>{==a==}{>>x<<}</u> c
+<sup>{==a==}{>>x<<}</sup> c
+# {==a==}{>>x<<}
+# **{==a==}{>>x<<}**
+**{==a==}{>>x<<}** and **{==a==}{>>y<<}**
+**{#1}a{/1}** c\n{#1>>x<<}
+**{#1}a{/1}{#1>>x<<}** c
+*{#1}a{/1}* and **b**\n{#1>>x<<}
+[{#1}a{/1}](https://e.org) c\n{#1>>x<<}
+__{==a==}{>>x<<}__ c
+***{==a==}{>>x<<}*** c
+**{==*a*==}{>>x<<}** c
+**{==a==}{>>x<<}{>>re<<}** c
+**{==a==}{>>x {>>re<<}<<}** c
+__b__ **{==a==}{>>x<<}** __c__
+| **{==a==}{>>x<<}** | b |\n|---|---|\n| c | *{==d==}{>>y<<}* |
+- **{==a==}{>>x<<}** b
+> **{==a==}{>>x<<}** b
+x[^1]\n\n[^1]: **{==a==}{>>x<<}** b
+**{++{==a==}{>>x<<}++}** b
+{++**{==a==}{>>x<<}**++} b
+{==**a**==}{>>x<<} **b**
+**a** {==**a**==}{>>x<<} __b__
+| {==**a**==}{>>x<<} | b |\n|---|---|\n| c | d |
+| **{++a++}** | b |\n|---|---|\n| c | d |
+| **a** | b |\n|---|---|\n| c | d |
+| **`a`** | b |\n|---|---|\n| c | d |
+| **a** b | b |\n|---|---|\n| c | d |
+| **{#1}a{/1}** | b |\n|---|---|\n| c | d |\n\n{#1>>x<<}
+| **{~~a~>b~~}** *{--c--}* {++**d**++} | b |\n|---|---|\n| c | d |
+| **{==a==}{>>x<<}** and {==b==}{>>y<<} | b |\n|---|---|\n| c | d |
+**{~~a~>b~~}{@Ann (2024-01-15 10:30)}** c
+**x {~~a~>b~~} y** c
+{~~a~>**b**~~} c
+{~~**a**~>b~~} c
+# **{~~a~>b~~}**
+_{~~a~>b~~}_ c
+[{~~a~>b~~}](https://e.org) c
+**a** {~~b~>c~~} **{~~a~>b~~}** *{~~d~>e~~}{@Ann (2024-01-15 10:30)}* {~~**a**~>**b**~~} __c__
+| **{~~a~>b~~}** | *{~~a~>b~~}* |\n|---|---|\n| *{~~a~>b~~}* | {~~a~>b~~} |
+x[^1]\n\n[^1]: *{~~a~>b~~}*
+- *{~~a~>b~~}*
+
+#: Comments by ID beside equations, and on more lines
+I {#1}c{/1}\n{#1>>x<<}\n$$\nx = 1\n$$\nd
+k  \nI {#1}c{/1}\n{#1>>x<<}\n$$\nx = 1\n$$\nd
+k  \nI {#1}c{/1}\n$$\nx = 1\n$$\nd\n{#1>>x<<}
+k\nI {#1}c{/1}{#1>>x<<}\n$$\nx = 1\n$$\nd
+I {#1}c{/1}\n$$\nx = 1\n$$\n{#1>>x<<}
+I {#1}c{/1}\n$$\nx = 1\n$$\n$$\ny\n$$\n{#1>>x<<}
+I {#1}c{/1}\n$$\nx = 1\n$$\nd {#2}e{/2}\n{#1>>x<<}\n{#2>>y<<}
+> I {#1}c{/1}\n> $$\n> x = 1\n> $$\n> {#1>>x<<}
+- I {#1}c{/1}\n  $$\n  x = 1\n  $$\n  {#1>>x<<}
+- I {#1}c{/1}\n  $$\n  x = 1\n  $$\n  d\n  {#1>>x<<}
+{#1}I\n$$\nx = 1\n$$\nd{/1}\n{#1>>x<<}
+$$\nx = 1\n$$ {#1}d{/1}\n{#1>>x<<}
+x[^1]\n\n[^1]: I {#1}c{/1}\n    $$\n    x\n    $$\n    d\n    {#1>>x<<}
+x[^1]\n\n[^1]: I {#1}c{/1}\n    $$\n    x\n    $$\n    {#1>>x<<}
+x[^1]\n\n[^1]: I {#1}c{/1}\n    {#1>>x<<}\n    $$\n    x\n    $$
+- {#1}a{/1} c\n\n  {#1>>x\n\n  y<<}
+- {#1}a{/1} c\n  {#1>>x\n  y<<}\n- d
+> {#1}a{/1} c\n> {#1>>x\n>\n> y<<}
+> {#1}a{/1} c\n>\n> {#1>>x\n>\n> y<<}
+- {#1}a{/1} c\n\n  {#1>>x\n  y<<}
+{#1}a{/1} c\n\n{#1>>x\n\ny<<}
+x[^1]\n\n[^1]: A\n\n    > b\n    > c
+- x[^1]\n\n  [^1]: A\n\n      b
+
+#: A line of spaces beside a comment
+a\n \n\n<!-- one\ntwo -->
+a\n \n\n<!-- one -->
+a\n \n<!-- one -->
+a\n\n \n<!-- one -->
+|a|\n|-|\n|b|\n \n\n<!-- one -->
+# a\n \n\n<!-- one -->
+a\n \n\n<!-- one -->\n \n\nb
+a\n\n<!-- one -->\n \nb
+a\n\n<!-- one -->\n\t\n<!-- two -->\n \n# b
+- a\n \n\n<!-- one -->
+- a\n \n  <!-- one -->\n- b
+> a\n \n<!-- one -->
+<!-- one -->\n \na
+
+#: Quotes in quotes, labels and quotations, and blocks right under others
+> The reviewer wrote:\n>\n> > The sample is small.\n>\n> We agree.\n
+> > q\n>\n> Two.\n
+- a\n\n  > > q\n  >\n  > Two.\n
+> > q\n>\n> # H\n
+> > q\n>\n> - a\n
+> > q\n>\n> 1. a\n> 2. b\n
+> > q\n>\n>\n> Two.\n
+> > q\n>\n> Two.\n>\n> > r\n>\n> Three.\n
+>> q\n>\n> Two.
+> > > q\n> >\n> > Two.\n>\n> Three.\n
+> > > q\n>\n> Three.\n
+> > q\n> \n> Two.\n
+> > q\n>\n> ```\n> x\n> ```\n
+> > q\n>\n> | a |\n> |---|\n> | b |\n
+> > q\n>\n> $$\n> x\n> $$\n
+> > q\n> >\n>\n> Two.\n
+> a\n> > q\n>\n> Two.\n
+> [!NOTE]\n> a\n>\n> > q\n>\n> Two.\n
+x[^n]\n\n[^n]: > a\n    >\n    > > b\n    >\n    > c
+x[^n]\n\n[^n]: A\n\n    > a\n    >\n    > > b\n    >\n    > c\n    >\n    > > d
+- Item one\n  <!-- TODO -->\n- Item two\n
+> Quote\n> <!-- TODO -->\n> more
+x[^1]\n\n[^1]: Note.\n    <!-- TODO -->
+- B\n\n  <!-- y -->\n  c
+[P1]: "I felt tired."\n\n[P2]: "So did I."\n
+- [P1]: "I felt tired."
+> [P1]: "I felt tired."
+x[^1]\n\n[^1]: [P1]: "I felt tired."
+[P1]:
+[P1]:\n
+[P1]: 'I felt'
+[P1]: (I felt)
+[P1]: "I felt" tired
+[P1]: Hello there
+[P1]: Hello
+[P1]: "a"\nb
+[P1]:\n"a"
+x[^n]\n\n[^n]: $$\n    x\n    $$
+x[^n]\n\n[^n]: $$\n    x\n    $$\n\n    more
+<!-- table-col-widths: 1.50, 2 -->\n| a | b |\n|---|---|\n| c | d |
+<!-- table-font-size: 10.50 -->\n| a | b |\n|---|---|\n| c | d |
+<!--table-col-widths: 2,1-->\n| a | b |\n|---|---|\n| c | d |
+> [!NOTE]\\\n> a
+x[^n]\n\n[^n]: ```\n    x\n    ```
+x[^n]\n\n[^n]: $$x$$
+x[^n]\n\n[^n]:\n    $$\n    x\n    $$
+x[^n]\n\n[^n]: a\n    $$\n    x\n    $$
+x[^n]\n\n[^n]: > a\n    > b\n    >\n    > c
+x[^n]\n\n[^n]: | a |\n    |---|\n    | b |
+x[^n]\n\n[^n]: \\begin{align}\n    x\n    \\end{align}
+x[^n]\n\n[^n]: a\n\n\n    $$\n    x\n    $$\n\n\n    b
+x[^n]\n\n[^n]: a\n\n    $$\n    x\n    $$\n    b
+x[^n]\n\n[^n]:\n    $$x$$\n    a
+x[^n]\n\n[^n]: $$\n    x\n    $$ {#eq-a}\n\n    See
+*{#1}rates{/1}{#1>>the<<}* &nbsp;
+- {#1}a{/1}{#1>>the<<} &nbsp;
+a &nbsp;
+**{==a==}{>>the<<}** &nbsp;
+**a** &nbsp;
+{#1}a{/1} &nbsp;\n{#1>>the<<}
+{#1}a{/1} &nbsp;\n\n{#1>>the<<}
+a &nbsp;\nb
+> > a\n>\n> > b
+> [!NOTE]\n> a\n>\n> > q\n>\n> Two.\n>\n> > r\n>\n> Three.
+> > a\n> >\n> b
+> a\n>\n> > [!TIP]\n> > q\n>\n> c
+> a\n>\n> [!NOTE]\n> Two.
+> [!NOTE]\n> a\n>\n> [!NOTE]\n> b
+> [!NOTE]\n> a\n>\n> [!TIP]\n> b
+> [!NOTE]\n> a\n> [!TIP]\n> b
+> [!NOTE]\n> a\n\n> [!NOTE]\n> b
+- a\n\n[I]: /u\n\n    a\n    y
+b\n\n[I]: /u\n\n    a\n    y
+- a\n\n\n[I]: "alpha."\n\n    a\n    y
+b\n\n    a\n    y
+- a\n\n[I]: /u\n\n   b\n
+- a\n\n[I]: /u\n\n    a\n    y\n\nx
+1. a\n\n[^n]: k[^n]\n\n    a\n
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n  ```r\n  x <- 1\n  ```\n- z
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n  ***\n- z
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n  ***
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n  ***\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n  | a |\n  |---|\n  | b |\n\n  : Cap {#tbl-q}\n- z
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n  <table>\n  <tr><td>1</td></tr>\n  </table>\n- z\n
+x[^1]\n\n[^1]: Lead.\n\n    <!-- style: note -->\n    In it\n    <!-- /style -->\n\n    ***\n
+x[^1]\n\n[^1]: Lead.\n\n    <!-- style: note -->\n    In it\n    <!-- /style -->\n\n    ```r\n    x\n    ```\n
+x[^1]\n\n[^1]: Lead.\n\n    <!-- style: note -->\n    In it\n    <!-- /style -->\n\n    | a |\n    |---|\n    | b |\n
+x[^1]\n\n[^1]: Lead.\n\n    <!-- style: note -->\n    In it\n    <!-- /style -->\n\n    <!-- c -->\n
+x[^1]\n\n[^1]: Lead.\n\n    ---\n\n    [site]: https://e.org\n
+x[^1]\n\n[^1]: Lead.\n\n    <!-- c -->\n\n    <!-- style: note -->\n    In it\n    <!-- /style -->\n
+- Lead.\n\n  <!-- c -->\n\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n- z\n
+- Lead.\n\n  <!-- c -->\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n- z\n
+- Lead.\n\n  <!-- style: note -->\n  In it\n  <!-- /style -->\n\n\n  <!-- c -->\n- z\n
+x[^1]\n\n[^1]: Lead.\n\n    > [!NOTE]\n    > q\n
+x[^1]\n\n[^1]: Lead.\n\n    > [!NOTE] q\n
+x[^1]\n\n[^1]: Lead.\n\n    > [!NOTE]\n    > q\n    > r\n
+x[^1]\n\n[^1]: Lead.\n\n    > [!NOTE]\n    > q\n    >\n    > r\n
+x[^1]\n\n[^1]: Lead.\n\n    > [!NOTE]\n    > q\n\n    Title\n    ---\n
+x[^1]\n\n[^1]: > [!NOTE]\n    > q\n
+x[^1]\n\n[^1]: Lead.\n\n    > q\n\n\n    > r\n
+> Lead.\n>\n> > [!NOTE]\n> > q\n>\n>\n> > q\n> >\n> > r\n>\n> End.\n
+> > [!NOTE]\n> > q\n>\n> > q
+- Lead.\n\n  {{< pagebreak >}}\n- z\n
+- {{< pagebreak >}}\n- z\n
+- Lead.\n\n  \\{{< pagebreak >}}\n- z\n
+> {{< pagebreak >}}\n
+> Lead.\n>\n> {{< pagebreak >}}\n>\n> End.\n
+x[^1]\n\n[^1]: Lead.\n\n    {{< pagebreak >}}\n
+x[^1]\n\n[^1]: {{< pagebreak >}}\n
+\\{{< pagebreak >}}
+- a\n- b\n| a | b |\n|---|---|\n| c | d |
+- a\n- b\na|b\n-|-\nc|d
+> q\n| a | b |\n|---|---|\n| c | d |
+x[^1]\n\n[^1]: Lead.\n    | a | b |\n    |---|---|\n    | c | d |\n
+x[^1]\n\n[^1]: $$\n    x\n    $$\n    | a | b |\n    |---|---|\n    | c | d |\n
+\\begin{align}\nx &= 1\n\\end{align}\nTitle\n---
+[site]: https://e.org\n\\begin{align}\nx &= 1\n\\end{align}
+[site]: https://e.org\n<!-- c -->
+<table>\n<tr><td>1</td></tr>\n</table>\n\\begin{align}\nx &= 1\n\\end{align}
+- a\n- b\n\\begin{align}\nx &= 1\n\\end{align}
+- a\n- b\n$$\nx = 1\n$$
+- Lead.\n\n  +---+---+\n  | a | b |\n  +===+===+\n  | c | d |\n  +---+---+\n\n  > q\n  >\n  > r\n- z\n
++---+---+\n| a | b |\n+===+===+\n| c | d |\n+---+---+\nText
+- Lead.\n\n  > q\n  [site]: https://e.org\n- z\n
+> Lead.\n>\n>     code\n>     more\n>\n> End.\n
+- a\n- b\nTitle\n---
+> a\n>\n>     code\n>       more\n>\n> End.\n
+>     code\n>     more
+> a\n>\n>     one\n>\n> End.\n
+> a\n>\n>     code\n>\n>     more\n>\n> End.\n
+> a\n>\n>\tcode\n>\tmore\n>\n> End.\n
+> > a\n> >\n> >     code\n> >     more\n>\n> End.\n
+>     code\n>     more\n> text
+> - a\n>\n>       code\n>       more\n
+1. Lead.\n\n   > q\n\n\n   ***\n\n2. z\n
+> a\n>\n>     code\\\n>     more\n
+- Lead.\n\n  Some *text*.\n  ## Title\n- z\n
+Before.\n\n> q\n[site]: https://e.org\n\nAfter.\n
+> q\n[site]: https://e.org\n\nAfter [site].\n
+<table>\n<tr><td>1</td></tr>\n</table>\n\\begin{align}\nx &= 1\n\\end{align}\n\nAfter.\n
+- a\n- b\n---
+> q\n---
+a|b\n-|-\nc|d\n---
+> q\nTitle\n---
+- a\n- b\n---\n\nText
+1. a\n---\nText
+- a\n---\n- b
+[site]: https://e.org\n$$\nx = 1\n$$
+> Lead.\n>\n> > q\n> $$\n> x = 1\n> $$\n>\n> End.\n
+> Lead.\n>\n> - a\n> - b\n>\n>     code\n>     more\n>\n> End.\n
+> - a\n>\n>     code\n
+$$\nx = 1\n$$\nText
+
+#: Comments on part of a link, and at the end of emphasis
+[A *B*](u)
+[A {==B==}](u)
+[A {==B==}{>>c<<} d](u)
+**a {==b==}{>>c<<}**
+**a {==b==}{>>c<<} d**
+*a {==b==} c*
+*a {#1}b{/1}{#1>>c<<} d*
+[A {++B++}](u)
+[A {--B--} c](u)
+[A {~~B~>C~~} c](u)
+[A `B`](u)
+[A $x$ b](u)
+[A {>>c<<} b](u)
+[{==A B==}{>>c<<}](u)
+{==[A B](u)==}{>>c<<}
+{==see [A B](u)==}{>>c<<}
+{==see [A==}{>>c<<} B](u)
+[{#1}A B{/1}{#1>>c<<}](u)
+[{#1}A{/1} B](u) x {#1>>c<<}
+[A ==B==](u)
+[A <u>B</u>](u)
+[A ^b^ c](u)
+*{~~p<.05~>p<.01~~}*
+**{~~p_value~>p_adj~~}**
+*{~~a_b~>p<.01~~}*
+~~{~~a < b~>c_d_~~}~~
+[A {#1}B{/1}{#1>>c<<}](u)
+[{==A==}{>>c<<} B](u)
+[{==A==} B](u)
+[A {#1}B{/1} c](u) and {#1>>c<<}
+| [A {==B==}{>>c<<}](u) | [x](v) |\n|---|---|\n| c | [{==A==}{>>c<<} B](u) |
+**[A {==B==}{>>c<<} c](u)**
+[A {++x++} {==C==}{>>d<<} e](u)
+**{#1}a{/1}{#1>>note<<}**
+{#1}**a**{/1} {#1>>note<<}
+**{#1}a{/1}** {#1>>note<<}
+*{#1}a{/1} {#1>>note<<} b*
+[{#1}a{/1} {#1>>note<<}](u)
+**see {#1}a{/1}{#1>>note<<}**
+**see {#1}a{/1}**{#1>>note<<}
+_see {#1}a{/1} {#2}b{/2}{#1>>note<<}{#2>>two<<}_ and __c__
+<u>see {#1}a{/1}{#1>>note<<}</u>
+---\ntitle-font-size: 18, 14\n---\n\na
+---\ntitle-font: A, B\n---\n\na
+{#1}a{/1}\n\n| b{#1>>note<<} |\n|---|
+[P]: A B:
+A comment on [part of a {==link==}{>>Which?<<}](https://e.com).
+*{~~*p*<.05~>*p*<.01~~}*
+__see {~~a~>b~~} c__
+- x [A {#1}B{/1}{#1>>c<<} d](u)\n- y
+x[^1]\n\n[^1]: - a\n      # b\n      # c
+x[^1]\n\n[^1]: - a\n\n      <table><tr><td>a</td></tr></table>\n      - b
+[beta]() and [see {==I==}{>>c<<}](https://e.com/a)
+
+#: Emphasis in changes
+{--**a*b***--}
+{--**a*b*c**--}
+{++**a*b***++}
+{++*a**b**c* d++}
+{--**a--}{--*b***--}
+{--**a**--}{--***b***--}
+{++See **the*m*odel**, *a*++}
+{==**a*b***==}{>>c<<}
+{++**a `x`*b*** `y`++}
+{--**a $x$, ~~b~~**.--}
+{++*a*++}{++*b*++}
+{++**a**++}{++***b***++}
+{++*a*++}{++*b*++} c {--*d*--}{--e--}
+**a {++b++}{++c++} d**
+*{++a++}{++b++} c*
+
+#: Definitions beside comments, directives and lists
+<!-- A comment -->\n\n[P1]: "the."\n\n<!-- indent -->\ngamma
+<!-- c -->\n\n[P1]: /u\n\n<!-- no-indent -->\n\ngamma
+<!-- c -->\n\n[P1]: /u\n\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+<!-- c -->\n\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+<!-- c -->\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+<!-- c -->\n\n\n<!-- indent -->\ngamma
+<!-- c -->\n \n<!-- indent -->\ngamma
+T.\n\n<!-- c -->\n\n[P1]: /u\n<!-- indent -->\ngamma
+<!-- c -->\n\n<!-- indent -->\ngamma
+> <!-- c -->\n>\n> [P1]: /u\n>\n> a
+<!-- c -->\n\n[P1]: /u\n\n![A](a.png)
+<!-- c -->\n\n[P1]: /u\n\n$$\nx\n$$
+<!-- c -->\n\n[^2]: x\n\n<!-- indent -->\nb[^2]
+<!-- c -->\n\n{#1}a{/1}\n\n<!-- d -->\n\n{#1>>x<<}\n\n<!-- indent -->\nb
+1. a\n\n[P1]: /u\n\n1. x
+1. a\n\n[P1]: /u\n\n3. x
+1. a\n\n[P1]: /u\n\n2. x
+5. a\n\n[P1]: /u\n\n6. x
+T\n\n5. a\n\n[P1]: /u\n\n3. x
+5. a\n   - b\n\n[P1]: /u\n\n3. x\n   - c
+1. a\n2. b\n\n[P1]: /u\n\n1. x\n2. y
+1. a[^1]\n\n[^1]: /u\n\n1. x\n2. y
+1. a\n\n<!-- c -->\n\n1. b
+1. a\n\n[P1]: /u\n\n1) x
+> 1. a\n>\n> [P]: /u\n>\n> 1. b
+1. a\n\n   [P1]: /u\n\n1. x
+
+#: Comments' text in paragraphs of its own, and two on a line
+A *see {#1}a{/1}{#1>>x<<}*.
+- **Term {#1}a{/1}{#1>>x<<}** z
+A [see {#1}a{/1}{#1>>x<<}](https://e.com) z
+A {#1}a{/1} and {#2}b{/2} end.\n{#1>>x<<} {#2>>y<<}\nMore.
+> A {#1}a{/1} and {#2}b{/2} end.\n> {#1>>x<<} {#2>>y<<}\n> More.
+A {#1}a{/1} and {#2}b{/2} end.\n\n{#1>>x<<} {#2>>y<<}\n\nNext.
+A {#1}a{/1} and {#2}b{/2} end.\n\n{#1>>x<<}\n{#2>>y<<}\n\nNext.
+A {#1}a{/1} and {#2}b{/2} end.\n\n{#1>>x<<}{#2>>y<<}\n\nNext.
+A {#1}a{/1} and {#2}b{/2} end.\n{#1>>x<<} {#2>>y<<}
+A {#1}a{/1} and {#2}b{/2} end.\n{#1>>x<<}\n{#2>>y<<}
+A {#1}a{/1} and {#2}b{/2} end. {#1>>x<<} {#2>>y<<}
+A {#1}a{/1} and {#2}b{/2} end. {#1>>x<<}\n{#2>>y<<}\nMore.
+{#1>>x<<} {#2>>y<<} A {#1}a{/1} and {#2}b{/2} end.
+{#1>>x<<}  {#2>>y<<}\nA {#1}a{/1} and {#2}b{/2} end.
+A {#1}a{/1} and {#2}b{/2} {#1>>x<<} {#2>>y<<} end.
+Text {#1}a{/1}.\n\n{#1>>x<<} {#2>>lone<<}\n\nB.
+<!-- c -->\n\n[P1]: /u\n\n<!-- style: note -->\ndata\n<!-- /style -->
+<!-- c -->\n\n<!-- style: note -->\ndata\n<!-- /style -->
+<!-- c -->\n\n\n<!-- style: note -->\n\ndata\n<!-- /style -->
+T\n\n<!-- c -->\n[P1]: /u\n<!-- landscape -->\n\ndata\n\n<!-- /landscape -->
+<!-- style: note -->\ndata\n<!-- /style -->\n\n<!-- c -->\n\n[P1]: /u\n\n<!-- style: note -->\ndata\n<!-- /style -->
+<!-- style: note -->\ndata\n\n<!-- c -->\n\n[P1]: /u\n\n<!-- /style -->\n\nmore
+{#1}a{/1}\n\n<!-- c -->\n\n{#1>>x<<}\n\n<!-- style: note -->\ndata\n<!-- /style -->
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<} {#2>>Two<<}
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<}{#2>>Two<<}\n>\n> More.
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<}\n> {#2>>Two<<}\n>\n> More.
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<}\n>\n> {#2>>Two<<}
+> A {#1}a{/1}.\n>\n> {#1>>One<<}
+> A {#1}a{/1}.\n>\n> {#1>>One<<}\n\nT.
+x[^1]\n\n[^1]: A {#n1}b{/n1}.\n\n    {#n1>>C<<}
+x[^1]\n\n[^1]: A {#n1}b{/n1}.\n\n    {#n1>>C<<}\n\nT.
+x[^1]\n\n[^1]: A {#n1}b{/n1}.\n    {#n1>>C<<}
+x[^1]\n\n[^1]: A b.\n\n    {#n1>>C<<}
+x[^1]\n\n[^1]: A b.\n\n    {#n1>>C<<}\n\n    D.
+x[^1]\n\n[^1]: A {#1}a{/1} and {#2}b{/2}.\n\n    {#1>>One<<} {#2>>Two<<}
+> A {#1}a{/1}.\n>\n> {#1>>One<<}\n>\n> More.
+> A {#1}a{/1} {#2}b{/2}.\n>\n> {#1>>One<<}\n>\n> {#2>>Two<<}\n>\n> More.
+> A {#1}a{/1} {#2}b{/2}.\n>\n> {#1>>One<<}\n> {#2>>Two<<}\n>\n> > More.
+> [!NOTE]\n> A {#1}a{/1}.\n>\n> {#1>>One<<}\n>\n> More.
+> A {#1}a{/1}.\n>\n> {#1>>One<<}\n> More.
+> > A {#1}a{/1}.\n> >\n> > {#1>>One<<}\n>\n> More.
+> - A {#1}a{/1}.\n>\n>   {#1>>One<<}\n>\n> More.
+>A {#1}a{/1}.\n>\n>{#1>>One<<}\n>\n>More.
+> A {#1}a{/1}.\n>\n> {#1>>One\n>\n> two<<}\n>\n> More.
+> A {#1}a{/1}.\n>\n> {#2>>lone<<}\n>\n> {#1>>One<<}\n>\n> More.
+
+#: Characters of two halves, labels right after a heading, and more
+A `😀\nx` b
+`a\n😀\nb` and `` c`😀\nd ``
+x[^1]\n\n[^1]: A {#1}{#2}t{/2}{/1}.\n\n{#1>>a<<}\n{#2>>b<<}
+x[^1]\n\n[^1]: A {#1}{#2}t{/1}{/2}.\n\n{#1>>a<<}\n{#2>>b<<}
+# `a  `{#sec-a}
+# `a  ` {#sec-a}
+A 🏿 b
+👍🏿 *b **c** d* 👋🏿
+A **🏿 *b* c** 🏿
+| {{< var a >}} | &#97; |\n|---|---|\n| b | c |
+| 🏿 | H~2~O |\n|---|---|\n| a<sub>🏿</sub> | c |
+| a<br/>b |\n|---|\n| c<br>d |
+# a{#sec-a}\n\n* b\n\n__c__
+# *a*{#sec-a} #
+A{#sec-a}\n===
+<table>\n<tr><td style="white-space: pre-wrap">a  b</td></tr>\n</table>
+
+#: The text of comments of two lines, and between two numbered items
+x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X<<} {#2>>Y\n    Z<<}
+x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X\n    W<<} {#2>>Y\n    Z<<}
+x[^1]\n\n[^1]: {#2}b{/2}\n\n    {#2>>Y\n    Z<<}
+{#1}a{/1} {#2}b{/2}\n\n{#1>>X<<} {#2>>Y\nZ<<}
+> {#1}a{/1} {#2}b{/2}\n>\n> {#1>>X<<} {#2>>Y\n> Z<<}
+- {#1}a{/1} {#2}b{/2}\n\n  {#1>>X<<} {#2>>Y\n  Z<<}
+x[^1]\n\n[^1]: {#1}a{/1} {#2}b{/2}\n\n    {#1>>X<<}   {#2>>Y\n    Z\n    V<<}\n\n    More.
+{#1}a{/1} {#2}b{/2} {#3}c{/3}\n\n{#1>>X<<} {#2>>Y\nZ<<}\n{#3>>V\nW<<}
+1. First {#1}item{/1}.\n\n{#1>>Check<<}\n\n2. Second.
+- a\n  1. b {#1}x{/1}\n\n  {#1>>c<<}\n\n  2. c
+- a\n  1. b [r]\n\n  [r]: /u\n\n  2. c
+1. a {#1}x{/1}\n\n{#1>>c<<}\n\n1. c
+1. a {#1}x{/1}\n\n{#1>>c\nd<<}\n\n1. c
+1. a\n2. b {#1}x{/1}\n\n{#1>>c<<}\n{#2>>d<<}\n\n3. c {#2}y{/2}
+1. a\n\n{#lone>>c<<}\n\n2. b
+1. a\n\n2. b\n\n{#l>>c<<}\n\n3. c
+1. a\n\n{#l>>c<<}\n\n[r]: /u\n\n1. b
+1) a {#1}x{/1}\n\n{#1>>c<<}\n\n2) c\n3) d

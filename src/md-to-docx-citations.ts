@@ -16,6 +16,11 @@ export interface CitationResult {
   xml: string;
   warning?: string;
   missingKeys?: string[];
+  /** The citation as Word has it, where it's all text, as the bibliography
+   *  has none of its entries */
+  text?: string;
+  /** The text after its field, where the bibliography has only some of them */
+  textAfter?: string;
 }
 
 export function escapeXml(text: string): string {
@@ -411,7 +416,7 @@ export function generateCitation(
     xml += '<w:r>' + rPrOpen + textElements(shown.missingText) + '</w:r>';
   }
   if (shown.missingKeys.length === 0) return { xml };
-  return { xml, warning: shown.warning, missingKeys: shown.missingKeys };
+  return { xml, warning: shown.warning, missingKeys: shown.missingKeys, ...shown.missingText?.startsWith('[') ? shown.fieldHtml === undefined ? { text: shown.missingText } : { textAfter: shown.missingText } : {} };
 }
 
 /** The properties of a paragraph Word shows nothing of: no space, and a

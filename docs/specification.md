@@ -1511,7 +1511,7 @@ Manuscript Markdown supports LaTeX math notation, which is converted to and from
 - **Display math**: `$$...$$` — renders as a centered block equation
 - **Bare environments**: `\begin{align}...\end{align}` — treated as `$$\begin{align}...\end{align}$$`
 
-Bare environments are recognized for all supported amsmath display-math environments (`equation`, `align`, `gather`, `cases`, matrices, etc.). On round-trip through DOCX, bare environments are converted to the `$$`-wrapped form.
+Bare environments are recognized for all supported amsmath display-math environments (`equation`, `align`, `gather`, `cases`, matrices, etc.). A bare environment comes back from Word as it was, or between `$$` where someone edited it there.
 
 Inline math can be in a link's text, as in `[the case $n = 1$](https://example.com)`. Export writes the equation inside the link's `<w:hyperlink>`, and import writes the hyperlink back as one link around it. Display math in a link's text stays out of the hyperlink. The link's text before it, if any, is one hyperlink, and its text after it, if any, is another, so a link whose whole text is display math exports with no hyperlink. The equation comes back on lines of its own, between those links.
 
@@ -2266,7 +2266,7 @@ The `#id` appears between `{` and `>>`, extending the existing comment syntax. A
 
 A body can go on the lines after its paragraph, in a paragraph of its own, or at either end of a line. It adds no text to Word: the line ends and spaces around it, and a paragraph that holds only bodies, don't export. A quote right before or after such a paragraph comes back as many blank lines from the block on its other side as the side of it with more had.
 
-A line break written as one, a `\` or a `<br>`, does, as at the end of a range before its body, `{#1}a<br>{/1}{#1>>note<<}`, though a line end in `breaks` mode or a grid table's cell doesn't. On DOCX import, bodies go on the lines after their paragraph, in a note's too, inside its quote if it has one, or after a blank line below a table.
+A line break written as one, a `\` or a `<br>`, does, as at the end of a range before its body, `{#1}a<br>{/1}{#1>>note<<}`, though a line end in `breaks` mode or a grid table's cell doesn't. On DOCX import, each body goes back where you wrote it. The body of a comment added in Word goes on the lines after its paragraph, in a note's too, inside its quote if it has one, or after a blank line below a table.
 
 A range can go on over paragraphs, and over the cells of a pipe or grid table, from one cell to the next in the table's order, as `| {#1}c | d{/1} |`: and into and out of the table, as `| {#1}c | d |` then `After.{/1}` after the table: import writes a Word comment over several cells, or over cells and the text around their table, so, as one comment, where a comment in each paragraph and cell would give Word one for each. A range open over a whole table needs no ID markers in its cells, an HTML table's too.
 
@@ -2348,20 +2348,18 @@ CLI flag: `--always-use-comment-ids`
 
 The Markdown-to-DOCX converter preserves the first paragraph, nested sublists, blockquote continuation blocks, and HTML blocks within a list item. A comment alone in its block is hidden in Word, as one at the top level is. So is a block that starts and ends with a comment, as `<!-- c --><div>a</div><!-- d -->`, whole, with what's between its comments, as at the top level. A block that starts with a comment and goes on, as `<!-- c --><div>a</div>`, exports as text, as at the top level, and imports as it was.
 
-Other block-level content in list continuation — such as fenced code blocks, indented code blocks, horizontal rules, and tables, whether in Markdown or HTML — is still dropped during conversion and will not survive a round-trip. So is a comment after the item's text that reads as a directive, as `<!-- landscape -->`, which a list item can't hold, but for a style block's fences, each on a line of its own (see Custom Styles).
+Other block-level content in list continuation — such as fenced code blocks, indented code blocks, horizontal rules, and tables, whether in Markdown or HTML — isn't in the Word file. Import puts it back after the text before it, unless someone deleted that text in Word. So it goes with a comment after the item's text that reads as a directive, as `<!-- landscape -->`, which a list item can't hold, but for a style block's fences, each on a line of its own (see Custom Styles).
 
-A heading in a list item keeps its text as a paragraph but loses its level. Each of these gives a warning. So does a `<pre>`, `<script>`, `<style>`, or `<textarea>` block, or a comment, with a blank line in it, which ends the block inside a list item and is dropped.
+A heading in a list item is a paragraph in Word, and comes back as the heading it was. Each of these gives a warning. So does a `<pre>`, `<script>`, `<style>`, or `<textarea>` block, or a comment, with a blank line in it, which ends the block inside a list item and isn't in the Word file.
 
-The converter emits a warning when block content inside a list item is dropped.
-
-To preserve such content through DOCX round-trip, move it outside the list:
+To have such content in Word, move it outside the list:
 
 ````markdown
 1. First item
 2. Second item
 
 ```python
-# Now outside the list — survives round-trip
+# Now outside the list, so Word has it
 print("hello")
 ```
 
@@ -2370,6 +2368,6 @@ print("hello")
 
 ### Blockquote Block Content
 
-The Markdown-to-DOCX converter doesn't carry a list, heading, code block, table or horizontal rule inside a quote. It exports a list, heading or code block there as the quote's paragraphs, which keep its text but not its markers, a code block's lines as lines of one paragraph, and drops a table, a horizontal rule or an empty code block. It emits a warning for each. A grid table's lines in a quote aren't a table, in the preview or in Word, but the quote's text.
+The Markdown-to-DOCX converter doesn't carry a list, heading, code block, table or horizontal rule inside a quote. It exports a list, heading or code block there as the quote's paragraphs, which keep its text but not its markers, a code block's lines as lines of one paragraph, and drops a table, a horizontal rule or an empty code block. It emits a warning for each, and each comes back from Word as it was. A grid table's lines in a quote aren't a table, in the preview or in Word, but the quote's text.
 
-To keep one through a round-trip, end the quote before it and start another after.
+To have one in Word as it is, end the quote before it and start another after.

@@ -8,7 +8,7 @@ import { join } from 'path';
 import { computeMarkdownRegions } from './code-regions';
 import { convertDocx } from './converter';
 import { scanCitationUsages } from './lsp/citekey-language';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { renderWithPlugin } from './test-helpers';
 
 const bibtex = '@article{smith2020, author={Smith, A}, title={T}, journal={J}, year={2020}}\n'

@@ -18,6 +18,9 @@ export class Token {
   // Whatever each rule keeps on its tokens, as markdown-it types it
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   meta: any = null;
+  /** Where the delimiter of emphasis, a link or HTML is in the inline text
+   *  it's read in, [start, end), which markdown-it doesn't have */
+  at: [number, number] | null = null;
   block = false;
   /** A tight list's paragraph, whose <p> isn't written */
   hidden = false;

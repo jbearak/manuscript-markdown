@@ -48,7 +48,7 @@ The first command creates `review.md` and, for a document with citation data, `r
 manuscript-markdown paper.docx
 ```
 
-Produces `paper.md` and `paper.bib` (if citation data is present). If the document stores a [shared bibliography path](guides/review.md#shared-bibliographies), check the imported `bibliography:` field before previewing. It can still point to the original file.
+Produces `paper.md` and `paper.bib` (if citation data is present). If the paper has a `bibliography:` field that names a file in the same folder or one below it, and neither that file nor `paper.bib` exists, the bibliography goes by that name instead. To bring a coauthor's edits into the paper you exported, pass `--force`. Its files come back [as you wrote them](converter.md#what-a-round-trip-changes), apart from what was changed in Word. If the document stores a [shared bibliography path](guides/review.md#shared-bibliographies), check the imported `bibliography:` field before previewing. It can still point to the original file.
 
 For a [multi-file paper](guides/research-paper.md#writing-a-paper-in-separate-files), run the CLI on the parent Markdown file to export the whole paper. Import restores the directives, writes each section to the file it came from, and prints its path. With `--force`, it replaces sections that are already there. Without it, they stay, and import chooses names such as `intro.imported.md` and points the new parent there.
 

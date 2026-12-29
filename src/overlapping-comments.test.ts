@@ -8,11 +8,8 @@ import {
   DEFAULT_FORMATTING,
   formatLocalIsoMinute,
 } from './converter';
-import {
-  parseMd,
-  convertMdToDocx,
-  type DocxGenState,
-} from './md-to-docx';
+import { parseMd, type DocxGenState } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { generateRuns } from './md-to-docx';
 import { preprocessCriticMarkup } from './critic-markup';
 
@@ -996,12 +993,20 @@ describe('Overlapping comments: the markers of no range Word gets', () => {
     return { once, twice };
   }
 
-  // A Pandoc ID, as a heading's, or a {#id} with no body and no {/id}, is a
+  test('writes nothing of a heading\'s {#id}, which is its ID and no range, with no warning', async () => {
+    const { docx, warnings } = await convertMdToDocx('# Intro {#intro}\n');
+    expect(warnings).toEqual([]);
+    const word = await wordOf(docx);
+    expect([word.stories.flat(), word.comments, markerErrors(word)]).toEqual([[], [], []]);
+    expect(word.paragraphs).toEqual(['Intro']);
+    expect(strip((await convertDocx(docx)).markdown)).toBe('# Intro\n');
+  });
+
+  // A {#id} with no body and no {/id}, as a Pandoc ID, is a
   // range's start with no comment. Export warned and dropped it, but wrote
   // Word a range's start with no end and no comment, and an empty comments
   // part, and Word showed the spaces on both sides of it
   test.each([
-    ['a heading', '# Intro {#intro}\n', 'intro', 'Intro', '# Intro\n'],
     ['a paragraph', 'Text {#sec} here.\n', 'sec', 'Text here.', 'Text here.\n'],
     ['a list item', '- Item {#sec} here.\n', 'sec', 'Item here.', '- Item here.\n'],
     ['a note', 'T.[^1]\n\n[^1]: Note {#sec} here.\n', 'sec', 'Note here.', 'T.[^1]\n\n[^1]: Note here.\n'],

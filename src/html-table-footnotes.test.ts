@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import { convertDocx } from './converter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 
 const row = '<tr><td>a</td><td>b</td></tr>';
 const merged = '<table><tr><th colspan="2">Group</th></tr>' + row + '</table>';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 
 const repoRoot = join(__dirname, '..');
@@ -68,10 +68,10 @@ describe('sample roundtrip regressions', () => {
     const { docx } = await convertMdToDocx(md);
     const rt = await convertDocx(docx);
     const body = stripFrontmatter(rt.markdown);
-    expect(body).toContain('<!-- style: mystyle -->');
+    expect(body).toContain('<!-- style: MyStyle -->');
     expect(body).toContain('<!-- /style -->');
     // The style block should not be closed prematurely by the image
-    const styleOpen = body.indexOf('<!-- style: mystyle -->');
+    const styleOpen = body.indexOf('<!-- style: MyStyle -->');
     const styleClose = body.indexOf('<!-- /style -->');
     expect(body.substring(styleOpen, styleClose)).toContain('Second para');
   });

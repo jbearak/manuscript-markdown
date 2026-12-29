@@ -48,7 +48,8 @@ import {
 import { parseBibtex } from './bibtex-parser';
 import { buildItemData } from './md-to-docx-citations';
 import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
-import { annotateHtmlCommentIndices, convertMdToDocx, directiveRest, exportReads, holdsDirective, noteNumberText, parseMd, templateStyleIds } from './md-to-docx';
+import { annotateHtmlCommentIndices, directiveRest, exportReads, holdsDirective, noteNumberText, parseMd, templateStyleIds } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { parseEmbedDirective } from './embed-preprocess';
 import { GRID_TABLE_PLACEHOLDER_PREFIX } from './grid-table-preprocess';
 import { keepParagraphEdgeWhitespace } from './html-entities';
@@ -2454,7 +2455,7 @@ describe('HTML blocks in list items', () => {
     // A table isn't a paragraph an item can hold, and markdown-it ends a
     // <pre> at a blank line in an item, leaving its text as Markdown
     expect((await convertMdToDocx(md)).warnings).toEqual([
-      'HTML block inside list item dropped during conversion (not supported). Move the content outside the list for round-trip fidelity.',
+      'HTML block inside list item dropped during conversion (not supported). Move the content outside the list to have it in Word.',
     ]);
   });
 
@@ -2492,7 +2493,7 @@ describe('Blocks in list items', () => {
     // The heading's text was the item's, or went, with no warning
     expect(await roundTrip(md)).toBe(expected);
     expect(await warningsOf(md)).toEqual([
-      'Heading inside list item exported as a paragraph (not supported). Move the heading outside the list for round-trip fidelity.',
+      'Heading inside list item exported as a paragraph (not supported). Move the heading outside the list to have it in Word.',
     ]);
   });
 
@@ -2505,7 +2506,7 @@ describe('Blocks in list items', () => {
 
   test('warns of a horizontal rule, which it drops', async () => {
     expect(await warningsOf('- a\n\n  ---\n')).toEqual([
-      'Horizontal rule inside list item dropped during conversion (not supported). Move the content outside the list for round-trip fidelity.',
+      'Horizontal rule inside list item dropped during conversion (not supported). Move the content outside the list to have it in Word.',
     ]);
   });
 
@@ -13320,7 +13321,7 @@ describe('HTML around a table in its block', () => {
   test('drops the HTML around a table in a block with a LaTeX environment, which export wraps as math', async () => {
     // The HTML came back with the dollar signs export put around it
     const md = '<div>\n\\begin{equation}\nx\n\\end{equation}\n<table><tr><td>a</td></tr></table>\n</div>\n';
-    expect((await convertMdToDocx(md)).warnings).toContain('HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block for round-trip fidelity.');
+    expect((await convertMdToDocx(md)).warnings).toContain('HTML around a table in an HTML block with a LaTeX environment dropped during conversion (not supported). Move the environment out of the block to have it in Word.');
     expect(await roundTrip(md)).toBe(table('a') + '\n');
   });
 
@@ -13341,7 +13342,7 @@ describe('HTML around a table in its block', () => {
     // HTML, which export then read as HTML, and its tracked change went
     const md = '<pre><table><tr><td>A</td></tr></table><table><tr><td>XX</td><td>b</td></tr></table></pre>\n';
     const { docx, warnings } = await convertMdToDocx(md);
-    expect(warnings).toContain('HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own for round-trip fidelity.');
+    expect(warnings).toContain('HTML around tables in one <pre> or similar HTML block dropped during conversion (not supported). Give each table a block of its own to have it in Word.');
     const zip = await JSZip.loadAsync(docx);
     const xml = await zip.file('word/document.xml')!.async('string');
     const tracked = xml.replace(/<w:r>((?:(?!<w:r>).)*?<w:t>XX<\/w:t><\/w:r>)/, '<w:ins w:id="99" w:author=""><w:r>$1</w:ins>');
@@ -16754,7 +16755,7 @@ describe('Blocks a quote can\'t hold', () => {
     // item lost the outer quote's level, and a code block's last line end
     // split the quote in two
     const { docx, warnings } = await convertMdToDocx(md);
-    expect(warnings).toEqual([warning + ' (not supported). Move it outside the quote for round-trip fidelity.']);
+    expect(warnings).toEqual([warning + ' (not supported). Move it outside the quote to have it in Word.']);
     expect(strip((await convertDocx(docx)).markdown)).toBe(expected);
   });
 
@@ -16966,7 +16967,7 @@ describe('Blocks a note can\'t hold', () => {
   ])('warns of %s', async (_name, md, expected, warning) => {
     // Export changed each with no warning
     const { docx, warnings } = await convertMdToDocx(md);
-    expect(warnings).toEqual([warning + ' (not supported). Move it outside the note for round-trip fidelity.']);
+    expect(warnings).toEqual([warning + ' (not supported). Move it outside the note to have it in Word.']);
     expect(strip((await convertDocx(docx)).markdown)).toBe(expected);
   });
 
@@ -19581,13 +19582,13 @@ describe('Track changes (CriticMarkup)', () => {
     });
 
     test.each([
-      ['at the end of a custom style block', '<!-- style: Foo -->\na\n<!-- /style -->\n\nz\n', ['a'], 'del', '<!-- style: foo -->\na{--\n\n--}\n<!-- /style -->\n\nz\n'],
-      ['before a custom style block', 'z\n\n<!-- style: Foo -->\na\n<!-- /style -->\n', ['z'], 'ins', 'z{++\n\n++}\n\n<!-- style: foo -->\na\n<!-- /style -->\n'],
+      ['at the end of a custom style block', '<!-- style: Foo -->\na\n<!-- /style -->\n\nz\n', ['a'], 'del', '<!-- style: Foo -->\na{--\n\n--}\n<!-- /style -->\n\nz\n'],
+      ['before a custom style block', 'z\n\n<!-- style: Foo -->\na\n<!-- /style -->\n', ['z'], 'ins', 'z{++\n\n++}\n\n<!-- style: Foo -->\na\n<!-- /style -->\n'],
       ['at the end of a custom style block before another', '<!-- style: Foo -->\na\n<!-- /style -->\n\n<!-- style: Bar -->\nb\n<!-- /style -->\n', ['a'], 'del',
-        '<!-- style: foo -->\na{--\n\n--}\n<!-- /style -->\n\n<!-- style: bar -->\nb\n<!-- /style -->\n'],
-      ['at the end of the document in a custom style block', 'z\n\n<!-- style: Foo -->\na\n<!-- /style -->\n', ['a'], 'ins', 'z\n\n<!-- style: foo -->\na{++\n\n++}\n<!-- /style -->\n'],
+        '<!-- style: Foo -->\na{--\n\n--}\n<!-- /style -->\n\n<!-- style: Bar -->\nb\n<!-- /style -->\n'],
+      ['at the end of the document in a custom style block', 'z\n\n<!-- style: Foo -->\na\n<!-- /style -->\n', ['a'], 'ins', 'z\n\n<!-- style: Foo -->\na{++\n\n++}\n<!-- /style -->\n'],
       ['before a table in a custom style block', '<!-- style: Foo -->\na\n<!-- /style -->\n\n| x |\n|---|\n| y |\n', ['a'], 'del',
-        '<!-- style: foo -->\na{--\n\n--}\n<!-- /style -->\n\n| x |\n| --- |\n| y |\n'],
+        '<!-- style: Foo -->\na{--\n\n--}\n<!-- /style -->\n\n| x |\n| --- |\n| y |\n'],
     ] as const)('keeps the tracked mark of a paragraph %s', async (_name, md, texts, type, expected) => {
       // The block's sentinel between the break and the text before it
       // kept the break from it

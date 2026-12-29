@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import fc from 'fast-check';
-import { convertMdToDocx, parseMd, type MdRun, type MdToken } from './md-to-docx';
+import { parseMd, type MdRun, type MdToken } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 
 function stripFrontmatter(md: string): string {

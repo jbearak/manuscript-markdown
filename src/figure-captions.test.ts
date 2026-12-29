@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { buildMarkdown, convertDocx, DEFAULT_FORMATTING, extractZoteroCitations } from './converter';
-import { convertMdToDocx, hasCitations, parseMd } from './md-to-docx';
+import { hasCitations, parseMd } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { renderWithPlugin } from './test-helpers';
 import { fastestRun, fastestRunAsync, growthOverSixteenfold, growthOverSixteenfoldAsync, GROWTH_LIMIT } from './test-timing';
 
@@ -189,6 +190,10 @@ describe('exporting a figure', () => {
     const source = ['---\ncsl: american-medical-association\n---', refs, figure, table].join('\n\n');
     expect(hasCitations(figure)).toBe(true);
     expect(hasCitations(table)).toBe(true);
+    // A figure in a style the paper doesn't list has its caption, but not in one it does
+    const styled = '<!-- style: aside -->\n\n' + figure + '\n\n<!-- /style -->';
+    expect(hasCitations(styled)).toBe(true);
+    expect(hasCitations('---\nstyles:\n  aside:\n    font-style: italic\n---\n\n' + styled)).toBe(false);
     const { docx, warnings } = await convertMdToDocx(source, { sourceDir: dir, bibtex });
     expect(warnings).toEqual([]);
     const xml = await (await JSZip.loadAsync(docx)).file('word/document.xml')!.async('string');
@@ -628,7 +633,7 @@ describe('named styles for automatic captions', () => {
     const names = styles + '  figured-caption:\n    font-size: 10\n';
     expect((await exported(manuscript('', names))).body).toContain('w:val="MsCustomFigureCaption"');
     const md = '---\nfig-cap-style: "my legend"\nstyles:\n  my legend:\n    font-style: bold\n---\n\nText.\n';
-    expect(await imported((await exported(md)).docx)).toContain('fig-cap-style: my legend');
+    expect(await imported((await exported(md)).docx)).toContain('fig-cap-style: "my legend"');
   });
 
   it('styles preview captions independently, including an override', () => {

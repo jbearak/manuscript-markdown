@@ -17,7 +17,7 @@ import { criticSpanAt, includeShortcode } from './inline-syntax';
 import { tableCaptionSource } from './captions';
 import { closingBlockAtEnd, computeLineStarts, computeMarkdownRegions, endsListInPlace, isInsideCodeRegion, regionAt, mergeRegions } from './code-regions';
 import { exportsLiterally } from './html-blocks';
-import { normalizeNewlines } from './newlines';
+import { type FileForm, fileFormOf, normalizeNewlines } from './newlines';
 import { frontmatterRange, maskFrontmatter } from './frontmatter';
 import { extractFootnoteDefinitions } from './md-to-docx-parse';
 import { LruCache } from './lru-cache';
@@ -340,7 +340,7 @@ export function withEmbedPath(comment: string, path: string): string {
 }
 
 /** An include shortcode as the comment that does the same */
-function asComment(directive: string): string {
+export function asComment(directive: string): string {
   const text = directive.trim(), written = includeShortcode(text);
   return written ? directive.replace(text, () => '<!-- include: ' + written.body.trim() + ' -->') : directive;
 }
@@ -472,6 +472,13 @@ export interface PreprocessEmbedsResult {
   addedBlockEnds: number[];
   markdownEmbeds?: MarkdownEmbeds;
   folders?: SectionFolders;
+  /** The lines of the output that no line of the paper has a block for: the
+   *  blank lines around an embed, where the paper has none, and the error
+   *  of one that couldn't be read */
+  addedLines?: Set<number>;
+  /** The include shortcodes of files that couldn't be read, which Word gets
+   *  hidden as comments that do the same */
+  hiddenShortcodes?: string[];
   warnings: string[];
   /** Original directive text for each table embed, in order of appearance. */
   embedDirectives: string[];
@@ -635,12 +642,25 @@ export function isMarkdownEmbed(directive: EmbedDirective): boolean {
 const MAX_MARKDOWN_DEPTH = 32;
 export const MAX_MARKDOWN_EMBEDS = 4096;
 
+/** What is after the text of the last line of `body` that has some, or
+ *  undefined with none */
+function afterLastLine(body: string): string | undefined {
+  let last = body.length;
+  while (last > 0 && ' \t\n'.includes(body[last - 1])) last--;
+  return last ? body.slice(last).replace(/^[ \t]+/, '') : undefined;
+}
+
+/** A section's file: its form, and the blank lines it starts with, where it
+ *  has no frontmatter, and what is after its last line's text */
+export interface SectionFile extends FileForm { start?: string; end?: string }
+
 export interface MarkdownEmbeds {
   parentNotes: string[];
   /** `frontmatter` is the file's own YAML, with the blank lines after it, or
    *  '' for a file without any, which export leaves out of the paper. Import
-   *  writes it back. Word files by older versions have none. */
-  sections: { id: string; directive: string; notes: string[]; inNote?: string; frontmatter?: string }[];
+   *  writes it back. Word files by older versions have none. `file` is what
+   *  else of the file its text doesn't say, as its last line's end. */
+  sections: { id: string; directive: string; notes: string[]; inNote?: string; frontmatter?: string; file?: SectionFile }[];
   /** With this property, hidden unresolved sources use the parent's
    * folder. The tables' targets, by occurrence, share that base. */
   parentPaths?: { tables: string[] };
@@ -954,12 +974,17 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     result.push(line);
     sourceLines.push(from);
   };
-  const embedDirectives: string[] = [];
+  const embedDirectives: string[] = [], hiddenShortcodes: string[] = [];
   const addedBlockEnds: number[] = [];
   const tablePaths: string[] = [];
   const warnings: string[] = [];
   let metadata: MarkdownEmbeds | undefined;
   let folders: SectionFolders | undefined;
+  const addedLines = new Set<number>();
+  const separateBlocks = (from: number) => {
+    addedLines.add(result.length);
+    push('', from);
+  };
   const budget = options?.cellBudget ?? { left: MAX_DOCUMENT_EMBED_CELLS };
   // Only this synchronous pass shares workbooks. A new preview or export
   // reads fresh files.
@@ -1006,11 +1031,11 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       // A hidden marker is a block on its own, even without a blank
       // line. Preserve the parent’s original gaps between directives.
       const separate = !(full && options?.trackMarkdown);
-      if (separate && result.length && !isBlankLine(result[result.length - 1])) push('', from);
+      if (separate && result.length && !isBlankLine(result[result.length - 1])) separateBlocks(from);
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
-        const { absolutePath, identity, markdown: child, closed, firstLine, frontmatter } = loaded;
+        const { absolutePath, identity, markdown: child, closed, firstLine, frontmatter, file } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
@@ -1018,7 +1043,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
           metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
-          metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote, frontmatter });
+          metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote, frontmatter, file });
           push(continuation + sectionMarker(id), from);
           push('', from);
         }
@@ -1033,6 +1058,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       } else {
         let expanded: string;
         if ('error' in loaded) {
+          if (!folder && includeShortcode(comment.trim())) hiddenShortcodes.push(comment.trim());
           // R not being allowed is easily missed in a long paper
           if ((full || isRds(directive.path) || loaded.hint) && !options?.forOtherTools) warnings.push(loaded.error + (loaded.hint ? '. ' + loaded.hint : ''));
           // Preserve a missing section as a hidden directive. An error
@@ -1044,7 +1070,10 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
             const hidden = asComment(comment);
             expanded = folder && !isAbsolute(directive.path) ? withEmbedPath(hidden, folder + '/' + directive.path) : hidden;
           } else {
-            expanded = options?.wordCount ? '' : errorHtml(loaded.error);
+            // In Word after the directive, hidden, which import writes back
+            // without the error (see withoutEmbedErrors in converter.ts)
+            expanded = options?.wordCount ? '' : (options?.trackMarkdown ? asComment(comment).trim() + '\n\n' : '') + errorHtml(loaded.error);
+            if (options?.trackMarkdown) for (const line of [1, 2]) addedLines.add(result.length + line);
           }
         } else {
           const index = startIdx + embedDirectives.push(comment.trim()) - 1;
@@ -1070,7 +1099,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         if ('html' in loaded && !options?.forOtherTools && expanded) tables.push({ line: result.length, lines: lines.length, isInBlock: prefix !== '' });
         lines.forEach((line, k) => push((k ? continuation : prefix) + line, from, tableFolder));
       }
-      if (separate && i + 1 < lines.length && !isBlankLine(lines[i + 1]) && !isBlankLine(result[result.length - 1] ?? '')) push('', parentLine ?? i + 1);
+      if (separate && i + 1 < lines.length && !isBlankLine(lines[i + 1]) && !isBlankLine(result[result.length - 1] ?? '')) separateBlocks(parentLine ?? i + 1);
     }
   };
   const source = normalizeNewlines(markdown);
@@ -1087,7 +1116,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
     const start = frontmatterRange(output)?.start;
     if (start !== undefined) output = output.slice(0, start) + '-' + output.slice(start);
   }
-  return { output, addedBlockEnds, embedDirectives, lines: sourceLines, markdownEmbeds: metadata, folders, warnings };
+  return { output, addedBlockEnds, embedDirectives, lines: sourceLines, markdownEmbeds: metadata, folders, addedLines, hiddenShortcodes, warnings };
 }
 
 interface EmbedContext {
@@ -1103,7 +1132,7 @@ interface EmbedContext {
   markdownCount: number;
 }
 
-type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; frontmatter: string; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; frontmatter: string; file: SectionFile; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
 
 /** Why a file isn't read that the paper may not show (see project-files.ts) */
 export const OUTSIDE_PROJECT = 'it is outside the project';
@@ -1237,7 +1266,7 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
       return MARKDOWN_FILE_RE.test(ext) ? { html, absolutePath } : { html };
     }
     chargeInput(data, input);
-    const markdown = normalizeNewlines(new TextDecoder().decode(data));
+    const whole = new TextDecoder('utf-8', { ignoreBOM: true }).decode(data), markdown = normalizeNewlines(whole.replace(/^\uFEFF/, ''));
     const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
     const body = markdown.slice(bodyStart);
     // Its frontmatter too, which the Word file keeps
@@ -1251,9 +1280,10 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     const end = closingBlockAtEnd(body);
     const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
     const yaml = markdown.slice(0, bodyStart);
-    // On lines of its own, also where text is added in Word to a file that ends with it
-    const frontmatter = !yaml || yaml.endsWith('\n') ? yaml && yaml + /^(?:[ \t]*\n)*/.exec(body)![0] : yaml + '\n';
-    return { markdown: section, frontmatter, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
+    const frontmatter = yaml && (yaml.endsWith('\n') ? yaml + /^(?:[ \t]*\n)*/.exec(body)![0] : yaml);
+    const start = yaml ? '' : /^(?:[ \t]*\n)*/.exec(body)![0], after = afterLastLine(body) ?? '\n';
+    const form: SectionFile = { ...fileFormOf(whole), ...start ? { start } : {}, ...after !== '\n' ? { end: after } : {} };
+    return { markdown: section, frontmatter, file: form, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);

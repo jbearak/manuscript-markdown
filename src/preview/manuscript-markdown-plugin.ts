@@ -228,6 +228,9 @@ function alertBlockquoteRule(state: StateCore): void {
         }
         alert.meta = { ...alert.meta, gfmAlertType: marker.type, gfmAlertTitle: gfmAlertTitle(marker.type) };
         part[marker.at - start].content = marker.rest;
+        // The end of the marker's line is that, with spaces before it too
+        const after = part[marker.at - start + 1];
+        if (!marker.rest && after?.type === 'hardbreak') after.type = 'softbreak';
         if (hideLabels && !marker.rest) {
           // Keep comments on a hidden label's line, without a leading
           // break or an empty paragraph before the body.

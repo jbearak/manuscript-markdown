@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { readCitationLocator, citationLocatorText, type CitationLocator } from './citation-locator';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { createCiteprocEngine, generateCitation, generateFallbackText, renderCitationText } from './md-to-docx-citations';
 import { parseBibtex } from './bibtex-parser';

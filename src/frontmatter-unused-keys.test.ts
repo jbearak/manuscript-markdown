@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 import { frontmatterLayout, serializeFrontmatter } from './frontmatter';
-import { convertMdToDocx } from './md-to-docx';
+import { convertMdToDocx } from '../test/paper';
 import { convertDocx } from './converter';
 import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
@@ -80,7 +80,7 @@ describe('frontmatter keys export reads nothing from, through Word', () => {
     ['a key alone, with no key export reads', '---\ndate: 2024\n---\nBody.\n'],
     ['blank lines and comments between keys', '---\ntitle: T\n\n# Dates\ndate: 2024\n\n\nlang: en # English\n# the end\n---\n\nBody.\n'],
     ['a literal value with its line ends kept', '---\nnocite: |+\n  @a, @b\n\nauthor: A\n---\n\nBody.\n'],
-    ['a blank line after a key held, before a key import writes', '---\ndate: 2024\n\n\n# Title\ntitle: T\n---\n\nBody.\n', '---\ndate: 2024\n\n\ntitle: T\n---\n\nBody.\n'],
+    ['a blank line after a key held, before a key import writes', '---\ndate: 2024\n\n\n# Title\ntitle: T\n---\n\nBody.\n'],
     ['a list of mappings', '---\ntitle: T\naffiliations:\n- id: 1\n  name: "Uni, Dept."\n- id: 2\n  name: Lab\n---\n\nBody.\n'],
     ['a key in quotes and a key of a name export reads in another case', '---\n"date": Quoted\nTitle: Cased\n---\n\nBody.\n'],
     ['a last literal value with spaces at its end', '---\ntitle: T\nabstract: |\n  Text   \n---\n\nBody.\n'],
@@ -90,8 +90,8 @@ describe('frontmatter keys export reads nothing from, through Word', () => {
     ['quotes in literal values, where they open none', '---\nabstract: |\n  "open quote\n  \'another\n  key: "x\nlist:\n- a: |\n    "x\n  b: y\ntitle: T\n---\n\nBody.\n'],
     ['quotes in plain values and closed in flow lists', '---\ntitle: it\'s\ndate: don\'t "x\nurl: http://x.org/"a\nmore: [a, "b, c", {d: e}]\n---\n\nBody.\n'],
     ['tabs and spaces at line ends', '---\ndate: 2024\t \nformat:\n\tdocx: default\n---\n\nBody.\n'],
-  ])('come back as written: %s', async (_, markdown, expected = markdown) => {
-    expect(await roundTrip(markdown)).toBe(expected);
+  ])('come back as written: %s', async (_, markdown) => {
+    expect(await roundTrip(markdown)).toBe(markdown);
   });
 
   it('come back from a record of many properties, each short enough for Word to show and on one line', async () => {
@@ -268,8 +268,13 @@ describe('frontmatterLayout', () => {
     expect(frontmatterLayout('---\ndate: 1\nmeta:\n  font: Arial\ntitle: T\n---\n')).toEqual([{ text: 'date: 1\nmeta:\n  font: Arial' }, 'title']);
   });
 
+  it('holds comments alone, or lines of no key', () => {
+    expect(frontmatterLayout('---\n# c\n\n# d\n---\n')).toEqual([{ text: '# c\n\n# d' }]);
+    expect(frontmatterLayout('---\nDraft\n---\n')).toEqual([{ text: 'Draft' }]);
+  });
+
   it('is undefined for frontmatter of keys it reads alone, or none', () => {
-    for (const markdown of ['Body', '---\n---\n', '---\n# c\n---\n', '---\ntitle: T\n# c: x\n---\n', '---\n  title: T\n  date: 1\n---\n']) {
+    for (const markdown of ['Body', '---\n---\n', '---\ntitle: T\n# c: x\n---\n', '---\n  title: T\n  date: 1\n---\n']) {
       expect(frontmatterLayout(markdown)).toBeUndefined();
     }
   });
