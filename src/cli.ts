@@ -538,6 +538,13 @@ export function nameBeside(inputPath: string, file: string, { dirname, isAbsolut
   return isAbsolute(from) ? from : join(dir, from);
 }
 
+/** A Markdown file's text without a byte order mark, as VS Code opens it,
+ *  which would hide a heading at the start, and with each line end as \n, as
+ *  export reads it, so its frontmatter names the bibliography here too */
+function readMarkdown(file: string): string {
+  return normalizeNewlines(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+}
+
 /** The values of `markdown`, at `inputPath`, and the Markdown files it
  *  includes, each named by its path from where the command runs, as
  *  `inputPath` is, and the paper with them in place (see paperSections) */
@@ -567,7 +574,7 @@ async function locatedWarnings(markdown: string, inputPath: string, resolver: im
 async function runCheckValues(options: CliOptions) {
   const docxPath = options.checkPath!;
   if (!fs.existsSync(docxPath)) throw new Error('File not found: ' + docxPath);
-  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+  const markdown = readMarkdown(options.inputPath);
   const docx = new Uint8Array(readRegularFileSync(docxPath, MAX_DOCX_BYTES));
   const name = path.basename(docxPath);
   const { checkDocxValues } = await import('./value-staleness');
@@ -599,7 +606,7 @@ async function runCheckValues(options: CliOptions) {
  *  includes in its place (see resolvedPaper),
  *  beside it as name.resolved.md unless --output says */
 async function runResolvedMarkdown(options: CliOptions) {
-  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+  const markdown = readMarkdown(options.inputPath);
   const outPath = options.outputPath ?? path.join(path.dirname(options.inputPath), path.basename(options.inputPath, path.extname(options.inputPath)) + '.resolved.md');
   // The input's real path, as a link to it or through it would write it
   const real = (file: string) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
@@ -645,9 +652,7 @@ async function runWordCount(options: CliOptions, isDocx: boolean) {
       readFile: file => { const text = files.get(file); return text === undefined ? null : new TextEncoder().encode(text); },
     };
   } else {
-    // Without a byte order mark, as VS Code opens it, which would hide
-    // frontmatter or a heading at the start
-    markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8').replace(/^\uFEFF/, ''));
+    markdown = readMarkdown(options.inputPath);
   }
   const counts = sectionWordCounts(markdown, path.resolve(options.inputPath), resolver);
   for (const line of wordCountLines(counts)) console.log(line);
@@ -761,9 +766,7 @@ function styleDownloadHint(style: string, error: unknown, cacheDir: string): str
 
 async function runMdToDocx(options: CliOptions) {
   const { convertMdToDocx } = await import('./md-to-docx');
-  // Each line end as markdown-it reads it, as \n, as export reads the file,
-  // so its frontmatter names the bibliography here too
-  const markdown = normalizeNewlines(fs.readFileSync(options.inputPath, 'utf8'));
+  const markdown = readMarkdown(options.inputPath);
 
   // Resolve bib file: --bib flag > frontmatter bibliography > auto-detect {base}.bib
   let bibtex: string | undefined;
