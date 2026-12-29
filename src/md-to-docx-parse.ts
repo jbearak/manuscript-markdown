@@ -172,7 +172,7 @@ export interface MdRun {
   type: 'text' | 'critic_add' | 'critic_del' | 'critic_sub' | 'critic_highlight' | 'critic_comment' | 'citation' | 'math' | 'softbreak' | 'hardbreak' | 'comment_range_start' | 'comment_range_end' | 'comment_body_with_id' | 'footnote_ref' | 'html_comment' | 'image';
   text: string;
   bold?: boolean;
-  boldInHeader?: boolean; // in a table's header, which is all bold in Word, in bold in the paper too
+  boldInHeader?: boolean; // in a table's header, which is all bold in Word, whether it's in bold in the paper too
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;

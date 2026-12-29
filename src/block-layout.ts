@@ -43,6 +43,9 @@ export interface BlockLayout {
   /** What it's right under, with no blank line, where import would put one,
    *  as Markdown reads the two apart only in some places */
   under?: BlockKind;
+  /** Whether a blank line is before it in its list, for each item of a list
+   *  with some, so one added in Word can take after those around it */
+  loose?: boolean;
   /** The lines above it start the paper, and don't where it only does once
    *  what was before it is deleted in Word */
   leads?: true;
@@ -184,6 +187,8 @@ export interface PipeLayout {
   pad?: CellPad;
   /** The spaces and tabs after that line */
   tail?: string;
+  /** Those before it that the table's other lines don't all have */
+  indent?: string;
   /** Which end of each line has no |: its start, 1, its end, 2, or both, 3 */
   bare?: number;
 }
@@ -198,6 +203,8 @@ export interface RowLayout {
   pads?: Record<string, CellPad>;
   /** The spaces and tabs after its line */
   tail?: string;
+  /** Which of an HTML table's rows it is, from 0 */
+  place?: number;
   /** How many cells it's written with, where that's fewer than its header's */
   count?: number;
   /** What it has past its header's cells, which Word hasn't */
@@ -358,9 +365,15 @@ export const rowMarkName = (layout: number, mark: number): string => '_MdRow' + 
 export const isRowMark = (name: string): boolean => ROW_NAME.test(name);
 /** The name of the mark in place of a label or a comment's range marker that
  *  Word gets nothing of, as {#sec} in text, whose `written` has it and the
- *  spaces before and after it that went with it */
+ *  spaces before and after it that went with it, or of the [ before and the
+ *  ]() after the text of a link that goes nowhere */
 export const strayMarkName = (index: number, mark: number): string => '_MdStray' + index + '_' + mark;
 export const isStrayMark = (name: string): boolean => name.startsWith('_MdStray') && WRITTEN_NAME.test(name);
+const EMPTY_TARGET = /^\([ \t]*(?:<>)?(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)$/;
+/** Whether what goes after a link's text, `tail`, names no place */
+export const isEmptyTarget = (tail: string): boolean => EMPTY_TARGET.test(tail);
+/** Which end of the text of a link that goes nowhere a mark's text is */
+export const nowhereEnd = (text: string): 'start' | 'end' | undefined => text === '[' ? 'start' : text[0] === ']' && isEmptyTarget(text.slice(1)) ? 'end' : undefined;
 /** A cell's Markdown as the paper has it, where `text` is still what export
  *  wrote it as */
 export function cellAsWritten(text: string, mark: string | undefined, layouts: DocumentLayout | undefined): string {
@@ -401,7 +414,8 @@ const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length
 const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
 
 /** Whether a block's layout, from a document, is one */
-function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow }: BlockLayout): boolean {
+function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
+  if (![undefined, true, false].includes(loose)) return false;
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
   if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
   if (goesOn !== undefined && !(Number.isInteger(goesOn) && goesOn > 0 && goesOn < 100)) return false;
@@ -412,18 +426,18 @@ function isBlockLayout({ above, first, joins, after, table, characters, comments
   if (below !== undefined && typeof below !== 'string' || open !== undefined && open !== true || inline !== undefined && inline !== true) return false;
   if (under !== undefined && !matches(under, /^[a-z]+$/)) return false;
   if (hidden !== undefined && typeof hidden !== 'string' || language !== undefined && !(typeof language === 'string' && !/[\r\n]/.test(language))) return false;
-  if (fence !== undefined && !(isFenceLine(fence.open) && isFenceLine(fence.close) && [fence.indent, fence.blank].flat().every(text => text === undefined || typeof text === 'string' && !/[^ \t>]/.test(text)))) return false;
+  if (fence !== undefined && !(isFenceLine(fence.open) && isFenceLine(fence.close) && [fence.indent, ...[fence.blank].flat()].every(text => text === undefined || typeof text === 'string' && !/[^ \t>]/.test(text)))) return false;
   if (code !== undefined && !isCodeForms(code)) return false;
   if (emphasis !== undefined && !isEmphasisForms(emphasis)) return false;
   if (directives !== undefined && !(typeof directives === 'string' && directives.endsWith('\n') && directives.split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line) || INDENT_DIRECTIVE.test(line)))) return false;
   if (comments !== undefined && !(Array.isArray(comments) && comments.every(id => typeof id === 'string' && /^[^\s{}>]+$/.test(id)))) return false;
   if (characters !== undefined && !isWrittenCharacters(characters)) return false;
   if (table !== undefined && !(typeof table.rule === 'string' && (table.bare === undefined || [1, 2, 3].includes(table.bare)) && pipeCells(table.rule, table.bare)?.every(cell => RULE_CELL.test(cell))
-    && (table.pad === undefined || isPad(table.pad)) && (table.tail === undefined || isTail(table.tail)))) return false;
+    && (table.pad === undefined || isPad(table.pad)) && [table.tail, table.indent].every(space => space === undefined || isTail(space)))) return false;
   if (row !== undefined && !(isRecord(row) && (row.bare === undefined || [0, 1, 2, 3].includes(row.bare as number)) && (row.indent === undefined || isTail(row.indent)) && (row.pads === undefined || isRecord(row.pads) && Object.values(row.pads).every(isPad)) && (row.tail === undefined || isTail(row.tail))
-    && (row.count === undefined || typeof row.count === 'number' && Number.isInteger(row.count) && row.count > 0) && (row.past === undefined || typeof row.past === 'string' && !/[\r\n]/.test(row.past)))) return false;
+    && (row.place === undefined || typeof row.place === 'number' && Number.isInteger(row.place) && row.place >= 0) && (row.count === undefined || typeof row.count === 'number' && Number.isInteger(row.count) && row.count > 0) && (row.past === undefined || typeof row.past === 'string' && !/[\r\n]/.test(row.past)))) return false;
   if (above !== null && above !== undefined && !isGap(above) || first !== undefined && !matches(first, /^(?:[\s>#*+\-\d.)[\]xX_]*|\{(\+\+|--)#{1,6} \1\})$/)
-    || joins !== undefined && !(Array.isArray(joins) && joins.every(join => matches(join, /^(?:[ \t]*|\\|`)\n[ \t>]*$|^<br\s*\/?>$/i)))
+    || joins !== undefined && !(Array.isArray(joins) && joins.every(join => matches(join, /^(?:[ \t]*|\\|`)\n[ \t>]*$|^<br\s*\/?>[ \t]*$/i)))
     || after !== undefined && !matches(after, /^(?:(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*(?:#+[ \t]*)?|(?:[ \t]+\{#[^\s{}>]+\})?[ \t]*\n[ \t>]*(?:=+|-+)[ \t]*)$/)) return false;
   return caption === undefined || caption.caption === undefined && isBlockLayout(caption);
 }
@@ -466,12 +480,14 @@ const RULE_CELL = /^[ \t]*(:?)-+(:?)[ \t]*$/;
 /** The lines of a pipe table with cells of `texts`, laid out as `layout`
  *  says, and each row as its own of `rows` does, or undefined where its rule
  *  isn't one of the table's */
-function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: tableBare = 0, tail: ruleTail = '' }: PipeLayout, rows: ReadonlyArray<RowLayout | undefined> = []): string[] | undefined {
+function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: tableBare = 0, tail: ruleTail = '', indent: ruleIndent = '' }: PipeLayout, rows: ReadonlyArray<RowLayout | undefined> = []): string[] | undefined {
   const rules = pipeCells(rule, tableBare);
   if (!rules || texts.some(row => row.length !== rules.length)) return undefined;
   const lines = texts.map((row, r) => {
-    const { count, past, pads, tail = '', bare = tableBare, indent = '' } = rows[r] ?? {};
+    const { count, past, pads, tail = '', bare: own = tableBare, indent = '' } = rows[r] ?? {};
     const shown = count !== undefined && row.slice(count).every(text => !text) ? row.slice(0, count) : row;
+    // An empty cell at an end is none without its |, as one emptied in Word
+    const bare = (shown[0] ? own & NO_START : 0) | (shown[shown.length - 1] ? own & NO_END : 0);
     return indent + (bare & NO_START ? '' : '|') + shown.map((text, c) => {
       let [before, after]: CellPad = text ? [bare & NO_START && c === 0 ? 0 : usual[0], bare & NO_END && c === shown.length - 1 ? 0 : usual[1]] : [usual[0], 0];
       if (wide) {
@@ -486,7 +502,7 @@ function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: t
       return pad(before) + text + (pad(after) || (text.endsWith('\\') ? ' ' : ''));
     }).join('|') + (past === undefined ? '' : '|' + past) + (bare & NO_END ? '' : '|') + tail;
   });
-  return [lines[0], rule + ruleTail, ...lines.slice(1)];
+  return [lines[0], ruleIndent + rule + ruleTail, ...lines.slice(1)];
 }
 
 /** How the pipe table on `source` is laid out, where that isn't as import
@@ -496,7 +512,7 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
   const lines = source.map(line => line.trim()), bares = lines.map(line => (line.startsWith('|') ? 0 : NO_START) | (line.length > 1 && /(?<!\\)\|$/.test(line) ? 0 : NO_END));
   const bare = bares[1];
   const read = lines.map((line, k) => pipeCells(line, bares[k]));
-  if (read.length < 2 || !read.every(row => row !== undefined) || read[1]!.length !== read[0]!.length || !read[1]!.every(cell => RULE_CELL.test(cell)) || /^[ \t]/.test(source[1])) return { rows: [] };
+  if (read.length < 2 || !read.every(row => row !== undefined) || read[1]!.length !== read[0]!.length || !read[1]!.every(cell => RULE_CELL.test(cell))) return { rows: [] };
   const all = [read[0]!, ...(read as string[][]).slice(2)], width = read[0]!.length, tails = source.map(spacesAtEnd);
   const cells = all.map(row => row.slice(0, width));
   const texts = cells.map(row => Array.from(read[0]!, (_, c) => (row[c] ?? '').trim()));
@@ -518,7 +534,8 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
     uses.set(key, (uses.get(key) ?? 0) + 1);
   }));
   const [most] = [...uses].sort(([, a], [, b]) => b - a)[0] ?? ['[1,1]'];
-  const base: PipeLayout = { rule: lines[1], ...bare ? { bare } : {}, ...tails[1] ? { tail: tails[1] } : {} };
+  const [ruleIndent] = /^[ \t]*/.exec(source[1])!;
+  const base: PipeLayout = { rule: lines[1], ...bare ? { bare } : {}, ...tails[1] ? { tail: tails[1] } : {}, ...ruleIndent ? { indent: ruleIndent } : {} };
   let best: { table: PipeLayout; rows: Array<RowLayout | undefined>; others: number } | undefined;
   for (const own of [{}, { wide: true as const }, ...most === '[1,1]' ? [] : [{ pad: JSON.parse(most) as CellPad }]]) {
     const table: PipeLayout = { ...base, ...own };
@@ -537,7 +554,7 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
     if (!best || others < best.others) best = { table, rows, others };
   }
   const { table, rows } = best!;
-  return { ...table.wide || table.pad || bare || table.tail || !/^\|(?: :?---:? \|)+$/.test(table.rule) ? { table } : {}, rows, cells: cells.map(row => row.map(cell => cell.trim())) };
+  return { ...table.wide || table.pad || bare || table.tail || ruleIndent || !/^\|(?: :?---:? \|)+$/.test(table.rule) ? { table } : {}, rows, cells: cells.map(row => row.map(cell => cell.trim())) };
 }
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
@@ -569,6 +586,9 @@ export function layOutPipeTable(markdown: string, layout: PipeLayout = { rule: '
 
 /** Text in a cell of a pipe table, whose | don't end it */
 export const inPipeCell = (text: string): string => keepParagraphEdgeWhitespace(text, true, true).replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|');
+/** `text` of a cell with the spaces after what's before them at its start,
+ *  as &nbsp;, as they are, as only those at the edge need references */
+export const withSpacesPastEdge = (text: string): string => text.replace(/^(&(?!#(?:32|9);)(?:nbsp|#\d+);)((?:&(?:nbsp|#\d+);)*)(?=.)/, (_edge, first: string, rest: string) => first + rest.replace(/&#32;/g, ' ').replace(/&#9;/g, '\t'));
 
 /** The line ends in `runs`, in order: whether each is a line break, or in
  *  code, how many spaces are after it, which are the code's, null in an
@@ -933,10 +953,17 @@ function joinsOf(...args: Parameters<typeof allJoinsOf>): string[] | undefined {
 /** Those, and whether all are as import writes them */
 function allJoinsOf(lines: readonly string[], start: number, end: number, breaks: readonly LineEnd[], prefix: RegExp, standard: string, afterBreak = ''): { joins: string[]; usual: boolean } | undefined {
   if (breaks.length === 0 || breaks.filter(one => typeof one !== 'string').length !== end - start - 1) return undefined;
-  let line = start;
+  let line = start, past = 0;
   const joins = breaks.flatMap(one => {
-    if (typeof one === 'string') return one;
+    if (typeof one === 'string') {
+      // With the spaces after it, which import has as text's
+      const at = lines[line].replace(/(`+)[^`]+\1/g, code => '`'.repeat(code.length)).indexOf(one, past);
+      if (at === -1) return one;
+      past = at + one.length;
+      return one + /^[ \t]*/.exec(lines[line].slice(past))![0];
+    }
     const text = lines[line++];
+    past = 0;
     if (one === null) return [];
     if (typeof one === 'number') {
       const own = prefix.exec(lines[line])![0];
@@ -1062,7 +1089,8 @@ interface BlockSource {
 export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions, labels: links, notes, placeTexts, held, added = new Set(), tabs = false, bodyStart = 0, inNote }: BlockSource): NotedLayout {
   const document: NotedLayout = {};
   readWithDefinitions(links, notes);
-  const labels = [...lines.join('\n').matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!:)/g)].map(match => match[1]);
+  // Not where a line starts with one and a colon, which defines it
+  const labels = [...lines.join('\n').matchAll(/(^[ \t>]*)?\[\^([a-zA-Z0-9_-]+)\](:?)/gm)].flatMap(([, start, label, colon]) => start !== undefined && colon ? [] : [label]);
   const referenced = new Set(labels);
   const placeOf = (name: string, text: string) => {
     if (name[0] === '^' && !referenced.has(name.slice(1))) return text;
@@ -1163,6 +1191,12 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (inOpen[kind] && shown) shown.layout = { ...shown.layout, open: true };
     inOpen[kind] = false;
   };
+  for (let from = 0, to; !inNote && from < tokens.length; from = to + 1) {
+    for (to = from; tokens[to]?.type === 'list_item' || tokens[to]?.listContinuation; to++);
+    // Which have one is told where the item is written (see generateParagraph)
+    const items = tokens.slice(from, to).filter(token => token.type === 'list_item');
+    if (items.some(token => token.blankLineBefore)) for (const token of items) token.layout = { ...token.layout, loose: false };
+  }
   for (const [k, token] of tokens.entries()) {
     const range = token.sourceRange;
     let start = range ? lineAt(range[0]) : -1;
@@ -1335,6 +1369,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (inNote && token === tokens[0]) {
       if (start > 0) {
         layout.above = lines.slice(0, start).map(line => line + '\n').join('');
+        if (lines[0].trim() && inNote.label !== ' ') layout.label = inNote.label;
         hold(0, start);
       }
       else {
@@ -1547,6 +1582,8 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (token.html) {
       const html = htmlLayoutOf(token.html.source, token.html.indent);
       if (html) layout.html = html;
+      // Each its place, where they aren't all alike
+      if (html && (html.rows.length > 1 || html.gaps.length > 1) && html.of.length === token.rows?.length) token.rows.forEach((row, r) => { row.layout = { ...row.layout, row: { place: r } }; });
       const written = cellHtmlOf(token.html.source), formatted = cellHtmlOf(token.html.formatted);
       token.rows?.forEach((row, r) => row.cells.forEach((cell, c) => {
         const own = written?.[r]?.[c], now = formatted?.[r]?.[c];
@@ -1554,9 +1591,12 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       }));
       if (tableIndent.endsWith(token.html.indent)) tableIndent = tableIndent.slice(0, tableIndent.length - token.html.indent.length);
     }
+    const pipes = token.type === 'table' && token.sourceFormat === 'pipe' ? lines.slice(start, start + (token.rows?.length ?? 0) + 1) : undefined;
+    // What they all have, as a line can have less than the first
+    for (const line of pipes ?? []) while (!line.startsWith(tableIndent)) tableIndent = tableIndent.slice(0, -1);
     if (tableIndent) layout.first = tableIndent;
-    if (token.type === 'table' && token.sourceFormat === 'pipe') {
-      const rows = lines.slice(start, start + (token.rows?.length ?? 0) + 1).map(line => line.startsWith(tableIndent) ? line.slice(tableIndent.length) : line);
+    if (pipes) {
+      const rows = pipes.map(line => line.slice(tableIndent.length));
       const table = pipeLayoutOf(rows);
       if (table.table) layout.table = table.table;
       if (table.cells) noteRows(table.cells, table.rows);

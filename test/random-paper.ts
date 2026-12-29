@@ -16,7 +16,7 @@ const nested = fc.tuple(word, word, word, pick(['**', '*'], ['*', '**'], ['__', 
   .map(([a, b, c, [outer, inner]]) => outer + a + ' ' + inner + b + inner + ' ' + c + outer);
 const EDGES = [['*', '*'], ['**', '**'], ['~~', '~~'], ['==', '=='], ['<u>', '</u>'], ['<sup>', '</sup>'], ['{++', '++}'], ['[', '](https://e.com/a)']];
 const stacked = fc.tuple(word, fc.shuffledSubarray(EDGES, { minLength: 2, maxLength: 2 })).map(([text, edges]) => edges.reduce((inside, [open, close]) => open + inside + close, text));
-const link = fc.tuple(words, pick('(https://e.com/a)', '(<https://e.com/a>)', '(https://e.com/a "Title")', "(https://e.com/a 'Title')", '[ref]', '[Ref]'))
+const link = fc.tuple(words, pick('(https://e.com/a)', '()', '(<https://e.com/a>)', '(https://e.com/a "Title")', "(https://e.com/a 'Title')", '[ref]', '[Ref]'))
   .map(([text, tail]) => '[' + text + ']' + tail);
 const code = fc.oneof(words.map(text => '`' + text + '`'), pick('`` a`b ``', '`a  b`', '`*a*`', '`$x`'));
 const math = pick('$x$', '$x_1 = 2$', '$\\frac{a}{b}$', '$\\alpha$', '$y$', '$\\dfrac{a}{b}$', '$x  =  1$');
@@ -86,14 +86,16 @@ const cell = fc.oneof({ weight: 5, arbitrary: words }, emphasis, code, math, cit
 const rule = pick('---', ':---', '---:', ':-:', '-----');
 const table = fc.integer({ min: 1, max: 3 }).chain(width => fc.record({
   header: fc.array(plain, { minLength: width, maxLength: width }), rules: fc.array(rule, { minLength: width, maxLength: width }), rows: fc.array(fc.array(cell, { minLength: width, maxLength: width }), { maxLength: 3 }),
-  form: often('spaced', 'compact', 'aligned', 'tight'), caption: often('', '\n\n: A caption', '\n\n: Of *rates*', '\n\nTable: Of rates'), lastRow: often('', 'Note: x', '| x', 'x |', '  | x |'),
-})).map(({ header, rules, rows, form, caption, lastRow }) => {
+  form: often('spaced', 'compact', 'aligned', 'tight'), caption: often('', '\n\n: A caption', '\n\n: Of *rates*', '\n\nTable: Of rates'), lastRow: often('', 'Note: x', '| x', 'x |', '  | x |'), uneven: fc.option(pick(0, 1, 2), { nil: undefined, freq: 8 }), bare: fc.boolean(),
+})).map(({ header, rules, rows, form, caption, lastRow, uneven, bare }) => {
   const all = [header, ...rows], widths = header.map((_, c) => Math.max(3, ...all.map(row => row[c].length)));
   const row = (cells: string[]) => form === 'aligned' ? '| ' + cells.map((text, c) => text.padEnd(widths[c])).join(' | ') + ' |'
     : form === 'tight' ? '|' + cells.join('|') + '|' : cells.map(text => '|' + (text ? ' ' + text + ' ' : ' ')).join('') + '|';
   const tail = form === 'spaced' && rows.length === 2 ? '  ' : '';
   const under = form === 'aligned' ? '| ' + rules.map((_, c) => '-'.repeat(widths[c])).join(' | ') + ' |' : form === 'spaced' ? '| ' + rules.join(' | ') + ' |' : '|' + rules.join('|') + '|';
-  return [row(header), under, ...rows.map(row), ...lastRow ? [lastRow] : []].join(tail + '\n') + caption;
+  // Without its outer |, where it still reads as a table, and a line of it indented
+  const open = (line: string) => bare && header.length > 1 && form === 'tight' ? line.slice(line[1] === '|' ? 0 : 1, line.endsWith('||') || line.endsWith('\\||') ? undefined : -1) : line;
+  return [row(header), under, ...rows.map(row), ...lastRow ? [lastRow] : []].map((line, k) => (k === uneven ? ' ' : '') + open(line)).join(tail + '\n') + caption;
 });
 const htmlTable = fc.tuple(fc.array(fc.array(fc.oneof(words, pick('<b>a</b>', '1.25', 'a &amp; b')), { minLength: 2, maxLength: 2 }), { minLength: 1, maxLength: 3 }), pick(['', '', ''], ['  ', '    ', ''], ['  ', '    ', '\n      ']), pick('', ' class="t"'))
   .map(([rows, [tr, td, inside], attributes]) => '<table' + attributes + '>\n' + rows.map(row => tr + '<tr>' + (td ? '\n' : '') + row.map(text => td + '<td>' + (inside || '') + text + (inside ? '\n' + td : '') + '</td>' + (td ? '\n' : '')).join('')
@@ -122,7 +124,7 @@ const adjoins = (above: string, below: string): boolean => above === 'heading' &
 export const randomPaper: fc.Arbitrary<string> = fc.record({
   frontmatter: often('', '---\n# A draft\n---\n\n', '---\ntitle: A paper\nauthor: Ann\n---\n\n', '---\ntitle:\n  - One\n  - Two\ntitle-font: [Georgia, Arial]\n---\n\n', '---\nstyles:\n  note:\n    font-style: italic\n\nkeywords: [a, b]\n---\n\n', '---\ntitle: "A: paper"\n# note\nfont: Georgia\n\n---\n'),
   blocks: fc.array(fc.tuple(block, often('\n\n', '\n\n\n', '\n')), { minLength: 1, maxLength: 7 }),
-  note: fc.option(fc.tuple(plain, pick('end', 'below'), often('', '\n\n    More.', '\n\n    - a\n    - b', '\n\n    > A quote', '\n\n        code', '\n    ===', '\n\n    ## A ##', '\n\n    A\n    ---'), often(' ', '', '\t')), { nil: undefined, freq: 3 }),
+  note: fc.option(fc.tuple(fc.oneof({ weight: 6, arbitrary: plain }, pick('[loc]: https://e.com/n\n    See [loc].', '- a\n    - b', '> q\n    > r', '**a**\n    b')), pick('end', 'below'), often('', '\n\n    More.', '\n\n    - a\n    - b', '\n\n    > A quote', '\n\n        code', '\n    ===', '\n\n    ## A ##', '\n\n    A\n    ---'), often(' ', '', '\t', '\n    ', '\n        ')), { nil: undefined, freq: 3 }),
   range: fc.option(fc.tuple(words, pick('below', 'end'), pick('1', 'ann')), { nil: undefined, freq: 5 }), figure: fc.option(pick('![A *figure*](a.png){#fig-a}', '![](a.png){#fig-a}', '| a |\n|---|\n| b |\n\n: A table {#tbl-a}'), { nil: undefined, freq: 6 }),
   end: often('\n', '', '\n\n'),
 }).map(({ frontmatter, blocks, note, range, figure, end }) => {
@@ -133,9 +135,9 @@ export const randomPaper: fc.Arbitrary<string> = fc.record({
   blocks.forEach(([[kind, text], gap], k) => {
     if (k > 0) paper += gap === '\n' && !adjoins(blocks[k - 1][0][0], kind) ? '\n\n' : gap;
     paper += text;
-    if (k === 0 && note && kind === 'text') paper += '[^1]' + (note[1] === 'below' ? '\n\n[^1]:' + note[3] + note[0] + note[2] : '');
+    if (k === 0 && note && kind === 'text') paper += '[^1]' + (note[1] === 'below' ? '\n\n[^1]:' + note[3] + note[0] + (note[0][0] === '-' && note[2] === '\n    ===' ? '' : note[2]) : '');
   });
-  const noted = note && blocks[0][0][0] === 'text' && note[1] === 'end' ? '\n\n[^1]:' + note[3] + note[0] + note[2] : '';
+  const noted = note && blocks[0][0][0] === 'text' && note[1] === 'end' ? '\n\n[^1]:' + note[3] + note[0] + (note[0][0] === '-' && note[2] === '\n    ===' ? '' : note[2]) : '';
   const last = (range && note ? '\n\n[^2]: Another note.' : '') + (range?.[1] === 'end' ? '\n\n{#' + range[2] + '>>A comment<<}' : '');
   return frontmatter + paper + noted + last + (/\[[Rr]ef\]/.test(paper + noted) ? '\n\n[ref]: https://e.com/ref' : '') + end;
 });

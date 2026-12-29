@@ -77,7 +77,9 @@ function groupsOf(markdown: string, again: Span[] = []): Group[] {
     }
     const kind = TYPES[token.type.replace(/_(?:open|close)$/, '')];
     if (kind) {
-      if (token.nesting === 1) start(kind, kind === 'link' ? '[' : kind === 'highlight' ? '==' : token.markup, at);
+      // Import has a link that goes nowhere as text, with marks at its ends
+      if (kind === 'link' && token.nesting === 1 && !token.attrGet('href')) open.push({ kind, span: { form: '[', opener: at } });
+      else if (token.nesting === 1) start(kind, kind === 'link' ? '[' : kind === 'highlight' ? '==' : token.markup, at);
       else end(kind, at);
       return;
     }
@@ -193,13 +195,14 @@ export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmp
   let count = 0;
   const writeAgain = emphasisAgainWriter(paper);
   const write = (markdown: string): string => {
-    if (papers.size === 0 && !usual.italic && !usual.bold || !holdsEmphasis(markdown)) return markdown;
+    // Import writes tags where it has other emphasis beside, as in *a*<b>b</b>
+    if (papers.size === 0 && !usual.italic && !usual.bold && !/<(?:b|i|del)>/.test(markdown) || !holdsEmphasis(markdown)) return markdown;
     const changes: Array<Array<[number, number, string]>> = [];
     for (const group of groupsOf(markdown)) {
       const own = papers.get(count++);
       // A cross-reference would go on in an _ after it
       const apart = REFERENCE_AT_END.test(markdown.slice(Math.max(group.opener[1], group.closer[0] - 3), group.closer[0]));
-      const forms = (own ?? (group.forms.some(form => form[0] === '<' && !OWN.has(kindOf(form))) ? group.forms : usualForms(group.forms, usual))).map(form => apart ? form.replaceAll('_', '*') : form);
+      const forms = (own ?? usualForms(group.forms, usual)).map(form => apart ? form.replaceAll('_', '*') : form);
       const kinds = (of: string[]) => of.map(kindOf).sort().join();
       if (forms.join() === group.forms.join() || kinds(forms) !== kinds(group.forms)) continue;
       const edges = forms.map((form): [string, string] => OWN.has(kindOf(form)) ? group.edges[group.forms.findIndex(one => kindOf(one) === kindOf(form))]

@@ -1,6 +1,7 @@
 // What export reads a paragraph's Markdown as, to compare two ways to write
 // it. It holds what the paper says, not how it's written: \* reads as * does
 // where that starts no emphasis, and {++a++}{++b++} as {++ab++}.
+import { normalizeReference } from './markdown/text';
 import type { Token } from './markdown';
 import { citationTextParser, HTML_FORMAT_OPENER_RE, HTML_FORMAT_TAG_RE } from './md-to-docx-parse';
 import { PAGE_BREAK } from './inline-syntax';
@@ -31,6 +32,9 @@ export function readWithDefinitions(labels: Iterable<string>, noteLabels?: Reado
   if (!known) REFERENCES.set(labels, references);
   hasReferences = !labels[Symbol.iterator]().next().done;
 }
+
+/** Whether the paper has a definition of links by `label` */
+export const isReference = (label: string): boolean => Object.hasOwn(references, normalizeReference(label));
 
 /** `tokens` with each highlight in braces that has no comment on it, as
  *  {==a==}, as one without, ==a==, which says the same */

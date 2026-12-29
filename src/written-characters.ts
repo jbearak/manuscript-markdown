@@ -35,6 +35,8 @@ const ESCAPE_OR_REFERENCE_AT = /\\([!-/:-@[-`{-~])|&(?:#[xX][a-fA-F0-9]{1,6}|#[0
 const CODE_OR_MATH_AT = /(`+)(?!`)[^]*?(?<!`)\1(?!`)|(\${1,2})(?!\$)(?:\\[^]|[^$\\])+\2/y;
 
 const RANGE_MARKER_AT = /\{[#/][^\s{}>]+\}/y;
+// See referenceByText in link-forms.ts
+const NAMED_LABEL_AT = /\[(?:[^[\]\\\f]|\\[^])*(\f{1,2})\]/y;
 const PLACEHOLDER_AT = /\{[\uE209\uE220-\uE27E]+\}/y;
 
 /** Where the delimiters of emphasis and the line breaks are in `markdown`,
@@ -52,6 +54,7 @@ export function delimitersIn(markdown: string): Map<number, number> {
  *  a backslash as it is, and of emphasis's `delimiters`. `isVerbatim` says
  *  whether text that could be some is. */
 export function* charactersOf(markdown: string, isVerbatim: (text: string) => boolean, delimiters?: ReadonlyMap<number, number>): Generator<Character> {
+  const named = markdown.includes('\f');
   for (let at = 0; at < markdown.length; at++) {
     const delimiter = delimiters?.get(at);
     if (delimiter !== undefined) {
@@ -80,6 +83,16 @@ export function* charactersOf(markdown: string, isVerbatim: (text: string) => bo
       RANGE_MARKER_AT.lastIndex = at;
       if (RANGE_MARKER_AT.test(markdown)) {
         at = RANGE_MARKER_AT.lastIndex - 1;
+        continue;
+      }
+    }
+    // The label import has after a link its text names, till all is written
+    if (c === '[' && named) {
+      NAMED_LABEL_AT.lastIndex = at;
+      const label = NAMED_LABEL_AT.exec(markdown);
+      if (label) {
+        if (label[1].length > 1) yield { at, written: c, character: c, rest: '' };
+        at = NAMED_LABEL_AT.lastIndex - label[1].length;
         continue;
       }
     }
@@ -119,7 +132,7 @@ export function writtenCharacters(texts: readonly string[]): WrittenCharacters |
   const found = new Map<string, [string, string, number[]]>();
   const seen = new Map<string, number>();
   for (const text of texts) {
-    if (!/[\\&*_~]|<\/?[a-z]/i.test(text)) {
+    if (!/[\\&*_~$`]|<\/?[a-z]/i.test(text)) {
       for (const c of text.replace(/\{[#/][^\s{}>]+\}/g, '')) seen.set(c, (seen.get(c) ?? 0) + 1);
       continue;
     }

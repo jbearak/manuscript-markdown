@@ -1551,3 +1551,133 @@ a\n\n<!-- c -->\n>\n> b\n
 <!-- landscape -->\n>\n> b\n<!-- /landscape -->
 <!-- style: note -->\n>\n> b\n<!-- /style -->
 - a\n\n  <!-- c -->\n\n  >\n  > b
+
+#: Links that go nowhere
+See [Smith]() for more.
+[Smith]()
+[a *b* c]() and [d]( ) and [e](<>)
+[Smith]( "Title") x
+- fix (By [monholm]())
+- [string]() - the
+| a |\n|---|\n| [b]() |
+**x [a]() y**
+[a]()[b]()
+[`a`]() b
+[a\nb]() c
+[a ==b==]() {++c++}
+# [A]()
+> [a]() b
+A[^n]\n\n[^n]: See [it]().
+![a]() b
+[![a](a.png)]() b
+
+#: Tables of uneven lines, and notes that start with code or a link's definition
+[a] [b]\n\n[a]: /one\n[b]: /two
+[a][^1] b\n\n[a]: /one\n\n[^1]: N.
+[a][@smith2020] b\n\n[a]: /one
+a|b\n-|-\nc|d
+a|b\n -|-
+ a|b\n-|-
+ a|b\n -|-\n  c|d
+| a |\n  |---|\n | b |
+- x\n\n  | a |\n   |---|\n  | b |
+x[^n]\n\n[^n]:\n        *x*
+x[^n]\n\n[^n]:\n        a\n          b\n\n    Text.
+x[^n]\n\n[^n]:\n    ```r\n    a\n    ```
+x[^n]\n\n[^n]: Text:\n    ```r\n    a\n    ```\n    More.
+x[^n]\n\n[^n]: Text.\n\n        code\n\n\n    More.
+x[^n]\n\n[^n]: [a]: /u\n    [a]
+x[^n]\n\n[^n]: See [a].\n\n    [a]: /u
+x[^n] [a]\n\n[^n]: See [a].\n\n    [a]: /u\n\n[a]: /v
+~~~\nx\n~~~
+
+#: Characters beside links their text names, emphasis in headers, spaces after a <br>, and lists
+See [r] and \[sic].\n\n[r]: https://e.com/0\n
+[r] [y] \[x]\n\n[r]: https://e.com/0\n
+![r] and \[x]\n\n[r]: a.png\n
+[r][] and \[x] [y]\n\n[r]: https://e.com/0\n
+[a \[b\]] and \[x] [y]\n\n[a \[b\]]: https://e.com/0\n
+[a_b] and x\_y z_w\n\n[a_b]: https://e.com/0\n
+See https://e.com/a-b \- c - d
+See https://e.com/a_b x\_y z_w
+See <https://e.com/a_b> x\_y z_w \[a]
+See [t](https://e.com/a_b) x\_y z_w \[a]
+See [t][r] x\_y z_w \[a]\n\n[r]: https://e.com/a_b\n
+See ![t](a_b.png) x\_y z_w \[a]
+See ![t][r] x\_y z_w \[a]\n\n[r]: a_b.png\n
+See [@smith2020] x\_y z_w \[a] and [@smith2020, p. 3-4] \- a
+{==a==}{>>x<<} b \= c \{d\} {++e++} \+ f + g
+a[^1] \[x] [y] \^ z ^ w\n\n[^1]: a [b] \[c]\n
+A[^n]\n\n[^n]: See [r] and \[sic].\n\n[r]: https://e.com/0\n
+| [r] \[x] |\n|---|\n| [r] \[y] |\n\n[r]: https://e.com/0\n
+- [r] \[x]\n\n[r]: https://e.com/0\n
+**a@b.org** a\@b.org c@d
+<a@b.org> a\@b.org c@d
+| *$p$ value* | b |\n|---|---|\n| c | d |
+| Total **$n$** | b |\n|---|---|\n| c | d |
+| *a [@smith2020]* | b |\n|---|---|\n| c | d |
+| Effect *of $x$ on $y$* | b |\n|---|---|\n| c | d |
+| **$x$** | **a $y$** |\n|---|---|\n| **$x$** | **a $y$** |
+| *$x$* | ***a $y$*** |\n|---|---|\n| c | d |
+| ~~$x$~~ | ~~a $y$~~ |\n|---|---|\n| c | d |
+| *a*[^1] | **b[^1]** |\n|---|---|\n| c | d |\n\n[^1]: n
+| ![a](a.png) | *![a](a.png)* |\n|---|---|\n| c | d |
++-------------+-----+\n| *$p$ value* | b   |\n+=============+=====+\n| c           | d   |\n+-------------+-----+
++-------------+-----+\n| **$p$**     | b   |\n+=============+=====+\n| c           | d   |\n+-------------+-----+
+<table>\n<tr><th><i>$p$ value</i></th><th>b</th></tr>\n<tr><td>c</td><td>d</td></tr>\n</table>
+<table>\n<tr><th><b>$p$</b></th><th>b <i>$c$</i></th></tr>\n<tr><td>c</td><td>d</td></tr>\n</table>
+one<br> two\n
+one<br/> two
+- a<br>  b
+a<br>\n b
+a<br>\nb
+a<br> *b*
+a <br> b
+a<br />⇥b
+| a<br> b |\n|---|\n| c<br> d |
+# a<br> b
+A[^n]\n\n[^n]: a<br> b
+**a<br> b**
+a<br> $x$
+a<br> `x`
+a<br> [b](https://e.com)
+a<br> [@smith2020]
+a<br>&#32;b<br> c
+a<br><br> b<br>\n<br>\n c
+a `<br>` b<br> c
+> a<br> b\n> c<br>\n> d
+a<br> b\\\nc<br>  \nd
+a ![x\ny](a.png)<br>\n b
+1. a\n\n2. b\n\n3. c\n
+- a\n- b\n\n- c\n- d\n
+- a\n\n- b\n- c\n\n- d\n\nText\n\n- e\n- f\n
+- a\n\n  - b\n  - c\n\n- d\n\n  - e\n\n  - f
+- a\n- b\n\n1. c\n2. d\n
+- a\n\n* b\n\n* c\n
+- a\n\n<!-- -->\n\n- b\n\n- c
+- a\n\n\n- b\n- c
+> - a\n>\n> - b\n> - c
+- a\n\n  text\n\n- b\n- c
+*N***x**
+**a**_b_
+*a*<b>b</b>
+**a***b*
+*a*~~b~~**c**
+a**b**c *d*e
+**a**<i>b</i> *c*
+__a__*b*
+x ***a** b*
+*a*__b__ c
+<b>a</b> <i>b</i> c
+
+#: A note before a colon, and cells that start with a no-break space
+Text[^1]: k\n\n[^1]: Note.\n
+- [^1]: k\n\n[^1]: Note.\n
+> [^1]: k\n\n[^1]: Note.\n
+| $x$ | \$5 |\n|---|---|\n| `a` | \`b |
+| &nbsp;&#32;a |\n|---|\n| &nbsp; b |
+| &nbsp; a |\n|---|\n| &nbsp;&nbsp; b |\n| &nbsp;&nbsp;c |\n| &emsp; d |
++-----------+\n| &nbsp; a  |\n+===========+\n| b         |\n+-----------+
+<b>t</b> ({++in++}{#1}rr{/1} {==h==}{>>note<<}\n\n{#1>>rc<<}
+{==h==}{>>note<<} {#1}rr{/1} <b>t</b> \- a\n\n{#1>>rc<<}
+**b[^1]** c **d[^1]** e\n\n[^1]: n

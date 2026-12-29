@@ -147,7 +147,7 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, fontKeyChangesNothing, ty
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { showsInEmphasis } from './nested-emphasis';
-import { type BlockLayout, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
+import { type BlockLayout, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
@@ -1733,11 +1733,13 @@ function edgeMark(runs: readonly MdRun[], at: number, state: DocxGenState): stri
   const run = runs[at];
   if (!state.layouts || run.type !== 'citation' && run.type !== 'footnote_ref' && run.type !== 'image' && (run.type !== 'math' || run.display)) return '';
   const { emphasisAround = run } = run;
-  const alone = EMPHASES.filter(style => emphasisAround[style] && (run.type === 'image' || ![runs[at - 1], runs[at + 1]].some(beside => beside?.type === 'text' && beside[style])));
+  // Not the bold of a header's cells, which the paper has none of
+  const isIn = (beside: MdRun | undefined, style: typeof EMPHASES[number]) => beside?.type === 'text' && beside[style] && !(style === 'bold' && beside.boldInHeader === false);
+  const alone = EMPHASES.filter(style => emphasisAround[style] && (run.type === 'image' || ![runs[at - 1], runs[at + 1]].some(beside => isIn(beside, style))));
   if (alone.length > 0) return markXml(aloneMarkName(alone, state.layouts.marks++), state);
   if (run.type === 'image') return '';
   for (const style of ['bold', 'italic', 'strikethrough'] as const) {
-    const textOf = (beside: MdRun | undefined) => beside?.type === 'text' && beside[style] ? beside.text : undefined;
+    const textOf = (beside: MdRun | undefined) => isIn(beside, style) ? beside!.text : undefined;
     const before = textOf(runs[at - 1]), after = textOf(runs[at + 1]);
     if ((before !== undefined || after !== undefined) && showsInEmphasis(run.type, before, after) !== !!run[style]) return markXml(edgeMarkName(!!run[style], state.layouts.marks++), state);
   }
@@ -1748,8 +1750,20 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
   markCitationSpaces(inputRuns);
   let xml = '';
   let beside = -1, besideFrom = 0;
+  // After the text of a link that goes nowhere, which Word has no link for
+  let nowhere: { end: number; tail: string } | undefined;
+  const endNowhere = () => {
+    if (nowhere) xml += writtenMark(JSON.stringify(['', ']' + nowhere.tail, '']), state, strayMarkName);
+    nowhere = undefined;
+  };
   for (let ri = 0; ri < inputRuns.length; ri++) {
     const run = inputRuns[ri];
+    if (ri === nowhere?.end) endNowhere();
+    if (run.href === '' && run.linkStart && run.linkTail && isEmptyTarget(run.linkTail)) {
+      nowhere = { end: ri + 1, tail: run.linkTail };
+      while (inputRuns[nowhere.end]?.href === '' && !inputRuns[nowhere.end].linkStart) nowhere.end++;
+      xml += writtenMark(JSON.stringify(['', '[', '']), state, strayMarkName);
+    }
     const nextRun = inputRuns[ri + 1];
     // The one before it, past the comments between them, looked for from
     // there, and not from here again for each comment
@@ -2053,6 +2067,7 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += imageRunXml(run, state, options);
     }
   }
+  endNowhere();
   return xml;
 }
 
@@ -3588,7 +3603,7 @@ function markedTable(token: MdToken, state: DocxGenState, ...rest: [MdToDocxOpti
 /** A header cell's run in bold, noting where the paper has it so, and a tracked change's or a comment's range
  *  in it, whose text import reads without the bold too */
 function boldHeaderRun(run: MdRun): MdRun {
-  if (run.type === 'text') return { ...run, bold: true, ...run.bold ? { boldInHeader: true } : {} };
+  if (run.type === 'text') return { ...run, bold: true, boldInHeader: !!run.bold };
   if (run.type !== 'critic_add' && run.type !== 'critic_del' && run.type !== 'critic_sub' && run.type !== 'critic_highlight') return run;
   return {
     ...run, bold: true,
@@ -4888,6 +4903,7 @@ export function generateDocumentXml(tokens: MdToken[], state: DocxGenState, opti
       const besideList = !!token.listStart && !token.listDirective && prevToken?.type === 'list_item' && (prevToken.level ?? 1) >= level
         && (level === 1 || !token.ordered && besideOrdered === false);
       const blankLine = !!token.blankLineBefore && !!prevToken && prevToken.type !== 'blockquote' && !besideList;
+      if (token.layout?.loose !== undefined) token.layout.loose = blankLine;
       if (state.listByStyle) {
         readParaId = generateParaId(state);
         state.listItemsRead.push({ paraId: readParaId, blankLine, ...(token.indentOverride ? { indentOverride: token.indentOverride } : {}), ...(token.listDirective ? { listDirective: token.listDirective } : {}) });

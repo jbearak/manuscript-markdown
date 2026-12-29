@@ -103,7 +103,7 @@ describe('a paper that doesn\'t come back as it was yet', () => {
   it.each([
     ['a definition of a link to a data: URL', 'See [a][b].\n\n[b]: data:image/png;base64,AAAA'],
     ['the spaces before a cell\'s text in a grid table', '+-----+\n|  a  |\n+=====+\n| b   |\n+-----+'],
-    ['a link that goes nowhere', 'See [Smith]().'],
+    ['a link that goes nowhere in emphasis', 'See **[Smith]()**.'],
     ['a comment on no text, in some', 'a {#1>>c<<} b'],
     ['an equation of its own line in a heading', '# A $$x$$'],
     ['a \\ before the < of a URL in < and >', 'x \\<https://e.com>'],
@@ -113,7 +113,7 @@ describe('a paper that doesn\'t come back as it was yet', () => {
     ['a line of an HTML block of a picture', '<img src="a.png"/>\n</details>'],
     ['a script in emphasis next to one that isn\'t', '_e_<sup>_i_ t</sup>'],
     ['a tracked blank line apart from the changes beside it', '{++a++}{++\n\n++}{++b++}'],
-    ['a line end after a \<br> after a picture over two lines', 'a ![x\ny](a.png)<br>\n b'],
+    ['an e-mail address with a space between it and the <br> before it', 'a<br> a@b.org'],
     ['#s before a heading\'s label', '### a ## {#x}'],
   ])('%s', async (_name, paper) => {
     expect(await back(await toWord(paper))).not.toBe(paper);
@@ -204,6 +204,18 @@ describe('an edit in Word changes only what was edited', () => {
       .toBe(paper.replace('A b.', 'A b.[^2]{==new==}{>>@Bob | Hm<<}').replace('[^x]: Two.', '[^2]: New note.\n\n[^x]: Two.'));
   });
 
+  it.each([
+    ['whose text is after the paragraph', 'Text {#1}rates{/1} more {==a b==}{>>One<<}.\n\n{#1>>Gone<<}\n\nTwo.\n', 'Text rates more {==a b==}{>>One<<}.\n\nTwo.\n'],
+    ['whose text is over another\'s', 'Text {#a}rates{/a} more {#b}of{/b}.\n\n{#a>>Gone<<}\n{#b>>Kept<<}\n\nTwo.\n', 'Text rates more {#b}of{/b}.\n\n{#b>>Kept<<}\n\nTwo.\n'],
+  ])('a comment deleted, %s', async (_name, before, after) => {
+    // The first, after which Word numbers the others again
+    const zip = await JSZip.loadAsync(await toWord(before)), again = (xml: string) => xml.replace(/(<w:comment\w* w:id=")(\d+)/g, (_all, start: string, id: string) => start + (Number(id) - 1));
+    const change = async (path: string, gone: RegExp) => { zip.file(path, again((await zip.file(path)!.async('string')).replace(gone, ''))); };
+    await change('word/comments.xml', /<w:comment w:id="0".*?<\/w:comment>/s);
+    await change('word/document.xml', /<w:commentRange(?:Start|End) w:id="0"\/>|<w:r><w:rPr><w:rStyle w:val="CommentReference"\/><\/w:rPr><w:commentReference w:id="0"\/><\/w:r>/g);
+    expect(await back(await zip.generateAsync({ type: 'uint8array' }))).toBe(after);
+  });
+
   // Its mark is then before what came after it, which it says nothing of
   it.each([
     ['text', 'a $\\dfrac{a}{b}$ b', 'a  b'],
@@ -265,6 +277,17 @@ describe('an edit in Word changes only what was edited', () => {
     ['text typed in an item of only code', '-     x <- 1\n- b\n', blocks => { blocks[0] = blocks[0].replace('</w:p>', run('typed') + '</w:p>'); }, '- typed\n\n      x <- 1\n- b\n'],
     ['the paragraph with a note\'s reference deleted', 'A[^n] b.\n\nGone[^m].\n\n[^n]: Note.\n[^m]: M.\n\nC.\n', remove(1), 'A[^n] b.\n\n[^n]: Note.\n\nC.\n'],
     ['the paragraph before a note\'s definition deleted', 'A[^n] b.\n\nGone.\n\n[^n]: Note.\n\nC.\n', remove(1), 'A[^n] b.\n\n[^n]: Note.\n\nC.\n'],
+    ['the space between two reference links deleted', '[a] [b]\n\n[a]: /one\n[b]: /two\n', blocks => { blocks[0] = blocks[0].replace(/<w:r><w:t xml:space="preserve"> <\/w:t><\/w:r>/, ''); }, '[a][][b]\n\n[a]: /one\n[b]: /two\n'],
+    ['the first cell of a row with no outer | emptied', 'a|b\n-|-\nc|d\n', rows(own => { own[1] = own[1].replace(/<w:r><w:t>c<\/w:t><\/w:r>/, ''); }), 'a|b\n-|-\n||d\n'],
+    ['the last cell of a header with no outer | emptied', 'a|b\n-|-\nc|d\n', rows(own => { own[0] = own[0].replace(/<w:t>b<\/w:t>/, ''); }), 'a||\n-|-\nc|d\n'],
+    ['the end of a link that goes nowhere deleted', 'See [Ann *Smith*]() for more.\n', blocks => { blocks[0] = blocks[0].replace(/<w:r><w:rPr><w:i\/><\/w:rPr>.*(?=<\/w:p>)/s, ''); }, 'See Ann\n'],
+    ['a word in one changed', 'See [Smith]() for more.\n', blocks => { blocks[0] = blocks[0].replace('Smith', 'Jones'); }, 'See [Jones]() for more.\n'],
+    ['an item added to a list with blank lines between', '1. a\n\n2. b\n\n3. c\n', addAfter(0, 'new'), '1. a\n\n2. new\n\n3. b\n\n4. c\n'],
+    ['the first item of one with some deleted', '- a\n- b\n\n- c\n- d\n', remove(0), '- b\n\n- c\n- d\n'],
+    ['an item added to one with some', '- a\n- b\n\n- c\n- d\n', addAfter(0, 'new'), '- a\n- new\n- b\n\n- c\n- d\n'],
+    ['a row added to an HTML table', '<table>\n  <tr><td>a</td></tr>\n  <tr><td>b</td></tr>\n</table>\n', rows(own => own.splice(1, 0, copyOf(own[0], 'new'))), '<table>\n  <tr><td>a</td></tr>\n  <tr><td>new</td></tr>\n  <tr><td>b</td></tr>\n</table>\n'],
+    ['the first row under an HTML table\'s header deleted', '<table>\n<thead>\n<tr><th>h</th></tr>\n</thead>\n<tbody>\n  <tr class="x"><td>a</td></tr>\n  <tr><td>b</td></tr>\n</tbody>\n</table>\n', rows(own => own.splice(1, 1)), '<table>\n<thead>\n<tr><th>h</th></tr>\n</thead>\n<tbody>\n  <tr><td>b</td></tr>\n</tbody>\n</table>\n'],
+    ['the paper\'s first paragraph, with its note, deleted', 'A[^1].\n\n[^1]: One.\n\nC.\n', remove(0), 'C.\n'],
     ['a quote swapped with text', 'One.\n\n>a\n>b\n\nTwo.\n', blocks => { blocks.splice(4, 0, ...blocks.splice(0, 1)); }, '>a\n>b\n\nOne.\n\nTwo.\n'],
   ])('%s', async (_name, before, edit, after) => {
     expect(await back(await editedBlocks(await toWord(before), edit))).toBe(after);
@@ -334,6 +357,7 @@ describe('how a Word file says a paper is laid out', () => {
     ['of no emphasis', '{&quot;blocks&quot;:[],&quot;emphasis&quot;:null}'],
     ['of another bullet', '{&quot;blocks&quot;:[],&quot;bullet&quot;:&quot;Injected&quot;}'],
     ['of a row of no cells', '{&quot;blocks&quot;:[{&quot;row&quot;:null}]}'],
+    ['of a fence of two indents', '{&quot;blocks&quot;:[{&quot;fence&quot;:{&quot;indent&quot;:[&quot; &quot;,&quot; &quot;]}}]}'],
     ['of a table of no rule', '{&quot;blocks&quot;:[{&quot;table&quot;:{}}]}'],
   ])('is left out where it\'s %s', async (_name, json) => {
     const came = await back(await edited(await toWord(paper), xml => xml.replace(LAYOUT, (_all, open: string, _json, close: string) => open + json + close), 'docProps/custom.xml'));

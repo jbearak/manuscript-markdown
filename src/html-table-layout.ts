@@ -103,22 +103,36 @@ const readsAlike = (a: string, b: string): boolean => a === b || shownBy(extract
 /** A table as import writes it, `usual`, laid out as the paper's, or
  *  undefined where that would be another table. `cells` has each of its
  *  cells' paragraphs, and its HTML in the paper and as export wrote it,
- *  where it has a mark of them. */
-export function layOutHtmlTable(usual: string, cells: readonly (readonly { paragraphs: readonly string[]; written?: readonly [string, string] }[])[], layout: HtmlLayout): string | undefined {
-  const count = layout.of.length, shape = (k: number) => layout.rows[layout.of[k]].length - 1;
-  // The rows the table had, from its start and from its end, and those new
-  // between them, each as the one before it
-  let start = 0, end = 0;
-  while (start < count && start < cells.length && shape(start) === cells[start].length) start++;
-  while (end < count - start && end < cells.length - start && shape(count - 1 - end) === cells[cells.length - 1 - end].length) end++;
-  const templateOf = (r: number) => r < start ? r : r >= cells.length - end ? count - (cells.length - r) : start - 1;
+ *  where it has a mark of them, and `rows` which of the paper's each row is,
+ *  where its mark says, and whether it's a header's. */
+export function layOutHtmlTable(usual: string, cells: readonly (readonly { paragraphs: readonly string[]; written?: readonly [string, string] }[])[], layout: HtmlLayout, rows: ReadonlyArray<{ place?: number; isHeader: boolean }>): string | undefined {
+  const count = layout.of.length, piecesOf = (template: number) => layout.rows[layout.of[template]];
+  // A row added in Word is as the one before it, or after it where that's the
+  // header. Rows have no marks where they're all alike.
+  const marked = rows.some(({ place }) => place !== undefined);
+  const after: number[] = [];
+  for (let r = rows.length - 1, next = count - 1; r >= 0; r--) after[r] = next = rows[r].place ?? next;
+  const templates: number[] = [];
+  rows.forEach(({ place, isHeader }, r) => {
+    const fits = (template: number) => piecesOf(template)?.length === cells[r].length + 1 && piecesOf(template).some(piece => /<th[\s>]/i.test(piece)) === isHeader;
+    templates.push(!marked ? Math.min(r, count - 1) : place ?? [templates[r - 1] ?? 0, after[r]].find(fits) ?? templates[r - 1] ?? 0);
+  });
+  // What goes between two rows: each </thead> or the like once, as the row
+  // beside it can be gone
+  const [apart] = /\n[ \t]*$/.exec(layout.gaps.find(gap => !gap.includes('<')) ?? layout.gaps[0] ?? layout.open) ?? ['\n'];
+  let past = 0;
+  const gapBefore = (r: number): string => {
+    const own = layout.after.slice(past, Math.max(past, rows[r].place ?? (marked ? templates[r - 1] + 1 : r))).map(gap => layout.gaps[gap]), groups = own.filter(gap => gap.includes('<'));
+    past += own.length;
+    return groups.length > 0 ? groups.join('') : own[own.length - 1] ?? apart;
+  };
   // With each cell as the paper has it, and as Word does
   let html = layout.open, plain = html;
   const add = (own: string, now = own) => { html += own; plain += now; };
   for (const [r, row] of cells.entries()) {
-    const template = templateOf(r), pieces = layout.rows[layout.of[template]];
+    const pieces = piecesOf(templates[r]);
     if (!pieces || pieces.length !== row.length + 1) return undefined;
-    if (r > 0) add(layout.gaps[layout.after[Math.max(0, Math.min(template, templateOf(r - 1)))]] ?? '\n');
+    if (r > 0) add(gapBefore(r));
     for (const [c, { paragraphs, written }] of row.entries()) {
       add(pieces[c]);
       const indent = /\n[ \t]*$/.exec(html)?.[0] ?? '';

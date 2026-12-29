@@ -4,7 +4,7 @@
 // the emphasis of a link's text in its brackets, so until that's as the paper
 // has it, such a link says where it goes on its own, with characters no XML
 // holds, so none of Word's, that say what it was.
-import { inlineReading } from './inline-reading';
+import { inlineReading, isReference } from './inline-reading';
 import { normalizeReference } from './markdown/text';
 
 /** Whether what's after a link's text, `tail`, leaves the text to name its
@@ -30,8 +30,13 @@ export const withReferencesByText = (markdown: string): string => markdown.inclu
   ? markdown.replaceAll(NAMED + NAMED + NAMED + ']', ']').replace(BY_TEXT, (link, text: string, label: string, named: string, at: number, whole: string) => {
     const names = normalizeReference(text) === normalizeReference(label), own = '[' + text + ']';
     if (names && named.length > 1) return own + '[]';
+    const after = whole.slice(at + link.length, at + link.length + 1000);
+    // Where the brackets after it would name its definition, as where
+    // someone deletes in Word the space between two
+    const next = names && after[0] === '[' ? /^\[((?:[^[\]\\]|\\[^])+)\]/.exec(after)?.[1] : undefined;
+    if (next !== undefined && isReference(next)) return own + '[]';
     // Not where it would go to what's in parentheses after it
-    return own + (names && !opensTarget(whole.slice(at + link.length)) ? '' : '[' + label + ']');
+    return own + (names && !opensTarget(after) ? '' : '[' + label + ']');
   }).replaceAll(NAMED, '')
   : markdown;
 const opensTarget = (after: string): boolean => LINK_TARGET.test(after);
@@ -48,7 +53,7 @@ const BARE = '\u0018';
 export const bareTarget = (address: string, bracketed = false): string => '(' + address + ' "' + BARE + (bracketed ? '<' : '') + '")';
 
 // eslint-disable-next-line no-control-regex
-const BARE_LINK = /\[((?:[*_~]|==|<(?:[bisu]|su[bp])>)*)((?:[^[\]\\]|\\[^])*?)((?:[*_~]|==(?:\{[a-z0-9-]+\})?|<\/(?:[bisu]|su[bp])>)*)\]\((<[^<>\n]*>|[^\s()<>]*) "\u0018(<?)"\)/g;
+const BARE_LINK = /\[((?:[*_~]|==|<(?:[bisu]|su[bp]|del|strike|strong|em)>)*)((?:[^[\]\\]|\\[^])*?)((?:[*_~]|==(?:\{[a-z0-9-]+\})?|<\/(?:[bisu]|su[bp]|del|strike|strong|em)>)*)\]\((<[^<>\n]*>|[^\s()<>]*) "\u0018(<?)"\)/g;
 // eslint-disable-next-line no-control-regex
 const BARE_TITLE = / "\u0018<?"(?=\))/g;
 /** The most times a paragraph is read to tell which of its links read alone,
@@ -71,7 +76,7 @@ export function withBareLinks(markdown: string): string {
   // Those of `some` that read as links beside the rest, all at once, or else
   // each half of them
   const add = (some: number[]): void => {
-    if (some.length === 0 || reads++ === MOST_READ) return;
+    if (some.length === 0 || reads++ >= MOST_READ) return;
     const now = new Set([...alone, ...some]);
     if (inlineReading(written(k => now.has(k)).replace(BARE_TITLE, '')).read === read) for (const k of some) alone.add(k);
     else if (some.length > 1) {
