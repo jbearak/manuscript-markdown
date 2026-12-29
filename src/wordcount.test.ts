@@ -50,10 +50,11 @@ mock.module('vscode', () => ({
 
 const { countWords, countAcceptedWords, isTextDocument, wordCountText } = await import('./wordcount');
 
-// Random text and words that make no picture, comment or table, which the
-// count leaves out: a table has a line of rules alone
-const randomText = (length: fc.StringConstraints) => fc.string(length).filter(s => !/!\[|<(?:img|!--)/i.test(s));
-const randomWord = (length: fc.StringConstraints) => randomText(length).filter(s => !/\s|^[-+=:|]+$/.test(s));
+// Random text without what starts a picture, a comment or a shortcode, and
+// words that end no table's rule, as the count leaves those out, or reads
+// one as a single word
+const randomText = (length: fc.StringConstraints) => fc.string(length).filter(s => !/!\[|<(?:img|!--)|\{\{</i.test(s));
+const randomWord = (length: fc.StringConstraints) => randomText(length).filter(s => !/\s|[-+:|]$/.test(s));
 
 describe('Word Count Property Tests', () => {
   // Feature: word-count-status-bar, Property 1: Status bar text format
