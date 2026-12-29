@@ -2782,3 +2782,8 @@ _**"Title" https://e.org/x**_ z
 _**(see https://e.org/x)**_ z
 *__~~see https://e.org/x~~__* z
 _(see https://x.com/ann_)_
+
+#: Addresses in emphasis that a mark on each side could end
+_See (__"Title" https://e.org/x__) for details._
+___https://e.org/x__ y_
+*See (**"Title" https://e.org/x**) for details.*

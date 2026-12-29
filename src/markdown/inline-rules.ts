@@ -14,7 +14,7 @@ import type { StateInline } from './state-inline';
 import type { Token } from './token';
 import { commentEnds, htmlTagEnd } from './html';
 import { isMdAsciiPunct, isSpace, isValidEntityCode, normalizeReference } from './text';
-import { emphasis, strikethrough } from './emphasis';
+import { emphasis, openMarks, strikethrough } from './emphasis';
 import { parseLinkDestination, parseLinkLabel, parseLinkTitle } from './link-parts';
 
 export type RuleInline = (state: StateInline, silent: boolean) => boolean;
@@ -52,51 +52,22 @@ function pushLink(state: StateInline, href: string, address: string, markup: str
 const refusedUrls = new WeakMap<StateInline, { src: string; end: number; count: number }>();
 const MAX_REFUSED_IN_ONE = 32;
 
-// The marks open after the first `at` of a list of delimiters, the last the
-// innermost, each with whether it's the first of those written together, as
-// one of the _s of __ is, how many of each marker, and how many of those
-// written together last are open
-interface OpenMarks { at: number; open: Array<{ marker: number; first: boolean }>; count: Record<number, number>; opened: number }
-const openMarks = new WeakMap<StateInline['delimiters'], OpenMarks>();
 /** The most marks that end emphasis around a URL, as 3 in ***a*** */
 const MOST_CLOSED = 12;
 
-/** The marks open where `state` is. One that ends emphasis closes those
- *  inside it too, as they pair with none after it. */
-function openMarksIn({ delimiters }: StateInline): OpenMarks['open'] {
-  let marks = openMarks.get(delimiters);
-  if (!marks) openMarks.set(delimiters, marks = { at: 0, open: [], count: {}, opened: 0 });
-  const { open, count } = marks;
-  for (; marks.at < delimiters.length; marks.at++) {
-    const { marker, token, ...can } = delimiters[marks.at], before = delimiters[marks.at - 1];
-    if (before?.marker !== marker || before.token !== token - 1) marks.opened = 0;
-    // Not one written together with it
-    if (can.close && count[marker] > marks.opened) {
-      for (let closed = open.pop()!; ; closed = open.pop()!) {
-        count[closed.marker]--;
-        if (closed.marker === marker) break;
-      }
-    } else if (can.open) {
-      open.push({ marker, first: marker === 0x7E || marks.opened === 0 });
-      count[marker] = (count[marker] ?? 0) + 1;
-      marks.opened++;
-    }
-  }
-  return open;
-}
-
 /** `url` without what ends emphasis around it: the marks at its end that
- *  match those open before it, from the innermost, as many as were written
- *  together, and any *s there, as markdown-it takes off. So not the _ of
- *  https://a.org/ann_ where none is open, or where it's in a __ or a ** that
- *  is. The punctuation before or between them is text too, as in
- *  *see https://a.org.* */
+ *  match those open before it, from the innermost, and any *s there, as
+ *  markdown-it takes off. So not the _ of https://a.org/ann_ where none is
+ *  open, or only a __ or a ** is. The punctuation before or between them is
+ *  text too, as in *see https://a.org.* */
 function withoutClosers(state: StateInline, url: string): string {
   if (!/[*_~]$/.test(url.slice(-1))) return url;
-  const open = openMarksIn(state);
+  const open = openMarks(state);
   let end = url.length;
   while (url[end - 1] === '*') end--;
-  // The marks at its end, from the last, and where each starts
+  // A _ alone in emphasis of __ may be its own
+  const alone = open.length > 0 && open[open.length - 1].marker === 0x5F && open[open.length - 1].inRun > 0 ? 1 : 0;
+  // The marks at its end, from the last
   const marks: number[] = [];
   for (let at = url.length; marks.length < MOST_CLOSED && marks.length < open.length;) {
     while (marks.length > 0 && '.,:;!?'.includes(url[at - 1])) at--;
@@ -104,8 +75,8 @@ function withoutClosers(state: StateInline, url: string): string {
     if (size === 0) break;
     at -= size;
     marks.push(url.charCodeAt(at));
-    const count = marks.length;
-    if (at < end && open[open.length - count].first && marks.every((marker, k) => open[open.length - count + k].marker === marker)) end = at;
+    const outermost = open.length - marks.length;
+    if (at < end && marks.length > alone && marks.every((marker, k) => open[outermost + k].marker === marker)) end = at;
   }
   return end === url.length ? url : state.md.linkify.matchAtStart(url.slice(0, end))?.url ?? url.slice(0, end);
 }

@@ -197,6 +197,8 @@ describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify
     ['_**https://e.org/ann_** b_ z', '<em><strong>U</strong> b</em> z', 'https://e.org/ann_'],
     ['**_see https://e.org/x_.** z', '<strong><em>see U</em>.</strong> z', 'https://e.org/x'],
     ['~~*see https://e.org/x*~~ z', '<s><em>see U</em></s> z', 'https://e.org/x'],
+    ['_See (__"T" https://e.org/x__) z._', '<em>See (<strong>&quot;T&quot; U</strong>) z.</em>', 'https://e.org/x'],
+    ['___https://e.org/x__ y_ z', '<em><strong>U</strong> y</em> z', 'https://e.org/x'],
     ['**https://e.org/?q=cat*.** z', '<strong>U</strong> z', 'https://e.org/?q=cat*'],
   ])('ends before what closes emphasis around it: %s', (markdown, html, url) => {
     // The period before that is after the link
@@ -205,14 +207,34 @@ describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify
   });
 
   test('leaves the emphasis around it as a word would', () => {
-    // Marks in pairs, each of its own kind inside another
-    const marks = fc.constantFrom('*', '**', '_', '__', '~~'), punctuation = fc.constantFrom('', '', '.', ',', ':', '!');
-    const around = fc.tuple(fc.uniqueArray(marks, { selector: mark => mark[0], maxLength: 3 }), punctuation, punctuation, fc.boolean())
-      .map(([marks, inside, after, last]) => 'So ' + marks.join('') + 'see U' + inside + (last ? '' : ' b_c') + [...marks].reverse().join('') + after + ' z');
-    fc.assert(fc.property(around, text => {
-      const html = (address: string) => md.renderInline(text.replace('U', address)).replace(/<\/?a[^>]*>/g, '').replace(address, 'U');
-      expect(html('https://e.org/x')).toBe(html('word'));
-    }), { numRuns: 3000 });
+    // Each text with the HTML meant
+    type Text = { md: string; html: string };
+    const joined = (parts: Text[]): Text => ({ md: parts.map(part => part.md).join(' '), html: parts.map(part => part.html).join(' ') });
+    const tags: Record<string, [string, string]> = {
+      '*': ['<em>', '</em>'], '**': ['<strong>', '</strong>'], '***': ['<em><strong>', '</strong></em>'],
+      _: ['<em>', '</em>'], __: ['<strong>', '</strong>'], ___: ['<em><strong>', '</strong></em>'], '~~': ['<s>', '</s>'],
+    };
+    const punctuation = fc.constantFrom('', '', '.', ',', ':', '!');
+    const { text } = fc.letrec<{ text: Text }>(tie => ({
+      text: fc.oneof({ maxDepth: 3, withCrossShrink: true },
+        fc.tuple(fc.constantFrom('see', '“b”', '"b"', 'U', 'U'), punctuation).map(parts => parts.join(''))
+          .map(md => ({ md, html: md.replaceAll('"', '&quot;') })),
+        fc.tuple(fc.constantFrom(...Object.keys(tags)), fc.boolean(), fc.array(tie('text'), { minLength: 1, maxLength: 3 }), punctuation)
+          .map(([mark, brackets, parts, end]) => {
+            const inner = joined(parts), [open, close] = brackets ? ['(', ')'] : ['', ''];
+            return { md: open + mark + inner.md + mark + close + end, html: open + tags[mark].join(inner.html) + close + end };
+          })),
+    }));
+    let all = 0;
+    fc.assert(fc.property(fc.array(text, { minLength: 1, maxLength: 3 }).map(joined), ({ md: given, html }) => {
+      const read = (address: string) => md.renderInline(given.replaceAll('U', address)).replace(/<\/?a\b[^>]*>/g, '').replaceAll(address, 'U');
+      // Not where a word isn't read as meant either, nor where one _ alone
+      // of a __ ends it, which may be the address's own
+      if (!given.includes('U') || read('word') !== html || /__/.test(given) && /U[.,:!]?_(?!_)/.test(given)) return;
+      all++;
+      expect(read('https://e.org/x')).toBe(html);
+    }), { numRuns: 6000 });
+    expect(all).toBeGreaterThan(2000);
   });
 
   test.each<[string, (n: number) => string]>([
