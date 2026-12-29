@@ -24,7 +24,7 @@ export type DollarMathMatch =
     contentEnd: number;
     delimiterLength: DollarDelimiterLength;
   }
-  /** A $ that's text, as in $5, or before a $ in code (see closesInCodeSpan) */
+  /** A $ that's text, as in $5, a line break after it too, or before a $ in code (see closesInCodeSpan) */
   | { kind: 'currency' | 'code' };
 
 /** The display delimiters DOCX export reads (see mathRule in md-to-docx.ts):
@@ -186,7 +186,7 @@ export function findDollarMathAt(
     if ((before === '$' && !isEscapedAt(content, start - 1)) || /\w/.test(before)) return undefined;
     const next = content.charCodeAt(start + 1);
     if (next >= 0x30 && next <= 0x39 &&
-        /^\d[\d,.]*(?:\s|$)/.test(content.slice(start + 1))) return { kind: 'currency' };
+        /^\d[\d,.]*(?:\s|$|\\(?:\r?\n|$))/.test(content.slice(start + 1))) return { kind: 'currency' };
   }
 
   const close = findDollarMathClose(content, start + delimiterLength, delimiterLength, options);

@@ -69,6 +69,15 @@ describe('a dollar sign in code', () => {
     expect(preview(markdown)).toEqual({ equations, text });
   });
 
+  test.each([
+    ['It cost $6,\\\n$x$ more', 'It cost $6, more'],
+    ['It cost $6\\\n$x$ more', 'It cost $6 more'],
+    ['It cost $6,\\\nand $7\\\n$x$', 'It cost $6,and $7'],
+  ])('is no price\'s before a line break: %s', async (markdown, text) => {
+    expect(await word(markdown)).toEqual({ equations: 1, text });
+    expect(preview(markdown).equations).toBe(1);
+  });
+
   test('leaves display math that ends in code', async () => {
     const fence = '$'.repeat(2);
     expect(await word(fence + 'a `' + fence + '` b')).toEqual({ equations: 1, text: '` b' });

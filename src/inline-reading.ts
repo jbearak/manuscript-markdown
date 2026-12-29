@@ -79,6 +79,8 @@ type Reading = { type: string; content: unknown; [field: string]: unknown };
 /** A highlight's color, or none where it's as one without, as with a color there is none of */
 const shownColor = (color: string | undefined): string => color !== undefined && color !== 'yellow' && VALID_COLOR_IDS.includes(color) ? color : '';
 
+const isComment = (reading: Reading): boolean => reading.type.startsWith('comment_');
+
 /** What export reads inline Markdown as, as text to compare with another's,
  *  and whether some of its text is code or math, delimiters and all */
 export function inlineReading(markdown: string): { read: string; isVerbatim: (text: string) => boolean } {
@@ -101,6 +103,22 @@ export function inlineReading(markdown: string): { read: string; isVerbatim: (te
       const last = read[read.length - 1];
       const alike = last && last.type === next.type && last.criticType === next.criticType && last.author === next.author && last.date === next.date && last.around === next.around;
       if (alike && next.type === 'text') last.content = String(last.content) + String(next.content);
+      // A comment in a change is as one beside it
+      else if ((next.criticType === 'critic_add' || next.criticType === 'critic_del') && (next.content as Reading[]).some(isComment)) {
+        let text: Reading[] = [];
+        const pushText = () => {
+          if (text.length > 0) push({ ...next, content: text });
+          text = [];
+        };
+        for (const part of next.content as Reading[]) {
+          if (!isComment(part)) text.push(part);
+          else {
+            pushText();
+            push(part);
+          }
+        }
+        pushText();
+      }
       // A change goes on in one right after it
       else if (alike && (next.criticType === 'critic_add' || next.criticType === 'critic_del')) last.content = joined(last.content as Reading[], next.content as Reading[]);
       else read.push(next);

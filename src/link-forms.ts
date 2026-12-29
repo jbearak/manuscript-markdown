@@ -92,10 +92,26 @@ const BARE_TITLE = / "\u0018<?"(?=\))/g;
  *  where not all do */
 const MOST_READ = 40;
 
+/** `after`, the text after an address, with no backslash before a [^2] that no
+ *  note has, right after it, as an address goes on up to one */
+export function noteAsText(after: string): string {
+  // Not in code or a comment after it, whose backslash is its text
+  const [, before, label] = /^([.,;:!?)\]}'"’”…*_~=+-]{0,20})\\(\[\^[\w-]{1,100}\])/.exec(after.slice(0, 130)) ?? [];
+  return label !== undefined && inlineReading(label).read === inlineReading('\\' + label).read ? before + after.slice(before.length + 1) : after;
+}
+
 /** `markdown` with each link that has a bareTarget as its address alone,
  *  where that reads as the link */
 export function withBareLinks(markdown: string): string {
   if (!markdown.includes(BARE)) return markdown;
+  if (markdown.includes('\\[^')) {
+    let out = '', from = 0;
+    for (const { index, 0: link } of markdown.matchAll(BARE_LINK)) {
+      out += (from ? noteAsText(markdown.slice(from, index)) : markdown.slice(0, index)) + link;
+      from = index + link.length;
+    }
+    markdown = out + (from ? noteAsText(markdown.slice(from)) : markdown);
+  }
   const links = Array.from(markdown.matchAll(BARE_LINK), match => {
     const [link, open, text, close, target, angle] = match, full = link.replace(BARE_TITLE, '');
     const own = text.replace(/\\([!-/:-@[-`{-~])/g, '$1'), address = target.replace(/^<|>$/g, ''), { read } = inlineReading(full);

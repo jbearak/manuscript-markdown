@@ -976,7 +976,7 @@ Whether a paragraph is a block, and whether runs are whole tags, is read from th
 
 ### GitHub Flavored Markdown Extension Notes
 
-- **Autolink literals** are enabled in parser and preview (for example, `https://example.com` is linkified without explicit `[]()` markup). A URL that is text in Word, not a link, comes back from DOCX with its colon escaped, `https\://example.com`, so it stays text, also where its formatting changes inside it, as a plain `https://` before a struck `example.com` does: `https\://~~example.com~~`.
+- **Autolink literals** are enabled in parser and preview (for example, `https://example.com` is linkified without explicit `[]()` markup). One ends before a note's reference, as in `https://example.com/a.[^1]`, and the period is text. A URL that is text in Word, not a link, comes back from DOCX with its colon escaped, `https\://example.com`, so it stays text, also where its formatting changes inside it, as a plain `https://` before a struck `example.com` does: `https\://~~example.com~~`.
 - **Strikethrough** uses standard GitHub `~~text~~` behavior.
 - **Task list items** are parsed semantically as checkbox list items, not only plain text prefixes. As in GFM, the box must be plain text at the very start of the item: `` - `[ ] a` ``, `- **[ ] a**`, `- [[ ] a](url)` and `- \[ ] a` are ordinary list items.
 

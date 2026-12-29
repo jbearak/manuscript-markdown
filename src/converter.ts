@@ -47,7 +47,7 @@ import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
 import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
-import { BARE_TARGET, bareTarget, linkTailAsWritten, namesByText, referenceByText, withBareLinks } from './link-forms';
+import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
 import { posix } from 'path';
 import { emphasisOpened, isEmphasisDelimiter, nestEmphasis, withEmphasisDelimiters, showsInEmphasis } from './nested-emphasis';
 import { withAffixes } from './citation-engine';
@@ -5003,10 +5003,32 @@ const STRUCK_TILDE_AT_END = new RegExp('((?:^|[^\\\\])(?:\\\\\\\\)*)~(' + EMPHAS
 
 const ALERT_LABEL = new RegExp('^\\s*(?:' + Object.keys(ALERT_GLYPH_TO_TYPE).map(escapeRegExp).join('|') + ')\\s*\\S+\\s*(?:\\\\\\n)?$');
 
+/** `content` with two equations that have nothing between them, as where
+ *  someone deleted that in Word, as one, as Word shows them: the $ that ends
+ *  one and starts the next would be a display equation's fence. Those in a
+ *  tracked change are each in a span of their own (see canJoinSpans). */
+function joinEquations(content: ContentItem[]): ContentItem[] {
+  const out: ContentItem[] = [];
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
+    if (item.type !== 'math' || item.revision || item.display) {
+      out.push(item);
+      continue;
+    }
+    const parts = [item.latex];
+    for (let next = content[i + 1]; next?.type === 'math' && !next.revision && !next.display && !endsInLatexComment(parts[parts.length - 1])
+      && next.href === item.href && next.link === item.link && next.highlight === item.highlight
+      && commentSetsEqual(next.commentIds, item.commentIds); next = content[++i + 1]) parts.push(next.latex);
+    out.push(parts.length > 1 ? { ...item, latex: joinedLatex(parts) } : item);
+  }
+  return out;
+}
+
 /** Each paragraph of `content` with emphasis around the runs it's on (see
- *  nested-emphasis.ts), but in an HTML table's cells, which take tags */
+ *  nested-emphasis.ts), but in an HTML table's cells, which take tags, and
+ *  then its equations that touch as one, as emphasis can end between two */
 function withEmphasisNested(content: ContentItem[], comments?: ReadonlyMap<string, Comment>): ContentItem[] {
-  if (!readsMarkdown || !paperKnown) return content;
+  if (!readsMarkdown || !paperKnown) return joinEquations(content);
   const out: ContentItem[] = [];
   for (let start = 0; start < content.length;) {
     let end = start;
@@ -5024,7 +5046,7 @@ function withEmphasisNested(content: ContentItem[], comments?: ReadonlyMap<strin
     if (end < content.length) out.push(content[end]);
     start = end + 1;
   }
-  return out;
+  return joinEquations(out);
 }
 
 /** `markdown` in emphasis or strikethrough, its delimiters marked for
@@ -12401,6 +12423,16 @@ const MATH_FENCE = '$'.repeat(2);
 /** What a display equation of a paragraph ends its line with: a closing
  *  fence, or the end of a LaTeX environment with none */
 const ENDS_EQUATION = /(?:\${2}|\\end\{[^{}]*\})$/;
+/** Equations' LaTeX, as one's: a command ends before a letter, a script or a
+ *  prime is on nothing, as it was, and a number before a space is no price.
+ *  Some can be between the characters checkedFields finds them by. */
+/* eslint-disable no-control-regex */
+const joinedLatex = (parts: readonly string[]): string => parts.map((part, k) => {
+  const before = k > 0 ? parts[k - 1] : '';
+  return (k > 0 && /^\u0015?\s*[_^']/.test(part) ? '{}' : /\\[A-Za-z]+\u0016?$/.test(before.slice(-100)) && /^\u0015?[A-Za-z]/.test(part) ? ' ' : '') + part;
+}).join('').replace(/^\u0015?\d(?:[\d,.\u0015\u0016]*[\d,.])?(?=[\u0015\u0016]*(?:\s|\\\r?\n))/, '$&{}');
+/* eslint-enable no-control-regex */
+
 /** An inline equation's Markdown: its LaTeX between dollar signs, with a
  *  space between one and a dollar sign the LaTeX starts or ends with, which
  *  would make one run of them with it, as export reads display math's. Its
@@ -12886,6 +12918,7 @@ function resolveBareLinks(markdown: string, cell = false, beforeMath = false): s
   // The text after the link after this one, to its first space, if in reach
   let nextHead: string | undefined;
   for (let k = count - 1; k >= 0; k--) {
+    if (paperKnown) parts[4 * k + 4] = noteAsText(parts[4 * k + 4]);
     const [before, link, address, closer, after] = parts.slice(4 * k, 4 * k + 5);
     // The text after it, to a space, or through the next link if there's none
     const space = after.search(/\s/);
@@ -16173,7 +16206,7 @@ function renderHtmlTable(table: Pick<TableItem, 'rows' | 'caption'>, comments: M
         const para = row.revision ? resultPara.map(item => 'revision' in item && item.revision === row.revision ? { ...item, revision: undefined } : item) : resultPara;
         // Export makes a header cell bold, as for a pipe table
         const runs = rawLineEndsAsBreaks(para);
-        const items = mergeConsecutiveRuns(withoutHiddenCommentSpace(row.isHeader ? runs.map(withoutHeaderBold) : runs, true), false);
+        const items = joinEquations(mergeConsecutiveRuns(withoutHiddenCommentSpace(row.isHeader ? runs.map(withoutHeaderBold) : runs, true), false));
         const html = renderHtmlCellParagraph(items, renderOpts?.noteLabels);
         if (html !== undefined) {
           paragraphs.push(html);
