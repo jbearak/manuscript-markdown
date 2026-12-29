@@ -114,7 +114,7 @@ test('replaces a paper and its sections with what the Word file has, and reads n
   choice = 'Replace';
   await run();
   expect(errors).toEqual([]);
-  expect(dialogs[0]).toContain('Replacing also overwrites its sections "intro.md".');
+  expect(dialogs[0]).toContain('Replacing also overwrites its section "intro.md".');
   expect([text('paper.md'), text('intro.md')]).toEqual([PAPER, INTRO.replace('counted', 'watched')]);
   expect(existsSync(at('intro.imported.md'))).toBe(false);
   expect(text('refs.bib')).toBe('@misc{mine, title = {Mine}}\n\n@misc{cited, title = {Cited}}\n');

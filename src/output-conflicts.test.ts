@@ -16,6 +16,7 @@ import {
 
 test('the dialog names the sections that are replaced with the paper', () => {
 	expect(getReplacedSectionsMessage([])).toBe('');
+	expect(getReplacedSectionsMessage(['intro.md'])).toBe(' Replacing also overwrites its section "intro.md".');
 	expect(getReplacedSectionsMessage(['intro.md', 'parts/a.md'])).toBe(' Replacing also overwrites its sections "intro.md", "parts/a.md".');
 	expect(getReplacedSectionsMessage(Array.from({ length: 13 }, (_, i) => i + '.md'))).toMatch(/"9\.md" and 3 more\.$/);
 });

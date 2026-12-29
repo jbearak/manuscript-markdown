@@ -49,7 +49,7 @@ export function getReplacedSectionsMessage(files: readonly string[]): string {
 	if (!files.length) { return ''; }
 	const most = 10;
 	const names = files.slice(0, most).map(file => '"' + file + '"').join(', ');
-	return ' Replacing also overwrites its sections ' + names + (files.length > most ? ' and ' + (files.length - most) + ' more' : '') + '.';
+	return ' Replacing also overwrites its section' + (files.length === 1 ? ' ' : 's ') + names + (files.length > most ? ' and ' + (files.length - most) + ' more' : '') + '.';
 }
 
 export function getOutputBasePath(selectedPath: string): string {
