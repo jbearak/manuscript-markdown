@@ -14,6 +14,7 @@
  * each part of a text once, or a fixed number of times.
  */
 
+import { footnoteRefAt } from '../note-reference';
 import { CRITIC_BREAK_RE, CRITIC_BREAK_SENTINEL, endsAtCriticBreak } from './critic-breaks';
 import { characterBefore, isHighSurrogate, isLowSurrogate } from './text';
 
@@ -156,12 +157,12 @@ class Search {
     const ch = text[at];
     if (ch === undefined) return -1;
     // Whether text goes on after the character before `next`
-    const goesOn = (next: number) => !isSpaceAt(text, next) && !text.startsWith('[^', next);
+    const goesOn = (next: number) => !isSpaceAt(text, next) && !footnoteRefAt(text, next);
     let run = at + 1;
     let end: number;
     switch (ch) {
       case '(': case '[': case '{':
-        if (text.startsWith('[^', at)) return -1;
+        if (footnoteRefAt(text, at)) return -1;
         end = this.closer(ch === '(' ? ')' : ch === '[' ? ']' : '}', at + 1);
         return end === -1 ? -1 : end + 1;
       case ')': case ']': case '}':

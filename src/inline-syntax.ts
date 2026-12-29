@@ -11,6 +11,7 @@ import { normalizeReference } from './markdown/text';
 import { isCaptionLabelId, tableCaptionSource } from './captions';
 import { citationEnd, crossRefAt, type CrossRefSource } from './citation-syntax';
 import { criticCloserSearchOf, RESOLVED_MARKER, resolvedMarkerAt } from './critic-markup';
+import { footnoteRefAt, idEnd } from './note-reference';
 
 type InlineState = Pick<StateInline, 'src' | 'posMax'>;
 
@@ -32,22 +33,7 @@ export type CriticSpan =
   | { kind: 'range_start'; id: string; end: number }
   | { kind: 'range_end'; id: string; end: number };
 
-const ID_CHAR_RE = /[a-zA-Z0-9_-]/;
-
-function idEnd(src: string, from: number, max: number): number {
-  let end = from;
-  while (end < max && ID_CHAR_RE.test(src.charAt(end))) end++;
-  return end;
-}
-
-/** A note reference in Markdown or the source text of an HTML cell.
- *  Stop at the first non-label character so a run of [^[^[^ takes linear time. */
-export function footnoteRefAt(src: string, start: number, max = src.length): { label: string; end: number } | undefined {
-  if (start + 2 >= max || !src.startsWith('[^', start)) return undefined;
-  const end = idEnd(src, start + 2, max);
-  if (end >= max || end === start + 2 || src[end] !== ']') return undefined;
-  return { label: src.slice(start + 2, end), end: end + 1 };
-}
+export { footnoteRefAt };
 
 /** A tracked change can use the paper's reference links. Keep its notes
  * as notes even when a blockquote defines a link named ^n, which would

@@ -95,7 +95,8 @@ const MOST_READ = 40;
 /** `after`, the text after an address, with no backslash before a [^2] that no
  *  note has, right after it, as an address goes on up to one */
 export function noteAsText(after: string): string {
-  const [, before, label] = /^([^\s\\[]{0,20})\\(\[\^[^[\]\\\n]{1,100}\])/.exec(after.slice(0, 130)) ?? [];
+  // Not in code or a comment after it, whose backslash is its text
+  const [, before, label] = /^([.,;:!?)\]}'"’”…*_~=+-]{0,20})\\(\[\^[\w-]{1,100}\])/.exec(after.slice(0, 130)) ?? [];
   return label !== undefined && inlineReading(label).read === inlineReading('\\' + label).read ? before + after.slice(before.length + 1) : after;
 }
 
@@ -103,7 +104,7 @@ export function noteAsText(after: string): string {
  *  where that reads as the link */
 export function withBareLinks(markdown: string): string {
   if (!markdown.includes(BARE)) return markdown;
-  if (/\)[^\s\\[]{0,20}\\\[\^/.test(markdown)) {
+  if (markdown.includes('\\[^')) {
     let out = '', from = 0;
     for (const { index, 0: link } of markdown.matchAll(BARE_LINK)) {
       out += (from ? noteAsText(markdown.slice(from, index)) : markdown.slice(0, index)) + link;

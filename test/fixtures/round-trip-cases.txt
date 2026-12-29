@@ -2652,3 +2652,31 @@ a https://e.com/d *b _c_*
 a [^9] *b _c_*
 [u](https://e.com/d).[^9] *b _c_*
 a https://e.com/d.[^9] `` b ``
+
+#: Equations side by side where emphasis ends
+**a $x$**$y$
+$y$**$x$ a**
+We found ~~a rate of $2$~~$3$ here.
+*where $x$*$_i$ is
+- **a $x$**$y$ b
+## *a $x$*$y$ b
+| **a $x$**$y$ | ~~b $1$~~$2$ |\n|---|---|\n| $y$**$x$ a** | c |
+x[^1]\n\n[^1]: ~~of $2$~~$3$ here.
+==a $x$==$y$ and ==$x$==$y$
+<u>a $x$</u>$y$
+[a $x$](u)$y$
+{==a $x$==}{>>c<<}$y$
+
+#: What comes after an address
+https://e.org,`\[^1]`
+https://e.org{>>\[^1]<<}
+https://e.org.{==\[^1]==}{>>c<<}
+See https://e.org/?q=[^.] here.
+See https://e.org/?q=[^a-z] here.
+See https://e.org/x.[^2], and https://e.org/y[^b]!
+**https://e.org/x**.[^2]
+"https://e.org/x".[^2]
+(https://e.org/x.)[^2]
+https://e.org/x.\[^2]
+https://e.org/x[^1]\n\n[^1]: N.
+{++https://e.org/x++}.[^2]
