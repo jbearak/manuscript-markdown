@@ -66,22 +66,100 @@ const characterOf = (node: XmlNode): string => {
   const character = asXmlNodes(node['w:r']).find(child => child['w:fldChar'] !== undefined);
   return character ? attributeOf(character, 'fldCharType') : '';
 };
-const instructionIn = (run: XmlNode): string => asXmlNodes(run['w:r']).flatMap(child => child['w:instrText'] !== undefined ? asXmlNodes(child['w:instrText']).map(text => String(text['#text'] ?? '')) : []).join('');
+const INSTRUCTIONS = ['w:instrText', 'w:delInstrText'];
+const instructionIn = (run: XmlNode): string => asXmlNodes(run['w:r']).flatMap(child => INSTRUCTIONS.flatMap(name => asXmlNodes(child[name]).map(text => String(text['#text'] ?? '')))).join('');
+/** Whether `node` is a run that only starts, ends or parts a field, or says what it does */
+const isOfField = (node: XmlNode): boolean => node['w:r'] !== undefined && asXmlNodes(node['w:r']).every(child => child['w:rPr'] !== undefined || child['w:fldChar'] !== undefined || INSTRUCTIONS.some(name => child[name] !== undefined));
+const isBookmark = (node: XmlNode): boolean => node['w:bookmarkStart'] !== undefined || node['w:bookmarkEnd'] !== undefined;
+const isEmptyRun = (node: XmlNode): boolean => node['w:r'] !== undefined && asXmlNodes(node['w:r']).every(child => child['w:rPr'] !== undefined);
+/** Whether `node` is a bookmark's or an empty run */
+const holdsNothing = (node: XmlNode): boolean => isBookmark(node) || isEmptyRun(node);
 
+const isCommentEnd = (node: XmlNode): boolean => node['w:commentRangeEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined);
+const changedIn = (node: XmlNode): XmlNode[] => asXmlNodes(node['w:ins'] ?? node['w:del']);
 /** Whether `node` is a run in the style of the link before it, or holds
  *  nothing but such runs. One with nothing in it is before an equation in
  *  the link. */
 function isLinkText(node: XmlNode, style: string): boolean {
   if (node['w:r'] !== undefined) return styleOf(node) === style && !characterOf(node);
-  const held = asXmlNodes(node['w:ins'] ?? node['w:del']);
+  const held = changedIn(node);
   return held.length > 0 && held.every(child => isLinkText(child, style));
+}
+/** The style of a link, that of the first run of its `nodes` that has one */
+const linkStyleOf = (nodes: XmlNode[]): string => nodes.flatMap(node => [node, ...changedIn(node)]).map(styleOf).find(Boolean) ?? '';
+
+/** Whether `node` is an equation, or a run of a note's reference or a picture */
+const isOwnPiece = (node: XmlNode): boolean => node['m:oMath'] !== undefined || changedIn(node).some(isOwnPiece)
+  || asXmlNodes(node['w:r']).some(child => ['w:footnoteReference', 'w:endnoteReference', 'w:drawing'].some(name => child[name] !== undefined));
+
+/** Where the text of a link in `style` whose first run ends at `from` ends:
+ *  after its last, past what's between its runs, as a bookmark, and after an
+ *  equation, which has no style but for the empty run before it */
+function linkEnd(nodes: XmlNode[], from: number, style: string): number {
+  let end = from, isAfterText = false;
+  for (let next = from; style && next < nodes.length; next++) {
+    const isText = isLinkText(nodes[next], style);
+    if (isText || isAfterText && nodes[next]['m:oMath'] !== undefined) end = next + 1;
+    else if (['w:r', 'w:ins', 'w:del', 'w:hyperlink', 'm:oMath'].some(name => nodes[next][name] !== undefined)) break;
+    if (!isBookmark(nodes[next])) isAfterText = isText;
+  }
+  return end;
+}
+
+/** A paragraph's nodes, with a note, a picture or an equation right after a
+ *  link out of it, which LibreOffice puts at its end, a comment's start or
+ *  end right before one out of it, which it puts at its start, and with all
+ *  the text of a link right after another in it, which it ends after its
+ *  first run. The empty run it writes before an equation has the link's
+ *  style where that's in the link. */
+function withLinksApart(nodes: XmlNode[]): XmlNode[] {
+  const out: XmlNode[] = [];
+  for (let k = 0; k < nodes.length; k++) {
+    if (nodes[k]['w:hyperlink'] === undefined) {
+      out.push(nodes[k]);
+      continue;
+    }
+    const held = asXmlNodes(nodes[k]['w:hyperlink']), text = held.findIndex(node => !isBookmark(node) && !isCommentEnd(node) && node['w:commentRangeStart'] === undefined);
+    const lead = held.slice(0, Math.max(text, 0));
+    const isBefore = (node: XmlNode) => isCommentEnd(node) || node['w:commentRangeStart'] !== undefined && !held.some(end => end['w:commentRangeEnd'] !== undefined && attributeOf(end, 'id') === attributeOf(node, 'id'));
+    let before = out.length - 1;
+    while (before >= 0 && isBookmark(out[before])) before--;
+    const isAfterLink = before >= 0 && (out[before]['w:hyperlink'] !== undefined || characterOf(out[before]) === 'end');
+    if (!lead.every(isBookmark)) {
+      pushAll(out, lead.filter(isBefore));
+      spliceAll(held, 0, lead.length, [...lead.filter(isBookmark), ...lead.filter(node => !isBookmark(node) && !isBefore(node))]);
+    }
+    out.push(nodes[k]);
+    const style = linkStyleOf(held), isText = (node: XmlNode) => isLinkText(node, style);
+    let end = held.length;
+    while (end > 0 && !isText(held[end - 1])) end--;
+    if (!style || end === 0) continue;
+    if (isEmptyRun(held[end - 1])) {
+      const next = held.findIndex((node, at) => at >= end && !isBookmark(node));
+      if (held[next]?.['m:oMath'] !== undefined) end = next + 1;
+    }
+    if (held.slice(end).every(node => holdsNothing(node) || isOwnPiece(node))) pushAll(out, held.splice(end));
+    if (isAfterLink) {
+      const from = k + 1, to = linkEnd(nodes, from, style);
+      pushAll(held, nodes.slice(from, to));
+      k = to - 1;
+    }
+  }
+  return out;
 }
 
 /** A paragraph's nodes, with each link to a place in a page or a file, which
  *  LibreOffice writes as a field that ends after the link's first run, over
  *  all its text, which is still in the field's style, and with the mark of
- *  how the paper writes it before it and not in it */
-function withWholeLinks(nodes: XmlNode[], code: CodeLook | undefined): XmlNode[] {
+ *  how the paper writes it before it and not in it. In a tracked change, the
+ *  field's start is in the change, and comes out of it. */
+function withWholeLinks(paragraph: XmlNode[], code: CodeLook | undefined): XmlNode[] {
+  const nodes = paragraph.flatMap(node => {
+    const held = changedIn(node);
+    if (!held.length || !held.every(isOfField) || !/^\s*HYPERLINK\s/.test(held.map(instructionIn).join(''))) return [node];
+    for (const child of held.flatMap(run => asXmlNodes(run['w:r']))) if (child['w:delInstrText'] !== undefined) [child['w:instrText'], child['w:delInstrText']] = [child['w:delInstrText'], undefined];
+    return held;
+  });
   const out: XmlNode[] = [];
   let instruction = '', begin = 0, from = -1, depth = 0;
   for (let k = 0; k < nodes.length; k++) {
@@ -90,21 +168,13 @@ function withWholeLinks(nodes: XmlNode[], code: CodeLook | undefined): XmlNode[]
     else if (type === 'separate' && depth === 1) from = out.length + 1;
     else if (depth === 1 && from === -1 && nodes[k]['w:r'] !== undefined) instruction += instructionIn(nodes[k]);
     if (type === 'end' && depth > 0 && --depth === 0 && from !== -1 && /^\s*HYPERLINK\s/.test(instruction)) {
-      const style = styleOf(out.slice(from).find(node => node['w:r'] !== undefined && styleOf(node)) ?? {});
-      let end = k + 1, isAfterText = false;
-      // Up to its last text, past what's between its runs, as a bookmark, and
-      // with an equation, which has no style but for the empty run before it
-      for (let next = end; style && next < nodes.length; next++) {
-        const isText = isLinkText(nodes[next], style);
-        if (isText || isAfterText && nodes[next]['m:oMath'] !== undefined) end = next + 1;
-        else if (['w:r', 'w:ins', 'w:del', 'w:hyperlink', 'm:oMath'].some(name => nodes[next][name] !== undefined)) break;
-        if (nodes[next]['w:bookmarkStart'] === undefined && nodes[next]['w:bookmarkEnd'] === undefined) isAfterText = isText;
-      }
+      const style = linkStyleOf(out.slice(from));
+      const end = linkEnd(nodes, k + 1, style);
       pushAll(out, nodes.slice(k + 1, end));
       restoreRunStyles(out.slice(from), code);
       out.push(nodes[k]);
       let marks = from;
-      while (out[marks]['w:bookmarkStart'] !== undefined || out[marks]['w:bookmarkEnd'] !== undefined) marks++;
+      while (isBookmark(out[marks])) marks++;
       spliceAll(out, begin, 0, out.splice(from, marks - from));
       k = end - 1;
     } else out.push(nodes[k]);
@@ -115,6 +185,8 @@ function withWholeLinks(nodes: XmlNode[], code: CodeLook | undefined): XmlNode[]
 const childOf = (nodes: XmlNode[], name: string): XmlNode[] => asXmlNodes(nodes.find(node => node[name] !== undefined)?.[name]);
 // How it writes an accent export writes otherwise
 const ACCENTS: Record<string, string> = { '\u0302': '^', 'ˆ': '^', '\u0303': '~', '\u0305': '¯', '\u0307': '˙', '\u0308': '¨', '\u030C': 'ˇ' };
+// The letters of a double-struck run it writes as such, in either case
+const DOUBLE_STRUCK: Record<string, string> = { C: 'ℂ', N: 'ℕ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ' };
 // What stands for a tracked change in an equation, which it drops, and for
 // the start and end of a part, and between two, none of which XML can hold
 const TRACKED = '\0', START = '\x01', END = '\x02', NEXT = '\x03';
@@ -125,7 +197,8 @@ const part = (kind: string, ...held: string[]): string => START + kind + held.jo
  *  spaces, how its text is styled, and where the text an operator or a
  *  function applies to ends. What's left differs for any edit Word shows
  *  but one of those, so an equation as export wrote it is put back only
- *  where no other edit is lost. */
+ *  where no other edit is lost. Nor does it have hidden text and the sign
+ *  of a big union or intersection, which LibreOffice leaves out. */
 function mathShape(nodes: XmlNode[]): string {
   return nodes.map(node => {
     const name = Object.keys(node).find(key => key !== ':@') ?? '', held = asXmlNodes(node[name]), properties = childOf(held, name + 'Pr');
@@ -136,7 +209,8 @@ function mathShape(nodes: XmlNode[]): string {
       case 'm:r': {
         // The spaces of words, as of \text{a rate}, are theirs
         const style = childOf(held, 'm:rPr'), isWords = style.some(child => child['m:nor'] !== undefined || child['m:sty'] !== undefined && child[':@']?.['@_m:val'] === 'p');
-        return held.filter(child => child['m:rPr'] === undefined).map(child => mathShape([child]).replace(/\s/g, isWords ? ' ' : '')).join('');
+        const text = held.filter(child => child['m:rPr'] === undefined).map(child => mathShape([child]).replace(/\s/g, isWords ? ' ' : '')).join('');
+        return style.some(child => child['m:scr'] !== undefined && child[':@']?.['@_m:val'] === 'double-struck') ? text.replace(/[cnqrz]/gi, letter => DOUBLE_STRUCK[letter.toUpperCase()]) : text;
       }
       case 'm:t': return held.map(text => String(text['#text'] ?? '')).join('').replace(/[\u200b\u2061]+/g, '').replace(/\u2212/g, '-').replace(/\u2223/g, '|');
       case 'w:ins': case 'w:del': return TRACKED;
@@ -150,7 +224,10 @@ function mathShape(nodes: XmlNode[]): string {
       case 'm:rad': return part(name, one('m:deg'), one('m:e'));
       case 'm:acc': return part(name + (ACCENTS[value('m:chr', '\u0302')] ?? value('m:chr', '')), one('m:e'));
       case 'm:bar': case 'm:groupChr': return part(name + value('m:chr', '') + value('m:pos', ''), one('m:e'));
-      case 'm:nary': return part(value('m:chr', '∫'), one('m:sub'), one('m:sup')) + one('m:e');
+      case 'm:nary': {
+        const sign = value('m:chr', '∫'), held = [one('m:sub'), one('m:sup')];
+        return (/[⋂⋃]/.test(sign) ? held.join('') : part(sign, ...held)) + one('m:e');
+      }
       case 'm:d': return value('m:begChr', '(') + parts('m:e').join(value('m:sepChr', '|')) + value('m:endChr', ')');
       case 'm:eqArr': return part('lines', ...parts('m:e'));
       case 'm:f': {
@@ -158,19 +235,16 @@ function mathShape(nodes: XmlNode[]): string {
         const [above] = parts('m:num'), [below] = parts('m:den'), kind = value('m:type', 'bar');
         return kind === 'noBar' ? part('lines', above, below) : kind === 'lin' ? above + '/' + below : part(name + kind, above, below);
       }
+      case 'm:phant': return value('m:show', '1') === '0' ? '' : one('m:e');
       default: return name.endsWith('Pr') ? '' : mathShape(held);
     }
   }).join('');
 }
 
-/** Whether `node` is a bookmark's or an empty run */
-const holdsNothing = (node: XmlNode): boolean => node['w:bookmarkStart'] !== undefined || node['w:bookmarkEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).every(child => child['w:rPr'] !== undefined);
-
 const MARK = /^_Md([A-Za-z]+)\d*(?:_[a-z\d]+)?_(\d+)$/;
-const isCommentEnd = (node: XmlNode): boolean => node['w:commentRangeEnd'] !== undefined || node['w:r'] !== undefined && asXmlNodes(node['w:r']).some(child => child['w:commentReference'] !== undefined);
 /** `siblings` with the marks at one place in the order export wrote them,
- *  which each has the number of, and after the end of a comment there, which
- *  LibreOffice puts them before, but for a paragraph's own */
+ *  which each has the number of, and after a comment's start or end there,
+ *  which LibreOffice puts them before, but for a paragraph's own */
 function withMarksInOrder(siblings: XmlNode[]): XmlNode[] {
   const out: XmlNode[] = [];
   type Mark = { number: number; start: XmlNode; end: XmlNode };
@@ -185,7 +259,7 @@ function withMarksInOrder(siblings: XmlNode[]): XmlNode[] {
       written.add(end);
       (/^(?:Layout|Row|Cell)$/.test(mark![1]) ? own : others).push({ number: Number(mark![2]), start: node, end });
     } else if (!written.has(node)) {
-      if (isCommentEnd(node)) [own] = [[], write(own)];
+      if (isCommentEnd(node) || node['w:commentRangeStart'] !== undefined) [own] = [[], write(own)];
       else if (!holdsNothing(node)) [own, others] = [[], [], write([...own, ...others])];
       out.push(node);
     }
@@ -229,7 +303,9 @@ export const trackedMarkName = (change: 'w:ins' | 'w:del', author: string, date:
  *  back in it, as LibreOffice has none on an equation, where more of the
  *  change is still beside it. One alone in its change says nothing of
  *  whether someone accepted that. */
-function trackEquations(siblings: XmlNode[]): void {
+function trackEquations(paragraph: XmlNode[]): void {
+  const inLinks = (nodes: XmlNode[]): XmlNode[] => nodes.flatMap(node => node['w:hyperlink'] ?? node['w:fldSimple'] ? inLinks(asXmlNodes(node['w:hyperlink'] ?? node['w:fldSimple'])) : isOfField(node) ? [] : [node]);
+  const siblings = inLinks(paragraph);
   const marks = new Map<XmlNode, string>();
   let tracked = '', written = '';
   for (const node of siblings) {
@@ -281,7 +357,7 @@ function restorePictureNames(drawings: XmlNode[], pictures: ReadonlyMap<string, 
  *  it, given the names of the other parts' `bookmarks`:
  *  - a link to a heading of the paper, as [text](#heading), which it takes
  *    for one to a bookmark, where the document has no such bookmark
- *  - a link's text past its first run (see withWholeLinks)
+ *  - where a link's text ends (see withLinksApart and withWholeLinks)
  *  - code and line ends in a link (see restoreRunStyles)
  *  - the names of pictures (see restorePictureNames)
  *  - equations (see restoreEquations)
@@ -294,7 +370,6 @@ export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: 
     if (siblings.some(node => node['w:bookmarkStart'] !== undefined)) withMarksInOrder(siblings).forEach((node, k) => { siblings[k] = node; });
     if (siblings.some(node => node['m:oMath'] !== undefined || node['m:oMathPara'] !== undefined)) {
       restoreEquations(siblings, exported);
-      trackEquations(siblings);
     }
     for (const node of siblings) {
       if (node['w:bookmarkStart'] !== undefined) bookmarks.add(attributeOf(node, 'name'));
@@ -304,6 +379,7 @@ export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: 
       for (const value of Object.values(node)) if (Array.isArray(value)) pending.push(value as XmlNode[]);
     }
   }
+  for (const paragraph of paragraphs) paragraph['w:p'] = withLinksApart(withWholeLinks(asXmlNodes(paragraph['w:p']), code));
   for (const link of links) {
     const held = asXmlNodes(link['w:hyperlink']), anchor = attributeOf(link, 'anchor');
     restoreRunStyles(held, code);
@@ -312,7 +388,7 @@ export function undoLibreOffice(nodes: XmlNode[], bookmarks: Set<string>, code: 
     link['w:fldSimple'] = held;
     link[':@'] = { '@_w:instr': ' HYPERLINK "#' + anchor.replace(/["\\]/g, '\\$&') + '" ' };
   }
-  for (const paragraph of paragraphs) paragraph['w:p'] = withWholeLinks(asXmlNodes(paragraph['w:p']), code);
+  for (const paragraph of paragraphs) trackEquations(asXmlNodes(paragraph['w:p']));
   if (drawings.length > 1) restorePictureNames(drawings, pictures);
   return nodes;
 }
@@ -340,6 +416,8 @@ function withoutDots(path: string): string {
 
 // The most characters of the name of a bookmark, which it takes a #heading for
 const LONGEST_NAME = 40;
+// Those it leaves escaped in one, which other addresses use as signs
+const KEPT_IN_NAME = /[#%&+,/:;=?[\]\x7f]/;
 
 const unescaped = (part: string): string => { try { return decodeURIComponent(part); } catch { return part; } };
 /** `path`, from the disk's root, as one from `folder` */
@@ -347,7 +425,7 @@ function pathFrom(folder: string, path: string): string {
   const own = folder.split('/').filter(Boolean), parts = path.split('/').slice(1);
   let shared = 0;
   while (shared < own.length && shared < parts.length - 1 && own[shared] === unescaped(parts[shared])) shared++;
-  return '../'.repeat(own.length - shared) + parts.slice(shared).join('/');
+  return '../'.repeat(own.length - shared) + parts.slice(shared).join('/') || 'file://' + path;
 }
 
 /** A link's address as LibreOffice writes it in a Word file in `folder`, by
@@ -356,7 +434,7 @@ function pathFrom(folder: string, path: string): string {
 function savedAddress(address: string, folder: string | undefined): string {
   const at = address.indexOf('#'), whole = at === -1 ? address : address.slice(0, at), place = at === -1 ? '' : address.slice(at + 1);
   if (at === 0) {
-    const name = place.replace(/%20|\s/g, '_').replace(/%(?:22|7[BCD])/gi, decodeURIComponent).replace(/%[\dA-Fa-f]{2}/g, own => own.toUpperCase());
+    const name = place.replace(/%20|\s/g, '_').replace(/%[\dA-Fa-f]{2}/g, own => /^%[2-7]/.test(own) && !KEPT_IN_NAME.test(decodeURIComponent(own)) ? decodeURIComponent(own) : own.toUpperCase());
     return '#' + name.replace(/%/g, '%25').replace(/[:/?]/g, escapesOf).slice(0, LONGEST_NAME);
   }
   const end = place && '#' + escaped(place);

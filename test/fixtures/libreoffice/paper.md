@@ -12,6 +12,10 @@ See [the *methods*](#methods), [the site](https://example.org) and <https://exam
 `rates.rds` files](guide.md#rates) goes on [to
 the next line](https://example.org/a). A [long one](#a-heading-whose-name-is-longer-than-forty-characters) too.
 
+Right after a link is [a note](https://example.org)[^n] or [an equation](guide.md)$x$, a
+[picture](guide.md)![A chart.](chart.png){width=0.5in} or [another](guide.md)[*link* with $y$](guide.md#rates).
+A [place](#a%41%2Db) and [the file itself](guide.md "A guide").
+
 # Comments and changes
 
 Rates rose for{#7} {~~political~>other~~}{@Ann (2026-01-05 10:00)} {/7}and {==technical==}{>>@Bo (2026-01-05 11:00) | Which?<<} reasons.{~~[@smith2020; @doe2021]~>[@doe2021]~~}{@Ann (2026-01-05 10:00)}
@@ -22,6 +26,9 @@ They {==fell==}{>>@Ann (2026-01-06 10:00) | When?<<}{>>@Bo (2026-01-06 11:00) | 
 again--}{@Ann (2026-01-05 10:00)}[@smith2020] after that.[^n]
 
 One {++$x$ added++} and {--one --}$x${-- between--} two.
+
+New are {++[a *cut* link](guide.md#rates), $z$ [and](guide.md) more++}{@Ann (2026-01-05 10:00)}, and
+{==$a + b$ too==}{>>@Ann (2026-01-07 10:00) | Same?<<} and {==[the guide](guide.md "A guide")==}{>>@Ann (2026-01-07 10:00) | Same?<<}{>>@Bo (2026-01-08 10:00) | Yes.<<}.
 
 Most *{#8}did{/8}{#8>>@Ann (2026-01-06 12:00) | How many?<<}* and {==some
 
@@ -43,6 +50,8 @@ and $\begin{pmatrix} a & b \\ c & d \end{pmatrix}$, or
 $$\hat{y} = \frac{1}{n} \sum_{i=1}^{n} x_i$$
 
 $n$
+
+In $\text{births in 2010 to 2015} \in \mathbb{R}$, $\bigcup_{i=1}^n A_i$ and $\beta_{\text{sum}} \bm{x}$ are signs.
 
 | Term          | Value |
 | ------------- | ----- |

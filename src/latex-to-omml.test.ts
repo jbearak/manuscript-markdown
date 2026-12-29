@@ -178,7 +178,7 @@ describe('latexToOmml', () => {
 
   test('fallback for unsupported', () => {
     const result = latexToOmml('\\unsupported{x}');
-    expect(result).toBe('<m:r><m:t>\\unsupported</m:t></m:r><m:r><m:t>x</m:t></m:r>');
+    expect(result).toBe('<m:r><m:rPr><m:lit/></m:rPr><m:t>\\unsupported</m:t></m:r><m:r><m:t>x</m:t></m:r>');
   });
 
   test('nested constructs', () => {
@@ -762,7 +762,7 @@ describe('equations nested past the limit', () => {
     for (const latex of ['{a'.repeat(12000), '\\sqrt[a'.repeat(8000) + ']'.repeat(8000) + 'x', '\\sin('.repeat(8000) + 'x', '\\left('.repeat(20000) + 'x']) {
       const commands: string[] = [];
       const omml = latexToOmml(latex, command => commands.push(command));
-      expect(omml).toStartWith('<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>' + latex.slice(0, 20).replace(/</g, '&lt;'));
+      expect(omml).toStartWith('<m:r><m:rPr><m:lit/><m:sty m:val="p"/></m:rPr><m:t>' + latex.slice(0, 20).replace(/</g, '&lt;'));
       expect(commands).toEqual(['nesting deeper than 256 levels']);
     }
     const { docx, warnings } = await convertMdToDocx('Before.\n\n$$' + '{a'.repeat(12000) + '$$\n\nAfter.\n');
@@ -801,7 +801,7 @@ describe('equations nested past the limit', () => {
     // \left( is one level, not two; past 256 the parser doesn't read it
     const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
     const commands: string[] = [];
-    expect(latexToOmml(pairs(257), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(latexToOmml(pairs(257), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:lit/><m:sty m:val="p"/>');
     expect(commands).toEqual(['nesting deeper than 256 levels']);
   });
 
@@ -810,7 +810,7 @@ describe('equations nested past the limit', () => {
     const pairs = (n: number) => '\\left('.repeat(n) + 'x' + '\\right)'.repeat(n);
     expect(latexToOmml(pairs(31))).toContain('<m:d>');
     const commands: string[] = [];
-    expect(latexToOmml(pairs(32), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:sty m:val="p"/>');
+    expect(latexToOmml(pairs(32), command => commands.push(command))).toStartWith('<m:r><m:rPr><m:lit/><m:sty m:val="p"/>');
     expect(commands).toEqual(['nesting deeper than 32 levels']);
     const fraction = (n: number) => Array.from({ length: n }).reduce<string>(inner => '\\frac{1}{' + inner + '}', 'x');
     for (const latex of [fraction(31), fraction(50), '\\sum_{i=0}^{n}'.repeat(50) + 'x']) {

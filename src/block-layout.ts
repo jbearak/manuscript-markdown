@@ -359,8 +359,10 @@ export function commentLayouts(comments: ReadonlyArray<CommentText & { id: numbe
       const own = layout.byId ? ids.get(id) : undefined, around = (layout.around ? 1 : 0) + (layout.within ? 2 : 0);
       of[paraId] = [layout.gaps && !usual ? keys.indexOf(JSON.stringify(layout.gaps)) : -1, layout.byId ? 1 : 0, ...(own !== undefined ? [around, own] : around ? [around] : []) as [number?, string?]];
     }
-    if (of[paraId] || consecutive.has(paraId)) prints[paraId] = commentPrint(comment);
   }
+  // With those alike, one of which import would take for it
+  const printed = comments.map(comment => [comment.paraId, commentPrint(comment)]), noted = new Set(printed.flatMap(([paraId, print]) => of[paraId] || consecutive.has(paraId) ? [print] : []));
+  for (const [paraId, print] of printed) if (noted.has(print)) prints[paraId] = print;
   return Object.keys(prints).length > 0 ? { gaps: usual ? [] : gaps, of, prints } : undefined;
 }
 

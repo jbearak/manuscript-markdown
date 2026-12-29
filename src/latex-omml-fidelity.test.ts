@@ -16,6 +16,8 @@ import { fastestRun, growthOverSixteenfold, GROWTH_LIMIT } from './test-timing';
 
 const run = (t: string) => '<m:r><m:t>' + t + '</m:t></m:r>';
 const styled = (t: string) => '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>' + t + '</m:t></m:r>';
+// Of more than a word, which LibreOffice needs told is text
+const literal = (t: string) => styled(t).replace('<m:rPr>', '<m:rPr><m:lit/>');
 const func = (fName: string, arg: string) => '<m:func><m:fName>' + fName + '</m:fName><m:e>' + arg + '</m:e></m:func>';
 
 /** Translate Word-authored OMML (the children of an m:oMath) to LaTeX. */
@@ -179,15 +181,15 @@ describe('normal-text runs on import', () => {
 
   test('that LaTeX re-exports as normal-text runs with their spaces', () => {
     expect(latexToOmml('\\text{a }\\mathrm{\\times}\\text{ b}')).toBe(
-      '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve">a </m:t></m:r>' +
+      '<m:r><m:rPr><m:lit/><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve">a </m:t></m:r>' +
       styled('×') +
-      '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve"> b</m:t></m:r>',
+      '<m:r><m:rPr><m:lit/><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve"> b</m:t></m:r>',
     );
   });
 
   test('\\text keeps leading and trailing spaces in Word', () => {
     expect(latexToOmml('x\\text{ if }y')).toBe(
-      run('x') + '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve"> if </m:t></m:r>' + run('y'),
+      run('x') + '<m:r><m:rPr><m:lit/><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve"> if </m:t></m:r>' + run('y'),
     );
   });
 });
@@ -442,7 +444,7 @@ describe('primes', () => {
   });
 
   test("' in \\text and \\operatorname names stays an apostrophe", () => {
-    expect(latexToOmml("\\text{it's}")).toBe(styled("it's"));
+    expect(latexToOmml("\\text{it's}")).toBe(literal("it's"));
     expect(latexToOmml("\\operatorname{f'}{x}")).toBe(func(styled("f'"), run('x')));
   });
 
@@ -486,7 +488,7 @@ describe('review follow-ups', () => {
     ['x ~ y', '\\text{x \\textasciitilde{} y}'],
   ])('normal text %s imports escaped as %s and re-exports unchanged', (text, latex) => {
     expect(importOmml(styled(text))).toBe(latex);
-    expect(latexToOmml(latex)).toBe(styled(text));
+    expect(latexToOmml(latex)).toBe(literal(text));
   });
 });
 
@@ -523,7 +525,7 @@ describe('review follow-ups, round 3', () => {
     ['x#1', '\\text{x\\#1}'],
   ])('normal text %s without spaces imports escaped as %s and re-exports unchanged', (text, latex) => {
     expect(importOmml(styled(text))).toBe(latex);
-    expect(latexToOmml(latex)).toBe(styled(text));
+    expect(latexToOmml(latex)).toBe(literal(text));
   });
 
   test('plain upright runs without reserved characters still import as \\mathrm', () => {
@@ -810,7 +812,7 @@ describe('review follow-ups, round 8', () => {
 describe('review follow-ups, round 9', () => {
   test('escapes in a bracketed operand inside a styled group give their character', () => {
     expect(latexToOmml('\\mathrm{\\sin(50\\%)}')).toBe(styled('sin(50%)'));
-    expect(latexToOmml("\\text{\\operatorname{f}(it's)}")).toBe(styled("f(it's)"));
+    expect(latexToOmml("\\text{\\operatorname{f}(it's)}")).toBe(literal("f(it's)"));
   });
 });
 
@@ -832,7 +834,7 @@ describe('tracked changes inside an equation', () => {
       '<m:e>' + run('(') + '<w:ins>' + run('x') + '</w:ins>' + run(')') + '</m:e>',
     );
     expect(trackedLatexToOmml('\\text{a ' + CRITIC_INSERTION_COMMAND + '{b} c}', track)).toBe(
-      upright('a ', true) + '<w:ins>' + upright('b') + '</w:ins>' + upright(' c', true),
+      upright('a ', true).replace('<m:sty', '<m:lit/><m:sty') + '<w:ins>' + upright('b') + '</w:ins>' + upright(' c', true).replace('<m:sty', '<m:lit/><m:sty'),
     );
     expect(trackedLatexToOmml('\\mathbf{a' + CRITIC_DELETION_COMMAND + '{b}}', track)).toBe(
       '<m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>a</m:t></m:r><w:del><m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>b</m:t></m:r></w:del>',
@@ -2102,12 +2104,11 @@ describe('a comment in a text or styled group', () => {
     expect(latexToOmml('\\text{a b%\n}')).toBe(latexToOmml('\\text{a b}') + latexToOmml('%\n'));
   });
 
-  // As on main
   test.each([
     ['\\text{}', '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t></m:t></m:r>'],
     ['\\text{ }', '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve"> </m:t></m:r>'],
-    ['\\text{a b}', '<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>a b</m:t></m:r>'],
-  ])('%s exports as before', (latex, omml) => {
+    ['\\text{a b}', '<m:r><m:rPr><m:lit/><m:sty m:val="p"/></m:rPr><m:t>a b</m:t></m:r>'],
+  ])('%s is text in Word', (latex, omml) => {
     expect(latexToOmml(latex)).toBe(omml);
   });
 });
