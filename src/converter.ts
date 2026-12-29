@@ -49,7 +49,7 @@ import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, namesByText, referenceByText, withBareLinks } from './link-forms';
 import { posix } from 'path';
-import { isEmphasisDelimiter, nestEmphasis, withEmphasisDelimiters, showsInEmphasis } from './nested-emphasis';
+import { emphasisOpened, isEmphasisDelimiter, nestEmphasis, withEmphasisDelimiters, showsInEmphasis } from './nested-emphasis';
 import { withAffixes } from './citation-engine';
 import type { CitationModifiers } from './citation-syntax';
 import { bibliographyHash, documentEmbeds, escapeOtherIncludes, HAS_EMBED, isMarkdownEmbed, parseEmbedDirective, storedEmbedDirective } from './embed-preprocess';
@@ -3830,26 +3830,39 @@ function goesOnInHtml(text: string, column: number, container: number): boolean 
 
 const TABLE_START = /^[^\n]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*(?:\n|$)|^[ \t]*\+-[-+]*\+[ \t]*\n/;
 
+/** The last part of a note so far, `before`, and the list items it can be in,
+ *  each by the column its text starts at, from the outermost, and whether the
+ *  last part that starts its line is one */
+interface NoteParts { before: string; items: number[]; inItem: boolean }
+
+/** `parts` with the note's next, which each is added to, as reading back over
+ *  all of them for each took time in the square of their number */
+function withPart({ items, inItem }: Pick<NoteParts, 'items' | 'inItem'>, before: string): NoteParts {
+  if (/^\S/.test(before)) {
+    items = [];
+    inItem = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(before);
+  }
+  const item = columnOf(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/.exec(before)?.[0] ?? '');
+  if (item) {
+    while (items.length > 0 && items[items.length - 1] >= item) items.pop();
+    items.push(item);
+  }
+  return { before, items, inItem };
+}
+
 /** Whether `text`, a note's part, can go on the line after the part `before`,
- *  of `parts` from the note's start, with `above` between, which has no blank
- *  line first, and not be more of its text */
-function startsUnder(text: string, above: string, parts: readonly string[]): boolean {
-  const before = parts[parts.length - 1], [line] = (above + text).split('\n', 1);
+ *  with `above` between, which has no blank line first, and not be more of
+ *  its text */
+function startsUnder(text: string, above: string, { before, items, inItem }: NoteParts): boolean {
+  const [line] = (above + text).split('\n', 1);
   if (!line.trim()) return true;
   // The item that HTML right above is in, by where its text starts
-  const table = columnOf(/^[ \t]*/.exec(before.trimEnd().split(/\n[ \t]*\n/).pop()!)![0]);
-  let container = 0;
-  for (let k = parts.length - 1; k >= 0 && container === 0; k--) {
-    const text = columnOf(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/.exec(parts[k])?.[0] ?? '');
-    if (text && text <= table) container = text;
-    else if (/^[^ \t]/.test(parts[k])) break;
-  }
+  const html = columnOf(/^[ \t]*/.exec(before.trimEnd().split(/\n[ \t]*\n/).pop()!)![0]);
+  let k = items.length - 1;
+  while (k >= 0 && items[k] > html) k--;
+  const container = items[k] ?? 0;
   if (goesOnInHtml(before, columnOf(/^[ \t]*/.exec(line)![0]), container)) return false;
   if (endsBlock(before)) return true;
-  // The part it's in the item of, where it's in one, or it
-  let last = parts.length - 1;
-  while (last > 0 && !/^\S/.test(parts[last])) last--;
-  const inItem = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(parts[last]);
   // Under code that's only indented
   if (!inItem && /^(?: {4}|\t)/.test(before)) return true;
   // Or a quote, whose lines all have their >
@@ -12207,9 +12220,16 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
   // Not in a code block, whose text is code, or the title, which the
   // frontmatter holds, as cross-references aren't (see resolveCrossRefs)
   let paragraph: ContentItem | undefined;
+  // Whether a line starts, or a space ends, before the marks of what only
+  // the paper has that come next
+  let startsLine = true, isBeside = false;
   for (let start = 0; start < content.length;) {
-    const item = content[start];
+    const item = content[start], last = content[start - 1];
     if (item.type === 'para') paragraph = item;
+    if (last && !(last.type === 'text' && last.value?.stray)) {
+      startsLine = isStructuralBoundaryItem(last) || last.type === 'text' && /\s$/.test(last.text);
+      isBeside = false;
+    }
     if (item.type === 'table') {
       for (const row of item.rows) for (const cell of row.cells) for (const cellParagraph of cell.paragraphs) resolveValueFields(cellParagraph, warnings, written, asText, layouts, comments);
     }
@@ -12223,7 +12243,8 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
     // Nor one right after a citation, which would be the text of a link then
     const goesNowhere = other !== undefined && other !== start, linkStart = goesNowhere ? Math.min(start, other) : start;
     const replaced = payload && (!payload.stray ? valueItems(group, payload, warnings, written) : other === undefined || goesNowhere && content[linkStart - 1]?.type === 'citation' ? []
-      : strayItems(group[0], writtenOfMark(payload.src, layouts), written, comments, content[start - 1], content[end], goesNowhere ? formattingAround(content, linkStart, Math.max(start, other), layouts) : undefined));
+      : strayItems(group[0], writtenOfMark(payload.src, layouts), written, comments, last, content[end], goesNowhere ? formattingAround(content, linkStart, Math.max(start, other), layouts) : undefined, startsLine && isBeside));
+    if (payload?.stray && replaced?.length) isBeside = true;
     if (!replaced && item.type === 'text' && item.value && item.value !== PAGE_BREAK_ALONE && warnings.length === warned) asText?.add(item.value);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
@@ -12272,8 +12293,9 @@ function formattingAround(content: readonly ContentItem[], start: number, end: n
 }
 
 /** The items for what only the paper has, `stray`, at the mark `item` is of
- *  (see strayMarkName): a placeholder, as a value's, and the spaces beside it */
-function strayItems(item: TextItem, stray: string | undefined, written: Map<string, WrittenValue>, comments: ReadonlySet<string | undefined> | undefined, last: ContentItem | undefined, next: ContentItem | undefined, around: RunFormatting | undefined): TextItem[] {
+ *  (see strayMarkName): a placeholder, as a value's, and the spaces beside it,
+ *  of which one after another where a line starts shows none before it */
+function strayItems(item: TextItem, stray: string | undefined, written: Map<string, WrittenValue>, comments: ReadonlySet<string | undefined> | undefined, last: ContentItem | undefined, next: ContentItem | undefined, around: RunFormatting | undefined, startsLine = false): TextItem[] {
   const [before, src, after] = partsOf<[string, string, string, number?, number?]>(stray, 'sss?nn') ?? ['', '', ''], end = nowhereEnd(src);
   const comment = /^\{#([a-zA-Z0-9_-]+)>>\}$/.exec(src)?.[1];
   if (comment !== undefined && !comments?.has(comment)) return [];
@@ -12287,11 +12309,11 @@ function strayItems(item: TextItem, stray: string | undefined, written: Map<stri
   if (last?.type === 'text' && next?.type === 'text' && last.revision && next.revision && revisionsEqual(last.revision, next.revision)) plain.revision = last.revision;
   let placeholder: string;
   // Of a shortcode's length at least, as it's the document's own text only by chance
-  do placeholder = valuePlaceholder(src[0] === '{' && src.length < 100 && !/[\n\r]/.test(src) ? src : '{' + (src === '[' ? '\t' : '') + 'x'.repeat(16) + '}', valuePlaceholderKey()); while (written.has(placeholder));
+  do placeholder = valuePlaceholder(src[0] === '{' && src.length < 100 && !/[\n\r]/.test(src) ? src : '{' + (src === '[' ? '\t' : '') + 'x'.repeat(Math.max(16, Math.min(src.length - 2, 2000))) + '}', valuePlaceholderKey()); while (written.has(placeholder));
   written.set(placeholder, comment === undefined ? { src, shown: '' } : { src: '', shown: '', comment });
   // Spaces that would now show, as beside text typed after a label at a paragraph's end, go
   const showsSpace = (beside: ContentItem | undefined, edge: RegExp) => beside !== undefined && !isStructuralBoundaryItem(beside) && beside.type !== 'html_comment' && !(beside.type === 'text' && (beside.value?.stray || edge.test(beside.text)));
-  return [showsSpace(next, /^(?:\s|\\\n)/) ? '' : before, placeholder, showsSpace(last, /\s$/) ? '' : after].flatMap(text => text ? [{ ...plain, text: text.replace(/\n/g, SOFT_LINE_END) }] : []);
+  return [!startsLine && showsSpace(next, /^(?:\s|\\\n)/) ? '' : before, placeholder, showsSpace(last, /\s$/) ? '' : after].flatMap(text => text ? [{ ...plain, text: text.replace(/\n/g, SOFT_LINE_END) }] : []);
 }
 
 /** The items a value's field's result, `group`, stands for (see
@@ -12762,6 +12784,9 @@ type SpanJoin = 'seam' | 'space' | 'never';
 type RevisionSpan = {
   revision: RevisionInfo; start: number; end: number; lastChar: string;
   kinds: Set<string>; literal: Set<string>; join: SpanJoin; highlightEnd?: string; delimits?: boolean;
+  /** How much emphasis around more than one run is open at its end, which
+   *  another span wouldn't close */
+  open: number;
 };
 
 /** Keep a citation at the end of the Markdown too, for appendPlain.
@@ -13170,7 +13195,8 @@ function appendRevised(
   // A delimiter around more than one run (see nested-emphasis.ts) is the
   // change's own, as the runs on each side of it are
   const delimits = isEmphasisDelimiter(item);
-  const seamSafe = (before: RevisionSpan) => delimits || !!before.delimits ||
+  const opened = emphasisOpened(item);
+  const seamSafe = (before: RevisionSpan) => delimits || !!before.delimits || before.open > 0 ||
     text !== '' && join !== 'never' && before.join !== 'never'
     // A delimiter of the text's own could pair with one of its kind in the
     // other span, but for in an HTML table's cell, where text's is a
@@ -13192,14 +13218,14 @@ function appendRevised(
     const joined = out + SPAN_JOIN + text + span.slice(-3);
     return [joined, {
       revision, start: last.start, end: joined.length, lastChar: text.slice(-1),
-      kinds: new Set([...last.kinds, ...kinds]), literal: new Set([...last.literal, ...literal]), join, highlightEnd, delimits,
+      kinds: new Set([...last.kinds, ...kinds]), literal: new Set([...last.literal, ...literal]), join, highlightEnd, delimits, open: Math.max(0, last.open + opened),
     }];
   }
   const atBreak = !own && trackedBreakStart !== undefined && text.startsWith(trackedBreakStart);
   const openerEnd = span.length - text.length - 3;
   if (paperKnown && !own && meets && (last.revision!.type === revision.type || revision.type === 'addition') && sameCredit(last.revision!, revision)) out += SPAN_SEAM;
   const wrapped = out + (atBreak ? span.slice(0, openerEnd) + SPAN_AT_BREAK + span.slice(openerEnd) : span);
-  return [wrapped, { revision, start: out.length, end: wrapped.length, lastChar: text.slice(-1), kinds, literal, join: own ? 'never' : join, highlightEnd, delimits }];
+  return [wrapped, { revision, start: out.length, end: wrapped.length, lastChar: text.slice(-1), kinds, literal, join: own ? 'never' : join, highlightEnd, delimits, open: Math.max(0, opened) }];
 }
 
 // Between two changes the paper has as one, until all its Markdown is
@@ -14320,7 +14346,7 @@ const startsBlockOnLine = (line: string, continues = false): boolean => {
   if (text[0] !== '[') return blockSyntaxAt(line, 0, line.length) !== undefined || /^ {0,3}(?:`{3,}[^`]*$|~{3,})/.test(line);
   // A task's box, an alert's marker, or a definition, whose address can be
   // on the next line, and has nothing after it but a title
-  return /^\[(?:[ xX]\](?:\s|$)|\^[^\]]+\]:)/.test(text) || !!parseGfmAlertMarker(text) || !continues && LINK_DEFINITION_LINE.test(text) && !(paperKnown && /:[ \t]*$/.test(text));
+  return /^\[(?:[ xX]\](?:\s|$)|\^[^\]]+\]:)/.test(text) || !!parseGfmAlertMarker(text) || !continues && LINK_DEFINITION_LINE.test(text) && !(paperKnown && /^\[[^\]]+\]:[ \t]*$/.test(text));
 };
 /** The same of a paragraph that's in no quote, where [! starts no alert, and
  *  of one that's no list item either, where [ ] is no task's box */
@@ -16133,7 +16159,11 @@ function renderHtmlTable(table: Pick<TableItem, 'rows' | 'caption'>, comments: M
         const resultPara = withCrossRefResults(cellPara).map(item => {
           const shown = item.type === 'text' ? knownValuePlaceholders.get(item.text) : undefined;
           if (item.type !== 'text' || shown === undefined) return item;
-          valuesInHtml.add(item.text);
+          // A comment's text the paper has in the cell goes after the table,
+          // as export reads none in an HTML cell
+          const comment = commentsInText.get(item.text);
+          if (comment !== undefined) deferredAll.push(comment);
+          else valuesInHtml.add(item.text);
           return { ...item, text: shown };
         });
         const para = row.revision ? resultPara.map(item => 'revision' in item && item.revision === row.revision ? { ...item, revision: undefined } : item) : resultPara;
@@ -20429,12 +20459,19 @@ function buildMarkdownOnce(
   // appear (see where it's built, after collectCommentMetadata)
   const commentIdRemap = new Map<string, string>();
   // With those of comments the paper has on no text, which are no comment's in Word
-  const usedRemapIds = new Set<string>([options?.layout?.end, ...(options?.layout?.blocks ?? []).map(block => block.above)].flatMap(gap => gap?.includes('>>') ? besideCommentTexts(gap, text => text).ids : []));
+  const usedRemapIds = new Set<string>();
   const emittedIdCommentBodies = new Set<string>();
   // The IDs of those whose text the paper has in a paragraph of its own,
   // which are no other's, even where someone deleted theirs in Word
-  const places = new Set([...[options?.layout?.end, ...(options?.layout?.blocks ?? []).map(block => block.above)].flatMap(gap => (gap ?? '').split('\n').flatMap(commentsPlacedOn)),
-    ...(options?.layout?.blocks ?? []).flatMap(block => block.comments ?? []), ...options?.commentPlaces?.values() ?? []]);
+  const places = new Set([...(options?.layout?.blocks ?? []).flatMap(block => block.comments ?? []), ...options?.commentPlaces?.values() ?? []]);
+  for (const gap of [options?.layout?.end, ...(options?.layout?.blocks ?? []).flatMap(block => [block.above, block.below])]) {
+    if (!gap?.includes('{#')) continue;
+    const { ids } = besideCommentTexts(gap, lines => {
+      for (const line of lines.split('\n')) for (const id of commentsPlacedOn(line)) places.add(id);
+      return lines;
+    });
+    for (const id of ids) usedRemapIds.add(id);
+  }
   let nextRemapId = 1;
   function nextAvailableNumericId(): string {
     while (usedRemapIds.has(String(nextRemapId)) || places.has(String(nextRemapId))) {
@@ -20544,7 +20581,12 @@ function buildMarkdownOnce(
         const name = options?.commentPlaces?.get(place), id = commentNamed.get(name ?? ''), comment = id === undefined ? undefined : comments.get(id);
         if (!comment || emittedIdCommentBodies.has(id!)) continue;
         const text = formatCommentBodyWithId(name!, comment, options?.timezone);
-        if (!holdsLines && text.includes('\n')) continue;
+        if (!holdsLines && text.includes('\n')) {
+          // It goes after the block, so nothing's here, as a table's columns
+          // are as wide as what is
+          commentsInText.set(place, '');
+          continue;
+        }
         commentsInText.set(place, text);
         emittedIdCommentBodies.add(id!);
       }
@@ -21253,13 +21295,13 @@ function buildMarkdownOnce(
     // but for an alert, whose marker starts another anywhere
     if (kind === 'quote' && goesOnQuote && !goesOnInQuote && block.type === 'para' && block.blockquoteLevel === lastBlockquoteLevel && !isPastInner && !block.alertType && lastBlockquoteAlertType !== 'plain'
       && above != null && !/(?:^|\n)[ \t]*\n/.test(above)) return;
-    if (kind === 'quote' && goesOnQuote && typeof above === 'string' && !/[^\s>]/.test(above) && (goesOnInQuote || isPastInner || /^[ \t]*$/m.test(above.slice(0, -1)))) {
+    if (kind === 'quote' && goesOnQuote && typeof above === 'string' && holdsOnlyComments(above) && (goesOnInQuote || isPastInner || /^[ \t]*$/m.test(above.slice(0, -1)))) {
       if (!standsUnder(own, above, quoteBefore ?? 'text')) return;
       let past = '';
       while (output.length > 0 && !/[^\s>]/.test(output[output.length - 1])) past = output.pop() + past;
       if (output.length > 0) output[output.length - 1] = output[output.length - 1].replace(/\n[\s>]*$/, '');
       // But for the spaces at the end of the paragraph's last line
-      output.push(/^[ \t]*(?=\n)/.exec(past)?.[0] ?? '', '\n' + above);
+      output.push(/^[ \t]*(?=\n)/.exec(past)?.[0] ?? '', '\n' + withNotePlaces(above));
       return;
     }
     if (typeof above === 'string' && output.every(part => !part.trim())) {
@@ -22019,10 +22061,11 @@ function buildMarkdownOnce(
       // Markdown carries a top-level list on across blank lines, so where
       // Word starts one over, a comment keeps the two apart, or the indent
       // directive written before the item (see listBlockStart), but for a
-      // fence right before the item, which does. File markers disappear
-      // on the next export, so a restart across files needs the comment too.
+      // fence right before the item, or a definition between them, which
+      // does. File markers disappear on the next export, so a restart across
+      // files needs the comment too.
       const carriesOn = item.listMeta?.level === 0 && topOrderedNext !== undefined && listContentEnd !== undefined
-        && output.slice(listContentEnd).every(part => !part.trim() || SECTION_MARKER.test(part.trim())) && !afterSentinel;
+        && output.slice(listContentEnd).every(part => !part.trim() || SECTION_MARKER.test(part.trim())) && !afterSentinel && !/^\[/m.test(layoutOf(item)?.above ?? '');
       // Nor does one whose numbers end in another mark, as 1) after 1.
       const level = item.listMeta?.level ?? 0, marked = listMarkerWidths.length > level && listMarks[level]?.type === 'ordered' ? listMarks[level].mark : undefined;
       const delimiter = /[\d#]([.)])/.exec(layoutOf(item)?.first ?? '')?.[1] ?? marked ?? layouts?.delimiter ?? '.';
@@ -23616,7 +23659,7 @@ function buildMarkdownOnce(
       const withBodies = (pi: number) => parts[pi].bodies ? '\n' + parts[pi].bodies!.map(l => indent4(l)).join('\n') : '';
       const first = parts[0].text;
       const above = parts[0].layout?.above;
-      const indentGap = (gap: string) => gap.replace(/^(?=.*\S)/gm, '    ');
+      const indentGap = (gap: string) => withNotePlaces(gap).replace(/^(?=.*\S)/gm, '    ');
       const below = (pi: number) => withBodies(pi) + indentGap(parts[pi].layout?.below ?? '');
       if (above || above === undefined && first.includes('\n')) {
         // Block form: label on its own line, blank line, then indented body
@@ -23625,11 +23668,11 @@ function buildMarkdownOnce(
       } else {
         output.push(`[^${entry.label}]:${parts[0].layout?.label ?? (layouts && !first ? '' : ' ')}` + indent4(first).slice(4) + below(0));
       }
-      const written = [parts[0].text + (parts[0].layout?.below ?? '')];
+      let written = withPart({ items: [], inItem: false }, parts[0].text + (parts[0].layout?.below ?? ''));
       for (let pi = 1; pi < parts.length; pi++) {
         const between = parts[pi].layout?.above ?? '\n';
         output.push('\n' + (startsUnder(parts[pi].text, between, written) ? '' : '\n') + indentGap(between) + indent4(parts[pi].text) + below(pi));
-        written.push(parts[pi].text + (parts[pi].layout?.below ?? ''));
+        written = withPart(written, parts[pi].text + (parts[pi].layout?.below ?? ''));
       }
     }
   }
@@ -23664,6 +23707,62 @@ const NOTE_PLACE = '\u0014';
 const withNotePlaces = (gap: string): string => besideCommentTexts(gap, lines => lines.split('\n').map(line => notePlacedOn(line) !== undefined ? NOTE_PLACE + '^' + notePlacedOn(line) + NOTE_PLACE
   : commentsPlacedOn(line).length > 0 ? line.replace(/\{#([^{}]+)\}/g, (_place, id: string) => NOTE_PLACE + '#' + id + NOTE_PLACE) : line).join('\n')).gap;
 
+const GONE_PLACE = NOTE_PLACE + NOTE_PLACE;
+
+/** `markdown` without the places of notes and comments that are gone, each
+ *  with the blank lines before it, or its own line alone where another is on
+ *  the next, or itself alone where one is on its line */
+function withoutGonePlaces(markdown: string): string {
+  // From where to where goes, in turn, none right after another
+  const cuts: Array<[number, number]> = [];
+  for (let at = markdown.indexOf(GONE_PLACE); at !== -1; at = markdown.indexOf(GONE_PLACE, cuts[cuts.length - 1][1])) {
+    let end = at + GONE_PLACE.length;
+    while (markdown[end] === ' ' || markdown[end] === '\t') end++;
+    let start = at, before = cuts.length;
+    /** Moves the start back over `blank` characters, and what's cut there */
+    const goBack = (blank: string): void => {
+      for (;;) {
+        if (before > 0 && cuts[before - 1][1] === start) start = cuts[--before][0];
+        else if (start > 0 && blank.includes(markdown[start - 1])) start--;
+        else return;
+      }
+    };
+    goBack(' \t>');
+    const startsLine = start === 0 || markdown[start - 1] === '\n', endsLine = end === markdown.length || markdown[end] === '\n';
+    if (startsLine && endsLine) {
+      const lineEnd = markdown.indexOf('\n', end + 1);
+      if (end < markdown.length && /[^ \t>]/.test(markdown.slice(end + 1, lineEnd === -1 ? undefined : lineEnd))) end++;
+      else {
+        goBack(' \t>\n');
+        if (start > 0 && cuts[before]?.[0] !== start) start = markdown.indexOf('\n', start);
+      }
+    } else {
+      [start, before] = [at, cuts.length];
+      goBack(endsLine ? ' \t' : '');
+    }
+    cuts.length = before;
+    cuts.push([start, end]);
+  }
+  let out = '', from = 0;
+  for (const [start, end] of cuts) {
+    out += markdown.slice(from, start);
+    from = end;
+  }
+  return out + markdown.slice(from);
+}
+
+/** Whether the lines between two paragraphs of a quote are blank, or have
+ *  comments' text alone */
+function holdsOnlyComments(gap: string): boolean {
+  if (!/[^\s>]/.test(gap)) return true;
+  let only = true;
+  besideCommentTexts(gap, lines => {
+    only &&= lines.split('\n').every(line => !/[^\s>]/.test(line) || commentsPlacedOn(line).length > 0);
+    return lines;
+  });
+  return only;
+}
+
 /** Puts the definitions of notes, each in `output` from where `definitions`
  *  says, and the text of comments the paper has in a paragraph of its own,
  *  by ID, where the paper has them (see gapOf in block-layout.ts), and those
@@ -23678,16 +23777,14 @@ function placeDefinitions(output: string[], bodyEnd: number, definitions: Readon
   const end = /^[^]*\S/.exec(layouts.end ?? '')?.[0];
   if (end) body = body.trim() ? body.replace(/\n+$/, '') + withNotePlaces(end) : withNotePlaces(end).replace(/^\n/, '');
   else if (texts.size > 0) body = body.replace(/\n+$/, '');
-  // One that's gone takes the blank lines before it along, or its own line
-  // where another is on the next
-  const filled = (markdown: string) => !markdown.includes(NOTE_PLACE) ? markdown : markdown.replace(/(\n*)([ \t>]*)\u0014([^\u0014\n]*)\u0014/g, (_place, before: string, prefix: string, name: string) => { // eslint-disable-line no-control-regex
+  const filled = (markdown: string) => !markdown.includes(NOTE_PLACE) ? markdown : withoutGonePlaces(markdown.replace(/(\n*)([ \t>]*)\u0014([^\u0014\n]*)\u0014/g, (_place, before: string, prefix: string, name: string) => { // eslint-disable-line no-control-regex
     const from = name[0] === '#' ? commentTexts : texts;
     const text = from.get(name);
     from.delete(name);
-    return before + (text === undefined ? NOTE_PLACE + NOTE_PLACE
+    return before + (text === undefined ? prefix + GONE_PLACE
       // An item's indent, which a comment's lines in Word can have
       : prefix + text.replace(/\n(.*)/g, (_line, line: string) => '\n' + (!line ? prefix.trimEnd() : !prefix.trim() && line.startsWith(prefix) ? line : prefix + line)));
-  }).replace(/(\n*)\u0014\u0014(?:\n\u0014\u0014)*(\n(?!\n))?/g, (_gone, before: string, next: string | undefined) => next ? before : ''); // eslint-disable-line no-control-regex
+  }));
   // The comments' texts in notes first, which the body's notes then have
   for (const [name, text] of texts) texts.set(name, filled(text));
   const startsWithPlace = body[0] === NOTE_PLACE;

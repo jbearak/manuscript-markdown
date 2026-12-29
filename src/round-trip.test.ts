@@ -213,14 +213,24 @@ describe('an edit in Word changes only what was edited', () => {
 
   it.each([
     ['whose text is after the paragraph', 'Text {#1}rates{/1} more {==a b==}{>>One<<}.\n\n{#1>>Gone<<}\n\nTwo.\n', 'Text rates more {==a b==}{>>One<<}.\n\nTwo.\n'],
+    ['whose text is before another\'s', 'Text {#a}rates{/a} more {#b}of{/b}.\n\n{#a>>Gone<<} {#b>>Kept<<}\n\nTwo.\n', 'Text rates more {#b}of{/b}.\n\n{#b>>Kept<<}\n\nTwo.\n'],
+    ['whose text is in a quote', '> Text {#a}rates{/a}.\n>\n> {#a>>Gone<<}\n>\n> Two.\n', '> Text rates.\n>\n> Two.\n'],
+    ['whose text is in a note', 'Text.[^1]\n\n[^1]: A {#a}b{/a}.\n\n    {#a>>Gone<<}\n\n    More.\n', 'Text.[^1]\n\n[^1]: A b.\n\n    More.\n'],
     ['whose text is over another\'s', 'Text {#a}rates{/a} more {#b}of{/b}.\n\n{#a>>Gone<<}\n{#b>>Kept<<}\n\nTwo.\n', 'Text rates more {#b}of{/b}.\n\n{#b>>Kept<<}\n\nTwo.\n'],
   ])('a comment deleted, %s', async (_name, before, after) => {
     // The first, after which Word numbers the others again
     const zip = await JSZip.loadAsync(await toWord(before)), again = (xml: string) => xml.replace(/(<w:comment\w* w:id=")(\d+)/g, (_all, start: string, id: string) => start + (Number(id) - 1));
     const change = async (path: string, gone: RegExp) => { zip.file(path, again((await zip.file(path)!.async('string')).replace(gone, ''))); };
     await change('word/comments.xml', /<w:comment w:id="0".*?<\/w:comment>/s);
-    await change('word/document.xml', /<w:commentRange(?:Start|End) w:id="0"\/>|<w:r><w:rPr><w:rStyle w:val="CommentReference"\/><\/w:rPr><w:commentReference w:id="0"\/><\/w:r>/g);
+    for (const path of ['word/document.xml', 'word/footnotes.xml']) if (zip.file(path)) await change(path, /<w:commentRange(?:Start|End) w:id="0"\/>|<w:r><w:rPr><w:rStyle w:val="CommentReference"\/><\/w:rPr><w:commentReference w:id="0"\/><\/w:r>/g);
     expect(await back(await zip.generateAsync({ type: 'uint8array' }))).toBe(after);
+  });
+
+  it('a line added to a comment on text in a grid table, whose columns stay as wide', async () => {
+    const line = (c: string) => '+' + c.repeat(42) + '+' + c.repeat(14) + '+\n', row = (a: string, b: string) => '| ' + a.padEnd(40) + ' | ' + b.padEnd(12) + ' |\n';
+    const table = (cell: string) => line('-') + row('Term', 'Model') + line('=') + row(cell, 'P(Y|X)') + line('-');
+    expect(await back(await edited(await toWord(table('The {#1}rate{/1}{#1>>Check<<} rose')), xml => xml.replace('<w:t>Check</w:t>', '$&<w:br/><w:t>it</w:t>'), 'word/comments.xml')))
+      .toBe(table('The {#1}rate{/1} rose') + '\n{#1>>Check\nit<<}\n');
   });
 
   it.each([
@@ -235,8 +245,9 @@ describe('an edit in Word changes only what was edited', () => {
     const lost: Array<{ paper: string; edit: string; words: string[] }> = [];
     let n = 0;
     // Import leaves out the bibliography, which export writes, with what's typed
-    // in it, and text joined to a cross-reference can go on its label
-    const papers = fc.sample(randomPaper, { numRuns: 60, seed: 20_260 }).map(paper => paper.replace(/\[[^\[\]]*@[^\[\]]*\]/g, 'cited').replace(/@(?:tbl|fig)-a/g, 'it'));
+    // in it, text joined to a cross-reference can go on its label, and two
+    // equations with nothing between them come back as one with $ in it
+    const papers = fc.sample(randomPaper, { numRuns: 60, seed: 20_260 }).map(paper => paper.replace(/\[[^\[\]]*@[^\[\]]*\]/g, 'cited').replace(/@(?:tbl|fig)-a/g, 'it').replace(/\$ \$/g, '$ and *so* $'));
     for (const paper of papers) {
       const zip = await JSZip.loadAsync(await toWord(paper)), xml = await zip.file('word/document.xml')!.async('string');
       const start = xml.indexOf('<w:body>') + '<w:body>'.length, end = xml.lastIndexOf('<w:sectPr');
@@ -355,6 +366,10 @@ describe('an edit in Word changes only what was edited', () => {
     ['an item added to one with some', '- a\n- b\n\n- c\n- d\n', addAfter(0, 'new'), '- a\n- new\n- b\n\n- c\n- d\n'],
     ['a row added to an HTML table', '<table>\n  <tr><td>a</td></tr>\n  <tr><td>b</td></tr>\n</table>\n', rows(own => own.splice(1, 0, copyOf(own[0], 'new'))), '<table>\n  <tr><td>a</td></tr>\n  <tr><td>new</td></tr>\n  <tr><td>b</td></tr>\n</table>\n'],
     ['a cell of an HTML table emptied', '<table>\n  <tr>\n    <td>\n      a\n    </td>\n    <td>\n      b\n    </td>\n  </tr>\n</table>\n', rows(own => { own[0] = own[0].replace(/<w:r><w:t>a<\/w:t><\/w:r>/, ''); }), '<table>\n  <tr>\n    <td></td>\n    <td>\n      b\n    </td>\n  </tr>\n</table>\n'],
+    ['a paragraph added to a cell that holds a comment\'s text', '{#1}a{/1}\n\n| b{#1>>note<<} |\n|---|\n\nAfter.\n', rows(own => { own[0] = own[0].replace('</w:tc>', '<w:p><w:r><w:t>new</w:t></w:r></w:p></w:tc>'); }),
+      '{#1}a{/1}\n\n<table>\n  <tr>\n    <th>\n      <p>b</p>\n      <p>new</p>\n    </th>\n  </tr>\n</table>\n\n{#1>>note<<}\n\nAfter.\n'],
+    ['a word deleted that made text no definition', '[P]: A B:\n', blocks => { blocks[0] = blocks[0].replace('A B:', 'A:'); }, '\\[P]: A:\n'],
+    ['a word before a link with a comment on part of it', 'See [the {==table==}{>>Which?<<} here](https://e.com).\n', blocks => { blocks[0] = blocks[0].replace('See ', 'Read '); }, 'Read [the {==table==}{>>Which?<<} here](https://e.com).\n'],
     ['the header of an HTML table deleted', '<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>\n', rows(own => own.splice(0, 1)), '<table><tbody><tr><td>A</td></tr></tbody></table>\n'],
     ['the last row of an HTML table\'s body deleted', '<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>\n', rows(own => own.splice(1, 1)), '<table><thead><tr><th>H</th></tr></thead></table>\n'],
     ['the first row under an HTML table\'s header deleted', '<table>\n<thead>\n<tr><th>h</th></tr>\n</thead>\n<tbody>\n  <tr class="x"><td>a</td></tr>\n  <tr><td>b</td></tr>\n</tbody>\n</table>\n', rows(own => own.splice(1, 1)), '<table>\n<thead>\n<tr><th>h</th></tr>\n</thead>\n<tbody>\n  <tr><td>b</td></tr>\n</tbody>\n</table>\n'],
@@ -459,6 +474,9 @@ describe('how a Word file says a paper is laid out', () => {
     ['code and line breaks', n => '`a`<br> '.repeat(n) + 'end'],
     ['links', n => '[a] **https://e.com** [b]() [c][] '.repeat(n) + '\n\n[a]: /x\n[c]: /y\n'],
     ['many in one change', n => '{++' + Array(n).fill('{==a==} `b` \\* c').join('\n\n') + '++}\n'],
+    ['spaces in a comment\'s range', n => '{#1}a' + ' '.repeat(20 * n) + 'b{/1}{#1>>c<<}\n'],
+    ['headings in a note\'s item', n => 'x[^1]\n\n[^1]: - a\n' + '      # b\n'.repeat(n)],
+    ['comments on part of links', n => '[a {==b==}{>>c<<} d](https://e.com) e '.repeat(n) + 'end'],
     ['spaces after a link', n => '[a]:' + ' '.repeat(20 * n) + 'b c\n\n[a]: /x\n'],
     ['cells of an HTML table', n => '<table>\n' + Array.from({ length: n }, (_, k) => '<tr><td>' + fc.sample(fc.string({ unit: fc.constantFrom(...'abcdefgh ') , minLength: 300, maxLength: 300 }), { numRuns: 1, seed: k })[0] + '</td></tr>\n').join('') + '</table>'],
   ])('is written and read in time in line with the length of a paragraph of %s', async (_name, of) => {

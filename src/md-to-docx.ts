@@ -2740,8 +2740,9 @@ function withQuoteCommentBodiesMerged(tokens: MdToken[]): MdToken[] {
     return runs;
   };
   let carried: MdToken | undefined;
-  for (const token of tokens) {
+  for (let token of tokens) {
     const bodiesOnly = isQuoteCommentBodies(token);
+    if (bodiesOnly) token = { ...token, runs: token.runs.map(run => run.type === 'comment_body_with_id' ? { ...run, ownParagraph: true } : run) };
     if (carried && sameQuote(token, carried)) {
       const joined = { ...token, runs: joinedRuns(carried, token.runs), alertFirst: token.alertFirst || carried.alertFirst };
       made.add(joined);
@@ -2982,7 +2983,7 @@ function layoutProps(state: DocxGenState): CustomPropEntry[] {
   const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name]))), { end, usualEnd, ...own } = document;
   const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
     const block = JSON.parse(key) as BlockLayout;
-    return block.above ? { ...block, above: placed(block.above) } : block;
+    return { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };
   }), ...written.size > 0 ? { written: [...written.keys()] } : {} };
   return chunkCustomProps(LAYOUT_PROPERTY, JSON.stringify(layout), 4000);
 }

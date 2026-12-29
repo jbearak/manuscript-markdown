@@ -2362,3 +2362,150 @@ a|b\n-|-\nc|d\n---
 > Lead.\n>\n> - a\n> - b\n>\n>     code\n>     more\n>\n> End.\n
 > - a\n>\n>     code\n
 $$\nx = 1\n$$\nText
+
+#: Comments on part of a link, and at the end of emphasis
+[A *B*](u)
+[A {==B==}](u)
+[A {==B==}{>>c<<} d](u)
+**a {==b==}{>>c<<}**
+**a {==b==}{>>c<<} d**
+*a {==b==} c*
+*a {#1}b{/1}{#1>>c<<} d*
+[A {++B++}](u)
+[A {--B--} c](u)
+[A {~~B~>C~~} c](u)
+[A `B`](u)
+[A $x$ b](u)
+[A {>>c<<} b](u)
+[{==A B==}{>>c<<}](u)
+{==[A B](u)==}{>>c<<}
+{==see [A B](u)==}{>>c<<}
+{==see [A==}{>>c<<} B](u)
+[{#1}A B{/1}{#1>>c<<}](u)
+[{#1}A{/1} B](u) x {#1>>c<<}
+[A ==B==](u)
+[A <u>B</u>](u)
+[A ^b^ c](u)
+*{~~p<.05~>p<.01~~}*
+**{~~p_value~>p_adj~~}**
+*{~~a_b~>p<.01~~}*
+~~{~~a < b~>c_d_~~}~~
+[A {#1}B{/1}{#1>>c<<}](u)
+[{==A==}{>>c<<} B](u)
+[{==A==} B](u)
+[A {#1}B{/1} c](u) and {#1>>c<<}
+| [A {==B==}{>>c<<}](u) | [x](v) |\n|---|---|\n| c | [{==A==}{>>c<<} B](u) |
+**[A {==B==}{>>c<<} c](u)**
+[A {++x++} {==C==}{>>d<<} e](u)
+**{#1}a{/1}{#1>>note<<}**
+{#1}**a**{/1} {#1>>note<<}
+**{#1}a{/1}** {#1>>note<<}
+*{#1}a{/1} {#1>>note<<} b*
+[{#1}a{/1} {#1>>note<<}](u)
+**see {#1}a{/1}{#1>>note<<}**
+**see {#1}a{/1}**{#1>>note<<}
+_see {#1}a{/1} {#2}b{/2}{#1>>note<<}{#2>>two<<}_ and __c__
+<u>see {#1}a{/1}{#1>>note<<}</u>
+---\ntitle-font-size: 18, 14\n---\n\na
+---\ntitle-font: A, B\n---\n\na
+{#1}a{/1}\n\n| b{#1>>note<<} |\n|---|
+[P]: A B:
+A comment on [part of a {==link==}{>>Which?<<}](https://e.com).
+*{~~*p*<.05~>*p*<.01~~}*
+__see {~~a~>b~~} c__
+- x [A {#1}B{/1}{#1>>c<<} d](u)\n- y
+x[^1]\n\n[^1]: - a\n      # b\n      # c
+x[^1]\n\n[^1]: - a\n\n      <table><tr><td>a</td></tr></table>\n      - b
+[beta]() and [see {==I==}{>>c<<}](https://e.com/a)
+
+#: Emphasis in changes
+{--**a*b***--}
+{--**a*b*c**--}
+{++**a*b***++}
+{++*a**b**c* d++}
+{--**a--}{--*b***--}
+{--**a**--}{--***b***--}
+{++See **the*m*odel**, *a*++}
+{==**a*b***==}{>>c<<}
+{++**a `x`*b*** `y`++}
+{--**a $x$, ~~b~~**.--}
+{++*a*++}{++*b*++}
+{++**a**++}{++***b***++}
+{++*a*++}{++*b*++} c {--*d*--}{--e--}
+**a {++b++}{++c++} d**
+*{++a++}{++b++} c*
+
+#: Definitions beside comments, directives and lists
+<!-- A comment -->\n\n[P1]: "the."\n\n<!-- indent -->\ngamma
+<!-- c -->\n\n[P1]: /u\n\n<!-- no-indent -->\n\ngamma
+<!-- c -->\n\n[P1]: /u\n\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+<!-- c -->\n\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+<!-- c -->\n<!-- table-font-size: 9 -->\n| a |\n|---|\n| b |
+<!-- c -->\n\n\n<!-- indent -->\ngamma
+<!-- c -->\n \n<!-- indent -->\ngamma
+T.\n\n<!-- c -->\n\n[P1]: /u\n<!-- indent -->\ngamma
+<!-- c -->\n\n<!-- indent -->\ngamma
+> <!-- c -->\n>\n> [P1]: /u\n>\n> a
+<!-- c -->\n\n[P1]: /u\n\n![A](a.png)
+<!-- c -->\n\n[P1]: /u\n\n$$\nx\n$$
+<!-- c -->\n\n[^2]: x\n\n<!-- indent -->\nb[^2]
+<!-- c -->\n\n{#1}a{/1}\n\n<!-- d -->\n\n{#1>>x<<}\n\n<!-- indent -->\nb
+1. a\n\n[P1]: /u\n\n1. x
+1. a\n\n[P1]: /u\n\n3. x
+1. a\n\n[P1]: /u\n\n2. x
+5. a\n\n[P1]: /u\n\n6. x
+T\n\n5. a\n\n[P1]: /u\n\n3. x
+5. a\n   - b\n\n[P1]: /u\n\n3. x\n   - c
+1. a\n2. b\n\n[P1]: /u\n\n1. x\n2. y
+1. a[^1]\n\n[^1]: /u\n\n1. x\n2. y
+1. a\n\n<!-- c -->\n\n1. b
+1. a\n\n[P1]: /u\n\n1) x
+> 1. a\n>\n> [P]: /u\n>\n> 1. b
+1. a\n\n   [P1]: /u\n\n1. x
+
+#: Comments' text in paragraphs of its own, and two on a line
+A *see {#1}a{/1}{#1>>x<<}*.
+- **Term {#1}a{/1}{#1>>x<<}** z
+A [see {#1}a{/1}{#1>>x<<}](https://e.com) z
+A {#1}a{/1} and {#2}b{/2} end.\n{#1>>x<<} {#2>>y<<}\nMore.
+> A {#1}a{/1} and {#2}b{/2} end.\n> {#1>>x<<} {#2>>y<<}\n> More.
+A {#1}a{/1} and {#2}b{/2} end.\n\n{#1>>x<<} {#2>>y<<}\n\nNext.
+A {#1}a{/1} and {#2}b{/2} end.\n\n{#1>>x<<}\n{#2>>y<<}\n\nNext.
+A {#1}a{/1} and {#2}b{/2} end.\n\n{#1>>x<<}{#2>>y<<}\n\nNext.
+A {#1}a{/1} and {#2}b{/2} end.\n{#1>>x<<} {#2>>y<<}
+A {#1}a{/1} and {#2}b{/2} end.\n{#1>>x<<}\n{#2>>y<<}
+A {#1}a{/1} and {#2}b{/2} end. {#1>>x<<} {#2>>y<<}
+A {#1}a{/1} and {#2}b{/2} end. {#1>>x<<}\n{#2>>y<<}\nMore.
+{#1>>x<<} {#2>>y<<} A {#1}a{/1} and {#2}b{/2} end.
+{#1>>x<<}  {#2>>y<<}\nA {#1}a{/1} and {#2}b{/2} end.
+A {#1}a{/1} and {#2}b{/2} {#1>>x<<} {#2>>y<<} end.
+Text {#1}a{/1}.\n\n{#1>>x<<} {#2>>lone<<}\n\nB.
+<!-- c -->\n\n[P1]: /u\n\n<!-- style: note -->\ndata\n<!-- /style -->
+<!-- c -->\n\n<!-- style: note -->\ndata\n<!-- /style -->
+<!-- c -->\n\n\n<!-- style: note -->\n\ndata\n<!-- /style -->
+T\n\n<!-- c -->\n[P1]: /u\n<!-- landscape -->\n\ndata\n\n<!-- /landscape -->
+<!-- style: note -->\ndata\n<!-- /style -->\n\n<!-- c -->\n\n[P1]: /u\n\n<!-- style: note -->\ndata\n<!-- /style -->
+<!-- style: note -->\ndata\n\n<!-- c -->\n\n[P1]: /u\n\n<!-- /style -->\n\nmore
+{#1}a{/1}\n\n<!-- c -->\n\n{#1>>x<<}\n\n<!-- style: note -->\ndata\n<!-- /style -->
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<} {#2>>Two<<}
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<}{#2>>Two<<}\n>\n> More.
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<}\n> {#2>>Two<<}\n>\n> More.
+> A {#1}a{/1} and {#2}b{/2}.\n>\n> {#1>>One<<}\n>\n> {#2>>Two<<}
+> A {#1}a{/1}.\n>\n> {#1>>One<<}
+> A {#1}a{/1}.\n>\n> {#1>>One<<}\n\nT.
+x[^1]\n\n[^1]: A {#n1}b{/n1}.\n\n    {#n1>>C<<}
+x[^1]\n\n[^1]: A {#n1}b{/n1}.\n\n    {#n1>>C<<}\n\nT.
+x[^1]\n\n[^1]: A {#n1}b{/n1}.\n    {#n1>>C<<}
+x[^1]\n\n[^1]: A b.\n\n    {#n1>>C<<}
+x[^1]\n\n[^1]: A b.\n\n    {#n1>>C<<}\n\n    D.
+x[^1]\n\n[^1]: A {#1}a{/1} and {#2}b{/2}.\n\n    {#1>>One<<} {#2>>Two<<}
+> A {#1}a{/1}.\n>\n> {#1>>One<<}\n>\n> More.
+> A {#1}a{/1} {#2}b{/2}.\n>\n> {#1>>One<<}\n>\n> {#2>>Two<<}\n>\n> More.
+> A {#1}a{/1} {#2}b{/2}.\n>\n> {#1>>One<<}\n> {#2>>Two<<}\n>\n> > More.
+> [!NOTE]\n> A {#1}a{/1}.\n>\n> {#1>>One<<}\n>\n> More.
+> A {#1}a{/1}.\n>\n> {#1>>One<<}\n> More.
+> > A {#1}a{/1}.\n> >\n> > {#1>>One<<}\n>\n> More.
+> - A {#1}a{/1}.\n>\n>   {#1>>One<<}\n>\n> More.
+>A {#1}a{/1}.\n>\n>{#1>>One<<}\n>\n>More.
+> A {#1}a{/1}.\n>\n> {#1>>One\n>\n> two<<}\n>\n> More.
+> A {#1}a{/1}.\n>\n> {#2>>lone<<}\n>\n> {#1>>One<<}\n>\n> More.

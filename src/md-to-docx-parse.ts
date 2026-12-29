@@ -200,6 +200,7 @@ export interface MdRun {
   commentId?: string;       // for comment_range_start/end/body_with_id
   innerRangeMarker?: true;  // for comment_range_start/end: inside the one range Word gets for its ID's ranges (see prescanCommentIds)
   spacesDropped?: [before: string, after: string]; // for such a one: the spaces beside it Word doesn't get either (see withoutUnwrittenMarkerSpaces)
+  ownParagraph?: true; // comment_body_with_id: that it's in a paragraph of its own, which export joined to one beside it (see withQuoteCommentBodiesMerged)
   inPlace?: [before: string, after: string]; // comment_body_with_id: that it isn't where import writes one, on a line of its own after its paragraph's text, with what beside it Word doesn't get (see withoutCommentBodyLines)
   source?: string; // comment_body_with_id: it as the source has it
   unwrittenRangeMarker?: true; // for comment_range_start/end: of no range Word gets, as one of an ID with no body, which writes nothing (see prescanCommentIds)
@@ -4870,6 +4871,12 @@ export function withoutCommentBodyLines(source: MdRun[], inCell = false): MdRun[
       lines[lines.length - 1].push(run);
     }
   }
+  // Where the blank text at the end of a text starts
+  const blankFrom = (text: string): number => {
+    let at = text.length;
+    while (at > 0 && ' \t\n'.includes(text[at - 1])) at--;
+    return at;
+  };
   // But not a non-breaking space, which is the author's text
   const blank = (run: MdRun) => run.type === 'text' && !/[^ \t\n]/.test(run.text) && !shows(run);
   // Range markers take no room, so they stay where they are
@@ -4906,9 +4913,9 @@ export function withoutCommentBodyLines(source: MdRun[], inCell = false): MdRun[
     // The text beside the bodies loses its space toward them
     const last = middle.length - 1;
     if (atHead) noteBeside(line.slice(0, head), '', middle[0]?.type === 'text' && !shows(middle[0]) ? /^[ \t\n]*/.exec(middle[0].text)![0] : '');
-    if (atTail) noteBeside(line.slice(tail), middle[last]?.type === 'text' && !shows(middle[last]) ? /[ \t\n]*$/.exec(middle[last].text)![0] : '', '');
+    if (atTail) noteBeside(line.slice(tail), middle[last]?.type === 'text' && !shows(middle[last]) ? middle[last].text.slice(blankFrom(middle[last].text)) : '', '');
     if (atHead && middle[0]?.type === 'text' && !shows(middle[0])) middle[0] = { ...middle[0], text: middle[0].text.replace(/^[ \t\n]+/, '') };
-    if (atTail && middle[last]?.type === 'text' && !shows(middle[last])) middle[last] = { ...middle[last], text: middle[last].text.replace(/[ \t\n]+$/, '') };
+    if (atTail && middle[last]?.type === 'text' && !shows(middle[last])) middle[last] = { ...middle[last], text: middle[last].text.slice(0, blankFrom(middle[last].text)) };
     const bodies = (start: number, end: number) => line.slice(start, end).filter(run => run.type === 'comment_body_with_id' || marker(run));
     return [...(atHead ? bodies(0, head) : []), ...middle, ...(atTail ? bodies(tail, line.length) : [])];
   });
@@ -4950,10 +4957,10 @@ export function withoutCommentBodyLines(source: MdRun[], inCell = false): MdRun[
   }
   // Where import writes them: the last lines, each with a body alone
   let textEnd = trimmed.length;
-  const alone = (line: MdRun[]) => bodyLine(line) && bodiesOf(line).length === 1 && !line.some(run => opens.has(run) || closes.has(run)) && beside.get(bodiesOf(line)[0])?.every(gap => !/[ \t]/.test(gap));
+  const alone = (line: MdRun[]) => bodyLine(line) && (bodiesOf(line).every(run => run.ownParagraph) || bodiesOf(line).length === 1 && !line.some(run => opens.has(run) || closes.has(run)) && beside.get(bodiesOf(line)[0])?.every(gap => !/[ \t]/.test(gap)));
   if (!inCell) while (textEnd > 0 && alone(trimmed[textEnd - 1])) textEnd--;
   if (textEnd > 0) for (let k = 0; k < textEnd; k++) {
-    trimmed[k] = trimmed[k].map(run => run.type === 'comment_body_with_id' ? { ...run, inPlace: beside.get(run) ?? ['', ''] } : run);
+    trimmed[k] = trimmed[k].map(run => run.type === 'comment_body_with_id' && !run.ownParagraph ? { ...run, inPlace: beside.get(run) ?? ['', ''] } : run);
   }
   const kept: MdRun[] = [];
   trimmed.forEach((line, k) => {

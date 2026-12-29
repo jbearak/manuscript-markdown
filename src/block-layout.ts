@@ -30,6 +30,7 @@ import { normalizeReference } from './markdown/text';
 import { type FileForm, isFileForm } from './newlines';
 import { cellHtmlOf, isPlainCell, type HtmlLayout, htmlLayoutOf, isHtmlLayout } from './html-table-layout';
 import { bracedHighlights, type HighlightForm, highlightWriter, isBracedHighlights } from './highlight-forms';
+import { type CommentedLinks, commentedLinks, isCommentedLinks, linkWriter } from './commented-links';
 import { emphasizedSubstitutions, isEmphasizedSubstitutions, substitutionWriter } from './substitution-forms';
 import { characterWriter, isWrittenCharacters, writtenCharacters, type WrittenCharacters } from './written-characters';
 
@@ -128,6 +129,8 @@ export interface BlockLayout {
   highlights?: HighlightForm[];
   /** Which of its substitutions are in emphasis (see substitution-forms.ts) */
   substitutions?: Array<[number, string]>;
+  /** Which of its links have a comment on part of them (see commented-links.ts) */
+  links?: CommentedLinks;
   /** A table's caption's, which is a paragraph after it */
   caption?: BlockLayout;
 }
@@ -422,14 +425,14 @@ const isPad = (pad: unknown): pad is CellPad => Array.isArray(pad) && pad.length
 const isTail = (tail: unknown): tail is string => typeof tail === 'string' && /^[ \t]+$/.test(tail);
 
 /** Whether a block's layout, from a document, is one */
-function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
+function isBlockLayout({ above, first, joins, after, table, characters, comments, directives, emphasis, code, fence, below, row, label, language, breaks, hidden, under, caption, open, highlights, substitutions, links, html, inline, alert, hoisted, goesOn, seam, opensAbove, closesBelow, loose }: BlockLayout): boolean {
   if (![undefined, true, false].includes(loose)) return false;
   if (opensAbove !== undefined && !(typeof opensAbove === 'string' && !/[^ \t]/.test(opensAbove)) || closesBelow !== undefined && closesBelow !== true) return false;
   if (seam !== undefined && !matches(seam, SEAM) || label !== undefined && !(typeof label === 'string' && !/[^ \t]/.test(label))) return false;
   if (goesOn !== undefined && !(Number.isInteger(goesOn) && goesOn > 0 && goesOn < 100)) return false;
   if (hoisted !== undefined && !(Array.isArray(hoisted) && typeof hoisted[0] === 'string' && Number.isInteger(hoisted[1]) && hoisted[0].endsWith('\n') && hoisted[0].split('\n').every(line => !line.trim() || TABLE_DIRECTIVE.test(line)))) return false;
   if (alert !== undefined && alert !== '' && !matches(alert, ALERT_LINE)) return false;
-  if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights) || substitutions !== undefined && !isEmphasizedSubstitutions(substitutions)) return false;
+  if (breaks !== undefined && !isBreaks(breaks) || highlights !== undefined && !isBracedHighlights(highlights) || substitutions !== undefined && !isEmphasizedSubstitutions(substitutions) || links !== undefined && !isCommentedLinks(links)) return false;
   if (html !== undefined && !isHtmlLayout(html)) return false;
   if (below !== undefined && typeof below !== 'string' || open !== undefined && open !== true || inline !== undefined && inline !== true) return false;
   if (under !== undefined && !matches(under, /^[a-z]+$/)) return false;
@@ -573,11 +576,11 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
 
 /** Writes a block's text, in turn, with its characters, emphasis and code as
  *  the paper has them */
-export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
+export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights' | 'substitutions' | 'links' | 'joins'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
   // A table's rule the paper has in an item's or a quote's text, on a line
   // outside it, is text there
-  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions);
-  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(code(withoutLinksByText(markdown))))), ends)));
+  const characters = characterWriter(layout?.characters, startsBlock, true, !!layout?.joins?.some(join => /\n[ \t>]*$/.test(join))), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights), substitutions = substitutionWriter(layout?.substitutions), links = linkWriter(layout?.links);
+  return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(substitutions(links(code(withoutLinksByText(markdown)))))), ends)));
 }
 
 /** `write` for a paragraph's text, which starts with what it's first given */
@@ -743,7 +746,7 @@ const NOTE_PLACE = /^\[\^([a-zA-Z0-9_-]+)\]$/;
 
 // The text of a comment with an ID, {#1>>text<<}, and its place in a gap
 const COMMENT_TEXT_START = /(?:\{x\})?\{#([^\s{}>]+)>>/g;
-const COMMENT_PLACES = /^[ \t>]*(?:\{#[^\s{}>]+\})+$/;
+const COMMENT_PLACES = /^[ \t>]*(?:\{#[^\s{}>]+\}[ \t]*)+$/;
 
 /** The lines of a paragraph of comments' text alone, with each comment as
  *  its place. `each` gets its ID and its text as written. */
@@ -1086,8 +1089,8 @@ function noteBareLatex(runs: MdRun[], source: string): void {
 
 /** How a paragraph's or a table's texts are written */
 function formsOf(texts: readonly string[]): BlockLayout {
-  const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts), substitutions = emphasizedSubstitutions(texts);
-  return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {}, ...substitutions ? { substitutions } : {} };
+  const characters = writtenCharacters(texts), code = codeForms(texts, inlineCodeMarkdown), highlights = bracedHighlights(texts), substitutions = emphasizedSubstitutions(texts), links = commentedLinks(texts);
+  return { ...characters ? { characters } : {}, ...code ? { code } : {}, ...highlights ? { highlights } : {}, ...substitutions ? { substitutions } : {}, ...links ? { links } : {} };
 }
 
 /** Lines before a quote that are its own, of > alone, before its text */
@@ -1368,8 +1371,10 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       const from = block?.end ?? bodyStart;
       let to = indentFrom ?? start;
       if (token.type === 'table') for (let line = start - 1; line >= from && (!lines[line].trim() || TABLE_DIRECTIVE.test(lines[line])); line--) if (lines[line].trim()) to = line;
-      const above = (!block || !isCounted(block.token)) ? gapFrom(from, to) : undefined;
-      if (above !== undefined) {
+      const above = gapFrom(from, to);
+      // After a comment, whose blank lines are noted with it, a definition or
+      // a comment's text
+      if (above !== undefined && (!block || !isCounted(block.token) || above.split('\n').some(line => line.trim() && !FENCE_LINE.test(line)))) {
         layout.above = above;
         hold(from, to);
       }
@@ -1396,7 +1401,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     } else if (before && !sameLine && !fence) {
       // Beside a comment
       const isUncounted = [token, before.token].some(one => isCommentAlone(one) && !isCounted(one));
-      const to = isUncounted ? directivesFrom(before.end) : start, above = isUncounted || indentFrom === undefined ? gapFrom(before.end, to) : undefined;
+      const to = directivesFrom(before.end), above = gapFrom(before.end, to);
       if (above !== undefined && (/[^\s>]|^[ \t]+$/m.test(above) || isUncounted && above !== '\n' && !/^[ \t]*>/m.test(above) || token.type === 'blockquote' && QUOTE_START.test(above)) && fencesOn(above).length === 0 && !TABLE_DIRECTIVE.test(above)) {
         layout.above = above;
         hold(before.end, to);
@@ -1687,11 +1692,16 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
   // In a note, after the fence that closes its last style's block too
   if (inNote && fencedAfter?.block && !isCounted(fencedAfter.block.token)) before = fencedAfter.block;
   noteBelow(lines.length);
-  // The definitions a note ends with, which are its own
+  // The definitions and comments' text a note ends with, which are its own
   if (inNote && before) {
     let end = before.end;
-    for (const [start, past] of definitions) if (start >= end && lines.slice(end, start).every(line => !line.trim())) end = past;
-    if (end > before.end && gapFrom(before.end, end) !== undefined) addBelow(before, end);
+    for (const [start, past] of [...definitions, ...comments].sort((a, b) => a[0] - b[0])) if (start >= end && lines.slice(end, start).every(line => !line.trim())) end = past;
+    const gap = end > before.end ? gapFrom(before.end, end) : undefined;
+    if (gap !== undefined) {
+      before.token.layout = { ...before.token.layout, below: (before.token.layout?.below ?? '') + '\n' + gap.slice(0, -1) };
+      hold(before.end, end);
+      before.end = end;
+    }
   }
   let last = lines.length;
   while (last > 0 && !lines[last - 1].trim()) last--;

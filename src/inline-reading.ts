@@ -177,8 +177,8 @@ export function withoutLinksByText(markdown: string): string {
 
 /** Calls `visit` with each token of inline Markdown that says where it is,
  *  in turn, those in a change's or a highlight's text too, after it, and
- *  where in `markdown` that is */
-export function visitInline(markdown: string, visit: (token: Token, at: [number, number]) => void): void {
+ *  where in `markdown` that is, and a comment only `withComments` */
+export function visitInline(markdown: string, visit: (token: Token, at: [number, number]) => void, withComments = false): void {
   const read = (text: string, base: number): void => {
     for (const token of citationTextParser().parseInline(text, { references })[0].children ?? []) {
       if (!token.at) continue;
@@ -196,7 +196,7 @@ export function visitInline(markdown: string, visit: (token: Token, at: [number,
       } else if (criticType !== 'critic_comment') {
         if (criticType === 'critic_highlight' || markdown.startsWith(token.type === 'critic_markup' && criticType === 'critic_add' ? '{++' : '{--', start - 3)) visit(token, [start - 3, base + token.at[1] + 3]);
         read(token.content, start + (text.startsWith('~>', token.at[0]) ? 2 : 0));
-      }
+      } else if (withComments) visit(token, [start - 3, base + token.at[1] + 3]);
     }
   };
   read(markdown.replace(/\v/g, '\n'), 0);

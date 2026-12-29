@@ -15,7 +15,9 @@ import { charactersOf, delimitersIn } from './written-characters';
 /** The emphasis the paper has in another form, each by its number and what
  *  it starts with, from the outermost: *, _, **, __, ~~, a tag, a link's [,
  *  a highlight's == or {==, a change's {++ or {--, {>> for a comment's {==
- *  or {# for its {#1}. One in emphasis of its own kind, as **b** in
+ *  or {# for its {#1}, and after them a >> for each comment's text by its ID
+ *  that the emphasis ends after, as **a {#1}b{/1}{#1>>c<<}**, which import
+ *  writes after the emphasis. One in emphasis of its own kind, as **b** in
  *  **a **b** c**, which Word doesn't have, is by the characters of the text
  *  it's from and up to. */
 export type EmphasisForms = Array<[number, string[]] | [from: number, forms: [string], to: number]>;
@@ -32,7 +34,7 @@ const ORDER: Kind[] = ['range', 'comment', 'change', 'link', 'italic', 'bold', '
 // Those that are more than how text is written, so each has what import has
 // for it, as a link's address
 const OWN = new Set<Kind>(['range', 'comment', 'change', 'link', 'highlight', 'underline', 'sup', 'sub']);
-const FORM = /^(?:\*\*?|__?|~~|\[|\{?==|\{\+\+|\{--|\{>>|\{#|<(?:b|strong|i|em|s|del|strike|u|sup|sub)>)$/i;
+const FORM = /^(?:\*\*?|__?|~~|\[|\{?==|\{\+\+|\{--|\{>>|\{#|>>|<(?:b|strong|i|em|s|del|strike|u|sup|sub)>)$/i;
 
 const kindOf = (form: string): Kind => form === '[' ? 'link' : form === '{>>' ? 'comment' : form === '{#' ? 'range' : form.endsWith('==') ? 'highlight' : form[0] === '{' ? 'change' : form === '~~' ? 'strikethrough' : form[0] === '<' ? TAGS[form.slice(1, -1).toLowerCase()] : form.length === 2 ? 'bold' : 'italic';
 
@@ -44,8 +46,9 @@ interface Group { forms: string[]; edges: Array<[string, string]>; opener: [numb
 interface Span { form: string; opener: [number, number]; closer?: [number, number] }
 
 /** The emphasis in `markdown`, but for that in emphasis of its own kind,
- *  which `again` gets */
-function groupsOf(markdown: string, again: Span[] = []): Group[] {
+ *  which `again` gets, and where each comment's text by its ID starts and
+ *  ends, which `bodies` does */
+function groupsOf(markdown: string, again: Span[] = [], bodies: Array<[number, number]> = []): Group[] {
   const spans: Span[] = [];
   // Each kind that's open, which a change's text neither closes nor opens
   // outside it, as its delimiters pair within it
@@ -74,6 +77,7 @@ function groupsOf(markdown: string, again: Span[] = []): Group[] {
       }
       ranges.delete(commentId);
     }
+    if (token.type === 'comment_body_with_id') bodies.push(at);
     // Its text goes with it
     if (token.type === 'comment_body_with_id' && lastRange?.id === commentId && lastRange.span.closer![1] === at[0]) lastRange.span.closer = [lastRange.span.closer![0], at[1]];
     if (token.type === 'critic_markup') {
@@ -162,9 +166,12 @@ export function emphasisForms(texts: readonly string[], usual: UsualEmphasis = {
   const found: EmphasisForms = [], within: EmphasisForms = [];
   let count = 0, length = 0;
   for (const text of texts) {
-    const again: Span[] = [];
-    for (const { forms } of holdsEmphasis(text) ? groupsOf(text, again) : []) {
-      if (forms.join() !== usualForms(forms, usual).join()) found.push([count, forms]);
+    const again: Span[] = [], bodies: Array<[number, number]> = [], groups = holdsEmphasis(text) ? groupsOf(text, again, bodies) : [];
+    const starts = new Map(bodies.map(([start, end]) => [end, start]));
+    for (const { forms, closer } of groups) {
+      const own = [...forms];
+      for (let at = starts.get(closer[0]); at !== undefined; at = starts.get(at)) own.push('>>');
+      if (own.join() !== usualForms(forms, usual).join()) found.push([count, own]);
       count++;
     }
     const at = charactersIn(text).map(character => character.at);
@@ -218,17 +225,22 @@ export function emphasisWriter(paper: EmphasisForms | undefined, usual: UsualEmp
   const write = (markdown: string): string => {
     // Import writes tags where it has other emphasis beside, as in *a*<b>b</b>
     if (papers.size === 0 && !usual.italic && !usual.bold && !/<(?:b|i|del)>/.test(markdown) || !holdsEmphasis(markdown)) return markdown;
-    const changes: Array<Array<[number, number, string]>> = [];
-    for (const group of groupsOf(markdown)) {
-      const own = papers.get(count++);
+    const changes: Array<Array<[number, number, string]>> = [], bodies: Array<[number, number]> = [], groups = groupsOf(markdown, [], bodies);
+    const ends = new Map(bodies);
+    for (const group of groups) {
+      const all = papers.get(count++), own = all?.filter(form => form !== '>>');
+      // Where the comments' text it ends after does
+      let end = group.closer[1];
+      for (let k = own?.length ?? 0; k < (all?.length ?? 0) && ends.has(end); k++) end = ends.get(end)!;
       // A cross-reference would go on in an _ after it
       const apart = REFERENCE_AT_END.test(markdown.slice(Math.max(group.opener[1], group.closer[0] - 3), group.closer[0]));
       const forms = (own ?? usualForms(group.forms, usual)).map(form => apart ? form.replaceAll('_', '*') : form);
       const kinds = (of: string[]) => of.map(kindOf).sort().join();
-      if (forms.join() === group.forms.join() || kinds(forms) !== kinds(group.forms)) continue;
+      if (forms.join() === group.forms.join() && end === group.closer[1] || kinds(forms) !== kinds(group.forms)) continue;
       const edges = forms.map((form): [string, string] => OWN.has(kindOf(form)) ? group.edges[group.forms.findIndex(one => kindOf(one) === kindOf(form))]
         : [form, form[0] === '<' ? '</' + form.slice(1) : form]);
-      changes.push([[...group.opener, edges.map(([open]) => open).join('')], [...group.closer, edges.map(([, close]) => close).reverse().join('')]]);
+      const close = edges.map(([, close]) => close).reverse().join('');
+      changes.push([[...group.opener, edges.map(([open]) => open).join('')], ...end === group.closer[1] ? [[...group.closer, close] as [number, number, string]] : [[...group.closer, ''], [end, end, close]] as Array<[number, number, string]>]);
     }
     if (changes.length === 0) return markdown;
     const withChanges = (some: typeof changes) => {

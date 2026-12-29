@@ -1321,7 +1321,7 @@ function readFrontmatterLayout(markdown: string, asWritten: boolean, changesNoth
         if (!named.has(canonical!)) {
           named.add(canonical!);
           const isImplied = changesNothing?.(canonical!);
-          const isStandard = keyLines(settingsAsRead(metadata), key)?.join('\n') === text && !isImplied;
+          const isStandard = keyLines(settingsAsRead(metadata, metadata.title?.length ? Infinity : 1), key)?.join('\n') === text && !isImplied;
           if (!isStandard) unused = true;
           layout.push(isStandard ? key : { as: key, text, ...isImplied ? { implied: true } : {} });
           continue;
@@ -1434,7 +1434,8 @@ function frontmatterEmitters(metadata: Frontmatter, lines: string[]): Record<str
 /** `metadata` with each list of the headings' and the title's settings
  *  as import reads it from Word: without the values at its end that repeat
  *  the one before them, which the rest take anyway, or, of a title of
- *  `titleLines` lines, those of no line */
+ *  `titleLines` lines, those of no line. A paper with no title has the
+ *  first. */
 function settingsAsRead(metadata: Frontmatter, titleLines = Infinity): Frontmatter {
   const short = { ...metadata };
   for (const key of ['headerFont', 'headerFontSize', 'headerFontStyle', 'titleFont', 'titleFontSize', 'titleFontStyle'] as const) {
@@ -1527,7 +1528,7 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
       const written = item.text.split('\n');
       const now = keyLines(metadata, item.as);
       markEmitted(item.as);
-      if (item.implied && !now?.length || now?.join('\n') === keyLines(settingsAsRead(readFrontmatterLines(written, []).metadata, metadata.title?.length || undefined), item.as)?.join('\n')) pushAll(lines, written);
+      if (item.implied && !now?.length || now?.join('\n') === keyLines(settingsAsRead(readFrontmatterLines(written, []).metadata, metadata.title?.length || 1), item.as)?.join('\n')) pushAll(lines, written);
       else {
         // With the comments before it
         const start = written.findIndex(line => !isBlankLine(line) && line[0] !== '#');

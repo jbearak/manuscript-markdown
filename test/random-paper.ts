@@ -23,20 +23,24 @@ const math = pick('$x$', '$x_1 = 2$', '$\\frac{a}{b}$', '$\\alpha$', '$y$', '$\\
 const citation = pick('[@smith2020]', '[see @smith2020, p. 2]', '[@smith2020; @doe2021]', '[-@doe2021]', '[@smith2020; @gone2020]', '[@gone2020]');
 const change = fc.oneof(
   words.map(text => '{++' + text + '++}'), words.map(text => '{--' + text + '--}'),
-  fc.tuple(word, word).map(([a, b]) => '{~~' + a + '~>' + b + '~~}'), words.map(text => '{++' + text + '++}{@Ann (2024-01-15 10:30)}'));
+  fc.tuple(word, word).map(([a, b]) => '{~~' + a + '~>' + b + '~~}'), pick('{~~p<.05~>p<.01~~}', '{~~p_value~>p_adj~~}'), words.map(text => '{++' + text + '++}{@Ann (2024-01-15 10:30)}'));
+// One with emphasis in it, or right after another
+const formattedChange = fc.oneof(fc.tuple(nested, pick(['{++', '++}'], ['{--', '--}'])).map(([text, [open, close]]) => open + text + close),
+  pick('{--**a*b***--}', '{++*a*++}{++*b*++}', '{--a--}{--**b**--}', '{++a `b` *c*++}', '{++*a* $x$ **b *c***++}'));
 const comment = fc.oneof(
   fc.tuple(words, words).map(([text, note]) => '{==' + text + '==}{>>' + note + '<<}'), words.map(note => '{>>' + note + '<<}'),
   fc.tuple(words, words).map(([text, note]) => '{==' + text + '==}{>>@Ann (2024-01-15 10:30) | ' + note + '<<}'));
 // By ID, one no other has, as good as always, with its text by it
 const commentById = (...forms: string[]) => fc.tuple(words, words, fc.noBias(fc.integer({ min: 100, max: 999_999 })), pick(...forms)).map(([text, note, id, form]) => form.replaceAll('ID', String(id)).replace('A', text).replace('N', note));
 const commentByText = commentById('{#ID}A{/ID}{#ID>>N<<}', '{#ID}A{/ID} {#ID>>N<<}', '{#ID}A{/ID}{#ID>>@Ann (2024-01-15 10:30) | N<<}', '{#ID>>N<<} {#ID}A{/ID}', '{#ID}A{/ID} and {#ID>>N<<}', '{#ID}*A*{/ID}{x}{#ID>>N<<}');
-// What someone annotated by selecting only the text in emphasis or a link
-const annotated = fc.tuple(fc.oneof(comment.filter(text => text[2] === '='), commentById('{#ID}A{/ID}{#ID>>N<<}'), change), pick(['**', '**'], ['*', '*'], ['__', '__'], ['~~', '~~'], ['<u>', '</u>'], ['[', '](https://e.com/a)'])).map(([text, [open, close]]) => open + text + close);
+// What someone annotated by selecting only the text in emphasis or a link, or
+// part of it
+const annotated = fc.tuple(fc.oneof(comment.filter(text => text[2] === '='), commentById('{#ID}A{/ID}{#ID>>N<<}'), change), pick(['**', '**'], ['*', '*'], ['__', '__'], ['~~', '~~'], ['<u>', '</u>'], ['[', '](https://e.com/a)']), pick('', '', 'see '), pick('', '', ' here')).map(([text, [open, close], before, after]) => open + before + text + after + close);
 const highlight = fc.tuple(words, pick(['==', '=='], ['{==', '==}'], ['==', '=={green}'], ['==', '=={yellow}'], ['==', '=={orange}'])).map(([text, [open, close]]) => open + text + close);
 const odd = pick('&#128512;', '\\[ref]', '[ref]', '[ref][]', '\\[ref][ref]', '&foo;', '==a [b](https://e.com/a) c==', '<u>a *b* c</u>', '<sup>a, *b*</sup>', '*<https://e.com/c>*', '**https://e.com/b**', '==https://e.com/b==', '[ref](b c)', '![ref]', '!\\[ref]', '<del>a</del>', '3 * 4', 'a_b_c', '\\*a\\*', 'a\\_b', '&nbsp;', '&amp;', '\\<i>', '&lt;b&gt;', '5 < 6', '100%', '$5 and $6', '\\$5', 'a -- b', '"quoted"', "it's", '[brackets]', 'e.g.', '<!-- hidden -->', 'H<sub>2</sub>O', 'x<sup>2</sup>', 'https://e.com/b',
   '<https://e.com/c>', 'a@b.org', 'one<br>two', '~5', '2 + 2 = 4', '#1', '(a)', 'a|b', '\\# a', 'A&B', '…', 'é', '<u>under</u>', '<kbd>K</kbd>', '@smith2020', '{#sec-b}', '[^9]', '😀', 'a&nbsp;b', '\\@a', '1. a', '- a', '+ 5', 'a\u00a0b', '`a`  b');
 
-const inline = fc.oneof({ weight: 7, arbitrary: words }, { weight: 2, arbitrary: emphasis }, nested, stacked, link, code, math, citation, change, comment, commentByText, annotated, highlight, odd);
+const inline = fc.oneof({ weight: 7, arbitrary: words }, { weight: 2, arbitrary: emphasis }, nested, stacked, link, code, math, citation, change, formattedChange, comment, commentByText, annotated, highlight, odd);
 // What can go over a line's end in a paragraph
 const overLines = fc.oneof(commentById('{#ID}A{/ID}\n{#ID>>N<<}\nand', '{#ID}A{/ID}\n{#ID>>N<<} and', '{#ID}A{/ID} {#ID>>N<<}\nand'), pick('`x\ny`', '[@smith2020;\n@doe2021]', '{>>One\n\nTwo<<}', '{==a\nb==}{>>One<<}', '{==a\n\nb==}{>>One<<}', '{++a\nb++}', '{~~a\nb~>c\nd~~}', '[a\nb](https://e.com/a)', '$x +\ny$', '*a\nb*', '[a](https://e.com/a\n"Title")', '![a\nb](a.png)'));
 const sentence = fc.tuple(word, fc.array(inline, { maxLength: 5 }), pick('.', ',', '', ':')).map(([first, rest, end]) => [first, ...rest].join(' ') + end);
@@ -78,6 +82,11 @@ const itemsWithCode = fc.tuple(fc.array(fc.tuple(pick('```r\n  x <- 1\n  ```\n  
 // And ones with a comment under their text
 const itemsWithComments = fc.tuple(fc.array(fc.tuple(plain, pick('', '\n  <!-- a -->', '\n\n  <!-- a -->', '\n  <!-- a\n  b -->', '\n  <!-- a -->\n  More.', '\n\n  <!-- a -->\n\n  More.')), { minLength: 1, maxLength: 3 }), pick('\n', '\n\n'))
   .map(([items, between]) => items.map(([text, comment]) => '- ' + text + comment).join(between));
+// Two comments by ID, with their text in each place it can be, in a block
+const id = fc.noBias(fc.integer({ min: 100, max: 999_999 }));
+const comments = fc.tuple(words, words, id, id, pick(' XY', '\nX Y', '\nX\nY', '\nX Y\nMore.', '\nXY\nMore.', '\n\nX\nY', '\n\nX Y', '\n\nXY', '\n\nX\n\nY', '\n\nX Y\n\nMore.', '\n\nX\n\nMore.\n\nY'), often(['', ''], ['> ', '> '], ['- ', '  '], ['1. ', '   ']))
+  .map(([one, two, first, second, tail, [lead, inside]]) => lead + ('A {#I}' + one + '{/I} and {#J}' + two + '{/J}.' + tail.replace('X', '{#I>>One<<}').replace('Y', '{#J>>Two<<}')).replaceAll('I}', first + '}').replaceAll('J}', second + '}')
+    .replace('#I>', '#' + first + '>').replace('#J>', '#' + second + '>').split('\n').map((line, k) => k === 0 ? line : line ? inside + line : inside.trimEnd()).join('\n'));
 const directives = fc.shuffledSubarray(['<!-- table-font: Arial -->\n', '<!-- table-font-size: 9 -->\n', '<!-- table-digits: 2 -->\n', '<!-- table-col-widths: 2, 1 -->\n', '<!-- table-col-widths: 0.50 0.50 -->\n', '<!--table-digits: 1-->\n'], { minLength: 1, maxLength: 2 }).filter(lines => new Set(lines.map(line => line.split(':')[0].replace(/ /g, ''))).size === lines.length).map(lines => lines.join(''));
 const quote = fc.tuple(fc.array(sentence, { minLength: 1, maxLength: 3 }), often('> ', '>'), often('\n', '\n>\n', '\n>\n', '\n> ---\n', '\n> ***\n', '\n>\n> ---\n'), often('', '[!NOTE]\n', '[!TIP]\n', '[!NOTE]\\\n', '[!NOTE]  \n'), often('', '\n>', '\n>\n>', '\n> ==='), often('', '- ', '- [x] ', '1. ', '## '), often('', '>\n', '>\n>\n'))
   .map(([texts, mark, between, alert, end, item, lead]) => {
@@ -121,7 +130,7 @@ const gridTable = fc.array(fc.tuple(word, word), { minLength: 1, maxLength: 3 })
 
 const block = fc.oneof(
   { weight: 8, arbitrary: paragraph.map(text => ['text', text]) }, { weight: 3, arbitrary: heading.map(text => ['heading', text]) }, { weight: 4, arbitrary: list.map(text => ['list', text]) }, itemsWithCode.map(text => ['list', text]), itemsWithComments.map(text => ['list', text]),
-  { weight: 2, arbitrary: quote.map(text => ['quote', text]) }, deepQuote.map(text => ['quote', text]), transcript.map(text => ['transcript', text]), tabbed.map(text => ['tabs', text]),
+  { weight: 2, arbitrary: quote.map(text => ['quote', text]) }, deepQuote.map(text => ['quote', text]), comments.map(text => ['comments', text]), transcript.map(text => ['transcript', text]), tabbed.map(text => ['tabs', text]),
   pick('{++A new paragraph.++}', '{--An old paragraph.--}', '{++One.\n\nTwo.++}', '{++# New++}', 'Text.{++\n\nMore.++}', '{--One \n\n\nTwo\n \nThree.--}', '{--One.' + equation + 'two--}', '{++One' + equation + '\nTwo.++}', 'One {++\n\ntwo++}', '{++One.\n\n  Two.\ngoes on++} here').map(text => ['change', text]),
   fc.tuple(directives, table).map(([lines, text]) => ['table', lines + text]), fc.tuple(pick('no-indent', 'indent'), plain).map(([name, text]) => ['indent', '<!-- ' + name + ' -->\n' + text]), { weight: 2, arbitrary: fence.map(text => ['fence', text]) }, indented.map(text => ['code', text]), { weight: 3, arbitrary: table.map(text => ['table', text]) },
   htmlTable.map(text => ['html', text]), gridTable.map(text => ['grid', text]), pick('---', '***', '* * *', '-----', '---  ').map(text => ['rule', text]), pick('<!-- A comment -->', '<!-- one\ntwo -->').map(text => ['comment', text]),
@@ -137,7 +146,7 @@ const adjoins = (above: string, below: string): boolean => above === 'heading' &
 export const randomPaper: fc.Arbitrary<string> = fc.record({
   frontmatter: often('', '---\n# A draft\n---\n\n', '---\ntitle: A paper\nauthor: Ann\n---\n\n', '---\ntitle:\n  - One\n  - Two\ntitle-font: [Georgia, Arial]\n---\n\n', '---\nstyles:\n  note:\n    font-style: italic\n\nkeywords: [a, b]\n---\n\n', '---\ntitle: "A: paper"\n# note\nfont: Georgia\n\n---\n'),
   blocks: fc.array(fc.tuple(block, often('\n\n', '\n\n\n', '\n')), { minLength: 1, maxLength: 7 }),
-  note: fc.option(fc.tuple(fc.oneof({ weight: 6, arbitrary: plain }, pick('[loc]: https://e.com/n\n    See [loc].', '- a\n    - b', '> q\n    > r', '> q\n    >\n    > > r\n    >\n    > s', '$'+'$\n    x\n    $'+'$', '[P1]: "I felt tired."', '**a**\n    b')), pick('end', 'below'), often('', '\n\n    More.', '\n\n    - a\n    - b', '\n\n    > A quote', '\n\n        code', '\n    ===', '\n\n    ## A ##', '\n\n    A\n    ---'), often(' ', '', '\t', '\n    ', '\n        ')), { nil: undefined, freq: 3 }),
+  note: fc.option(fc.tuple(fc.oneof({ weight: 6, arbitrary: plain }, pick('[loc]: https://e.com/n\n    See [loc].', '- a\n    - b', '> q\n    > r', '> q\n    >\n    > > r\n    >\n    > s', '$'+'$\n    x\n    $'+'$', '[P1]: "I felt tired."', '**a**\n    b', 'A {#n1}b{/n1}.\n\n    {#n1>>C<<}', 'A {#n1}b{/n1}.\n    {#n1>>C<<}\n    More.')), pick('end', 'below'), often('', '\n\n    More.', '\n\n    - a\n    - b', '\n\n    > A quote', '\n\n        code', '\n    ===', '\n\n    ## A ##', '\n\n    A\n    ---'), often(' ', '', '\t', '\n    ', '\n        ')), { nil: undefined, freq: 3 }),
   range: fc.option(fc.tuple(words, pick('below', 'end'), pick('1', 'ann')), { nil: undefined, freq: 5 }), figure: fc.option(pick('![A *figure*](a.png){#fig-a}', '![](a.png){#fig-a}', '| a |\n|---|\n| b |\n\n: A table {#tbl-a}'), { nil: undefined, freq: 6 }),
   end: often('\n', '', '\n\n'),
 }).map(({ frontmatter, blocks, note, range, figure, end }) => {
@@ -148,9 +157,9 @@ export const randomPaper: fc.Arbitrary<string> = fc.record({
   blocks.forEach(([[kind, text], gap], k) => {
     if (k > 0) paper += gap === '\n' && !adjoins(blocks[k - 1][0][0], kind) ? '\n\n' : gap;
     paper += text;
-    if (k === 0 && note && kind === 'text') paper += '[^1]' + (note[1] === 'below' ? '\n\n[^1]:' + note[3] + note[0] + (note[0][0] === '-' && note[2] === '\n    ===' ? '' : note[2]) : '');
+    if (k === 0 && note && kind === 'text') paper += '[^1]' + (note[1] === 'below' ? '\n\n[^1]:' + note[3] + note[0] + (/^-|<<}$/.test(note[0]) && note[2] === '\n    ===' ? '' : note[2]) : '');
   });
-  const noted = note && blocks[0][0][0] === 'text' && note[1] === 'end' ? '\n\n[^1]:' + note[3] + note[0] + (note[0][0] === '-' && note[2] === '\n    ===' ? '' : note[2]) : '';
+  const noted = note && blocks[0][0][0] === 'text' && note[1] === 'end' ? '\n\n[^1]:' + note[3] + note[0] + (/^-|<<}$/.test(note[0]) && note[2] === '\n    ===' ? '' : note[2]) : '';
   const last = (range && note ? '\n\n[^2]: Another note.' : '') + (range?.[1] === 'end' ? '\n\n{#' + range[2] + '>>A comment<<}' : '');
   return frontmatter + paper + noted + last + (/\[[Rr]ef\]/.test(paper + noted) ? '\n\n[ref]: https://e.com/ref' : '') + end;
 });

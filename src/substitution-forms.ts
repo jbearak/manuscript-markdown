@@ -60,7 +60,7 @@ export function substitutionWriter(paper: Array<[number, string]> | undefined): 
       const close = form.replace('<', '</'), header = CHANGE_HEADER.exec(oldText)?.[0] ?? '';
       const inside = (text: string) => {
         const within = text.slice(form.length, -close.length);
-        return within && text === form + within + close && !/[*_~<]/.test(within) ? within : undefined;
+        return within && text === form + within + close && !within.includes(form[0] === '<' ? close : form[0]) ? within : undefined;
       };
       const oldInside = inside(oldText.slice(header.length)), newInside = inside(newText);
       if (oldInside === undefined || newInside === undefined) continue;

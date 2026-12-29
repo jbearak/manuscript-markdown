@@ -26,6 +26,9 @@ const DELIMITER = new RegExp('^' + DELIMITERS_RE.source + '$');
 /** Whether a text item is one of these delimiters */
 export const isEmphasisDelimiter = (item: ContentItem): boolean => item.type === 'text' && item.text.length === 1 && DELIMITER.test(item.text);
 
+/** How many more of these are open after a text item than before it */
+export const emphasisOpened = (item: ContentItem): number => !isEmphasisDelimiter(item) ? 0 : (item as { text: string }).text === CLOSER ? -1 : 1;
+
 /** `markdown` with each of these delimiters as `write` writes it, but for one
  *  whose other an edit or a later step took away, which goes */
 export function withEmphasisDelimiters(markdown: string, write: (style: Style, opens: boolean) => string): string {
@@ -49,7 +52,7 @@ export function withEmphasisDelimiters(markdown: string, write: (style: Style, o
  *  change, each comment's range, its link and its highlight */
 function contextsOf(item: ContentItem): string[] {
   const contexts: string[] = [];
-  if ('revision' in item && item.revision) contexts.push('r' + item.revision.type + '\0' + item.revision.author + '\0' + item.revision.date);
+  if ('revision' in item && item.revision) contexts.push(['r' + item.revision.type, item.revision.author, item.revision.date, item.revision.span].join('\0'));
   if ('commentIds' in item) for (const id of item.commentIds ?? []) contexts.push('c' + id);
   if ('href' in item && item.href !== undefined) contexts.push('l' + item.link + '\0' + item.href);
   if (item.type === 'text' && item.formatting.highlight) contexts.push('h' + (item.formatting.highlightColor ?? ''));

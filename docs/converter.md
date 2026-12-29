@@ -39,7 +39,7 @@ Some Word files come back in import's own style, which can make a large differen
 - One exported by an earlier version, which has no such bookmarks.
 - One saved by a program that drops them. LibreOffice keeps them, though it rewrites equations.
 
-A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold. In a few places import adds a backslash that Markdown doesn't need, as in `> [!NOTE] \- text`. A tag left open, as `<sub>` with no `</sub>`, comes back closed, and a tracked change inside another change or a `==highlight==` comes back beside it.
+A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold. In a few places import adds a backslash that Markdown doesn't need, as in `> [!NOTE] \- text`. A tag left open, as `<sub>` with no `</sub>`, comes back closed, and a tracked change or a comment by ID inside another change or a `==highlight==` can come back beside it.
 
 ## Round-Trip Features
 
