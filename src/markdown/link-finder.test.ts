@@ -12,23 +12,23 @@ linkify.add('//', null);
 
 interface Link { schema: string; index: number; lastIndex: number; raw: string; url: string }
 
-/** A link linkify-it finds, without the punctuation and emphasis's marks its
- *  path ends in, which linkify-it leaves out only before a space, and past
- *  the )s right after it that balance its own, which it leaves out */
+/** A link linkify-it finds, past the )s right after it that balance its own,
+ *  which it leaves out, or else without the punctuation its path ends in,
+ *  which it leaves out only before a space */
 function balanced(found: Link, text: string): Link {
-  // Its scheme, user and host, which it has whole
-  // From the first /, ? or # that a URL can end before
-  const from = [...found.raw.matchAll(/(?<!:\/?)[/?#]/g)].find(({ index }) => linkify.matchAtStart(found.raw.slice(0, index))?.lastIndex === index)?.index;
-  const path = /^mailto:/i.test(found.schema) || from === undefined ? '' : found.raw.slice(from);
-  const ending = (/^[?#][.,:;!?*_~]*$/.exec(path) ?? /[.,:;!?*_~]*$/.exec(path))![0];
-  const without = (part: string) => part.slice(0, part.length - ending.length);
-  const link = { ...found, raw: without(found.raw), url: without(found.url), lastIndex: found.lastIndex - ending.length };
-  const { schema, index, url } = link;
-  let { lastIndex } = link;
-  let open = /^https?:$/.test(schema) ? [...link.raw].reduce((sum, ch) => sum + (ch === '(' ? 1 : ch === ')' ? -1 : 0), 0) : 0;
+  const { schema, index, raw, url } = found;
+  let { lastIndex } = found;
+  let open = /^https?:$/.test(schema) ? [...raw].reduce((sum, ch) => sum + (ch === '(' ? 1 : ch === ')' ? -1 : 0), 0) : 0;
   for (; open > 0 && text[lastIndex] === ')'; open--) lastIndex++;
-  const more = text.slice(link.lastIndex, lastIndex);
-  return { schema, index, lastIndex, raw: link.raw + more, url: url + more };
+  if (lastIndex > found.lastIndex) {
+    const more = text.slice(found.lastIndex, lastIndex);
+    return { schema, index, lastIndex, raw: raw + more, url: url + more };
+  }
+  // Its path is from the first /, ? or # that a URL can end before
+  const from = [...raw.matchAll(/(?<!:\/?)[/?#]/g)].find(({ index }) => linkify.matchAtStart(raw.slice(0, index))?.lastIndex === index)?.index;
+  const path = /^mailto:/i.test(schema) || from === undefined ? '' : raw.slice(from);
+  const { length } = (/^[?#][.,:;!?]*$/.exec(path) ?? /[.,:;!?]*$/.exec(path))![0];
+  return { schema, index, lastIndex: lastIndex - length, raw: raw.slice(0, raw.length - length), url: url.slice(0, url.length - length) };
 }
 const plain = ({ schema, index, lastIndex, raw, url }: Link): Link => ({ schema, index, lastIndex, raw, url });
 
@@ -69,13 +69,11 @@ describe('bare addresses', () => {
     ['https://e.org/a?b=[c],[^1]', 'https://e.org/a?b=[c]'],
     ['https://e.org[^1]', 'https://e.org'],
     ['https://e.org/a[1]', 'https://e.org/a[1]'],
-    ['https://e.org/a.*', 'https://e.org/a'],
-    ['https://e.org/a_b_', 'https://e.org/a_b'],
-    ['https://e.org/a~~ b', 'https://e.org/a'],
     ['(https://e.org/a.)', 'https://e.org/a'],
     ['https://e.org/a: b', 'https://e.org/a'],
     ['https://e.org/~a/*b?c=.d', 'https://e.org/~a/*b?c=.d'],
     ['https://e.org/a_(b.c).', 'https://e.org/a_(b.c)'],
+    ['https://e.org/a_(b_(c).).', 'https://e.org/a_(b_(c).)'],
     ['https://e.org/?', 'https://e.org/'],
     ['https://e.org/?q=[^.]', 'https://e.org/?q=[^.]'],
   ])('in %s', (given, url) => {

@@ -10,7 +10,7 @@
  * them with (see link-finder.test.ts), but that parentheses go on to balance,
  * as in https://e.org/a_(b_(c)), and that it ends at a note's reference, as in
  * https://e.org/a.[^1], with the period in the text, and never with
- * punctuation or an emphasis's mark, as in *https://e.org/a.* linkify-it's regular expressions took time in
+ * punctuation, as in (https://e.org/a.) linkify-it's regular expressions took time in
  * the cube of a text's length, as of http://a.b/( over and over. This reads
  * each part of a text once, or a fixed number of times.
  */
@@ -191,14 +191,17 @@ class Search {
   }
 
   /** Where the path, query and fragment at `start` end. The punctuation at
-   *  their end is the text's, and so is an emphasis's * _ or ~, as in
-   *  *see https://e.org/a.* (GFM §6.9). */
-  private pathEnd(start: number): number {
+   *  their end is the text's, whatever is after it (GFM §6.9), as in
+   *  (see https://e.org/a.) but not before a ) that balances one in it. */
+  private pathEnd(start: number): { end: number; punctuated: number } {
     const { text } = this;
-    if (text[start] !== '/' && text[start] !== '?' && text[start] !== '#') return start;
-    let end = text[start] === '/' ? start + 1 : start;
-    for (let next = this.pathStep(start + 1); next !== -1; next = this.pathStep(next)) if (!'.,:;!?*_~'.includes(text[next - 1])) end = next;
-    return end;
+    if (text[start] !== '/' && text[start] !== '?' && text[start] !== '#') return { end: start, punctuated: start };
+    let end = text[start] === '/' ? start + 1 : start, punctuated = end;
+    for (let next = this.pathStep(start + 1); next !== -1; next = this.pathStep(next)) {
+      punctuated = next;
+      if (!'.,:;!?'.includes(text[next - 1])) end = next;
+    }
+    return { end, punctuated };
   }
 
   /** Where the URL whose `scheme` ends before `at` ends, or -1 for none */
@@ -221,11 +224,12 @@ class Search {
     let host = text[user] === '@' && user > at ? hostEnd(text, user + 1, { port: true }) : -1;
     if (host === -1) host = hostEnd(text, at, { port: true });
     if (host === -1) return -1;
-    let end = this.pathEnd(host);
-    if (scheme === 'ftp:' || text[end] !== ')') return end;
+    const { end, punctuated } = this.pathEnd(host);
+    if (scheme === 'ftp:' || text[punctuated] !== ')') return end;
     // GFM §6.9: a ) at a URL's end is the text's only where it's one too many
-    for (let open = parenthesisBalance(text.slice(at, end)); open > 0 && text[end] === ')'; open--) end++;
-    return end;
+    let past = punctuated;
+    for (let open = parenthesisBalance(text.slice(at, punctuated)); open > 0 && text[past] === ')'; open--) past++;
+    return past > punctuated ? past : end;
   }
 
   link(schema: string, index: number, lastIndex: number): BareLink {

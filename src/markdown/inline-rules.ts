@@ -52,6 +52,36 @@ function pushLink(state: StateInline, href: string, address: string, markup: str
 const refusedUrls = new WeakMap<StateInline, { src: string; end: number; count: number }>();
 const MAX_REFUSED_IN_ONE = 32;
 
+// How many _ and ~~ are open after the first `at` of a list of delimiters
+const openMarks = new WeakMap<StateInline['delimiters'], { at: number; open: Record<number, number> }>();
+
+/** The most that emphasis around a URL ends one in another */
+const MOST_CLOSED = 6;
+
+/** `url` without what may end emphasis around it: the *s at its end, and as
+ *  many _s or ~~s as are open before it, but not the _ of
+ *  https://a.org/ann_ in no such emphasis. The punctuation before those is
+ *  text too, as in *see https://a.org.* */
+function withoutClosers(state: StateInline, url: string): string {
+  if (!/[*_~]$/.test(url.slice(-1))) return url;
+  const { delimiters } = state;
+  let marks = openMarks.get(delimiters);
+  if (!marks) openMarks.set(delimiters, marks = { at: 0, open: {} });
+  for (; marks.at < delimiters.length; marks.at++) {
+    const { marker, open, close } = delimiters[marks.at], before = marks.open[marker] ?? 0;
+    marks.open[marker] = close && before > 0 ? before - 1 : open ? before + 1 : before;
+  }
+  const left: Record<string, number> = { _: marks.open[0x5F] ?? 0, '~~': marks.open[0x7E] ?? 0 };
+  for (let k = 0; k < MOST_CLOSED; k++) {
+    let { length } = url;
+    while (url[length - 1] === '*') length--;
+    for (const mark of ['_', '~~']) for (; left[mark] > 0 && url.endsWith(mark, length); left[mark]--) length -= mark.length;
+    if (length === url.length) break;
+    url = state.md.linkify.matchAtStart(url.slice(0, length))?.url ?? url.slice(0, length);
+  }
+  return url;
+}
+
 /** A bare URL, at the :// after its scheme, which is text so far. Here
  *  rather than among the text's tokens (see core-rules.ts), so that its _ or *
  *  is no emphasis. Not in a link's label, where one is no link, and the label's
@@ -69,13 +99,8 @@ const linkify: RuleInline = (state, silent) => {
   if (around && around.count >= MAX_REFUSED_IN_ONE) return false;
   const link = md.linkify.matchAtStart(src, pos - scheme.length, state);
   if (!link) return false;
-  // What ends emphasis around it may be right after its host, as in
-  // ~~https://a.org.~~, and the period before that is text too
-  let { length } = link.url;
-  while (link.url[length - 1] === '*' || link.url[length - 1] === '~') length--;
-  let url = link.url.slice(0, length);
-  if (url !== link.url) url = md.linkify.matchAtStart(url)?.url ?? url;
-  ({ length } = url);
+  const url = withoutClosers(state, link.url);
+  const { length } = url;
   const href = md.normalizeLink(url);
   if (!md.validateLink(href)) {
     const end = pos - scheme.length + length;

@@ -2713,3 +2713,40 @@ See https://e.org/a_b_c and https://e.org/~ann/x*y here.
 [^1] a\n\n[^1]: *See https://e.org/x.*
 | *https://e.org/x.* | ~~https://e.org/y~~ |\n|---|---|\n| b | c |
 _a https://e.org/x_y_ z
+
+#: Addresses that end in a mark of their own
+a https://e.org/x_ z
+a https://e.org/x_
+a https://e.org/x_.
+a https://e.org/x__ z
+a https://e.org/x~ z
+a https://e.org/x~~ z
+a https://e.org/x_ and https://e.org/y_ z
+a https://e.org/x_, b_c z
+a https://e.org/x... z
+a https://e.org/x_y and b_ z
+<https://e.org/x_> z
+[https://e.org/x_](https://e.org/x_) z
+https://e.org/x_b_ c
+a https://e.org/x_\nb
+| https://e.org/x_ |\n|---|\n| c |
+(https://e.org/x_) z
+https://e.org_ z
+https://e.org~ z
+https://e.org* z
+*a https://e.org/x_* z
+
+#: More addresses that end in a mark, as in the reviews
+https://e.org/x_ z
+See https://e.org/x_.
+(https://e.org/x_)
+- https://docs.google.com/d/1a_
+https://e.org/?a=_ z
+https://e.org/x_[^1]\n\n[^1]: N.
+| https://e.org/x_ | **https://e.org/x_** |\n|---|---|\n| b | ==https://e.org/x_== |
+https://e.org/x~~ z
+https://e.org/x~~b~~ z
+https://e.org/x_b_ z
+https://e.org/x\_ z
+https://e.org/a_(b_(c).) z
+See https://e.org/a_(b_(c).).

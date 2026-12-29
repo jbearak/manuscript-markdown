@@ -176,6 +176,34 @@ describe.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdow
   }, 60_000);
 });
 
+describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify: true })], ['the preview', hostMarkdownIt({ html: true, linkify: true }).use(readAsExport)]])('a bare URL in %s', (_name, md) => {
+  test.each([
+    ['*see https://e.org/x.* z', '<em>see U</em> z', 'https://e.org/x'],
+    ['_see https://e.org/x._ z', '<em>see U</em> z', 'https://e.org/x'],
+    ['__see https://e.org/x__, z', '<strong>see U</strong>, z', 'https://e.org/x'],
+    ['~~see https://e.org.~~ z', '<s>see U</s> z', 'https://e.org'],
+    ['**_see https://e.org/x._** z', '<strong><em>see U</em></strong> z', 'https://e.org/x'],
+    // The mark is its own, where it closes nothing
+    ['see https://e.org/ann_ z', 'see U z', 'https://e.org/ann_'],
+    ['_a_ https://e.org/ann_ z', '<em>a</em> U z', 'https://e.org/ann_'],
+    ['_see https://e.org/ann__ z', '<em>see U</em> z', 'https://e.org/ann_'],
+    ['see https://e.org/x~~ z', 'see U z', 'https://e.org/x~~'],
+    ['(see https://e.org/x.) z', '(see U) z', 'https://e.org/x'],
+  ])('ends before what closes emphasis around it: %s', (markdown, html, url) => {
+    // The period before that is after the link
+    const link = '<a href="' + url + '">' + url + '</a>';
+    expect(md.renderInline(markdown).replace('</a>.', '</a>')).toBe(html.replace('U', () => link));
+  });
+
+  test.each<[string, (n: number) => string]>([
+    ['many that each end emphasis', n => '_a https://e.org/x._ '.repeat(n)],
+    ['many that end in a mark of their own', n => '_a_ https://e.org/x_ '.repeat(n)],
+    ['one that ends in many marks', n => '_a https://e.org/x' + '_.*'.repeat(n)],
+  ])('is read in time linear in the text of %s', (_what, repeat) => {
+    expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+});
+
 describe('a URL no link can have', () => {
   const md = new Markdown({ linkify: true });
   const { validateLink } = md;
