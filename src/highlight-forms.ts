@@ -1,6 +1,7 @@
 // Which of a paragraph's highlights with no comment the paper writes in
-// braces, as {==a==}, and not as ==a==. Word holds the two alike, so import
-// writes the second, and export notes the first, by which of the paragraph's
+// braces, as {==a==}, or with the color it has without one, as
+// ==a=={yellow}, and not as ==a==. Word holds these alike, so import writes
+// the last, and export notes the others, by which of the paragraph's
 // highlights they are.
 import { inlineReading, visitInline } from './inline-reading';
 
@@ -23,41 +24,47 @@ function highlightsIn(markdown: string): Highlight[] {
 }
 
 /** Which highlights of a paragraph's text, or a table's cells', are in
- *  braces, or undefined with none */
+ *  braces, and, counted from -1 down, which name the color, or undefined
+ *  with none */
 export function bracedHighlights(texts: readonly string[]): number[] | undefined {
-  if (!texts.some(text => text.includes('{=='))) return undefined;
-  const found = texts.flatMap(text => text.includes('==') ? highlightsIn(text) : []).flatMap(({ braced }, k) => braced ? [k] : []);
+  if (!texts.some(text => text.includes('{==') || text.includes(YELLOW))) return undefined;
+  const found = texts.flatMap(text => text.includes('==') ? highlightsIn(text).map(({ braced, closer }) => ({ braced, named: text.slice(...closer) === YELLOW })) : [])
+    .flatMap(({ braced, named }, k) => braced ? [k] : named ? [-1 - k] : []);
   return found.length > 0 ? found : undefined;
 }
 
 /** Whether `read`, from a document, is which highlights are in braces */
-export const isBracedHighlights = (read: unknown): read is number[] => Array.isArray(read) && read.every(k => Number.isInteger(k) && k >= 0);
+export const isBracedHighlights = (read: unknown): read is number[] => Array.isArray(read) && read.every(k => Number.isInteger(k));
+
+const YELLOW = '=={yellow}';
 
 /** Writes the highlights of a paragraph's or table's text, in turn, in
- *  braces where the paper does, and where that reads the same */
+ *  braces, or with the color, where the paper does, and where that reads the
+ *  same */
 export function highlightWriter(paper: number[] | undefined): (markdown: string) => string {
-  const inBraces = new Set(paper);
+  const forms = new Set(paper);
   let count = 0;
   return markdown => {
-    if (inBraces.size === 0 || !markdown.includes('==')) return markdown;
+    if (forms.size === 0 || !markdown.includes('==')) return markdown;
     const readingOf = (text: string) => inlineReading(text).read.replaceAll('markyellow', 'mark');
     const highlights = highlightsIn(markdown), first = count;
     count += highlights.length;
-    const own = highlights.filter(({ closer, braced }, k) => !braced && inBraces.has(first + k) && /^==(?:\{yellow\})?$/.test(markdown.slice(...closer)));
+    const own = highlights.map((highlight, k) => ({ ...highlight, named: forms.has(-1 - first - k), inBraces: forms.has(first + k) }))
+      .filter(({ closer, braced, named, inBraces }) => !braced && (inBraces || named) && ['==', YELLOW].includes(markdown.slice(...closer)));
     if (own.length === 0) return markdown;
-    const withBraces = (some: Highlight[]) => {
+    const withForms = (some: typeof own) => {
       let out = '', from = 0;
-      for (const [start, end, text] of some.flatMap(({ opener, closer }): Array<[number, number, string]> => [[...opener, '{=='], [...closer, '==}']]).sort((a, b) => a[0] - b[0])) {
+      for (const [start, end, text] of some.flatMap(({ opener, closer, inBraces }): Array<[number, number, string]> => [[...opener, inBraces ? '{==' : '=='], [...closer, inBraces ? '==}' : YELLOW]]).sort((a, b) => a[0] - b[0])) {
         out += markdown.slice(from, start) + text;
         from = end;
       }
       return out + markdown.slice(from);
     };
-    const read = readingOf(markdown), all = withBraces(own);
+    const read = readingOf(markdown), all = withForms(own);
     if (readingOf(all) === read) return all;
-    let kept: Highlight[] = [];
-    for (const highlight of own.slice(0, MOST_TRIED)) if (readingOf(withBraces([...kept, highlight])) === read) kept = [...kept, highlight];
-    return withBraces(kept);
+    let kept: typeof own = [];
+    for (const highlight of own.slice(0, MOST_TRIED)) if (readingOf(withForms([...kept, highlight])) === read) kept = [...kept, highlight];
+    return withForms(kept);
   };
 }
 

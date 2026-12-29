@@ -132,9 +132,16 @@ export function layOutHtmlTable(usual: string, cells: readonly (readonly { parag
   const first = marked && rows[0].place ? withoutEmptyGroups(layout.open + gapUpTo(rows[0].place, '\0')).replace('\0', '') : layout.open;
   // With each cell as the paper has it, and as Word does
   let html = first, plain = html;
-  const add = (own: string, now = own) => { html += own; plain += now; };
+  // The last line end and the spaces after it, where nothing else is, as
+  // reading them off all of it each time would take time in its square
+  let indent = /\n[ \t]*$/.exec(first)?.[0] ?? '';
+  const add = (own: string, now = own) => {
+    html += own;
+    plain += now;
+    if (own) indent = /\n[ \t]*$/.exec(own)?.[0] ?? (indent && /^[ \t]*$/.test(own) ? indent + own : '');
+  };
   // With no blank line, which would end the table
-  const addGap = (gap: string) => add(/\n[ \t]*$/.test(html) ? gap.replace(/^[ \t]*\n/, '') : gap);
+  const addGap = (gap: string) => add(indent ? gap.replace(/^[ \t]*\n/, '') : gap);
   for (const [r, row] of cells.entries()) {
     const pieces = piecesOf(templates[r])?.slice();
     // A cell emptied in Word is on one line, as a blank line would end the table's HTML
@@ -145,7 +152,6 @@ export function layOutHtmlTable(usual: string, cells: readonly (readonly { parag
     if (r > 0) addGap(withoutEmptyGroups(gapUpTo(rows[r].place ?? (marked ? templates[r - 1] + 1 : r), '')));
     for (const [c, { paragraphs, written }] of row.entries()) {
       add(pieces[c]);
-      const indent = /\n[ \t]*$/.exec(html)?.[0] ?? '';
       const now = paragraphs.length < 2 && layout.bare ? paragraphs[0] ?? '' : (paragraphs.length ? paragraphs : ['']).map(text => '<p>' + text + '</p>').join(indent);
       const inCell = (text: string) => '<table><tr><td>' + text + '</td></tr></table>';
       add(written && readsAlike(inCell(written[1]), inCell(now)) ? written[0] : now, now);

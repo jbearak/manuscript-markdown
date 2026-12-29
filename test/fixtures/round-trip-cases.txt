@@ -1747,3 +1747,173 @@ a **b [@smith2020]()** c
 x[^1]\n\n[^1]:\n        [loc]: https://e.com/n\n    See [loc].
 x data {#sec-b}\\\nI
 x[^1]\n\n[^1]: > q\n    > r\n    ===
+
+#: Cells of stars, dashes and other marks alone
+# | Count\n--- | ---\nA | 10\n
+Arm|Count\n---|---\n-|10\n
+Arm|Count\n---|---\n+|10\n#|2\n--|3\n*|1\n1.|2
+> 0 | Count\n--- | ---\nA | 10\n
+- | Count\n--- | ---\nA | 10\n
+**N** | Count\n--- | ---\n*A* | 10\n
+\# x | Count\n--- | ---\n\- a | 10\n
+[A][]: 10\n\n[A]: /a
+[A]: 10 mg\n\n[A]: /a
+[A]: x y\n\n[A]: /a
+[A]: <x> "y" z\n\n[A]: /a
+a|b\n-|-\n*|1
+|a|b|\n|-|-|\n|*|1|
+|a|\n|-|\n|* x|
+| N |\n|---|\n| * |\n
+| p |\n|---|\n| 0.05* |\n| ** |\n| *** |\n| _ |
+| Term | b | p |\n|:--|--:|:--|\n| x | 1.2 | *** |\n| y | 0.1 | |\n| z | -0.3 | ** |\n| w | . | * |\n
+| Term | b |\n|:--|--:|\n| > 5 | 1.2 |\n| # n | - |\n| - a | + |\n| 1. a | --- |\n| ``` | === |\n| [x] | ~ |\n
+Term | b\n---|---\n<5 | 1\n5+ | 2\n1. x | 3\n
+a | b\n--|--\n2020. | 3\n
+Term|p\n---|---\n***|x\n**|y\n
+| $\beta$ | *p* < .05 | \* p < .1 |\n|---|---|---|\n| † | ‡ | § |\n
+x {#sec-b}\n\n<!-- landscape -->\n\ny\n\n<!-- /landscape -->
+x {#sec-b} <!-- c -->
+x {#sec-b}\n\n<!-- style: note -->\ny\n<!-- /style -->
+
+#: Highlights that name yellow
+a ==m=={yellow} b
+==marked== and ==m=={yellow} {==c==}{>>note<<} {++i++} {--d--} {~~a~>b~~}
+a ==m== b ==n=={yellow} {==o==} ==p=={green} ==*q*=={yellow}
+| ==a=={yellow} | ==b== |\n|---|---|\n| ==c== | ==d=={yellow} |
+
+#: What papers often hold
+*Notes:* * p < .05, ** p < .01, *** p < .001.
+\* p < 0.05, \*\* p < 0.01, \*\*\* p < 0.001
+Note. *N* = 1,234. 95% CI: [1.2, 3.4]; *p* < .001, *d* = -0.35.
+| Variable | (1) | (2) |\n|:---------|:---:|----:|\n| Age | 0.12*** | -0.03 |\n| | (0.01) | (0.02) |\n| *R*^2^ | 0.45 | 0.5 |\n| N | 1,234 | 1,234 |\n\nTable: Regression results {#tbl-reg}\n\n*p<0.05; **p<0.01; ***p<0.001
+(a) one\n(b) two
+a) one\nb) two
+i. first\nii. second
+A. Smith said so.\n\nB. Jones did not.
+1. One\n\n2. Two\n\n   with more\n\n3. Three
+1) One\n2) Two
+## 2.1 Methods\n\n### *A* & B: a "study"?\n\n# 1\n\n#hashtag
+doi:10.1000/xyz_abc and https://doi.org/10.1000/a_b_c(1)2 and <https://x.org/a_b>.
+Email me@example.com or see www.example.com/a_b_c.
+“Smart” ‘quotes’ — dashes – and… "plain" 'ones' -- and --- three...
+About ~100 or ~5% ~ x; H~2~O and x^2^ and E = mc^2^.
+It cost $5 to $10, or US$5, \$5 and 5$.
+See [1], [1, 2], [sic], [TODO: fix] and [...] or [Smith 2020].
+See (Table 1) [and Figure 2](#fig-2).
+| a line\n| of a poem\n|   and more
+Term\n: definition\n\nOther\n:   another
+1\. not a list\n\n\- nor this\n\n\# or this\n\n\> or this
+a\n\n* * *\n\nb\n\n***\n\nc\n\n___\n\nd\n\n- - -\n\ne\n\n-----
+::: note\nInside.\n:::
+::: {.callout-note}\n## Title\nInside.\n:::
+![](x.png){width=50%}\n\n![Cap *it*.](x.png "T"){#fig-x width=4in}
+un*frigging*believable snake_case_name 2*3*4 a*b *c* __init__ foo_bar_
+AT&T, &c. &amp; &mdash; &nbsp;x &#8211; &copy; R&D &foo; &
+a b c­d​e	f‑g
+Trailing backslash\\
+Two spaces at the end  
+Two spaces  \nthen text  \nend.
+Line one\\\nline two\n\n    code here\n\ntext
+Émigré 漢字 тест עברית العربية é 😀 🇫🇷 👩‍👩‍👧 ½ ² ₂ ± × ≤ ≥ ≠ ∞ α β
+x < y and y > z, a<b, b>a, <x>, <-, ->, =>, <=, <3
+<b>bold</b> <em>em</em> <u>u</u> <span class="x">s</span> <br/> <cite>c</cite>
+<!-- a comment -->\n\nText <!-- inline --> more.\n\n<!-- TODO:\n- one\n- two\n-->
+- [ ] todo\n- [x] done\n- [X] Done\n  - [ ] sub
+- a\n\n- b\n- c\n\n\n- d
+* a\n    * b\n        * c\n    * d\n* e
+1. a\n   - b\n     1. c\n   - d\n2. e
+10. ten\n11. eleven
+0. zero\n1. one
+> Quote one\n> goes on.\n>\n> -- Author, *Book*\n\nText.
+> Quote\n\n> Another quote
+>No space\n>here
+Text.[^1]\n\n[^1]: Note *one*.\n    More of it.\n\n    New paragraph.
+Text[^a][^b] and more[^long-name].\n\n[^a]: A.\n[^b]: B.\n[^long-name]: L.
+Text^[inline note] here.
+See [@smith2020, pp. 3--5; @doe2021] and @smith2020 [p. 4] and -@smith2020.
+`code` ``a ` b`` ` x ` `<b>` `\` ``` `` ```
+```\nplain\n```\n\n~~~python\nx = 1\n~~~\n\n```{r, echo=FALSE}\nx\n```\n\n``` {.r .x}\ny\n```
+$$\ny_{it} = \alpha + \beta x_{it} + \varepsilon_{it}\n$$\n\nwhere $\alpha$ is $x$.
+$$ y = x $$ {#eq-1}\n\nSee @eq-1.
+$$y = x$$
+\begin{equation}\ny = x\n\end{equation}
+Text\n$$\ny\n$$\nmore text.
+Setext\n======\n\nAnother\n-------\n\ntext
+# H #\n\n## H ##  \n\n###   Spaced
+A paragraph\nwrapped at\n80 columns.\n\n\n\nAnother after\nthree blank lines.\n
+[link](https://x.org "Title") [ref][r] [r] [r][] ![img][i]\n\n[r]: https://y.org 'T'\n[i]: x.png
+**Bold.** Run-in heading text. ***Both.*** _It_ __bo__ *a **b** c* **a *b* c**
+"*Quoted*," she said. (*parenthetical*) *a*, **b**; *c*.
+1.5 million; 2.0; 3) x; 100%; #1; @home; +5; -5; =5
+-5 degrees\n\n+5 degrees\n\n5. June\n\n=5
+Q: What?\nA: That.\n\nQ. What?
+Dear X,\\\nThanks.\\\nY
+{{< pagebreak >}}\n\nText {{< var x >}} here.
+\newpage\n\nText \cite{x} and \textbf{y}.
+/path/to/file C:\Users\me \\server\share a\b
+100 % of 5 °C ≈ 1′ 2″ § 5 ¶ 6 † ‡ * **
+| a | b |\n|---|---|\n| 1 \| 2 | `x|y` |\n| *a* | <br> |\n| line<br>two | |
+|a|b|\n|:-:|--:|\n|c|d|\n\n: Caption here
++---+---+\n| a | b |\n+===+===+\n| c | d |\n+---+---+
+Table 1. A caption as text\n\n| a |\n|---|\n| 1 |\n\n*Source:* X.
+
+#: And more of them, and the ways to write a table's directives
+---\ntitle: "A: B"\nauthor:\n  - Ann B.\n  - name: Bob\ndate: 2024-01-05\nabstract: |\n  Text *here*.\n\n  More.\n# a comment\nkeywords: [a, b]\n---\n\nText.
+---\ntitle: 'It''s'\nbibliography: refs.bib\ncsl: apa\n---\nText right after.
+---\nfont: Georgia\nfont-size: 11\n---\n\n\n# Title\n\nText @smith2020.\n\n## References\n
++++\ntitle = "x"\n+++\n\nText.
+Text {>>a comment<<} more {>>@Ann (2024-01-15 10:30) | Hi\n\nTwo<<}.
+A {==phrase==}{>>@Ann (2024-01-15 10:30) | One {>>@Bob (2024-01-16 11:00) | Reply<<}<<} here.
+{#1}Text{/1} here.\n\n{#1>>@Ann | Long comment\n\nwith two paragraphs<<}\n\nMore.
+See {{< include methods.md >}}\n\nText
+<!-- embed: table.csv -->\n\nText.
+The mean was {{< var mean >}} (SD {{< var sd >}}).
+<!-- table-font-size: 9 -->\n<!-- table-col-widths: 2,1 -->\n| a | b |\n|---|---|\n| c | d |\n
+<!-- landscape -->\n\n| a | b |\n|---|---|\n| c | d |\n\n<!-- /landscape -->\n\nText.
+<div align="center">\n\n**Title**\n\n</div>\n\nText
+<p align="center">\n  <img src="a.png" width="200">\n</p>\n\nText
+<table>\n  <thead>\n    <tr><th rowspan="2">A</th><th colspan="2">B</th></tr>\n    <tr><th>c</th><th>d</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>1</td><td>2</td><td>3</td></tr>\n  </tbody>\n</table>\n\nText.
+<table>\n<tr>\n<td>a<br>b</td>\n<td><ul><li>x</li></ul></td>\n</tr>\n</table>
+<details>\n<summary>More</summary>\n\nHidden *text*.\n\n</details>\n\nText
+> [!WARNING]\n> Text.\n>\n> - a\n> - b\n\n> [!TIP] Inline
+```mermaid\ngraph TD\n  A --> B\n```\n\n: Figure caption
+1. First\n   ```\n   code\n   ```\n2. Second
+- Item with a long line\n  wrapped here\n- Next\n\n  Para in item.\n\n      code in item\n- End
+Text with a footnote[^1], and another.[^2]\n\n[^1]: See https://x.org/a_b.\n\n[^2]: *Ibid.*, p. 3\n\n# After notes\n\nText
+**Table 1**\\\n*Title of table*\n\n| a |\n|---|\n| b |
+*Figure 1.* Caption with $n = 5$ and `code`.\n\n---\n\n*Correspondence*: a@b.org
+Response to Reviewer 1\n======================\n\n> **1.1** The authors should ...\n\nWe agree. See p. 5:\n\n> "Quoted text."\n\n**R1.2:** etc.
+- **Aim 1:** text\n- **Aim 2:** text\n    - sub (4 spaces)\n\n    continued
+$\text{Rate}_{i} = \frac{\sum_{j} b_{ij}}{\sum_j w_{ij}} \times 1{,}000$, where $b \in \mathbb{R}$.
+$$\n\begin{aligned}\na &= b \\\\\nc &= d\n\end{aligned}\n$$
+\\(x\\) and \\[y\\]
+Line with trailing tab⇥\nnext⇥line\n⇥indented by tab
+1.  Two spaces\n2.  after the marker\n\n    para
+-   Three spaces\n-   after\n\n    para\n\n-   last
++ a\n+ b\n\n- c\n- d
+* a\n\n  b\n* c
+[^1]: Unused note\n\nText.
+Text.\n\n[unused]: https://x.org\n[used]: <https://y.org/a b> "T"\n\nSee [used].
+Hello world\nCRLF line\n\n- a\n- b\n
+<!-- table-col-widths: 2,1 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: [2, 1] -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: equal -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths:2 1 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: 2 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: 2 0 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: 2, 0 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: [2, 0] -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font: Georgia -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font: "Georgia" -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font-size: 9.0 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-font-size: 9pt -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-orientation: landscape -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-decimal-mark: "," -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-decimal-mark: comma -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digit-grouping: space -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: 50% 50% -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: 2.0 1 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- TABLE-FONT-SIZE: 9 -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-col-widths: auto -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-orientation: portrait -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n
+<!-- table-digits: none -->\n| a | b |\n|---|---|\n| 1.234 | 2 |\n

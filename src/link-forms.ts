@@ -5,8 +5,8 @@
 // has it, such a link says where it goes on its own, with characters no XML
 // holds, so none of Word's, that say what it was.
 import { inlineReading } from './inline-reading';
-import { isCitationLabel } from './link-definitions';
 import { normalizeReference } from './markdown/text';
+import { blocksIn } from './md-to-docx-parse';
 
 /** Whether what's after a link's text, `tail`, leaves the text to name its
  *  definition, as [Guide] and [Guide][] do */
@@ -39,12 +39,18 @@ export const withReferencesByText = (markdown: string): string => markdown.inclu
     return own + (names && !opensTarget(after) ? '' : '[' + label + ']');
   }).replaceAll(NAMED, '')
   : markdown;
-const DEFINES = /^(\[(?!\^|\s*\])(?:[^[\]\\]|\\[^])+\]):[ \t]*[\n\v]?[ \t]*(?:<[^<>\n\v]*>|(?!<)\S+)(?:[ \t]*[\n\v]?[ \t]*(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*(?:[\n\v]|$)/;
 /** A paragraph's text whose start, a link with its text for its label or a
  *  note's reference, and the : after it would define one, as where someone
  *  deletes in Word what was before it, so that it doesn't */
-export const notDefinition = (markdown: string): string => markdown[0] !== '[' ? markdown
-  : markdown.replace(/^(\[\^[^\]\s]+\]):/, '$1\\:').replace(DEFINES, (whole, link: string) => isCitationLabel(link.slice(1, -1)) ? whole : link + '[]' + whole.slice(link.length));
+export function notDefinition(markdown: string): string {
+  const label = /^\[\^[^\]\s]+\](?=:)/.exec(markdown)?.[0];
+  if (label) return label + '\\' + markdown.slice(label.length);
+  // Its text may have brackets with a backslash, and the : is right after it
+  const link = markdown[0] === '[' ? /^\[(?:[^[\]\\]|\\[^])+\](?=:)/.exec(markdown)?.[0] : undefined;
+  const read: { references?: Record<string, unknown> } = {};
+  if (link) blocksIn(markdown.replace(/\v/g, '\n'), read);
+  return read.references ? link + '[]' + markdown.slice(link!.length) : markdown;
+}
 const opensTarget = (after: string): boolean => LINK_TARGET.test(after);
 const LINK_TARGET = /^\([ \t]*\n?[ \t]*(?:<[^<>\n]*>|(?:[^\s()<>\\]|\\[^]|\([^\s()]*\))*)(?:[ \t\n]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*\n?[ \t]*\)/;
 

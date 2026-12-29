@@ -27,7 +27,7 @@ const change = fc.oneof(
 const comment = fc.oneof(
   fc.tuple(words, words).map(([text, note]) => '{==' + text + '==}{>>' + note + '<<}'), words.map(note => '{>>' + note + '<<}'),
   fc.tuple(words, words).map(([text, note]) => '{==' + text + '==}{>>@Ann (2024-01-15 10:30) | ' + note + '<<}'));
-const highlight = fc.tuple(words, pick(['==', '=='], ['{==', '==}'], ['==', '=={green}'])).map(([text, [open, close]]) => open + text + close);
+const highlight = fc.tuple(words, pick(['==', '=='], ['{==', '==}'], ['==', '=={green}'], ['==', '=={yellow}'])).map(([text, [open, close]]) => open + text + close);
 const odd = pick('&#128512;', '\\[ref]', '[ref]', '[ref][]', '\\[ref][ref]', '&foo;', '==a [b](https://e.com/a) c==', '<u>a *b* c</u>', '<sup>a, *b*</sup>', '*<https://e.com/c>*', '**https://e.com/b**', '==https://e.com/b==', '[ref](b c)', '![ref]', '!\\[ref]', '<del>a</del>', '3 * 4', 'a_b_c', '\\*a\\*', 'a\\_b', '&nbsp;', '&amp;', '\\<i>', '&lt;b&gt;', '5 < 6', '100%', '$5 and $6', '\\$5', 'a -- b', '"quoted"', "it's", '[brackets]', 'e.g.', '<!-- hidden -->', 'H<sub>2</sub>O', 'x<sup>2</sup>', 'https://e.com/b',
   '<https://e.com/c>', 'a@b.org', 'one<br>two', '~5', '2 + 2 = 4', '#1', '(a)', 'a|b', '\\# a', 'A&B', '…', 'é', '<u>under</u>', '<kbd>K</kbd>', '@smith2020', '{#sec-b}', '[^9]', '😀', 'a&nbsp;b', '\\@a', '1. a', '- a', '+ 5', 'a\u00a0b', '`a`  b');
 
@@ -82,7 +82,7 @@ const fence = fc.tuple(pick('```', '````', '~~~'), pick('', 'r', 'python', ' r',
   .map(([mark, language, body]) => [mark + language, ...body, mark].join('\n'));
 const indented = fc.array(pick('    x <- 1', '    y', ''), { minLength: 1, maxLength: 4 }).map(body => ['    a', ...body, '    b'].join('\n'));
 
-const cell = fc.oneof({ weight: 5, arbitrary: words }, emphasis, code, math, citation, pick('1.25', '(0.03)', '', '3 * 4', 'a\\|b'));
+const cell = fc.oneof({ weight: 5, arbitrary: words }, emphasis, code, math, citation, pick('1.25', '(0.03)', '', '3 * 4', 'a\\|b', '***', '*', '1.25**', '-', '--', '#', '> 5', '+'));
 const rule = pick('---', ':---', '---:', ':-:', '-----');
 const table = fc.integer({ min: 1, max: 3 }).chain(width => fc.record({
   header: fc.array(plain, { minLength: width, maxLength: width }), rules: fc.array(rule, { minLength: width, maxLength: width }), rows: fc.array(fc.array(cell, { minLength: width, maxLength: width }), { maxLength: 3 }),

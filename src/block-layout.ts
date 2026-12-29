@@ -121,7 +121,8 @@ export interface BlockLayout {
   /** What each of its line breaks in a line is, as <br/>, where one isn't
    *  <br> */
   breaks?: string[];
-  /** Which of its highlights with no comment are in braces */
+  /** Which of its highlights with no comment are in braces, or name the color
+   *  they have without one (see highlight-forms.ts) */
   highlights?: number[];
   /** A table's caption's, which is a paragraph after it */
   caption?: BlockLayout;
@@ -492,10 +493,9 @@ function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: t
   const lines = texts.map((row, r) => {
     const { count, past, pads, tail = '', bare: own = tableBare, indent = '' } = rows[r] ?? {};
     const shown = count !== undefined && row.slice(count).every(text => !text) ? row.slice(0, count) : row;
-    // An empty cell at an end is none without its |, as one emptied in Word,
-    // and one that starts as a block does, as > 0, would end the table
-    const bare = (shown[0] && !endsTable(shown[0] + ' |') ? own & NO_START : 0) | (shown[shown.length - 1] || past !== undefined ? own & NO_END : 0);
-    return indent + (bare & NO_START ? '' : '|') + shown.map((text, c) => {
+    // An empty cell at an end is none without its |, as one emptied in Word
+    const bare = (shown[0] ? own & NO_START : 0) | (shown[shown.length - 1] || past !== undefined ? own & NO_END : 0);
+    const line = shown.map((text, c) => {
       let [before, after]: CellPad = text ? [bare & NO_START && c === 0 ? 0 : usual[0], bare & NO_END && c === shown.length - 1 ? 0 : usual[1]] : [usual[0], 0];
       if (wide) {
         const space = rules[c].length - getDisplayWidth(text);
@@ -508,6 +508,8 @@ function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: t
       // A | right after a backslash is the cell's
       return pad(before) + text + (pad(after) || (text.endsWith('\\') ? ' ' : ''));
     }).join('|') + (past === undefined ? '' : '|' + past) + (bare & NO_END ? '' : '|') + tail;
+    // Nor can a row under the rule that has none start as a block, as > 0 does
+    return indent + (bare & NO_START && !(r > 0 && endsTable(line)) ? '' : '|') + line;
   });
   return [lines[0], ruleIndent + rule + ruleTail, ...lines.slice(1)];
 }
@@ -950,8 +952,10 @@ export function fencesMeanAlike(a: readonly FenceEvent[], b: readonly FenceEvent
 const SECTION_DIRECTIVE = /^<!--\s*(\/?)(landscape|portrait|style)\b/i;
 const TABLE_DIRECTIVE = /^[ \t]*<!--\s*table-[a-z-]+:[^\n]*-->[ \t]*$/;
 
-/** A table's directives as import writes them, but for how they're spaced */
-const directivesOf = (text: string): string => text.split('\n').filter(line => line.trim()).map(line => line.trim().replace(/\s+/g, ' ')).join('\n');
+/** A table's directives as import writes them, but for how they're spaced, as
+ *  2, 1 or [2, 1] is 2 1 */
+const directivesOf = (text: string): string => text.split('\n').filter(line => line.trim())
+  .map(line => (/<!--\s*table-col-widths:/.test(line) ? line.replace(/[[\],]+/g, ' ') : line).replace(/^(\s*<!--[^:]*:)\s*/, '$1 ').replace(/(\d)\.0+(?!\d)/g, '$1').trim().replace(/\s+/g, ' ')).join('\n');
 
 /** The table directives import wrote, laid out as the paper's, `written`,
  *  where they're the same, each with the line end after it */

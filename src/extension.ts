@@ -2169,9 +2169,9 @@ export function deactivate(): Thenable<void> | undefined {
 /** The text of a .bib or .md a document names, or that sits beside it: a
  *  regular file of at most `maxBytes`, else it throws, as a .bib parsed
  *  takes some 40 times its size, and import must not write over entries it
- *  never read */
+ *  never read. With its byte order mark, which import gives back. */
 function readDocumentFile(fsPath: string, maxBytes = MAX_BIBLIOGRAPHY_BYTES): string {
-	return new TextDecoder().decode(readRegularFileSync(fsPath, maxBytes));
+	return new TextDecoder('utf-8', { ignoreBOM: true }).decode(readRegularFileSync(fsPath, maxBytes));
 }
 
 /** The text of a .bib file import merges into */
