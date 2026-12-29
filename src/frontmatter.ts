@@ -1461,6 +1461,16 @@ function keyLines(metadata: Frontmatter, key: string): string[] | undefined {
   return lines.map(line => line.replace(/[\r\n]+/g, ' '));
 }
 
+/** A key's line `now`, as `title: A: B`, with its value in quotes as that of
+ *  `written` is, which other YAML readers need around some, or undefined
+ *  where that has none */
+function inQuotesOf(written: string | undefined, now: string): string | undefined {
+  const quote = /^[^\s"':]+:[ \t]+(["']).*\1[ \t]*$/.exec(written ?? '')?.[1], at = now.indexOf(': ') + 2;
+  const value = now.slice(at);
+  if (!quote || /^["']/.test(value)) return undefined;
+  return now.slice(0, at) + (quote === '"' ? JSON.stringify(value) : "'" + value.replace(/'/g, "''") + "'");
+}
+
 /**
  * Serialize a Frontmatter object to a YAML frontmatter string.
  * Returns empty string if metadata has no fields. With a layout (see
@@ -1530,9 +1540,11 @@ export function serializeFrontmatter(metadata: Frontmatter, fieldOrder?: string[
       markEmitted(item.as);
       if (item.implied && !now?.length || now?.join('\n') === keyLines(settingsAsRead(readFrontmatterLines(written, []).metadata, metadata.title?.length || 1), item.as)?.join('\n')) pushAll(lines, written);
       else {
-        // With the comments before it
+        // With the comments before it, and in the quotes it had
         const start = written.findIndex(line => !isBlankLine(line) && line[0] !== '#');
-        pushAll(lines, [...written.slice(0, start), ...now ?? []]);
+        const quoted = now?.length === 1 ? inQuotesOf(written[start], now[0]) : undefined;
+        const same = quoted !== undefined && keyLines(settingsAsRead(readFrontmatterLines([quoted], []).metadata, metadata.title?.length || 1), item.as)?.join('\n') === now![0];
+        pushAll(lines, [...written.slice(0, start), ...same ? [quoted] : now ?? []]);
       }
       continue;
     }

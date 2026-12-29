@@ -7,8 +7,8 @@
 // and what it says is in a custom property, once for all the blocks laid out
 // alike. A table and a block of code have one at each end, as either can be
 // deleted, and a table's row one of its own. It holds no text of the paper's
-// but what Word gets nothing of, as code in a list item. An equation,
-// citation, link or image that Word holds in a form of its own has such a
+// but what Word gets nothing of, as code in a list item. An equation, and a
+// citation, link or image that Word holds in a form of its own, has such a
 // mark before it too, with how the paper writes it, which import writes
 // while that still reads as what Word has.
 import { pushAll } from './arrays';
@@ -249,8 +249,11 @@ export interface DocumentLayout {
    *  in `gaps`, most of theirs first, or -1 with none, whether it has an ID,
    *  and its text goes after the paragraph, whether it's around its text's
    *  emphasis and not in it, 1, in a change it's on all of, 2, or both, and
-   *  its ID, as Word numbers its comments again once there's another */
-  comments?: { gaps: string[][]; of: Record<string, CommentForm> };
+   *  its ID, as Word numbers its comments again once there's another. And
+   *  what else tells each of those apart, and each whose replies are after
+   *  it and not in it (see commentPrint), as LibreOffice gives comments'
+   *  paragraphs IDs of its own, or none. */
+  comments?: { gaps: string[][]; of: Record<string, CommentForm>; prints?: Record<string, string> };
   /** What its file has that its text lacks: a byte order mark, and the line
    *  ends Windows writes on every line, on its sections' too */
   file?: FileForm;
@@ -265,6 +268,52 @@ export interface DocumentLayout {
 }
 
 export type CommentForm = [gaps: number, byId: 0 | 1, around?: number, id?: string];
+
+export interface CommentText { author: string; date: string; text: string }
+/** What tells a comment apart from others: who wrote it and when, then its
+ *  text's letters and digits, a hash of five characters each */
+export function commentPrint({ author, date, text }: CommentText): string {
+  const at = Date.parse(date);
+  return [author + '\n' + (Number.isNaN(at) ? '' : Math.floor(at / 60_000)), text.replace(/[^\p{L}\p{N}]+/gu, '')].map(part => {
+    let hash = 0x811c9dc5;
+    for (let k = 0; k < part.length; k++) hash = Math.imul(hash ^ part.charCodeAt(k), 0x01000193);
+    return (hash >>> 0).toString(36).padStart(7, '0').slice(-5);
+  }).join('');
+}
+
+/** The ID each comment import has read had for its paragraph as exported,
+ *  by its number now: by that ID and what else tells it apart, then by the
+ *  one, as LibreOffice keeps no ID, or the other, as its text can be edited,
+ *  and last by who wrote it and when alone, where that's one comment. An
+ *  earlier version's export says nothing of what else does, in `prints`. */
+export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & { paraId?: string }>, prints: Readonly<Record<string, string>>): Map<Id, string> {
+  const ids = new Map<Id, string>(), left = new Set(Object.keys(prints));
+  let read = [...comments].map(([id, comment]) => ({ id, paraId: comment.paraId ?? '', print: commentPrint(comment) }));
+  /** Gives each comment the first left with its key, or the only one, where it's the only comment */
+  const match = (keyOf: (paraId: string, print: string) => string, only = false) => {
+    const paraIds = new Map<string, string[]>(), uses = new Map<string, number>();
+    for (const paraId of left) {
+      const key = keyOf(paraId, prints[paraId]), alike = paraIds.get(key);
+      if (alike) alike.push(paraId);
+      else paraIds.set(key, [paraId]);
+    }
+    for (const alike of paraIds.values()) alike.reverse();
+    for (const { paraId, print } of read) uses.set(keyOf(paraId, print), (uses.get(keyOf(paraId, print)) ?? 0) + 1);
+    read = read.filter(({ id, paraId, print }) => {
+      const key = keyOf(paraId, print), alike = paraIds.get(key);
+      if (!alike?.length || only && (alike.length > 1 || uses.get(key)! > 1)) return true;
+      const own = alike.pop()!;
+      ids.set(id, own);
+      left.delete(own);
+      return false;
+    });
+  };
+  match((paraId, print) => paraId + print);
+  match((_paraId, print) => print);
+  match(paraId => paraId);
+  match((_paraId, print) => print.slice(0, 5), true);
+  return ids;
+}
 
 // A change over more than one paragraph, and where a line of one, which
 // starts no block, starts as one, with a backslash or without
@@ -298,7 +347,7 @@ export const replyGapsAsImported = (replies: number): string[] => [...Array.from
 
 /** The layouts of those of `comments` import would write otherwise, or
  *  undefined with none */
-export function commentLayouts(comments: ReadonlyArray<{ id: number; paraId: string; layout?: CommentLayout }>, ids: ReadonlyMap<number, string>): DocumentLayout['comments'] {
+export function commentLayouts(comments: ReadonlyArray<CommentText & { id: number; paraId: string; layout?: CommentLayout }>, ids: ReadonlyMap<number, string>, consecutive: ReadonlySet<string>): DocumentLayout['comments'] {
   const uses = new Map<string, number>();
   for (const { layout } of comments) if (layout?.gaps) uses.set(JSON.stringify(layout.gaps), (uses.get(JSON.stringify(layout.gaps)) ?? 0) + 1);
   const keys = [...uses.keys()].sort((a, b) => uses.get(b)! - uses.get(a)!);
@@ -307,14 +356,16 @@ export function commentLayouts(comments: ReadonlyArray<{ id: number; paraId: str
   // they are in another's range
   const mixed = comments.some(comment => comment.layout?.byId) && comments.some(comment => comment.layout && !comment.layout.byId);
   const usual = gaps.every(gap => JSON.stringify(gap) === JSON.stringify(replyGapsAsImported(gap.length - 1)));
-  const of: Record<string, CommentForm> = {};
-  for (const { id, paraId, layout } of comments) {
+  const of: Record<string, CommentForm> = {}, prints: Record<string, string> = {};
+  for (const comment of comments) {
+    const { id, paraId, layout } = comment;
     if (layout && mixed || layout?.byId || layout?.around || layout?.within || layout?.gaps && !usual) {
       const own = layout.byId ? ids.get(id) : undefined, around = (layout.around ? 1 : 0) + (layout.within ? 2 : 0);
       of[paraId] = [layout.gaps && !usual ? keys.indexOf(JSON.stringify(layout.gaps)) : -1, layout.byId ? 1 : 0, ...(own !== undefined ? [around, own] : around ? [around] : []) as [number?, string?]];
     }
+    if (of[paraId] || consecutive.has(paraId)) prints[paraId] = commentPrint(comment);
   }
-  return Object.keys(of).length > 0 ? { gaps: usual ? [] : gaps, of } : undefined;
+  return Object.keys(prints).length > 0 ? { gaps: usual ? [] : gaps, of, prints } : undefined;
 }
 
 /** What is around `replies` in a comment, as the paper has it around as
@@ -462,7 +513,8 @@ export function readDocumentLayout(json: string): DocumentLayout | undefined {
     const read = JSON.parse(json) as DocumentLayout;
     const isSpace = (text: unknown) => text === undefined || typeof text === 'string' && !/[^\s]/.test(text);
     if (read.comments !== undefined && !(Array.isArray(read.comments.gaps) && read.comments.gaps.every(gaps => Array.isArray(gaps) && gaps.length > 1 && gaps.every(isSpace))
-      && Object.values(read.comments.of).every(of => Array.isArray(of) && of.length >= 2 && of.length <= 4 && of.every((part, k) => k === 3 ? typeof part === 'string' && /^[^\s{}>]+$/.test(part) : Number.isInteger(part))))) return undefined;
+      && Object.values(read.comments.of).every(of => Array.isArray(of) && of.length >= 2 && of.length <= 4 && of.every((part, k) => k === 3 ? typeof part === 'string' && /^[^\s{}>]+$/.test(part) : Number.isInteger(part)))
+      && Object.values(read.comments.prints ?? {}).every(print => matches(print, /^[a-z\d]{10}$/)))) return undefined;
     if (!Array.isArray(read.blocks) || read.end !== undefined && !isGap(read.end) || !(read.written ?? []).every(text => typeof text === 'string')) return undefined;
     if (!read.blocks.every(isBlockLayout)) return undefined;
     const { emphasis, bullet, delimiter, bareChanges, credits } = read;

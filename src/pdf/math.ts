@@ -248,7 +248,7 @@ export class MathSetter {
       case 'acc': {
         const chr = attr(child(child(el, 'accPr'), 'chr'), 'val') ?? '̂';
         const body = this.row(child(el, 'e'), size, script);
-        const shown = chr.replace(/[̀-ͯ]/, c => ({ '̂': '^', '̃': '~', '̄': '¯', '̇': '˙', '̈': '¨', '⃗': '→', '́': '´', '̀': '`', '̌': 'ˇ', '̆': '˘' } as Record<string, string>)[c] ?? '^');
+        const shown = chr.replace(/[̀-ͯ]/, c => ({ '̂': 'ˆ', '̃': '~', '̄': '¯', '̇': '˙', '̈': '¨', '⃗': '→', '́': '´', '̀': '`', '̌': 'ˇ', '̆': '˘' } as Record<string, string>)[c] ?? '^');
         const acc = this.text(shown, size * 0.8, true, false, false, true);
         return {
           width: Math.max(body.width, acc.width), ascent: body.ascent + size * 0.35, descent: body.descent,

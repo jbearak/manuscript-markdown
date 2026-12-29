@@ -15,7 +15,7 @@ import { parseFrontmatter, maskFrontmatter, frontmatterAsWritten, frontmatterLay
 import { formatTableNumbers, mayFormatTables } from './table-number-format';
 import { paragraphStartFingerprint, tableContentsFingerprint, tableFirstRowText, tableIdentity, type TableIdentity, type TableNumberFormat } from './table-metadata';
 import { alertColorsByScheme, getDefaultColorScheme } from './alert-colors';
-import { type ListMeta, type UnnumberedListParagraph, citationAsImported, equationReadsBack, linkTailAsImported, listPlacesOf, runContentShows, styleListMeta, trackedEquationMark, ZoteroBiblData } from './converter';
+import { type ListMeta, type UnnumberedListParagraph, citationAsImported, equationMark, linkTailAsImported, listPlacesOf, runContentShows, styleListMeta, trackedEquationMark, ZoteroBiblData } from './converter';
 import { gfmAlertTitle, type GfmAlertType } from './gfm';
 import { closingFenceAtEnd } from './orientation-scan';
 import { isMermaidInfo, MAX_DOCUMENT_DIAGRAM_SVG, TOO_MUCH_DIAGRAM_SVG } from './mermaid/info';
@@ -149,6 +149,7 @@ import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRe
 import { showsInEmphasis } from './nested-emphasis';
 import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isBlockLayout, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
+import { keepsAddress, lineEndMarkName } from './libreoffice';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
 export { blocksAsRead, citationEndInText, figureImageRun, compareNoteLabels, createMarkdownIt, detectListIndent, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, showsAsText, startsHtmlBlock, type ListContinuation, type MdRun, type MdTableCell, type MdTableRow, type MdToken, type TableCaption, type TableFormat, withoutSpaceOutsideComments } from './md-to-docx-parse';
@@ -1787,12 +1788,13 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       const withoutLink = (linkRun: MdRun): MdRun => ({
         ...linkRun, href: undefined,
         ...(linkRun.type === 'image' ? { linkRId: hyperlinkRelationshipId(run.href!, state) } : {}),
+        ...(linkRun.type === 'softbreak' ? { inLink: true as const } : {}),
         ...(linkRun.innerRuns ? { innerRuns: linkRun.innerRuns.map(withoutLink) } : {}),
         ...(linkRun.oldRuns ? { oldRuns: linkRun.oldRuns.map(withoutLink) } : {}),
         ...(linkRun.newRuns ? { newRuns: linkRun.newRuns.map(withoutLink) } : {}),
       });
-      const inner = generateRuns(inputRuns.slice(ri, end).map(withoutLink), state, options, bibEntries, citeprocEngine);
-      xml += linkMark(run, state) + '<w:hyperlink r:id="' + hyperlinkRelationshipId(run.href, state) + '">' + inner + '</w:hyperlink>';
+      const mark = linkMark(run, state), inner = generateRuns(inputRuns.slice(ri, end).map(withoutLink), state, options, bibEntries, citeprocEngine);
+      xml += mark + '<w:hyperlink r:id="' + hyperlinkRelationshipId(run.href, state) + '">' + inner + '</w:hyperlink>';
       ri = end - 1;
     } else if (run.type === 'text' && holdsRawHtmlLineEnd(run)) {
       xml += '<w:r>' + generateRPr(run, tableRunRPr(state, run)) + rawHtmlTextElements(run, 'w:t') + '</w:r>';
@@ -1805,6 +1807,8 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
       xml += generateRun(run.text, rPr);
     } else if (run.type === 'softbreak') {
       const rPr = generateRPr(run, tableRunRPr(state, run), !!state.layouts);
+      // Which also keeps two in a row from being saved as one of two spaces
+      if (state.layouts && (run.inLink || inputRuns[ri - 1]?.type === 'softbreak')) xml += markXml(lineEndMarkName(state.layouts.marks++), state);
       xml += '<w:r>' + (rPr ? rPr : '') + '<w:t xml:space="preserve"> </w:t></w:r>';
     } else if (run.type === 'hardbreak') {
       const rPr = generateRPr(run, tableRunRPr(state, run));
@@ -2954,20 +2958,19 @@ function writtenMark(text: string, state: DocxGenState, nameOf = writtenMarkName
 }
 
 /** The mark before a link, of `run`, its first, whose destination import
- *  would write otherwise, but not a reference to a definition the layouts
- *  don't hold, which import has nowhere to write */
+ *  would write otherwise, as it is or as LibreOffice saves it, but not a
+ *  reference to a definition the layouts don't hold, which import has
+ *  nowhere to write */
 const linkMark = (run: MdRun, state: DocxGenState): string => run.href !== undefined && run.linkTail !== undefined
-  && (run.linkTail !== BARE_TARGET || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
+  && (run.linkTail !== BARE_TARGET || !keepsAddress(run.href) || run.bold || run.italic || run.strikethrough || run.highlight || run.underline || run.superscript || run.subscript || run.text !== run.href && 'mailto:' + run.text !== run.href)
   && (run.linkDefinition === undefined || state.layouts?.definitions.has(run.linkDefinition))
-  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href)
+  && (run.linkTail !== linkTailAsImported(run.href) || run.text === run.href || 'mailto:' + run.text === run.href || !keepsAddress(run.href))
   ? writtenMark(JSON.stringify([run.linkTail, run.href, ...namesByText(run.linkTail) ? [run.linkDefinition] : []]), state) : '';
 
-/** An equation's OMML, after a mark with its LaTeX where import would write
- *  it otherwise */
+/** An equation's OMML, after a mark with its LaTeX, as import can write it
+ *  otherwise, and LibreOffice saves it otherwise */
 function equationXml(run: MdRun, state: DocxGenState, warnings?: string[]): string {
-  const xml = generateMathXml(run.text, !!run.display, warnings);
-  const fence = '$'.repeat(2), written = run.display && !run.bareLatex ? fence + run.text + fence : run.text;
-  return (equationReadsBack(written, xml, !!run.display) ? '' : writtenMark(written, state)) + xml;
+  return writtenMark(equationMark(run.text, !!run.display, run.bareLatex), state) + generateMathXml(run.text, !!run.display, warnings);
 }
 
 /** The property of the document's layouts */
@@ -2980,7 +2983,7 @@ function layoutProps(state: DocxGenState): CustomPropEntry[] {
     const id = state.commentIdMap.get(name.slice(1));
     return id !== undefined && commentIds.has(id);
   });
-  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name]))), { end, usualEnd, ...own } = document;
+  const comments = commentLayouts(state.comments, new Map([...state.commentIdMap].map(([name, id]) => [id, name])), state.consecutiveReplyParaIds), { end, usualEnd, ...own } = document;
   const layout: DocumentLayout = { ...own, ...end !== undefined && !(usualEnd && placed(end) === end) ? { end: placed(end) } : {}, ...comments ? { comments } : {}, ...state.creditedChanges ? { credits: true as const } : {}, ...Object.keys(dates).length > 0 ? { dates } : {}, blocks: [...blocks.keys()].map(key => {
     const block = JSON.parse(key) as BlockLayout;
     const own = { ...block, ...block.above ? { above: placed(block.above) } : {}, ...block.below ? { below: placed(block.below) } : {} };

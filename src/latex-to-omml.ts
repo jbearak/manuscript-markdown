@@ -64,10 +64,12 @@ const LATEX_UNICODE_MAP: Map<string, string> = new Map([
 ]);
 
 const LATEX_ACCENT_MAP: Map<string, string> = new Map([
-  // m:acc has no wide form; the wide variants reuse the \hat and \tilde characters
-  ['\\widehat', 'ˆ'],
+  // m:acc has no wide form; the wide variants reuse the \hat and \tilde
+  // characters. The hat's is Word's own, as LibreOffice shows ˆ as an acute
+  // accent
+  ['\\widehat', '\u0302'],
   ['\\widetilde', '~'],
-  ['\\hat', 'ˆ'],
+  ['\\hat', '\u0302'],
   ['\\bar', '¯'],
   ['\\dot', '˙'],
   ['\\ddot', '\u0308'],

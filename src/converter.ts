@@ -11,6 +11,7 @@ const getDisplayWidth = (text: string): number => displayWidthOf(text.replace(RE
 import { wordListCounter, type NumberingInstances, type WordListCounter } from './word-list-counter';
 import JSZip from 'jszip';
 import { randomFillSync } from 'crypto';
+import { codeLookOf, isLibreOffice, isSameAddress, undoLibreOffice } from './libreoffice';
 import { loadZipWithinBudget, readsAsText } from './zip-budget';
 import { symbolFontCharacter } from './symbol-font';
 import { canonicalPrefixes, needsCanonicalPrefixes } from './import-prefixes';
@@ -44,7 +45,7 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, byCommentId, exportedCommentIds, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, noteAsText, namesByText, referenceByText, withBareLinks } from './link-forms';
@@ -3319,6 +3320,25 @@ async function readZipXml(zip: JSZip, path: string): Promise<XmlNode[] | null> {
   return text === undefined ? null : partNodes(zip, path, text);
 }
 
+/** The nodes of the part at `path`, which LibreOffice saved, as export wrote
+ *  them where no one edited them (see undoLibreOffice) */
+async function withoutLibreOffice(zip: JSZip, path: string, nodes: XmlNode[]): Promise<XmlNode[]> {
+  const stored = await extractChunkedCustomProp(zip, LAYOUT_PROPERTY), layout = stored ? readDocumentLayout(stored) : undefined;
+  const { images } = await parseDocumentRelationships(zip, path.replace('word/', 'word/_rels/') + '.rels');
+  // A note can link to a bookmark in the body
+  const body = path === 'word/document.xml' ? '' : await readZipText(zip, 'word/document.xml') ?? '';
+  const bookmarks = new Set(Array.from(body.matchAll(/<w:bookmarkStart\s[^>]*?w:name="([^"]*)"/g), match => match[1]));
+  const equations = new Map<string, XmlNode>();
+  return undoLibreOffice(nodes, bookmarks, codeLookOf(await readZipXml(zip, 'word/styles.xml')), images, mark => {
+    const written = writtenOfMark(mark, layout);
+    if (written === undefined || written.startsWith(AS_WRITTEN)) return undefined;
+    const { latex, display } = equationOfMark(written);
+    const equation = equations.get(written) ?? asXmlNodes(xmlParser(parserOptions).parse(generateMathXml(latex, display)))[0];
+    equations.set(written, equation);
+    return equation;
+  });
+}
+
 /** The nodes of the part at `path`, whose text is `text` */
 async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNode[]> {
   // Each reference to a character, as &#x25CF; for a bullet, which other
@@ -3330,8 +3350,10 @@ async function partNodes(zip: JSZip, path: string, text: string): Promise<XmlNod
   // its namespace to another (see canonicalPrefixes)
   const renamed = needsCanonicalPrefixes(text) || text.includes('<mc:AlternateContent');
   const parsed = asXmlNodes(xmlParser(parserOptions).parse(text));
-  const named = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
+  const prefixed = renamed ? asXmlNodes(canonicalPrefixes(parsed as Parameters<typeof canonicalPrefixes>[0])) : parsed;
   const bodyOrNotes = /^word\/(?:document|footnotes|endnotes)\.xml$/.test(path);
+  const named = bodyOrNotes && /HYPERLINK|<(?:w:hyperlink|w:drawing|m:oMath)|_Md/.test(text) && isLibreOffice(await readZipText(zip, 'docProps/app.xml'))
+    ? await withoutLibreOffice(zip, path, prefixed) : prefixed;
   const crossRefMap = bodyOrNotes && text.includes('fldSimple') ? await extractFootnoteCrossRefMapping(zip) ?? undefined : undefined;
   const nodes = bodyOrNotes && text.includes('fldSimple') ? withComplexFields(named, instruction => isKnownField(instruction, crossRefMap)) : named;
   // Only where credits are written: otherwise the name shows nowhere, and
@@ -7756,7 +7778,9 @@ function writtenImage(item: ContentItem & { type: 'image' }, after?: RunsAfter):
     // With the caption as the paper has it, while Word's reads as it
     const caption = source.slice(2, label);
     const { attributes } = parseMd('![x' + source.slice(label))[0]?.runs[0]?.figure ?? {};
-    const own = attributes && attributeValue(attributes.block, 'fig-alt'), shown = item.figure.alt ?? (own === undefined ? undefined : item.alt);
+    // The caption's text as it was is no description of its own, once the
+    // caption has been edited
+    const own = attributes && attributeValue(attributes.block, 'fig-alt'), shown = own === undefined && item.alt === alt ? undefined : item.figure.alt ?? (own === undefined ? undefined : item.alt);
     if (attributes?.label !== item.figure.label || attributes.number !== item.figure.number || own !== shown) return undefined;
     return '![' + (inlineReading(caption).read === inlineReading(item.figure.caption).read ? caption : item.figure.caption) + source.slice(label);
   }
@@ -7891,6 +7915,7 @@ function parseNoteBody(
   let fieldInstrParts: string[] = [];
   let currentCitation: ZoteroCitation | undefined;
   let citationTextParts: string[] = [];
+  let citationRevisions: (RevisionInfo | undefined)[] = [];
   let fieldFormatting: RunFormatting | undefined;
   // As in extractDocumentContent: the comments whose ranges end in a
   // citation's or cross-reference's result, which end with the field, but
@@ -8044,12 +8069,14 @@ function parseNoteBody(
               } else if (linkTarget !== undefined) {
                 // Its result is a link, as a w:hyperlink's runs are
                 linkFields.push({ depth: fieldDepth, href: currentHref, link: currentLink });
-                currentHref = linkTarget;
+                const writtenMark = writtenMarkBefore(target).writtenMark;
+                currentHref = linkTarget && writtenMark ? linkTarget + AS_WRITTEN + writtenMark : linkTarget;
                 currentLink = ++linkCount;
               } else if (instrText.includes('ZOTERO_ITEM')) {
                 inCitationField = true;
                 currentCitation = context.zoteroCitations[cCounter.idx++];
                 citationTextParts = [];
+                citationRevisions = [];
               } else {
                 // A reference to another note, which a note can't hold but
                 // as a cross-reference, whose number is that note's
@@ -8073,8 +8100,7 @@ function parseNoteBody(
             fieldDepth = Math.max(0, fieldDepth - 1);
             // Not where Word shows nothing of its number, all hidden
             if (noterefInfo && fieldShows.shows() && (noterefNumber.shown || !noterefNumber.hidden)) {
-              const [first, ...rest] = noterefNumber.revisions;
-              const revision = currentRevision ?? (first && rest.every(other => other && revisionsEqual(other, first)) ? first : undefined);
+              const revision = currentRevision ?? revisionOfAll(noterefNumber.revisions);
               target.push({
                 type: 'footnote_ref',
                 ...noterefInfo,
@@ -8088,13 +8114,15 @@ function parseNoteBody(
             noterefInfo = undefined;
             if (inCitationField && currentCitation && fieldShows.shows()) {
               const pandocKeys = citationPandocKeys(currentCitation, context.keyMap);
+              // LibreOffice has only its text in the revision, as a note's number
+              const revision = currentRevision ?? revisionOfAll(citationRevisions);
               target.push({
                 type: 'citation',
                 text: citationTextParts.join(''),
                 commentIds: new Set(activeComments),
                 pandocKeys,
                 ...writtenMarkBefore(target),
-                ...(currentRevision ? { revision: currentRevision } : {}),
+                ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
               });
             }
@@ -8237,6 +8265,7 @@ function parseNoteBody(
               fieldFormatting ??= currentFormatting;
               resultComments.text();
               citationTextParts.push(text);
+              citationRevisions.push(currentRevision);
             } else {
               const textItem: ContentItem = {
                 type: 'text',
@@ -10023,6 +10052,7 @@ export async function extractDocumentContent(
   };
   let currentCitation: ZoteroCitation | undefined;
   let citationTextParts: string[] = [];
+  let citationRevisions: (RevisionInfo | undefined)[] = [];
   let currentHref: string | undefined;
   // Each w:hyperlink's number, which its text keeps
   let currentLink = 0;
@@ -10202,12 +10232,14 @@ export async function extractDocumentContent(
               } else if (linkTarget !== undefined) {
                 // Its result is a link, as a w:hyperlink's runs are
                 linkFields.push({ depth: fieldDepth, href: currentHref, link: currentLink });
-                currentHref = linkTarget;
+                const writtenMark = writtenMarkBefore(target).writtenMark;
+                currentHref = linkTarget && writtenMark ? linkTarget + AS_WRITTEN + writtenMark : linkTarget;
                 currentLink = ++linkCount;
               } else if (instrText.includes('ZOTERO_ITEM')) {
                 inCitationField = true;
                 currentCitation = zoteroCitations[citationIdx++];
                 citationTextParts = [];
+                citationRevisions = [];
               } else if (instrText.includes('ZOTERO_BIBL')) {
                 inBibliographyField = true;
                 // Extract bibliography JSON payload
@@ -10252,8 +10284,7 @@ export async function extractDocumentContent(
             // Not where Word shows nothing of its number, all hidden, and in
             // the revision its number is in, where the field's end isn't
             if (inNoterefField && noterefInfo && shows && (noterefNumber.shown || !noterefNumber.hidden)) {
-              const [first, ...rest] = noterefNumber.revisions;
-              const revision = currentRevision ?? (first && rest.every(other => other && revisionsEqual(other, first)) ? first : undefined);
+              const revision = currentRevision ?? revisionOfAll(noterefNumber.revisions);
               target.push({
                 type: 'footnote_ref',
                 noteId: noterefInfo.noteId,
@@ -10267,13 +10298,15 @@ export async function extractDocumentContent(
             }
             if (inCitationField && currentCitation && shows) {
               const pandocKeys = citationPandocKeys(currentCitation, keyMap);
+              // LibreOffice has only its text in the revision, as a note's number
+              const revision = currentRevision ?? revisionOfAll(citationRevisions);
               target.push({
                 type: 'citation',
                 text: citationTextParts.join(''),
                 commentIds: new Set(activeComments),
                 pandocKeys,
                 ...writtenMarkBefore(target),
-                ...(currentRevision ? { revision: currentRevision } : {}),
+                ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
               });
             }
@@ -10478,6 +10511,7 @@ export async function extractDocumentContent(
               // Skip display text inside ZOTERO_BIBL fields
             } else if (inCitationField) {
               citationTextParts.push(text);
+              citationRevisions.push(currentRevision);
             } else {
               const textItem: ContentItem = { 
                 type: 'text', 
@@ -11101,12 +11135,13 @@ const edgeMarks = new WeakMap<ContentItem[], { edge?: 'in' | 'out'; alone?: Emph
 /** The name of the first layout mark in a paragraph, its own, as an edit in
  *  Word that joins another to it puts that one's after it, or of the first
  *  of another kind. One with text before it can be of a paragraph joined to
- *  one that had none (see layoutOfMark). */
+ *  one that had none (see layoutOfMark), but not one with an empty run
+ *  before it, as LibreOffice writes an empty paragraph. */
 function layoutMarkOf(paraChildren: XmlNode[], isMark = isLayoutMark): string | undefined {
   let hasText = false;
   for (const child of paraChildren) {
     if (child['w:bookmarkStart'] === undefined) {
-      hasText ||= child['w:r'] !== undefined || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
+      hasText ||= asXmlNodes(child['w:r']).some(part => part['w:rPr'] === undefined) || child['w:ins'] !== undefined || child['w:hyperlink'] !== undefined;
       continue;
     }
     const name = getAttr(child, 'name');
@@ -11580,16 +11615,19 @@ function readCaptions(
     else (series.get(paragraph.identifier) ?? series.set(paragraph.identifier, []).get(paragraph.identifier)!).push(candidate);
   }
 
-  function captionItem(item: ContentItem): ContentItem {
+  function captionItem(item: ContentItem): ContentItem[] {
     // Export writes missing items in their own text run, plus a note for
     // each key. Preserve those brackets too, but keep literal ones escaped.
-    if (item.type !== 'text' || item.value || item.href || item.formatting.code || !item.text.startsWith('[')) return item;
-    const end = citationEndInText(item.text, 0);
-    if (end !== item.text.length - 1 || !citationKeyRanges(item.text, 0, end)) return item;
-    const inner = item.text.slice(1, end);
+    // A program that saves the file can join the run to the text beside it,
+    // which the mark before it tells from literal ones.
+    if (item.type !== 'text' || item.value || item.href || item.formatting.code || !item.text.includes('[')) return [item];
+    const start = item.text.indexOf('['), end = citationEndInText(item.text, start), before = item.text.slice(0, start), after = item.text.slice(end + 1);
+    if (end < 0 || (before || after) && !item.writtenMark || !citationKeyRanges(item.text, start, end)) return [item];
+    const inner = item.text.slice(start + 1, end);
     const missing = missingKeys ??= missingCitationNotes(content).keys;
-    if (!bracketKeys(inner).every(key => missing.has(key))) return item;
-    return { ...item, type: 'citation', pandocKeys: inner.split('; ') };
+    if (!bracketKeys(inner).every(key => missing.has(key))) return [item];
+    const beside = (text: string): ContentItem[] => text ? [{ ...item, text, writtenMark: undefined }] : [];
+    return [...beside(before), { ...item, type: 'citation', text: item.text.slice(start, end + 1), pandocKeys: inner.split('; ') }, ...beside(after)];
   }
 
   function captionCandidate(paragraph: CaptionParagraph, start: number, end: number): Candidate | undefined {
@@ -11682,7 +11720,7 @@ function readCaptions(
       && (end + 2 >= content.length || isStructuralBoundaryItem(content[end + 2]))) figure.top = end + 1;
     if (own && adjoins(marker) && takesTableCaption(content[start - 1])) table.bottom = start - 1;
     if (takesTableCaption(content[end])) table.top = end;
-    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.map(captionItem) : [], onLabel, figure, table };
+    return { paragraph, start, end, title, number, localKind, delim, caption: hasText ? caption.flatMap(captionItem) : [], onLabel, figure, table };
   }
 
   // Each series' place by its kind, where all its captions go with pictures,
@@ -12416,6 +12454,12 @@ function revisionsEqual(a: RevisionInfo | undefined, b: RevisionInfo | undefined
   return a.type === b.type && sameCredit(a, b);
 }
 
+/** The one revision that all of a field's text is in, whose parts are in
+ *  `revisions`, or undefined with none */
+function revisionOfAll([first, ...rest]: ReadonlyArray<RevisionInfo | undefined>): RevisionInfo | undefined {
+  return first && rest.every(other => revisionsEqual(other, first)) ? first : undefined;
+}
+
 // Avoid literal '$$' — tool text-replacement corrupts '$' in replacement
 // strings. See CLAUDE.md "Template literal corruption" rule.
 const MATH_FENCE = '$'.repeat(2);
@@ -12468,10 +12512,14 @@ function latexOfMathXml(xml: string, display: boolean): string {
   return display ? ommlToLatex(children, true) : apartFromCurrency(ommlToLatex(children), children);
 }
 
-/** Whether import writes the equation `xml` as the paper has it, `written`, a display equation's with its fences */
-export function equationReadsBack(written: string, xml: string, display: boolean): boolean {
-  const latex = latexOfMathXml(xml, display);
-  return display ? displayMathBlock(latex) === written : inlineMathMarkdown(latex) === '$' + written + '$';
+/** What an equation is marked with, as the paper writes it: a display one
+ *  with its fences, or as an environment with none, and an inline one that
+ *  starts with an environment between $, which tell it from that.
+ *  LibreOffice displays any equation alone in its paragraph, and no other. */
+export const equationMark = (latex: string, display: boolean, bare = false): string => !display ? latex.startsWith('\\begin{') ? '$' + latex + '$' : latex : bare ? latex : MATH_FENCE + latex + MATH_FENCE;
+function equationOfMark(written: string): { latex: string; display: boolean } {
+  if (written.startsWith(MATH_FENCE)) return { latex: written.slice(MATH_FENCE.length, -MATH_FENCE.length), display: true };
+  return written.startsWith('$\\begin{') ? { latex: written.slice(1, -1), display: false } : { latex: written, display: written.startsWith('\\begin{') };
 }
 
 /** Whether a heading of `level` goes over an underline, in what its layout
@@ -12506,7 +12554,7 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
     if ('href' in item && item.href?.includes(AS_WRITTEN)) {
       const address = addressOf(item.href);
       const [tail, target, label] = partsOf<[string, string, string?]>(writtenOfMark(item.href.slice(address.length + 1), layouts), 'ss?s') ?? [];
-      item.href = target === address ? address + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
+      item.href = target !== undefined && isSameAddress(address, target) ? target + AS_WRITTEN + (label === undefined ? linkTailAsWritten(tail!.replace(/[ \t]*\n[ \t]*/g, SOFT_LINE_END)) : referenceByText(tail!, labels.get(label) ?? label)) : address;
     }
     if (item.type === 'image') {
       item.written = partsOf<WrittenImage>(writtenOfMark(item.writtenMark, layouts), 'snns?s');
@@ -12522,13 +12570,15 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       if (item.type === 'citation') {
         if (item.pandocKeys.join('; ') !== imported || textAfter !== undefined && !withoutTextAfter(content, k, ' ' + textAfter)) continue;
         item.pandocKeys = pandocKeys;
-      } else if (item.text.startsWith('[' + imported + ']') && !item.href && !item.formatting.code) {
-        // One whose entries the bibliography hasn't, which Word has as text
-        const { text, commentIds, revision, formatting } = item;
+      } else if (item.text.includes('[' + imported + ']') && !item.href && !item.formatting.code) {
+        // One whose entries the bibliography hasn't, which Word has as text,
+        // after any typed right before it
+        const { commentIds, revision, formatting } = item, at = item.text.indexOf('[' + imported + ']'), text = item.text.slice(at);
         const alone = EMPHASES.filter(style => formatting[style]);
         content.splice(k, 1, { type: 'citation', text: '', commentIds, pandocKeys, ...revision ? { revision } : {}, ...highlightOnly(formatting), ...alone.length > 0 ? { alone } : {}, ...'edge' in item && item.edge ? { edge: item.edge as 'in' | 'out' } : {} });
         const rest = text.slice(imported.length + 2);
-        if (rest) content.splice(k + 1, 0, { ...item, text: rest });
+        if (rest) content.splice(k + 1, 0, { ...item, text: rest, writtenMark: undefined });
+        if (at > 0) content.splice(k, 0, { ...item, text: item.text.slice(0, at), writtenMark: undefined });
       }
       continue;
     }
@@ -12537,13 +12587,12 @@ function restoreWritten(content: ContentItem[], layouts: DocumentLayout | undefi
       if (item.latex.replace(REVISION_MARKS_RE, '') === imported) item.latex = item.display ? AS_WRITTEN + MATH_FENCE + source! + MATH_FENCE : source!;
       continue;
     }
-    const key = (item.display ? 'd' : 'i') + written;
-    let latex = read.get(key);
-    if (latex === undefined) {
-      const source = item.display && written.startsWith(MATH_FENCE) ? written.slice(2, -2) : written;
-      read.set(key, latex = latexOfMathXml(generateMathXml(source, item.display), item.display));
-    }
-    if (latex === item.latex && item.latex) item.latex = item.display ? AS_WRITTEN + written : written;
+    const { latex: source, display } = equationOfMark(written);
+    // Nothing to restore, as import writes it so
+    if (display !== item.display || (display ? displayMathBlock(item.latex) === written : item.latex === source)) continue;
+    let latex = read.get(written);
+    if (latex === undefined) read.set(written, latex = latexOfMathXml(generateMathXml(source, display), display));
+    if (latex === item.latex && item.latex) item.latex = display ? AS_WRITTEN + written : source;
   }
 }
 
@@ -25806,24 +25855,28 @@ async function convertDocxWith(
   const keyMap = buildCitationKeyMap(allCitations, format, storedKeys, storedKeyByUri);
   const { numberingDefs, numberingStartOverrides, relationshipMap: docRels, replyIds, commentBodies, imageFiles, styleLayouts, footnoteCrossRefMap } = contentOptions;
 
+  // The IDs the comments' paragraphs had as exported, as LibreOffice gives
+  // them others, or none, and Word may number the comments again
+  const prints = paperLayout?.comments?.prints, exportedIds = prints && exportedCommentIds(comments, prints);
+  const paraIdOf = (id: string) => exportedIds ? exportedIds.get(id) : comments.get(id)!.paraId;
   // Mark parent comments whose replies were originally in consecutive format
   if (consecutiveReplyParaIds && consecutiveReplyParaIds.size > 0) {
-    for (const comment of comments.values()) {
-      if (comment.paraId && consecutiveReplyParaIds.has(comment.paraId) && comment.replies && comment.replies.length > 0) {
+    for (const [id, comment] of comments) {
+      if (consecutiveReplyParaIds.has(paraIdOf(id) ?? '') && comment.replies && comment.replies.length > 0) {
         comment.consecutiveReplies = true;
       }
     }
   }
 
   if (paperLayout?.comments) {
-    // Each by its paragraph's ID, which Word keeps where it numbers the
-    // comments again, so another has no name by a number it has now. Or in a
-    // file saved by a program that keeps none, by the name its number has
-    const { of } = paperLayout.comments, hasParagraphIds = [...comments.values()].some(comment => comment.paraId);
+    // Each by its paragraph's ID, so another has no name by a number it has
+    // now. Or in a file an earlier version exported, saved by a program that
+    // keeps none, by the name its number has
+    const { of } = paperLayout.comments, byNumber = !exportedIds && ![...comments.values()].some(comment => comment.paraId);
     const byName = new Map(Object.values(of).flatMap(form => form[3] === undefined ? [] : [[form[3], form]]));
     for (const [id, comment] of comments) {
       const name = commentIdMapping?.get(id);
-      const form = hasParagraphIds ? comment.paraId ? of[comment.paraId] : undefined : name !== undefined ? byName.get(name) : undefined;
+      const form = byNumber ? name !== undefined ? byName.get(name) : undefined : of[paraIdOf(id) ?? ''];
       const [own, byId, around, given] = form ?? [undefined, undefined];
       if (given !== undefined) commentIdMapping?.set(id, given);
       else if (name !== undefined && byName.has(name)) commentIdMapping!.delete(id);
@@ -26312,7 +26365,7 @@ async function convertDocxWith(
     // styles part defines it, so that export has it
     for (const name of contentOptions.renamedCustomStyleNames?.values() ?? []) {
       const defined = fontFields.styles?.[name];
-      if (defined !== undefined && !Object.hasOwn(fm.styles, name)) fm.styles[name] = defined;
+      if (defined !== undefined && !Object.hasOwn(fm.styles, name) && !Object.hasOwn(storedCustomStyles, name)) fm.styles[name] = defined;
     }
     if (Object.keys(fm.styles).length === 0) delete fm.styles;
   }

@@ -124,7 +124,7 @@ describe('latexToOmml', () => {
 
   test('accents', () => {
     const result = latexToOmml('\\hat{x}');
-    expect(result).toBe('<m:acc><m:accPr><m:chr m:val="ˆ"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>');
+    expect(result).toBe('<m:acc><m:accPr><m:chr m:val="\u0302"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>');
   });
 
   test('matrices', () => {

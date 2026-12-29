@@ -32,14 +32,26 @@ Export a paper to Word and import that file with nothing changed in it, and ever
 
 If a coauthor edits the Word file, Git shows their edits. A paragraph where they changed one word keeps its line breaks and the rest of its Markdown. That includes what Word has no place for, such as where your lines end, `*` or `-` for a bullet, `_` or `*` for italics, the spacing of a table's columns, and `\widehat` rather than `\hat`.
 
-To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each paragraph, table row, equation, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
+To do this, export puts a hidden bookmark in the Word file, as `_MdLayout0_1`, beside each equation, and each paragraph, table row, link or citation that import would otherwise write another way, and says what each means in a custom property, `MANUSCRIPT_LAYOUT`. Word doesn't show either, and a bookmark goes wherever its text does. They say how your Markdown is written, and don't repeat your sentences. They do hold what Word gets nothing of, such as a note that nothing refers to, so someone who looks inside the file can find it.
 
 Some Word files come back in import's own style, which can make a large difference in Git:
 
 - One exported by an earlier version, which has no such bookmarks.
-- One saved by a program that drops them. LibreOffice keeps them, though it rewrites equations.
+- One saved by a program that drops them.
 
 A few rare forms change even where nobody edited the file. The spaces that center text in a grid table's cell don't come back. Neither does a file whose line ends are a mix of Windows' and others', or a control character, which a Word file can't hold. In a few places import adds a backslash that Markdown doesn't need, as in `> [!NOTE] \- text`. A tag left open, as `<sub>` with no `</sub>`, comes back closed, and a tracked change inside another change or a `==highlight==` can come back beside it.
+
+### Files saved in LibreOffice
+
+LibreOffice rewrites much of a Word file when it saves one, even with no edits: it renumbers comments, drops the bold, spacing and alignment of equations, changes how links are written and leaves citations out of the tracked changes they're in. Import puts these back where nobody edited them, so a paper that someone opens and saves in LibreOffice comes back as it was, and one they edit comes back with their edits.
+
+Some things it loses for good:
+
+- **Comments in notes**: LibreOffice can't open a Word file with a comment in a footnote or an endnote. Move the comment to the text before you send the file.
+- **Notes after the first**: it drops the bookmarks in them, so their Markdown can come back in import's style, as `**` for `__`.
+- **Equations**: one with a command LibreOffice has nothing for, as `\textsc` or `\backslash`, comes back as LibreOffice shows it. So does one someone edits there, without its bold, spacing and alignment.
+- **Equations in tracked changes**: one at the start or end of a change, or in a paragraph of its own, comes back outside the change.
+- **Line ends in comments**: one in a comment's text comes back as a blank line.
 
 ## Round-Trip Features
 

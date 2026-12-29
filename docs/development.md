@@ -70,6 +70,16 @@ bun scripts/round-trip.ts --random 5000 --seed 3
 bun scripts/round-trip.ts --pairs
 ```
 
+Another program can open and save the Word files on the way, which shows what it changes. `--to` writes them to a folder and `--from` reads them back. `scripts/libreoffice-save.py` does LibreOffice's part, with no edits, and needs `soffice` and its Python bindings (`python3-uno` in Debian):
+
+```bash
+bun scripts/round-trip.ts --to /tmp/word ~/papers
+python3 scripts/libreoffice-save.py /tmp/word
+bun scripts/round-trip.ts --from /tmp/word ~/papers
+```
+
+`src/libreoffice.ts` undoes what LibreOffice changes before import reads the file, and `src/libreoffice.test.ts` imports a paper it saved.
+
 `src/round-trip.test.ts` does the same with the short papers in `test/fixtures/round-trip-cases.txt`, one a line, with random papers, and with every two kinds of block (`test/block-pairs.ts`). When one comes back otherwise, add the least of it that does as a line there. `src/docs-roundtrip.test.ts` does the repository's own Markdown.
 
 ## PDF Page Counts

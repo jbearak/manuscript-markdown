@@ -94,6 +94,10 @@ const ACCENT_MAP: Map<string, string> = new Map([
   ['˙', '\\dot'],
   ['~', '\\tilde'],
   ['→', '\\vec'],
+  // As LibreOffice writes them
+  ['^', '\\hat'],
+  ['¨', '\\ddot'],
+  ['ˇ', '\\check'],
 ]);
 
 const NARY_MAP: Map<string, string> = new Map([
