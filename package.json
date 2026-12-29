@@ -226,6 +226,10 @@
         "title": "Export to PDF"
       },
       {
+        "command": "manuscript-markdown.exportToPdfWithTemplate",
+        "title": "Export to PDF with Template"
+      },
+      {
         "command": "manuscript-markdown.exportToHtml",
         "title": "Export to HTML"
       },
@@ -1007,9 +1011,14 @@
           "group": "1_export@3"
         },
         {
-          "command": "manuscript-markdown.exportToHtml",
+          "command": "manuscript-markdown.exportToPdfWithTemplate",
           "when": "editorLangId =~ /^(markdown|python-markdown)$/",
           "group": "1_export@4"
+        },
+        {
+          "command": "manuscript-markdown.exportToHtml",
+          "when": "editorLangId =~ /^(markdown|python-markdown)$/",
+          "group": "1_export@5"
         },
         {
           "submenu": "markdown.frontmatter.document",
@@ -1051,8 +1060,12 @@
           "group": "1_export@3"
         },
         {
-          "command": "manuscript-markdown.exportToHtml",
+          "command": "manuscript-markdown.exportToPdfWithTemplate",
           "group": "1_export@4"
+        },
+        {
+          "command": "manuscript-markdown.exportToHtml",
+          "group": "1_export@5"
         }
       ],
       "markdown.preview.bibliography": [
@@ -1446,9 +1459,14 @@
           "group": "9_export@3"
         },
         {
-          "command": "manuscript-markdown.exportToHtml",
+          "command": "manuscript-markdown.exportToPdfWithTemplate",
           "when": "resourceExtname == .md",
           "group": "9_export@4"
+        },
+        {
+          "command": "manuscript-markdown.exportToHtml",
+          "when": "resourceExtname == .md",
+          "group": "9_export@5"
         }
       ],
       "bibtex.actions": [

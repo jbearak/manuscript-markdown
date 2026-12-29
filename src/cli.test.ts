@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import JSZip from 'jszip';
+import { PDFDocument } from 'pdf-lib';
 import { forgetStyleFiles, loadStyle } from './csl-loader';
 import { MAX_DOCX_BYTES } from './zip-budget';
 import {
@@ -139,14 +140,10 @@ test('parseArgs throws on invalid --table-indent', () => {
     .toThrow('Invalid table indent "abc". Use a non-negative integer');
 });
 
-test('parseArgs defaults noTemplate to false', () => {
-  const result = parseArgs(['node', 'cli.js', 'test.md']);
-  expect(result.noTemplate).toBe(false);
-});
-
-test('parseArgs parses --no-template', () => {
-  const result = parseArgs(['node', 'cli.js', 'test.md', '--no-template']);
-  expect(result.noTemplate).toBe(true);
+// Export took the styles of the .docx it replaced unless told not to, and
+// scripts written then still pass the flag
+test('parseArgs still accepts --no-template, which changes nothing', () => {
+  expect(parseArgs(['node', 'cli.js', 'test.md', '--no-template'])).toEqual(parseArgs(['node', 'cli.js', 'test.md']));
 });
 
 test('parseArgs throws when value-taking flags are missing values', () => {
@@ -641,7 +638,7 @@ test.skipIf(process.platform === 'win32')('--force replaces an output that is a 
     const inputPath = path.join(tempDir, 'paper.md');
     fs.writeFileSync(inputPath, 'Hello.\n');
     fs.symlinkSync(victim, path.join(tempDir, 'paper.docx'));
-    await runCli([inputPath, '--force', '--no-template']);
+    await runCli([inputPath, '--force']);
     expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
     expect(fs.lstatSync(path.join(tempDir, 'paper.docx')).isFile()).toBe(true);
 
@@ -659,9 +656,60 @@ test.skipIf(process.platform === 'win32')('--force replaces an output that is a 
   }
 });
 
-// The .docx beside the source is read as a template before the output's
-// conflict check, and a FIFO there waited for a writer forever
-test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside the source that is a FIFO', async () => {
+// Export reads the Markdown, and a Word file only where --template names it
+test('MD→DOCX and MD→PDF take nothing from the .docx beside the source', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
+  try {
+    const inputPath = path.join(tempDir, 'paper.md');
+    const docxPath = path.join(tempDir, 'paper.docx');
+    const pdfPath = path.join(tempDir, 'paper.pdf');
+    fs.writeFileSync(inputPath, '# Title\n\nHello.\n');
+    const parts = async (file: string) => {
+      const zip = await JSZip.loadAsync(fs.readFileSync(file));
+      return {
+        styles: await zip.file('word/styles.xml')!.async('string'),
+        // Less its revision ID, which differs with each export
+        section: (await zip.file('word/document.xml')!.async('string')).match(/<w:pgSz[\s\S]*(?=<\/w:sectPr>)/)![0],
+      };
+    };
+    const pageOf = async (file: string) => (await PDFDocument.load(fs.readFileSync(file))).getPage(0).getSize();
+    await runCli([inputPath]);
+    await runCli([inputPath, '--to', 'pdf']);
+    const fresh = await parts(docxPath), freshPage = await pageOf(pdfPath);
+
+    // As styled in Word: another font, and a small page
+    const zip = await JSZip.loadAsync(fs.readFileSync(docxPath));
+    const styled = {
+      styles: fresh.styles.replace('</w:styles>', '<w:style w:type="paragraph" w:customStyle="1" w:styleId="FromWord"><w:name w:val="From Word"/></w:style></w:styles>'),
+      section: fresh.section.replace(/<w:pgSz[^>]*\/>/, '<w:pgSz w:w="7200" w:h="9000"/>'),
+    };
+    expect(styled.section).not.toBe(fresh.section);
+    zip.file('word/styles.xml', styled.styles);
+    zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(fresh.section, () => styled.section));
+    const edited = await zip.generateAsync({ type: 'nodebuffer' });
+    fs.writeFileSync(docxPath, edited);
+
+    await runCli([inputPath, '--to', 'pdf', '--force']);
+    expect(await pageOf(pdfPath)).toEqual(freshPage);
+    await runCli([inputPath, '--force']);
+    expect(await parts(docxPath)).toEqual(fresh);
+
+    // Named, even where it's the file replaced, it gives both its look
+    fs.writeFileSync(docxPath, edited);
+    await runCli([inputPath, '--to', 'pdf', '--force', '--template', docxPath]);
+    expect(await pageOf(pdfPath)).toEqual({ width: 360, height: 450 });
+    await runCli([inputPath, '--force', '--template', docxPath]);
+    const kept = await parts(docxPath);
+    expect(kept.styles).toContain('w:styleId="FromWord"');
+    expect(kept.section).toContain('<w:pgSz w:w="7200" w:h="9000"/>');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// A FIFO at the output's name waited for a writer forever, when export read
+// the .docx there as a template before its conflict check
+test.skipIf(process.platform === 'win32')('MD→DOCX never waits for a FIFO at the output\'s name', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-test-'));
   try {
     const { spawnSync } = await import('child_process');
@@ -859,7 +907,7 @@ test.skipIf(process.platform === 'win32')('--replace-target updates linked Word 
       fs.writeFileSync(target, Buffer.alloc(2_000_000));
       const ino = fs.statSync(target).ino;
       fs.symlinkSync(relative, link);
-      const args = [input, '--output', link, '--no-template'];
+      const args = [input, '--output', link];
       await expect(runCli(args)).rejects.toThrow(/already exists/);
       await runCli([...args, '--replace-target']);
       expect(fs.readlinkSync(link)).toBe(relative);

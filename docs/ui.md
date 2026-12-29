@@ -136,6 +136,7 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 | Export | **Export to Word** |
 | | **Export to Word with Template** |
 | | **Export to PDF** |
+| | **Export to PDF with Template** |
 | | **Export to HTML** |
 | Settings | **Document** — title, author, timezone, hard line breaks, and caption titles, locations and [style names](specification.md#styles-for-numbered-captions) |
 | | **Typography** — body, heading, and title typography; paragraph layout; blockquotes; callout labels; colors; and custom styles |
@@ -143,15 +144,15 @@ Export and document-setting commands. See [Converter](converter.md) for details 
 | | **Citations & Notes** — bibliography, CSL style, locale, citation placement, notes, bibliography indentation, and Zotero sync and push |
 | | **Code Blocks** — font, size, colors, and inset |
 
-> **Export to Word** converts the Markdown file to `.docx`. If a `.docx` with the same name already exists, its paragraph and formatting styles, and its headers and footers, are automatically reused as a template — so fonts, spacing, colors, and page numbers you previously set in Word are preserved.
+> **Export to Word** converts the Markdown file to `.docx`, with the default styles and what the frontmatter sets. It takes nothing from a `.docx` that's already there.
 >
 > **Export to PDF** writes a `.pdf`: the `.docx` that **Export to Word** would write, laid out as pages as Word would. See [Export to PDF](#export-to-pdf-md--pdf).
 >
 > **Export to HTML** writes a `.html`: what the preview shows, as one web page. See [Export to HTML](#export-to-html-md--html).
 >
-> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to Word with Template**, **Export to PDF** and **Export to HTML**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
+> The Markdown preview's title bar has the same icon. Its menu has **Export to Word**, **Export to Word with Template**, **Export to PDF**, **Export to PDF with Template** and **Export to HTML**, which export the previewed file; the settings submenus edit the file's text, so only the editor's menu has them. A preview opened with **Open With → Markdown Preview** knows its file and exports it directly. The usual preview, from **Open Preview** or **Open Preview to the Side**, asks VS Code to show its source to learn which file it is, so focus moves to that file's editor; a preview that fills its editor group stays in view. With more than one such preview showing, it can't tell which one you mean, so it asks you to close the others or export from the Markdown file's editor. While a preview opened with **Open With** is open anywhere, VS Code's answer can't be trusted, so it asks you to close that one or export from the Markdown file's editor.
 >
-> **Export to Word with Template** first opens a file picker so you can choose any `.docx` file whose paragraph formatting styles (fonts, sizes, spacing, colors), and headers and footers, will be applied to the exported document.
+> **Export to Word with Template** and **Export to PDF with Template** first open a file picker so you can choose any `.docx` file whose paragraph formatting styles (fonts, sizes, spacing, colors), page setup, and headers and footers will be applied to the exported document. To keep the fonts, colors or page numbers you set in the `.docx` you're replacing, choose that file.
 >
 > Each settings submenu contains one item per supported YAML frontmatter field. Choosing an item inserts that field if it is missing, or selects its current value if it already exists. Available values are shown automatically when the field has predefined choices. If no frontmatter exists, a block is created automatically. **Typography → Callout Labels** inserts or selects `callout-labels`; labels default to `true`, and setting the field to `false` hides callout type labels in preview and DOCX output while preserving callout styling.
 
@@ -214,6 +215,7 @@ Right-click a file in the Explorer to see these items:
 | `.md` | **Export to Word** | `manuscript-markdown.exportToWord` |
 | `.md` | **Export to Word with Template** | `manuscript-markdown.exportToWordWithTemplate` |
 | `.md` | **Export to PDF** | `manuscript-markdown.exportToPdf` |
+| `.md` | **Export to PDF with Template** | `manuscript-markdown.exportToPdfWithTemplate` |
 | `.md` | **Export to HTML** | `manuscript-markdown.exportToHtml` |
 
 ---
@@ -280,7 +282,7 @@ Once complete, the Markdown file opens in the editor. If a `.bib` file was gener
 
 ### Export to Word (MD → DOCX)
 
-The output is saved with the same base name as the source file (e.g., `report.md` → `report.docx`). If a `.docx` with the same name already exists, its styles, and its headers and footers, are automatically reused as a template so that fonts, spacing, colors, and page numbers you set in Word are preserved.
+The output is saved with the same base name as the source file (e.g., `report.md` → `report.docx`). Export takes nothing from a `.docx` that's already there. To keep the fonts, spacing, colors or page numbers you set in it, use [Export to Word with Template](#export-to-word-with-template).
 
 **No active file** — if no Markdown file is open: `"No active Markdown file"`
 
@@ -329,19 +331,23 @@ When the export finishes, a notification appears in the bottom-right corner. In 
 
 ### Export to Word with Template
 
-Behaves the same as [Export to Word](#export-to-word-md--docx), but first shows a file-picker dialog to choose a `.docx` template file. "Choosing a template" means selecting an existing `.docx` file whose paragraph formatting styles — fonts, sizes, spacing, colors — will be applied to the exported document.
+Behaves the same as [Export to Word](#export-to-word-md--docx), but first shows a file-picker dialog to choose a `.docx` template file. "Choosing a template" means selecting an existing `.docx` file whose paragraph formatting styles — fonts, sizes, spacing, colors — page setup, and headers and footers will be applied to the exported document. It can be the file you're about to replace. See [Template Support](converter.md#template-support).
 
 ---
 
 ### Export to PDF (MD → PDF)
 
-Builds the `.docx` that [Export to Word](#export-to-word-md--docx) would write, reusing an existing `.docx` of the same name as its template, and lays it out as a PDF with the same base name (e.g., `report.md` → `report.pdf`). The `.docx` isn't written. See [Export to PDF](converter.md#export-to-pdf) for what the PDF shows.
+Builds the `.docx` that [Export to Word](#export-to-word-md--docx) would write and lays it out as a PDF with the same base name (e.g., `report.md` → `report.pdf`). The `.docx` isn't read or written. See [Export to PDF](converter.md#export-to-pdf) for what the PDF shows.
 
 Its bibliography and CSL messages are Export to Word's. An existing `.pdf` gets the same dialog as an existing `.docx` (`"<name>.pdf" already exists. Replace it or save with a new name?`), with the same [symlink and overwrite choices](#export-to-word-md--docx). The finished notification's local button is **Open PDF**, which opens the PDF in the system's PDF viewer.
 
 **Font not found** — a font the document asks for that the PDF sets in another is listed among the notification's warnings: `Font "<name>" not found; the PDF uses <font> in its place`.
 
 **Error** — `"Export to PDF failed: <error>"`
+
+### Export to PDF with Template
+
+Behaves the same as [Export to PDF](#export-to-pdf-md--pdf), but first asks for a `.docx` template, as [Export to Word with Template](#export-to-word-with-template) does.
 
 ### Export to HTML (MD → HTML)
 

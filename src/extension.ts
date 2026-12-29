@@ -1058,27 +1058,32 @@ export function activate(context: vscode.ExtensionContext) {
 		})
 	);
 
-	// Register Markdown to DOCX export with template command
-	context.subscriptions.push(
-		vscode.commands.registerCommand('manuscript-markdown.exportToWordWithTemplate', async (uri?: vscode.Uri) => {
-			try {
-				// Prompt for template file
-				const templateFiles = await vscode.window.showOpenDialog({
-					filters: { 'Word Documents': ['docx'] },
-					canSelectMany: false,
-					openLabel: 'Select template'
-				});
-				if (!templateFiles || templateFiles.length === 0) return;
+	// Register the exports that ask for a template first
+	for (const [command, format, name] of [
+		['manuscript-markdown.exportToWordWithTemplate', 'docx', 'Word'],
+		['manuscript-markdown.exportToPdfWithTemplate', 'pdf', 'PDF'],
+	] as const) {
+		context.subscriptions.push(
+			vscode.commands.registerCommand(command, async (uri?: vscode.Uri) => {
+				try {
+					// Prompt for template file
+					const templateFiles = await vscode.window.showOpenDialog({
+						filters: { 'Word Documents': ['docx'] },
+						canSelectMany: false,
+						openLabel: 'Select template'
+					});
+					if (!templateFiles || templateFiles.length === 0) return;
 
-				// Read as any .docx is: not a FIFO, nor one past MAX_DOCX_BYTES
-				const templateDocx = new Uint8Array(await readDocxFile(templateFiles[0]));
-				await exportMdToDocx(uri, templateDocx);
-			} catch (err: unknown) {
-				const message = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage('Export to Word failed: ' + message);
-			}
-		})
-	);
+					// Read as any .docx is: not a FIFO, nor one past MAX_DOCX_BYTES
+					const templateDocx = new Uint8Array(await readDocxFile(templateFiles[0]));
+					await exportMdToDocx(uri, templateDocx, format);
+				} catch (err: unknown) {
+					const message = err instanceof Error ? err.message : String(err);
+					vscode.window.showErrorMessage('Export to ' + name + ' failed: ' + message);
+				}
+			})
+		);
+	}
 
 	// Register Markdown to PDF export command: the .docx Export to Word
 	// writes, laid out as pages (see pdf-export.ts)
@@ -2003,29 +2008,13 @@ export async function resolveDocxOutputUri(
 	return { uri: docxUri, unlinkSymlink: false, writeThrough: false };
 }
 
+/** Exports to Word, or with `format` to a PDF or web page. Styles come only
+ *  from `templateDocx`, never from the .docx it replaces, so the same
+ *  Markdown exports the same whatever's there. */
 async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, format: ExportFormat = 'docx'): Promise<void> {
 	const input = await getMdExportInput(uri);
 	if (!input) {
 		return;
-	}
-
-	const siblingDocxUri = docxUriForSource(input.sourceUri);
-	const siblingDocxIsFile = await isRegularFile(siblingDocxUri);
-
-	// Auto-use existing .docx as style template when no explicit template
-	// is provided; a PDF reuses it too, so it matches the Word export. Only
-	// a regular file: a FIFO there would hold the export forever
-	if (!templateDocx && siblingDocxIsFile && format !== 'html') {
-		try {
-			templateDocx = new Uint8Array(await readDocxFile(siblingDocxUri));
-		} catch (err) {
-			// Too large to read: said, as the export stops for it (see assertDocxSize)
-			if (err instanceof Error && err.message.includes('more than a .docx can hold')) {
-				void vscode.window.showErrorMessage('Export failed: ' + err.message);
-			}
-			// readDocxFile failed (user cancelled the sandbox dialog, or IO error) — abort export
-			return;
-		}
 	}
 
 	// Its values and tables from .rds files that R may still be reading
@@ -2066,7 +2055,7 @@ async function exportMdToDocx(uri?: vscode.Uri, templateDocx?: Uint8Array, forma
 
 	const docxOutput = await resolveDocxOutputUri({
 		basePath: input.basePath,
-		uri: format === 'docx' ? siblingDocxUri : docxUriForSource(input.sourceUri, format),
+		uri: docxUriForSource(input.sourceUri, format),
 	}, format);
 	if (!docxOutput) {
 		return;
@@ -2182,15 +2171,6 @@ function readBibliographyToMerge(fsPath: string): string {
 async function regularFileExists(fsPath: string): Promise<boolean> {
 	try {
 		return (await fs.promises.stat(fsPath)).isFile();
-	} catch {
-		return false;
-	}
-}
-
-/** Whether `uri` is a file, or a symlink to one, not a FIFO or device */
-async function isRegularFile(uri: vscode.Uri): Promise<boolean> {
-	try {
-		return ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.File) !== 0;
 	} catch {
 		return false;
 	}

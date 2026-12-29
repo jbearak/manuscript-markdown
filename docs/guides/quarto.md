@@ -85,7 +85,7 @@ Quarto's `var` takes no options, but here `digits=0` rounds the saved -278.356, 
 | `^[An inline footnote]` | `[^1]`, with `[^1]: The note` on a line of its own. |
 | `author:`, `date:` and `abstract:` | Not shown in Word. Write them in the text. |
 | Settings in `_quarto.yml` | Put `bibliography:` and `csl:` at the top of the paper. |
-| `format:` and `reference-doc:` | Not applied. Use [Export to Word with Template](../ui.md#export-to-word-with-template). |
+| `format:` and `reference-doc:` | Not applied. Use [Export to Word with Template](../ui.md#export-to-word-with-template), or `--template` on the [command line](../cli.md#options). |
 
 ## Tables from R
 

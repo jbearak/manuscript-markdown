@@ -150,7 +150,7 @@ To produce a Word file for a coauthor, click the document icon in the editor too
 
 If a regular `.docx` with that name already exists, the default [export setting](configuration.md#docx-conversion) asks whether to **Replace** it or save under a **New Name**. For a [OneDrive or SharePoint symlink](guides/onedrive-sharepoint.md), the choices are different. Choose **New Name** and call it something like `paper-revised.docx`. Then open the new file in Word and find the sentence you changed.
 
-Export always takes the document's *content* from the Markdown file. An existing `.docx` with the same name is used only as a template for its *appearance* — fonts, spacing, colors, headers and footers. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose **New Name** and check the [bibliography destination](guides/review.md#shared-bibliographies), and copy their changes into your draft before you export again. If they added citations, also copy the new entries from the `.bib` file the import wrote into your draft's `.bib` file, creating it (as `paper.bib` beside `paper.md`) if your draft has none.
+Export builds the document from the Markdown file. By itself, **Export to Word** takes nothing from an existing `.docx` with the same name. To keep fonts, page numbers or other styling set in Word, choose [**Export to Word with Template**](converter.md#template-support) and pick that file; its text still isn't kept. **If a coauthor has edited the Word file, replacing it discards their edits.** Import their version first (right-click it > **Export to Markdown**). When asked about the existing `.md` file, choose **New Name** and check the [bibliography destination](guides/review.md#shared-bibliographies), and copy their changes into your draft before you export again. If they added citations, also copy the new entries from the `.bib` file the import wrote into your draft's `.bib` file, creating it (as `paper.bib` beside `paper.md`) if your draft has none.
 
 When the draft comes back, follow [Review a draft with a Word coauthor](guides/review.md). If something looks wrong, try [Troubleshooting](README.md#troubleshooting).
 
@@ -230,11 +230,11 @@ Three ways:
 2. **Markdown preview**: click the document icon in the preview's title bar, then choose **Export to Word**
 3. **Explorer sidebar**: right-click the `.md` file > **Export to Word**
 
-If a `.docx` with the same name already exists, its formatting styles (fonts, spacing, colors) and headers and footers are reused, and you choose whether to replace it or save under a new name. Its text is not kept; see [Sending a Word Document](#sending-a-word-document).
+If a `.docx` with the same name already exists, you choose whether to replace it or save under a new name. Replacing it keeps neither its text nor its styles; see [Sending a Word Document](#sending-a-word-document).
 
-**Export to Word with Template** lets you pick any `.docx` file to use as a style template.
+**Export to Word with Template** lets you pick any `.docx` file to take the styles, page setup, headers and footers from, including the one you're replacing.
 
-**Export to PDF**, in the same menus, writes a `.pdf` of the document **Export to Word** would write, laid out as Word would lay it out, so it has about as many pages. See [Export to PDF](converter.md#export-to-pdf).
+**Export to PDF**, in the same menus, writes a `.pdf` of the document **Export to Word** would write, laid out as Word would lay it out, so it has about as many pages. **Export to PDF with Template** asks for a template first. See [Export to PDF](converter.md#export-to-pdf).
 
 **Export to HTML** writes the paper as one web page, without comments, to share with readers. See [Export to HTML](converter.md#export-to-html).
 

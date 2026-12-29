@@ -84,7 +84,7 @@ manuscript-markdown paper.md --to pdf
 manuscript-markdown paper.md --output out/paper.pdf
 ```
 
-Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …, and an existing `paper.docx` reused as the template), laid out as pages as Word lays it out. `paper.docx` isn't written. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
+Produces `paper.pdf`: the `paper.docx` that Markdown to DOCX would produce, with the same options (`--bib`, `--template`, `--author`, …), laid out as pages as Word lays it out. `paper.docx` isn't written, nor read unless `--template` names it. The PDF has about as many pages as the document has in Word; see [Export to PDF](converter.md#export-to-pdf). A warning goes to stderr for each font the PDF sets in another font.
 
 ### Markdown to HTML
 
@@ -178,8 +178,7 @@ Export options apply to Word and PDF. HTML takes them too, but for the Word temp
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | Export | BibTeX file path | auto-detect |
 | `--root <folder>` | both | Also let the paper use files in this folder, [outside its project](#files-outside-the-project). Can be repeated | — |
-| `--template <path>` | Export | Template DOCX for styling | auto-reuse existing `.docx` |
-| `--no-template` | Export | Disable auto-reuse of existing DOCX styles | `false` |
+| `--template <path>` | Export | Word file to take [styles, page setup, headers and footers](converter.md#template-support) from. It can be the file export replaces | default styles |
 | `--author <name>` | Export | Author name | OS username |
 | `--blockquote-style <style>` | Export | Blockquote paragraph style: `Quote`, `IntenseQuote`, `GitHub` | `GitHub` |
 | `--install-csl <name>` | standalone | Install a CSL style by short name without converting a document | — |
@@ -199,6 +198,9 @@ manuscript-markdown paper.docx --citation-key-format numeric
 
 # Convert to DOCX with a template and specific author
 manuscript-markdown paper.md --template styles.docx --author "Jane Doe"
+
+# Replace paper.docx, keeping the styles, headers and footers set in it
+manuscript-markdown paper.md --template paper.docx --force
 
 # Force overwrite and specify output path
 manuscript-markdown paper.docx --output /tmp/draft --force

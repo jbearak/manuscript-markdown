@@ -164,7 +164,7 @@ test('the command line tool takes the project, the folder it runs in and --root'
   const root = folderWith({ ...FILES, 'repo/.git/HEAD': '', 'repo/paper/paper.md': '![A](../a.png)\n', 'repo/a.png': PNG });
   const paper = join(root, 'paper');
   const run = async (cwd: string, args: string[], home?: string) => {
-    const stderr = await cli(cwd, [...args, '--output', join(root, 'out.docx'), '--force', '--no-template'], home);
+    const stderr = await cli(cwd, [...args, '--output', join(root, 'out.docx'), '--force'], home);
     return { shown: await shown(readRegularFileSync(join(root, 'out.docx'))), stderr };
   };
   const [refused, resolved] = [await run(paper, ['paper.md']), await cli(paper, ['paper.md', '--to', 'md', '--output', join(root, 'out.md')])];

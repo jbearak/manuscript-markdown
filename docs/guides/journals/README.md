@@ -54,7 +54,7 @@ Each `csl:` setting controls citations and the reference list. It won’t apply 
 
 [Try a numbered figure and table together](figures-and-tables.md#try-a-figure-and-a-table) or [bring in a spreadsheet](figures-and-tables.md#bring-in-results-from-another-file).
 
-**Use the journal’s rules first.** Each starter identifies the settings that come from the journal. The other sizes, fonts and weights are editable drafting choices. Inspect a fresh Word export, especially if you usually reuse an existing DOCX as a template.
+**Use the journal’s rules first.** Each starter identifies the settings that come from the journal. The other sizes, fonts and weights are editable drafting choices. Inspect a fresh Word export, especially if you use a template.
 
 | What you want to change | Where to change it |
 | --- | --- |
@@ -99,6 +99,6 @@ Without a matching style or a template, Word export supplies a single-spaced, 9 
 
 ## Make an anonymous copy
 
-Work in a fresh folder. Leave out `author:`, visible bylines, acknowledgments and identifying links where the journal requires it. Check self-citations according to the journal’s policy. Inspect headers, footers, file names, tracked changes, comments, document properties and supplements. A previously exported Word file can supply identifying headers and footers.
+Work in a fresh folder. Leave out `author:`, visible bylines, acknowledgments and identifying links where the journal requires it. Check self-citations according to the journal’s policy. Inspect headers, footers, file names, tracked changes, comments, document properties and supplements. A Word file used as a template can supply identifying headers and footers.
 
 **A DOCX can carry the entire BibTeX file**, including uncited entries, attachment paths and Zotero identities, in custom properties. Hidden comments can also survive export. Use a separate submission bibliography with only the necessary entries and fields. Inspect the exported copy for hidden content and metadata, including field codes. Keep an untouched master for later edits. If the journal accepts PDF, inspect the PDF’s text, links and properties too.
