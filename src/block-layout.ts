@@ -284,7 +284,8 @@ export function commentPrint({ author, date, text }: CommentText): string {
  *  who wrote it and when alone, where that's one comment, as its text can be
  *  edited */
 export function exportedCommentIds<Id>(comments: ReadonlyMap<Id, CommentText & { paraId?: string }>, prints: Readonly<Record<string, string>>, keepsIds: boolean): Map<Id, string> {
-  const ids = new Map<Id, string>(), left = new Set(Object.keys(prints));
+  // In the paper's order, which an object isn't in, as its number-like keys come first
+  const ids = new Map<Id, string>(), left = new Set(Object.keys(prints).sort());
   let read = [...comments].map(([id, comment]) => ({ id, paraId: comment.paraId ?? '', print: commentPrint(comment) }));
   /** Gives each comment the first left with its key, or the only one, where it's the only comment */
   const match = (keyOf: (paraId: string, print: string) => string, only = false) => {

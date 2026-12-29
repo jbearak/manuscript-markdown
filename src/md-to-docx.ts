@@ -1227,7 +1227,8 @@ function generateDeletedCriticContent(
     if (run.type === 'softbreak') {
       const merged = mergeRunFormatting(run, outer, forced);
       const rPr = generateRPr({ ...merged, type: 'softbreak' }, tableRunRPr(state, merged), !!state.layouts);
-      emit('<w:r>' + (rPr ? rPr : '') + delText(' ') + '</w:r>', run);
+      const mark = state.layouts && run.href ? markXml(lineEndMarkName(state.layouts.marks++), state) : '';
+      emit(mark + '<w:r>' + (rPr ? rPr : '') + delText(' ') + '</w:r>', run);
       continue;
     }
     if (run.type === 'hardbreak') {

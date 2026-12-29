@@ -8071,7 +8071,7 @@ function parseNoteBody(
               } else if (linkTarget !== undefined) {
                 // Its result is a link, as a w:hyperlink's runs are
                 linkFields.push({ depth: fieldDepth, href: currentHref, link: currentLink });
-                const writtenMark = writtenMarkBefore(target).writtenMark;
+                const writtenMark = writtenMarkNear(target).writtenMark;
                 currentHref = linkTarget && writtenMark ? linkTarget + AS_WRITTEN + writtenMark : linkTarget;
                 currentLink = ++linkCount;
               } else if (instrText.includes('ZOTERO_ITEM')) {
@@ -8106,7 +8106,7 @@ function parseNoteBody(
               target.push({
                 type: 'footnote_ref',
                 ...noterefInfo,
-                ...writtenMarkBefore(target),
+                ...writtenMarkNear(target),
                 commentIds: new Set(activeComments),
                 ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
@@ -8124,7 +8124,7 @@ function parseNoteBody(
                 text: citationTextParts.join(''),
                 commentIds: new Set(activeComments),
                 pandocKeys,
-                ...writtenMarkBefore(target),
+                ...writtenMarkNear(target),
                 ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
               });
@@ -8143,7 +8143,7 @@ function parseNoteBody(
           // refer to (see convertDocx)
           const noteId = xmlNumberId(getAttr(node, 'id'));
           if (noteId) {
-            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkBefore(target),
+            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkNear(target),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
 
@@ -8230,7 +8230,7 @@ function parseNoteBody(
             try {
               const latex = ommlToLatex(asXmlNodes(oMathNode['m:oMath']), true);
               if (latex) {
-                target.push({ type: 'math', latex, display: true, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...mathHighlight(oMathNode), ...writtenMarkBefore(target) });
+                target.push({ type: 'math', latex, display: true, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...mathHighlight(oMathNode), ...writtenMarkNear(target) });
               }
             } catch {
               target.push({ type: 'math', latex: '\\text{[EQUATION ERROR]}', display: true, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}) });
@@ -8241,7 +8241,7 @@ function parseNoteBody(
           try {
             const latex = apartFromCurrency(ommlToLatex(mathChildren), mathChildren);
             if (latex) {
-              target.push({ type: 'math', latex, display: false, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : mathHighlight(node)), ...writtenMarkBefore(target),
+              target.push({ type: 'math', latex, display: false, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : mathHighlight(node)), ...writtenMarkNear(target),
                 ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
             }
           } catch {
@@ -8251,7 +8251,7 @@ function parseNoteBody(
           // As in extractDocumentContent, from the notes' relationships
           const { relationships, folder, files } = context.images;
           pushAll(target, drawingImages(asXmlNodes(node[key]), relationships, folder, files,
-            { commentIds: new Set(activeComments), ...writtenMarkBefore(target), ...(currentRevision ? { revision: currentRevision } : {}), ...(currentHref ? { href: currentHref, link: currentLink } : {}) },
+            { commentIds: new Set(activeComments), ...writtenMarkNear(target), ...(currentRevision ? { revision: currentRevision } : {}), ...(currentHref ? { href: currentHref, link: currentLink } : {}) },
             { relationships: context.relationshipMap, next: () => ++linkCount }));
 
         // --- Basic text elements (always handled) ---
@@ -10235,7 +10235,7 @@ export async function extractDocumentContent(
               } else if (linkTarget !== undefined) {
                 // Its result is a link, as a w:hyperlink's runs are
                 linkFields.push({ depth: fieldDepth, href: currentHref, link: currentLink });
-                const writtenMark = writtenMarkBefore(target).writtenMark;
+                const writtenMark = writtenMarkNear(target).writtenMark;
                 currentHref = linkTarget && writtenMark ? linkTarget + AS_WRITTEN + writtenMark : linkTarget;
                 currentLink = ++linkCount;
               } else if (instrText.includes('ZOTERO_ITEM')) {
@@ -10292,7 +10292,7 @@ export async function extractDocumentContent(
                 type: 'footnote_ref',
                 noteId: noterefInfo.noteId,
                 noteKind: noterefInfo.noteKind,
-                ...writtenMarkBefore(target),
+                ...writtenMarkNear(target),
                 commentIds: new Set(activeComments),
                 ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
@@ -10309,7 +10309,7 @@ export async function extractDocumentContent(
                 text: citationTextParts.join(''),
                 commentIds: new Set(activeComments),
                 pandocKeys,
-                ...writtenMarkBefore(target),
+                ...writtenMarkNear(target),
                 ...(revision ? { revision } : {}),
                 ...highlightOnly(fieldFormatting),
               });
@@ -10366,7 +10366,7 @@ export async function extractDocumentContent(
         } else if (key === 'w:footnoteReference' || key === 'w:endnoteReference') {
           const noteId = xmlNumberId(getAttr(node, 'id'));
           if (noteId) {
-            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkBefore(target),
+            target.push({ type: 'footnote_ref', noteId, noteKind: key === 'w:footnoteReference' ? 'footnote' : 'endnote', commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...highlightOnly(currentFormatting), ...writtenMarkNear(target),
               ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
           }
         } else if (key === 'w:hyperlink' || key === 'w:fldSimple' && hyperlinkFieldTarget(getAttr(node, 'instr')) !== undefined) {
@@ -10930,7 +10930,7 @@ export async function extractDocumentContent(
             try {
               const latex = ommlToLatex(asXmlNodes(oMathNode['m:oMath']), true);
               if (latex) {
-                target.push({ type: 'math', latex, display: true, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...mathHighlight(oMathNode), ...writtenMarkBefore(target) });
+                target.push({ type: 'math', latex, display: true, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}), ...mathHighlight(oMathNode), ...writtenMarkNear(target) });
               }
             } catch {
               target.push({ type: 'math', latex: '\\text{[EQUATION ERROR]}', display: true, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : {}) });
@@ -10942,7 +10942,7 @@ export async function extractDocumentContent(
           try {
             const latex = apartFromCurrency(ommlToLatex(mathChildren), mathChildren);
             if (latex) {
-              target.push({ type: 'math', latex, display: false, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : mathHighlight(node)), ...writtenMarkBefore(target),
+              target.push({ type: 'math', latex, display: false, commentIds: new Set(activeComments), ...(currentRevision ? { revision: currentRevision } : mathHighlight(node)), ...writtenMarkNear(target),
                 ...(currentHref ? { href: currentHref, link: currentLink } : {}) });
             }
           } catch {
@@ -10950,7 +10950,7 @@ export async function extractDocumentContent(
           }
         } else if (key === 'w:drawing') {
           pushAll(target, drawingImages(asXmlNodes(node[key]), imageRelMap, imageFolder, imageFiles,
-            { commentIds: new Set(activeComments), ...writtenMarkBefore(target), ...(currentRevision ? { revision: currentRevision } : {}), ...(currentHref ? { href: currentHref, link: currentLink } : {}) },
+            { commentIds: new Set(activeComments), ...writtenMarkNear(target), ...(currentRevision ? { revision: currentRevision } : {}), ...(currentHref ? { href: currentHref, link: currentLink } : {}) },
             { relationships: relationshipMap, next: () => ++linkCount }));
         } else if (Array.isArray(node[key])) {
           walk(node[key], currentFormatting, target, inTableCell, currentRevision);
@@ -11120,6 +11120,18 @@ function writtenMarkBefore(target: ContentItem[]): { writtenMark?: string; edge?
   const mark = writtenMarks.get(target), edge = edgeMarks.get(target);
   return { ...mark?.at === target.length ? { writtenMark: mark.name } : {}, ...edge?.at === target.length ? edge.edge ? { edge: edge.edge } : { alone: edge.alone } : {} };
 }
+/** That mark, or the one before what someone typed right before the item,
+ *  which stays before that text. It's of the item only where it's of its
+ *  kind and content, which restoreWritten checks. */
+function writtenMarkNear(target: ContentItem[]): ReturnType<typeof writtenMarkBefore> {
+  const before = writtenMarkBefore(target), mark = writtenMarks.get(target);
+  if (before.writtenMark !== undefined || !mark) return before;
+  for (let k = target.length - 1; k >= mark.at; k--) {
+    const item = target[k];
+    if (item.type !== 'text' || item.href) return before;
+  }
+  return { ...before, writtenMark: mark.name };
+}
 /** And of the emphasis it's in (see aloneMarkName) */
 const aloneBefore = (target: ContentItem[]): { alone?: Emphasis[] } => {
   const { alone } = writtenMarkBefore(target);
@@ -11129,9 +11141,9 @@ const aloneBefore = (target: ContentItem[]): { alone?: Emphasis[] } => {
  *  with, where LibreOffice puts it */
 function writtenMarkOfLink(target: ContentItem[], link: unknown): string | undefined {
   const { writtenMark } = writtenMarkBefore(target);
-  if (writtenMark !== undefined || !Array.isArray(link)) return writtenMark;
-  const [first] = asXmlNodes(link), name = first?.['w:bookmarkStart'] === undefined ? undefined : getAttr(first, 'name');
-  return name && isWrittenMark(name) ? name : undefined;
+  if (writtenMark !== undefined) return writtenMark;
+  const first = asXmlNodes(link)[0], name = first?.['w:bookmarkStart'] === undefined ? undefined : getAttr(first, 'name');
+  return name && isWrittenMark(name) ? name : writtenMarkNear(target).writtenMark;
 }
 // The mark last read of whether what comes after it is in the emphasis beside it (see edgeMarkName)
 const edgeMarks = new WeakMap<ContentItem[], { edge?: 'in' | 'out'; alone?: Emphasis[]; at: number }>();

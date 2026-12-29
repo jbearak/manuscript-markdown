@@ -119,7 +119,8 @@ describe('addresses LibreOffice writes otherwise', () => {
     expect(saved.filter(([address, written]) => !isSavedAddress(address, written, '/w/in/a b') || keepsAddress(written))).toEqual([]);
     expect(saved.filter(([address, written]) => isSavedAddress(address, written, '/w/other/folder/b') || isSavedAddress(address, written))).toEqual([]);
     expect(isSavedAddress('../docs/x.md', '/docs/x.md', '/w/in')).toBe(false);
-    expect(isSavedAddress('file:///w/in/', '/w/in/', '/w/in')).toBe(true);
+    for (const own of ['/w/in/', './', '.', 'a/..']) expect(isSavedAddress('file:///w/in/', own, '/w/in')).toBe(true);
+    expect(isSavedAddress('file:///w/in/', '../', '/w/in')).toBe(false);
   });
 
   test('come back from the disk\'s root', async () => {
@@ -216,6 +217,27 @@ test('equations in each other\'s limits take time by their number', async () => 
   expect(await throughLibreOffice('$' + equation + '$\n', xml => { expect(xml.split('<m:limUpp>').length).toBe(29); return xml; })).toBe('$' + equation + '$\n');
 }, 5000);
 
+// A mark stays before what's typed right before its piece, in either program
+test.each(['LibreOffice/26.8', 'Microsoft Office Word'])('text typed right before a piece leaves it as the paper has it, in %s', async application => {
+  const typed = (markdown: string) => throughLibreOffice(markdown, xml => {
+    const now = xml.replace(/(<w:t[^>]*>A word )<\/w:t><\/w:r>((?:<w:bookmark(?:Start|End)[^>]*>)*)/, '$1</w:t></w:r>$2<w:r><w:t xml:space="preserve">now </w:t></w:r>');
+    expect(now).not.toBe(xml);
+    return now;
+  }, application);
+  for (const piece of ['[a](g.md "t")', '[a *b*](g.md#p "t")', '<https://e.org/a>', '$a + b$', '[^n]', '[a][r]', '![a](test/fixtures/libreoffice/chart.png){width=1in}']) {
+    const rest = piece === '[^n]' ? '\n\n[^n]: A note.' : piece === '[a][r]' ? '\n\n[r]: https://e.org/r' : '';
+    expect(await typed('A word ' + piece + ' end.' + rest + '\n')).toBe('A word now ' + piece + ' end.' + rest + '\n');
+  }
+  // Not the next one's, whose address is another
+  expect(await throughLibreOffice('A [a](g.md "t") or [b](h.md) end.\n', xml => xml.replace(/<w:hyperlink[^>]*>.*?<\/w:hyperlink>/s, ''), application)).toBe('A  or [b](h.md) end.\n');
+});
+
+test('a comment on the start of a link LibreOffice cut short leaves the rest of it a link', async () => {
+  const comment = '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>';
+  expect(await throughLibreOffice('A {==[a](https://e.org/p#a)==}{>>@Cy | Why?<<} end.\n', xml => asCutLink(xml).replace(comment, '').replace(/<w:r>(?:<w:rPr>[^/]*\/><\/w:rPr>)?<w:t[^>]*> end/, match => comment + '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr><w:t xml:space="preserve"> b</w:t></w:r>' + match)))
+    .toBe('A {==[a](https://e.org/p#a)==}{>>@Cy | Why?<<}[ b](https://e.org/p#a) end.\n');
+});
+
 // Where a link ends once LibreOffice has put what's right after it at its end
 test('a note typed at the end of a link\'s text there is after it, and what\'s typed there is in it', async () => {
   const note = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>', inLink = (xml: string) => xml.replace(/<w:hyperlink r:id="[^"]*">.*?<\/w:hyperlink>/s, held => held.replace(/<w:r>/g, '<w:r><w:rPr><w:rStyle w:val="Style3"/></w:rPr>'));
@@ -253,6 +275,12 @@ describe('comments without the IDs export gave their paragraphs', () => {
     const zip = await JSZip.loadAsync((await convertMdToDocx(markdown)).docx);
     zip.file('docProps/app.xml', '<Properties><Application>LibreOffice/26.8</Application></Properties>');
     expect((await convertDocx(await zip.generateAsync({ type: 'uint8array' }))).markdown).toBe(markdown);
+  });
+
+  test('are in the paper\'s order where they\'re alike, past ten', () => {
+    const alike = Array.from({ length: 20 }, (_, k) => k), id = (k: number) => (0x10000000 + k).toString(16).toUpperCase();
+    const found = exportedCommentIds(new Map(alike.map(k => [k, one])), Object.fromEntries(alike.map(k => [id(k), commentPrint(one)])), false);
+    expect(alike.map(k => found.get(k))).toEqual(alike.map(id));
   });
 
   test('are by who wrote them and when, once their text is edited, but for two at once', () => {

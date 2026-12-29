@@ -30,6 +30,11 @@ One {++$x$ added++} and {--one --}$x${-- between--} two.
 New are {++[a *cut* link](guide.md#rates), $z$ [and](guide.md) ++}{@Ann (2026-01-05 10:00)}some {++more++}{@Ann (2026-01-05 10:00)}, and
 {==$a + b$ too==}{>>@Ann (2026-01-07 10:00) | Same?<<} and {==[the guide](guide.md "A guide")==}{>>@Ann (2026-01-07 10:00) | Same?<<}{>>@Bo (2026-01-08 10:00) | Yes.<<}.
 
+See {==[the rates](guide.md#rates "Rates")==}{>>@Ann (2026-01-07 11:00) | These?<<}, [the guide](guide.md){==$a + b$==}{>>@Ann (2026-01-07 11:00) | Sum?<<},
+{++[over
+lines](guide.md)++}{@Ann (2026-01-05 10:00)} and {--[over
+others](guide.md#rates)--}{@Ann (2026-01-05 10:00)}.
+
 Most *{#8}did{/8}{#8>>@Ann (2026-01-06 12:00) | How many?<<}* and {==some
 
 didn't==}{>>@Bo (2026-01-06 12:00) | Which?<<} at all.
@@ -51,7 +56,8 @@ $$\hat{y} = \frac{1}{n} \sum_{i=1}^{n} x_i$$
 
 $n$
 
-In $\text{births in 2010 to 2015} \in \mathbb{R}$, $\bigcup_{i=1}^n A_i$ and $\beta_{\text{sum}} \bm{x}$ are signs.
+In $\text{births in 2010 to 2015} \in \mathbb{R}$, $\bigcup_{i=1}^n A_i$ and $\beta_{\text{sum}} \bm{x}$ are signs, as is
+$\text{Sum} = \mathrm{Log}(x) + \operatorname{int}(A)$.
 
 | Term          | Value |
 | ------------- | ----- |
@@ -73,3 +79,19 @@ A note in a style of its own.
 ![The same again.](chart.png){#fig-again width=1in}
 
 Both @fig-rates and @fig-again show it.
+
+
+
+[A link](guide.md) can start a paragraph.
+
+
+
+[@smith2020] can too.
+
+* * *
+
+<!-- landscape -->
+
+A wide page.
+
+<!-- /landscape -->

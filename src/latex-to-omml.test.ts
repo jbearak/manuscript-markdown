@@ -176,6 +176,14 @@ describe('latexToOmml', () => {
     expect(result).toBe('<m:func><m:fName><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>A&amp;B</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func>');
   });
 
+  // LibreOffice takes these for signs and functions of its own without the mark
+  test.each(['\\text{Sum}', '\\mathrm{int}', '\\mathbf{SUM}', '\\operatorname{int}(A)', '\\text{births in 2010}', '\\mathrm{Log}'])('%s is marked as text', latex => {
+    expect(latexToOmml(latex)).toContain('<m:rPr><m:lit/><m:sty');
+  });
+  test.each(['\\text{if}', '\\mathrm{log}', '\\log x', '\\lim_x', '\\operatorname{logit}(p)', '\\text{ }', '\\int x', '\\sum x'])('%s is not', latex => {
+    expect(latexToOmml(latex)).not.toContain('<m:lit/>');
+  });
+
   test('fallback for unsupported', () => {
     const result = latexToOmml('\\unsupported{x}');
     expect(result).toBe('<m:r><m:rPr><m:lit/></m:rPr><m:t>\\unsupported</m:t></m:r><m:r><m:t>x</m:t></m:r>');
