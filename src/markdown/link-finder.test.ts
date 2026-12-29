@@ -41,8 +41,8 @@ describe('bare addresses', () => {
     let found = 0;
     fc.assert(fc.property(text, given => {
       const all = linkify.match(given) as Link[] | null ?? [], links = all.map(link => balanced(link, given));
-      // The punctuation left out can start an email address right after it
-      fc.pre(!links.some((link, k) => link.lastIndex < all[k].lastIndex && all[k + 1]?.index === all[k].lastIndex));
+      // The punctuation left out can start an email address
+      fc.pre(!links.some((link, k) => link.lastIndex < all[k].lastIndex && /^\S*@/.test(given.slice(link.lastIndex))));
       found += links.length;
       expect((finder.match(given) ?? []).map(plain)).toEqual(links);
       expect(finder.test(given)).toBe(links.length > 0);

@@ -194,6 +194,9 @@ describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify
     ['__see https://e.org/ann_, b__ z', '<strong>see U, b</strong> z', 'https://e.org/ann_'],
     ['___see https://e.org/x___ z', '<em><strong>see U</strong></em> z', 'https://e.org/x'],
     ['_a __see https://e.org/x.___ z', '<em>a <strong>see U</strong></em> z', 'https://e.org/x'],
+    ['_**https://e.org/ann_** b_ z', '<em><strong>U</strong> b</em> z', 'https://e.org/ann_'],
+    ['**_see https://e.org/x_.** z', '<strong><em>see U</em>.</strong> z', 'https://e.org/x'],
+    ['~~*see https://e.org/x*~~ z', '<s><em>see U</em></s> z', 'https://e.org/x'],
     ['**https://e.org/?q=cat*.** z', '<strong>U</strong> z', 'https://e.org/?q=cat*'],
   ])('ends before what closes emphasis around it: %s', (markdown, html, url) => {
     // The period before that is after the link
@@ -201,9 +204,21 @@ describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify
     expect(md.renderInline(markdown).replace('</a>.', '</a>')).toBe(html.replace('U', () => link));
   });
 
+  test('leaves the emphasis around it as a word would', () => {
+    // Marks in pairs, each of its own kind inside another
+    const marks = fc.constantFrom('*', '**', '_', '__', '~~'), punctuation = fc.constantFrom('', '', '.', ',', ':', '!');
+    const around = fc.tuple(fc.uniqueArray(marks, { selector: mark => mark[0], maxLength: 3 }), punctuation, punctuation, fc.boolean())
+      .map(([marks, inside, after, last]) => 'So ' + marks.join('') + 'see U' + inside + (last ? '' : ' b_c') + [...marks].reverse().join('') + after + ' z');
+    fc.assert(fc.property(around, text => {
+      const html = (address: string) => md.renderInline(text.replace('U', address)).replace(/<\/?a[^>]*>/g, '').replace(address, 'U');
+      expect(html('https://e.org/x')).toBe(html('word'));
+    }), { numRuns: 3000 });
+  });
+
   test.each<[string, (n: number) => string]>([
     ['many that each end emphasis', n => '_a https://e.org/x._ '.repeat(n)],
     ['many that end in a mark of their own', n => '_a_ https://e.org/x_ '.repeat(n)],
+    ['many after one long mark', n => '_'.repeat(n) + 'a' + ' https://e.org/x_'.repeat(n)],
     ['many after marks that never close', n => '_a *b ~~c https://e.org/x_ '.repeat(n)],
     ['one that ends in many marks', n => '_a https://e.org/x' + '_.*'.repeat(n)],
   ])('is read in time linear in the text of %s', (_what, repeat) => {
