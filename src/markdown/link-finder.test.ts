@@ -24,11 +24,10 @@ function balanced(found: Link, text: string): Link {
     const more = text.slice(found.lastIndex, lastIndex);
     return { schema, index, lastIndex, raw: raw + more, url: url + more };
   }
-  // Its path is from the first /, ? or # that a URL can end before
-  const from = [...raw.matchAll(/(?<!:\/?)[/?#]/g)].find(({ index }) => linkify.matchAtStart(raw.slice(0, index))?.lastIndex === index)?.index;
-  const path = /^mailto:/i.test(schema) || from === undefined ? '' : raw.slice(from);
-  const { length } = (/^[?#][.,:;!?]*$/.exec(path) ?? /[.,:;!?]*$/.exec(path))![0];
-  return { schema, index, lastIndex: lastIndex - length, raw: raw.slice(0, raw.length - length), url: url.slice(0, url.length - length) };
+  let end = raw.length - (schema === 'mailto:' ? 0 : /[.,:;!?]*$/.exec(raw)![0].length);
+  // Nor with a # alone after its host, which linkify-it leaves out too
+  if (end < raw.length && raw[end - 1] === '#' && linkify.matchAtStart(raw.slice(0, end))?.raw !== raw.slice(0, end)) end--;
+  return { schema, index, lastIndex: index + end, raw: raw.slice(0, end), url: url.slice(0, url.length - (raw.length - end)) };
 }
 const plain = ({ schema, index, lastIndex, raw, url }: Link): Link => ({ schema, index, lastIndex, raw, url });
 
@@ -41,7 +40,9 @@ describe('bare addresses', () => {
   test('are those linkify-it finds', () => {
     let found = 0;
     fc.assert(fc.property(text, given => {
-      const links = (linkify.match(given) as Link[] | null ?? []).map(link => balanced(link, given));
+      const all = linkify.match(given) as Link[] | null ?? [], links = all.map(link => balanced(link, given));
+      // The punctuation left out can start an email address right after it
+      fc.pre(!links.some((link, k) => link.lastIndex < all[k].lastIndex && all[k + 1]?.index === all[k].lastIndex));
       found += links.length;
       expect((finder.match(given) ?? []).map(plain)).toEqual(links);
       expect(finder.test(given)).toBe(links.length > 0);

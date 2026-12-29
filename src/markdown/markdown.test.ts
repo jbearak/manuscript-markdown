@@ -189,6 +189,12 @@ describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify
     ['_see https://e.org/ann__ z', '<em>see U</em> z', 'https://e.org/ann_'],
     ['see https://e.org/x~~ z', 'see U z', 'https://e.org/x~~'],
     ['(see https://e.org/x.) z', '(see U) z', 'https://e.org/x'],
+    // Nor does one open in emphasis that ended
+    ['*_id* https://e.org/ann_ z', '<em>_id</em> U z', 'https://e.org/ann_'],
+    ['__see https://e.org/ann_, b__ z', '<strong>see U, b</strong> z', 'https://e.org/ann_'],
+    ['___see https://e.org/x___ z', '<em><strong>see U</strong></em> z', 'https://e.org/x'],
+    ['_a __see https://e.org/x.___ z', '<em>a <strong>see U</strong></em> z', 'https://e.org/x'],
+    ['**https://e.org/?q=cat*.** z', '<strong>U</strong> z', 'https://e.org/?q=cat*'],
   ])('ends before what closes emphasis around it: %s', (markdown, html, url) => {
     // The period before that is after the link
     const link = '<a href="' + url + '">' + url + '</a>';
@@ -198,6 +204,7 @@ describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify
   test.each<[string, (n: number) => string]>([
     ['many that each end emphasis', n => '_a https://e.org/x._ '.repeat(n)],
     ['many that end in a mark of their own', n => '_a_ https://e.org/x_ '.repeat(n)],
+    ['many after marks that never close', n => '_a *b ~~c https://e.org/x_ '.repeat(n)],
     ['one that ends in many marks', n => '_a https://e.org/x' + '_.*'.repeat(n)],
   ])('is read in time linear in the text of %s', (_what, repeat) => {
     expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);

@@ -2750,3 +2750,22 @@ https://e.org/x_b_ z
 https://e.org/x\_ z
 https://e.org/a_(b_(c).) z
 See https://e.org/a_(b_(c).).
+
+#: Addresses after emphasis that ended, and with a wildcard
+*_id* https://x.com/ann_
+**https://e.org/?q=cat*.**
+**_id** and _see https://x.com/ann_ z
+*_id* and *see https://x.com/ann_.*
+~~_a~~ https://x.com/ann_ z
+_a *b_ https://e.org/x*y z
+_see **https://e.org/x.**_ z
+**_see https://e.org/x_.** z
+_a https://e.org/x_ and https://x.com/ann_ z
+*https://e.org/x*.* z
+
+#: Addresses that end in fewer marks than are open
+__see https://e.org/x_, w__ z
+Name: ____. See https://e.org/y_ z
+**_merge** is at https://e.org/y_ z
+a_b __see "https://e.org/?q=a_"__ ~~d~~
+_a __see https://e.org/x.___ z

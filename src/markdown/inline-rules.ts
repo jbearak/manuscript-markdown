@@ -52,30 +52,58 @@ function pushLink(state: StateInline, href: string, address: string, markup: str
 const refusedUrls = new WeakMap<StateInline, { src: string; end: number; count: number }>();
 const MAX_REFUSED_IN_ONE = 32;
 
-// How many _ and ~~ are open after the first `at` of a list of delimiters
-const openMarks = new WeakMap<StateInline['delimiters'], { at: number; open: Record<number, number> }>();
-
+type OpenMark = { marker: number; run: number };
+// The marks open after the first `at` of a list of delimiters, in turn and by
+// marker, each with how many of it were written together, as 2 for __
+const openMarks = new WeakMap<StateInline['delimiters'], { at: number; open: OpenMark[]; by: Record<number, OpenMark[]> }>();
 /** The most that emphasis around a URL ends one in another */
 const MOST_CLOSED = 6;
 
-/** `url` without what may end emphasis around it: the *s at its end, and as
- *  many _s or ~~s as are open before it, but not the _ of
- *  https://a.org/ann_ in no such emphasis. The punctuation before those is
- *  text too, as in *see https://a.org.* */
+/** The marks open where `state` is, by marker. One that ends emphasis closes
+ *  those inside it too, as they pair with none after it. */
+function openMarksIn({ delimiters }: StateInline): Record<number, OpenMark[]> {
+  let marks = openMarks.get(delimiters);
+  if (!marks) openMarks.set(delimiters, marks = { at: 0, open: [], by: {} });
+  const { open, by } = marks;
+  for (; marks.at < delimiters.length; marks.at++) {
+    const { marker, length, ...can } = delimiters[marks.at], own = by[marker] ??= [];
+    if (can.close && own.length > 0) {
+      for (let closed = open.pop()!; ; closed = open.pop()!) {
+        by[closed.marker].pop();
+        if (closed.marker === marker) break;
+      }
+    } else if (can.open) {
+      const mark = { marker, run: Math.max(1, length) };
+      open.push(mark);
+      own.push(mark);
+    }
+  }
+  return by;
+}
+
+/** `url` without what may end emphasis around it: the *s at its end, and the
+ *  _s or ~~s there that are as many as are open before it, but not the _ of
+ *  https://a.org/ann_ in no such emphasis, or in one of __. The punctuation
+ *  before those is text too, as in *see https://a.org.* */
 function withoutClosers(state: StateInline, url: string): string {
   if (!/[*_~]$/.test(url.slice(-1))) return url;
-  const { delimiters } = state;
-  let marks = openMarks.get(delimiters);
-  if (!marks) openMarks.set(delimiters, marks = { at: 0, open: {} });
-  for (; marks.at < delimiters.length; marks.at++) {
-    const { marker, open, close } = delimiters[marks.at], before = marks.open[marker] ?? 0;
-    marks.open[marker] = close && before > 0 ? before - 1 : open ? before + 1 : before;
-  }
-  const left: Record<string, number> = { _: marks.open[0x5F] ?? 0, '~~': marks.open[0x7E] ?? 0 };
+  const by = openMarksIn(state);
+  // How many of each it took, from the last that's open
+  const taken: Record<string, number> = { '*': 0, _: 0, '~~': 0 };
   for (let k = 0; k < MOST_CLOSED; k++) {
     let { length } = url;
-    while (url[length - 1] === '*') length--;
-    for (const mark of ['_', '~~']) for (; left[mark] > 0 && url.endsWith(mark, length); left[mark]--) length -= mark.length;
+    // Each * right at its end, open or not, as markdown-it does, but before
+    // punctuation only an open one
+    for (; url[length - 1] === '*' && (k === 0 || taken['*'] < (by[0x2A]?.length ?? 0)); taken['*']++) length--;
+    for (const mark of ['_', '~~']) {
+      const open = by[mark.charCodeAt(0)] ?? [];
+      for (let last = open[open.length - 1 - taken[mark]]; last; last = open[open.length - 1 - taken[mark]]) {
+        const run = Math.min(last.run, open.length - taken[mark]);
+        if (!url.endsWith(mark.repeat(run), length)) break;
+        length -= mark.length * run;
+        taken[mark] += run;
+      }
+    }
     if (length === url.length) break;
     url = state.md.linkify.matchAtStart(url.slice(0, length))?.url ?? url.slice(0, length);
   }

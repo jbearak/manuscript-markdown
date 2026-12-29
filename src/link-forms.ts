@@ -115,7 +115,9 @@ export function withBareLinks(markdown: string): string {
   const links = Array.from(markdown.matchAll(BARE_LINK), match => {
     const [link, open, text, close, target, angle] = match, full = link.replace(BARE_TITLE, '');
     const own = text.replace(/\\([!-/:-@[-`{-~])/g, '$1'), address = target.replace(/^<|>$/g, ''), { read } = inlineReading(full);
-    return { at: match.index, end: match.index + link.length, full, bare: [own, address].map(one => open + (angle && '<') + one + (angle && '>') + close).find(one => inlineReading(one).read === read) };
+    const alone = (one: string) => open + (angle && '<') + one + (angle && '>') + close;
+    // One that ends in its own * is read so only beside what's after it
+    return { at: match.index, end: match.index + link.length, full, bare: [own, address].map(alone).find(one => inlineReading(one).read === read) ?? (own.endsWith('*') && !close ? alone(own) : undefined) };
   });
   const written = (alone: (k: number) => boolean) => links.map(({ at, full, bare }, k) => markdown.slice(k ? links[k - 1].end : 0, at) + (alone(k) ? bare : full)).join('') + markdown.slice(links[links.length - 1]?.end ?? 0);
   const { read } = inlineReading(written(() => false).replace(BARE_TITLE, ''));
