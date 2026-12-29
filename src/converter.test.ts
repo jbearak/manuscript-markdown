@@ -8600,7 +8600,7 @@ describe('Bare links', () => {
     ['a letter before it', 'abc[https://e.com](https://e.com)', 'abc[https\\://e.com](https://e.com)'],
     ['a colon before an address', 'Contact:[a@b.com](mailto:a@b.com)', 'Contact:[a\\@b.com](mailto:a@b.com)'],
     ['a letter, in a comment\'s range', '{==[https://e.com](https://e.com)abc==}{>>c<<}', '{==[https\\://e.com](https://e.com)abc==}{>>c<<}'],
-    ['a colon after its path', '[https://e.com/a](https://e.com/a): x', '[https\\://e.com/a](https://e.com/a): x'],
+    ['a colon and a letter after its path', '[https://e.com/a](https://e.com/a):x', '[https\\://e.com/a](https://e.com/a):x'],
     ['a quote before an address', 'x"[a@b.com](mailto:a@b.com)', 'x"[a\\@b.com](mailto:a@b.com)'],
     ['a backslash, which escapes its scheme', '\\\\[https://e.com](https://e.com)', '\\\\https://e.com'],
     ['a line break after its path', '[https://e.com/a](https://e.com/a)\\\nx', '[https\\://e.com/a](https://e.com/a)\\\nx'],

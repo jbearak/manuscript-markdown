@@ -40,9 +40,10 @@ export const strikethrough: RuleInline = (state, silent) => {
   return true;
 };
 
-/** Pair the delimiters of one list, each that may end emphasis with the
- *  nearest before it that may start it */
-function pair(delimiters: Delimiter[]): void {
+/** What pairs the delimiters of one list, given each in turn: one that may
+ *  end emphasis, with the nearest before it that may start it, whose place it
+ *  returns, or -1 */
+function pairing(delimiters: Delimiter[]): (closer: Delimiter, at: number) => number {
   // For each kind of closer, how far back its search needs to go, as those
   // before had none for one of its kind
   const searched = new Map<number, number>();
@@ -51,16 +52,15 @@ function pair(delimiters: Delimiter[]): void {
   const jumps: number[] = [];
   let runStart = 0;
   let previousToken = -2;
-  delimiters.forEach((closer, at) => {
+  return (closer, at) => {
     jumps.push(0);
     if (delimiters[runStart].marker !== closer.marker || previousToken !== closer.token - 1) runStart = at;
     previousToken = closer.token;
-    if (!closer.close) return;
+    if (!closer.close) return -1;
 
     const kind = closer.marker * 6 + (closer.open ? 3 : 0) + closer.length % 3;
     const limit = searched.get(kind) ?? -1;
     const nearest = runStart - jumps[runStart] - 1;
-    let found = false;
     for (let from = nearest; from > limit; from -= jumps[from] + 1) {
       const opener = delimiters[from];
       if (opener.marker !== closer.marker || !opener.open || opener.end >= 0) continue;
@@ -74,17 +74,44 @@ function pair(delimiters: Delimiter[]): void {
       closer.open = false;
       opener.end = at;
       opener.close = false;
-      found = true;
       // The run's next one starts its search anew
       previousToken = -2;
-      break;
+      return from;
     }
-    if (!found) searched.set(kind, nearest);
-  });
+    searched.set(kind, nearest);
+    return -1;
+  };
 }
 
 export function pairDelimiters(state: StateInline): void {
-  for (const delimiters of state.delimiterLists) pair(delimiters);
+  for (const delimiters of state.delimiterLists) delimiters.forEach(pairing(delimiters));
+}
+
+/** A mark that may start emphasis: its place in the list, and in its run,
+ *  as 1 for the second _ of __ */
+export interface OpenMark { at: number; marker: number; inRun: number }
+// By list: a copy of the delimiters read so far, as pairing changes them, and
+// those still open, the last the innermost
+const readSoFar = new WeakMap<Delimiter[], { read: Delimiter[]; next: ReturnType<typeof pairing>; open: OpenMark[] }>();
+
+/** The marks open where `state` is. One that ends emphasis closes those
+ *  inside it too, as they pair with none after it. */
+export function openMarks({ delimiters }: StateInline): readonly OpenMark[] {
+  let so = readSoFar.get(delimiters);
+  if (!so) {
+    const read: Delimiter[] = [];
+    readSoFar.set(delimiters, so = { read, next: pairing(read), open: [] });
+  }
+  const { read, next, open } = so;
+  for (let at = read.length; at < delimiters.length; at++) {
+    const mark = { ...delimiters[at] }, { marker, token } = mark;
+    read.push(mark);
+    const from = next(mark, at), last = open[open.length - 1];
+    if (from >= 0) {
+      while (open.length > 0 && open[open.length - 1].at >= from) open.pop();
+    } else if (mark.open) open.push({ at, marker, inRun: last?.at === at - 1 && last.marker === marker && read[at - 1].token === token - 1 ? last.inRun + 1 : 0 });
+  }
+  return open;
 }
 
 function tag(state: StateInline, delimiter: Delimiter, type: string, name: string, nesting: -1 | 1, markup: string): void {

@@ -176,6 +176,78 @@ describe.each<[string, Markdown]>([['export', html], ['the preview', hostMarkdow
   }, 60_000);
 });
 
+describe.each<[string, Markdown]>([['export', new Markdown({ html: true, linkify: true })], ['the preview', hostMarkdownIt({ html: true, linkify: true }).use(readAsExport)]])('a bare URL in %s', (_name, md) => {
+  test.each([
+    ['*see https://e.org/x.* z', '<em>see U</em> z', 'https://e.org/x'],
+    ['_see https://e.org/x._ z', '<em>see U</em> z', 'https://e.org/x'],
+    ['__see https://e.org/x__, z', '<strong>see U</strong>, z', 'https://e.org/x'],
+    ['~~see https://e.org.~~ z', '<s>see U</s> z', 'https://e.org'],
+    ['**_see https://e.org/x._** z', '<strong><em>see U</em></strong> z', 'https://e.org/x'],
+    // The mark is its own, where it closes nothing
+    ['see https://e.org/ann_ z', 'see U z', 'https://e.org/ann_'],
+    ['_a_ https://e.org/ann_ z', '<em>a</em> U z', 'https://e.org/ann_'],
+    ['_see https://e.org/ann__ z', '<em>see U</em> z', 'https://e.org/ann_'],
+    ['see https://e.org/x~~ z', 'see U z', 'https://e.org/x~~'],
+    ['(see https://e.org/x.) z', '(see U) z', 'https://e.org/x'],
+    // Nor does one open in emphasis that ended
+    ['*_id* https://e.org/ann_ z', '<em>_id</em> U z', 'https://e.org/ann_'],
+    ['__see https://e.org/ann_, b__ z', '<strong>see U, b</strong> z', 'https://e.org/ann_'],
+    ['___see https://e.org/x___ z', '<em><strong>see U</strong></em> z', 'https://e.org/x'],
+    ['_a __see https://e.org/x.___ z', '<em>a <strong>see U</strong></em> z', 'https://e.org/x'],
+    ['_**https://e.org/ann_** b_ z', '<em><strong>U</strong> b</em> z', 'https://e.org/ann_'],
+    ['**_see https://e.org/x_.** z', '<strong><em>see U</em>.</strong> z', 'https://e.org/x'],
+    ['~~*see https://e.org/x*~~ z', '<s><em>see U</em></s> z', 'https://e.org/x'],
+    ['_See (__"T" https://e.org/x__) z._', '<em>See (<strong>&quot;T&quot; U</strong>) z.</em>', 'https://e.org/x'],
+    ['___https://e.org/x__ y_ z', '<em><strong>U</strong> y</em> z', 'https://e.org/x'],
+    ['**https://e.org/?q=cat*.** z', '<strong>U</strong> z', 'https://e.org/?q=cat*'],
+  ])('ends before what closes emphasis around it: %s', (markdown, html, url) => {
+    // The period before that is after the link
+    const link = '<a href="' + url + '">' + url + '</a>';
+    expect(md.renderInline(markdown).replace('</a>.', '</a>')).toBe(html.replace('U', () => link));
+  });
+
+  test('leaves the emphasis around it as a word would', () => {
+    // Each text with the HTML meant
+    type Text = { md: string; html: string };
+    const joined = (parts: Text[]): Text => ({ md: parts.map(part => part.md).join(' '), html: parts.map(part => part.html).join(' ') });
+    const tags: Record<string, [string, string]> = {
+      '*': ['<em>', '</em>'], '**': ['<strong>', '</strong>'], '***': ['<em><strong>', '</strong></em>'],
+      _: ['<em>', '</em>'], __: ['<strong>', '</strong>'], ___: ['<em><strong>', '</strong></em>'], '~~': ['<s>', '</s>'],
+    };
+    const punctuation = fc.constantFrom('', '', '.', ',', ':', '!');
+    const { text } = fc.letrec<{ text: Text }>(tie => ({
+      text: fc.oneof({ maxDepth: 3, withCrossShrink: true },
+        fc.tuple(fc.constantFrom('see', '“b”', '"b"', 'U', 'U'), punctuation).map(parts => parts.join(''))
+          .map(md => ({ md, html: md.replaceAll('"', '&quot;') })),
+        fc.tuple(fc.constantFrom(...Object.keys(tags)), fc.boolean(), fc.array(tie('text'), { minLength: 1, maxLength: 3 }), punctuation)
+          .map(([mark, brackets, parts, end]) => {
+            const inner = joined(parts), [open, close] = brackets ? ['(', ')'] : ['', ''];
+            return { md: open + mark + inner.md + mark + close + end, html: open + tags[mark].join(inner.html) + close + end };
+          })),
+    }));
+    let all = 0;
+    fc.assert(fc.property(fc.array(text, { minLength: 1, maxLength: 3 }).map(joined), ({ md: given, html }) => {
+      const read = (address: string) => md.renderInline(given.replaceAll('U', address)).replace(/<\/?a\b[^>]*>/g, '').replaceAll(address, 'U');
+      // Not where a word isn't read as meant either, nor where one _ alone
+      // of a __ ends it, which may be the address's own
+      if (!given.includes('U') || read('word') !== html || /__/.test(given) && /U[.,:!]?_(?!_)/.test(given)) return;
+      all++;
+      expect(read('https://e.org/x')).toBe(html);
+    }), { numRuns: 6000 });
+    expect(all).toBeGreaterThan(2000);
+  });
+
+  test.each<[string, (n: number) => string]>([
+    ['many that each end emphasis', n => '_a https://e.org/x._ '.repeat(n)],
+    ['many that end in a mark of their own', n => '_a_ https://e.org/x_ '.repeat(n)],
+    ['many after one long mark', n => '_'.repeat(n) + 'a' + ' https://e.org/x_'.repeat(n)],
+    ['many after marks that never close', n => '_a *b ~~c https://e.org/x_ '.repeat(n)],
+    ['one that ends in many marks', n => '_a https://e.org/x' + '_.*'.repeat(n)],
+  ])('is read in time linear in the text of %s', (_what, repeat) => {
+    expect(growthOverSixteenfold(n => { const given = repeat(n); return fastestRun(() => md.parse(given, {})); }, 1_000)).toBeLessThan(GROWTH_LIMIT);
+  }, 60_000);
+});
+
 describe('a URL no link can have', () => {
   const md = new Markdown({ linkify: true });
   const { validateLink } = md;

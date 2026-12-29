@@ -14,7 +14,7 @@ import type { StateInline } from './state-inline';
 import type { Token } from './token';
 import { commentEnds, htmlTagEnd } from './html';
 import { isMdAsciiPunct, isSpace, isValidEntityCode, normalizeReference } from './text';
-import { emphasis, strikethrough } from './emphasis';
+import { emphasis, openMarks, strikethrough } from './emphasis';
 import { parseLinkDestination, parseLinkLabel, parseLinkTitle } from './link-parts';
 
 export type RuleInline = (state: StateInline, silent: boolean) => boolean;
@@ -52,6 +52,35 @@ function pushLink(state: StateInline, href: string, address: string, markup: str
 const refusedUrls = new WeakMap<StateInline, { src: string; end: number; count: number }>();
 const MAX_REFUSED_IN_ONE = 32;
 
+/** The most marks that end emphasis around a URL, as 3 in ***a*** */
+const MOST_CLOSED = 12;
+
+/** `url` without what ends emphasis around it: the marks at its end that
+ *  match those open before it, from the innermost, and any *s there, as
+ *  markdown-it takes off. So not the _ of https://a.org/ann_ where none is
+ *  open, or only a __ or a ** is. The punctuation before or between them is
+ *  text too, as in *see https://a.org.* */
+function withoutClosers(state: StateInline, url: string): string {
+  if (!/[*_~]$/.test(url.slice(-1))) return url;
+  const open = openMarks(state);
+  let end = url.length;
+  while (url[end - 1] === '*') end--;
+  // A _ alone in emphasis of __ may be its own
+  const alone = open.length > 0 && open[open.length - 1].marker === 0x5F && open[open.length - 1].inRun > 0 ? 1 : 0;
+  // The marks at its end, from the last
+  const marks: number[] = [];
+  for (let at = url.length; marks.length < MOST_CLOSED && marks.length < open.length;) {
+    while (marks.length > 0 && '.,:;!?'.includes(url[at - 1])) at--;
+    const size = url[at - 1] === '*' || url[at - 1] === '_' ? 1 : url.endsWith('~~', at) ? 2 : 0;
+    if (size === 0) break;
+    at -= size;
+    marks.push(url.charCodeAt(at));
+    const outermost = open.length - marks.length;
+    if (at < end && marks.length > alone && marks.every((marker, k) => open[outermost + k].marker === marker)) end = at;
+  }
+  return end === url.length ? url : state.md.linkify.matchAtStart(url.slice(0, end))?.url ?? url.slice(0, end);
+}
+
 /** A bare URL, at the :// after its scheme, which is text so far. Here
  *  rather than among the text's tokens (see core-rules.ts), so that its _ or *
  *  is no emphasis. Not in a link's label, where one is no link, and the label's
@@ -69,10 +98,8 @@ const linkify: RuleInline = (state, silent) => {
   if (around && around.count >= MAX_REFUSED_IN_ONE) return false;
   const link = md.linkify.matchAtStart(src, pos - scheme.length, state);
   if (!link) return false;
-  // The *s at its end may end emphasis around it
-  let { length } = link.url;
-  while (link.url[length - 1] === '*') length--;
-  const url = link.url.slice(0, length);
+  const url = withoutClosers(state, link.url);
+  const { length } = url;
   const href = md.normalizeLink(url);
   if (!md.validateLink(href)) {
     const end = pos - scheme.length + length;

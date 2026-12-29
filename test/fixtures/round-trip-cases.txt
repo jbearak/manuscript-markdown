@@ -2680,3 +2680,110 @@ See https://e.org/x.[^2], and https://e.org/y[^b]!
 https://e.org/x.\[^2]
 https://e.org/x[^1]\n\n[^1]: N.
 {++https://e.org/x++}.[^2]
+
+#: Addresses at the end of emphasis and of a sentence
+*see https://e.org/x.* z
+*see https://e.org/x.*
+**Source: https://e.org/x.**
+*see https://e.org/x* z
+*see https://e.org/x.*[^2] z\n\n[^2]: N
+*see https://e.org/x!* and *https://e.org/y,* z
+_see https://e.org/x._ z
+~~see https://e.org/x.~~ z
+==see https://e.org/x.== z
+<u>see https://e.org/x.</u> z
+{++see https://e.org/x.++} z
+{==see https://e.org/x.==}{>>c<<} z
+***https://e.org/x.***
+*see (https://e.org/x).* z
+*see <https://e.org/x>.* z
+*(https://e.org/x.)* z
+~~see https://e.org~~ z
+_see https://e.org_ z
+__see https://e.org__ z
+*see https://e.org* z
+*see https://e.org.* z
+~~see https://e.org.~~ z
+_see https://e.org._ z
+<u>see https://e.org.</u> z
+*see https://e.org/.* z
+See https://e.org/x: it, https://e.org/y; and (https://e.org/z.) or "https://e.org/w."
+See https://e.org/a_b_c and https://e.org/~ann/x*y here.
+- _https://e.org/x_
+[^1] a\n\n[^1]: *See https://e.org/x.*
+| *https://e.org/x.* | ~~https://e.org/y~~ |\n|---|---|\n| b | c |
+_a https://e.org/x_y_ z
+
+#: Addresses that end in a mark of their own
+a https://e.org/x_ z
+a https://e.org/x_
+a https://e.org/x_.
+a https://e.org/x__ z
+a https://e.org/x~ z
+a https://e.org/x~~ z
+a https://e.org/x_ and https://e.org/y_ z
+a https://e.org/x_, b_c z
+a https://e.org/x... z
+a https://e.org/x_y and b_ z
+<https://e.org/x_> z
+[https://e.org/x_](https://e.org/x_) z
+https://e.org/x_b_ c
+a https://e.org/x_\nb
+| https://e.org/x_ |\n|---|\n| c |
+(https://e.org/x_) z
+https://e.org_ z
+https://e.org~ z
+https://e.org* z
+*a https://e.org/x_* z
+
+#: More addresses that end in a mark, as in the reviews
+https://e.org/x_ z
+See https://e.org/x_.
+(https://e.org/x_)
+- https://docs.google.com/d/1a_
+https://e.org/?a=_ z
+https://e.org/x_[^1]\n\n[^1]: N.
+| https://e.org/x_ | **https://e.org/x_** |\n|---|---|\n| b | ==https://e.org/x_== |
+https://e.org/x~~ z
+https://e.org/x~~b~~ z
+https://e.org/x_b_ z
+https://e.org/x\_ z
+https://e.org/a_(b_(c).) z
+See https://e.org/a_(b_(c).).
+
+#: Addresses after emphasis that ended, and with a wildcard
+*_id* https://x.com/ann_
+**https://e.org/?q=cat*.**
+**_id** and _see https://x.com/ann_ z
+*_id* and *see https://x.com/ann_.*
+~~_a~~ https://x.com/ann_ z
+_a *b_ https://e.org/x*y z
+_see **https://e.org/x.**_ z
+**_see https://e.org/x_.** z
+_a https://e.org/x_ and https://x.com/ann_ z
+*https://e.org/x*.* z
+
+#: Addresses that end in fewer marks than are open
+__see https://e.org/x_, w__ z
+Name: ____. See https://e.org/y_ z
+**_merge** is at https://e.org/y_ z
+a_b __see "https://e.org/?q=a_"__ ~~d~~
+_a __see https://e.org/x.___ z
+
+#: Addresses in emphasis in another
+_**https://x.com/ann_** here_
+**_https://x.com/ann_** here_
+~~_https://x.com/ann_~~ here
+
+#: Addresses in emphasis with a quotation or brackets
+_**"Title" https://e.org/x**_ z
+(__"Title," https://e.org/x.__)
+~~**"Title" https://e.org/x**~~ z
+_**(see https://e.org/x)**_ z
+*__~~see https://e.org/x~~__* z
+_(see https://x.com/ann_)_
+
+#: Addresses in emphasis that a mark on each side could end
+_See (__"Title" https://e.org/x__) for details._
+___https://e.org/x__ y_
+*See (**"Title" https://e.org/x**) for details.*

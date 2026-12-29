@@ -13,14 +13,21 @@ linkify.add('//', null);
 interface Link { schema: string; index: number; lastIndex: number; raw: string; url: string }
 
 /** A link linkify-it finds, past the )s right after it that balance its own,
- *  which linkify-it leaves out */
-function balanced(link: Link, text: string): Link {
-  const { schema, index, url } = link;
-  let { lastIndex } = link;
-  let open = /^https?:$/.test(schema) ? [...link.raw].reduce((sum, ch) => sum + (ch === '(' ? 1 : ch === ')' ? -1 : 0), 0) : 0;
+ *  which it leaves out, or else without the punctuation its path ends in,
+ *  which it leaves out only before a space */
+function balanced(found: Link, text: string): Link {
+  const { schema, index, raw, url } = found;
+  let { lastIndex } = found;
+  let open = /^https?:$/.test(schema) ? [...raw].reduce((sum, ch) => sum + (ch === '(' ? 1 : ch === ')' ? -1 : 0), 0) : 0;
   for (; open > 0 && text[lastIndex] === ')'; open--) lastIndex++;
-  const more = text.slice(link.lastIndex, lastIndex);
-  return { schema, index, lastIndex, raw: link.raw + more, url: url + more };
+  if (lastIndex > found.lastIndex) {
+    const more = text.slice(found.lastIndex, lastIndex);
+    return { schema, index, lastIndex, raw: raw + more, url: url + more };
+  }
+  let end = raw.length - (schema === 'mailto:' ? 0 : /[.,:;!?]*$/.exec(raw)![0].length);
+  // Nor with a # alone after its host, which linkify-it leaves out too
+  if (end < raw.length && raw[end - 1] === '#' && linkify.matchAtStart(raw.slice(0, end))?.raw !== raw.slice(0, end)) end--;
+  return { schema, index, lastIndex: index + end, raw: raw.slice(0, end), url: url.slice(0, url.length - (raw.length - end)) };
 }
 const plain = ({ schema, index, lastIndex, raw, url }: Link): Link => ({ schema, index, lastIndex, raw, url });
 
@@ -33,7 +40,9 @@ describe('bare addresses', () => {
   test('are those linkify-it finds', () => {
     let found = 0;
     fc.assert(fc.property(text, given => {
-      const links = (linkify.match(given) as Link[] | null ?? []).map(link => balanced(link, given));
+      const all = linkify.match(given) as Link[] | null ?? [], links = all.map(link => balanced(link, given));
+      // The punctuation left out can start an email address
+      fc.pre(!links.some((link, k) => link.lastIndex < all[k].lastIndex && /^\S*@/.test(given.slice(link.lastIndex))));
       found += links.length;
       expect((finder.match(given) ?? []).map(plain)).toEqual(links);
       expect(finder.test(given)).toBe(links.length > 0);
@@ -61,6 +70,12 @@ describe('bare addresses', () => {
     ['https://e.org/a?b=[c],[^1]', 'https://e.org/a?b=[c]'],
     ['https://e.org[^1]', 'https://e.org'],
     ['https://e.org/a[1]', 'https://e.org/a[1]'],
+    ['(https://e.org/a.)', 'https://e.org/a'],
+    ['https://e.org/a: b', 'https://e.org/a'],
+    ['https://e.org/~a/*b?c=.d', 'https://e.org/~a/*b?c=.d'],
+    ['https://e.org/a_(b.c).', 'https://e.org/a_(b.c)'],
+    ['https://e.org/a_(b_(c).).', 'https://e.org/a_(b_(c).)'],
+    ['https://e.org/?', 'https://e.org/'],
     ['https://e.org/?q=[^.]', 'https://e.org/?q=[^.]'],
   ])('in %s', (given, url) => {
     // linkify-it ends the first at its second ), goes on past the characters
