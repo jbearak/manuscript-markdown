@@ -147,7 +147,7 @@ import { CODE_BLOCK_INSET_TWIPS, type CodeBlockConfig, fontKeyChangesNothing, ty
 import { type ListLevels, type NumberingOverride, listNumIds, numberingXml, styleNumIds, templateListLevels, templateNumIdsInUse, withNumberingOverrides, withOwnNums, withoutUnusedNums } from './md-to-docx-numbering';
 import { appPropsXml, contentTypesXml, corePropsXml, defaultThemeXml, documentRelsXml, fontTableXml, noteRelsXml, relsXml, settingsXml, webSettingsXml } from './md-to-docx-parts';
 import { showsInEmphasis } from './nested-emphasis';
-import { type BlockLayout, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
+import { type BlockLayout, formatBits, cellMarkName, changeMarkName, type CommentLayout, aloneMarkName, commentLayouts, type DocumentLayout, type NotedLayout, edgeMarkName, EMPHASES, LAYOUT_PROPERTY, layoutMarkName, rowMarkName, isEmptyTarget, noteBlockLayouts, strayMarkName, withPlaceTexts, writtenMarkName } from './block-layout';
 import { BARE_TARGET, namesByText } from './link-forms';
 import { type CustomPropEntry, type ListItemRead, annotateHtmlCommentIndices, bibDataProps, bibKeyOrderProps, bibliographyHangingIndentProps, bibliographyPathProps, chunkCustomProps, codeBlockLanguageProps, codeBlockStylingProps, commentIdMappingProps, consecutiveReplyProps, customPropsXml, defaultCslProps, footnoteBookmarkName, footnoteCrossRefProps, footnoteIdMappingProps, frontmatterBlankLineProps, frontmatterFieldOrderProps, frontmatterAsWrittenProps, frontmatterLayoutProps, frontmatterSettingsProps, gridTableMaxLineWidthProps, htmlCommentAfterGapProps, htmlCommentGapProps, htmlCommentKeyProps, indentOverrideProps, lineSpacingProps, listBlankLineProps, listIndentOverrideProps, listIndentProps, listItemIndentOverrideProps, noteCodeBlockProps, paragraphIndentProps, pipeTableMaxLineWidthProps, recordListBlankLine, recordListItemsRead, zoteroCustomProps } from './md-to-docx-custom-props';
 import { type BlockquotePlace, EMPTY_NOTE_CODE_WARNING, HTML_AROUND_TABLE_WARNING, type MdRun, type MdTableRow, type MdToken, NOTE_BLOCK_WARNINGS, NOTE_ORIENTATION_WARNING, type QuoteGroupIdentity, type TableFormat, applyCustomStyleSentinels, blockquoteListPlaces, blockquoteSpacingMaps, blocksIn, commentBodiesOmitted, compareNoteLabels, decodeXmlText, detectListIndent, extractFootnoteDefinitions, holdsOnlyCommentBodies, isBreakRun, isCommentBodyParagraph, isCommentMarkerRun, isEmptyCodeBlock, isImplicitStyleClose, isNonRenderingAlertLeadRun, isOrientationDirective, isOrphanedOrientationClose, isQuoteCommentBodies, isStyleDirective, linkDefinitionsOf, marksSectionOrBibliography, moveHiddenAlertLeadComments, noteKeyParser, parseMd, figureImageRun, imageSourceText, processInlineChildren, showsInWord, splitAtCriticMarkup, splitsInHighlight, startsAdjacentList, startsStyleBlock, takesQuoteCommentBodies, toTextRunFromInner, unstyledInStyleBlock, withoutCommentBodyLines } from './md-to-docx-parse';
@@ -1751,18 +1751,20 @@ export function generateRuns(inputRuns: MdRun[], state: DocxGenState, options?: 
   let xml = '';
   let beside = -1, besideFrom = 0;
   // After the text of a link that goes nowhere, which Word has no link for
-  let nowhere: { end: number; tail: string } | undefined;
+  let nowhere: { end: number; tail: string; within: number } | undefined;
+  // With the formatting only its text is in, or all it's in beside what's no text
+  const formatsAt = ({ type, ...run }: MdRun, within: number): number[] => type !== 'text' ? within ? [0, within] : [] : formatBits(run) & ~within ? [formatBits(run) & ~within] : [];
   const endNowhere = () => {
-    if (nowhere) xml += writtenMark(JSON.stringify(['', ']' + nowhere.tail, '']), state, strayMarkName);
+    if (nowhere) xml += writtenMark(JSON.stringify(['', ']' + nowhere.tail, '', ...formatsAt(inputRuns[nowhere.end - 1], nowhere.within)]), state, strayMarkName);
     nowhere = undefined;
   };
   for (let ri = 0; ri < inputRuns.length; ri++) {
     const run = inputRuns[ri];
     if (ri === nowhere?.end) endNowhere();
     if (run.href === '' && run.linkStart && run.linkTail && isEmptyTarget(run.linkTail)) {
-      nowhere = { end: ri + 1, tail: run.linkTail };
+      nowhere = { end: ri + 1, tail: run.linkTail, within: run.linkIn ?? 0 };
       while (inputRuns[nowhere.end]?.href === '' && !inputRuns[nowhere.end].linkStart) nowhere.end++;
-      xml += writtenMark(JSON.stringify(['', '[', '']), state, strayMarkName);
+      xml += writtenMark(JSON.stringify(['', '[', '', ...formatsAt(run, nowhere.within)]), state, strayMarkName);
     }
     const nextRun = inputRuns[ri + 1];
     // The one before it, past the comments between them, looked for from

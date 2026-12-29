@@ -4,7 +4,7 @@
 // the parsers read is decided with the preview, in inline-syntax.ts, so the
 // preview shows what export writes. Split out of md-to-docx.ts.
 import { BARE_TARGET } from './link-forms';
-import type { BlockLayout } from './block-layout';
+import { type BlockLayout, formatBits } from './block-layout';
 import { documentEmbeds } from './embed-preprocess';
 import type { Scene } from './mermaid/scene';
 import type { DiagramSize } from './mermaid/cell-options';
@@ -160,6 +160,7 @@ export interface MdRun {
   /** For CriticMarkup, that it's part of the change before it */
   goesOn?: true;
   linkDefinition?: string; // its first run's: the label of the definition its address is from
+  linkIn?: number; // of a link that goes nowhere, its first run's: which FORMATS it's in, as bits
   linkTail?: string; // its first run's: what the source has after its text's ], as (https://e.com), or <> for an address in < and >, or BARE_TARGET for one alone
   cellParagraphBreak?: true; // hardbreak between two of an HTML table cell's paragraphs, which generateTable splits on
   cellParagraphMark?: 'addition' | 'deletion'; // for a cellParagraphBreak: the revision that tracks the mark of the paragraph it ends (see htmlCellRuns)
@@ -3935,6 +3936,7 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
   let linkStartIndex = 0;
   let linkTail: string | undefined;
   let linkDefinition: string | undefined;
+  let linkIn: number | undefined;
   
   for (let ti = 0; ti < tokens.length; ti++) {
     const token = tokens[ti];
@@ -4005,10 +4007,11 @@ export function processInlineChildren(tokens: ManuscriptToken[]): MdRun[] {
         linkTail = token.markup === 'autolink' ? '<>' : token.markup === 'linkify' ? BARE_TARGET : token.meta?.tail;
         linkDefinition = token.meta?.definition;
         linkStartIndex = runs.length;
+        linkIn = currentHref === '' ? formatBits(formatStack) : undefined;
         break;
       case 'link_close':
         currentHref = undefined;
-        if (runs.length > linkStartIndex) runs[linkStartIndex] = { ...runs[linkStartIndex], linkStart: true, ...linkTail === undefined ? {} : { linkTail }, ...linkDefinition === undefined ? {} : { linkDefinition } };
+        if (runs.length > linkStartIndex) runs[linkStartIndex] = { ...runs[linkStartIndex], linkStart: true, ...linkIn ? { linkIn } : {}, ...linkTail === undefined ? {} : { linkTail }, ...linkDefinition === undefined ? {} : { linkDefinition } };
         break;
         
       case 'html_inline': {

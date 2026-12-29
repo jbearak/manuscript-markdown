@@ -1681,3 +1681,69 @@ Text[^1]: k\n\n[^1]: Note.\n
 <b>t</b> ({++in++}{#1}rr{/1} {==h==}{>>note<<}\n\n{#1>>rc<<}
 {==h==}{>>note<<} {#1}rr{/1} <b>t</b> \- a\n\n{#1>>rc<<}
 **b[^1]** c **d[^1]** e\n\n[^1]: n
+
+#: Rows with more cells than the header, and labels with a space alone after them
+a|b\n-|-\nc||d
+a|b\n-|-\nc||d\n\nAfter __this__.
+|a|b|\n|-|-|\n|c||d|
+a|b\n-|-\n|c||d
+a|b\n-|-\nc|d|e|
+a|b\n-|-\nc||
+a|b\n-|-\n1. x|d
+a|b\n-|-\n<b>x</b>|d
+a|b\n-|-\n-5|d\n+3|4
+[a \[sic\]]()
+[a \[sic\]]() \[b] [c]
+[a *b*]() \* c \( d
+[a] [b](u)\n\n[a]: /x
+[a] [b]()\n\n[a]: /x\n[b]: /y
+[a][^1] c\n\n[a]: /x\n\n[^1]: N.
+x[^n]\n\n[^n]: \n        code
+x[^n]\n\n[^n]:⇥\n    text
+x[^n]\n\n[^n]: \n\n    text
+<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>
+<table><thead><tr><td>H</td></tr></thead><tbody><tr><td>A</td></tr></tbody></table>
+<table>\n<thead>\n<tr><th>H</th></tr>\n</thead>\n<tbody>\n<tr><td>A</td></tr>\n</tbody>\n<tfoot>\n<tr><td>F</td></tr>\n</tfoot>\n</table>
+
+#: Links that go nowhere in emphasis, and links before a colon
+**[TODO]() fix**
+*See [Smith]()*
+*[Smith](), 2020*
+# **[a]() b**
+==[a]() b==
+**[a]() and [b]()**
+**[Smith]()**
+***[a]() b***
+<u>[a]() b</u>
+x **a [b]()** y
+~~[a]() b~~
+*a **[b]() c***
+[^1]: x
+[Smith]: two words\n\nx\n\n[Smith]: /x
+[Smith][]: two\n\nx\n\n[Smith]: /x
+# [Smith]: two\n\nx\n\n[Smith]: /x
+- [ ] [Smith]: two\n\nx\n\n[Smith]: /x
+> # [Smith]: two\n\nx\n\n[Smith]: /x
+a\n[Smith]: two\n\nx\n\n[Smith]: /x
+| [Smith]: two |\n|---|\n\nx\n\n[Smith]: /x
+# [^1]: two\n\n[^1]: /x
+[^1]\: two\n\n[^1]: /x
+a\n[^1]: two\n\n[^1]: /x
+x[^1]\n\n[^1]: [a][]: b\n\n[a]: /x
+x[^1]\n\n[^1]: # [a]: b\n\n[a]: /x
+<table>\n<tr><td>x</td></tr>\n</table>\n\nTable: Cap.\n# H
+<table>\n<caption>c</caption>\n<tr><td>x</td></tr>\n</table>\n\n# H
+<table>\n<tr><td>x</td></tr>\n</table>\n<!-- /landscape -->\n\n# H
+**[$x$]() b** c
+a **b [@smith2020]()** c
+**[`a`]() b** c
+[a **b**]() c
+<sup>[a]()</sup> ==[b]()=={blue} [==b==]()
+***a** [b]()* c
+<!-- style: a -->\n<table>\n<tr><td>x</td></tr>\n</table>\n<!-- /style -->\n\nText\n
+<!-- style: a -->\n\n<table>\n<tr><td>x</td></tr>\n</table>\n\n<!-- /style -->\nText\n
+
+#: Text right under the code of a note
+x[^1]\n\n[^1]:\n        [loc]: https://e.com/n\n    See [loc].
+x data {#sec-b}\\\nI
+x[^1]\n\n[^1]: > q\n    > r\n    ===

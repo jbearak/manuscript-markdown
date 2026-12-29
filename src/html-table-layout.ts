@@ -117,22 +117,32 @@ export function layOutHtmlTable(usual: string, cells: readonly (readonly { parag
     const fits = (template: number) => piecesOf(template)?.length === cells[r].length + 1 && piecesOf(template).some(piece => /<th[\s>]/i.test(piece)) === isHeader;
     templates.push(!marked ? Math.min(r, count - 1) : place ?? [templates[r - 1] ?? 0, after[r]].find(fits) ?? templates[r - 1] ?? 0);
   });
-  // What goes between two rows: each </thead> or the like once, as the row
-  // beside it can be gone
+  // What goes between two rows, and before the first and after the last: each
+  // </thead> or the like once, as the row beside it can be gone, but for
+  // those of a group that then has no row
   const [apart] = /\n[ \t]*$/.exec(layout.gaps.find(gap => !gap.includes('<')) ?? layout.gaps[0] ?? layout.open) ?? ['\n'];
   let past = 0;
-  const gapBefore = (r: number): string => {
-    const own = layout.after.slice(past, Math.max(past, rows[r].place ?? (marked ? templates[r - 1] + 1 : r))).map(gap => layout.gaps[gap]), groups = own.filter(gap => gap.includes('<'));
+  const gapUpTo = (end: number, usual: string): string => {
+    const own = layout.after.slice(past, Math.max(past, end)).map(gap => layout.gaps[gap]), groups = own.filter(gap => gap.includes('<'));
     past += own.length;
-    return groups.length > 0 ? groups.join('') : own[own.length - 1] ?? apart;
+    return groups.length > 0 ? groups.join('') : usual || (own[own.length - 1] ?? apart);
   };
+  const withoutEmptyGroups = (tags: string) => tags.replace(/<(thead|tbody|tfoot)(?:\s[^<>]*)?>\s*<\/\1>\s*/gi, '').replace(/\n[ \t]*(?=\n)/g, '');
+  // The rows of a table whose rows are alike have no marks, so no group either
+  const first = marked && rows[0].place ? withoutEmptyGroups(layout.open + gapUpTo(rows[0].place, '\0')).replace('\0', '') : layout.open;
   // With each cell as the paper has it, and as Word does
-  let html = layout.open, plain = html;
+  let html = first, plain = html;
   const add = (own: string, now = own) => { html += own; plain += now; };
+  // With no blank line, which would end the table
+  const addGap = (gap: string) => add(/\n[ \t]*$/.test(html) ? gap.replace(/^[ \t]*\n/, '') : gap);
   for (const [r, row] of cells.entries()) {
-    const pieces = piecesOf(templates[r]);
+    const pieces = piecesOf(templates[r])?.slice();
+    // A cell emptied in Word is on one line, as a blank line would end the table's HTML
+    for (let c = 0; pieces?.[c + 1] !== undefined && c < row.length; c++) {
+      if (layout.bare && row[c].paragraphs.every(text => !text.trim()) && /\n[ \t]*$/.test(pieces[c]) && /^[ \t]*\n/.test(pieces[c + 1])) [pieces[c], pieces[c + 1]] = [pieces[c].trimEnd(), pieces[c + 1].trimStart()];
+    }
     if (!pieces || pieces.length !== row.length + 1) return undefined;
-    if (r > 0) add(gapBefore(r));
+    if (r > 0) addGap(withoutEmptyGroups(gapUpTo(rows[r].place ?? (marked ? templates[r - 1] + 1 : r), '')));
     for (const [c, { paragraphs, written }] of row.entries()) {
       add(pieces[c]);
       const indent = /\n[ \t]*$/.exec(html)?.[0] ?? '';
@@ -142,7 +152,7 @@ export function layOutHtmlTable(usual: string, cells: readonly (readonly { parag
     }
     add(pieces[row.length]);
   }
-  add(layout.close);
+  add(marked && past < layout.after.length ? withoutEmptyGroups(gapUpTo(layout.after.length, '\0').replace('\0', '') + layout.close) : layout.close);
   const tables = extractHtmlTables(plain);
   return tables.length === 1 && shownBy(tables) === shownBy(extractHtmlTables(usual)) ? html : undefined;
 }

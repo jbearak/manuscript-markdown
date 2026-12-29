@@ -18,14 +18,14 @@ import { findMatchingClose } from './critic-markup';
 import { compareNoteLabels, holdsOnlyCommentBodies, type LinkDefinitionLines, type MdRun, type MdTableRow, type MdToken } from './md-to-docx-parse';
 import { breaksAsWritten, breakWriter, isBreaks } from './break-forms';
 import { codeForms, type CodeForms, codeWriter, isCodeForms } from './code-forms';
-import { adjoins, type BlockKind, codeBlockMarkdown, inlineCodeMarkdown } from './converter';
+import { adjoins, type BlockKind, breaksParagraph, codeBlockMarkdown, inlineCodeMarkdown, interruptsParagraph } from './converter';
 import { emphasisForms, type EmphasisForms, emphasisWriter, isEmphasisForms, usualEmphasis, type UsualEmphasis } from './emphasis-forms';
 import { asComment } from './embed-preprocess';
 import { SECTION_MARKER } from './section-marker';
 import { includeShortcode } from './inline-syntax';
 import { toGfmAlertMarker } from './gfm';
 import { readWithDefinitions, withoutLinksByText } from './inline-reading';
-import { withReferencesByText } from './link-forms';
+import { notDefinition, withReferencesByText } from './link-forms';
 import { normalizeReference } from './markdown/text';
 import { type FileForm, isFileForm } from './newlines';
 import { cellHtmlOf, isPlainCell, type HtmlLayout, htmlLayoutOf, isHtmlLayout } from './html-table-layout';
@@ -372,6 +372,9 @@ export const isStrayMark = (name: string): boolean => name.startsWith('_MdStray'
 const EMPTY_TARGET = /^\([ \t]*(?:<>)?(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)$/;
 /** Whether what goes after a link's text, `tail`, names no place */
 export const isEmptyTarget = (tail: string): boolean => EMPTY_TARGET.test(tail);
+/** The formatting the ends of a link that goes nowhere can be in, a bit each */
+export const FORMATS = ['bold', 'italic', 'underline', 'strikethrough', 'highlight', 'superscript', 'subscript'] as const;
+export const formatBits = (formatting: { [format in typeof FORMATS[number]]?: boolean }): number => FORMATS.reduce((bits, format, k) => formatting[format] ? bits | 1 << k : bits, 0);
 /** Which end of the text of a link that goes nowhere a mark's text is */
 export const nowhereEnd = (text: string): 'start' | 'end' | undefined => text === '[' ? 'start' : text[0] === ']' && isEmptyTarget(text.slice(1)) ? 'end' : undefined;
 /** A cell's Markdown as the paper has it, where `text` is still what export
@@ -477,6 +480,9 @@ function pipeCells(line: string, bare = 0): string[] | undefined {
 
 const RULE_CELL = /^[ \t]*(:?)-+(:?)[ \t]*$/;
 
+/** Whether a table's line that starts with no | would be a block's */
+const endsTable = (line: string): boolean => breaksParagraph(line) && !(line[0] === '<' && !interruptsParagraph(line));
+
 /** The lines of a pipe table with cells of `texts`, laid out as `layout`
  *  says, and each row as its own of `rows` does, or undefined where its rule
  *  isn't one of the table's */
@@ -486,8 +492,9 @@ function pipeLines(texts: string[][], { rule, wide, pad: usual = [1, 1], bare: t
   const lines = texts.map((row, r) => {
     const { count, past, pads, tail = '', bare: own = tableBare, indent = '' } = rows[r] ?? {};
     const shown = count !== undefined && row.slice(count).every(text => !text) ? row.slice(0, count) : row;
-    // An empty cell at an end is none without its |, as one emptied in Word
-    const bare = (shown[0] ? own & NO_START : 0) | (shown[shown.length - 1] ? own & NO_END : 0);
+    // An empty cell at an end is none without its |, as one emptied in Word,
+    // and one that starts as a block does, as > 0, would end the table
+    const bare = (shown[0] && !endsTable(shown[0] + ' |') ? own & NO_START : 0) | (shown[shown.length - 1] || past !== undefined ? own & NO_END : 0);
     return indent + (bare & NO_START ? '' : '|') + shown.map((text, c) => {
       let [before, after]: CellPad = text ? [bare & NO_START && c === 0 ? 0 : usual[0], bare & NO_END && c === shown.length - 1 ? 0 : usual[1]] : [usual[0], 0];
       if (wide) {
@@ -540,12 +547,12 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
   for (const own of [{}, { wide: true as const }, ...most === '[1,1]' ? [] : [{ pad: JSON.parse(most) as CellPad }]]) {
     const table: PipeLayout = { ...base, ...own };
     let others = 0;
-    const written = pipeLines(texts, table, shape.map(({ count, bare }) => ({ count, bare })))!;
+    const written = pipeLines(texts, table, shape.map(({ count, bare, past }) => ({ count, bare, ...past === undefined ? {} : { past: '' } })))!;
     const rows = [written[0], ...written.slice(2)].map((line, r) => {
       const pads: Record<string, CellPad> = {}, own = shape[r].bare ?? bare;
       // Not pipeCells, as a cell at an open end can start or end with a space
       line.slice(own & NO_START ? 0 : 1, own & NO_END ? undefined : -1).split(/(?<!\\)\|/).forEach((cell, c) => {
-        if (cell !== cells[r][c]) pads[c] = padsOf(cells[r][c], texts[r][c]);
+        if (c < cells[r].length && cell !== cells[r][c]) pads[c] = padsOf(cells[r][c], texts[r][c]);
       });
       others += Object.keys(pads).length;
       const row = { ...shape[r], ...Object.keys(pads).length > 0 ? { pads } : {} };
@@ -562,6 +569,17 @@ function pipeLayoutOf(source: string[]): { table?: PipeLayout; rows: Array<RowLa
 export function textWriter(layout: Pick<BlockLayout, 'characters' | 'emphasis' | 'code' | 'breaks' | 'highlights'> | undefined, usual: UsualEmphasis | undefined, startsBlock: (line: string, continues: boolean) => boolean): (markdown: string, ends?: boolean) => string {
   const characters = characterWriter(layout?.characters, startsBlock, true), emphasis = emphasisWriter(layout?.emphasis, usual), code = codeWriter(layout?.code), breaks = breakWriter(layout?.breaks), highlights = highlightWriter(layout?.highlights);
   return (markdown, ends) => withReferencesByText(breaks(characters(emphasis(highlights(code(withoutLinksByText(markdown)))), ends)));
+}
+
+/** `write` for a paragraph's text, which starts with what it's first given */
+export function paragraphWriter(write: (markdown: string, ends?: boolean) => string): (markdown: string, ends?: boolean) => string {
+  let starts = true;
+  return (markdown, ends) => {
+    const written = write(markdown, ends);
+    if (!starts) return written;
+    starts = false;
+    return notDefinition(written);
+  };
 }
 
 /** A pipe table as import wrote it, first in `markdown`, before its caption,
@@ -950,20 +968,23 @@ function joinsOf(...args: Parameters<typeof allJoinsOf>): string[] | undefined {
   return all && !all.usual ? all.joins : undefined;
 }
 
+const SPACES_AT = /[ \t]*/y;
 /** Those, and whether all are as import writes them */
 function allJoinsOf(lines: readonly string[], start: number, end: number, breaks: readonly LineEnd[], prefix: RegExp, standard: string, afterBreak = ''): { joins: string[]; usual: boolean } | undefined {
   if (breaks.length === 0 || breaks.filter(one => typeof one !== 'string').length !== end - start - 1) return undefined;
-  let line = start, past = 0;
+  let line = start, past = 0, outsideCode: string | undefined;
   const joins = breaks.flatMap(one => {
     if (typeof one === 'string') {
       // With the spaces after it, which import has as text's
-      const at = lines[line].replace(/(`+)[^`]+\1/g, code => '`'.repeat(code.length)).indexOf(one, past);
+      outsideCode ??= lines[line].replace(/(`+)[^`]+\1/g, code => '`'.repeat(code.length));
+      const at = outsideCode.indexOf(one, past);
       if (at === -1) return one;
       past = at + one.length;
-      return one + /^[ \t]*/.exec(lines[line].slice(past))![0];
+      SPACES_AT.lastIndex = past;
+      return one + SPACES_AT.exec(lines[line])![0];
     }
     const text = lines[line++];
-    past = 0;
+    [past, outsideCode] = [0, undefined];
     if (one === null) return [];
     if (typeof one === 'number') {
       const own = prefix.exec(lines[line])![0];
@@ -1369,7 +1390,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
     if (inNote && token === tokens[0]) {
       if (start > 0) {
         layout.above = lines.slice(0, start).map(line => line + '\n').join('');
-        if (lines[0].trim() && inNote.label !== ' ') layout.label = inNote.label;
+        if (inNote.label !== (lines[0].trim() ? ' ' : '')) layout.label = inNote.label;
         hold(0, start);
       }
       else {
@@ -1583,7 +1604,7 @@ export function noteBlockLayouts(tokens: MdToken[], { lines, lineAt, definitions
       const html = htmlLayoutOf(token.html.source, token.html.indent);
       if (html) layout.html = html;
       // Each its place, where they aren't all alike
-      if (html && (html.rows.length > 1 || html.gaps.length > 1) && html.of.length === token.rows?.length) token.rows.forEach((row, r) => { row.layout = { ...row.layout, row: { place: r } }; });
+      if (html && (html.rows.length > 1 || html.gaps.length > 1 || html.gaps[0]?.includes('<')) && html.of.length === token.rows?.length) token.rows.forEach((row, r) => { row.layout = { ...row.layout, row: { place: r } }; });
       const written = cellHtmlOf(token.html.source), formatted = cellHtmlOf(token.html.formatted);
       token.rows?.forEach((row, r) => row.cells.forEach((cell, c) => {
         const own = written?.[r]?.[c], now = formatted?.[r]?.[c];

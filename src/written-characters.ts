@@ -44,7 +44,11 @@ const PLACEHOLDER_AT = /\{[\uE209\uE220-\uE27E]+\}/y;
  *  write as another, as * for <i>, or a line's end for <br> */
 export function delimitersIn(markdown: string): Map<number, number> {
   const found = new Map<number, number>(), isTag = formatTags();
-  if (/[*_~]|<\/?[a-z]/i.test(markdown)) visitInline(markdown, (token, [start, end]) => {
+  // And of a link that goes nowhere, which import has as marks
+  let nowhere = false;
+  if (/[*_~]|<\/?[a-z]|\]\(/i.test(markdown)) visitInline(markdown, (token, [start, end]) => {
+    if (token.type === 'link_open') nowhere = !token.attrGet('href');
+    if (nowhere && /^link_/.test(token.type)) found.set(start, end);
     if (/^(?:em|strong|s)_(?:open|close)$/.test(token.type) || token.type === 'html_inline' && (isTag(token.content) || BREAK.test(token.content))) found.set(start, end);
   });
   return found;
@@ -132,7 +136,7 @@ export function writtenCharacters(texts: readonly string[]): WrittenCharacters |
   const found = new Map<string, [string, string, number[]]>();
   const seen = new Map<string, number>();
   for (const text of texts) {
-    if (!/[\\&*_~$`]|<\/?[a-z]/i.test(text)) {
+    if (!/[\\&*_~$`]|<\/?[a-z]|\]\(/i.test(text)) {
       for (const c of text.replace(/\{[#/][^\s{}>]+\}/g, '')) seen.set(c, (seen.get(c) ?? 0) + 1);
       continue;
     }
@@ -214,8 +218,11 @@ export function characterWriter(paper: WrittenCharacters | undefined, startsBloc
           else if (leads && !/[\s\d]/.test(markdown[readTo])) leads = false;
         }
         const before = leads ? markdown.slice(start, at).trim() : 'x';
-        const line = !leads ? '' : before + character + /^[^\n\v]*/.exec(markdown.slice(at + written.length))![0].replace(/\\([*_`[\]])/g, '$1');
-        if (/^\d*$/.test(before) && (TABLE_RULE.test(line) ? start > 0 && cellsOn(line) === cellsOn(/[^\n\v]*$/.exec(markdown.slice(0, start - 1))![0]) : !isInSpan(at) && !beginsNone(at) && startsBlock(line, start > 0))) continue;
+        let line = !leads ? '' : before + character + /^[^\n\v]*/.exec(markdown.slice(at + written.length))![0].replace(known ? /\\([*_`[\]${}=~\-+#<>.)@|:&])/g : /\\([*_`[\]])/g, (escaped, other: string) => '*_`[]'.includes(other) || !papers.has(other) ? other : escaped);
+        if (known && line.includes('&')) line = line.replace(/&(?:lt|gt);/g, decodeHTML);
+        // One of = alone is a heading's underline only after a line end, where
+        // it goes on the line before then (see withLineEnds in converter.ts)
+        if (/^\d*$/.test(before) && (TABLE_RULE.test(line) && !/^[-+*][ \t]/.test(line) ? start > 0 && cellsOn(line) === cellsOn(/[^\n\v]*$/.exec(markdown.slice(0, start - 1))![0]) : !isInSpan(at) && !beginsNone(at) && !/^=+[ \t]*$/.test(line) && startsBlock(line, start > 0))) continue;
       }
       changes.push({ at, length: written.length + more.length, to, kind: !own && '*_'.includes(character) && standsAlone(markdown, at, character) ? 'alone' : character === ']' ? '[' : character });
     }

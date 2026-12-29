@@ -6,7 +6,9 @@ import { join } from 'path';
 import { convertDocx } from './converter';
 import { convertMdToDocx } from './md-to-docx';
 import type { EmbedResolver } from './embed-preprocess';
+import { fastestRunAsync, GROWTH_LIMIT, growthOverSixteenfoldAsync } from './test-timing';
 import { randomPaper } from '../test/random-paper';
+import { blocksOf, wordEdits, wordsShown } from '../test/word-edits';
 
 // A paper that goes to Word and comes back with nothing changed there is the
 // same file, to the last byte: Git shows no change. These compare the whole
@@ -103,7 +105,7 @@ describe('a paper that doesn\'t come back as it was yet', () => {
   it.each([
     ['a definition of a link to a data: URL', 'See [a][b].\n\n[b]: data:image/png;base64,AAAA'],
     ['the spaces before a cell\'s text in a grid table', '+-----+\n|  a  |\n+=====+\n| b   |\n+-----+'],
-    ['a link that goes nowhere in emphasis', 'See **[Smith]()**.'],
+    ['a link that goes nowhere in a tracked change', '{++[Smith]()++}'],
     ['a comment on no text, in some', 'a {#1>>c<<} b'],
     ['an equation of its own line in a heading', '# A $$x$$'],
     ['a \\ before the < of a URL in < and >', 'x \\<https://e.com>'],
@@ -216,6 +218,34 @@ describe('an edit in Word changes only what was edited', () => {
     expect(await back(await zip.generateAsync({ type: 'uint8array' }))).toBe(after);
   });
 
+  it.each([
+    ['an item right over the next', 'A.[^1]\n\n[^1]: A.\n\n    1. a\n    2. b\n', 'a', 'A.[^1]\n\n[^1]: A.\n\n    2. b\n'],
+    ['code right over text', 'x[^n]\n\n[^n]: Text:\n    ```r\n    a\n    ```\n    More.\n', 'a', 'x[^n]\n\n[^n]: Text:\n\n    More.\n'],
+  ])('%s deleted in a note', async (_name, before, text, after) => {
+    expect(await back(await edited(await toWord(before), xml => xml.replace(/<w:p[ >](?:(?!<\/w:p>).)*<\/w:p>/gs, paragraph => paragraph.includes('>' + text + '</w:t>') ? '' : paragraph), 'word/footnotes.xml'))).toBe(after);
+  });
+
+  it('keeps all of Word\'s text, whatever is edited in a random paper', async () => {
+    const lost: Array<{ paper: string; edit: string; words: string[] }> = [];
+    let n = 0;
+    // Import leaves out the bibliography, which export writes, with what's typed in it
+    const papers = fc.sample(randomPaper, { numRuns: 60, seed: 20_260 }).map(paper => paper.replace(/\[-?@[^\[\]]*\]/g, 'cited'));
+    for (const paper of papers) {
+      const zip = await JSZip.loadAsync(await toWord(paper)), xml = await zip.file('word/document.xml')!.async('string');
+      const start = xml.indexOf('<w:body>') + '<w:body>'.length, end = xml.lastIndexOf('<w:sectPr');
+      for (const [edit, blocks] of wordEdits(blocksOf(xml.slice(start, end)))) {
+        // Some of the thousands there are, of every kind and place
+        if (n++ % 17 !== 0) continue;
+        const now = xml.slice(0, start) + blocks.join('') + xml.slice(end);
+        zip.file('word/document.xml', now);
+        const again = await JSZip.loadAsync(await toWord(await back(await zip.generateAsync({ type: 'uint8array' })))), shown = wordsShown(await again.file('word/document.xml')!.async('string'));
+        const words = [...wordsShown(now)].filter(([word, times]) => (shown.get(word) ?? 0) < times).map(([word]) => word);
+        if (words.length > 0) lost.push({ paper, edit, words });
+      }
+    }
+    expect(lost).toEqual([]);
+  }, 120_000);
+
   // Its mark is then before what came after it, which it says nothing of
   it.each([
     ['text', 'a $\\dfrac{a}{b}$ b', 'a  b'],
@@ -278,6 +308,29 @@ describe('an edit in Word changes only what was edited', () => {
     ['the paragraph with a note\'s reference deleted', 'A[^n] b.\n\nGone[^m].\n\n[^n]: Note.\n[^m]: M.\n\nC.\n', remove(1), 'A[^n] b.\n\n[^n]: Note.\n\nC.\n'],
     ['the paragraph before a note\'s definition deleted', 'A[^n] b.\n\nGone.\n\n[^n]: Note.\n\nC.\n', remove(1), 'A[^n] b.\n\n[^n]: Note.\n\nC.\n'],
     ['the space between two reference links deleted', '[a] [b]\n\n[a]: /one\n[b]: /two\n', blocks => { blocks[0] = blocks[0].replace(/<w:r><w:t xml:space="preserve"> <\/w:t><\/w:r>/, ''); }, '[a][][b]\n\n[a]: /one\n[b]: /two\n'],
+    ['the text before a link that goes nowhere in bold deleted', '**See [Smith]() for more**\n', blocks => { blocks[0] = blocks[0].replace('See ', ''); }, '**[Smith]() for more**\n'],
+    ['the text before a reference link and a : deleted', 'See [Smith]: yes\n\n[Smith]: https://e.com\n', blocks => { blocks[0] = blocks[0].replace('See ', ''); }, '[Smith][]: yes\n\n[Smith]: https://e.com\n'],
+    ['the text before a note and a : deleted', 'See[^1]: yes\n\n[^1]: N.\n', blocks => { blocks[0] = blocks[0].replace('See', ''); }, '[^1]\\: yes\n\n[^1]: N.\n'],
+    ['the text before a line break of a tag deleted', 'a<br>\nb __c__\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t>a</w:t></w:r>', ''); }, '<br> b __c__\n'],
+    ['the paragraph between an HTML table and a heading deleted', '<table>\n<tr><td>x</td></tr>\n</table>\n\nMid.\n# H\nb\n', blocks => blocks.splice(1, 1), '<table>\n<tr><td>x</td></tr>\n</table>\n\n# H\nb\n'],
+    ['the paragraph between an HTML table and a comment deleted', '<table>\n<tr><td>x</td></tr>\n</table>\n\nMid.\n<!-- c -->\nText.\n', blocks => blocks.splice(1, 1), '<table>\n<tr><td>x</td></tr>\n</table>\n\n<!-- c -->\nText.\n'],
+    ['an empty item that stands for code joined to the paragraph before', 'Text:\n\n- ```\n  x\n  ```\n\nMore __b__.\n', blocks => { blocks[0] = blocks[0].replace('</w:p>', blocks[1].replace(START, '')); blocks.splice(1, 1); }, 'Text:\n\nMore __b__.\n'],
+    ['a paragraph added under a heading whose text is right under it', '# A\nb\n', blocks => { blocks.splice(1, 0, '<w:p>' + run('New.') + '</w:p>'); }, '# A\n\nNew.\n\nb\n'],
+    ['one added in an item under a heading there', '- a\n\n  ## A\n  b\n', addAfter(1, 'New.'), '- a\n\n  ## A\n\n  New.\n\n  b\n'],
+    ['text typed that starts with a | over an underline', 'a\n---\n\nb __c__\n', blocks => { blocks[0] = blocks[0].replace(START, start => start + run('| ')); }, '&#124; a\n---\n\nb __c__\n'],
+    ['the text before a line break of two spaces deleted', 'a  \nb __c__\n', blocks => { blocks[0] = blocks[0].replace('<w:r><w:t>a</w:t></w:r>', ''); }, '\\\nb __c__\n'],
+    ['the plain text of a link that goes nowhere deleted', '[a **b**]() c\n', blocks => { blocks[0] = blocks[0].replace(run('a '), ''); }, '[**b**]() c\n'],
+    ['a quote added after one in a style', '<!-- style: note -->\n> b\n<!-- /style -->\n\nEnd.\n', addAfter(1, 'New.'), '<!-- style: note -->\n> b\n\n<!-- /style -->\n\n> New.\n\nEnd.\n'],
+    ['the text of a list\'s last item under text deleted', 'One.\n* Note\n', blocks => { blocks[1] = blocks[1].replace(/<w:r><w:t>Note<\/w:t><\/w:r>/, ''); }, 'One.\n\n*\n'],
+    ['text typed after a label at a paragraph\'s end', 'end {#sec-a}\n', blocks => { blocks[0] = blocks[0].replace(/<\/w:p>$/, run(': more') + '</w:p>'); }, 'end{#sec-a}: more\n'],
+    ['the first paragraph of a quote after an alert deleted', '> [!NOTE]\n> a:\n>\n\n> 1. b\n> 1. c\n', blocks => blocks.splice(blocks.findIndex(block => block.includes('>b<')), 1), '> [!NOTE]\n> a:\n>\n\n> 1. c\n'],
+    ['the paragraph between two lists deleted, the second with code', '-   a\n\nMid.\n\n- ```\n  x\n  ```\n- b\n\nEnd.\n', remove(1), '-   a\n-   ```\n    x\n    ```\n-   b\n\nEnd.\n'],
+    ['the space between a citation and a link that goes nowhere deleted', 'a [@smith2020] [b]() c\n', blocks => { blocks[0] = blocks[0].replace(/(<\/w:r>)<w:r><w:t xml:space="preserve"> <\/w:t><\/w:r>/, '$1'); }, 'a [@smith2020]b c\n'],
+    ['a paragraph added after a quote\'s heading', '> # A\n> b\n', blocks => { blocks.splice(2, 0, blocks[2].replace(/<w:bookmark[^>]*>/g, '').replace('>b<', '>new<')); }, '> # A\n>\n> new\n>\n> b\n'],
+    ['the space between a reference link and another deleted', '[a] [b](/u)\n\n[a]: /one\n', blocks => { blocks[0] = blocks[0].replace(/<w:r><w:t xml:space="preserve"> <\/w:t><\/w:r>/, ''); }, '[a][][b](/u)\n\n[a]: /one\n'],
+    ['the space between one and a link that goes nowhere deleted', '[a] [b]()\n\n[a]: /one\n[b]: /two\n', blocks => { blocks[0] = blocks[0].replace(/<w:r><w:t xml:space="preserve"> <\/w:t><\/w:r>/, ''); }, '[a][][b]()\n\n[a]: /one\n[b]: /two\n'],
+    ['a fence typed at a paragraph\'s start', 'One __a__.\n\nTwo.\n', blocks => { blocks[1] = blocks[1].replace(START, start => start + run('~~~ ')); }, 'One __a__.\n\n\\~~~ Two.\n'],
+    ['a cell of a row with no outer | that now starts as a quote does', 'a|b\n-|-\nc|d\n', rows(own => { own[1] = own[1].replace('<w:t>c</w:t>', '<w:t>&gt; 0.05</w:t>'); }), 'a|b\n-|-\n|> 0.05|d\n'],
     ['the first cell of a row with no outer | emptied', 'a|b\n-|-\nc|d\n', rows(own => { own[1] = own[1].replace(/<w:r><w:t>c<\/w:t><\/w:r>/, ''); }), 'a|b\n-|-\n||d\n'],
     ['the last cell of a header with no outer | emptied', 'a|b\n-|-\nc|d\n', rows(own => { own[0] = own[0].replace(/<w:t>b<\/w:t>/, ''); }), 'a||\n-|-\nc|d\n'],
     ['the end of a link that goes nowhere deleted', 'See [Ann *Smith*]() for more.\n', blocks => { blocks[0] = blocks[0].replace(/<w:r><w:rPr><w:i\/><\/w:rPr>.*(?=<\/w:p>)/s, ''); }, 'See Ann\n'],
@@ -286,6 +339,9 @@ describe('an edit in Word changes only what was edited', () => {
     ['the first item of one with some deleted', '- a\n- b\n\n- c\n- d\n', remove(0), '- b\n\n- c\n- d\n'],
     ['an item added to one with some', '- a\n- b\n\n- c\n- d\n', addAfter(0, 'new'), '- a\n- new\n- b\n\n- c\n- d\n'],
     ['a row added to an HTML table', '<table>\n  <tr><td>a</td></tr>\n  <tr><td>b</td></tr>\n</table>\n', rows(own => own.splice(1, 0, copyOf(own[0], 'new'))), '<table>\n  <tr><td>a</td></tr>\n  <tr><td>new</td></tr>\n  <tr><td>b</td></tr>\n</table>\n'],
+    ['a cell of an HTML table emptied', '<table>\n  <tr>\n    <td>\n      a\n    </td>\n    <td>\n      b\n    </td>\n  </tr>\n</table>\n', rows(own => { own[0] = own[0].replace(/<w:r><w:t>a<\/w:t><\/w:r>/, ''); }), '<table>\n  <tr>\n    <td></td>\n    <td>\n      b\n    </td>\n  </tr>\n</table>\n'],
+    ['the header of an HTML table deleted', '<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>\n', rows(own => own.splice(0, 1)), '<table><tbody><tr><td>A</td></tr></tbody></table>\n'],
+    ['the last row of an HTML table\'s body deleted', '<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>\n', rows(own => own.splice(1, 1)), '<table><thead><tr><th>H</th></tr></thead></table>\n'],
     ['the first row under an HTML table\'s header deleted', '<table>\n<thead>\n<tr><th>h</th></tr>\n</thead>\n<tbody>\n  <tr class="x"><td>a</td></tr>\n  <tr><td>b</td></tr>\n</tbody>\n</table>\n', rows(own => own.splice(1, 1)), '<table>\n<thead>\n<tr><th>h</th></tr>\n</thead>\n<tbody>\n  <tr><td>b</td></tr>\n</tbody>\n</table>\n'],
     ['the paper\'s first paragraph, with its note, deleted', 'A[^1].\n\n[^1]: One.\n\nC.\n', remove(0), 'C.\n'],
     ['a quote swapped with text', 'One.\n\n>a\n>b\n\nTwo.\n', blocks => { blocks.splice(4, 0, ...blocks.splice(0, 1)); }, '>a\n>b\n\nOne.\n\nTwo.\n'],
@@ -382,5 +438,16 @@ describe('how a Word file says a paper is laid out', () => {
     // 8 times as long takes some 8 times as long, and 64 if it's quadratic
     const [first, second] = [await time(60), await time(480)];
     expect(second).toBeLessThan(first * 24 + 200);
+  }, 60_000);
+
+  it.each<[string, (n: number) => string]>([
+    ['code and line breaks', n => '`a`<br> '.repeat(n) + 'end'],
+    ['links', n => '[a] **https://e.com** [b]() [c][] '.repeat(n) + '\n\n[a]: /x\n[c]: /y\n'],
+  ])('is written and read in time in line with the length of a paragraph of %s', async (_name, of) => {
+    expect(await growthOverSixteenfoldAsync(n => fastestRunAsync(() => toWord(of(n))), 200)).toBeLessThan(GROWTH_LIMIT);
+    expect(await growthOverSixteenfoldAsync(async n => {
+      const docx = await toWord(of(n));
+      return fastestRunAsync(() => back(docx));
+    }, 200)).toBeLessThan(GROWTH_LIMIT);
   }, 60_000);
 });

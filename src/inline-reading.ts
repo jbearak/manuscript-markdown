@@ -1,7 +1,6 @@
 // What export reads a paragraph's Markdown as, to compare two ways to write
 // it. It holds what the paper says, not how it's written: \* reads as * does
 // where that starts no emphasis, and {++a++}{++b++} as {++ab++}.
-import { normalizeReference } from './markdown/text';
 import type { Token } from './markdown';
 import { citationTextParser, HTML_FORMAT_OPENER_RE, HTML_FORMAT_TAG_RE } from './md-to-docx-parse';
 import { PAGE_BREAK } from './inline-syntax';
@@ -32,9 +31,6 @@ export function readWithDefinitions(labels: Iterable<string>, noteLabels?: Reado
   if (!known) REFERENCES.set(labels, references);
   hasReferences = !labels[Symbol.iterator]().next().done;
 }
-
-/** Whether the paper has a definition of links by `label` */
-export const isReference = (label: string): boolean => Object.hasOwn(references, normalizeReference(label));
 
 /** `tokens` with each highlight in braces that has no comment on it, as
  *  {==a==}, as one without, ==a==, which says the same */
@@ -132,7 +128,7 @@ export function inlineReading(markdown: string): { read: string; isVerbatim: (te
       }
       const own = { ...Object.fromEntries(Object.entries(token).filter(([name]) => !NOT_READ.has(name))), type, content };
       // A tag Word has as text, and a citation with a cross-reference in it
-      const isText = type === 'html_inline' && /^<\/?[a-z]/i.test(content) && !/^<br\b/i.test(content)
+      const isText = type === 'html_inline' && /^<\/?[a-z]/i.test(content) && !/^<(?:br|img)\b/i.test(content)
         || type === 'cross_reference' && (token as Token & { crossRef?: { form: string } }).crossRef?.form === 'literal'
         // And a shortcode that isn't read, which shows as typed, but a page
         // break alone, which can be one on a line of its own

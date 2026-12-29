@@ -4,7 +4,8 @@
 // the emphasis of a link's text in its brackets, so until that's as the paper
 // has it, such a link says where it goes on its own, with characters no XML
 // holds, so none of Word's, that say what it was.
-import { inlineReading, isReference } from './inline-reading';
+import { inlineReading } from './inline-reading';
+import { isCitationLabel } from './link-definitions';
 import { normalizeReference } from './markdown/text';
 
 /** Whether what's after a link's text, `tail`, leaves the text to name its
@@ -31,16 +32,25 @@ export const withReferencesByText = (markdown: string): string => markdown.inclu
     const names = normalizeReference(text) === normalizeReference(label), own = '[' + text + ']';
     if (names && named.length > 1) return own + '[]';
     const after = whole.slice(at + link.length, at + link.length + 1000);
-    // Where the brackets after it would name its definition, as where
-    // someone deletes in Word the space between two
-    const next = names && after[0] === '[' ? /^\[((?:[^[\]\\]|\\[^])+)\]/.exec(after)?.[1] : undefined;
-    if (next !== undefined && isReference(next)) return own + '[]';
+    // Brackets right after it would name its definition, as where someone
+    // deletes in Word the space between two
+    if (names && (after[0] === '[' || after.startsWith(NOWHERE_START))) return own + '[]';
     // Not where it would go to what's in parentheses after it
     return own + (names && !opensTarget(after) ? '' : '[' + label + ']');
   }).replaceAll(NAMED, '')
   : markdown;
+const DEFINES = /^(\[(?!\^|\s*\])(?:[^[\]\\]|\\[^])+\]):[ \t]*[\n\v]?[ \t]*(?:<[^<>\n\v]*>|(?!<)\S+)(?:[ \t]*[\n\v]?[ \t]*(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*(?:[\n\v]|$)/;
+/** A paragraph's text whose start, a link with its text for its label or a
+ *  note's reference, and the : after it would define one, as where someone
+ *  deletes in Word what was before it, so that it doesn't */
+export const notDefinition = (markdown: string): string => markdown[0] !== '[' ? markdown
+  : markdown.replace(/^(\[\^[^\]\s]+\]):/, '$1\\:').replace(DEFINES, (whole, link: string) => isCitationLabel(link.slice(1, -1)) ? whole : link + '[]' + whole.slice(link.length));
 const opensTarget = (after: string): boolean => LINK_TARGET.test(after);
 const LINK_TARGET = /^\([ \t]*\n?[ \t]*(?:<[^<>\n]*>|(?:[^\s()<>\\]|\\[^]|\([^\s()]*\))*)(?:[ \t\n]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*\n?[ \t]*\)/;
+
+/** What the placeholder of the [ of a link that goes nowhere starts with, and
+ *  no other, while import writes (see strayItems in converter.ts) */
+export const NOWHERE_START = '{\uE209';
 
 /** What export notes for the target of a link that's its address alone,
  *  where import would write one with brackets */

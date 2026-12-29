@@ -44,7 +44,7 @@ import { diagramFigure, withFigureOptions } from './mermaid/cell-options';
 import { diagramSource, fenceMarkdown } from './mermaid/source';
 import { applyFontOverridesToTemplate, blocksAsRead, citationEndInText, commentsEnd, figureImageRun, compareNoteLabels, countsForIndent, customStyleId, directiveRest, endsParagraph, exportReads, extractFootnoteDefinitions, holdsDirective, htmlBlocksIn, imageLabelEnd, imageSourceText, isLineBreakBlock, itemDropsComment, linkifiedColons, linkifiedText, linkifyMatches, outsideComments, parseMd, readsAsParagraph, readsCommentsInline, resolveFontOverrides, showsAsText, startsHtmlBlock, TABLE_FONT_SLOTS, tableTextDefaultFont, THEME_MINOR_FONT, withoutSpaceOutsideComments, type MdRun } from './md-to-docx';
 import { type HtmlLayout, layOutHtmlTable } from './html-table-layout';
-import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
+import { writtenLabels, AFTER_TEXT, noteDefinitionsIn, ITEM_SPACE, inPipeCell, isRowMark, alertLineOf, besideCommentTexts, type BlockLayout, type FenceEvent, fencesMeanAlike, fencesOn, cellAsWritten, columnOf, commentsPlacedOn, edgeOfMark, type Emphasis, EMPHASES, emphasisOfMark, type DocumentLayout, type Fence, fencedCode, isCellMark, isLayoutMark, FORMATS, isStrayMark, isWrittenMark, nowhereEnd, LAYOUT_PROPERTY, layOutDirectives, layOutPipeTable, isChangeMark, layoutOfMark, definitionLabels, linkDefinitionsIn, notePlacedOn, partsOf, readDocumentLayout, replyGaps, replyGapsAsImported, paragraphWriter, textWriter, withBareChanges, withShortcodes, withSpacesPastEdge, writtenOfMark } from './block-layout';
 import { cellsOn, characterWriter, holdsLoneFence } from './written-characters';
 import { criticSpansIn, inlineReading, readWithDefinitions } from './inline-reading';
 import { BARE_TARGET, bareTarget, linkTailAsWritten, namesByText, referenceByText, withBareLinks } from './link-forms';
@@ -3794,15 +3794,51 @@ export function adjoins(before: BlockKind | undefined, kind: BlockKind): boolean
   return kind !== 'numbered' || before === 'item' || before === 'numbered';
 }
 
+/** Whether a line end after `line`, a paragraph's first, would make it raw HTML */
+const isTagAlone = (line: string): boolean => line[0] === '<' && line.length < 200 && /^<br[ \t]*\/?>[ \t]*$/i.test(line);
+
+/** Whether a paragraph's text on the line after `line`, the last of a block,
+ *  isn't more of it: a heading or its underline, a rule, a fence or a comment */
+const endsBlock = (line: string): boolean => /^(?:$|#{1,6}(?:[ \t]|$)|(?:=+|-+)[ \t]*$|([-*_])[ \t]*(?:\1[ \t]*){2,}$|[`~]{3})|--!?>[ \t]*$/.test(line.replace(CONTAINER_PREFIX, ''));
+
+/** Whether the CriticMarkup that `at` is in is a change, whose blank line ends
+ *  a paragraph, as a line end right after its opener does */
+const OPENS_SPAN = /\{(?:\+\+|--|~~|==)$/;
+const startsInChange = (markdown: string, at: number): boolean => ['{++', '{--', '{~~'].some(opener => markdown.lastIndexOf(opener, at) > markdown.lastIndexOf('{==', at));
+
+/** `text` with no | at the start of its last line, which would be a table's
+ *  over an underline of dashes, as `after` can have */
+const overUnderline = (text: string, after: string): string => /^\n[ \t>]*-/.test(after) ? text.replace(/(^|\n)([ \t>]*)\|(?=[^|\n]*\|?[ \t]*$)/, '$1$2&#124;') : text;
+
+/** Whether `text`, a note's part, can go on the line after the part `before`,
+ *  of `parts` from the note's start, with `above` between, which has no blank
+ *  line first, and not be more of its text */
+function startsUnder(text: string, above: string, parts: readonly string[]): boolean {
+  const before = parts[parts.length - 1], [line] = (above + text).split('\n', 1);
+  if (!line.trim() || endsBlock(lastLine([before.trimEnd()]))) return true;
+  // The part it's in the item of, where it's in one, or it
+  let last = parts.length - 1;
+  while (last > 0 && !/^\S/.test(parts[last])) last--;
+  const inItem = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(parts[last]);
+  // Under code that's only indented
+  if (!inItem && /^(?: {4}|\t)/.test(before)) return true;
+  // Or a quote, whose lines all have their >
+  const under = line.replace(/^[ \t>]+/, '');
+  if (/^[ \t]*>/.test(lastLine([before]))) return !/^[ \t]*>/.test(line) || interruptsParagraph(under);
+  if (/^[ \t]*(?:=+|-+)[ \t]*$/.test(line)) return false;
+  // And an item of a list goes on one before it, and what's in its items
+  return interruptsParagraph(line) || /^[ \t]*[`~]{3}/.test(line) || inItem && /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(line);
+}
+
 /** withLineEnds for the text of a paragraph up to a display equation it goes
  *  on in, `beforeEquation`, or on from one, `afterEquation`, whose line ends
  *  are those of the paragraph's `joins` after the ones `used` */
-function withLineEndsAroundEquations(markdown: string, prefix: string, joins: string[] | undefined, used: { count: number }, afterEquation: boolean, beforeEquation: boolean, startsWithSpace: boolean): string {
+function withLineEndsAroundEquations(markdown: string, prefix: string, joins: string[] | undefined, used: { count: number }, afterEquation: boolean, beforeEquation: boolean, startsWithSpace: boolean, goesOn = false): string {
   // A space the paper has after the fence (`startsWithSpace`), which import
   // writes as a reference where the text starts a line
   if (afterEquation && paperKnown && startsWithSpace) markdown = markdown.replace(/^&#32;/, ' ');
   if (joins && (afterEquation || beforeEquation)) joins = joins.slice(used.count, used.count += lineEndsIn(markdown).length);
-  return withLineEnds(markdown, prefix, joins, afterEquation, beforeEquation);
+  return withLineEnds(markdown, prefix, joins, afterEquation, beforeEquation, goesOn);
 }
 
 /** The line ends of a paragraph's text and its line breaks, each of whose
@@ -3816,12 +3852,15 @@ const lineEndsIn = (markdown: string): RegExpExecArray[] => [...markdown.matchAl
  *  can start one with what the line didn't, or where a line would be blank.
  *  `joins` are the line ends the source had (see BlockLayout), where the
  *  paragraph has as many. It can start with one `afterEquation`, a display
- *  equation's closing fence, and end with one `beforeEquation`. */
-function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterEquation = false, beforeEquation = false): string {
+ *  equation's closing fence, and end with one `beforeEquation`. Right after
+ *  the opener of a change that `goesOn` from the paragraph before, or opens
+ *  above this one, a line end is another blank line of it. */
+function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterEquation = false, beforeEquation = false, goesOn = false): string {
   // In CriticMarkup, whose lines export reads as one, none starts a block,
   // and a fence that ends the paragraph opens no equation, nor does a LaTeX
   // environment beside a fence that doesn't
   const isInSpan = paperKnown ? criticSpansIn(markdown) : () => false;
+  const opensSpan = (before: string, starts: boolean) => OPENS_SPAN.test(before) && !(goesOn && starts);
   const opensNoEquation = (line: string, isLast: boolean) => paperKnown && (isLast && !beforeEquation && line.trimEnd() === MATH_FENCE || line.startsWith('\\begin{') && holdsLoneFence(markdown));
   if (ownJoins) {
     let joins = ownJoins;
@@ -3881,7 +3920,8 @@ function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterE
         // Nor two spaces before a line end, as a word deleted in Word leaves
         const breaks = !hard && / {2}\n/.test((markdown.slice(Math.max(at, start - 2), start) || out.slice(-1)).replaceAll(SOFT_LINE_END, ' ') + joined[k]);
         // Raw HTML's line end is no line break, though Word has it as one
-        const fits = !breaks && (hard === isHard || hard && /[^\\]>$/.test(markdown.slice(start - 2, start)) && line[0] === '<') && (/^[^ \t\r\n]/.test(line) || beforeEquation && k === ends.length - 1 && !line || !line && isInSpan(start)) && (start > 0 ? hard && joined[k][0] === '\\' || !/[ \r\n]/.test(markdown[start - 1]) || at === start && out.endsWith('>') : afterEquation || hard) && (isInSpan(start) || opensNoEquation(line, k === ends.length - 1) || !(indent < prefix.length ? endsItemBefore(line, above) : indent < prefix.length + 4 && interruptsParagraph(line, above)));
+        // Right after a change's opener it would end a paragraph
+        const fits = !breaks && !opensSpan(markdown.slice(Math.max(0, start - 3), start), start === 3) && !(out.length < 200 && isTagAlone(out + markdown.slice(at, start))) && (hard === isHard || hard && /[^\\]>$/.test(markdown.slice(start - 2, start)) && line[0] === '<') && (/^[^ \t\r\n]/.test(line) || beforeEquation && k === ends.length - 1 && !line || !line && isInSpan(start) && !startsInChange(markdown, start)) && (hard && joined[k][0] === '\\' || (start > 0 ? !/[ \r\n]/.test(markdown[start - 1]) && !(markdown[start - 1] === SOFT_LINE_END && !(isInSpan(start) && !startsInChange(markdown, start))) || at === start && out.endsWith('>') : afterEquation)) && (isInSpan(start) || opensNoEquation(line, k === ends.length - 1) || !(indent < prefix.length ? endsItemBefore(line, above) : indent < prefix.length + 4 && interruptsParagraph(line, above)));
         out += markdown.slice(at, start) + (fits ? joined[k] : hard ? '\\\n' + markdown.slice(after, next) : SOFT_LINE_END);
         at = next;
       });
@@ -3900,7 +3940,7 @@ function withLineEnds(markdown: string, prefix = '', ownJoins?: string[], afterE
     let slashes = 0;
     while (lines[k - 1][lines[k - 1].length - 1 - slashes] === '\\') slashes++;
     const isText = paperKnown ? /^[^ \t\r\n]/ : /^\S/;
-    const ends = (isText.test(line) || !line && isInOwnSpan(at)) && (/^[^ \r\n]/.test(lines[k - 1].slice(-1)) || !lines[k - 1] && (afterEquation && k === 1 || isInOwnSpan(at))) && slashes % 2 === 0 && (isInOwnSpan(at) || opensNoEquation(line, k === lines.length - 1) || !interruptsParagraph(line, () => lines[k - 1].slice(lines[k - 1].lastIndexOf('\n') + 1)));
+    const ends = !(paperKnown && (k === 1 && isTagAlone(lines[0]) || opensSpan(lines[k - 1].slice(-3), k === 1 && lines[0].length === 3))) && (isText.test(line) || !line && isInOwnSpan(at) && !startsInChange(markdown, at)) && (/^[^ \r\n]/.test(lines[k - 1].slice(-1)) || !lines[k - 1] && (afterEquation && k === 1 || isInOwnSpan(at) && !startsInChange(markdown, at))) && slashes % 2 === 0 && (isInOwnSpan(at) || opensNoEquation(line, k === lines.length - 1) || !interruptsParagraph(line, () => lines[k - 1].slice(lines[k - 1].lastIndexOf('\n') + 1)));
     out += (ends ? '\n' + prefix : ' ') + lines[k];
   }
   return out;
@@ -7099,7 +7139,7 @@ export function breaksParagraph(line: string): boolean {
  *  as a line that starts with a year does, or one with no text, a tag that
  *  starts no block, and a |, which starts a table only with dashes under it,
  *  as many as the cells of the line before, `above`, where that's known */
-function interruptsParagraph(line: string, above?: () => string): boolean {
+export function interruptsParagraph(line: string, above?: () => string): boolean {
   if (!breaksParagraph(line)) return false;
   const text = line.trimStart();
   if (/^(?:\d{1,9}[.)]|[-+*])(?:[ \t]|$)/.test(text) && !/^(?:-+|\*{2,})[ \t]*$/.test(text)) return /^(?:0{0,8}1[.)]|[-+*])[ \t]+\S/.test(text);
@@ -12141,7 +12181,11 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
     if (payload) while (end < content.length && content[end].type === 'text' && (content[end] as TextItem).value === payload) end++;
     const group = content.slice(start, end) as TextItem[];
     const warned = warnings.length;
-    const replaced = payload && (payload.stray ? hasOtherEnd(content, start, layouts) ? strayItems(group[0], writtenOfMark(payload.src, layouts), written, content[start - 1], content[end]) : [] : valueItems(group, payload, warnings, written));
+    const other = payload?.stray ? otherEndOf(content, start, layouts) : undefined;
+    // Nor one right after a citation, which would be the text of a link then
+    const goesNowhere = other !== undefined && other !== start, linkStart = goesNowhere ? Math.min(start, other) : start;
+    const replaced = payload && (!payload.stray ? valueItems(group, payload, warnings, written) : other === undefined || goesNowhere && content[linkStart - 1]?.type === 'citation' ? []
+      : strayItems(group[0], writtenOfMark(payload.src, layouts), written, content[start - 1], content[end], goesNowhere ? formattingAround(content, linkStart, Math.max(start, other), layouts) : undefined));
     if (!replaced && item.type === 'text' && item.value && item.value !== PAGE_BREAK_ALONE && warnings.length === warned) asText?.add(item.value);
     if (replaced && !resolved) resolved = content.slice(0, start);
     if (replaced) {
@@ -12160,32 +12204,53 @@ function resolveValueFields(content: ContentItem[], warnings: string[], written:
 /** Whether the mark at `index`, where it's of an end of a link that goes
  *  nowhere, has the other end's in its paragraph, as text deleted in Word
  *  can take one of the two along */
-function hasOtherEnd(content: readonly ContentItem[], index: number, layouts: DocumentLayout | undefined): boolean {
-  const endAt = (item: ContentItem) => item.type === 'text' && item.value?.stray ? nowhereEnd(partsOf<[string, string, string]>(writtenOfMark(item.value.src, layouts), 'sss')?.[1] ?? '') : undefined;
+function otherEndOf(content: readonly ContentItem[], index: number, layouts: DocumentLayout | undefined): number | undefined {
+  const endAt = (item: ContentItem) => item.type === 'text' && item.value?.stray ? nowhereEnd(strayParts(item.value.src, layouts)?.[1] ?? '') : undefined;
   const own = endAt(content[index]);
-  if (!own) return true;
+  if (!own) return index;
   const step = own === 'start' ? 1 : -1;
   for (let k = index + step; content[k] && content[k].type !== 'para' && content[k].type !== 'table'; k += step) {
     const other = endAt(content[k]);
-    if (other) return other !== own;
+    if (other) return other !== own ? k : undefined;
   }
-  return false;
+  return undefined;
+}
+const strayParts = (mark: string, layouts: DocumentLayout | undefined) => partsOf<[string, string, string, number?, number?]>(writtenOfMark(mark, layouts), 'sss?nn');
+/** The formatting a link that goes nowhere is in, by the text beside each of
+ *  its ends, `start` and `end`: what that's in, but for what only it is */
+function formattingAround(content: readonly ContentItem[], start: number, end: number, layouts: DocumentLayout | undefined): RunFormatting | undefined {
+  const at = (mark: number, beside: ContentItem | undefined): RunFormatting | undefined => {
+    const [, , , inside = 0, around] = strayParts((content[mark] as TextItem).value!.src, layouts)!, text = beside?.type === 'text' && !beside.value?.stray ? beside.formatting : undefined;
+    if (!text && around === undefined) return undefined;
+    const own = { ...(text ?? (content[mark] as TextItem).formatting), code: false };
+    FORMATS.forEach((format, k) => { own[format] = text ? own[format] && !(inside & 1 << k) : !!(around! & 1 << k); });
+    return own;
+  };
+  const first = at(start, content[start + 1]), last = at(end, content[end - 1]);
+  if (!first || !last) return first ?? last;
+  FORMATS.forEach(format => { first[format] &&= last[format]; });
+  if (!first.highlight) delete first.highlightColor;
+  return first;
 }
 
 /** The items for what only the paper has, `stray`, at the mark `item` is of
  *  (see strayMarkName): a placeholder, as a value's, and the spaces beside it */
-function strayItems(item: TextItem, stray: string | undefined, written: Map<string, { src: string; shown: string }>, last: ContentItem | undefined, next: ContentItem | undefined): TextItem[] {
-  const [before, src, after] = partsOf<[string, string, string]>(stray, 'sss') ?? ['', '', ''];
-  if (!/^\{[#/][\x21-\x7A|]+\}$/.test(src) && !nowhereEnd(src)) return [];
+function strayItems(item: TextItem, stray: string | undefined, written: Map<string, { src: string; shown: string }>, last: ContentItem | undefined, next: ContentItem | undefined, around: RunFormatting | undefined): TextItem[] {
+  const [before, src, after] = partsOf<[string, string, string, number?, number?]>(stray, 'sss?nn') ?? ['', '', ''], end = nowhereEnd(src);
+  if (!/^\{[#/][\x21-\x7A|]+\}$/.test(src) && !end) return [];
   const plain = { ...item };
   delete plain.value;
-  // In what the text on both its sides is in
-  if (last?.type === 'text' && next?.type === 'text' && formattingEquals(last.formatting, next.formatting) && !last.formatting.code) plain.formatting = last.formatting;
+  // In what the text on both its sides is in, or a link that goes nowhere is
+  if (end) {
+    if (around) plain.formatting = around;
+  } else if (last?.type === 'text' && next?.type === 'text' && formattingEquals(last.formatting, next.formatting) && !last.formatting.code) plain.formatting = last.formatting;
   let placeholder: string;
   // Of a shortcode's length at least, as it's the document's own text only by chance
-  do placeholder = valuePlaceholder(src[0] === '{' ? src : '{' + 'x'.repeat(16) + '}', valuePlaceholderKey()); while (written.has(placeholder));
+  do placeholder = valuePlaceholder(src[0] === '{' ? src : '{' + (src === '[' ? '\t' : '') + 'x'.repeat(16) + '}', valuePlaceholderKey()); while (written.has(placeholder));
   written.set(placeholder, { src, shown: '' });
-  return [before, placeholder, after].flatMap(text => text ? [{ ...plain, text }] : []);
+  // Spaces that would now show, as beside text typed after a label at a paragraph's end, go
+  const showsSpace = (beside: ContentItem | undefined, edge: RegExp) => beside !== undefined && beside.type !== 'para' && !(beside.type === 'text' && (beside.value?.stray || edge.test(beside.text)));
+  return [showsSpace(next, /^(?:\s|\\\n)/) ? '' : before, placeholder, showsSpace(last, /\s$/) ? '' : after].flatMap(text => text ? [{ ...plain, text }] : []);
 }
 
 /** The items a value's field's result, `group`, stands for (see
@@ -20825,7 +20890,8 @@ function buildMarkdownOnce(
   function listContinuationIndent(list: ListContinuation): string {
     const useTab = options?.listIndent === 'tab';
     if (useTab) {
-      return '\t'.repeat(list.level + 1);
+      const text = listMarks[list.level]?.text ?? 0, column = 4 * (list.level + 1);
+      return paperKnown && text && (column < text || column > text + 3) ? ' '.repeat(text) : '\t'.repeat(list.level + 1);
     }
     if (listMarkerWidths.length > list.level) return ' '.repeat(listItemIndent(list.level + 1));
     // Before the render loop reaches the item, as for a tracked break
@@ -20939,7 +21005,9 @@ function buildMarkdownOnce(
   // What the last block written is, for one laid out on the line after it.
   // The first paragraph's text has no para item before it.
   let blockBefore: BlockKind | undefined = mergedContent[0] && !isStructuralBoundaryItem(mergedContent[0]) ? 'text' : undefined;
-  let holdsOpener = true;
+  let holdsOpener = true, wasInItem = false;
+  // Where in the output each table in HTML is, which goes on until a blank line
+  const htmlTables: number[] = [];
   // Whether a section starts or ends right before, and how far from Word's
   // the numbers of the list's items since are
   let atSectionEdge = false;
@@ -21007,7 +21075,12 @@ function buildMarkdownOnce(
     openSection = sectionAfter(alike ? own : events, openSection);
     if (!alike) {
       // One the paper has open where Word has none, which no fence closed
-      if (openStyle && openStyle !== now && events.every(event => !('style' in event))) output.splice(from, 0, '\n\n<!-- /style -->');
+      if (openStyle && openStyle !== now && events.every(event => !('style' in event))) {
+        // Nor in the quote before, whose > lines go on to the next in it
+        let quote = from;
+        while (quote > 0 && !/[^\s>]/.test(output[quote - 1])) quote--;
+        output.splice(quote, from - quote, '\n\n<!-- /style -->', quote < from ? '\n\n' : '');
+      }
       openStyle = now;
       return false;
     }
@@ -21020,9 +21093,22 @@ function buildMarkdownOnce(
     laidOutAt = output.length;
     return true;
   };
+  /** Whether the underline after the text of an item or a quote is in it,
+   *  where it now is */
+  const underlineInPlace = (): boolean => {
+    const at = afterText.indexOf('\n'), under = afterText.slice(at + 1);
+    if (at === -1 || !currentPara || currentPara.headingLevel) return true;
+    if (currentPara.blockquoteLevel) return under.split('>').length - 1 === currentPara.blockquoteLevel && quotesInPlace(under, currentPara);
+    const level = (currentPara.listMeta ?? currentPara.listContinuation)?.level, text = level === undefined ? 0 : listMarks[level]?.text ?? 0, column = columnOf(/^[ \t]*/.exec(under)![0]);
+    return column >= text && column < text + 4;
+  };
+  const pushAfterText = () => {
+    output[output.length - 1] = overUnderline(output[output.length - 1], afterText);
+    output.push(afterText);
+  };
   /** Whether the paragraph's text ends where what the paper has after it can
    *  go, which a heading's #s can't on another line, as after an equation */
-  const takesAfterText = (): boolean => !output[output.length - 1]?.endsWith('\n')
+  const takesAfterText = (): boolean => !output[output.length - 1]?.endsWith('\n') && underlineInPlace()
     && (headingUnderlined || !afterText.includes('#') || afterText.includes('<!--') || /^(?:[ \t>]|(?:[-*+]|\d+[.)])[ \t])*(?:\{(?:\+\+|--))?#/.test(lastLine(output)));
   /** Whether the > in `prefix`, what a line starts with, is in the list item
    *  the quote `item` is in, or in none, and not past what would be code */
@@ -21039,16 +21125,37 @@ function buildMarkdownOnce(
     if (own.fence?.open === null) return columnOf(own.fence.indent ?? '') >= listMarks[0].text ? { ...own, fence: undefined } : own;
     return own.first && columnOf(/^[ \t]*/.exec(own.first)![0]) >= listMarks[0].text ? { ...own, first: own.first.trimStart() } : own;
   };
+  /** Whether a block of `kind` can go right after the last, as `above`, what
+   *  the paper has between the two, may have no blank line first, and that
+   *  one can be another now, or have more text typed in Word */
+  const standsUnder = (kind: BlockKind, above: string, before = blockBefore): boolean => {
+    const first = above.slice(0, above.indexOf('\n') + 1), isBlank = !/[^\s>]/.test(first);
+    if (isBlank && first) return true;
+    // Text, a heading by its underline, that underline and a definition
+    const isText = first ? /^[ \t>]*(?:\[|(?:=+|-+)[ \t]*$)/.test(first.trimEnd()) : kind === 'text' || kind === 'heading' && !!layout?.after?.includes('\n') || kind === 'rule' && /^[ \t]*-+[ \t]*$/.test(layout?.first ?? '---') || kind === 'numbered' && before !== 'item' && before !== 'numbered';
+    let end = output.length - 1;
+    while (end >= 0 && !/[^\s>]/.test(output[end])) end--;
+    // Not under a quote, whose lines all have their >, nor HTML that ends text
+    const next = mergedContent[i + 1], block = mergedContent[i];
+    if (isText) return before === 'code' || before === 'quote' || !first && block.type === 'para' && block.indentOverride !== undefined && !block.listContinuation || !first && next?.type === 'text' && next.text[0] === '<' && interruptsParagraph(next.text) || endsBlock(lastLine([output.slice(Math.max(0, end - 5), end + 1).join('').trimEnd()]));
+    return !!first || adjoins(before, kind) || layout?.under === before;
+  };
   const layOutAbove = (kind: BlockKind): void => {
     const above = layout?.above;
     if (layOutFences(above ?? undefined, kind === 'text' || kind === 'item' || kind === 'numbered') || above && fencesOn(above).length > 0) return;
     // Between two paragraphs of a quote
     const quoteBefore = quoteKind;
-    quoteKind = kind === 'quote' ? quoteKindOf(layout?.first) : undefined;
+    const own = layout?.fence && paragraphHasContent(mergedContent, i) ? 'code' : quoteKindOf(layout?.first);
+    // Whose last line is a rule's or an underline, where the paper has those after it
+    quoteKind = kind !== 'quote' ? undefined : layout?.below || layout?.after?.includes('\n') ? 'rule' : own;
     const goesOnQuote = endsInQuote || blockBefore === 'quote';
     endsInQuote = false;
+    // Nor in an alert, where Word has it in a quote of its own after one now
+    const block = mergedContent[i];
+    if (kind === 'quote' && goesOnQuote && !goesOnInQuote && block.type === 'para' && block.blockquoteLevel === lastBlockquoteLevel && (block.alertType ?? 'plain') !== lastBlockquoteAlertType
+      && above != null && !/(?:^|\n)[ \t]*\n/.test(above)) return;
     if (kind === 'quote' && goesOnQuote && typeof above === 'string' && !/[^\s>]/.test(above) && (goesOnInQuote || /^[ \t]*$/m.test(above.slice(0, -1)))) {
-      if (!above && !adjoins(quoteBefore, quoteKind!) && layout?.under !== 'quote') return;
+      if (!standsUnder(own, above, quoteBefore)) return;
       let past = '';
       while (output.length > 0 && !/[^\s>]/.test(output[output.length - 1])) past = output.pop() + past;
       if (output.length > 0) output[output.length - 1] = output[output.length - 1].replace(/\n[\s>]*$/, '');
@@ -21062,7 +21169,7 @@ function buildMarkdownOnce(
       else output.push(withNotePlaces(start));
       return;
     }
-    if (typeof above !== 'string' || output.every(part => !part) || !(above.includes('\n') || adjoins(blockBefore, kind) || layout?.under === blockBefore)) return;
+    if (typeof above !== 'string' || output.every(part => !part) || !standsUnder(kind, above)) return;
     while (output.length > 0 && !output[output.length - 1].replace(/\n+$/, '')) output.pop();
     if (output.length === 0) return;
     output[output.length - 1] = output[output.length - 1].replace(/\n+$/, '');
@@ -21213,6 +21320,11 @@ function buildMarkdownOnce(
   // in its quote, where a line without > after it would start a paragraph of
   // its own
   let quoteLinePrefix = '';
+  /** What writes the text of the paragraph being written, laid out as `own` */
+  const writerOf = (own: BlockLayout | undefined) => {
+    const write = textWriter(own, layouts?.emphasis, quoteLinePrefix ? startsBlockOnLine : currentPara?.listMeta ? startsBlockOutsideQuote : startsBlockInParagraph);
+    return !layouts || currentPara?.headingLevel || /^[ \t>]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?#{1,6}[ \t]*$/.test(lastLine(output)) || currentPara?.listMeta?.taskChecked !== undefined ? write : paragraphWriter(write);
+  };
   // Whether the paragraph is in a quote or list (see InlineRangeOpts)
   let paragraphNested = false;
   let paragraphHeading = false;
@@ -21388,7 +21500,7 @@ function buildMarkdownOnce(
 
   while (i < mergedContent.length) {
     if (afterText && isStructuralBoundaryItem(mergedContent[i])) {
-      if (takesAfterText()) output.push(afterText);
+      if (takesAfterText()) pushAfterText();
       afterText = '';
     }
     if (belowText && isStructuralBoundaryItem(mergedContent[i])) {
@@ -21816,9 +21928,10 @@ function buildMarkdownOnce(
       characters = undefined;
       // Not a heading's underline or closing #s, after text joined to it in Word
       afterText = layout?.after && (item.headingLevel || !layout.after.trim() || (item.listMeta || item.listContinuation || item.blockquoteLevel) && (layout.after.includes('\n') || /#[ \t]+$/.test(layout.first ?? ''))) && paragraphHasContent(mergedContent, i) ? layout.after : '';
-      belowText = layout?.below ?? '';
+      // Nor the rest of the code an item has in place of text, where it's in none now
+      belowText = layout?.hidden && !item.listMeta && !layout.hidden.includes('\n') ? '' : layout?.below ?? '';
       if (inlineStyle !== undefined) afterText += '<!-- /style -->';
-      const kind: BlockKind = item.headingLevel ? 'heading' : item.listMeta ? item.listMeta.type === 'ordered' && orderedItem?.number !== 1 ? 'numbered' : 'item'
+      const kind: BlockKind = item.headingLevel ? 'heading' : item.listMeta ? item.listMeta.type === 'ordered' && orderedItem?.number !== 1 || (isEmptyListItem(i) && !startsOnLine(i + 1) ? !layout?.hidden : /^[ \t]*\n/.test(layout?.hidden ?? '')) ? 'numbered' : 'item'
         : item.blockquoteLevel ? 'quote' : item.horizontalRule ? 'rule' : 'text';
       goesOnInQuote = item.blockquoteGroupIndex === undefined || item.blockquoteGroupIndex === lastBlockquoteGroupIndex;
       layOutAbove(kind);
@@ -21828,8 +21941,9 @@ function buildMarkdownOnce(
         laidOutAt = output.length;
       }
       // Whether a change can open at the end of the block before's last line
-      holdsOpener = blockBefore !== 'code' && blockBefore !== 'table' && blockBefore !== 'rule' && !/^[ \t>]*</.test(lastLine([output.slice(-6).join('').trimEnd()]));
-      if (kind !== 'text' || paragraphHasContent(mergedContent, i)) [blockBefore, indentedCodeBefore] = [kind, false];
+      const inItem = !!(item.listMeta || item.listContinuation);
+      holdsOpener = (blockBefore === 'quote') === (kind === 'quote') && wasInItem === inItem && blockBefore !== 'code' && blockBefore !== 'table' && blockBefore !== 'rule' && !/^[ \t>]*<|-->$/.test(lastLine([output.slice(-6).join('').trimEnd()]));
+      if (kind !== 'text' || paragraphHasContent(mergedContent, i)) [blockBefore, indentedCodeBefore, wasInItem] = [kind, false, inItem];
       // Comment bodies written into the quote before stand where lines
       // without > kept it apart from this one. Unless this one opens an
       // alert or is nested deeper, it needs a blank line, or it would go on
@@ -21945,7 +22059,7 @@ function buildMarkdownOnce(
         // A section's items are numbered in its file as if it were on its own
         if (atSectionEdge && level === 0 && ownMarker && /^\d/.test(ownMarker[2])) numberOffset = Number(number) - orderedNum;
         atSectionEdge = false;
-        const { hidden = '' } = layout ?? {}, leads = hidden.includes('\n');
+        const { hidden: ownHidden = '' } = layout ?? {}, leads = ownHidden.includes('\n');
         lastListItemEmpty = isEmptyListItem(i);
         // Text typed in Word in one with none, or with only code, would be
         // code itself after as many spaces
@@ -21965,6 +22079,13 @@ function buildMarkdownOnce(
         listMarks = [...listMarks.slice(0, level), { type: item.listMeta.type, mark, indent: indented, space: ownMarker && ITEM_SPACE.test(ownMarker[3]) ? ownMarker[3] : open?.space, column: columnOf(indented), text: textColumn }];
         listMarkerWidths = [...listMarkerWidths.slice(0, level), useTab ? listMarker.length : textColumn - parent];
         listWordLevels = [...listWordLevels.slice(0, level), wordLevel ?? level];
+        // Its code, whose lines go in where its text now starts, as when its
+        // marker is as those of a list before it, which it now goes on
+        const codeEnd = leads ? /[^\n]*$/.exec(ownHidden)![0] : /^[ \t]*[`~]{3,}[ \t]*$/.exec(lastLine([belowText]))?.[0] ?? '', codeAt = columnOf(/^[ \t]*/.exec(codeEnd)![0]);
+        const isMoved = !!layout?.hidden && codeEnd !== '' && (codeAt < textColumn || codeAt > textColumn + 3);
+        const moved = (lines: string) => isMoved ? lines.replace(/\n([ \t]*)(?=[^ \t\n]|$)/g, (_line, own: string) => '\n' + ' '.repeat(Math.max(0, columnOf(own) - codeAt + textColumn))) : lines;
+        const hidden = moved(ownHidden);
+        belowText = layout?.hidden ? moved(belowText) : belowText;
         // On its item's line, where the source has it so
         const sameLine = layout?.above === null && level > 0 && !output[output.length - 1]?.trim() && /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/.test(output[output.length - 2] ?? '');
         if (sameLine) output.pop();
@@ -21991,6 +22112,8 @@ function buildMarkdownOnce(
         // On its item's line, where the source has it so
         const onItemLine = layout?.above === null && !nextIsDisplayMath && item.listContinuation && !output[output.length - 1]?.trim() && /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/.test(output[output.length - 2] ?? '');
         if (onItemLine) output.pop();
+        // Its lines with no > are its only there (see layoutOf)
+        if (layout?.joins?.some(join => join.includes('\n') && !join.includes('>') && (!onItemLine || columnOf(/[^\n]*$/.exec(join)![0]) !== listMarks[item.listContinuation!.level]?.text))) layout = { ...layout, joins: undefined };
         if (onItemLine && !isAlertStart) output.push(layout!.first ?? itemPrefix.trimStart());
          else if (!nextIsDisplayMath && !isAlertStart) output.push(ownPrefix);
         // A quote's paragraph with nothing in it, as one of spaces and tabs
@@ -22005,7 +22128,8 @@ function buildMarkdownOnce(
           if (isAlertStart) {
             const alertLine = alertLineOf(toGfmAlertMarker(item.alertType), onItemLine ? itemPrefix.trimStart() : itemPrefix, layout);
             const isInlineMarker = options?.blockquoteAlertInlineByGroup?.get(item.blockquoteGroupIndex ?? -1) === true;
-            const marked = isInlineMarker && next && !isStructuralBoundaryItem(next) ? alertLine.trimEnd() : alertLine;
+            // With no \ after it where its text is gone
+            const marked = !next || isStructuralBoundaryItem(next) ? alertLine.replace(/\\[ \t]*$/, '') : isInlineMarker ? alertLine.trimEnd() : alertLine;
             output.push(marked);
             // Nothing goes after the marker in a paragraph with nothing in
             // it, as one of spaces alone with its label hidden (see
@@ -22475,6 +22599,7 @@ function buildMarkdownOnce(
         pushWithHoistedPrefix(output, tableResult.directivePrefix, /\n*$/.exec(tableResult.directivePrefix)![0].slice(1) + tableResult.body, documentStartCommentGap, paperKnown ? layout?.hoisted : undefined);
       }
       if (tableResult.after) output.push('\n\n' + tableResult.after);
+      if (/^\s*<(?!!--)/.test((tableResult.after || tableResult.body).trimEnd().split(/\n[ \t]*\n/).pop()!)) htmlTables.push(output.length - 1);
       pushCaptionComments(captionComments(item));
       lastTableJoin = item.caption ? undefined : tableResult.join;
       tableIndex++;
@@ -22509,7 +22634,7 @@ function buildMarkdownOnce(
     const forms = (plain.has(formsKey) || lines.changed.has(formsKey)) && !fallback.has(formsKey) ? { used: lines.changed.has(formsKey) } : undefined;
     const rendered = renderInlineRange(mergedContent, i, comments, {
       stopBeforeDisplayMath: true, nested: paragraphNested, heading: paragraphHeading, overUnderline: headingUnderlined, afterBox: currentPara?.listMeta?.taskChecked !== undefined, ...(quoteLinePrefix ? {} : { listLinePrefix }), forms,
-      writeCharacters: afterLabel(characters ??= textWriter(layout, layouts?.emphasis, quoteLinePrefix ? startsBlockOnLine : currentPara?.listMeta ? startsBlockOutsideQuote : startsBlockInParagraph), pendingAlertPrefixStrip), tagAsText: hasTagAsText(layout),
+      writeCharacters: afterLabel(characters ??= writerOf(layout), pendingAlertPrefixStrip), tagAsText: hasTagAsText(layout),
     }, renderOpts);
     if (rendered.nextIndex <= i) {
       throw new Error('Invariant violated: renderInlineRange did not advance index');
@@ -22905,11 +23030,13 @@ function buildMarkdownOnce(
     // A display equation the text goes on after, on its line or the next,
     // and one it goes on in, which its line ends before or doesn't
     const afterEquation = isInParagraphMath(mergedContent[i - 1]) && ENDS_EQUATION.test(lastLine(output));
-    const beforeOnLine = paperKnown && mathFollows && !textOut.endsWith(SOFT_LINE_END);
+    const beforeOnLine = paperKnown && mathFollows && !/[$\v]$/.test(textOut);
     if (!opened) joinsUsed.count = 0;
     // A heading's text after #s is on one line, whatever was on more
     if (paragraphHeading && !headingUnderlined) textOut = textOut.replaceAll(SOFT_LINE_END, ' ');
-    textOut = withLineEndsAroundEquations(prefixLines(textOut), quoteLinePrefix || listLinePrefix, layout?.joins, joinsUsed, afterEquation, mathFollows, rendered.text.startsWith(' '));
+    // Nor one in an item, a quote or a note, which is a paragraph in Word
+    else if (paperKnown && !paragraphHeading && !opened && /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?#{1,6}[ \t]+$/.test(lastLine(output))) textOut = textOut.replaceAll(SOFT_LINE_END, ' ').replace(HARD_BREAK, (_break, slashes: string) => slashes + '<br>');
+    textOut = withLineEndsAroundEquations(prefixLines(textOut), quoteLinePrefix || listLinePrefix, layout?.joins, joinsUsed, afterEquation, mathFollows, rendered.text.startsWith(' '), !opened && (!!layout?.goesOn || layout?.opensAbove !== undefined));
     if (layout?.opensAbove !== undefined && !opened && holdsOpener) textOut = OPENS_ABOVE + (layout.opensAbove && layout.opensAbove + OPENS_ABOVE) + textOut;
     // Over a blank line at least, but where an equation keeps the two apart
     if (layout?.goesOn && !opened) textOut = goesOnMark(mergedContent[i - 2]?.type === 'math' ? layout.goesOn : Math.max(layout.goesOn, 2)) + textOut;
@@ -22959,7 +23086,11 @@ function buildMarkdownOnce(
       output.push(textOut);
       // Nothing follows an alert's marker in its paragraph, which takes the
       // place of the marker's space or line end
-      if (alertMarkerLineEnd !== undefined && textOut === '' && !mathFollows) output[alertMarkerLineEnd] = '';
+      if (alertMarkerLineEnd !== undefined && textOut === '' && !mathFollows) {
+        output[alertMarkerLineEnd] = '';
+        // Nor a \ at the end of the marker's line
+        if (paperKnown && alertMarkerLineEnd > 0) output[alertMarkerLineEnd - 1] = output[alertMarkerLineEnd - 1].replace(/\][ \t]*\\$/, ']');
+      }
     }
     // An equation in the paragraph goes on in it, after the comments' bodies
     // where they go after the text, and where there's no text before it, on
@@ -22989,8 +23120,16 @@ function buildMarkdownOnce(
     pushCaptionComments(captionComments(item));
     i = rendered.nextIndex;
   }
-  if (afterText && takesAfterText()) output.push(afterText);
+  if (afterText && takesAfterText()) pushAfterText();
   if (belowText) output.push(belowText);
+  // One that something was right under a paragraph after, now deleted in Word,
+  // which would be its HTML, but for a table that is, or a section's comment
+  for (const at of htmlTables) {
+    let next = at + 1;
+    while (next < output.length && !output[next].trim()) next++;
+    const text = output.slice(at + 1, next + 1).join('');
+    if (next < output.length && /[^\n]$/.test(output[at]) && /^[ \t]*\n(?![ \t]*\n)/.test(text) && !text.trimStart().startsWith('<table') && !SECTION_MARKER.test(text.trim())) output[at] += '\n';
+  }
   // Trailing empty revised heading: serialize its deferred marker.
   flushPendingHeadingCriticMarker();
   closeHtmlBlocks();
@@ -23066,7 +23205,8 @@ function buildMarkdownOnce(
       const startParagraph = (item: { layoutMark?: string }) => {
         noteLayout = layoutOf(item);
         noteJoinsUsed.count = 0;
-        inlineOpts = { stopBeforeDisplayMath: true, writeCharacters: textWriter(noteLayout, layouts?.emphasis, startsBlockOutsideQuote), tagAsText: hasTagAsText(noteLayout) };
+        const writeNote = textWriter(noteLayout, layouts?.emphasis, startsBlockOutsideQuote);
+        inlineOpts = { stopBeforeDisplayMath: true, writeCharacters: /#[ \t]*$/.test(noteLayout?.first ?? '') ? writeNote : paragraphWriter(writeNote), tagAsText: hasTagAsText(noteLayout) };
       };
       startParagraph(entry);
       // The comment bodies that go after each part, as after their
@@ -23315,7 +23455,8 @@ function buildMarkdownOnce(
       if (!startsWithCode) bodyParts[0] = bodyParts[0].replace(/^\s+/, '');
       const parts = styledNoteParts(bodyParts.map((text, pi) => {
         const { first, after } = partLayouts[pi] ?? {};
-        return (first && /^\S/.test(text) ? first : '') + text + (after && (!after.trim() || after.includes('\n') || /#[ \t]+$/.test(first ?? '') && !text.includes('\n')) && /\S$/.test(text) ? after : '');
+        const ends = after && (!after.trim() || after.includes('\n') || /#[ \t]+$/.test(first ?? '') && !text.includes('\n')) && /\S$/.test(text) ? after : '';
+        return (first && /^\S/.test(text) ? first : '') + overUnderline(text, ends) + ends;
       }), partStyles, partBodies, partLayouts);
       const indent4 = (s: string) => s.split('\n').map(l => l || !layouts ? '    ' + l : l).join('\n');
       // On the lines after the part, as in the body (see deferredComments)
@@ -23327,12 +23468,15 @@ function buildMarkdownOnce(
       if (above || above === undefined && first.includes('\n')) {
         // Block form: label on its own line, blank line, then indented body
         const gap = indentGap(above ?? '\n\n');
-        output.push(`[^${entry.label}]:` + (gap.startsWith('    ') ? (parts[0].layout?.label ?? ' ') + gap.slice(4) : gap) + indent4(first) + below(0));
+        output.push(`[^${entry.label}]:` + (gap.startsWith('    ') ? (parts[0].layout?.label ?? ' ') + gap.slice(4) : (parts[0].layout?.label ?? '') + gap) + indent4(first) + below(0));
       } else {
         output.push(`[^${entry.label}]:${parts[0].layout?.label ?? (layouts && !first ? '' : ' ')}` + indent4(first).slice(4) + below(0));
       }
+      const written = [parts[0].text + (parts[0].layout?.below ?? '')];
       for (let pi = 1; pi < parts.length; pi++) {
-        output.push('\n' + indentGap(parts[pi].layout?.above ?? '\n') + indent4(parts[pi].text) + below(pi));
+        const between = parts[pi].layout?.above ?? '\n';
+        output.push('\n' + (startsUnder(parts[pi].text, between, written) ? '' : '\n') + indentGap(between) + indent4(parts[pi].text) + below(pi));
+        written.push(parts[pi].text + (parts[pi].layout?.below ?? ''));
       }
     }
   }
