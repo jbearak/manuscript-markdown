@@ -666,7 +666,7 @@ test.skipIf(process.platform === 'win32')('MD→DOCX reads no template beside th
   }
 }, 60000);
 
-test('Word import restores nested Markdown files and keeps existing files even with --force', async () => {
+test('Word import restores nested Markdown files, and writes over existing ones only with --force', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sections-'));
   const { error } = console;
   const warnings: string[] = [];
@@ -691,22 +691,30 @@ test('Word import restores nested Markdown files and keeps existing files even w
     fs.mkdirSync(fresh);
     await runCli([word, '--output', path.join(fresh, 'paper.md')]);
     expect(fs.readFileSync(path.join(fresh, 'paper.md'), 'utf8')).toBe(source);
-    expect(fs.readFileSync(path.join(fresh, 'parts', 'intro text.md'), 'utf8')).toBe('# Introduction\n\n<!-- embed: methods.md -->\n');
+    expect(fs.readFileSync(path.join(fresh, 'parts', 'intro text.md'), 'utf8')).toBe(intro);
     expect(fs.readFileSync(path.join(fresh, 'parts', 'methods.md'), 'utf8')).toBe('Edited.\n');
 
     console.error = message => { warnings.push(message); };
     fs.writeFileSync(path.join(dir, 'results.imported.md'), 'A different draft.\n');
-    const written = await runCli([word, '--force']);
-    expect(fs.readFileSync(path.join(parts, 'intro text.md'), 'utf8')).toBe(intro);
-    expect(fs.readFileSync(path.join(parts, 'methods.md'), 'utf8')).toBe('Original.\n');
-    expect(fs.readFileSync(path.join(dir, 'results.md'), 'utf8')).toBe('Results.\n');
-    expect(fs.readFileSync(path.join(dir, 'results.imported.md'), 'utf8')).toBe('A different draft.\n');
-    expect(fs.readFileSync(paper, 'utf8')).toBe('<!-- include: "parts/intro text.imported.md" -->\n\n<!-- embed: results.imported-2.md -->\n');
-    expect(fs.readFileSync(path.join(parts, 'intro text.imported.md'), 'utf8')).toContain('<!-- embed: methods.imported.md -->');
-    expect(fs.readFileSync(path.join(parts, 'methods.imported.md'), 'utf8')).toBe('Edited.\n');
-    expect(fs.readFileSync(path.join(dir, 'results.imported-2.md'), 'utf8')).toBe('Revised.\n');
+    const read = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8');
+    // To another name, beside the paper's own sections
+    const written = await runCli([word, '--output', path.join(dir, 'returned.md')]);
+    expect([read('parts/intro text.md'), read('parts/methods.md'), read('results.md'), read('results.imported.md')]).toEqual([intro, 'Original.\n', 'Results.\n', 'A different draft.\n']);
+    expect(read('returned.md')).toBe('<!-- include: "parts/intro text.imported.md" -->\n\n<!-- embed: results.imported-2.md -->\n');
+    expect(read('parts/intro text.imported.md')).toContain('<!-- embed: methods.imported.md -->');
+    expect([read('parts/methods.imported.md'), read('results.imported-2.md')]).toEqual(['Edited.\n', 'Revised.\n']);
     expect(written).toContain(path.join(parts, 'intro text.imported.md'));
     expect(warnings.join('\n')).toContain('results.imported-2.md');
+
+    // In place of the paper, whatever its files have since
+    warnings.length = 0;
+    fs.writeFileSync(path.join(parts, 'methods.md'), 'Original, and more since.\n');
+    const before = fs.readdirSync(dir, { recursive: true }).length;
+    const replaced = await runCli([word, '--force']);
+    expect([read('paper.md'), read('parts/intro text.md'), read('parts/methods.md'), read('results.md')]).toEqual([source, intro, 'Edited.\n', 'Revised.\n']);
+    expect(fs.readdirSync(dir, { recursive: true })).toHaveLength(before);
+    expect(warnings).toEqual([]);
+    for (const file of [paper, path.join(parts, 'methods.md'), path.join(dir, 'results.md')]) expect(replaced).toContain(file);
 
     const next = path.join(dir, 'again.docx');
     await runCli([paper, '--output', next]);

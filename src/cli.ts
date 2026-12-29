@@ -671,7 +671,7 @@ async function runDocxToMd(options: CliOptions) {
   // file: merged into it, the text of whatever the link leads to would be
   // copied, verbatim, into the folder the .docx came in
   const existingBibtex = isSymlinkSync(bibPath) ? undefined : readBibIfRegular(bibPath, bytes => bibliographyTextToMerge(bytes, bibPath));
-  const sections = markdownFileOutput(mdPath);
+  const sections = markdownFileOutput(mdPath, () => options.force);
   const result = await convertDocx(data, options.citationKeyFormat, {
     markdownFileAvailable: sections.available,
     pictures: () => sections.pictures(cliProject(options.roots)),

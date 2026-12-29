@@ -23640,7 +23640,7 @@ function styleBlockSentinels(docContent: ContentItem[], edges: Record<string, nu
 }
 
 
-type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; preferredBibliographyPath?: string; markdownFileAvailable?: MarkdownFileAvailable;
+type ConvertDocxOptions = { tableIndent?: string; alwaysUseCommentIds?: boolean; imageFolder?: string; pipeTableMaxLineWidth?: number; pipeTableMaxLineWidthDefault?: number; gridTableMaxLineWidth?: number; gridTableMaxLineWidthDefault?: number; existingBibtex?: string; markdownFileAvailable?: MarkdownFileAvailable;
   /** The files import puts the pictures in (see imported-pictures.ts). Then
    *  the result's images are the ones to write. */
   pictures?: () => ImportedPictures;
@@ -24234,8 +24234,6 @@ async function convertDocxWith(
   }
   if (storedBibliographyPath) {
     fm.bibliography = storedBibliographyPath;
-  } else if (options?.preferredBibliographyPath) {
-    fm.bibliography = options.preferredBibliographyPath;
   }
   // Note: timezone comes only from the stored settings, to avoid injecting
   // fields that weren't in the original. Without one, import writes comment

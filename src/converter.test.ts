@@ -20382,15 +20382,6 @@ describe('extractBibliographyPath', () => {
     expect(await extractBibliographyPath(docx)).toBe('../correspondence.bib');
   });
 
-  test('convertDocx falls back to preferred bibliography path when DOCX has none stored', async () => {
-    const md = 'Text [@key1].';
-    const bib = '@article{key1,\n  author = {A},\n  year = {2020},\n}';
-    const { docx } = await convertMdToDocx(md, { bibtex: bib });
-    const result = await convertDocx(docx, 'authorYearTitle', {
-      preferredBibliographyPath: '../correspondence.bib',
-    });
-    expect(result.markdown).toContain('bibliography: ../correspondence.bib');
-  });
 });
 
 describe('convertDocx existingBibtex (post-processing merge)', () => {

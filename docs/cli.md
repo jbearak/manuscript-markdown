@@ -50,7 +50,7 @@ manuscript-markdown paper.docx
 
 Produces `paper.md` and `paper.bib` (if citation data is present). If the document stores a [shared bibliography path](guides/review.md#shared-bibliographies), check the imported `bibliography:` field before previewing. It can still point to the original file.
 
-For a [multi-file paper](guides/research-paper.md#writing-a-paper-in-separate-files), run the CLI on the parent Markdown file to export the whole paper. Import restores the directives and prints the path of each section it writes. Use `--output` to choose the parent file in an empty folder to keep the original section names. Even with `--force`, import protects existing sections by choosing names such as `intro.imported.md` and updating the new parent to match.
+For a [multi-file paper](guides/research-paper.md#writing-a-paper-in-separate-files), run the CLI on the parent Markdown file to export the whole paper. Import restores the directives, writes each section to the file it came from, and prints its path. With `--force`, it replaces sections that are already there. Without it, they stay, and import chooses names such as `intro.imported.md` and points the new parent there.
 
 Each warning goes to stderr, as for the tracked formatting changes import accepts, which Markdown has no syntax for (see [DOCX Converter](converter.md)).
 
@@ -173,7 +173,7 @@ Export options apply to Word and PDF. HTML takes them too, but for the Word temp
 | `--licenses` | — | Show the licenses of the fonts PDF export bundles (the binary embeds them) | — |
 | `--output <path>` | both | DOCX→MD: output **base path** (derives `.md` + `.bib`); MD→DOCX: literal output `.docx` path, or `.pdf` or `.html` path, which exports to that | derived from input |
 | `--to <format>` | Export | `docx`, `pdf` or `html` | `docx`, or `pdf` or `html` for an `--output` with that extension |
-| `--force` | both | Overwrite the main output and companion bibliography. Symlinks become regular files. Section files are protected. | `false` |
+| `--force` | both | Overwrite the main output and companion bibliography. On import, that includes the [sections](guides/research-paper.md#bringing-word-edits-back) of a multi-file paper. Symlinks to the output become regular files. | `false` |
 | `--replace-target` | Export | Write through an existing symlink to a Word, PDF or HTML file. | `false` |
 | `--citation-key-format <fmt>` | DOCX→MD | Citation key format: `authorYearTitle`, `authorYear`, `numeric` | `authorYearTitle` |
 | `--bib <path>` | Export | BibTeX file path | auto-detect |

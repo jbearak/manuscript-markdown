@@ -119,7 +119,8 @@ describe('Markdown sections', () => {
     expect(intro).toContain('# Introduction');
     expect(intro).toContain('*Revised* [@doe].[^a] See @tbl-data.');
     expect(intro).toContain('[^a]: Edited note.');
-    expect(intro).not.toContain('title:');
+    expect(intro).toStartWith('---\ntitle: Wrong title\nbibliography: other.bib\nnotes: footnotes\n---\n\n# Introduction');
+    expect(back.markdown).not.toContain('Wrong title');
     const results = back.markdownFiles!.get('results.md')!;
     expect(results).toContain('# Results');
     expect(results).toContain('{++New++}');
@@ -162,7 +163,7 @@ describe('section boundaries', () => {
     expect(doc.preview(source)).not.toContain('<hr>');
     const result = await convertDocx((await doc.export(source)).docx);
     expect(result.markdown).toBe(source);
-    expect(result.markdownFiles?.get('part.md')).toBe('');
+    expect(result.markdownFiles?.get('part.md')).toBe(text.includes('---') ? text.trimEnd() + '\n' : '');
   });
 
   test.each(['~~~md\nExample', '<pre>\nExample', '<!-- An unfinished comment'])('an unfinished block ends with its own file: %s', async text => {
@@ -597,6 +598,60 @@ test('a repeated file shares one portable name and reports the conflict only onc
   const conflict = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: file => file !== 'parts/a.md' });
   expect(conflict.warnings).toHaveLength(1);
   expect(conflict.markdownFiles?.size).toBe(1);
+});
+
+test('a section keeps its own YAML through Word, as written, and one without any gets none', async () => {
+  const files = {
+    'a.md': '---\ntitle: "A: b"  # mine\nauthor:\n  - Bo\n---\n\n\n# A\n', 'b.md': '---\nx: 1\n---\nText.\n', 'c.md': '---\ndraft: true\n---\n', 'd.md': '# D\n', 'n.md': '---\nnote: 1\n---\n\nIn a note.\n',
+  };
+  const parent = '<!-- include: a.md -->\n\n<!-- include: b.md -->\n\n<!-- include: c.md -->\n\n<!-- include: d.md -->\n\nText.[^1]\n\n[^1]: <!-- include: n.md -->\n';
+  const { docx } = await manuscript(files).export(parent);
+  const back = await convertDocx(docx, 'authorYearTitle', { markdownFileAvailable: () => 'replaces' });
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual(files);
+  expect([back.markdown, back.warnings]).toEqual([parent, []]);
+});
+
+test('says which files may lose YAML where an older version exported the Word file', async () => {
+  const { docx } = await manuscript({ 'a.md': '---\nx: 1\n---\n\nA.\n', 'b.md': 'B.\n' }).export('<!-- include: a.md -->\n\n<!-- include: b.md -->\n');
+  const zip = await JSZip.loadAsync(docx), custom = await zip.file('docProps/custom.xml')!.async('string');
+  const older = custom.replace(/,(?:"|&quot;)frontmatter(?:"|&quot;):(?:"|&quot;)(?:(?!&quot;|").)*(?:"|&quot;)/g, '');
+  expect(older).not.toContain('frontmatter');
+  zip.file('docProps/custom.xml', older);
+  const old = await zip.generateAsync({ type: 'uint8array' });
+  const back = await convertDocx(old, 'authorYearTitle', { markdownFileAvailable: file => file === 'a.md' ? 'replaces' : true });
+  expect(back.markdownFiles?.get('a.md')).toBe('A.\n');
+  expect(back.warnings).toEqual([expect.stringContaining('If a.md had any, put it back')]);
+  expect((await convertDocx(old)).warnings).toEqual([]);
+});
+
+test('two edits of a repeated section never write over a file of another name', async () => {
+  const { docx } = await manuscript({ 'part.md': 'Text.\n' }).export('<!-- include: part.md -->\n\n<!-- include: part.md -->\n');
+  const zip = await JSZip.loadAsync(docx), xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace('Text.', 'Edited.'));
+  const there = ['part.md', 'part.imported.md'];
+  const back = await convertDocx(await zip.generateAsync({ type: 'uint8array' }), 'authorYearTitle', { markdownFileAvailable: file => there.includes(file) ? 'replaces' : true });
+  expect(Object.fromEntries(back.markdownFiles!)).toEqual({ 'part.md': 'Edited.\n', 'part.imported-2.md': 'Text.\n' });
+  expect(back.warnings).toEqual(['The Word document has two versions of part.md. The later one is in part.imported-2.md.']);
+});
+
+test.skipIf(process.platform === 'win32')('writes over a section only where it may, and follows no link', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mm-section-replace-'));
+  try {
+    const at = (name: string) => join(root, name);
+    writeFileSync(at('paper.md'), 'Paper.');
+    writeFileSync(at('intro.md'), 'A longer text than what it gets.');
+    writeFileSync(at('kept.md'), 'Kept.');
+    mkdirSync(at('folder.md'));
+    symlinkSync('kept.md', at('link.md'));
+    const output = markdownFileOutput(at('paper.md'), file => file !== 'kept.md');
+    expect(['intro.md', 'new.md', 'kept.md', 'folder.md', 'link.md', 'paper.md', '../intro.md'].map(output.available)).toEqual(['replaces', true, false, false, false, false, 'blocked']);
+    await output.write(new Map([['intro.md', 'Edited.']]), undefined, () => {});
+    expect(readFileSync(at('intro.md'), 'utf8')).toBe('Edited.');
+    await expect(output.write(new Map([['link.md', 'Edited.']]), undefined, () => {})).rejects.toThrow('following a link');
+    expect(readFileSync(at('kept.md'), 'utf8')).toBe('Kept.');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a failed parent write reports the section files already saved', async () => {

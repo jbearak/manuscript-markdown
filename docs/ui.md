@@ -260,6 +260,8 @@ The output is saved with the same base name as the source file (e.g., `report.do
 | `.bib` exists | `"<name>.bib" already exists in this folder. Replace it or save with a new name?` |
 | Both exist | `"<name>.md" and "<name>.bib" already exist in this folder. Replace them or save with a new name?` |
 
+For a [paper in several files](guides/research-paper.md#bringing-word-edits-back), the dialog also names the sections that **Replace** overwrites. **New Name** leaves them as they are.
+
 Buttons: **Replace** · **New Name** · **Cancel**
 
 Choosing **New Name** opens a save-as dialog. A [shared bibliography path](guides/review.md#shared-bibliographies) can still point to an existing file. Check the destination before replacing it.

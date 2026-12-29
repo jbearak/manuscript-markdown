@@ -101,9 +101,11 @@ To count the whole paper, open `paper.md` and clear any selection. The status ba
 
 ### Bringing Word edits back
 
-Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, Manuscript Markdown restores the directives in the parent and puts the edited text in separate Markdown files. The section files contain the body only. The original section YAML stays in the original files.
+Export the parent to Word and send the resulting document to your coauthors. They can edit the sections in place. When you import the reviewed document, each section goes back to the file it came from. Its own YAML comes back too: the Word file holds it, though Word doesn't show it.
 
-Import into an empty folder to recover the original relative filenames. When the folder already contains `intro.md`, import keeps it, saves the reviewed introduction as `intro.imported.md`, and updates the imported parent to point there. This also applies when you choose **Replace** for the parent or pass `--force` to the CLI.
+Choose **Replace** when VS Code asks, or pass `--force` to the CLI, to replace the parent and its sections with what the Word file has. The dialog names each section it replaces. Import reads only the Word file, so it doesn't keep edits you've made to these files since you exported. Commit them first, then compare the two versions in Git and bring back what you want to keep.
+
+To leave your sections as they are, import to another name, such as `returned.md`: rename the Word file or choose **New Name**, and in the CLI leave out `--force`. Beside an existing `intro.md`, import saves the reviewed introduction as `intro.imported.md` and points the new parent there.
 
 If you move the paper to a new folder, keep linked files such as figures and spreadsheets at the same relative paths. Import recreates the section Markdown and preserves its links.
 

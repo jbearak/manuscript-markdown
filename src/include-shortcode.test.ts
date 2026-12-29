@@ -93,7 +93,7 @@ describe('Quarto\'s include shortcode', () => {
     expect(await bodyXml(docx)).toContain('plot(1)');
     const back = await convertDocx(docx);
     expect(back.markdown).toBe('{{< include chapter.qmd >}}\n');
-    expect(back.markdownFiles?.get('chapter.qmd')).toBe('From R.\n\n```{r}\nplot(1)\n```\n');
+    expect(back.markdownFiles?.get('chapter.qmd')).toBe('---\ntitle: Own\nformat: html\n---\n\nFrom R.\n\n```{r}\nplot(1)\n```\n');
   });
 
   test('of a missing file is hidden in Word, with a warning, as the comment is', async () => {

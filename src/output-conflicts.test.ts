@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -6,12 +6,20 @@ import * as path from 'path';
 import {
 	getOutputBasePath,
 	getOutputConflictMessage,
+	getReplacedSectionsMessage,
 	getOutputConflictScenario,
 	isSymlink,
 	getSymlinkConflictMessage,
 	getDocxSymlinkConflictMessage,
 	checkNewNameTargets,
 } from './output-conflicts';
+
+test('the dialog names the sections that are replaced with the paper', () => {
+	expect(getReplacedSectionsMessage([])).toBe('');
+	expect(getReplacedSectionsMessage(['intro.md'])).toBe(' Replacing also overwrites its section "intro.md".');
+	expect(getReplacedSectionsMessage(['intro.md', 'parts/a.md'])).toBe(' Replacing also overwrites its sections "intro.md", "parts/a.md".');
+	expect(getReplacedSectionsMessage(Array.from({ length: 43 }, (_, i) => i + '.md'))).toMatch(/"39\.md" and 3 more\.$/);
+});
 
 describe('output conflict helpers', () => {
 	it('detects conflict scenario correctly', () => {

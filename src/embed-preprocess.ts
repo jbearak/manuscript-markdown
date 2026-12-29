@@ -637,7 +637,10 @@ export const MAX_MARKDOWN_EMBEDS = 4096;
 
 export interface MarkdownEmbeds {
   parentNotes: string[];
-  sections: { id: string; directive: string; notes: string[]; inNote?: string }[];
+  /** `frontmatter` is the file's own YAML, with the blank lines after it, or
+   *  '' for a file without any, which export leaves out of the paper. Import
+   *  writes it back. Word files by older versions have none. */
+  sections: { id: string; directive: string; notes: string[]; inNote?: string; frontmatter?: string }[];
   /** With this property, hidden unresolved sources use the parent's
    * folder. The tables' targets, by occurrence, share that base. */
   parentPaths?: { tables: string[] };
@@ -1007,7 +1010,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
       const textBefore = budget.text;
       const loaded = resolveEmbed(context, path, directive);
       if ('markdown' in loaded) {
-        const { absolutePath, identity, markdown: child, closed, firstLine } = loaded;
+        const { absolutePath, identity, markdown: child, closed, firstLine, frontmatter } = loaded;
         const begin = result.length;
         const childNotes: string[] = [];
         const inNote = parent?.note ?? note;
@@ -1015,7 +1018,7 @@ export function preprocessEmbedsTracked(markdown: string, resolver: EmbedResolve
         const id = options?.trackMarkdown ? crypto.randomUUID() : undefined;
         if (id) {
           metadata ??= { parentNotes, sections: [], parentPaths: { tables: tablePaths } };
-          metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote });
+          metadata.sections.push({ id, directive: comment.trim(), notes: childNotes, inNote, frontmatter });
           push(continuation + sectionMarker(id), from);
           push('', from);
         }
@@ -1100,7 +1103,7 @@ interface EmbedContext {
   markdownCount: number;
 }
 
-type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
+type ResolvedEmbed = { html: string; absolutePath?: string } | { markdown: string; frontmatter: string; closed: boolean; firstLine: number; absolutePath: string; identity: string } | { error: string; hint?: string };
 
 /** Why a file isn't read that the paper may not show (see project-files.ts) */
 export const OUTSIDE_PROJECT = 'it is outside the project';
@@ -1237,16 +1240,20 @@ function resolveEmbed(context: EmbedContext, documentPath: string, directive: Em
     const markdown = normalizeNewlines(new TextDecoder().decode(data));
     const bodyStart = frontmatterRange(markdown)?.bodyStart ?? 0;
     const body = markdown.slice(bodyStart);
-    if (body.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
+    // Its frontmatter too, which the Word file keeps
+    if (markdown.length > text.left) throw new Error(TOO_MUCH_EMBED_TEXT);
     // Each line needs a source map entry. Count before splitting so
     // even a file of just newlines fits the same document budget.
     const breaks = lineCount(body) - 1;
     if (breaks > budget.left) throw new Error(TOO_MANY_CELLS);
     budget.left -= breaks;
-    text.left -= body.length;
+    text.left -= markdown.length;
     const end = closingBlockAtEnd(body);
     const section = end ? body + (body.endsWith('\n') ? '' : '\n') + end : body;
-    return { markdown: section, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
+    const yaml = markdown.slice(0, bodyStart);
+    // On lines of its own, also where text is added in Word to a file that ends with it
+    const frontmatter = !yaml || yaml.endsWith('\n') ? yaml && yaml + /^(?:[ \t]*\n)*/.exec(body)![0] : yaml + '\n';
+    return { markdown: section, frontmatter, closed: !!end, firstLine: lineCount(markdown.slice(0, bodyStart)) - 1, identity, absolutePath };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return embedError(directive, msg);
